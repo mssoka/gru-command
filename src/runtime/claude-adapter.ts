@@ -1954,10 +1954,9 @@ export class ClaudeCodeHandle implements AgentHandle {
       }
       this.trackVerificationChild(child);
       this.live = child;
-      child.stdout?.on('data', (chunk: Buffer) => { parser.push(chunk); noteExitData(); });
+      child.stdout?.on('data', (chunk: Buffer) => parser.push(chunk));
       child.stderr?.on('data', (chunk: Buffer) => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
-        noteExitData();
       });
       // A CLI that died before it could read its prompt closes stdin under the
       // frame write (EPIPE). That is the child's failure, reported below by its
@@ -2269,6 +2268,8 @@ export class ClaudeCodeHandle implements AgentHandle {
       let exitTimer: ReturnType<typeof setTimeout> | null = null;
       /** When the ordinary turn's CLI exited, and the last stdio arrival. */
       let exitedAt: number | null = null;
+      let exitedCode: number | null = null;
+      let exitedSignal: NodeJS.Signals | null = null;
       let lastDataAt = 0;
       /** The background stop's SIGKILL escalation, cleared when the CLI exits. */
       let backgroundEscalation: ReturnType<typeof setTimeout> | null = null;
@@ -2688,7 +2689,7 @@ export class ClaudeCodeHandle implements AgentHandle {
             for (const stream of [child.stdin, child.stdout, child.stderr]) {
               try { stream?.destroy(); } catch { /* already closed */ }
             }
-            finishFromProcessEnd(code, signal);
+            finishFromProcessEnd(exitedCode, exitedSignal);
           });
         }, delay);
         exitTimer.unref();
@@ -2726,6 +2727,8 @@ export class ClaudeCodeHandle implements AgentHandle {
         if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
         if (settled || exitedAt !== null || completing) return;
         exitedAt = performance.now();
+        exitedCode = code;
+        exitedSignal = signal;
         lastDataAt = exitedAt;
         scheduleExitSettle();
       });
