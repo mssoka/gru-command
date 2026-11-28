@@ -1416,10 +1416,14 @@ describe('chat server (real sockets, stub Gru)', () => {
     });
     try {
       harness.chat.warmup();
-      await pollUntil(() => harness.spawnCalls.length === 2, 'automatic warmup retry');
+      // Generous poll bounds: the retry waits are real timers on a worker
+      // shared with the rest of the suite, so a starved loop may space them
+      // out; the assertion is the count and the activation, not the wall time.
+      await pollUntil(() => harness.spawnCalls.length === 2, 'automatic warmup retry', 20_000);
       await pollUntil(
         () => harness.logs.some((line) => line.msg === 'gru session live'),
         'session activated by the retry',
+        20_000,
       );
       expect(harness.logs.filter((line) => line.msg === 'gru warmup failed — the service retries on its own')).toHaveLength(1);
       expect(
@@ -1451,13 +1455,17 @@ describe('chat server (real sockets, stub Gru)', () => {
     });
     try {
       harness.chat.warmup();
+      // Generous poll bound for the same reason as the retry test above: the
+      // bounded episode is seven real timer waits, and a starved worker may
+      // space them out. The bound below is the gate cap, not the wall time.
       await pollUntil(
-        () => harness.spawnCalls.length >= GRU_WARMUP_RETRY_ATTEMPTS,
+        () => harness.logs.some((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
         'the bounded warmup episode',
+        20_000,
       );
-      // Past the last attempt's delay: the episode is over, not an endless
-      // once-a-minute retry loop.
-      await new Promise((resolveTick) => setTimeout(resolveTick, 40));
+      expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
+      // A quiet window: the episode is over, not an endless retry loop.
+      await new Promise((resolveTick) => setTimeout(resolveTick, 150));
       expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
       expect(
         harness.logs.filter((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
