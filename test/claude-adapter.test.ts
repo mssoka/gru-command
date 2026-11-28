@@ -6344,6 +6344,48 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   });
 
+  it('a CLI that exits as the SIGKILL deadline matures is never reported as a forced kill', async () => {
+    // The stop timer and the exit are due together: the timer runs first, but
+    // its re-check waits one turn so the pending exit lands. A synthetic child
+    // makes that ordering deterministic.
+    const signals: string[] = [];
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+      stdin: new PassThrough(), stdout, stderr: new PassThrough(),
+      kill: (signal: string) => {
+        signals.push(signal);
+        if (signal === 'SIGTERM') {
+          // Registered under the same 30 ms deadline as the SIGKILL escalation.
+          setImmediate(() => {
+            setTimeout(() => { child.exitCode = 143; child.signalCode = null; child.emit('exit', 143, null); }, 30);
+          });
+        }
+        return true;
+      },
+    }) as unknown as ChildProcess;
+    const spawnProcess = ((_binary: string, args: readonly string[]) => {
+      const sessionId = args[args.indexOf('--session-id') + 1]!;
+      const frame = (value: Record<string, unknown>): void => { stdout.write(`${JSON.stringify(value)}\n`); };
+      setImmediate(() => {
+        frame({ type: 'system', subtype: 'init', session_id: sessionId });
+        frame({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId, tasks: [{ task_id: 't1', run_id: 'r1', task_type: 'local_bash', description: 'npm run dev' }] });
+        frame({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'started it' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+        frame({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'started it', usage: { input_tokens: 1, output_tokens: 1 } });
+      });
+      return child;
+    }) as unknown as typeof spawn;
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 30\n', killGraceMs: 5, backgroundStopGraceMs: 30, spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      expect(await settledWithin(handle.prompt('start the server'), 10_000)).toBe(true);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
   it('settles as a failure a CLI that exits with no result frame while a descendant holds stdout open', async () => {
     const { fx, release, exitMarker } = heldStdioFixture('stdout');
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
