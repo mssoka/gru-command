@@ -559,7 +559,7 @@ export async function routeFixDirectiveToMinion(
       });
     } catch (error) {
       if (resumeFile === null || input.signal.aborted || input.directiveTurn !== undefined) throw error;
-      const job = input.ledger.getJob(input.jobId);
+      const job = input.ledger.getJobWithBriefing(input.jobId);
       const contract = input.contract ?? job?.briefing ?? null;
       if (job == null || contract == null) {
         throw new Error(`cannot resume prior minion session for job ${input.jobId} and no original briefing is available to re-brief: ${String(error)}`);

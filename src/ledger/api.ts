@@ -8787,7 +8787,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const job = this.getJob(input.jobId);
       if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
-      if (job.status !== 'delivered') return { job, applied: false }; // already closed — idempotent replay
+      if (job.status !== 'delivered') return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false }; // already closed — idempotent replay
       // This row was already backfilled (the whole apply is one transaction:
       // stamp + obligation + report.backfilled + optional supersede commit
       // together), so a replayed stale plan is a true no-op — no duplicate
@@ -12679,7 +12679,7 @@ export class LedgerApi {
       if (row.state !== 'admitting') {
         throw new Error(`pipeline entry "${input.id}" is ${row.state} — admission requires an admitting claim`);
       }
-      const job = this.getJob(input.jobId);
+      const job = this.getJobWithBriefing(input.jobId);
       if (job === null) throw new Error(`pipeline admission for "${input.id}" requires job "${input.jobId}" to exist`);
       if (job.briefing !== row.briefing || job.repo !== row.repo) {
         throw new Error(

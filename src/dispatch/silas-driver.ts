@@ -11,6 +11,7 @@ import type {
   EventRecord,
   JobRecord,
   JobStatus,
+  JobSummary,
   LedgerApi,
   OnboardingProofDebt,
   PendingRebriefRecord,
@@ -274,8 +275,8 @@ export function sameBlockerPairs(
 
 /** Ledger surface the digest reads (the real LedgerApi satisfies it). */
 export interface DigestLedger {
-  listJobs(): readonly JobRecord[];
-  getJob(id: string): JobRecord | null;
+  listJobs(): readonly JobSummary[];
+  getJob(id: string): JobSummary | null;
   listRounds(jobId: string): readonly RoundRecord[];
   listJobEvents(jobId: string, opts?: { limit?: number }): readonly EventRecord[];
   /** Job events restricted to an explicit kind set (newest first) — the

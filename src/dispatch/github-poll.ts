@@ -3,7 +3,7 @@ import { TextDecoder } from 'node:util';
 import type { LogLevel } from '../logger.js';
 import type {
   EventRecord,
-  JobRecord,
+  JobSummary,
   NotificationRouting,
   NotificationSeverity,
   WorktreeRecord,
@@ -444,7 +444,7 @@ export interface TrackedLane {
 export type LaneRemoteResolver = (repoPath: string) => { host: string; owner: string; repo: string } | null;
 
 export interface TrackedLaneLedger {
-  listJobs(): readonly JobRecord[];
+  listJobs(): readonly JobSummary[];
   listWorktrees(opts?: { jobId?: string }): readonly WorktreeRecord[];
 }
 
@@ -838,8 +838,8 @@ function mapIssueComment(value: unknown): GhIssueComment | null {
 // ------------------------------------------------------------------
 
 export interface GitHubPollLedger {
-  listJobs(): readonly JobRecord[];
-  getJob(id: string): JobRecord | null;
+  listJobs(): readonly JobSummary[];
+  getJob(id: string): JobSummary | null;
   listWorktrees(opts?: { jobId?: string }): readonly WorktreeRecord[];
   latestJobEvent(jobId: string, kind: string): EventRecord | null;
   /** The lane's bound agent rows — used to bind escalation rows to their
@@ -856,7 +856,7 @@ export interface GitHubPollLedger {
     jobId?: string | null;
     payload?: unknown;
   }): unknown;
-  setJobStatus(id: string, status: string): JobRecord;
+  setJobStatus(id: string, status: string): JobSummary;
 }
 
 /** The ledger slice the shared merge map writes through. */

@@ -1,4 +1,4 @@
-import type { LedgerApi, JobRecord } from '../ledger/api.js';
+import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import {
   CLOSEOUT_ACTOR,
   CLOSEOUT_REASON_MAX_CHARS,
@@ -94,7 +94,7 @@ export interface CloseoutResumeReport {
 }
 
 type DriveOutcome =
-  | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord }
+  | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary }
   | { readonly kind: 'stopped'; readonly intent: CloseoutIntent }
   | { readonly kind: 'superseded'; readonly intent: CloseoutIntent };
 
@@ -148,7 +148,7 @@ function targetMismatchBody(jobId: string, asked: string, target: string): Close
     detail: `the closeout for job "${jobId}" acts on request "${target}", not the request "${asked}" this call names — request the closeout for "${target}"` } };
 }
 
-function completeBody(job: JobRecord, intent: CloseoutIntent): CloseoutHttpResult {
+function completeBody(job: JobSummary, intent: CloseoutIntent): CloseoutHttpResult {
   return { status: 200, body: { ...job, closeout: { state: 'complete', id: intent.closeoutId, generation: intent.generation } } };
 }
 
@@ -362,7 +362,7 @@ export class CanceledRequestCloseout {
    * the caller records the intent stopped. A keep-parked intent never writes a
    * job status, so that refusal cannot apply to it. */
   private completeBinning(closeoutId: string):
-    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord }
+    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary }
     | { readonly kind: 'superseded'; readonly intent: CloseoutIntent }
     | { readonly kind: 'refused'; readonly blockers: readonly CloseoutBlocker[] } {
     try {

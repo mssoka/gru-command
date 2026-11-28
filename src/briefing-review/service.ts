@@ -475,7 +475,7 @@ export class BriefingReviewService {
         409,
       );
     }
-    const job = this.ledger.getJob(expectedJobId);
+    const job = this.ledger.getJobWithBriefing(expectedJobId);
     if (job === null) {
       throw new BriefingReviewError(
         'briefing_review_not_dispatched',

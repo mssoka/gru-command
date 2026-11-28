@@ -155,7 +155,7 @@ export async function retainedFixture(jobId: string, options: { readonly prepare
   expect(h.ledger.getWorktree(jobId)).toBeNull();
   const inspection = await h.worktrees.inspectRetainedJobCreation({ repoPath: h.repo.path, jobId });
   expect(inspection.sha).toBe(git(h.repo, ['rev-parse', `refs/heads/gru/${jobId}`]));
-  return { ...h, job: h.ledger.getJob(jobId)!, inspection };
+  return { ...h, job: h.ledger.getJobWithBriefing(jobId)!, inspection };
 }
 
 export type RetainedFixture = Awaited<ReturnType<typeof retainedFixture>>;
@@ -184,7 +184,7 @@ export function syntheticRetained(h: ReturnType<typeof managerFixture>, jobId: s
   if (options.settle !== false) {
     h.ledger.recordCreationProducerSettlement({ jobId, branch, sha, tokenSha256: sha256(token), pid: 4242, exitCode: 0, signal: null });
   }
-  return { job: h.ledger.getJob(jobId)!, token, branch, sha };
+  return { job: h.ledger.getJobWithBriefing(jobId)!, token, branch, sha };
 }
 
 export function fakeHandle(id: string, prompts: string[], options: {

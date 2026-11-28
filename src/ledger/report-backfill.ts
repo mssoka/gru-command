@@ -145,7 +145,7 @@ function inferredReportKind(job: JobRecord): ReportDeliverable | null {
  * every eligible row reaches the dry run.
  */
 export function planLegacyReportBackfill(
-  ledger: Pick<LedgerApi, 'listLegacyDeliveredJobs' | 'listJobs' | 'latestJobEvent'>,
+  ledger: Pick<LedgerApi, 'listLegacyDeliveredJobs' | 'listJobsWithBriefings' | 'latestJobEvent'>,
   opts: { pageSize?: number } = {},
 ): BackfillPlan {
   // PR identity → jobs carrying that PR, so merge/re-supersede evidence is
@@ -154,7 +154,11 @@ export function planLegacyReportBackfill(
   // carries its target in targetRef, never as its own PR. Legacy rows
   // whose PR number lives only in the job id index separately under the
   // repository basename (no host/owner evidence exists for them).
-  const allJobs = ledger.listJobs();
+  // The one shared read that needs briefing BY DESIGN: an older report's
+  // supersede evidence is its own text, and `inferredReportKind` classifies a
+  // legacy row by its briefing. Explicit, and off the event loop (a one-shot
+  // plan/dry run), so it takes the full read rather than the shared one.
+  const allJobs = ledger.listJobsWithBriefings();
   // `identity#number` → jobs; the number is part of the key so one
   // repository's PR #31 can never answer a lookup for its PR #32.
   const byIdentity = new Map<string, JobRecord[]>();
@@ -310,7 +314,7 @@ export function planLegacyReportBackfill(
  * optional method keeps test doubles that pre-date the cursor contract
  * usable (a page shorter than the limit always terminates the scan). */
 function legacyJobRowid(
-  ledger: Pick<LedgerApi, 'listLegacyDeliveredJobs' | 'listJobs' | 'latestJobEvent'> & { jobRowid?(id: string): number | null },
+  ledger: Pick<LedgerApi, 'listLegacyDeliveredJobs' | 'listJobsWithBriefings' | 'latestJobEvent'> & { jobRowid?(id: string): number | null },
   id: string,
 ): number | null {
   return ledger.jobRowid === undefined ? null : ledger.jobRowid(id);

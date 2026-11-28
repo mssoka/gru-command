@@ -704,7 +704,7 @@ describe('pipeline ledger — evaluation, order and projection', () => {
     // usable.
     const dbFull = new LedgerDb(dir);
     const ledgerFull = new LedgerApi(dbFull.handle, { bus: new EventBus({}) });
-    expect(ledgerFull.getJob('legacy-job')?.briefing).toBe('old brief');
+    expect(ledgerFull.getJobWithBriefing('legacy-job')?.briefing).toBe('old brief');
     enqueue(ledgerFull, 'pipe-new');
     expect(ledgerFull.listPipelineEntries().map((entry) => entry.id)).toEqual(['pipe-new']);
     const applied = dbFull.handle.prepare('SELECT id FROM schema_migrations ORDER BY id').all() as { id: number }[];
