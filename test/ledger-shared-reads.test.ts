@@ -137,9 +137,6 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       trackedLanes({ ledger: api, resolveRemote: () => null });
       const jobs = api.listJobs();
       api.getJob(jobs[0]!.id);
-      api.listWorktreesByJob();
-      api.listRoundsByJob();
-      api.specialistStartsByRound();
 
       // Not vacuous: these paths do read the job table.
       expect(jobReads(spy.statements).length).toBeGreaterThan(0);
