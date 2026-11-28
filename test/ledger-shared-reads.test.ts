@@ -179,6 +179,7 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       title: 'Legacy report lane',
       briefing: 'Deliver the review of the failing lens.',
     });
+    live.api.setJobStatus(legacy.id, 'working');
     live.api.setJobStatus(legacy.id, 'delivered');
     const spy = spyOnSql();
     let plan;
