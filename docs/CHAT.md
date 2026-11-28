@@ -162,6 +162,15 @@ delivery-after-idle on runtimes that don't (the E2 fallback wrapper).
 All chat deliveries share one owner identity (the single user), so the
 adapter-level single-writer queue never fragments the conversation.
 
+A message sent while a turn is live reaches Gru led by
+`[owner message, sent while you were working — reply to it first, then carry on]`,
+so Gru answers it before resuming its own work (roles/gru.md "Owner
+messages come first"). On a runtime that cannot steer, the message waits
+for the live turn to end, and the server logs a `notice` saying so; the
+web view shows that notice under the message, not in the collapsed
+service band. Whatever Gru writes after the message renders in a new
+bubble below it, so a mid-turn answer never lands above its question.
+
 Runtime events map to frames: `turn_start/end` → `turn`,
 `text_delta` → `delta`, `tool_start/end` → `tool` (the server tracks
 call ids so the `end` carries the same tool name). A **fatal runtime
@@ -330,6 +339,9 @@ relaying it. Two mechanisms share one boundary:
   `<data_dir>/chat/awareness.json` advances only after the prompt was
   accepted, so a failed delivery retries the same context. Acked and
   resolved notifications never inject — the human keeps every ack.
+  The owner's own text follows the block, led by
+  `[owner message — reply to this first]`, so it never reads as one more
+  service item; a prompt with no block carries no label.
 - **Wake policy** (`[chat] notify_wake`, CONFIG.md; owner ruling
   2026-09-23): `action-required` (default) starts a Gru turn when a
   machine-attention notification lands, so a critical alert is acted on

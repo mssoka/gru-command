@@ -113,6 +113,12 @@ export interface NoticeFrame {
   readonly seq: number;
 }
 
+/** The notice under an owner message that a runtime unable to steer holds
+ * until Gru's live turn ends. Byte-identical to the web contract's copy,
+ * which renders it beside the message instead of in the service band. */
+export const QUEUED_OWNER_MESSAGE_NOTICE =
+  'Gru is still working on its current turn — your message is queued and Gru will answer it when that turn ends.';
+
 export interface ReplayedUserFrame {
   readonly type: 'user';
   readonly text: string;

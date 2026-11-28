@@ -17,7 +17,13 @@ import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { WebSocket } from 'ws';
 import * as web from '../web/src/lib/protocol.js';
 import { ChatFrameLog } from '../src/chat/frame-log.js';
-import { createChatServer, type ChatServer, type ChatServerOptions } from '../src/chat/server.js';
+import {
+  OWNER_MESSAGE_LABEL,
+  OWNER_MESSAGE_MID_TURN_LABEL,
+  createChatServer,
+  type ChatServer,
+  type ChatServerOptions,
+} from '../src/chat/server.js';
 import { SupervisedSlotStoppedError } from '../src/supervision/supervisor.js';
 import { AWARENESS_WAKE_INSTRUCTION, type AwarenessInjection, type GruAwarenessPort } from '../src/chat/awareness.js';
 import { GruSessionPointer, SESSION_STATE_NAME } from '../src/chat/session-state.js';
@@ -933,13 +939,17 @@ describe('chat server (real sockets, stub Gru)', () => {
     // The steer reached the live session WITHOUT waiting for turn end
     // (the ack precedes delivery — poll for the server-side call).
     await pollUntil(() => harness.handle.calls.length === 2, 'steer delivered');
+    // The steer carries the mid-turn owner label (roles/gru.md "Owner
+    // messages come first"); the idle prompt with no service block does not.
     expect(harness.handle.calls).toEqual([
       { op: 'prompt', text: 'start a long turn', owner: 'chat' },
-      { op: 'steer', text: 'adjust course', owner: 'chat' },
+      { op: 'steer', text: `${OWNER_MESSAGE_MID_TURN_LABEL}\nadjust course`, owner: 'chat' },
     ]);
     const done = nextTurnEnd(client);
     releaseTurn();
     await done;
+    // A native steer reaches the live turn at once: no queued notice.
+    expect(harness.frameLog.history.some((frame) => frame.type === 'notice')).toBe(false);
     await client.close();
     await harness.close();
   });
@@ -963,12 +973,27 @@ describe('chat server (real sockets, stub Gru)', () => {
       'second ack',
     );
     expect(harness.handle.calls).toHaveLength(1);
+    // The held message is announced under it while the first turn still
+    // runs, in the web contract's exact wording (rendered beside the message).
+    const queuedNotice = await client.waitFor(
+      (frame) => frame.type === 'notice',
+      'queued notice',
+    );
+    expect((queuedNotice as web.NoticeFrame).text).toBe(web.QUEUED_OWNER_MESSAGE_NOTICE);
+    expect(harness.handle.calls).toHaveLength(1);
+    const userAt = harness.frameLog.history.findIndex(
+      (frame) => frame.type === 'user' && frame.client_msg_id === 'm2',
+    );
+    const noticeAt = harness.frameLog.history.findIndex((frame) => frame.type === 'notice');
+    expect(userAt).toBeGreaterThan(-1);
+    expect(noticeAt).toBeGreaterThan(userAt);
     releaseTurn();
-    await client.waitForCount(11, 10_000); // auth_ok + two exchanges (ack+turn+delta+delta+turn each)
+    await client.waitForCount(12, 10_000); // auth_ok + two exchanges (ack+turn+delta+delta+turn each) + the notice
     expect(harness.handle.calls).toEqual([
       { op: 'prompt', text: 'first', owner: 'chat' },
-      { op: 'prompt', text: 'second', owner: 'chat' },
+      { op: 'prompt', text: `${OWNER_MESSAGE_MID_TURN_LABEL}\nsecond`, owner: 'chat' },
     ]);
+    expect(client.frames.filter((frame) => frame.type === 'notice')).toHaveLength(1);
     // Two settled turns in order, no interleaving.
     const turnStates = client.frames
       .filter((frame) => frame.type === 'turn')
@@ -3773,8 +3798,10 @@ describe('chat server — Gru awareness (dispatch briefing 2026-09-22)', () => {
       const done = nextTurnEnd(client);
       client.send('where are we', 'm1');
       await done;
+      // The owner's words follow the block under their own label, so Gru
+      // answers them instead of reading them as one more service item.
       expect(harness.handle.calls).toEqual([
-        { op: 'prompt', text: `${injection.text}\n\nwhere are we`, owner: 'chat' },
+        { op: 'prompt', text: `${injection.text}\n\n${OWNER_MESSAGE_LABEL}\nwhere are we`, owner: 'chat' },
       ]);
       expect(commits).toEqual([injection]);
       await client.close();

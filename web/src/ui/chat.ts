@@ -27,7 +27,7 @@ import type {
 } from '../lib/protocol.js';
 import { imageKindFor, type BrowseResult, type UploadedFile } from '../lib/attach-client.js';
 import { COCKPIT_MIN_WIDTH } from '../lib/console-layout.js';
-import { MAX_ATTACHMENTS_PER_MESSAGE } from '../lib/protocol.js';
+import { MAX_ATTACHMENTS_PER_MESSAGE, QUEUED_OWNER_MESSAGE_NOTICE } from '../lib/protocol.js';
 import { isLongReply, resumeReplyText } from '../lib/chat-reply.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { WORKING_FLAVOR_INTERVAL_MS, WorkingFlavorDeck } from '../lib/working-flavor.js';
@@ -971,6 +971,7 @@ export class ChatView {
       // a boundary — closing there split one consecutive service run into
       // two bands (g22/#118).
       this.closeServiceBand();
+      this.splitStreamAtMessage();
       bubble = el('div', 'msg msg--user');
       this.bubbles.set(message.client_msg_id, bubble);
       this.log.append(bubble);
@@ -1121,6 +1122,14 @@ export class ChatView {
           this.pendingControlEchoes.splice(echo, 1);
           break;
         }
+        if (frame.text === QUEUED_OWNER_MESSAGE_NOTICE) {
+          // It explains why a just-sent message has no reply yet, so it sits
+          // under that message, visible — not folded into the service band.
+          this.closeServiceBand();
+          this.log.append(el('div', 'notice-line notice-line--queued', frame.text));
+          this.followContent(live);
+          break;
+        }
         // E7: product notices (wake failures, supervisor restarts, control
         // outcomes) are service machinery — they join the collapsed
         // service band so the conversation stays readable.
@@ -1201,6 +1210,22 @@ export class ChatView {
     this.streamingBody = body;
     this.log.append(bubble);
     return body;
+  }
+
+  /** A new user message while Gru's reply is streaming: finish the bubble
+   * written so far, so the rest of the turn (on Pi, often the answer to that
+   * message) lands below it instead of growing a bubble above it. The turn
+   * itself stays open. */
+  private splitStreamAtMessage(): void {
+    if (!this.streamOpen || this.streamingBubble === null) return;
+    if (this.streamingBody !== null) renderMarkdown(this.streamText, this.streamingBody);
+    if (this.streamText.trim() === '') this.streamingBubble.remove();
+    this.streamingBubble.classList.remove('msg--streaming');
+    this.streamingBubble = null;
+    this.streamingBody = null;
+    this.streamText = '';
+    this.streamSeamBefore = null;
+    this.streamSeamAfter = '';
   }
 
   private closeStream(): void {

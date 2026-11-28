@@ -129,6 +129,12 @@ export interface NoticeFrame {
   readonly seq: number;
 }
 
+/** The server's notice under an owner message held until Gru's live turn
+ * ends (src/chat/frames.ts, byte-identical). It answers "why no reply?", so
+ * the view shows it beside the message, never folded into the service band. */
+export const QUEUED_OWNER_MESSAGE_NOTICE =
+  'Gru is still working on its current turn — your message is queued and Gru will answer it when that turn ends.';
+
 export interface ReplayedUserFrame {
   readonly type: 'user';
   readonly text: string;
