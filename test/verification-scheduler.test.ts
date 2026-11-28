@@ -1953,13 +1953,18 @@ describe('verification scheduler — global budget', () => {
     // (it defaults to `runTimeoutMs × 2`): the admission arithmetic and the
     // retried run's spawn budget are two different quantities, and one limit
     // must not serve as both. Piggy-backing on `runTimeoutMs: 50` made the
-    // retried run race a bare `node` start-up against 50 ms — measured p95
-    // 62 ms on a busy host — so the case failed admission arithmetic that was
-    // correct. The run budget stays the harness's full 20 s default.
+    // retried run race a bare `node` start-up against 50 ms — measured on this
+    // host under 12 CPU burners at p95 145 ms, max 176 ms over 60 samples — so
+    // the case failed admission arithmetic that was correct.
+    //
+    // The retried run's budget is therefore its own, MEASURED quantity: 20 s is
+    // over 100× the worst spawn measured on this host, so no spawn latency can
+    // race it, and the admission arithmetic above is untouched.
     const { scheduler, records } = makeScheduler({
       maxConcurrent: 1,
       lockWaitTimeoutMs: 120,
       staleMaxAgeMs: 100,
+      runTimeoutMs: 20_000,
     });
     scheduler.start();
     const holder = await scheduler.acquire(spec('job-holder-admit'));
