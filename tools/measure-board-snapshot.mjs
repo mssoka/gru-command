@@ -22,7 +22,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { performance } from 'node:perf_hooks';
+import process from 'node:process';
+import { pathToFileURL, URL } from 'node:url';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
