@@ -463,9 +463,11 @@ prompt/tool content, so nothing but the owner should traverse it.
   pathname must be unchanged — device, inode and complete content re-checked
   right before the unlink, so a replacement installed during observation is
   never deleted. Heartbeat age is evidence in the log line, never the proof:
-  a fresh heartbeat does not block a proven-absent reclaim. A live holder is
-  still refused, and two writers are never admitted. The lock is released on
-  graceful shutdown and on handle dispose.
+  a fresh heartbeat does not block a proven-absent reclaim. The proof is
+  local: pid liveness is namespace-scoped, and the one-service-per-instance
+  design assumes one pid namespace per host shares the data dir. A live
+  holder is still refused, and two writers are never admitted. The lock is
+  released on graceful shutdown and on handle dispose.
 - **Hourly rolling backup**: an hourly pass (and one at boot) copies only
   the tracked session files whose content changed since that source's
   last recorded backup into `<data_dir>/sessions/backups/` with an

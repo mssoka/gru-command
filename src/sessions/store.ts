@@ -731,16 +731,16 @@ export class SessionStore {
       text = readFileSync(this.shutdownRecordFile, 'utf-8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
-      return { state: 'corrupt', detail: String(error) };
+      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: ${String(error)}` };
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch (error) {
-      return { state: 'corrupt', detail: String(error) };
+      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: ${String(error)}` };
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { state: 'corrupt', detail: 'record is not an object' };
+      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: record is not an object` };
     }
     const record = parsed as Record<string, unknown>;
     if (record['version'] !== SHUTDOWN_RECORD_VERSION) {
@@ -778,7 +778,7 @@ export class SessionStore {
       typeof record['sessions'] !== 'object' || record['sessions'] === null ||
       !Array.isArray(record['pendingWork'])
     ) {
-      return { state: 'corrupt', detail: 'record is missing its identity or stage progress' };
+      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: record is missing its identity or stage progress` };
     }
     return { state: 'ok', record: parsed as ShutdownRecord };
   }

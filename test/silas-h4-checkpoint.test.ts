@@ -166,6 +166,18 @@ describe('F-H4 distinct SessionStore checkpoint artifact', () => {
     expect(parsed['phase']).toBe('shutdown-checkpoint');
     expect(parsed['pendingWork']).toEqual(pending);
     expect(Object.keys(parsed['sessions'] as Record<string, number>).length).toBeGreaterThanOrEqual(1);
+    // The progress cursor moves through the SAME record: a stage write and the
+    // terminal entry keep the H4 fields (phase, printedAt, pending work and
+    // the last-seen session sizes) exactly as the checkpoint recorded them.
+    store.recordShutdownStage('chat');
+    store.finishShutdownRecord('complete');
+    const afterProgress = JSON.parse(readFileSync(checkpointPath, 'utf-8')) as Record<string, unknown>;
+    expect(afterProgress['phase']).toBe('shutdown-checkpoint');
+    expect(afterProgress['printedAt']).toBe(parsed['printedAt']);
+    expect(afterProgress['pendingWork']).toEqual(pending);
+    expect(afterProgress['sessions']).toEqual(parsed['sessions']);
+    expect(afterProgress['stage']).toBe('chat');
+    expect(afterProgress['terminal']).toMatchObject({ outcome: 'complete', stage: 'chat' });
     // The ORIGINAL final snapshot artifact is untouched by the checkpoint.
     expect(existsSync(join(store.sessionsDir, 'store-state.json'))).toBe(false);
     store.persistSnapshot();

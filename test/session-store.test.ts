@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -365,9 +365,12 @@ describe('SessionStore', () => {
       acquiredAt: fresh,
       heartbeatAt: fresh,
     };
-    writeFileSync(lockFile, JSON.stringify(holder), 'utf-8');
+    const original = JSON.stringify(holder);
+    writeFileSync(lockFile, original, 'utf-8');
+    // Phase 1: a replacement with DIFFERENT content in the same inode is
+    // refused by the content re-check.
     const replacement = JSON.stringify({ ...holder, bootId: 'replacement-installed-during-probe' });
-    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+    const writeProbe = vi.spyOn(process, 'kill').mockImplementation(() => {
       writeFileSync(lockFile, replacement, 'utf-8');
       throw Object.assign(new Error('absent original owner'), { code: 'ESRCH' });
     });
@@ -376,12 +379,29 @@ describe('SessionStore', () => {
       expect(store.isHeld(file)).toBe(false);
       expect(readFileSync(lockFile, 'utf-8')).toBe(replacement);
     } finally {
-      probe.mockRestore();
+      writeProbe.mockRestore();
+    }
+    // Phase 2: a replacement with the SAME bytes installed by rename changes
+    // the pathname's device/inode; only that half of the proof can refuse it.
+    writeFileSync(lockFile, original, 'utf-8');
+    const sameBytesReplacement = join(store.dataDir, 'replacement.lock');
+    writeFileSync(sameBytesReplacement, original, 'utf-8');
+    const renameProbe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      renameSync(sameBytesReplacement, lockFile);
+      throw Object.assign(new Error('absent original owner'), { code: 'ESRCH' });
+    });
+    try {
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      expect(store.isHeld(file)).toBe(false);
+      expect(readFileSync(lockFile, 'utf-8')).toBe(original);
+    } finally {
+      renameProbe.mockRestore();
       store.dispose();
     }
   });
 
-  it('refuses to steal an unreadable lock (loud, never auto-deleted)', () => {    const store = new SessionStore(tmpDataDir());
+  it('refuses to steal an unreadable lock (loud, never auto-deleted)', () => {
+    const store = new SessionStore(tmpDataDir());
     const file = seedSession(store);
     const lockFile = store.lockFileFor(file);
     writeFileSync(lockFile, 'not-json-at-all', 'utf-8');

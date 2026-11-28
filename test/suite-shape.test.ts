@@ -388,7 +388,7 @@ const PINS: Record<string, number> = {
   'runtime-positive-cessation-ownership.test.ts': 6,
   'runtime-spawn-registration.test.ts': 17,
   'service-port-guard.test.ts': 14,
-  'service-shutdown.test.ts': 21,
+  'service-shutdown.test.ts': 26,
   'silas-deterministic-seam.test.ts': 3,
   'session-store.test.ts': 88,
   'shutdown.test.ts': 9,

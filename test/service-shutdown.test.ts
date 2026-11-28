@@ -111,6 +111,7 @@ const shutdownRecordPath = (dataDir: string): string =>
 
 interface DurableShutdownRecord {
   readonly pid: number;
+  readonly stage: string;
   readonly stages: readonly { readonly name: string; readonly at: string }[];
   readonly terminal: { readonly outcome: string; readonly stage: string; readonly at: string } | null;
   readonly reported: { readonly at: string; readonly by_pid: number } | null;
@@ -629,12 +630,19 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(line.level).toBe('warn');
       expect(line.msg).toContain(String(absentPid));
       expect(line.msg).toContain('wave');
-      expect(line.fields).toMatchObject({ predecessor_pid: absentPid, stage: 'wave', started_at: startedAt });
-      // One service event through the ledger, naming both.
+      expect(line.fields).toMatchObject({
+        predecessor_pid: absentPid,
+        predecessor_host: hostname(),
+        local_host: hostname(),
+        stage: 'wave',
+        started_at: startedAt,
+      });
+      // One service event through the ledger, naming the process and the host.
       expect(events).toEqual([{
         kind: UNFINISHED_SHUTDOWN_EVENT,
         payload: {
           pid: absentPid,
+          host: hostname(),
           stage: 'wave',
           started_at: startedAt,
           boot_id: 'predecessor-boot',
@@ -687,6 +695,36 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(logger.lines).toEqual([]);
       expect(events).toEqual([]);
       expect(readShutdownRecord(dataDir).reported).toBeNull();
+      // A record from ANOTHER host cannot be a live local predecessor: it is
+      // reported, and both hosts are named so the pid is never mistaken for a
+      // local one.
+      writeFileSync(recordPath, `${JSON.stringify({
+        version: 1,
+        phase: 'shutdown-checkpoint',
+        pid: process.pid,
+        host: 'other-host.example',
+        bootId: 'foreign-predecessor',
+        printedAt: startedAt,
+        startedAt,
+        stage: 'chat',
+        stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+      const foreignLogger = recordingLogger();
+      const foreignEvents: { kind: string; payload?: unknown }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: foreignLogger, ledger: recordingLedger(foreignEvents) });
+      expect(foreignLogger.lines).toHaveLength(1);
+      expect(foreignLogger.lines[0]?.msg).toContain('other-host.example');
+      expect(foreignLogger.lines[0]?.fields).toMatchObject({
+        predecessor_host: 'other-host.example',
+        local_host: hostname(),
+      });
+      expect(foreignEvents).toEqual([
+        expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT }),
+      ]);
     } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
@@ -734,13 +772,16 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       reportUnfinishedPredecessorShutdown({ store, logger: legacyLogger, ledger: recordingLedger([]) });
       expect(legacyLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
       expect(legacyLogger.lines[0]?.fields).toMatchObject({ state: 'legacy' });
-      // An unparseable record is no predecessor evidence either.
+      // An unparseable record is no predecessor evidence either, and the debug
+      // line names the file an operator must inspect. It is never rewritten.
       writeFileSync(recordPath, 'not-json-at-all', 'utf-8');
       const corruptLogger = recordingLogger();
       const corruptEvents: { kind: string }[] = [];
       reportUnfinishedPredecessorShutdown({ store, logger: corruptLogger, ledger: recordingLedger(corruptEvents) });
       expect(corruptLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
       expect(corruptLogger.lines[0]?.fields).toMatchObject({ state: 'corrupt' });
+      expect(String(corruptLogger.lines[0]?.fields?.['detail'])).toContain(recordPath);
+      expect(readFileSync(recordPath, 'utf-8')).toBe('not-json-at-all');
       expect(corruptEvents).toEqual([]);
       // First boot: the absent case.
       rmSync(recordPath);
@@ -748,6 +789,171 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       reportUnfinishedPredecessorShutdown({ store, logger: missingLogger, ledger: recordingLedger([]) });
       expect(missingLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
       expect(missingLogger.lines[0]?.fields).toMatchObject({ state: 'missing' });
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a failed durable service-event append leaves the record unmarked so a later boot retries the event', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 2_000_000_000,
+      host: hostname(),
+      bootId: 'predecessor-boot',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'wave',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    try {
+      const logger = recordingLogger();
+      const failingLedger = {
+        appendCustomEvent: () => { throw new Error('ledger closed'); },
+      } as unknown as Pick<LedgerApi, 'appendCustomEvent'>;
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: failingLedger });
+      expect(logger.lines.map((line) => line.level)).toEqual(['warn', 'error']);
+      expect(logger.lines[1]?.msg).toContain('leaving the record unmarked');
+      // The durable event is the record of record: without it the report is
+      // unfinished, so the marker is absent and a later boot reports again.
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
+      const retryLogger = recordingLogger();
+      const retryEvents: { kind: string; payload?: unknown }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: retryLogger, ledger: recordingLedger(retryEvents) });
+      expect(retryLogger.lines).toHaveLength(1);
+      expect(retryEvents).toHaveLength(1);
+      expect(readShutdownRecord(dataDir).reported).toMatchObject({ by_pid: process.pid });
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a marker that cannot be written is logged and never throws into the boot', () => {
+    const dataDir = tempDataDir();
+    const real = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 2_000_000_000,
+      host: hostname(),
+      bootId: 'predecessor-boot',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'wave',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    const read = real.readShutdownRecord();
+    expect(read.state).toBe('ok');
+    const store = {
+      readShutdownRecord: () => read,
+      markShutdownRecordReported: () => { throw new Error('sessions dir is read-only'); },
+    } as unknown as Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported'>;
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      expect(() => reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) }))
+        .not.toThrow();
+      expect(logger.lines.map((line) => line.level)).toEqual(['warn', 'error']);
+      expect(logger.lines[1]?.msg).toContain('could not be marked reported');
+      expect(events).toHaveLength(1);
+    } finally {
+      real.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a failing stage record is logged and never stops the shutdown or skips a later stage', async () => {
+    const order: string[] = [];
+    const state: ServiceShutdownState = {
+      store: {
+        recordShutdownStage: (stage: string) => {
+          if (stage === 'board') throw new Error('sessions dir is full');
+        },
+        finishShutdownRecord: (outcome: string) => { order.push(`record.terminal:${outcome}`); },
+        dispose: (): void => { order.push('store.dispose'); },
+        persistSnapshot: (): void => { order.push('store.snapshot'); },
+      } as unknown as SessionStore,
+      board: { dispose: async () => { order.push('board.dispose'); } } as unknown as NonNullable<ServiceShutdownState['board']>,
+      pipeline: { dispose: () => { order.push('pipeline.dispose'); } } as unknown as NonNullable<ServiceShutdownState['pipeline']>,
+      handle: fakeHandle(order),
+    };
+    const run = runShutdown(state);
+    await run.exited;
+    expect(run.exits).toEqual([0]);
+    expect(run.lines.filter((line) => line.msg === 'shutdown stage record failed').map((line) => line.fields?.['stage']))
+      .toEqual(['board']);
+    expect(order).toEqual([
+      'board.dispose',
+      'pipeline.dispose',
+      'store.dispose',
+      'store.snapshot',
+      'handle.stop',
+      'record.terminal:complete',
+    ]);
+  });
+
+  it('a failing terminal write never keeps a forced exit from happening', async () => {
+    vi.useFakeTimers();
+    try {
+      const state: ServiceShutdownState = {
+        store: {
+          recordShutdownStage: (): void => {},
+          finishShutdownRecord: (): void => { throw new Error('shutdown record file vanished'); },
+          dispose: (): void => {},
+          persistSnapshot: (): void => {},
+        } as unknown as SessionStore,
+        wave: { shutdown: () => new Promise<void>(() => {}) } as unknown as WaveRunner,
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_FORCE_EXIT_MS);
+      expect(run.exits).toEqual([1]);
+      expect(run.lines.some((line) => line.msg === 'shutdown timeout — forcing exit')).toBe(true);
+      expect(run.lines.filter((line) => line.msg === 'shutdown record terminal write failed').map((line) => line.fields?.['outcome']))
+        .toEqual(['forced']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a failed teardown records the failed terminal entry, and the next boot stays silent about it', async () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    try {
+      const state: ServiceShutdownState = {
+        store,
+        handle: { stop: async () => { throw new Error('handle teardown refused'); } } as unknown as ServiceHandle,
+      };
+      const run = runShutdown(state);
+      await run.exited;
+      expect(run.exits).toEqual([1]);
+      expect(run.lines.some((line) => line.msg === 'shutdown failed')).toBe(true);
+      const record = readShutdownRecord(dataDir);
+      expect(record.stage).toBe('handle');
+      expect(record.terminal).toMatchObject({ outcome: 'failed', stage: 'handle' });
+      // A 'failed' outcome is terminal: the next boot does not blame this
+      // process for a shutdown it completed through its own seam.
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toEqual([]);
+      expect(events).toEqual([]);
     } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });

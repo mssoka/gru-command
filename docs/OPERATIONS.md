@@ -223,15 +223,19 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
 - **Shutdown record** — `sessions/store-shutdown-checkpoint.json` names the
   process that began a shutdown, every teardown stage it entered, and the
   terminal entry its own seam wrote (`complete`, `failed` or a forced exit).
-  A record with no terminal entry means the process did not finish its
-  shutdown: it was ended from outside that seam (SIGKILL, OOM, the OS service
-  manager, a fatal handler that exits before it) or is still shutting down.
-  When the recorded pid is positively gone the next boot says so in one log
-  line and one `service.shutdown-unfinished` service event naming the
-  predecessor's pid and its last recorded stage, then marks the record
-  reported so one predecessor is never blamed twice. A live pid belongs to a
-  shutdown still in progress and is left alone; an absent, earlier-release or
-  unparseable record is logged at debug only and never auto-reported.
+  A record with no terminal entry means that process did not finish its
+  shutdown through its own seam — it was killed outright (SIGKILL, OOM, a
+  forced stop), a fatal handler exited before it, or it is still shutting down
+  (a normal service-manager `SIGTERM` goes through the seam and does write
+  one). When the recorded pid is positively gone, or the record names another
+  host, the next boot says so in one log line and one
+  `service.shutdown-unfinished` service event naming the predecessor's pid,
+  host and last recorded stage, then marks the record reported so one
+  predecessor is never blamed twice. A live pid belongs to a shutdown still in
+  progress and is left alone; an absent, earlier-release or unparseable (this
+  release's) record is logged at debug only and never auto-reported. A boot
+  whose durable event cannot be recorded leaves the record unmarked, so a
+  later boot retries it.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.

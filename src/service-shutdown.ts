@@ -194,7 +194,8 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   }
   const record = read.record;
   if (record.terminal !== null || record.reported !== null) return;
-  if (record.host === hostname()) {
+  const localHost = hostname();
+  if (record.host === localHost) {
     try {
       process.kill(record.pid, 0);
       // Alive (or EPERM): a shutdown still in progress, not a predecessor.
@@ -204,8 +205,10 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     }
   }
   const stage = record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage;
-  logger.warn(`predecessor shutdown did not finish — pid ${String(record.pid)}, last stage ${stage}`, {
+  logger.warn(`predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`, {
     predecessor_pid: record.pid,
+    predecessor_host: record.host,
+    local_host: localHost,
     stage,
     started_at: record.startedAt,
     predecessor_boot_id: record.bootId,
@@ -215,13 +218,20 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       kind: UNFINISHED_SHUTDOWN_EVENT,
       payload: {
         pid: record.pid,
+        host: record.host,
         stage,
         started_at: record.startedAt,
         boot_id: record.bootId,
       },
     });
   } catch (error) {
-    logger.error('unfinished-shutdown service event could not be recorded', { error: String(error) });
+    // The durable event is the record of record (amendment #1): without it the
+    // report is unfinished, so the marker is NOT written and a later boot
+    // reports again. The log line above already names this failure's subject.
+    logger.error('unfinished-shutdown service event could not be recorded — leaving the record unmarked', {
+      error: String(error),
+    });
+    return;
   }
   try {
     store.markShutdownRecordReported(process.pid, record);
