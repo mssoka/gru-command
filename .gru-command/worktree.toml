@@ -1971,3 +1971,19 @@ gc-shutdown-heavy = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run -
 gc-shutdown-static = "npm run lint && npm run typecheck && npm run build"
 gc-shutdown-full = "npm test"
 gc-shutdown-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b; prep=_bmad-output/gate-prep; mkdir -p "$prep"; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc-shutdown-red.XXXXXX"); git archive "$base" -o "$d/base.tar"; tar -xf "$d/base.tar" -C "$d"; rm -f "$d/base.tar"; git show HEAD:test/session-store.test.ts > "$d/test/session-store.test.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-shutdown-red base=%s head=%s dir=%s\n" "$base" "$(git rev-parse HEAD)" "$d" > "$prep/gc-shutdown-red.last-snapshot.txt"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; set +e; npx vitest run --reporter=json --outputFile="$d/results.json" test/session-store.test.ts -t "reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent"; a=$?; set -e; echo "gc-shutdown-red vitest exit=$a EXPECTED-NONZERO: the base refuses a fresh-heartbeat lock with an absent owner"; if [ "$a" -eq 0 ]; then echo "FAILS-BEFORE CLAIM BROKEN: the fresh-heartbeat reclaim passed against the base"; exit 2; fi; node "$root/tools/assert-named-red-baseline.mjs" gc-shutdown-red "$d/results.json" "SessionStore reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent, on the first attempt" || exit 2; echo "EXPECTED-NONZERO: the named case REDs by assertion against the base"; exit 1'
+
+# The same phases `npm test` runs, sharded exactly as .github/workflows/ci.yml
+# does: the monolithic `npm test` exceeds the verify scheduler's 30-minute
+# per-run deadline on this host, so the evidence for "npm test is green" is
+# its parts — the static chain above, the fast phase in 3 shards, the heavy
+# phase in 6, and the web unit suite.
+gc-shutdown-fast-1 = "npm run test:backend -- --shard=1/3"
+gc-shutdown-fast-2 = "npm run test:backend -- --shard=2/3"
+gc-shutdown-fast-3 = "npm run test:backend -- --shard=3/3"
+gc-shutdown-heavy-1 = "npm run test:backend:heavy -- --shard=1/6"
+gc-shutdown-heavy-2 = "npm run test:backend:heavy -- --shard=2/6"
+gc-shutdown-heavy-3 = "npm run test:backend:heavy -- --shard=3/6"
+gc-shutdown-heavy-4 = "npm run test:backend:heavy -- --shard=4/6"
+gc-shutdown-heavy-5 = "npm run test:backend:heavy -- --shard=5/6"
+gc-shutdown-heavy-6 = "npm run test:backend:heavy -- --shard=6/6"
+gc-shutdown-web = "npm run test:web"
