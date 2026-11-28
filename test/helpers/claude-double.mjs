@@ -111,6 +111,8 @@
  *   CLAUDE_DOUBLE_EXIT_MARKER=<file> append this CLI's exit time (epoch ms)
  *   CLAUDE_DOUBLE_EXIT_AFTER_RESULT=1 exit after the turn's own result even
  *                               when stdin is kept open (a directive turn)
+ *   CLAUDE_DOUBLE_EXIT_ON_TERM_MS=<ms> exit this long after a background-stop
+ *                               SIGTERM (just before the stop grace deadline)
  * The invocation record's `backgroundTasks` is CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
  * as the real CLI resolves it (probed on 2.1.306): the --settings env, then the
  * cwd's .claude/settings.local.json and .claude/settings.json env, then the
@@ -192,7 +194,7 @@ const launch = () => {
   run().then(() => {
     // A CLI that exits after its result even though a directive keeps stdin
     // open (the #597 held-pipe directive boundary); frames get one flush tick.
-    if (process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] === '1') setTimeout(() => process.exit(0), 20);
+    if (process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] === '1') setTimer(() => process.exit(0), 20);
   }).catch((error) => { process.stderr.write(`double failure: ${String(error)}\n`); process.exit(2); });
 };
 process.stdin.on('data', (chunk) => {
@@ -582,7 +584,9 @@ async function emitBackgroundTurn(ms) {
       if (marker) appendFileSync(marker, `${description}\n`, 'utf8');
       out({ type: 'system', subtype: 'task_updated', task_id: task.task_id, patch: { status: 'killed' }, session_id: sessionId });
       tasksChanged([]);
-      process.exit(143);
+      const exitDelayMs = Number(process.env['CLAUDE_DOUBLE_EXIT_ON_TERM_MS'] ?? '0');
+      if (exitDelayMs > 0) setTimer(() => process.exit(143), exitDelayMs);
+      else process.exit(143);
     });
   }
   await emitTextTurn('started it');

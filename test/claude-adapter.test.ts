@@ -110,6 +110,7 @@ const DOUBLE_ENV_KEYS = [
   'CLAUDE_DOUBLE_HOLD_FILE',
   'CLAUDE_DOUBLE_EXIT_MARKER',
   'CLAUDE_DOUBLE_EXIT_AFTER_RESULT',
+  'CLAUDE_DOUBLE_EXIT_ON_TERM_MS',
 ] as const;
 
 const cleanupDirs: string[] = [];
@@ -6348,43 +6349,24 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   });
 
-  it('a CLI that exits as the SIGKILL deadline matures is never reported as a forced kill', async () => {
-    // The stop timer and the exit are due together: the timer runs first, but
-    // its re-check waits one turn so the pending exit lands. A synthetic child
-    // makes that ordering deterministic.
-    const signals: string[] = [];
-    const stdout = new PassThrough();
-    const child = Object.assign(new EventEmitter(), {
-      pid: 4242, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
-      stdin: new PassThrough(), stdout, stderr: new PassThrough(),
-      kill: (signal: string) => {
-        signals.push(signal);
-        if (signal === 'SIGTERM') {
-          // Registered under the same 30 ms deadline as the SIGKILL escalation.
-          setImmediate(() => {
-            setTimeout(() => { child.exitCode = 143; child.signalCode = null; child.emit('exit', 143, null); }, 30);
-          });
-        }
-        return true;
-      },
-    }) as unknown as ChildProcess;
-    const spawnProcess = ((_binary: string, args: readonly string[]) => {
-      const sessionId = args[args.indexOf('--session-id') + 1]!;
-      const frame = (value: Record<string, unknown>): void => { stdout.write(`${JSON.stringify(value)}\n`); };
-      setImmediate(() => {
-        frame({ type: 'system', subtype: 'init', session_id: sessionId });
-        frame({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId, tasks: [{ task_id: 't1', run_id: 'r1', task_type: 'local_bash', description: 'npm run dev' }] });
-        frame({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'started it' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
-        frame({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'started it', usage: { input_tokens: 1, output_tokens: 1 } });
-      });
-      return child;
-    }) as unknown as typeof spawn;
-    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 30\n', killGraceMs: 5, backgroundStopGraceMs: 30, spawnProcess });
+  it('a CLI that exits just before the stop deadline is never reported as a forced kill (5 runs)', async () => {
+    // The double exits 30 ms after SIGTERM, before the 40 ms SIGKILL deadline:
+    // its exit clears the escalation, so the next prompt carries the ordinary
+    // stop notice, never the forced-kill wording.
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 300\n', killGraceMs: 20, backgroundStopGraceMs: 40 });
+    const stopped = join(fx.home, 'stopped.txt');
+    process.env['CLAUDE_DOUBLE_BACKGROUND_STOPPED'] = stopped;
+    process.env['CLAUDE_DOUBLE_EXIT_ON_TERM_MS'] = '30';
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
     try {
-      expect(await settledWithin(handle.prompt('start the server'), 10_000)).toBe(true);
-      expect(signals).toEqual(['SIGTERM']);
-      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+      for (let round = 0; round < 5; round += 1) {
+        await handle.prompt('background:60000 start the server');
+        expect(readFileSync(stopped, 'utf-8').trim().split('\n'), `round ${round}`).toHaveLength(round + 1);
+        expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg)), `round ${round}`).toBe(false);
+        await handle.prompt('answer plainly');
+        expect(doubleInvocations(fx).at(-1)!.prompt, `round ${round}`)
+          .toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 300)}\n\nanswer plainly`);
+      }
     } finally {
       await handle.dispose();
     }
@@ -6405,7 +6387,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
       setImmediate(() => {
         write({ type: 'system', subtype: 'init', session_id: sessionId });
         write({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'held reply' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
-        child.exitCode = 0;
+        Object.assign(child, { exitCode: 0, signalCode: null });
         child.emit('exit', 0, null);
         // Past the adapter's exit handler, still before its 1 s grace: the
         // result lands in a paused stream and stays buffered at the edge.
@@ -6421,7 +6403,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     const events = collect(handle);
     try {
       expect(await settledWithin(handle.prompt('answer plainly'), 10_000)).toBe(true);
-      expect(deltas(events, 'text_delta').join('')).toContain('held reply');
+      expect(deltas(events, 'text_delta').join('')).toBe('held reply');
       expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
       expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
       expect(events.some((event) => event.type === 'error')).toBe(false);
