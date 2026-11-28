@@ -9,7 +9,6 @@ import type {
   DecisionRecord,
   DirectiveRequestRecord,
   EventRecord,
-  JobRecord,
   JobStatus,
   JobSummary,
   LedgerApi,
