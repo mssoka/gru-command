@@ -1726,9 +1726,9 @@ export class LedgerApi {
 
   /** The specialist-start journal of EVERY round, grouped by round id — one
    * indexed read (`idx_events_kind`) instead of one per round. Each round
-   * keeps its own bound of the newest {@link ROUND_SPECIALIST_START_LIMIT}
-   * rows in `seq` order, exactly as {@link listRoundSpecialistStarts} reads
-   * one round. */
+   * keeps its own bound of the first {@link ROUND_SPECIALIST_START_LIMIT} rows
+   * in `seq` order, exactly as {@link listRoundSpecialistStarts} reads one
+   * round. */
   specialistStartsByRound(): ReadonlyMap<string, readonly EventRecord[]> {
     const rows = this.db.prepare(
       "SELECT * FROM events WHERE kind = 'round.specialist-started' ORDER BY seq ASC",

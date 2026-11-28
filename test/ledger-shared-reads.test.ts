@@ -38,6 +38,7 @@ afterAll(() => {
 });
 
 interface Fixture {
+  readonly dataDir: string;
   readonly api: LedgerApi;
   readonly engine: BoardEngine;
 }
@@ -106,7 +107,7 @@ function boot(roundsPerJob: number, lanesPerJob: number): Fixture {
   seed(dir, roundsPerJob, lanesPerJob);
   const bus = new EventBus();
   const api = new LedgerApi(ledgerDb.handle, { bus });
-  return { api, engine: new BoardEngine({ ledger: api, bus }) };
+  return { dataDir: dir, api, engine: new BoardEngine({ ledger: api, bus }) };
 }
 
 function jobCount(snapshot: BoardSnapshot): number {
@@ -163,6 +164,27 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
     } finally {
       spy.restore();
     }
+  });
+
+  it('the shared projection is every jobs column but the briefing — a new column cannot silently drop out', () => {
+    const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
+    let schema: string[];
+    try {
+      schema = (db.prepare('PRAGMA table_info(jobs)').all() as { name: string }[]).map((column) => column.name);
+    } finally {
+      db.close();
+    }
+    const spy = spyOnSql();
+    try {
+      live.api.listJobs();
+    } finally {
+      spy.restore();
+    }
+    const projection = jobReads(spy.statements)[0];
+    expect(projection).toBeDefined();
+    const columns = /^SELECT (.+) FROM jobs/u.exec(projection!)![1]!.split(',').map((column) => column.trim());
+    expect(columns).not.toContain('briefing');
+    expect([...columns].sort()).toEqual(schema.filter((column) => column !== 'briefing').sort());
   });
 
   it('the legacy report backfill still receives the briefing it classifies by', () => {
