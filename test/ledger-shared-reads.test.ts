@@ -9,7 +9,7 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { planLegacyReportBackfill } from '../src/ledger/report-backfill.js';
-import { briefingReads, jobReads, spyOnSql, type SqlSpy } from './helpers/sql-spy.js';
+import { briefingReads, jobReads, spyOnSql, type SpiedStatement, type SqlSpy } from './helpers/sql-spy.js';
 
 /**
  * The shared job reads, at the live ledger's shape (docs/EVENT-LOOP-STALLS.md).
@@ -114,11 +114,11 @@ function jobCount(snapshot: BoardSnapshot): number {
   return snapshot.repos.reduce((total, repo) => total + repo.jobs.length, 0);
 }
 
-/** One measured pass: the statements it issued, and the snapshot it built. */
-function measure(spy: SqlSpy, read: () => BoardSnapshot): { readonly statements: number; readonly sql: readonly string[] } {
+/** One measured pass: every statement it issued, in order. */
+function measure(spy: SqlSpy, read: () => BoardSnapshot): readonly SpiedStatement[] {
   spy.clear();
   read();
-  return { statements: spy.statements.length, sql: spy.statements.map((statement) => statement.sql) };
+  return [...spy.statements];
 }
 
 describe('shared job reads — the briefing never reaches the event loop', () => {
@@ -239,8 +239,8 @@ describe('a board snapshot over the live shape is bounded', () => {
       // number must NOT move when each of the 1 157 jobs gains four more rounds
       // and four more lanes — that is the per-job listRounds/listWorktrees
       // fan-out (3 561 statements a snapshot on the base commit) staying gone.
-      expect(one.statements).toBe(37);
-      expect(five.statements).toBe(one.statements);
+      expect(one).toHaveLength(37);
+      expect(five).toHaveLength(one.length);
       expect(briefingReads(spy.statements)).toEqual([]);
     } finally {
       spy.restore();
@@ -256,8 +256,8 @@ describe('a board snapshot over the live shape is bounded', () => {
       // evidence reads (implementer, obligations, decisions, directives,
       // latest events) remain one small indexed read each — ≤ 6 per job on
       // this fixture, and never a briefing read.
-      expect(cold.statements).toBeLessThanOrEqual(6 * JOB_COUNT + 40);
-      expect(briefingReads(cold.sql)).toEqual([]);
+      expect(cold.length).toBeLessThanOrEqual(6 * JOB_COUNT + 40);
+      expect(briefingReads(cold)).toEqual([]);
     } finally {
       spy.restore();
     }
