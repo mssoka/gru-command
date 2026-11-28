@@ -79,6 +79,7 @@ export type BriefingReviewLedger = Pick<
   | 'listEventsAfter'
   | 'latestEventByPayloadField'
   | 'getJob'
+  | 'getJobWithBriefing'
   | 'appendCustomEvent'
   | 'findReportObligation'
   | 'settleObligation'

@@ -70,7 +70,7 @@ export interface DirectiveRoutingDeps {
   readonly registry: DirectiveRegistry;
   readonly ledger: Pick<
     LedgerApi,
-    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getAgent' | 'latestJobEvent'
+    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getJobWithBriefing' | 'getAgent' | 'latestJobEvent'
   >;
   readonly worktrees: WorktreePort;
   /** Book of Lessons injection: pointer lines only, never chapter bodies. */

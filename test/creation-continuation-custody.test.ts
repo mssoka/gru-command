@@ -103,7 +103,7 @@ describe('retained-creation continuation custody', () => {
     await vi.waitFor(() => { expect(settlements(h, jobId)).toHaveLength(1); });
     const inspection = await h.worktrees.inspectRetainedJobCreation({ repoPath: h.repo.path, jobId });
     expect(inspection.producerSettlementSeq).toBe(settlements(h, jobId)[0]!.seq);
-    const api = await httpHarness({ ...h, job: h.ledger.getJob(jobId)!, inspection });
+    const api = await httpHarness({ ...h, job: h.ledger.getJobWithBriefing(jobId)!, inspection });
     expect((await request(api.base, 'POST', { job_id: jobId, request_id: 'late-close' })).status).toBe(202);
     await waitForState(api.base, jobId, 'late-close', 'delivered');
     expect(settlements(h, jobId)).toHaveLength(1);

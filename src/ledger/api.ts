@@ -8792,7 +8792,7 @@ export class LedgerApi {
       // stamp + obligation + report.backfilled + optional supersede commit
       // together), so a replayed stale plan is a true no-op — no duplicate
       // audit event, no second obligation.
-      if (this.latestJobEvent(job.id, REPORT_BACKFILL_EVENT) !== null) return { job, applied: false };
+      if (this.latestJobEvent(job.id, REPORT_BACKFILL_EVENT) !== null) return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false };
       // The plan was computed on a changed row: a PR link or an explicit
       // deliverable stamp (another actor got there first) means this is no
       // longer a legacy row — never stamp over live truth with a stale plan.

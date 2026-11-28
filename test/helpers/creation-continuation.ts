@@ -281,7 +281,7 @@ export async function restartService(h: RetainedFixture, running: ContinuationHa
   const bus = new EventBus();
   const ledger = new LedgerApi(db.handle, { bus });
   const worktrees = fixtureManager(ledger, h.root, h.preserveRoot, h.managerOptions);
-  const job = ledger.getJob(h.job.id);
+  const job = ledger.getJobWithBriefing(h.job.id);
   if (job === null) throw new Error(`job "${h.job.id}" is missing from the reopened ledger ${db.dbPath}`);
   const fixture: RetainedFixture = { ...h, bus, db, ledger, worktrees, job };
   return { fixture, api: await httpHarness(fixture, options) };
