@@ -17,6 +17,7 @@ import {
 import type { WriteStream } from 'node:fs';
 import { lstat, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import type { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import type { GruCommandConfig, Role } from '../config.js';
 import { repositoryGitEnv } from '../git-env.js';
@@ -147,6 +148,11 @@ const DEFAULT_BACKGROUND_STOP_GRACE_MS = 10_000;
  * so its streams are destroyed and the close path finishes the turn instead.
  * The grace lets the last frames the CLI wrote reach the parser. */
 const CLAUDE_EXIT_SETTLE_GRACE_MS = 1_000;
+/** Absolute cap on draining an ordinary turn's still-arriving stdio after its
+ * CLI exits (#597 amendment M1): each arrival extends the settle by the grace,
+ * never past this from the exit, so a still-delivering pipe is never torn down
+ * at the grace edge and no turn outlives its CLI without bound. */
+const CLAUDE_EXIT_DRAIN_CAP_MS = 5_000;
 /** Cap on the stderr tail kept for turn-failure error messages. */
 const STDERR_TAIL_BYTES = 8_192;
 /** Timeout for the one-shot binary availability probe at spawn. */
@@ -1948,9 +1954,10 @@ export class ClaudeCodeHandle implements AgentHandle {
       }
       this.trackVerificationChild(child);
       this.live = child;
-      child.stdout?.on('data', (chunk: Buffer) => parser.push(chunk));
+      child.stdout?.on('data', (chunk: Buffer) => { parser.push(chunk); noteExitData(); });
       child.stderr?.on('data', (chunk: Buffer) => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
+        noteExitData();
       });
       // A CLI that died before it could read its prompt closes stdin under the
       // frame write (EPIPE). That is the child's failure, reported below by its
@@ -2260,6 +2267,9 @@ export class ClaudeCodeHandle implements AgentHandle {
       let waitTimer: ReturnType<typeof setTimeout> | null = null;
       /** Armed when the CLI exits, so its open pipes cannot hold the turn. */
       let exitTimer: ReturnType<typeof setTimeout> | null = null;
+      /** When the ordinary turn's CLI exited, and the last stdio arrival. */
+      let exitedAt: number | null = null;
+      let lastDataAt = 0;
       /** The background stop's SIGKILL escalation, cleared when the CLI exits. */
       let backgroundEscalation: ReturnType<typeof setTimeout> | null = null;
       /** The one finish path has begun; an exit-settle and a close settle meet here. */
@@ -2594,9 +2604,10 @@ export class ClaudeCodeHandle implements AgentHandle {
       this.live = child;
       if (turn === null) this.backgroundWait = wait;
 
-      child.stdout?.on('data', (chunk: Buffer) => parser.push(chunk));
+      child.stdout?.on('data', (chunk: Buffer) => { parser.push(chunk); noteExitData(); });
       child.stderr?.on('data', (chunk: Buffer) => {
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
+        noteExitData();
       });
       // A CLI that died before it could read its prompt closes stdin under the
       // frame write (EPIPE). The turn settles from the child's own 'error'/
@@ -2630,6 +2641,64 @@ export class ClaudeCodeHandle implements AgentHandle {
         keepNotice();
         transcript.end(() => settle(new Error(failure)));
       });
+      /** Pull what the stdio streams already hold into the parser. A stream
+       * paused at the exit edge keeps its bytes buffered; reading them here is
+       * what stops the teardown from dropping a written result (#597 M1). */
+      const drainStdio = (): void => {
+        const drain = (stream: Readable | null, take: (chunk: Buffer | string) => void): void => {
+          if (stream === null) return;
+          stream.pause();
+          for (;;) {
+            const chunk = stream.read() as Buffer | string | null;
+            if (chunk === null) break;
+            take(chunk);
+            lastDataAt = performance.now();
+          }
+          stream.resume();
+        };
+        drain(child.stdout, (chunk) => parser.push(chunk));
+        drain(child.stderr, (chunk) => {
+          stderrTail = (stderrTail + chunk.toString()).slice(-STDERR_TAIL_BYTES);
+        });
+      };
+      /** Arm the one exit-settle. Timers run before poll: the timer only
+       * schedules an immediate, which lets queued data callbacks land and then
+       * drains what is buffered. A pipe still delivering inside the quiet grace
+       * keeps the turn open; CLAUDE_EXIT_DRAIN_CAP_MS bounds that from the exit
+       * when nothing (or too much) is arriving. */
+      const scheduleExitSettle = (): void => {
+        if (exitedAt === null || settled || completing) return;
+        const exited = exitedAt;
+        const delay = Math.max(0, Math.min(CLAUDE_EXIT_SETTLE_GRACE_MS, exited + CLAUDE_EXIT_DRAIN_CAP_MS - performance.now()));
+        if (exitTimer !== null) clearTimeout(exitTimer);
+        exitTimer = setTimeout(() => {
+          exitTimer = null;
+          if (settled || completing) return;
+          const firedAt = performance.now();
+          setImmediate(() => {
+            if (settled || completing) return;
+            drainStdio();
+            if (lastDataAt > firedAt && performance.now() < exited + CLAUDE_EXIT_DRAIN_CAP_MS) {
+              scheduleExitSettle();
+              return;
+            }
+            // Node's close waits for every stdio stream, and a descendant can
+            // hold one open forever (#597). The CLI itself has exited: destroy
+            // its streams and finish through the close path with what it sent.
+            for (const stream of [child.stdin, child.stdout, child.stderr]) {
+              try { stream?.destroy(); } catch { /* already closed */ }
+            }
+            finishFromProcessEnd(code, signal);
+          });
+        }, delay);
+        exitTimer.unref();
+      };
+      /** A post-exit stdio arrival extends the settle by one quiet grace. */
+      const noteExitData = (): void => {
+        if (exitedAt === null || settled || completing) return;
+        lastDataAt = performance.now();
+        scheduleExitSettle();
+      };
       // The one finish path, shared by the child's close and by an ordinary
       // turn's exit-settle: the parser's tail, the settings, the flushed
       // transcript and the directive steps all complete before finishTurn.
@@ -2655,19 +2724,10 @@ export class ClaudeCodeHandle implements AgentHandle {
         // can word the stop notice as a forced kill.
         if (turn !== null) return;
         if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
-        if (settled || exitTimer !== null || completing) return;
-        exitTimer = setTimeout(() => {
-          exitTimer = null;
-          if (settled || completing) return;
-          // Node's close waits for every stdio stream, and a descendant can
-          // hold one open forever (#597). The CLI itself has exited: destroy
-          // its streams and finish through the close path with what it sent.
-          for (const stream of [child.stdin, child.stdout, child.stderr]) {
-            try { stream?.destroy(); } catch { /* already closed */ }
-          }
-          finishFromProcessEnd(code, signal);
-        }, CLAUDE_EXIT_SETTLE_GRACE_MS);
-        exitTimer.unref();
+        if (settled || exitedAt !== null || completing) return;
+        exitedAt = performance.now();
+        lastDataAt = exitedAt;
+        scheduleExitSettle();
       });
       const finishTurn = (code: number | null, signal: NodeJS.Signals | null): void => {
         // The board label clears before the turn's terminal events: an event
