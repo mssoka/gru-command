@@ -141,6 +141,12 @@ const DEFAULT_KILL_GRACE_MS = 2_000;
  * tasks: on SIGTERM it stops them itself (probed on Claude Code 2.1.307), but
  * a SIGKILL would leave them running. */
 const DEFAULT_BACKGROUND_STOP_GRACE_MS = 10_000;
+/** Grace between an ordinary turn's CLI exiting and the turn finishing (#597).
+ * Node's `close` waits for every stdio stream, so a descendant holding stdout
+ * or stderr open keeps the close from ever arriving; the CLI is already gone,
+ * so its streams are destroyed and the close path finishes the turn instead.
+ * The grace lets the last frames the CLI wrote reach the parser. */
+const CLAUDE_EXIT_SETTLE_GRACE_MS = 1_000;
 /** Cap on the stderr tail kept for turn-failure error messages. */
 const STDERR_TAIL_BYTES = 8_192;
 /** Timeout for the one-shot binary availability probe at spawn. */
@@ -2252,6 +2258,12 @@ export class ClaudeCodeHandle implements AgentHandle {
       // The CLI has closed: its terminal events follow, after the board label.
       let ended = false;
       let waitTimer: ReturnType<typeof setTimeout> | null = null;
+      /** Armed when the CLI exits, so its open pipes cannot hold the turn. */
+      let exitTimer: ReturnType<typeof setTimeout> | null = null;
+      /** The background stop's SIGKILL escalation, cleared when the CLI exits. */
+      let backgroundEscalation: ReturnType<typeof setTimeout> | null = null;
+      /** The one finish path has begun; an exit-settle and a close settle meet here. */
+      let completing = false;
       let resolveTurnSettled: () => void = () => {};
       const turnSettled = new Promise<void>((resolveSettled) => { resolveTurnSettled = resolveSettled; });
       // The board shows what a replied turn still waits on.
@@ -2279,15 +2291,18 @@ export class ClaudeCodeHandle implements AgentHandle {
         // CLI cannot stop its tasks, so the minion is told they may run on.
         const target = child;
         const stoppedTasks = tasks;
-        const escalation = setTimeout(() => {
+        backgroundEscalation = setTimeout(() => {
+          backgroundEscalation = null;
           this.log('warn', 'a claude CLI waiting on background work ignored SIGTERM and was killed; that work may still be running', {
             session_id: params.sessionId, reason, tasks: stoppedTasks,
           });
           if (stoppedTasks.length > 0) this.backgroundNotice = backgroundStopNotice(stoppedTasks, reason, waitMs, true);
           try { target.kill('SIGKILL'); } catch { /* already gone */ }
         }, stopGraceMs);
-        escalation.unref();
-        target.once('close', () => clearTimeout(escalation));
+        backgroundEscalation.unref();
+        target.once('close', () => {
+          if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
+        });
       };
       // The clock runs only while the replied turn is idle. A waiting message,
       // or a reply that was an in-band error, stops listed tasks at once; with
@@ -2339,6 +2354,8 @@ export class ClaudeCodeHandle implements AgentHandle {
         if (settled) return;
         settled = true;
         if (waitTimer !== null) clearTimeout(waitTimer);
+        if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
+        if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
         announce();
         if (this.backgroundWait === wait) this.backgroundWait = null;
         resolveTurnSettled();
@@ -2606,7 +2623,13 @@ export class ClaudeCodeHandle implements AgentHandle {
         keepNotice();
         transcript.end(() => settle(new Error(failure)));
       });
-      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      // The one finish path, shared by the child's close and by an ordinary
+      // turn's exit-settle: the parser's tail, the settings, the flushed
+      // transcript and the directive steps all complete before finishTurn.
+      const finishFromProcessEnd = (code: number | null, signal: NodeJS.Signals | null): void => {
+        if (completing) return;
+        completing = true;
+        if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
         parser.end();
         turn?.settings.dispose();
         transcript.end(() => {
@@ -2614,6 +2637,30 @@ export class ClaudeCodeHandle implements AgentHandle {
           const steps = turn === null ? Promise.resolve() : Promise.allSettled([turn.admission, turn.completion]).then(() => undefined);
           void steps.then(() => finishTurn(code, signal));
         });
+      };
+      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+        finishFromProcessEnd(code, signal);
+      });
+      child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        // A directive turn keeps its documented settle-on-close (#597 covers
+        // ordinary turns only). The CLI is gone, so a background stop's
+        // SIGKILL escalation can no longer be GC's stop: clear it before it
+        // can word the stop notice as a forced kill.
+        if (turn !== null) return;
+        if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
+        if (settled || exitTimer !== null || completing) return;
+        exitTimer = setTimeout(() => {
+          exitTimer = null;
+          if (settled || completing) return;
+          // Node's close waits for every stdio stream, and a descendant can
+          // hold one open forever (#597). The CLI itself has exited: destroy
+          // its streams and finish through the close path with what it sent.
+          for (const stream of [child.stdin, child.stdout, child.stderr]) {
+            try { stream?.destroy(); } catch { /* already closed */ }
+          }
+          finishFromProcessEnd(code, signal);
+        }, CLAUDE_EXIT_SETTLE_GRACE_MS);
+        exitTimer.unref();
       });
       const finishTurn = (code: number | null, signal: NodeJS.Signals | null): void => {
         // The board label clears before the turn's terminal events: an event

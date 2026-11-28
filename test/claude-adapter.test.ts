@@ -106,6 +106,9 @@ const DOUBLE_ENV_KEYS = [
   'CLAUDE_DOUBLE_API_ERROR_HOLD',
   'CLAUDE_DOUBLE_TERM_RESULT',
   'CLAUDE_DOUBLE_REPLAY_AFTER_TOOL',
+  'CLAUDE_DOUBLE_HOLD_STDIO',
+  'CLAUDE_DOUBLE_HOLD_FILE',
+  'CLAUDE_DOUBLE_EXIT_MARKER',
 ] as const;
 
 const cleanupDirs: string[] = [];
@@ -6196,5 +6199,123 @@ describe('a replied Claude turn waiting on background work (#471 follow-up)', ()
       'had to force-stop the Claude Code process running background work you had left running: `npm test`. ' +
         'It was still running 15 min after that reply. That work may still be running: check before you start it again.',
     );
+  });
+});
+
+describe('an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597)', () => {
+  const LONG_WAIT = '[runtimes.claude-code]\nbackground_wait_ms = 60000\n';
+  const waits = (events: RuntimeEvent[]) => events.flatMap((event) => (event.type === 'background_wait' ? [[...event.tasks]] : []));
+
+  /** The #597 shape: the CLI writes its frames and exits while a detached
+   * descendant inherits and keeps one (or both) of its stdio pipes open, so
+   * Node's `close` — which waits for every stream — never arrives. */
+  function heldStdioFixture(
+    held: 'stdout' | 'stderr' | 'both',
+    knobs: Parameters<typeof fixture>[0] = {},
+  ): { fx: Fixture; release: () => void; exitMarker: string } {
+    const fx = fixture({ ...knobs, configToml: knobs.configToml ?? LONG_WAIT });
+    const releaseFile = join(fx.home, 'release-pipes');
+    const exitMarker = join(fx.home, 'cli-exit-marker');
+    process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = held;
+    process.env['CLAUDE_DOUBLE_HOLD_FILE'] = releaseFile;
+    process.env['CLAUDE_DOUBLE_EXIT_MARKER'] = exitMarker;
+    return { fx, release: () => writeFileSync(releaseFile, ''), exitMarker };
+  }
+
+  /** The CLI's own exit time, stamped by the double's process 'exit' hook. */
+  function exitTime(file: string): number {
+    return Number(readFileSync(file, 'utf-8').trim().split('\n').at(-1));
+  }
+
+  /** Fail fast on a turn that never settles: the base commit holds it for the
+   * whole 60 s background limit (and this test must RED there, not time out
+   * on the suite's 120 s ceiling). */
+  async function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`the turn did not settle within ${ms} ms`)), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  it.each(['stdout', 'stderr', 'both'] as const)(
+    'settles a replied turn within seconds of its CLI exiting while a descendant holds %s open, exactly once',
+    async (held) => {
+      const { fx, release, exitMarker } = heldStdioFixture(held);
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const events = collect(handle);
+      try {
+        const turn = handle.prompt('answer plainly');
+        void turn.catch(() => { /* settled by dispose if the bound failed */ });
+        await settlesWithin(turn, 15_000);
+        // The 60 s background limit could not have settled it: the CLI itself
+        // exited long before, and only the open descendant pipe was left.
+        expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+        expect(deltas(events, 'text_delta').join('')).toBe('echo: answer plainly');
+        // The exit-settle destroys the held streams (so `close` follows) and
+        // still emits the terminal events once.
+        expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+        expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+        expect(events.some((event) => event.type === 'error')).toBe(false);
+      } finally {
+        release();
+        await handle.dispose();
+      }
+    },
+  );
+
+  it('settles a CLI stopped at the background limit whose exit leaves a descendant holding stdout open, keeping the ordinary stop notice', async () => {
+    const { fx, release, exitMarker } = heldStdioFixture('stdout', {
+      configToml: '[runtimes.claude-code]\nbackground_wait_ms = 300\n',
+      killGraceMs: 50,
+      backgroundStopGraceMs: 800,
+    });
+    const stopped = join(fx.home, 'stopped.txt');
+    process.env['CLAUDE_DOUBLE_BACKGROUND_STOPPED'] = stopped;
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('background:60000 start the server');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      await settlesWithin(turn, 20_000);
+      expect(readFileSync(stopped, 'utf-8')).toBe('npm run dev\n');
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      expect(waits(events)).toEqual([['npm run dev'], []]);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      // The stop's 800 ms SIGKILL escalation window is shorter than the 1 s
+      // exit grace, so a timer that was not cleared when the CLI exited will
+      // already have fired and overwritten the ordinary notice by now.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 300)}\n\nanswer plainly`);
+    } finally {
+      release();
+      await handle.dispose();
+    }
+  });
+
+  it('settles as a failure a CLI that exits with no result frame while a descendant holds stdout open', async () => {
+    const { fx, release, exitMarker } = heldStdioFixture('stdout');
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('no-result-ok');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      await expect(settlesWithin(turn, 15_000)).rejects.toThrow(/without a result frame/u);
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      expect(events.some((event) => event.type === 'error')).toBe(true);
+      expect(events.some((event) => event.type === 'turn_end')).toBe(false);
+    } finally {
+      release();
+      await handle.dispose();
+    }
   });
 });

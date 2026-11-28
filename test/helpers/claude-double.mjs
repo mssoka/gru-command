@@ -103,6 +103,12 @@
  *                               then a tool that asks the host before the echo;
  *                               or, after the echo, a replayed prompt that is
  *                               no notification
+ *   CLAUDE_DOUBLE_HOLD_STDIO=stdout|stderr|both  a detached descendant inherits
+ *                               those pipes and holds them open after this CLI
+ *                               exits, so Node's 'close' never comes (#597);
+ *                               it exits once CLAUDE_DOUBLE_HOLD_FILE exists
+ *   CLAUDE_DOUBLE_HOLD_FILE=<file> release marker for that descendant
+ *   CLAUDE_DOUBLE_EXIT_MARKER=<file> append this CLI's exit time (epoch ms)
  * The invocation record's `backgroundTasks` is CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
  * as the real CLI resolves it (probed on 2.1.306): the --settings env, then the
  * cwd's .claude/settings.local.json and .claude/settings.json env, then the
@@ -134,6 +140,28 @@ if (process.env['CLAUDE_DOUBLE_TERM_RESULT'] === '1') {
 if (process.env['CLAUDE_DOUBLE_IGNORE_TERM'] === '1') {
   process.on('SIGTERM', () => {});
   setInterval(() => {}, 60_000); // stay alive until SIGKILL
+}
+
+// #597 shape: a descendant inherits the CLI's stdout and/or stderr pipe and
+// keeps it open after this process exits, so the adapter's 'close' (which
+// waits for every stdio stream) never arrives. The descendant exits when the
+// test writes the release marker.
+const holdStdio = process.env['CLAUDE_DOUBLE_HOLD_STDIO'];
+const holdFile = process.env['CLAUDE_DOUBLE_HOLD_FILE'];
+if ((holdStdio === 'stdout' || holdStdio === 'stderr' || holdStdio === 'both') && holdFile !== undefined && holdFile !== '') {
+  const hold = `const fs = require('node:fs'); setInterval(() => { if (fs.existsSync(${JSON.stringify(holdFile)})) process.exit(0); }, 20); setTimeout(() => process.exit(0), 120_000);`;
+  const holder = childSpawn(process.execPath, ['-e', hold], {
+    stdio: ['ignore', holdStdio === 'stdout' || holdStdio === 'both' ? 'inherit' : 'ignore', holdStdio === 'stderr' || holdStdio === 'both' ? 'inherit' : 'ignore'],
+    detached: true,
+  });
+  holder.unref();
+}
+
+const exitMarker = process.env['CLAUDE_DOUBLE_EXIT_MARKER'];
+if (exitMarker !== undefined && exitMarker !== '') {
+  process.on('exit', () => {
+    try { appendFileSync(exitMarker, `${Date.now()}\n`); } catch { /* best effort */ }
+  });
 }
 
 function flagValue(name) {
