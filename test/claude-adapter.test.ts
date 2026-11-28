@@ -6303,6 +6303,10 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
       expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
       expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
       expect(events.some((event) => event.type === 'error')).toBe(false);
+      // The persisted record the turn received survives the exit settle too.
+      const transcript = readFileSync(handle.sessionFile!, 'utf-8');
+      expect(transcript).toContain('"type":"result"');
+      expect(transcript).toContain('echo: answer plainly');
     } finally {
       release();
       await handle.dispose();
