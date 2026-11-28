@@ -20,6 +20,7 @@ import { ChatFrameLog } from '../src/chat/frame-log.js';
 import {
   OWNER_MESSAGE_LABEL,
   OWNER_MESSAGE_MID_TURN_LABEL,
+  GRU_WARMUP_RETRY_ATTEMPTS,
   createChatServer,
   type ChatServer,
   type ChatServerOptions,
@@ -294,6 +295,8 @@ interface Harness {
   readonly spawnCalls: (string | null)[];
   readonly freshHandles: StubGruHandle[];
   readonly resumedHandles: StubGruHandle[];
+  /** Structured lines the chat server logged (why it spawned, retried, etc.). */
+  readonly logs: { readonly level: string; readonly msg: string; readonly fields?: Record<string, unknown> }[];
   close(): Promise<void>;
 }
 
@@ -351,6 +354,7 @@ async function makeHarness(options: {
   mkdirSync(uploadsDir, { recursive: true });
 
   const frameLog = ChatFrameLog.load(chatDir);
+  const logs: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
   const pointer = new GruSessionPointer(
     chatDir,
     () => {},
@@ -454,6 +458,9 @@ async function makeHarness(options: {
     authDeadlineMs: options.authDeadlineMs,
     heartbeatMs: options.heartbeatMs ?? 0, // off by default; the heartbeat test opts in
     controlTimeoutMs: options.controlTimeoutMs,
+    log: (level, msg, fields) => {
+      logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) });
+    },
     spawnBackoffBaseMs: options.spawnBackoffBaseMs ?? 0,
     spawnBackoffMaxMs: options.spawnBackoffMaxMs ?? 60_000,
   });
@@ -477,6 +484,7 @@ async function makeHarness(options: {
     spawnCalls,
     freshHandles,
     resumedHandles,
+    logs,
     async close() {
       await chat.dispose();
       await new Promise<void>((resolveClose) => {
@@ -1313,6 +1321,11 @@ describe('chat server (real sockets, stub Gru)', () => {
       });
       expect(harness.frameLog.history.some((frame) => frame.type === 'error')).toBe(false);
       expect(harness.spawnCalls).toEqual([]);
+      // The refusal is the stopped-Gru path, never a warmup failure: it does
+      // not arm an automatic retry.
+      expect(
+        harness.logs.some((line) => line.msg === 'gru warmup failed — the service retries on its own'),
+      ).toBe(false);
       // Another stop, with no cause or alert recorded: its own notice, which
       // names neither.
       stop = { agentId: 'gru-other', stopReason: null, notificationId: null };
@@ -1384,6 +1397,72 @@ describe('chat server (real sockets, stub Gru)', () => {
       );
       expect(harness.spawnCalls).toEqual([null]);
       await retry.close();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('a warmup failure that is not a stopped Gru is retried by the service and activates with no client message', async () => {
+    // Restart recovery: the boot warmup hits a session lock a predecessor
+    // left behind (or any other transient failure). The service retries by
+    // itself; the owner does not have to send a message or open a new chat.
+    const harness = await makeHarness({
+      failFirstSpawn: new Error(
+        'session file /tmp/stub-gru-session.jsonl is locked by pid 81834 (acquired 2026-11-14T15:04:53.098Z); ' +
+          'refusing second writer — single-writer rule (SPEC ruling 1/12)',
+      ),
+      spawnBackoffBaseMs: 5,
+      spawnBackoffMaxMs: 25,
+    });
+    try {
+      harness.chat.warmup();
+      await pollUntil(() => harness.spawnCalls.length === 2, 'automatic warmup retry');
+      await pollUntil(
+        () => harness.logs.some((line) => line.msg === 'gru session live'),
+        'session activated by the retry',
+      );
+      expect(harness.logs.filter((line) => line.msg === 'gru warmup failed — the service retries on its own')).toHaveLength(1);
+      expect(
+        harness.logs.some(
+          (line) => line.msg === 'gru warmup failed — automatic retries are exhausted',
+        ),
+      ).toBe(false);
+      // No client ever connected: the activation above came from the service.
+      expect(harness.spawnCalls).toEqual([null, null]);
+      // The activated session serves the owner's next message without a
+      // third spawn.
+      const client = await authedClient(harness.port);
+      const done = nextTurnEnd(client);
+      client.send('are you back?', 'm-warmup-retry');
+      await done;
+      expect(harness.spawnCalls).toEqual([null, null]);
+      expect(harness.handle.calls).toEqual([{ op: 'prompt', text: 'are you back?', owner: 'chat' }]);
+      await client.close();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('automatic warmup retries are bounded: a durable spawn failure stops after the fixed attempts', async () => {
+    const harness = await makeHarness({
+      spawnGru: () => Promise.reject(new Error('model unavailable')),
+      spawnBackoffBaseMs: 1,
+      spawnBackoffMaxMs: 2,
+    });
+    try {
+      harness.chat.warmup();
+      await pollUntil(
+        () => harness.spawnCalls.length >= GRU_WARMUP_RETRY_ATTEMPTS,
+        'the bounded warmup episode',
+      );
+      // Past the last attempt's delay: the episode is over, not an endless
+      // once-a-minute retry loop.
+      await new Promise((resolveTick) => setTimeout(resolveTick, 40));
+      expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
+      expect(
+        harness.logs.filter((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
+      ).toHaveLength(1);
+      expect(harness.logs.some((line) => line.msg === 'gru session live')).toBe(false);
     } finally {
       await harness.close();
     }
