@@ -203,7 +203,12 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
   if (record.terminal !== null && fatal === null) return;
   const localHost = hostname();
-  if (record.host === localHost) {
+  // A record naming THIS process's pid cannot be a concurrently draining
+  // predecessor: this process has not begun a shutdown at boot, so the record
+  // was written by an earlier process whose pid was reused (a reboot or an
+  // in-place re-exec). Absence is proven by identity, not by a probe that
+  // would see our own live pid.
+  if (record.host === localHost && record.pid !== process.pid) {
     try {
       process.kill(record.pid, 0);
       // Alive (or EPERM): a shutdown still in progress, not a predecessor.

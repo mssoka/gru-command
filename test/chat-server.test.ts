@@ -1359,6 +1359,9 @@ describe('chat server (real sockets, stub Gru)', () => {
         text: expect.stringContaining('Gru is stopped (authentication wall; alert alert-legacy)'),
       });
       expect(harness.frameLog.history.some((frame) => frame.type === 'error')).toBe(false);
+      // The refusal's own identity ended the episode: no automatic retry was
+      // armed even though this server has no `gruStop` seam (amendment #3).
+      expect(harness.logs.some((line) => line.msg === 'gru warmup failed — the service retries on its own')).toBe(false);
       // The supervisor re-arms on the chat message's user-intent ensure.
       const client = await authedClient(harness.port);
       const done = nextTurnEnd(client);
@@ -1459,32 +1462,77 @@ describe('chat server (real sockets, stub Gru)', () => {
     }
   });
 
-  it('automatic warmup retries are bounded: a durable spawn failure stops after the fixed attempts', async () => {
+  it('automatic warmup retries are bounded at three attempt, spaced by the gate and clamped to its cap', async () => {
+    // The owner amendment's literal bound, not just the implementation's own
+    // constant: a regression from three to seven must fail here.
+    expect(GRU_WARMUP_RETRY_ATTEMPTS).toBe(3);
+    // base 2 ms, cap 3 ms: the gate's own delays double (2 -> 4) and the cap
+    // clamps the second to 3, so the logged spacing proves both halves.
     const harness = await makeHarness({
       spawnGru: () => Promise.reject(new Error('model unavailable')),
-      spawnBackoffBaseMs: 1,
-      spawnBackoffMaxMs: 2,
+      spawnBackoffBaseMs: 2,
+      spawnBackoffMaxMs: 3,
     });
     try {
       harness.chat.warmup();
-      // Generous poll bound for the same reason as the retry test above: the
-      // bounded episode is seven real timer waits, and a starved worker may
-      // space them out. The bound below is the gate cap, not the wall time.
+      // Generous poll bound: the bounded episode is real timer waits on a
+      // worker shared with the rest of the suite.
       await pollUntil(
         () => harness.logs.some((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
         'the bounded warmup episode',
         20_000,
       );
+      expect(harness.spawnCalls).toHaveLength(3);
       expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
+      // Spacing comes from the spawn gate and never exceeds its cap.
+      const spacing = harness.logs
+        .filter((line) => line.msg === 'gru warmup failed — the service retries on its own')
+        .map((line) => line.fields?.['next_attempt_in_ms']);
+      expect(spacing).toEqual([2, 3]);
       // A quiet window: the episode is over, not an endless retry loop.
       await new Promise((resolveTick) => setTimeout(resolveTick, 150));
-      expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
+      expect(harness.spawnCalls).toHaveLength(3);
       expect(
         harness.logs.filter((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
       ).toHaveLength(1);
       expect(harness.logs.some((line) => line.msg === 'gru session live')).toBe(false);
     } finally {
       await harness.close();
+    }
+  });
+
+  it('dispose clears a pending warmup retry timer, so no spawn follows teardown', async () => {
+    // No sockets: the timer itself is the subject. Only setTimeout is faked,
+    // so the server's real disposal path (nextTick/setImmediate) still runs.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-dispose-'));
+    cleanupDirs.push(dir);
+    mkdirSync(join(dir, 'chat'), { recursive: true });
+    const spawnCalls: (string | null)[] = [];
+    const chat = createChatServer({
+      config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+      frameLog: ChatFrameLog.load(join(dir, 'chat')),
+      pointer: new GruSessionPointer(join(dir, 'chat'), () => {}),
+      spawnGru: (resumeFile) => {
+        spawnCalls.push(resumeFile);
+        return Promise.reject(new Error('model unavailable'));
+      },
+      spawnFreshGru: async () => { throw new Error('unused'); },
+      spawnBackoffBaseMs: 60_000,
+      spawnBackoffMaxMs: 60_000,
+    });
+    try {
+      chat.warmup();
+      // Let the first failure settle: one spawn, one retry timer pending.
+      await new Promise((resolveTick) => { setImmediate(resolveTick); });
+      expect(spawnCalls).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await chat.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(spawnCalls).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

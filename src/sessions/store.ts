@@ -780,7 +780,7 @@ export class SessionStore {
         Number.isSafeInteger((entry as { by_pid?: unknown }).by_pid));
     if (
       !Array.isArray(stages) || !stages.every(validEntry) ||
-      !Number.isSafeInteger(pid) || (pid as number) <= 0 ||
+      !Number.isSafeInteger(pid) || (pid as number) <= 0 || (pid as number) > 2_147_483_647 ||
       typeof record['host'] !== 'string' || record['host'] === '' ||
       typeof record['bootId'] !== 'string' || record['bootId'] === '' ||
       typeof record['startedAt'] !== 'string' ||

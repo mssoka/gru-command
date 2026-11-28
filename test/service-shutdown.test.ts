@@ -667,42 +667,21 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
-  it('a boot stays silent for a record whose pid is still alive: a shutdown still in progress is not a predecessor', () => {
+  it('a boot stays silent for a record whose pid is alive on this host, and reports the same record once it is absent', () => {
     // A second start can reach the boot check while the previous process is
-    // still draining (gru restart). Its own terminal write is still to come, so
-    // the boot must not report a live pid nor plant the reported marker.
+    // still draining (gru restart). A live pid means the shutdown is still in
+    // progress: no report and no marker. The same record with a positively
+    // absent pid IS a predecessor and is reported.
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
     const recordPath = shutdownRecordPath(dataDir);
     const startedAt = '2026-11-28T19:55:26.205Z';
-    writeFileSync(recordPath, `${JSON.stringify({
-      version: 1,
-      phase: 'shutdown-checkpoint',
-      pid: process.pid,
-      host: hostname(),
-      bootId: 'still-draining-boot',
-      printedAt: startedAt,
-      startedAt,
-      stage: 'chat',
-      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
-      terminal: null,
-      reported: null,
-      sessions: {},
-      pendingWork: [],
-    })}\n`, 'utf-8');
-    try {
-      const logger = recordingLogger();
-      const events: { kind: string }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
-      expect(logger.lines).toEqual([]);
-      expect(events).toEqual([]);
-      expect(readShutdownRecord(dataDir).reported).toBeNull();
-      // The SAME record (same host, same stage) with a positively absent pid
-      // IS a predecessor and is reported: absence is the proof, not the age.
+    const drainingPid = 999_999_995;
+    const writeRecord = (overrides: Record<string, unknown> = {}): void => {
       writeFileSync(recordPath, `${JSON.stringify({
         version: 1,
         phase: 'shutdown-checkpoint',
-        pid: 2_000_000_000,
+        pid: drainingPid,
         host: hostname(),
         bootId: 'still-draining-boot',
         printedAt: startedAt,
@@ -713,31 +692,42 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         reported: null,
         sessions: {},
         pendingWork: [],
+        ...overrides,
       })}\n`, 'utf-8');
-      const absentLogger = recordingLogger();
-      const absentEvents: { kind: string }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger: absentLogger, ledger: recordingLedger(absentEvents) });
-      expect(absentLogger.lines).toHaveLength(1);
-      expect(absentLogger.lines[0]?.fields).toMatchObject({ predecessor_pid: 2_000_000_000, stage: 'chat' });
-      expect(absentEvents).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+    };
+    try {
+      writeRecord();
+      const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toEqual([]);
+        expect(events).toEqual([]);
+        expect(readShutdownRecord(dataDir).reported).toBeNull();
+      } finally {
+        alive.mockRestore();
+      }
+      // The same record, same host and stage, with a positively absent pid.
+      writeRecord();
+      const absent = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toHaveLength(1);
+        expect(logger.lines[0]?.fields).toMatchObject({ predecessor_pid: drainingPid, stage: 'chat' });
+        expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+        expect(readShutdownRecord(dataDir).reported).not.toBeNull();
+      } finally {
+        absent.mockRestore();
+      }
       // A record from ANOTHER host cannot be a live local predecessor: it is
       // reported, and both hosts are named so the pid is never mistaken for a
       // local one.
-      writeFileSync(recordPath, `${JSON.stringify({
-        version: 1,
-        phase: 'shutdown-checkpoint',
-        pid: process.pid,
-        host: 'other-host.example',
-        bootId: 'foreign-predecessor',
-        printedAt: startedAt,
-        startedAt,
-        stage: 'chat',
-        stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
-        terminal: null,
-        reported: null,
-        sessions: {},
-        pendingWork: [],
-      })}\n`, 'utf-8');
+      writeRecord({ host: 'other-host.example', pid: process.pid, bootId: 'foreign-predecessor' });
       const foreignLogger = recordingLogger();
       const foreignEvents: { kind: string; payload?: unknown }[] = [];
       reportUnfinishedPredecessorShutdown({ store, logger: foreignLogger, ledger: recordingLedger(foreignEvents) });
@@ -750,6 +740,43 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(foreignEvents).toEqual([
         expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT }),
       ]);
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a record naming this process\'s own pid is a predecessor (pid reuse), not a live drain', () => {
+    // A reboot or an in-place re-exec can hand this boot the dead
+    // predecessor's pid. A successful self-probe must not hide that record:
+    // this process has not begun a shutdown at boot, so the record is an
+    // earlier process's.
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: process.pid,
+      host: hostname(),
+      bootId: 'predecessor-with-a-reused-pid',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'wave',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(1);
+      expect(logger.lines[0]?.fields).toMatchObject({ predecessor_pid: process.pid, stage: 'wave' });
+      expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
     } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
@@ -808,6 +835,28 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(String(corruptLogger.lines[0]?.fields?.['detail'])).toContain(recordPath);
       expect(readFileSync(recordPath, 'utf-8')).toBe('not-json-at-all');
       expect(corruptEvents).toEqual([]);
+      // A pid outside the OS pid range cannot be a real predecessor identity.
+      writeFileSync(recordPath, `${JSON.stringify({
+        version: 1,
+        phase: 'shutdown-checkpoint',
+        pid: 2_147_483_648,
+        host: hostname(),
+        bootId: 'out-of-range',
+        printedAt: '2026-11-01T00:00:00.000Z',
+        startedAt: '2026-11-01T00:00:00.000Z',
+        stage: 'shutdown-begin',
+        stages: [{ name: 'shutdown-begin', at: '2026-11-01T00:00:00.000Z' }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+      const rangeLogger = recordingLogger();
+      const rangeEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: rangeLogger, ledger: recordingLedger(rangeEvents) });
+      expect(rangeLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
+      expect(rangeLogger.lines[0]?.fields).toMatchObject({ state: 'corrupt' });
+      expect(rangeEvents).toEqual([]);
       // First boot: the absent case.
       rmSync(recordPath);
       const missingLogger = recordingLogger();
