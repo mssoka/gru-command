@@ -109,6 +109,8 @@
  *                               it exits once CLAUDE_DOUBLE_HOLD_FILE exists
  *   CLAUDE_DOUBLE_HOLD_FILE=<file> release marker for that descendant
  *   CLAUDE_DOUBLE_EXIT_MARKER=<file> append this CLI's exit time (epoch ms)
+ *   CLAUDE_DOUBLE_EXIT_AFTER_RESULT=1 exit after the turn's own result even
+ *                               when stdin is kept open (a directive turn)
  * The invocation record's `backgroundTasks` is CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
  * as the real CLI resolves it (probed on 2.1.306): the --settings env, then the
  * cwd's .claude/settings.local.json and .claude/settings.json env, then the
@@ -187,7 +189,11 @@ const replay = argv.includes('--replay-user-messages');
 const launch = () => {
   if (running) return;
   running = true;
-  run().catch((error) => { process.stderr.write(`double failure: ${String(error)}\n`); process.exit(2); });
+  run().then(() => {
+    // A CLI that exits after its result even though a directive keeps stdin
+    // open (the #597 held-pipe directive boundary); frames get one flush tick.
+    if (process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] === '1') setTimeout(() => process.exit(0), 20);
+  }).catch((error) => { process.stderr.write(`double failure: ${String(error)}\n`); process.exit(2); });
 };
 process.stdin.on('data', (chunk) => {
   stdinText += chunk;

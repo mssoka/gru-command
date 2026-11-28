@@ -2293,11 +2293,18 @@ export class ClaudeCodeHandle implements AgentHandle {
         const stoppedTasks = tasks;
         backgroundEscalation = setTimeout(() => {
           backgroundEscalation = null;
-          this.log('warn', 'a claude CLI waiting on background work ignored SIGTERM and was killed; that work may still be running', {
-            session_id: params.sessionId, reason, tasks: stoppedTasks,
+          // Timers run before the poll phase, so a CLI that exited just before
+          // the deadline may not have had its 'exit' (and the clear above)
+          // handled yet. Let that event land, then never word a stop GC did
+          // not make.
+          setImmediate(() => {
+            if (settled || target.exitCode !== null || target.signalCode !== null) return;
+            this.log('warn', 'a claude CLI waiting on background work ignored SIGTERM and was killed; that work may still be running', {
+              session_id: params.sessionId, reason, tasks: stoppedTasks,
+            });
+            if (stoppedTasks.length > 0) this.backgroundNotice = backgroundStopNotice(stoppedTasks, reason, waitMs, true);
+            try { target.kill('SIGKILL'); } catch { /* already gone */ }
           });
-          if (stoppedTasks.length > 0) this.backgroundNotice = backgroundStopNotice(stoppedTasks, reason, waitMs, true);
-          try { target.kill('SIGKILL'); } catch { /* already gone */ }
         }, stopGraceMs);
         backgroundEscalation.unref();
         target.once('close', () => {

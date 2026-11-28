@@ -109,6 +109,7 @@ const DOUBLE_ENV_KEYS = [
   'CLAUDE_DOUBLE_HOLD_STDIO',
   'CLAUDE_DOUBLE_HOLD_FILE',
   'CLAUDE_DOUBLE_EXIT_MARKER',
+  'CLAUDE_DOUBLE_EXIT_AFTER_RESULT',
 ] as const;
 
 const cleanupDirs: string[] = [];
@@ -4122,6 +4123,37 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       await handle.dispose();
     });
 
+    it('a directive turn keeps settle-on-close: an exit with a descendant holding its pipe does not finish it (#597 boundary)', async () => {
+      const fx = fixture();
+      const releaseFile = join(fx.home, 'release-directive-pipe');
+      const exitMarker = join(fx.home, 'directive-exit-marker');
+      process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = 'stdout';
+      process.env['CLAUDE_DOUBLE_HOLD_FILE'] = releaseFile;
+      process.env['CLAUDE_DOUBLE_EXIT_MARKER'] = exitMarker;
+      process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] = '1';
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const identity = identityFor('claude-directive-held-pipe');
+      let state: 'pending' | 'settled' | 'failed' = 'pending';
+      const turn = handle.prompt('follow it', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } })
+        .then(() => { state = 'settled'; }, () => { state = 'failed'; });
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      try {
+        await waitFor(() => existsSync(exitMarker));
+        // The ordinary-turn exit grace is 1 s. A directive turn is not ordinary:
+        // its owner reads admission/completion, so only its close may finish it.
+        await new Promise((resolve) => setTimeout(resolve, 1_800));
+        expect(state).toBe('pending');
+        writeFileSync(releaseFile, '');
+        await turn;
+        expect(state).toBe('settled');
+        const result = frames(handle.sessionFile!).find((frame) => frame['type'] === 'result')!;
+        expect(handle.inspectDirective!(identity)).toMatchObject({ state: 'terminal', ok: true, checkpointId: result['uuid'] });
+      } finally {
+        writeFileSync(releaseFile, '');
+        await handle.dispose();
+      }
+    });
+
     it('a directive whose authority fails before the binding leaves no association and runs no CLI', async () => {
       const fx = fixture();
       const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
@@ -6246,7 +6278,15 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
   }
 
   async function repliedTurnSettles(held: 'stdout' | 'stderr' | 'both'): Promise<void> {
-    const { fx, release, exitMarker } = heldStdioFixture(held);
+    // Destroying the child's streams is what lets its own `close` arrive at
+    // all; without it the descendant's inherited pipes keep it away forever.
+    const closed: string[] = [];
+    const spawnProcess = ((binary: string, args: readonly string[], options: object) => {
+      const child = spawn(binary, args, options);
+      child.once('close', () => closed.push('close'));
+      return child;
+    }) as unknown as typeof spawn;
+    const { fx, release, exitMarker } = heldStdioFixture(held, { spawnProcess });
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
     const events = collect(handle);
     try {
@@ -6256,9 +6296,10 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
       // The 60 s background limit could not have settled it: the CLI itself
       // exited long before, and only the open descendant pipe was left.
       expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      // The exit-settle destroyed the held streams, so the child's own close
+      // arrived after it (one close, and the terminal events below once).
+      await waitFor(() => closed.length === 1);
       expect(deltas(events, 'text_delta').join('')).toBe('echo: answer plainly');
-      // The exit-settle destroys the held streams (so `close` follows) and
-      // still emits the terminal events once.
       expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
       expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
       expect(events.some((event) => event.type === 'error')).toBe(false);
