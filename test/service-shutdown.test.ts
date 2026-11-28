@@ -1015,7 +1015,6 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
   it('a boot reports a predecessor that ended in a fatal error, naming the reason (amendment #2)', () => {
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
-    const startedAt = '2026-11-28T19:55:26.205Z';
     store.writeShutdownCheckpoint({ pending: [] });
     store.recordShutdownStage('chat');
     store.finishShutdownRecord('fatal', 'uncaught exception: boom');

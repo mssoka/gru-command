@@ -803,7 +803,7 @@ export class SessionStore {
    */
   markShutdownRecordReported(
     byPid: number,
-    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'stage' | 'stages'>,
+    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'stage' | 'stages' | 'terminal'>,
   ): void {
     const read = this.readShutdownRecord();
     if (read.state !== 'ok') {
@@ -819,7 +819,7 @@ export class SessionStore {
       current.stage !== expected.stage ||
       current.stages.length !== expected.stages.length ||
       current.stages.some((entry, index) => entry.name !== expected.stages[index]?.name) ||
-      current.terminal !== null ||
+      JSON.stringify(current.terminal) !== JSON.stringify(expected.terminal) ||
       current.reported !== null
     ) {
       throw new Error(
