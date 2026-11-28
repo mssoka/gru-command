@@ -574,8 +574,16 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
    * chat message still retries (bounded by the same gate). A #619 stopped-Gru
    * refusal is NOT a warmup failure: it keeps its notice and never retries.
    */
-  function scheduleWarmup(attempt: number): void {
+  function scheduleWarmup(spawnsMade: number): void {
     if (disposed || warmupRetryTimer !== null || warmupAttemptInFlight) return;
+    const scheduleRetry = (nextSpawnsMade: number, waitMs: number): void => {
+      if (disposed || warmupRetryTimer !== null) return;
+      warmupRetryTimer = setTimeout(() => {
+        warmupRetryTimer = null;
+        scheduleWarmup(nextSpawnsMade);
+      }, waitMs);
+      (warmupRetryTimer as { unref?: () => void }).unref?.();
+    };
     const onSpawned = (): void => {
       warmupAttemptInFlight = false;
     };
@@ -594,28 +602,32 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         noteGruStopped(stop);
         return;
       }
-      if (attempt + 1 >= GRU_WARMUP_RETRY_ATTEMPTS) {
+      if (error instanceof SpawnBackoffError) {
+        // The gate refused this attempt before it reached the spawner: no
+        // spawn happened, so the bounded episode does not count it. Wait out
+        // the cooldown and retry under the same count.
+        scheduleRetry(spawnsMade, Math.max(error.retryInMs, 0));
+        return;
+      }
+      const attempts = spawnsMade + 1;
+      if (attempts >= GRU_WARMUP_RETRY_ATTEMPTS) {
         log('warn', 'gru warmup failed — automatic retries are exhausted', {
           error: String(error),
-          attempts: attempt + 1,
+          attempts,
         });
         return;
       }
       // Wait exactly as long as the spawn-retry gate demands (it never retries
-      // by itself). A refusal that armed no gate cooldown (a blocked wake, a
-      // slot that is not active) is still floored at the gate's base, so the
-      // retries can never spin.
+      // by itself). A refusal that armed no gate cooldown (a synchronous throw
+      // from a caller-supplied seam) is still floored at the gate's base, so
+      // the retries can never spin.
       const waitMs = Math.max(spawnGate.blockedFor(), spawnBackoffBaseMs);
       log('warn', 'gru warmup failed — the service retries on its own', {
         error: String(error),
-        attempt: attempt + 1,
+        attempt: attempts,
         next_attempt_in_ms: waitMs,
       });
-      warmupRetryTimer = setTimeout(() => {
-        warmupRetryTimer = null;
-        scheduleWarmup(attempt + 1);
-      }, waitMs);
-      (warmupRetryTimer as { unref?: () => void }).unref?.();
+      scheduleRetry(attempts, waitMs);
     };
     warmupAttemptInFlight = true;
     try {
