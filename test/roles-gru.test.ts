@@ -10,6 +10,7 @@ import {
   PIPELINE_STATES,
 } from '../src/ledger/pipeline.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
+import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
 
 /**
  * The Gru role definition (EPICS E4 story 2): product-native and
@@ -324,6 +325,19 @@ describe('gru role definition', () => {
     expect(gru).toContain('For a re-brief marker, propose its abandonment the same way with `kind: "rebrief-abandon"` and its `marker_id`.');
     expect(gru).toContain('propose `recovery-owner-resolution` or `recovery-owner-stop` with the exact fences your readback gives');
     expect(gru).toContain('Never call `/abandon`, record the owner\'s decision, or send owner attribution yourself.');
+  });
+
+  it('the chief replies to the owner first, keyed to the exact labels the chat server sends', () => {
+    const gru = ROLE_DEFINITIONS.gru.systemPrompt;
+    expect(gru).toContain('## Owner messages come first');
+    // Verbatim, each on its own line: the rule names the labels the model
+    // actually sees, so a reworded label breaks this pin, not the behavior.
+    expect(gru).toContain(`\n\`${OWNER_MESSAGE_LABEL}\`\n`);
+    expect(gru).toContain(`\n\`${OWNER_MESSAGE_MID_TURN_LABEL}\`\n`);
+    const flat = gru.replace(/\s+/gu, ' ');
+    expect(flat).toContain('reply to that message before anything else');
+    expect(flat).toContain('before you act on any alert, digest item or unfinished step');
+    expect(flat).toContain('A question from the owner never waits behind machine attention.');
   });
 
   it('the persona is generic: no personal paths, no instance or runtime specifics (hygiene ruling)', () => {

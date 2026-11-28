@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ChatView } from './chat.js';
-import type { LoggedFrame } from '../lib/protocol.js';
+import { QUEUED_OWNER_MESSAGE_NOTICE, type LoggedFrame } from '../lib/protocol.js';
 
 /**
  * Clean-chat clause (owner ruling 2026-09-23): consecutive service-context
@@ -375,5 +375,64 @@ describe('service band — failed control outcome is replayable (GH-105)', () =>
     view.reset();
     view.addFrame(notice('⚠️ compact context failed: provider failure'), true);
     expect(log().querySelectorAll('.service-band .notice-line')).toHaveLength(1);
+  });
+});
+
+describe('an owner message sent while Gru is mid-turn', () => {
+  const user = (text: string, clientMsgId: string): LoggedFrame => ({
+    type: 'user',
+    text,
+    client_msg_id: clientMsgId,
+    epoch: 1,
+    seq: (seq += 1),
+  });
+
+  it('shows the queued notice right under the message, outside the collapsed band', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(turn('start'), true);
+    view.addFrame(tool('start', 'bash'), true);
+    view.addFrame(user('quick question: is the PR merged?', 'm2'), true);
+    view.addFrame(notice(QUEUED_OWNER_MESSAGE_NOTICE), true);
+
+    const queued = log().querySelectorAll<HTMLElement>(':scope > .notice-line--queued');
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.textContent).toBe(QUEUED_OWNER_MESSAGE_NOTICE);
+    // Directly after the owner's bubble, never folded into a band.
+    expect(queued[0]?.previousElementSibling?.classList.contains('msg--user')).toBe(true);
+    expect(queued[0]?.closest('.service-band')).toBeNull();
+    // The turn's next tool line opens a fresh band below the notice.
+    view.addFrame(tool('end', 'bash'), true);
+    view.addFrame(tool('start', 'read_file'), true);
+    expect(log().lastElementChild?.classList.contains('service-band')).toBe(true);
+    expect(queued[0]?.nextElementSibling?.classList.contains('service-band')).toBe(true);
+    // Other notices still join the band as before.
+    view.addFrame(notice('wake turn opened'), true);
+    expect(log().querySelectorAll('.service-band .notice-line')).toHaveLength(1);
+  });
+
+  it('what Gru writes after the message lands in a new bubble below it, live and on replay', () => {
+    for (const live of [true, false]) {
+      seq = 0;
+      installChatDom();
+      const view = new ChatView(() => true);
+      view.reset();
+      view.addFrame(turn('start'), live);
+      view.addFrame(delta('Checking the lanes now.'), live);
+      view.addFrame(user('quick question: is the PR merged?', 'm2'), live);
+      view.addFrame(delta('Yes, it merged an hour ago.'), live);
+      view.addFrame(turn('end'), live);
+
+      const entries = [...log().children].filter((node) => node.classList.contains('msg'));
+      expect(entries.map((node) => node.classList.contains('msg--user') ? 'user' : 'gru')).toEqual([
+        'gru',
+        'user',
+        'gru',
+      ]);
+      expect(entries[0]?.textContent).toContain('Checking the lanes now.');
+      expect(entries[0]?.textContent).not.toContain('Yes, it merged');
+      expect(entries[2]?.textContent).toContain('Yes, it merged an hour ago.');
+      expect(entries.some((node) => node.classList.contains('msg--streaming'))).toBe(false);
+    }
   });
 });

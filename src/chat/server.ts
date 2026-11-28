@@ -11,6 +11,7 @@ import { chipPathAllowed } from '../attachments/resolver.js';
 import type { AttachmentChip } from '../attachments/resolver.js';
 import type { ChatFrameLog } from './frame-log.js';
 import {
+  QUEUED_OWNER_MESSAGE_NOTICE,
   WS_PATH,
   ephemeralError,
   parseClientFrame,
@@ -98,6 +99,20 @@ function sameNativeSession(
     (left === right ||
       left.id === right.id ||
       (left.sessionFile !== null && sameSessionFile(left.sessionFile, right.sessionFile)));
+}
+
+/** Leads the owner's words when service context shares their prompt, so Gru
+ * can tell them from the block above (roles/gru.md "Owner messages come
+ * first"). A plain owner prompt with nothing riding along carries no label. */
+export const OWNER_MESSAGE_LABEL = '[owner message — reply to this first]';
+
+/** Leads an owner message sent while a Gru turn was live: it reaches Gru
+ * inside that turn (native steer) or as the next turn (queued runtimes). */
+export const OWNER_MESSAGE_MID_TURN_LABEL =
+  '[owner message, sent while you were working — reply to it first, then carry on]';
+
+function labelOwnerMessage(label: string, text: string): string {
+  return text === '' ? label : `${label}\n${text}`;
 }
 
 /**
@@ -704,6 +719,17 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
           reason: event.reason,
           owner: event.owner,
         });
+        // A runtime that cannot steer (claude-code) holds the owner's
+        // mid-turn message until the live turn ends — minutes, sometimes.
+        // Say so under the message; silence there reads as being ignored.
+        // Wakes never steer, so a chat-owned steer hold is always the owner's.
+        if (event.reason === 'steer-unable' && event.owner === CHAT_OWNER) {
+          try {
+            emitLogged({ type: 'notice', text: QUEUED_OWNER_MESSAGE_NOTICE });
+          } catch (error) {
+            log('error', 'failed to log the queued-message notice', { error: errorMessage(error) });
+          }
+        }
         break;
       case 'error': {
         // r1 B2: the shipped client treats ANY fatal:true frame — live OR
@@ -1092,8 +1118,13 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
             midTurn = true;
             // A steer rides the LIVE turn, so no new turn is opened and no
             // injection rides it — the block stays queued for the next prompt.
+            // The label tells Gru, deep in its own work, that the owner wrote.
             await gru.steer(
-              composeDeliveredPrompt(text, allowed.length > 0 ? allowed : undefined, visionUnavailable),
+              composeDeliveredPrompt(
+                labelOwnerMessage(OWNER_MESSAGE_MID_TURN_LABEL, text),
+                allowed.length > 0 ? allowed : undefined,
+                visionUnavailable,
+              ),
               { owner: CHAT_OWNER },
             );
           } else {
@@ -1113,14 +1144,15 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
               options.awareness?.noteWakeOutcome?.(false, 'no awareness context to inject');
               return;
             }
+            // The owner's words follow the service block under a label: an
+            // unlabelled question after action-required items reads as one
+            // more item to work, not a message to answer.
             const baseText =
               injection === null
                 ? text
                 : wake
                   ? `${injection.text}\n\n${AWARENESS_WAKE_INSTRUCTION}`
-                  : text === ''
-                    ? injection.text
-                    : `${injection.text}\n\n${text}`;
+                  : `${injection.text}\n\n${labelOwnerMessage(OWNER_MESSAGE_LABEL, text)}`;
             const prompt = composeDeliveredPrompt(
               baseText,
               allowed.length > 0 ? allowed : undefined,
