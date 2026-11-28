@@ -1966,7 +1966,7 @@ gc-release-path-red-r7 = 'set -e; root="$PWD"; base=064412fe8610b9fcd6c3623a4c1d
 # `git archive` of the verified base 8151ff2a and runs the fresh-heartbeat
 # reclaim case by name: the base's heartbeat-age gate refuses that fixture, so
 # the assertion REDs behaviorally — never by import.
-gc-shutdown-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/service-shutdown.test.ts test/session-store.test.ts test/chat-server.test.ts test/suite-shape.test.ts test/test-budgets.test.ts test/docs-contracts.test.ts"
+gc-shutdown-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/service-shutdown.test.ts test/session-store.test.ts test/chat-server.test.ts test/silas-h4-checkpoint.test.ts test/suite-shape.test.ts test/test-budgets.test.ts test/docs-contracts.test.ts"
 gc-shutdown-heavy = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts"
 gc-shutdown-static = "npm run lint && npm run typecheck && npm run build"
 gc-shutdown-full = "npm test"

@@ -686,6 +686,10 @@ export class SessionStore {
   finishShutdownRecord(outcome: ShutdownTerminalOutcome): void {
     const current = this.shutdownRecord;
     if (current === null) return;
+    // The FIRST terminal entry is how this process actually left: a later
+    // "complete" after a forced exit (only reachable through a test's
+    // recording exit, since production exits immediately) never rewrites it.
+    if (current.terminal !== null) return;
     this.shutdownRecord = {
       ...current,
       terminal: {
