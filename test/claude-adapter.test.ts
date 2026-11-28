@@ -6350,10 +6350,12 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
   });
 
   it('a CLI that exits just before the stop deadline is never reported as a forced kill (5 runs)', async () => {
-    // The double exits 30 ms after SIGTERM, before the 40 ms SIGKILL deadline:
-    // its exit clears the escalation, so the next prompt carries the ordinary
-    // stop notice, never the forced-kill wording.
-    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 300\n', killGraceMs: 20, backgroundStopGraceMs: 40 });
+    // The double arms its exit 30 ms after SIGTERM inside its SIGTERM handler,
+    // the same phase the adapter arms the 300 ms SIGKILL escalation after
+    // kill() returns: the expiry order is fixed, with a 270 ms margin. Its exit
+    // clears the escalation, so nothing ever words a forced kill and the next
+    // prompt carries the ordinary stop notice.
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 100\n', killGraceMs: 20, backgroundStopGraceMs: 300 });
     const stopped = join(fx.home, 'stopped.txt');
     process.env['CLAUDE_DOUBLE_BACKGROUND_STOPPED'] = stopped;
     process.env['CLAUDE_DOUBLE_EXIT_ON_TERM_MS'] = '30';
@@ -6362,10 +6364,12 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
       for (let round = 0; round < 5; round += 1) {
         await handle.prompt('background:60000 start the server');
         expect(readFileSync(stopped, 'utf-8').trim().split('\n'), `round ${round}`).toHaveLength(round + 1);
+        // Past the deadline the forced notice would have been written: none was.
+        await new Promise((resolve) => setTimeout(resolve, 400));
         expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg)), `round ${round}`).toBe(false);
         await handle.prompt('answer plainly');
         expect(doubleInvocations(fx).at(-1)!.prompt, `round ${round}`)
-          .toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 300)}\n\nanswer plainly`);
+          .toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 100)}\n\nanswer plainly`);
       }
     } finally {
       await handle.dispose();

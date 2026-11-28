@@ -112,7 +112,7 @@
  *   CLAUDE_DOUBLE_EXIT_AFTER_RESULT=1 exit after the turn's own result even
  *                               when stdin is kept open (a directive turn)
  *   CLAUDE_DOUBLE_EXIT_ON_TERM_MS=<ms> exit this long after a background-stop
- *                               SIGTERM (just before the stop grace deadline)
+ *                               SIGTERM (before the stop grace deadline)
  * The invocation record's `backgroundTasks` is CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
  * as the real CLI resolves it (probed on 2.1.306): the --settings env, then the
  * cwd's .claude/settings.local.json and .claude/settings.json env, then the
