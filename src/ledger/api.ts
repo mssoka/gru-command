@@ -8796,7 +8796,7 @@ export class LedgerApi {
       // The plan was computed on a changed row: a PR link or an explicit
       // deliverable stamp (another actor got there first) means this is no
       // longer a legacy row — never stamp over live truth with a stale plan.
-      if (job.prUrl !== null || job.deliverable !== null) return { job, applied: false };
+      if (job.prUrl !== null || job.deliverable !== null) return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false };
       const stamp = (column: 'deliverable' | 'commissioner' | 'target_ref' | 'target_sha', value: string | null): void => {
         this.db.prepare(`UPDATE jobs SET ${column} = ?, updated_at = ? WHERE id = ? AND ${column} IS NULL`).run(value, nowIso(), job.id);
       };
