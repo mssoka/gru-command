@@ -6227,16 +6227,16 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     return Number(readFileSync(file, 'utf-8').trim().split('\n').at(-1));
   }
 
-  /** Fail fast on a turn that never settles: the base commit holds it for the
-   * whole 60 s background limit (and this test must RED there, not time out
-   * on the suite's 120 s ceiling). */
-  async function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  /** Resolve to whether the turn settled within the bound. The base never
+   * settles with a held pipe, and a false outcome fails as an assertion (a
+   * plain timeout would evade the repo's behavioral-RED classifier). */
+  async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       return await Promise.race([
-        promise,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error(`the turn did not settle within ${ms} ms`)), ms);
+        promise.then(() => true, () => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), ms);
           timer.unref();
         }),
       ]);
@@ -6252,7 +6252,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     try {
       const turn = handle.prompt('answer plainly');
       void turn.catch(() => { /* settled by dispose if the bound failed */ });
-      await settlesWithin(turn, 15_000);
+      expect(await settledWithin(turn, 15_000)).toBe(true);
       // The 60 s background limit could not have settled it: the CLI itself
       // exited long before, and only the open descendant pipe was left.
       expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
@@ -6285,7 +6285,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     try {
       const turn = handle.prompt('background:60000 start the server');
       void turn.catch(() => { /* settled by dispose if the bound failed */ });
-      await settlesWithin(turn, 20_000);
+      expect(await settledWithin(turn, 20_000)).toBe(true);
       expect(readFileSync(stopped, 'utf-8')).toBe('npm run dev\n');
       expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
       expect(waits(events)).toEqual([['npm run dev'], []]);
@@ -6308,9 +6308,11 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
     const events = collect(handle);
     try {
-      const turn = handle.prompt('no-result-ok');
+      let failure: unknown = null;
+      const turn = handle.prompt('no-result-ok').catch((error: unknown) => { failure = error; });
       void turn.catch(() => { /* settled by dispose if the bound failed */ });
-      await expect(settlesWithin(turn, 15_000)).rejects.toThrow(/without a result frame/u);
+      expect(await settledWithin(turn, 15_000)).toBe(true);
+      expect(String(failure)).toMatch(/without a result frame/u);
       expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
       expect(events.some((event) => event.type === 'error')).toBe(true);
       expect(events.some((event) => event.type === 'turn_end')).toBe(false);
