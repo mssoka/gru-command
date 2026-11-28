@@ -481,11 +481,7 @@ async function main(): Promise<number> {
   // trace. Say so once — one log line and one durable service event naming the
   // predecessor's pid and the last stage it reached — so the next silence is
   // diagnosable. The report never fails the boot.
-  reportUnfinishedPredecessorShutdown({
-    store,
-    logger,
-    emitEvent: (event) => { ledger.appendCustomEvent(event); },
-  });
+  reportUnfinishedPredecessorShutdown({ store, logger, ledger });
   // Book of Lessons (owner design 2026-09-23): the journal is deliberate
   // capture; the bible is the distilled, pointer-referenceable memory. The
   // store is created here so the HTTP surface and the dispatch injection

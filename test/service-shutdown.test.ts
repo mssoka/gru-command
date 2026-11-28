@@ -18,6 +18,7 @@ import {
 import { SessionStore } from '../src/sessions/store.js';
 import type { RuntimeRegistry } from '../src/runtime/registry.js';
 import type { LedgerDb } from '../src/ledger/db.js';
+import type { LedgerApi } from '../src/ledger/api.js';
 import type { ServiceHandle } from '../src/server.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
 
@@ -31,21 +32,33 @@ import type { WaveRunner } from '../src/dispatch/perkins.js';
  */
 
 interface LogLine {
-  readonly level: 'info' | 'warn' | 'error';
+  readonly level: 'debug' | 'info' | 'warn' | 'error';
   readonly msg: string;
   readonly fields?: Record<string, unknown>;
 }
 
 function recordingLogger(): ServiceShutdownLogger & {
   readonly lines: LogLine[];
+  debug(msg: string, fields?: Record<string, unknown>): void;
   warn(msg: string, fields?: Record<string, unknown>): void;
 } {
   const lines: LogLine[] = [];
   return {
     lines,
+    debug: (msg, fields) => { lines.push({ level: 'debug', msg, ...(fields !== undefined ? { fields } : {}) }); },
     info: (msg, fields) => { lines.push({ level: 'info', msg, ...(fields !== undefined ? { fields } : {}) }); },
     warn: (msg, fields) => { lines.push({ level: 'warn', msg, ...(fields !== undefined ? { fields } : {}) }); },
     error: (msg, fields) => { lines.push({ level: 'error', msg, ...(fields !== undefined ? { fields } : {}) }); },
+  };
+}
+
+/** The ledger seam the boot report records its one durable event through. */
+function recordingLedger(events: { kind: string; payload?: unknown }[]): Pick<LedgerApi, 'appendCustomEvent'> {
+  return {
+    appendCustomEvent: (fields: { kind: string; payload?: unknown }) => {
+      events.push({ kind: fields.kind, ...(fields.payload !== undefined ? { payload: fields.payload } : {}) });
+      return {} as never;
+    },
   };
 }
 
@@ -584,14 +597,18 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     const store = new SessionStore(dataDir, { log: () => {} });
     const recordPath = shutdownRecordPath(dataDir);
     const startedAt = '2026-11-28T19:55:26.205Z';
+    // A pid no process can hold: the predecessor is positively absent, the
+    // same proof the lock reclaim uses.
+    const absentPid = 2_000_000_000;
     writeFileSync(recordPath, `${JSON.stringify({
       version: 1,
       phase: 'shutdown-checkpoint',
-      pid: 81834,
+      pid: absentPid,
       host: hostname(),
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      stage: 'wave',
       stages: [
         { name: 'shutdown-begin', at: startedAt },
         { name: 'chat', at: '2026-11-28T19:55:26.400Z' },
@@ -604,24 +621,20 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     })}\n`, 'utf-8');
     try {
       const logger = recordingLogger();
-      const events: { kind: string; payload: Record<string, unknown> }[] = [];
-      reportUnfinishedPredecessorShutdown({
-        store,
-        logger,
-        emitEvent: (event) => { events.push(event); },
-      });
+      const events: { kind: string; payload?: unknown }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
       // One explicit line, naming the pid and the last recorded stage.
       expect(logger.lines).toHaveLength(1);
       const line = logger.lines[0]!;
       expect(line.level).toBe('warn');
-      expect(line.msg).toContain('81834');
+      expect(line.msg).toContain(String(absentPid));
       expect(line.msg).toContain('wave');
-      expect(line.fields).toMatchObject({ predecessor_pid: 81834, stage: 'wave', started_at: startedAt });
-      // One service event, naming both.
+      expect(line.fields).toMatchObject({ predecessor_pid: absentPid, stage: 'wave', started_at: startedAt });
+      // One service event through the ledger, naming both.
       expect(events).toEqual([{
         kind: UNFINISHED_SHUTDOWN_EVENT,
         payload: {
-          pid: 81834,
+          pid: absentPid,
           stage: 'wave',
           started_at: startedAt,
           boot_id: 'predecessor-boot',
@@ -634,7 +647,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       reportUnfinishedPredecessorShutdown({
         store,
         logger: secondLogger,
-        emitEvent: (event) => { secondEvents.push(event); },
+        ledger: recordingLedger(secondEvents),
       });
       expect(secondLogger.lines).toEqual([]);
       expect(secondEvents).toEqual([]);
@@ -644,19 +657,56 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
-  it('a boot says nothing for a predecessor that reached a terminal record, or for an earlier release\'s record', () => {
+  it('a boot stays silent for a record whose pid is still alive: a shutdown still in progress is not a predecessor', () => {
+    // A second start can reach the boot check while the previous process is
+    // still draining (gru restart). Its own terminal write is still to come, so
+    // the boot must not report a live pid nor plant the reported marker.
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: process.pid,
+      host: hostname(),
+      bootId: 'still-draining-boot',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toEqual([]);
+      expect(events).toEqual([]);
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a boot says nothing for a terminal record, and logs absent or unparseable evidence only at debug', () => {
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
     const recordPath = shutdownRecordPath(dataDir);
     const base = {
       version: 1,
       phase: 'shutdown-checkpoint',
-      pid: 4242,
+      pid: 2_000_000_000,
       host: hostname(),
       bootId: 'finished-predecessor',
       printedAt: '2026-11-24T18:43:05.000Z',
       startedAt: '2026-11-24T18:43:05.000Z',
-      stages: [{ name: 'shutdown-begin', at: '2026-11-24T18:43:05.000Z' }],
+      stage: 'handle',
+      stages: [{ name: 'shutdown-begin', at: '2026-11-24T18:43:05.000Z' }, { name: 'handle', at: '2026-11-24T18:43:08.000Z' }],
       reported: null,
       sessions: {},
       pendingWork: [],
@@ -666,12 +716,13 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         ...base,
         terminal: { outcome: 'complete', stage: 'handle', at: '2026-11-24T18:43:09.000Z' },
       })}\n`, 'utf-8');
-      const logger = recordingLogger();
-      const events: { kind: string }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, emitEvent: (event) => { events.push(event); } });
-      expect(logger.lines).toEqual([]);
-      expect(events).toEqual([]);
-      // An earlier release's checkpoint has no progress cursor: nothing to say.
+      const terminalLogger = recordingLogger();
+      const terminalEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: terminalLogger, ledger: recordingLedger(terminalEvents) });
+      expect(terminalLogger.lines).toEqual([]);
+      expect(terminalEvents).toEqual([]);
+      // An earlier release's checkpoint carries no progress cursor: no
+      // predecessor evidence, debug only.
       writeFileSync(recordPath, `${JSON.stringify({
         phase: 'shutdown-checkpoint',
         printedAt: '2026-11-01T00:00:00.000Z',
@@ -680,8 +731,23 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         pendingWork: [],
       })}\n`, 'utf-8');
       const legacyLogger = recordingLogger();
-      reportUnfinishedPredecessorShutdown({ store, logger: legacyLogger, emitEvent: () => {} });
-      expect(legacyLogger.lines).toEqual([]);
+      reportUnfinishedPredecessorShutdown({ store, logger: legacyLogger, ledger: recordingLedger([]) });
+      expect(legacyLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
+      expect(legacyLogger.lines[0]?.fields).toMatchObject({ state: 'legacy' });
+      // An unparseable record is no predecessor evidence either.
+      writeFileSync(recordPath, 'not-json-at-all', 'utf-8');
+      const corruptLogger = recordingLogger();
+      const corruptEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: corruptLogger, ledger: recordingLedger(corruptEvents) });
+      expect(corruptLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
+      expect(corruptLogger.lines[0]?.fields).toMatchObject({ state: 'corrupt' });
+      expect(corruptEvents).toEqual([]);
+      // First boot: the absent case.
+      rmSync(recordPath);
+      const missingLogger = recordingLogger();
+      reportUnfinishedPredecessorShutdown({ store, logger: missingLogger, ledger: recordingLedger([]) });
+      expect(missingLogger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
+      expect(missingLogger.lines[0]?.fields).toMatchObject({ state: 'missing' });
     } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
@@ -706,10 +772,16 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     // #427: lane slimming reaches the state bag before it starts.
     expect(mainSource.indexOf('state.laneSlimmer = laneSlimmer;')).toBeGreaterThan(-1);
     expect(mainSource.indexOf('startLaneSlimmer(laneSlimmer,')).toBeGreaterThan(mainSource.indexOf('state.laneSlimmer = laneSlimmer;'));
-    // Restart forensics: the boot reports a predecessor's unfinished shutdown
-    // once, through the boot store and the ledger event sink.
-    expect(mainSource).toContain('reportUnfinishedPredecessorShutdown({');
-    expect(mainSource).toMatch(/reportUnfinishedPredecessorShutdown\(\{\s*store,/);
-    expect(mainSource).toContain('emitEvent: (event) => { ledger.appendCustomEvent(event); }');
+    // Restart forensics (amendment #1): main.ts is the caller, the boot store
+    // and the ledger are its seams, and the check runs before the service
+    // reports listening. Removing the call fails this test.
+    expect(mainSource).toMatch(/reportUnfinishedPredecessorShutdown\(\{\s*store,\s*logger,\s*ledger\s*\}\)/);
+    expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeGreaterThan(-1);
+    expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeLessThan(
+      mainSource.indexOf("logger.info('listening'"),
+    );
+    expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeLessThan(
+      mainSource.indexOf('state.handle = await service.start()'),
+    );
   });
 });

@@ -158,7 +158,11 @@ export interface ShutdownRecord {
   readonly bootId: string;
   /** When the record was first written (the `shutdown begin` checkpoint). */
   readonly printedAt: string;
+  /** When the shutdown began (the same instant, named by its own contract). */
   readonly startedAt: string;
+  /** The stage the shutdown is in (the last entry of {@link stages}). */
+  readonly stage: string;
+  /** Every stage the shutdown entered, in order. */
   readonly stages: readonly ShutdownStageEntry[];
   readonly terminal: ShutdownTerminalEntry | null;
   /** Set by the first boot that reported this record as unfinished, so one
@@ -620,15 +624,11 @@ export class SessionStore {
    * process was ended from outside the seam, and the next boot reports it.
    */
   writeShutdownCheckpoint(input: { readonly pending: readonly unknown[] }): void {
-    const snapshot: Record<string, number> = {};
-    for (const file of this.listSessionFiles()) {
-      try {
-        snapshot[file] = statSync(file).size;
-      } catch {
-        /* vanished mid-scan */
-      }
-    }
     const at = new Date().toISOString();
+    // The BEGIN fact is durable FIRST: a process killed during the scan below
+    // (or during pendingSnapshot before it) must still leave the shutdown it
+    // began, or the next boot would read a previous record's terminal entry as
+    // if nothing had started.
     this.shutdownRecord = {
       version: SHUTDOWN_RECORD_VERSION,
       phase: 'shutdown-checkpoint',
@@ -637,12 +637,26 @@ export class SessionStore {
       bootId: this.bootId,
       printedAt: at,
       startedAt: at,
+      stage: SHUTDOWN_BEGIN_STAGE,
       stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
       terminal: null,
       reported: null,
-      sessions: snapshot,
+      sessions: {},
       pendingWork: input.pending,
     };
+    this.writeShutdownRecordFile();
+    // Then the H4 last-seen sizes (one synchronous scan) enrich the same
+    // record; a scan failure is the caller's loud checkpoint failure and the
+    // begin record stands.
+    const snapshot: Record<string, number> = {};
+    for (const file of this.listSessionFiles()) {
+      try {
+        snapshot[file] = statSync(file).size;
+      } catch {
+        /* vanished mid-scan */
+      }
+    }
+    this.shutdownRecord = { ...this.shutdownRecord, sessions: snapshot };
     this.writeShutdownRecordFile();
   }
 
@@ -665,13 +679,14 @@ export class SessionStore {
       bootId: this.bootId,
       printedAt: at,
       startedAt: at,
+      stage: SHUTDOWN_BEGIN_STAGE,
       stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
       terminal: null,
       reported: null,
       sessions: {},
       pendingWork: [] as readonly unknown[],
     } satisfies ShutdownRecord;
-    this.shutdownRecord = { ...current, stages: [...current.stages, { name, at }] };
+    this.shutdownRecord = { ...current, stage: name, stages: [...current.stages, { name, at }] };
     this.writeShutdownRecordFile();
   }
 
@@ -694,7 +709,7 @@ export class SessionStore {
       ...current,
       terminal: {
         outcome,
-        stage: current.stages.at(-1)?.name ?? SHUTDOWN_BEGIN_STAGE,
+        stage: current.stage,
         at: new Date().toISOString(),
       },
     };
@@ -706,7 +721,9 @@ export class SessionStore {
    * restart report. `missing` is a first-ever boot (or one killed before its
    * checkpoint); `legacy` is a record an earlier release wrote (no progress
    * cursor, so it proves nothing about how that shutdown ended); `corrupt` is
-   * unreadable and must be investigated, never auto-reported as unfinished.
+   * unparseable at this shape. The boot treats all three as "no predecessor
+   * evidence" (it logs them at debug) and never blocks on them; none is ever
+   * reported as an unfinished shutdown.
    */
   readShutdownRecord(): ShutdownRecordRead {
     let text: string;
@@ -756,6 +773,7 @@ export class SessionStore {
       typeof record['host'] !== 'string' || record['host'] === '' ||
       typeof record['bootId'] !== 'string' || record['bootId'] === '' ||
       typeof record['startedAt'] !== 'string' ||
+      typeof record['stage'] !== 'string' || record['stage'] === '' ||
       !validTerminal(terminal) || !validReported(reported) ||
       typeof record['sessions'] !== 'object' || record['sessions'] === null ||
       !Array.isArray(record['pendingWork'])
@@ -772,17 +790,38 @@ export class SessionStore {
    * record it cannot read: a report that cannot be marked would repeat, and
    * the caller says so.
    */
-  markShutdownRecordReported(byPid: number): void {
+  markShutdownRecordReported(
+    byPid: number,
+    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'stage' | 'stages'>,
+  ): void {
     const read = this.readShutdownRecord();
     if (read.state !== 'ok') {
       throw new Error(`shutdown record ${this.shutdownRecordFile} cannot be marked reported (${read.state})`);
+    }
+    const current = read.record;
+    // Mark only the EXACT record that was reported. A predecessor still
+    // shutting down writes new records; a marker planted over one of its later
+    // writes would suppress the report a genuinely unfinished shutdown owes.
+    if (
+      current.pid !== expected.pid ||
+      current.startedAt !== expected.startedAt ||
+      current.stage !== expected.stage ||
+      current.stages.length !== expected.stages.length ||
+      current.stages.some((entry, index) => entry.name !== expected.stages[index]?.name) ||
+      current.terminal !== null ||
+      current.reported !== null
+    ) {
+      throw new Error(
+        `shutdown record ${this.shutdownRecordFile} changed while it was being reported; ` +
+          'leaving the marker to the process that owns it',
+      );
     }
     // Deliberately NOT this.shutdownRecord: the marker is a boot's forensics
     // write, not this process's own shutdown record. Writing it into the
     // in-memory record would let a signal during boot "finish" a
     // predecessor's record.
     this.writeShutdownRecord({
-      ...read.record,
+      ...current,
       reported: { at: new Date().toISOString(), by_pid: byPid },
     });
   }

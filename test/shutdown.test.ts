@@ -219,14 +219,18 @@ describe('graceful shutdown', () => {
     mkdirSync(sessionsDir, { recursive: true });
     const recordPath = join(sessionsDir, 'store-shutdown-checkpoint.json');
     const startedAt = '2026-11-28T19:55:26.205Z';
+    // A pid no process can hold: the predecessor is positively absent (the
+    // same proof the lock reclaim uses), so the boot reports it.
+    const absentPid = 2_000_000_000;
     writeFileSync(recordPath, `${JSON.stringify({
       version: 1,
       phase: 'shutdown-checkpoint',
-      pid: 81834,
+      pid: absentPid,
       host: hostname(),
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      stage: 'wave',
       stages: [
         { name: 'shutdown-begin', at: startedAt },
         { name: 'chat', at: '2026-11-28T19:55:26.300Z' },
@@ -247,9 +251,9 @@ describe('graceful shutdown', () => {
         'predecessor shutdown report',
       );
       expect(report['level']).toBe('warn');
-      expect(report['msg']).toContain('81834');
+      expect(report['msg']).toContain(String(absentPid));
       expect(report['msg']).toContain('wave');
-      expect(report).toMatchObject({ predecessor_pid: 81834, stage: 'wave' });
+      expect(report).toMatchObject({ predecessor_pid: absentPid, stage: 'wave' });
       // And one durable service event, in the real boot's ledger.
       const db = new LedgerDb(home);
       try {
@@ -257,7 +261,7 @@ describe('graceful shutdown', () => {
           .prepare("SELECT kind, payload FROM events WHERE kind = 'service.shutdown-unfinished'")
           .all() as { kind: string; payload: string }[];
         expect(rows).toHaveLength(1);
-        expect(JSON.parse(rows[0]!.payload)).toMatchObject({ pid: 81834, stage: 'wave' });
+        expect(JSON.parse(rows[0]!.payload)).toMatchObject({ pid: absentPid, stage: 'wave' });
       } finally {
         db.close();
       }

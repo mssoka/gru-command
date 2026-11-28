@@ -208,12 +208,11 @@ const SPAWN_BACKOFF_MAX_MS = 60_000;
 /**
  * Automatic warmup attempts per failure episode (see `scheduleWarmup`): the
  * service's own bounded recovery at boot, so a transient spawn failure does
- * not wait for the owner's next message. With the spawn-retry gate's default
- * ramp each attempt is 1+2+4+8+16+32 s after the previous one — ~63 s, long
- * enough to outlast a predecessor's stale session lock (60 s) — and the
- * episode then ends loudly instead of retrying forever.
+ * not wait for the owner's next message. Owner amendment #1 fixes the bound at
+ * three attempts, spaced by the existing spawn-retry gate and never past its
+ * cap; the episode then ends loudly instead of retrying forever.
  */
-export const GRU_WARMUP_RETRY_ATTEMPTS = 7;
+export const GRU_WARMUP_RETRY_ATTEMPTS = 3;
 
 /**
  * Raised by ensureGru() while the bounded spawn-retry gate is cooling down.
@@ -545,9 +544,9 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
           emitLogged({
             type: 'error',
             message:
-              `Gru could not start: ${message}. Spawn retries are backed off ` +
-              `(exponential, capped at ${spawnBackoffMaxMs} ms); send a message or ` +
-              `reconnect after the window to retry.`,
+              `Gru could not start: ${message}. The service retries a failed boot start ` +
+              `by itself (spaced by the spawn gate, capped at ${spawnBackoffMaxMs} ms); ` +
+              'send a message or reconnect if the chat does not come back.',
           });
         } catch (surfaceError) {
           log('warn', 'failed to persist the spawn-failure surface', {
@@ -568,9 +567,8 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
    * or a new chat — the owner had to notice and act. The service now retries by
    * itself within a BOUNDED episode: at most {@link GRU_WARMUP_RETRY_ATTEMPTS}
    * spawns, spaced by the existing spawn-retry gate (which never retries by
-   * itself) so the delays double from the gate's base up to its cap. With the
-   * defaults that is ~63 s — long enough to outlast a predecessor's stale
-   * session lock — after which the episode ends with one loud line. A later
+   * itself) and never past the gate's cap, after which the episode ends with
+   * one loud line and the chat is either serving or visibly failed. A later
    * chat message still retries (bounded by the same gate). A #619 stopped-Gru
    * refusal is NOT a warmup failure: it keeps its notice and never retries.
    */
@@ -618,10 +616,13 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         return;
       }
       // Wait exactly as long as the spawn-retry gate demands (it never retries
-      // by itself). A refusal that armed no gate cooldown (a synchronous throw
-      // from a caller-supplied seam) is still floored at the gate's base, so
-      // the retries can never spin.
-      const waitMs = Math.max(spawnGate.blockedFor(), spawnBackoffBaseMs);
+      // by itself), never past its cap. A refusal that armed no gate cooldown
+      // (a synchronous throw from a caller-supplied seam) is floored at the
+      // gate's base, so the retries can never spin.
+      const waitMs = Math.min(
+        Math.max(spawnGate.blockedFor(), spawnBackoffBaseMs),
+        spawnBackoffMaxMs,
+      );
       log('warn', 'gru warmup failed — the service retries on its own', {
         error: String(error),
         attempt: attempts,

@@ -327,6 +327,32 @@ describe('SessionStore', () => {
     }
   });
 
+  it('refuses a FRESH-heartbeat lock whose recorded owner is a LIVE pid (owner amendment #1 fixture)', () => {
+    // The other side of the fresh-heartbeat fence: a live holder is refused
+    // before and after the reclaim change — a fresh heartbeat never admits a
+    // second writer.
+    const store = new SessionStore(tmpDataDir());
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const fresh = new Date().toISOString();
+    const holder = {
+      host: hostname(),
+      pid: process.pid,
+      bootId: 'live-owner-boot',
+      acquiredAt: fresh,
+      heartbeatAt: fresh,
+    };
+    const bytes = JSON.stringify(holder);
+    writeFileSync(lockFile, bytes, 'utf-8');
+    try {
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      expect(store.isHeld(file)).toBe(false);
+      expect(readFileSync(lockFile, 'utf-8')).toBe(bytes);
+    } finally {
+      store.dispose();
+    }
+  });
+
   it('never deletes a FRESH-heartbeat lock a replacement owner installed during the absence probe', () => {
     const store = new SessionStore(tmpDataDir());
     const file = seedSession(store);

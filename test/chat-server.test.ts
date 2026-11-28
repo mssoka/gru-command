@@ -1284,7 +1284,7 @@ describe('chat server (real sockets, stub Gru)', () => {
     );
     // ONE durable surface: the actionable cause + the bounded backoff policy.
     expect(surfaced).toMatchObject({ type: 'error', seq: 1 });
-    expect((surfaced as web.ErrorFrame).message).toContain('Spawn retries are backed off');
+    expect((surfaced as web.ErrorFrame).message).toContain('The service retries a failed boot start by itself');
     const notice = await client.waitFor(
       (frame) => frame.type === 'error' && /could not be reconciled/.test(frame.message),
       'reconciliation notice',
@@ -1433,9 +1433,21 @@ describe('chat server (real sockets, stub Gru)', () => {
       ).toBe(false);
       // No client ever connected: the activation above came from the service.
       expect(harness.spawnCalls).toEqual([null, null]);
+      // The rendered chat surface tells the owner the truth: the boot failure
+      // is on record, and the service retries by itself — the owner need not
+      // send a message.
+      const surfaced = harness.frameLog.history.find(
+        (frame) => frame.type === 'error' && frame.message.startsWith('Gru could not start:'),
+      );
+      expect(surfaced?.type).toBe('error');
+      expect((surfaced as { message?: string }).message).toContain('The service retries a failed boot start by itself');
+      expect((surfaced as { message?: string }).message).not.toContain('Spawn retries are backed off');
       // The activated session serves the owner's next message without a
-      // third spawn.
+      // third spawn; the durable failure frame replays above it.
       const client = await authedClient(harness.port);
+      expect(
+        client.frames.some((frame) => frame.type === 'error' && frame.message.startsWith('Gru could not start:')),
+      ).toBe(true);
       const done = nextTurnEnd(client);
       client.send('are you back?', 'm-warmup-retry');
       await done;

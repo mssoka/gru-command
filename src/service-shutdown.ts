@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import type { VectorService } from './vector/service.js';
 import type { VectorRaidRunner } from './vector/runner.js';
 import type { OnboardingService } from './onboarding/service.js';
@@ -130,6 +131,7 @@ async function stopWithin(
 /** The logger surface the shutdown path uses; `Logger` satisfies it. */
 export interface ServiceShutdownLogger {
   info(msg: string, fields?: Record<string, unknown>): void;
+  debug?(msg: string, fields?: Record<string, unknown>): void;
   warn?(msg: string, fields?: Record<string, unknown>): void;
   error(msg: string, fields?: Record<string, unknown>): void;
 }
@@ -154,37 +156,54 @@ export interface PredecessorShutdownReportOptions {
   readonly store: Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported'>;
   /** The boot's logger; the report is a warning-level line by contract. */
   readonly logger: ServiceShutdownLogger & {
+    debug(msg: string, fields?: Record<string, unknown>): void;
     warn(msg: string, fields?: Record<string, unknown>): void;
   };
-  /** The one durable service event (`main.ts` passes the ledger). */
-  readonly emitEvent: (event: { readonly kind: string; readonly payload: Record<string, unknown> }) => void;
+  /** The boot's durable event sink (the effective contract names
+   * `ledger.appendCustomEvent`; `main.ts` passes the ledger). */
+  readonly ledger: Pick<LedgerApi, 'appendCustomEvent'>;
 }
 
 /**
- * Boot-time restart forensics: report a predecessor whose shutdown began and
- * never reached a terminal record. One explicit log line and one service event
- * name the predecessor's pid and the last stage it reached, then the record is
- * marked reported so a later boot does not report the same predecessor again.
- * The report never fails the boot: a record that cannot be read is named, and
- * a marker that cannot be written is logged.
+ * Boot-time restart forensics (owner amendment #1): report a predecessor whose
+ * shutdown began and never reached a terminal record. One explicit log line
+ * and one durable service event (through `ledger.appendCustomEvent`) name the
+ * predecessor's pid and the last stage it reached, then the record is marked
+ * reported so a later boot does not report the same predecessor again. An
+ * absent, legacy or unparseable record is "no predecessor evidence" and is
+ * logged at debug; the check never blocks the boot.
+ *
+ * A record whose pid is still alive on THIS host belongs to a shutdown that is
+ * still running (a second start racing a drain, e.g. `gru restart`): its own
+ * terminal write is still to come, so the boot stays silent and leaves the
+ * record untouched. Only positive absence (`ESRCH`; `EPERM` is retained
+ * ownership) — the same proof the session lock reclaim uses — makes a
+ * same-host record a predecessor.
  */
 export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdownReportOptions): void {
-  const { store, logger, emitEvent } = options;
+  const { store, logger, ledger } = options;
   const read = store.readShutdownRecord();
-  if (read.state === 'missing' || read.state === 'legacy') {
-    // Nothing began, or an earlier release's record carries no progress
-    // cursor: neither says a shutdown was cut short.
-    return;
-  }
-  if (read.state === 'corrupt') {
-    logger.warn('shutdown record is unreadable — cannot tell whether the predecessor finished', {
-      detail: read.detail,
+  if (read.state !== 'ok') {
+    // No predecessor evidence: a first-ever boot, an earlier release's record,
+    // or an unparseable one. Debug only; the boot never blocks on it.
+    logger.debug('shutdown record carries no predecessor evidence', {
+      state: read.state,
+      ...(read.state === 'missing' ? {} : { detail: read.detail }),
     });
     return;
   }
   const record = read.record;
   if (record.terminal !== null || record.reported !== null) return;
-  const stage = record.stages.at(-1)?.name ?? SHUTDOWN_BEGIN_STAGE;
+  if (record.host === hostname()) {
+    try {
+      process.kill(record.pid, 0);
+      // Alive (or EPERM): a shutdown still in progress, not a predecessor.
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+    }
+  }
+  const stage = record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage;
   logger.warn(`predecessor shutdown did not finish — pid ${String(record.pid)}, last stage ${stage}`, {
     predecessor_pid: record.pid,
     stage,
@@ -192,7 +211,7 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     predecessor_boot_id: record.bootId,
   });
   try {
-    emitEvent({
+    ledger.appendCustomEvent({
       kind: UNFINISHED_SHUTDOWN_EVENT,
       payload: {
         pid: record.pid,
@@ -205,7 +224,7 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     logger.error('unfinished-shutdown service event could not be recorded', { error: String(error) });
   }
   try {
-    store.markShutdownRecordReported(process.pid);
+    store.markShutdownRecordReported(process.pid, record);
   } catch (error) {
     logger.error('shutdown record could not be marked reported — the next boot reports it again', {
       error: String(error),
