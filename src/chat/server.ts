@@ -588,10 +588,19 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     const onFailed = (error: unknown): void => {
       warmupAttemptInFlight = false;
       if (disposed) return;
-      const stop = readGruStop();
+      // #619: a stopped Gru is not a failed boot, and the refusal carries the
+      // stop identity itself — so the episode ends here even when no
+      // `gruStop` seam is supplied (amendment #3 / I5). Say so in chat once,
+      // naming the alert; the first chat message re-arms it.
+      const refusal = error instanceof SupervisedSlotStoppedError
+        ? {
+            agentId: error.agentId,
+            stopReason: error.stopReason,
+            notificationId: error.notificationId,
+          }
+        : null;
+      const stop = refusal ?? readGruStop();
       if (stop !== null) {
-        // #619: a stopped Gru is not a failed boot. Say so in chat once,
-        // naming the alert; the first chat message re-arms it.
         log('info', 'gru warmup refused — Gru is stopped; a chat message or a disposition on its alert re-arms it', {
           agent_id: stop.agentId,
           stop_reason: stop.stopReason,

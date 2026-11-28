@@ -127,18 +127,25 @@ export interface ShutdownStageEntry {
   readonly at: string;
 }
 
-/** How a shutdown ended on its OWN seam. A process ended from outside the seam
- * (SIGKILL, OOM, the OS service manager) writes none of these: its record keeps
+/** How a shutdown ended on its own process. `complete`, `failed` and `forced`
+ * are the shutdown seam's terminal entries; `fatal` is the crash-forensics
+ * handler's (amendment #2), naming the failure. A process ended from OUTSIDE
+ * (SIGKILL, OOM, a forced stop) writes none of these: its record keeps
  * `terminal: null` and the next boot reports the silence. */
-export type ShutdownTerminalOutcome = 'complete' | 'failed' | 'forced';
+export type ShutdownTerminalOutcome = 'complete' | 'failed' | 'forced' | 'fatal';
 
-/** The terminal entry a shutdown's own seam writes when it ends. */
+/** The terminal entry the process writes when it ends. */
 export interface ShutdownTerminalEntry {
   readonly outcome: ShutdownTerminalOutcome;
   /** The last stage the shutdown had entered when it ended. */
   readonly stage: string;
   readonly at: string;
+  /** For a `fatal` exit: the failure that ended the process (bounded). */
+  readonly reason?: string;
 }
+
+/** How long a terminal entry's failure text may be (a record stays tiny). */
+const SHUTDOWN_TERMINAL_REASON_MAX = 500;
 
 /**
  * `sessions/store-shutdown-checkpoint.json` — the durable shutdown record
@@ -698,19 +705,21 @@ export class SessionStore {
    * before this process's checkpoint) has no record to finish — that is not
    * an error: nothing began, and nothing is reported next boot.
    */
-  finishShutdownRecord(outcome: ShutdownTerminalOutcome): void {
+  finishShutdownRecord(outcome: ShutdownTerminalOutcome, reason?: string): void {
     const current = this.shutdownRecord;
     if (current === null) return;
     // The FIRST terminal entry is how this process actually left: a later
     // "complete" after a forced exit (only reachable through a test's
     // recording exit, since production exits immediately) never rewrites it.
     if (current.terminal !== null) return;
+    const detail = reason === undefined ? '' : reason.trim().slice(0, SHUTDOWN_TERMINAL_REASON_MAX);
     this.shutdownRecord = {
       ...current,
       terminal: {
         outcome,
         stage: current.stage,
         at: new Date().toISOString(),
+        ...(detail === '' ? {} : { reason: detail }),
       },
     };
     this.writeShutdownRecordFile();
@@ -758,9 +767,11 @@ export class SessionStore {
       if (entry === null) return true;
       if (typeof entry !== 'object') return false;
       const outcome = (entry as { outcome?: unknown }).outcome;
-      return (outcome === 'complete' || outcome === 'failed' || outcome === 'forced') &&
+      const reason = (entry as { reason?: unknown }).reason;
+      return (outcome === 'complete' || outcome === 'failed' || outcome === 'forced' || outcome === 'fatal') &&
         typeof (entry as { stage?: unknown }).stage === 'string' &&
-        typeof (entry as { at?: unknown }).at === 'string';
+        typeof (entry as { at?: unknown }).at === 'string' &&
+        (reason === undefined || typeof reason === 'string');
     };
     const validReported = (entry: unknown): boolean =>
       entry === null ||

@@ -151,6 +151,9 @@ export interface ServiceShutdownOptions {
 /** The durable service event a boot emits when its predecessor's shutdown never
  * reached a terminal record (`grep service.shutdown-unfinished` in the ledger). */
 export const UNFINISHED_SHUTDOWN_EVENT = 'service.shutdown-unfinished';
+/** The durable service event a boot emits when its predecessor ended in a fatal
+ * error the previous process recorded (amendment #2): a terminal `fatal` entry. */
+export const FATAL_SHUTDOWN_EVENT = 'service.shutdown-fatal';
 
 export interface PredecessorShutdownReportOptions {
   readonly store: Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported'>;
@@ -193,7 +196,12 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     return;
   }
   const record = read.record;
-  if (record.terminal !== null || record.reported !== null) return;
+  if (record.reported !== null) return;
+  // A fatal end is terminal AND named (amendment #2): it is reported with its
+  // reason. A seam terminal (complete/failed/forced) is reported by its own
+  // log line and stays silent here.
+  const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
+  if (record.terminal !== null && fatal === null) return;
   const localHost = hostname();
   if (record.host === localHost) {
     try {
@@ -205,21 +213,27 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     }
   }
   const stage = record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage;
-  logger.warn(`predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`, {
+  const detail = fatal === null
+    ? `predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`
+    : `predecessor shutdown ended in a fatal error — pid ${String(record.pid)} on ${record.host}, ` +
+      `stage ${stage}: ${fatal.reason ?? 'no reason recorded'}`;
+  logger.warn(detail, {
     predecessor_pid: record.pid,
     predecessor_host: record.host,
     local_host: localHost,
     stage,
+    ...(fatal === null ? {} : { terminal: fatal.outcome, reason: fatal.reason ?? null }),
     started_at: record.startedAt,
     predecessor_boot_id: record.bootId,
   });
   try {
     ledger.appendCustomEvent({
-      kind: UNFINISHED_SHUTDOWN_EVENT,
+      kind: fatal === null ? UNFINISHED_SHUTDOWN_EVENT : FATAL_SHUTDOWN_EVENT,
       payload: {
         pid: record.pid,
         host: record.host,
         stage,
+        ...(fatal === null ? {} : { terminal: fatal.outcome, reason: fatal.reason ?? null }),
         started_at: record.startedAt,
         boot_id: record.bootId,
       },
@@ -240,6 +254,58 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       error: String(error),
     });
   }
+}
+
+/** The process seams the fatal exit handlers drive (main.ts passes the real
+ * `process.on` and `process.exit`; tests capture them). */
+export interface FatalExitHandlerOptions {
+  /** The live store, read lazily: handlers are registered before it exists. */
+  readonly store: () => Pick<SessionStore, 'finishShutdownRecord' | 'persistSnapshot'> | undefined;
+  readonly logger: ServiceShutdownLogger & { error(msg: string, fields?: Record<string, unknown>): void };
+  readonly exit: (code: number) => void;
+  readonly on: (
+    event: 'uncaughtException' | 'unhandledRejection',
+    handler: (value: unknown) => void,
+  ) => void;
+}
+
+/**
+ * The process's fatal exit handlers (owner amendment #2 / S2). A fatal error
+ * after the shutdown record exists used to leave `terminal: null` and exit —
+ * indistinguishable to the next boot from an external kill, while the real
+ * cause sat in the same log. Each handler logs the fatal line, writes the
+ * shutdown record's terminal `fatal` entry NAMING the failure, leaves the size
+ * snapshot honest (best effort), and exits 1. The next boot reads the fatal
+ * terminal and reports it with its reason. It is extracted from `main.ts` so
+ * these writes execute in tests rather than being asserted from source text.
+ */
+export function registerFatalExitHandlers(options: FatalExitHandlerOptions): void {
+  const recordFatal = (label: string, value: unknown): void => {
+    const detail = value instanceof Error ? `${label}: ${value.message}` : `${label}: ${String(value)}`;
+    try {
+      options.store()?.finishShutdownRecord('fatal', detail);
+    } catch (error) {
+      options.logger.error('fatal exit shutdown record write failed', { error: String(error) });
+    }
+    try {
+      options.store()?.persistSnapshot();
+    } catch {
+      /* dying anyway */
+    }
+  };
+  options.on('uncaughtException', (error) => {
+    options.logger.error('uncaught exception', {
+      error: String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+    });
+    recordFatal('uncaught exception', error);
+    options.exit(1);
+  });
+  options.on('unhandledRejection', (reason) => {
+    options.logger.error('unhandled rejection', { reason: String(reason) });
+    recordFatal('unhandled rejection', reason);
+    options.exit(1);
+  });
 }
 
 /**

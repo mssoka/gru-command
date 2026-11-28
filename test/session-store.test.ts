@@ -434,6 +434,28 @@ describe('SessionStore', () => {
     expect(() => readFileSync(lockFile, 'utf-8')).toThrow();
   });
 
+  it('refuses to mark a shutdown record that changed since it was read (amendment #2)', () => {
+    const dataDir = tmpDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = join(store.sessionsDir, 'store-shutdown-checkpoint.json');
+    store.writeShutdownCheckpoint({ pending: [] });
+    const before = store.readShutdownRecord();
+    if (before.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${before.state}`);
+    // A predecessor still shutting down writes its next stage before the
+    // marker would land: the boot must never mask that later record.
+    store.recordShutdownStage('chat');
+    expect(() => store.markShutdownRecordReported(process.pid, before.record))
+      .toThrow(/changed while it was being reported/);
+    expect((JSON.parse(readFileSync(recordPath, 'utf-8')) as { reported: unknown }).reported).toBeNull();
+    // Marking the CURRENT record is exactly what a boot does after reporting.
+    const current = store.readShutdownRecord();
+    if (current.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${current.state}`);
+    store.markShutdownRecordReported(process.pid, current.record);
+    expect((JSON.parse(readFileSync(recordPath, 'utf-8')) as { reported: unknown }).reported)
+      .toMatchObject({ by_pid: process.pid });
+    store.dispose();
+  });
+
   it('detects jsonl growth that happened while the service was down', () => {
     const dataDir = tmpDataDir();
     const first = new SessionStore(dataDir);

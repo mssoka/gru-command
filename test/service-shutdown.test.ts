@@ -3,6 +3,8 @@ import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FATAL_SHUTDOWN_EVENT,
+  registerFatalExitHandlers,
   reportUnfinishedPredecessorShutdown,
   startServiceShutdown,
   type ServiceShutdownLogger,
@@ -695,6 +697,29 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(logger.lines).toEqual([]);
       expect(events).toEqual([]);
       expect(readShutdownRecord(dataDir).reported).toBeNull();
+      // The SAME record (same host, same stage) with a positively absent pid
+      // IS a predecessor and is reported: absence is the proof, not the age.
+      writeFileSync(recordPath, `${JSON.stringify({
+        version: 1,
+        phase: 'shutdown-checkpoint',
+        pid: 2_000_000_000,
+        host: hostname(),
+        bootId: 'still-draining-boot',
+        printedAt: startedAt,
+        startedAt,
+        stage: 'chat',
+        stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+      const absentLogger = recordingLogger();
+      const absentEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: absentLogger, ledger: recordingLedger(absentEvents) });
+      expect(absentLogger.lines).toHaveLength(1);
+      expect(absentLogger.lines[0]?.fields).toMatchObject({ predecessor_pid: 2_000_000_000, stage: 'chat' });
+      expect(absentEvents).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
       // A record from ANOTHER host cannot be a live local predecessor: it is
       // reported, and both hosts are named so the pid is never mistaken for a
       // local one.
@@ -955,6 +980,115 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(logger.lines).toEqual([]);
       expect(events).toEqual([]);
     } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('both fatal exit handlers write a fatal terminal entry naming the failure before exiting (amendment #2)', () => {
+    const handlers = new Map<string, (value: unknown) => void>();
+    const terminals: { outcome: string; reason?: string }[] = [];
+    const exits: number[] = [];
+    const logger = recordingLogger();
+    registerFatalExitHandlers({
+      store: () => ({
+        finishShutdownRecord: (outcome: string, reason?: string) => {
+          terminals.push({ outcome, ...(reason !== undefined ? { reason } : {}) });
+        },
+        persistSnapshot: () => {},
+      }) as unknown as Pick<SessionStore, 'finishShutdownRecord' | 'persistSnapshot'>,
+      logger,
+      exit: (code) => { exits.push(code); },
+      on: (event, handler) => { handlers.set(event, handler); },
+    });
+    expect([...handlers.keys()].sort()).toEqual(['uncaughtException', 'unhandledRejection']);
+    handlers.get('uncaughtException')?.(new Error('boom'));
+    handlers.get('unhandledRejection')?.(new Error('rejected promise'));
+    expect(terminals).toEqual([
+      { outcome: 'fatal', reason: expect.stringContaining('uncaught exception: boom') },
+      { outcome: 'fatal', reason: expect.stringContaining('unhandled rejection: rejected promise') },
+    ]);
+    expect(exits).toEqual([1, 1]);
+    expect(logger.lines.map((line) => line.msg)).toEqual(['uncaught exception', 'unhandled rejection']);
+  });
+
+  it('a boot reports a predecessor that ended in a fatal error, naming the reason (amendment #2)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    store.writeShutdownCheckpoint({ pending: [] });
+    store.recordShutdownStage('chat');
+    store.finishShutdownRecord('fatal', 'uncaught exception: boom');
+    // The next boot runs after this process died: the record's pid (this test
+    // process) is provably absent to it.
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string; payload?: unknown }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(1);
+      expect(logger.lines[0]?.level).toBe('warn');
+      expect(logger.lines[0]?.msg).toContain('ended in a fatal error');
+      expect(logger.lines[0]?.msg).toContain('uncaught exception: boom');
+      expect(logger.lines[0]?.fields).toMatchObject({
+        predecessor_pid: process.pid,
+        predecessor_host: hostname(),
+        stage: 'chat',
+        terminal: 'fatal',
+        reason: 'uncaught exception: boom',
+      });
+      expect(events).toEqual([{
+        kind: FATAL_SHUTDOWN_EVENT,
+        payload: {
+          pid: process.pid,
+          host: hostname(),
+          stage: 'chat',
+          terminal: 'fatal',
+          reason: 'uncaught exception: boom',
+          started_at: expect.any(String),
+          boot_id: expect.any(String),
+        },
+      }]);
+      // Reported once: a later boot stays quiet.
+      const secondLogger = recordingLogger();
+      const secondEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: secondLogger, ledger: recordingLedger(secondEvents) });
+      expect(secondLogger.lines).toEqual([]);
+      expect(secondEvents).toEqual([]);
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a death between the begin record and the session scan still leaves a record the next boot reports (amendment #2)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    // The scan is where the process dies: the begin record is already durable.
+    store.listSessionFiles = () => { throw new Error('process died mid-scan'); };
+    expect(() => store.writeShutdownCheckpoint({ pending: [] })).toThrow(/died mid-scan/);
+    const onDisk = readShutdownRecord(dataDir);
+    expect(onDisk.stage).toBe('shutdown-begin');
+    expect(onDisk.terminal).toBeNull();
+    // The next boot runs after this process died: its pid is provably absent.
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(1);
+      expect(logger.lines[0]?.fields).toMatchObject({
+        predecessor_pid: process.pid,
+        stage: 'shutdown-begin',
+      });
+      expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+    } finally {
+      probe.mockRestore();
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }
