@@ -1979,3 +1979,7 @@ gc-597-directive = "npx vitest run test/claude-directive.test.ts"
 # scope also re-runs the fast-phase verification scheduler suite that was
 # contention-red in the first full run (50 ms run clock under host load).
 gc-597-focused = "npx vitest run test/runtime-parity.test.ts test/verification-scheduler.test.ts test/suite-shape.test.ts"
+
+# #597 parity fix alone (green evidence at the exact head, separate from the
+# pre-existing load-sensitive scheduler case in gc-597-focused).
+gc-597-parity = "npx vitest run test/runtime-parity.test.ts test/suite-shape.test.ts"
