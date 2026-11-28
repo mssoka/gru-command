@@ -1,10 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  reportUnfinishedPredecessorShutdown,
   startServiceShutdown,
   type ServiceShutdownLogger,
   type ServiceShutdownState,
+  UNFINISHED_SHUTDOWN_EVENT,
 } from '../src/service-shutdown.js';
 import { DISK_RECLAIM_STOP_WAIT_MS, LANE_SLIMMER_STOP_WAIT_MS, SHUTDOWN_FORCE_EXIT_MS } from '../src/shutdown-budget.js';
 import { CESSATION_IDLE_TIMEOUT_MS } from '../src/runtime/pi-adapter.js';
@@ -12,8 +15,8 @@ import {
   createOwnerApprovalService,
   OWNER_APPROVAL_RECONCILE_INTERVAL_MS,
 } from '../src/dispatch/owner-approvals.js';
+import { SessionStore } from '../src/sessions/store.js';
 import type { RuntimeRegistry } from '../src/runtime/registry.js';
-import type { SessionStore } from '../src/sessions/store.js';
 import type { LedgerDb } from '../src/ledger/db.js';
 import type { ServiceHandle } from '../src/server.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
@@ -33,7 +36,10 @@ interface LogLine {
   readonly fields?: Record<string, unknown>;
 }
 
-function recordingLogger(): ServiceShutdownLogger & { readonly lines: LogLine[] } {
+function recordingLogger(): ServiceShutdownLogger & {
+  readonly lines: LogLine[];
+  warn(msg: string, fields?: Record<string, unknown>): void;
+} {
   const lines: LogLine[] = [];
   return {
     lines,
@@ -74,10 +80,43 @@ function runShutdown(state: ServiceShutdownState, opts: { signal?: string; exitC
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+/** The teardown stages the shutdown enters, in the order it enters them (the
+ * fixed plan; every stage is recorded even when its component is absent, so
+ * the record is a progress cursor over the whole shutdown). */
+const SHUTDOWN_STAGES = [
+  'shutdown-begin',
+  'chat', 'awareness', 'board', 'decisions', 'supervisor', 'bob', 'dream',
+  'vector', 'vectorRaids', 'onboarding', 'ownerApprovals', 'laneSlimmer',
+  'expiry', 'repoMoves', 'disk', 'silas', 'providerRecovery',
+  'propertyCampaigns', 'jobExecutionStop', 'wave', 'pipeline', 'childWorkers',
+  'camera', 'verify', 'deployDrift', 'repoOverview', 'runtime',
+  'autopilotDrain', 'sessionStore', 'ledgerDb', 'handle',
+] as const;
+
+const shutdownRecordPath = (dataDir: string): string =>
+  join(dataDir, 'sessions', 'store-shutdown-checkpoint.json');
+
+interface DurableShutdownRecord {
+  readonly pid: number;
+  readonly stages: readonly { readonly name: string; readonly at: string }[];
+  readonly terminal: { readonly outcome: string; readonly stage: string; readonly at: string } | null;
+  readonly reported: { readonly at: string; readonly by_pid: number } | null;
+}
+
+const readShutdownRecord = (dataDir: string): DurableShutdownRecord =>
+  JSON.parse(readFileSync(shutdownRecordPath(dataDir), 'utf-8')) as DurableShutdownRecord;
+
+const tempDataDir = (): string => mkdtempSync(join(tmpdir(), 'gru-shutdown-record-'));
+
 function fakeStore(order: string[]): SessionStore {
   return {
     dispose: (): void => { order.push('store.dispose'); },
     persistSnapshot: (): void => { order.push('store.snapshot'); },
+    // The progress record's stage/terminal writes are observed by the durable
+    // record tests; these order-pinned tests only care about the teardown
+    // order, so they are no-ops here rather than noise in `order`.
+    recordShutdownStage: (): void => {},
+    finishShutdownRecord: (): void => {},
   } as unknown as SessionStore;
 }
 
@@ -243,6 +282,8 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       registry: { dispose: async () => { order.push('registry.dispose'); } } as unknown as RuntimeRegistry,
       store: {
         writeShutdownCheckpoint: (input: { pending: readonly unknown[] }) => { order.push(`store.checkpoint:${String(input.pending.length)}`); },
+        recordShutdownStage: (): void => {},
+        finishShutdownRecord: (): void => {},
         dispose: (): void => { order.push('store.dispose'); },
         persistSnapshot: (): void => { order.push('store.snapshot'); },
       } as unknown as SessionStore,
@@ -477,6 +518,176 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
+  it('records every teardown stage as it begins, and a process stopped mid-way leaves the last stage it reached', async () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    let releaseWave!: () => void;
+    const waveGate = new Promise<void>((resolveWave) => { releaseWave = resolveWave; });
+    try {
+      const state: ServiceShutdownState = {
+        store,
+        wave: { shutdown: () => waveGate } as unknown as WaveRunner,
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      // The wave stage is running and has not settled: the durable record's
+      // LAST stage is exactly the stage the process is in.
+      await vi.waitFor(() => {
+        expect(readShutdownRecord(dataDir).stages.at(-1)?.name).toBe('wave');
+      });
+      const midWay = readShutdownRecord(dataDir);
+      expect(midWay.terminal).toBeNull();
+      expect(midWay.stages.map((entry) => entry.name)).toEqual([
+        ...SHUTDOWN_STAGES.slice(0, SHUTDOWN_STAGES.indexOf('wave') + 1),
+      ]);
+      expect(midWay.pid).toBe(process.pid);
+      releaseWave();
+      await run.exited;
+      expect(run.exits).toEqual([0]);
+      const finished = readShutdownRecord(dataDir);
+      expect(finished.stages.map((entry) => entry.name)).toEqual([...SHUTDOWN_STAGES]);
+      expect(finished.terminal).toMatchObject({ outcome: 'complete', stage: 'handle' });
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('the forced-exit guard names the stage it interrupted and records a forced terminal entry', async () => {
+    vi.useFakeTimers();
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    try {
+      const state: ServiceShutdownState = {
+        store,
+        wave: { shutdown: () => new Promise<void>(() => {}) } as unknown as WaveRunner,
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_FORCE_EXIT_MS - 1);
+      expect(run.exits).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(run.exits).toEqual([1]);
+      const forced = run.lines.find((line) => line.msg === 'shutdown timeout — forcing exit');
+      expect(forced?.level).toBe('error');
+      expect(forced?.fields).toMatchObject({ signal: 'SIGTERM', stage: 'wave' });
+      expect(readShutdownRecord(dataDir).terminal).toMatchObject({ outcome: 'forced', stage: 'wave' });
+    } finally {
+      vi.useRealTimers();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a boot reports a predecessor whose shutdown never reached a terminal record — once, naming pid and last stage', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 81834,
+      host: hostname(),
+      bootId: 'predecessor-boot',
+      printedAt: startedAt,
+      startedAt,
+      stages: [
+        { name: 'shutdown-begin', at: startedAt },
+        { name: 'chat', at: '2026-11-28T19:55:26.400Z' },
+        { name: 'wave', at: '2026-11-28T19:55:27.000Z' },
+      ],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string; payload: Record<string, unknown> }[] = [];
+      reportUnfinishedPredecessorShutdown({
+        store,
+        logger,
+        emitEvent: (event) => { events.push(event); },
+      });
+      // One explicit line, naming the pid and the last recorded stage.
+      expect(logger.lines).toHaveLength(1);
+      const line = logger.lines[0]!;
+      expect(line.level).toBe('warn');
+      expect(line.msg).toContain('81834');
+      expect(line.msg).toContain('wave');
+      expect(line.fields).toMatchObject({ predecessor_pid: 81834, stage: 'wave', started_at: startedAt });
+      // One service event, naming both.
+      expect(events).toEqual([{
+        kind: UNFINISHED_SHUTDOWN_EVENT,
+        payload: {
+          pid: 81834,
+          stage: 'wave',
+          started_at: startedAt,
+          boot_id: 'predecessor-boot',
+        },
+      }]);
+      // Marked reported, so the next boot does not repeat it.
+      expect(readShutdownRecord(dataDir).reported).toMatchObject({ by_pid: process.pid });
+      const secondLogger = recordingLogger();
+      const secondEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({
+        store,
+        logger: secondLogger,
+        emitEvent: (event) => { secondEvents.push(event); },
+      });
+      expect(secondLogger.lines).toEqual([]);
+      expect(secondEvents).toEqual([]);
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a boot says nothing for a predecessor that reached a terminal record, or for an earlier release\'s record', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const base = {
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 4242,
+      host: hostname(),
+      bootId: 'finished-predecessor',
+      printedAt: '2026-11-24T18:43:05.000Z',
+      startedAt: '2026-11-24T18:43:05.000Z',
+      stages: [{ name: 'shutdown-begin', at: '2026-11-24T18:43:05.000Z' }],
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    };
+    try {
+      writeFileSync(recordPath, `${JSON.stringify({
+        ...base,
+        terminal: { outcome: 'complete', stage: 'handle', at: '2026-11-24T18:43:09.000Z' },
+      })}\n`, 'utf-8');
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, emitEvent: (event) => { events.push(event); } });
+      expect(logger.lines).toEqual([]);
+      expect(events).toEqual([]);
+      // An earlier release's checkpoint has no progress cursor: nothing to say.
+      writeFileSync(recordPath, `${JSON.stringify({
+        phase: 'shutdown-checkpoint',
+        printedAt: '2026-11-01T00:00:00.000Z',
+        bootId: 'legacy-process',
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+      const legacyLogger = recordingLogger();
+      reportUnfinishedPredecessorShutdown({ store, logger: legacyLogger, emitEvent: () => {} });
+      expect(legacyLogger.lines).toEqual([]);
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('is the orchestration main.ts actually invokes (wiring alarm)', () => {
     const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(mainSource).toContain("from './service-shutdown.js'");
@@ -495,5 +706,10 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     // #427: lane slimming reaches the state bag before it starts.
     expect(mainSource.indexOf('state.laneSlimmer = laneSlimmer;')).toBeGreaterThan(-1);
     expect(mainSource.indexOf('startLaneSlimmer(laneSlimmer,')).toBeGreaterThan(mainSource.indexOf('state.laneSlimmer = laneSlimmer;'));
+    // Restart forensics: the boot reports a predecessor's unfinished shutdown
+    // once, through the boot store and the ledger event sink.
+    expect(mainSource).toContain('reportUnfinishedPredecessorShutdown({');
+    expect(mainSource).toMatch(/reportUnfinishedPredecessorShutdown\(\{\s*store,/);
+    expect(mainSource).toContain('emitEvent: (event) => { ledger.appendCustomEvent(event); }');
   });
 });

@@ -220,6 +220,15 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   standard patterns (`sessions/<role>/--<dashed-cwd>--<hash8>/…`); the
   active file holds an exclusive lock with a pid + heartbeat sidecar.
   This is the ground truth of what every agent said and did.
+- **Shutdown record** — `sessions/store-shutdown-checkpoint.json` names the
+  process that began a shutdown, every teardown stage it entered, and the
+  terminal entry its own seam wrote (`complete`, `failed` or a forced exit).
+  A record with no terminal entry means the process was ended from outside
+  that seam (SIGKILL, OOM, the OS service manager); the next boot says so in
+  one log line and one `service.shutdown-unfinished` service event naming
+  the predecessor's pid and its last recorded stage, then marks the record
+  reported so one predecessor is never blamed twice. A corrupt record is
+  named at boot and never auto-reported as unfinished.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.

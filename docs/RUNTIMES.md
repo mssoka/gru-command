@@ -455,9 +455,17 @@ prompt/tool content, so nothing but the owner should traverse it.
 
 - **Exclusive lock**: the active session file holds an inter-process
   exclusive lock (sidecar `<file>.lock`, pid + heartbeat). A second writer
-  is rejected loudly, naming the holder. A stale lock (dead pid, heartbeat
-  older than 60s) is stolen and logged. The lock is released on graceful
-  shutdown and on handle dispose.
+  is rejected loudly, naming the holder. A lock whose recorded holder is
+  PROVABLY ABSENT on this host is reclaimed on the next attempt and logged:
+  the record must be a complete identity bound to this host (host, pid,
+  boot id, parseable heartbeat), the pid must be positively gone (`ESRCH`;
+  `EPERM` is retained ownership, never absence), and the exact lock
+  pathname must be unchanged — device, inode and complete content re-checked
+  right before the unlink, so a replacement installed during observation is
+  never deleted. Heartbeat age is evidence in the log line, never the proof:
+  a fresh heartbeat does not block a proven-absent reclaim. A live holder is
+  still refused, and two writers are never admitted. The lock is released on
+  graceful shutdown and on handle dispose.
 - **Hourly rolling backup**: an hourly pass (and one at boot) copies only
   the tracked session files whose content changed since that source's
   last recorded backup into `<data_dir>/sessions/backups/` with an

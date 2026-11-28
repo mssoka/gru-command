@@ -113,6 +113,71 @@ export interface BackupBaselineEntry {
   readonly backup: string;
 }
 
+/** Bumped when the shutdown record's shape changes incompatibly; an earlier
+ * release's record (no version) is then read as legacy, never as progress. */
+const SHUTDOWN_RECORD_VERSION = 1;
+
+/** The stage name a shutdown record begins with: the record's own creation at
+ * `shutdown begin` (the pre-first-await checkpoint). */
+export const SHUTDOWN_BEGIN_STAGE = 'shutdown-begin';
+
+/** One stage a shutdown entered, and when it began. */
+export interface ShutdownStageEntry {
+  readonly name: string;
+  readonly at: string;
+}
+
+/** How a shutdown ended on its OWN seam. A process ended from outside the seam
+ * (SIGKILL, OOM, the OS service manager) writes none of these: its record keeps
+ * `terminal: null` and the next boot reports the silence. */
+export type ShutdownTerminalOutcome = 'complete' | 'failed' | 'forced';
+
+/** The terminal entry a shutdown's own seam writes when it ends. */
+export interface ShutdownTerminalEntry {
+  readonly outcome: ShutdownTerminalOutcome;
+  /** The last stage the shutdown had entered when it ended. */
+  readonly stage: string;
+  readonly at: string;
+}
+
+/**
+ * `sessions/store-shutdown-checkpoint.json` — the durable shutdown record
+ * (issue #243 F-H4, extended for restart forensics).
+ *
+ * It keeps the H4 fields (`phase`, `printedAt`, `sessions`, `pendingWork`) so
+ * the pre-first-await checkpoint contract is unchanged, and adds the progress
+ * cursor a restart needs: WHO began the shutdown, every stage it entered, and
+ * the terminal entry its own seam wrote (if it reached one).
+ */
+export interface ShutdownRecord {
+  readonly version: typeof SHUTDOWN_RECORD_VERSION;
+  readonly phase: 'shutdown-checkpoint';
+  /** The process that began the shutdown. */
+  readonly pid: number;
+  readonly host: string;
+  readonly bootId: string;
+  /** When the record was first written (the `shutdown begin` checkpoint). */
+  readonly printedAt: string;
+  readonly startedAt: string;
+  readonly stages: readonly ShutdownStageEntry[];
+  readonly terminal: ShutdownTerminalEntry | null;
+  /** Set by the first boot that reported this record as unfinished, so one
+   * predecessor is never reported by every later boot. */
+  readonly reported: { readonly at: string; readonly by_pid: number } | null;
+  readonly sessions: { readonly [file: string]: number };
+  readonly pendingWork: readonly unknown[];
+}
+
+/** What a boot can read from the shutdown record file. */
+export type ShutdownRecordRead =
+  | { readonly state: 'ok'; readonly record: ShutdownRecord }
+  /** No shutdown ever began (or a first-ever boot). */
+  | { readonly state: 'missing' }
+  /** Written by an earlier release: it proves a checkpoint happened but has no
+   * stage/terminal progress, so it is never reported as unfinished. */
+  | { readonly state: 'legacy'; readonly detail: string }
+  | { readonly state: 'corrupt'; readonly detail: string };
+
 /** What one backup pass did (`skipped` = unchanged sources left alone). */
 export interface BackupPassResult {
   readonly created: string[];
@@ -136,8 +201,6 @@ interface SizeSnapshot {
 }
 
 const LOCK_HEARTBEAT_MS = 5_000;
-/** Heartbeat age permits bounded inspection, never proves owner absence. */
-const LOCK_STALE_MS = 60_000;
 const BACKUP_INTERVAL_MS = 60 * 60 * 1000; // hourly (SPEC ruling 12)
 /** One ISO-hour slot: the span a generation's stamp stands for. */
 const BACKUP_SLOT_MS = 60 * 60 * 1000;
@@ -172,6 +235,8 @@ export class SessionStore {
   private readonly baselineFile: string;
   /** The intended baseline, written before the pass's copies (see runBackup). */
   private readonly baselinePendingFile: string;
+  /** The durable shutdown record (extended H4 checkpoint artifact). */
+  private readonly shutdownRecordFile: string;
   private readonly retention: number;
   private readonly backupMaxAgeMs: number;
   private readonly log: StoreLog;
@@ -179,6 +244,8 @@ export class SessionStore {
   private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
   private backupTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  /** The shutdown record THIS process is writing, once its checkpoint landed. */
+  private shutdownRecord: ShutdownRecord | null = null;
 
   constructor(
     readonly dataDir: string,
@@ -197,6 +264,7 @@ export class SessionStore {
     this.stateFile = join(this.sessionsDir, 'store-state.json');
     this.baselineFile = join(this.sessionsDir, 'backup-baseline.json');
     this.baselinePendingFile = join(this.sessionsDir, 'backup-baseline.json.pending');
+    this.shutdownRecordFile = join(this.sessionsDir, 'store-shutdown-checkpoint.json');
     this.retention = opts.retention ?? DEFAULT_BACKUP_RETENTION;
     this.backupMaxAgeMs = opts.backupMaxAgeMs ?? BACKUP_MAX_AGE_MS;
     this.log = opts.log ?? (() => {});
@@ -342,6 +410,21 @@ export class SessionStore {
     this.acquireLockWithinCoordination(sessionFile, false);
   }
 
+  /**
+   * Reclaim a lock file whose recorded holder is POSITIVELY ABSENT on this
+   * host. The heartbeat's age is evidence in the log line, never the proof:
+   * it only ever permitted bounded inspection, and a predecessor that left a
+   * lock behind while its pid is gone must not block the next boot for a
+   * minute. The proof is at least as strong as the age gate it replaces:
+   *  - the recorded identity is complete and bound to THIS host (host, a
+   *    positive safe-integer pid, a non-empty boot id, a parseable heartbeat);
+   *  - the recorded pid is positively absent (ESRCH; EPERM is retained
+   *    ownership, never absence);
+   *  - the exact lock pathname is unchanged — device/inode AND complete
+   *    content re-checked right before the unlink — so a replacement installed
+   *    during observation is never deleted.
+   * A live holder is still refused and two writers are never admitted.
+   */
   private stealIfStale(lockFile: string): void {
     let holder: SessionLockInfo;
     try {
@@ -358,8 +441,10 @@ export class SessionStore {
     }
     if (typeof holder !== 'object' || holder === null || Array.isArray(holder)) throw new LockUnreadableError(lockFile, 'owner identity is not an object');
     const age = Date.now() - Date.parse(holder.heartbeatAt);
-    if (!Number.isFinite(age) || age <= LOCK_STALE_MS || holder?.host !== hostname() ||
-        !Number.isSafeInteger(holder.pid) || holder.pid <= 0 || typeof holder.bootId !== 'string' || holder.bootId.trim() === '') {
+    if (holder?.host !== hostname() ||
+        !Number.isSafeInteger(holder.pid) || holder.pid <= 0 ||
+        typeof holder.bootId !== 'string' || holder.bootId.trim() === '' ||
+        typeof holder.heartbeatAt !== 'string' || !Number.isFinite(age)) {
       throw new LockBusyError(lockFile, holder);
     }
     const snapshot = statSync(lockFile);
@@ -527,6 +612,12 @@ export class SessionStore {
    * snapshot's path/count/exactly-once semantics are untouched. The artifact
    * is recoverable on boot only as last-seen / pending debt — never as
    * successful delivery or proven cessation. It never releases a lock.
+   *
+   * It is also the shutdown's progress record (restart forensics): this write
+   * begins it, {@link recordShutdownStage} moves its cursor before each
+   * teardown stage, and {@link finishShutdownRecord} writes the terminal entry
+   * the shutdown's own seam produces. A record left without one means the
+   * process was ended from outside the seam, and the next boot reports it.
    */
   writeShutdownCheckpoint(input: { readonly pending: readonly unknown[] }): void {
     const snapshot: Record<string, number> = {};
@@ -537,24 +628,173 @@ export class SessionStore {
         /* vanished mid-scan */
       }
     }
-    const checkpointFile = join(this.sessionsDir, 'store-shutdown-checkpoint.json');
-    const staging = `${checkpointFile}.tmp-${process.pid}`;
-    writeFileSync(
-      staging,
-      `${JSON.stringify(
-        {
-          phase: 'shutdown-checkpoint',
-          printedAt: new Date().toISOString(),
-          bootId: this.bootId,
-          sessions: snapshot,
-          pendingWork: input.pending,
-        },
-        null,
-        2,
-      )}\n`,
-      'utf-8',
-    );
-    renameSync(staging, checkpointFile);
+    const at = new Date().toISOString();
+    this.shutdownRecord = {
+      version: SHUTDOWN_RECORD_VERSION,
+      phase: 'shutdown-checkpoint',
+      pid: process.pid,
+      host: hostname(),
+      bootId: this.bootId,
+      printedAt: at,
+      startedAt: at,
+      stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
+      terminal: null,
+      reported: null,
+      sessions: snapshot,
+      pendingWork: input.pending,
+    };
+    this.writeShutdownRecordFile();
+  }
+
+  /**
+   * Move the durable shutdown record's progress cursor to a stage as it
+   * BEGINS, so a process ended mid-shutdown leaves the last stage it reached.
+   * The pre-first-await checkpoint is the first write; a record that write
+   * could not land is created here instead, so stage progress still survives.
+   * Never rescans the sessions dir (one synchronous write per stage).
+   */
+  recordShutdownStage(stage: string): void {
+    const name = stage.trim();
+    if (name === '') throw new Error('shutdown stage name must not be empty');
+    const at = new Date().toISOString();
+    const current = this.shutdownRecord ?? {
+      version: SHUTDOWN_RECORD_VERSION,
+      phase: 'shutdown-checkpoint' as const,
+      pid: process.pid,
+      host: hostname(),
+      bootId: this.bootId,
+      printedAt: at,
+      startedAt: at,
+      stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [] as readonly unknown[],
+    } satisfies ShutdownRecord;
+    this.shutdownRecord = { ...current, stages: [...current.stages, { name, at }] };
+    this.writeShutdownRecordFile();
+  }
+
+  /**
+   * Write the terminal entry the shutdown's OWN seam produces (complete,
+   * failed or forced exit) and name the stage it ended in. A process ended
+   * from outside the seam never reaches this, which is exactly the silence
+   * the next boot reports. A shutdown that never began (a signal during boot,
+   * before this process's checkpoint) has no record to finish — that is not
+   * an error: nothing began, and nothing is reported next boot.
+   */
+  finishShutdownRecord(outcome: ShutdownTerminalOutcome): void {
+    const current = this.shutdownRecord;
+    if (current === null) return;
+    this.shutdownRecord = {
+      ...current,
+      terminal: {
+        outcome,
+        stage: current.stages.at(-1)?.name ?? SHUTDOWN_BEGIN_STAGE,
+        at: new Date().toISOString(),
+      },
+    };
+    this.writeShutdownRecordFile();
+  }
+
+  /**
+   * Read the durable shutdown record a previous process left, for the boot's
+   * restart report. `missing` is a first-ever boot (or one killed before its
+   * checkpoint); `legacy` is a record an earlier release wrote (no progress
+   * cursor, so it proves nothing about how that shutdown ended); `corrupt` is
+   * unreadable and must be investigated, never auto-reported as unfinished.
+   */
+  readShutdownRecord(): ShutdownRecordRead {
+    let text: string;
+    try {
+      text = readFileSync(this.shutdownRecordFile, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
+      return { state: 'corrupt', detail: String(error) };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      return { state: 'corrupt', detail: String(error) };
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { state: 'corrupt', detail: 'record is not an object' };
+    }
+    const record = parsed as Record<string, unknown>;
+    if (record['version'] !== SHUTDOWN_RECORD_VERSION) {
+      return { state: 'legacy', detail: `record version ${String(record['version'])} is not ${String(SHUTDOWN_RECORD_VERSION)}` };
+    }
+    const stages = record['stages'];
+    const pid = record['pid'];
+    const terminal = record['terminal'];
+    const reported = record['reported'];
+    const validEntry = (entry: unknown): boolean =>
+      typeof entry === 'object' && entry !== null &&
+      typeof (entry as { name?: unknown }).name === 'string' &&
+      typeof (entry as { at?: unknown }).at === 'string';
+    const validTerminal = (entry: unknown): boolean => {
+      if (entry === null) return true;
+      if (typeof entry !== 'object') return false;
+      const outcome = (entry as { outcome?: unknown }).outcome;
+      return (outcome === 'complete' || outcome === 'failed' || outcome === 'forced') &&
+        typeof (entry as { stage?: unknown }).stage === 'string' &&
+        typeof (entry as { at?: unknown }).at === 'string';
+    };
+    const validReported = (entry: unknown): boolean =>
+      entry === null ||
+      (typeof entry === 'object' && entry !== null &&
+        typeof (entry as { at?: unknown }).at === 'string' &&
+        Number.isSafeInteger((entry as { by_pid?: unknown }).by_pid));
+    if (
+      !Array.isArray(stages) || !stages.every(validEntry) ||
+      !Number.isSafeInteger(pid) || (pid as number) <= 0 ||
+      typeof record['host'] !== 'string' || record['host'] === '' ||
+      typeof record['bootId'] !== 'string' || record['bootId'] === '' ||
+      typeof record['startedAt'] !== 'string' ||
+      !validTerminal(terminal) || !validReported(reported) ||
+      typeof record['sessions'] !== 'object' || record['sessions'] === null ||
+      !Array.isArray(record['pendingWork'])
+    ) {
+      return { state: 'corrupt', detail: 'record is missing its identity or stage progress' };
+    }
+    return { state: 'ok', record: parsed as ShutdownRecord };
+  }
+
+  /**
+   * Record that a boot reported this unfinished record, so one predecessor is
+   * never reported by every later boot. Reads the file (a freshly booted
+   * store holds no in-memory record) and rewrites it atomically. Throws on a
+   * record it cannot read: a report that cannot be marked would repeat, and
+   * the caller says so.
+   */
+  markShutdownRecordReported(byPid: number): void {
+    const read = this.readShutdownRecord();
+    if (read.state !== 'ok') {
+      throw new Error(`shutdown record ${this.shutdownRecordFile} cannot be marked reported (${read.state})`);
+    }
+    // Deliberately NOT this.shutdownRecord: the marker is a boot's forensics
+    // write, not this process's own shutdown record. Writing it into the
+    // in-memory record would let a signal during boot "finish" a
+    // predecessor's record.
+    this.writeShutdownRecord({
+      ...read.record,
+      reported: { at: new Date().toISOString(), by_pid: byPid },
+    });
+  }
+
+  /** Atomic staging+rename write of a shutdown record. */
+  private writeShutdownRecord(record: ShutdownRecord): void {
+    const staging = `${this.shutdownRecordFile}.tmp-${process.pid}`;
+    writeFileSync(staging, `${JSON.stringify(record, null, 2)}\n`, 'utf-8');
+    renameSync(staging, this.shutdownRecordFile);
+  }
+
+  /** Write THIS process's open shutdown record (never a record it only read). */
+  private writeShutdownRecordFile(): void {
+    const record = this.shutdownRecord;
+    if (record === null) throw new Error('no shutdown record is open to write');
+    this.writeShutdownRecord(record);
   }
 
   /**
@@ -658,7 +898,7 @@ export class SessionStore {
       basename(this.baselineFile),
       basename(this.baselinePendingFile),
       basename(this.stateFile),
-      'store-shutdown-checkpoint.json',
+      basename(this.shutdownRecordFile),
     ].map(
       (name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.tmp-\\d+$`, 'u'),
     );

@@ -283,8 +283,79 @@ describe('SessionStore', () => {
     expect(readFileSync(lockFile, 'utf8')).toBe(bytes); store.dispose();
   });
 
-  it('refuses to steal an unreadable lock (loud, never auto-deleted)', () => {
+  it('reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent, on the first attempt', () => {
+    // The restart case: a predecessor exited without releasing its session
+    // lock. Its heartbeat is seconds old, its pid is gone. Waiting for the
+    // heartbeat age to pass is what blocked the next boot for a minute.
+    const logs: string[] = [];
+    const store = new SessionStore(tmpDataDir(), {
+      log: (level, msg) => {
+        if (level === 'warn') logs.push(msg);
+      },
+    });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const fresh = new Date().toISOString();
+    const holder = {
+      host: hostname(),
+      pid: 999_999_997,
+      bootId: 'fresh-absent-predecessor',
+      acquiredAt: fresh,
+      heartbeatAt: fresh,
+    };
+    writeFileSync(lockFile, `${JSON.stringify(holder)}\n`, 'utf-8');
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+    });
+    try {
+      // The fixture really is inside the old 60 s gate: on the base tree the
+      // heartbeat age alone refuses this lock; here absence is the proof.
+      expect(Date.now() - Date.parse(holder.heartbeatAt)).toBeLessThan(60_000);
+      // FIRST attempt, no waiting and no retry loop. (The base tree refuses
+      // this exact fixture on the heartbeat age; here absence is the proof.)
+      expect(() => store.acquireLock(file)).not.toThrow();
+      expect(probe).toHaveBeenCalledWith(holder.pid, 0);
+      expect(logs).toContain('stale session lock reclaimed after local owner absence');
+      expect(JSON.parse(readFileSync(lockFile, 'utf-8'))).toMatchObject({
+        host: hostname(),
+        pid: process.pid,
+      });
+      expect(store.ownedLockIdentity(file)).toMatchObject({ host: hostname(), pid: process.pid });
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('never deletes a FRESH-heartbeat lock a replacement owner installed during the absence probe', () => {
     const store = new SessionStore(tmpDataDir());
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const fresh = new Date().toISOString();
+    const holder = {
+      host: hostname(),
+      pid: 999_999_996,
+      bootId: 'fresh-original-owner',
+      acquiredAt: fresh,
+      heartbeatAt: fresh,
+    };
+    writeFileSync(lockFile, JSON.stringify(holder), 'utf-8');
+    const replacement = JSON.stringify({ ...holder, bootId: 'replacement-installed-during-probe' });
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      writeFileSync(lockFile, replacement, 'utf-8');
+      throw Object.assign(new Error('absent original owner'), { code: 'ESRCH' });
+    });
+    try {
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      expect(store.isHeld(file)).toBe(false);
+      expect(readFileSync(lockFile, 'utf-8')).toBe(replacement);
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('refuses to steal an unreadable lock (loud, never auto-deleted)', () => {    const store = new SessionStore(tmpDataDir());
     const file = seedSession(store);
     const lockFile = store.lockFileFor(file);
     writeFileSync(lockFile, 'not-json-at-all', 'utf-8');

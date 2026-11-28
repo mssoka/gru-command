@@ -4,7 +4,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs
 import { configPathFor, loadConfig, ConfigError } from './config.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
-import { startServiceShutdown, type ServiceShutdownState } from './service-shutdown.js';
+import { reportUnfinishedPredecessorShutdown, startServiceShutdown, type ServiceShutdownState } from './service-shutdown.js';
 import { Logger } from './logger.js';
 import { RuntimeRegistry, ledgerReviewOwnerCessation, serviceRegistryOptions } from './runtime/registry.js';
 import { thisProcessIdentity } from './runtime/review-host-exit.js';
@@ -476,6 +476,16 @@ async function main(): Promise<number> {
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  // Restart forensics: a previous process whose shutdown began and never
+  // reached a terminal record left its session lock behind and died without a
+  // trace. Say so once — one log line and one durable service event naming the
+  // predecessor's pid and the last stage it reached — so the next silence is
+  // diagnosable. The report never fails the boot.
+  reportUnfinishedPredecessorShutdown({
+    store,
+    logger,
+    emitEvent: (event) => { ledger.appendCustomEvent(event); },
+  });
   // Book of Lessons (owner design 2026-09-23): the journal is deliberate
   // capture; the bible is the distilled, pointer-referenceable memory. The
   // store is created here so the HTTP surface and the dispatch injection
