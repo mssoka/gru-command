@@ -1,0 +1,274 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { BoardEngine, type BoardSnapshot } from '../src/board/engine.js';
+import { trackedLanes } from '../src/dispatch/github-poll.js';
+import { EventBus } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { planLegacyReportBackfill } from '../src/ledger/report-backfill.js';
+import { briefingReads, jobReads, spyOnSql, type SqlSpy } from './helpers/sql-spy.js';
+
+/**
+ * The shared job reads, at the live ledger's shape (docs/EVENT-LOOP-STALLS.md).
+ *
+ * The 1 157-job fixture carries a production-sized briefing per row (≈11 KB,
+ * ≈13 MB together) because that column is what made the reads expensive: SQLite
+ * stores it in overflow pages and `node:sqlite` steps them synchronously on the
+ * event loop. What is asserted here is therefore the SHAPE of the SQL — which
+ * columns, which statements, how many — never a wall-clock bound: on an idle
+ * host even the base commit reads 13 MB in tens of milliseconds, so a timing
+ * assertion could not fail before the fix and would not prove anything after it.
+ */
+const JOB_COUNT = 1157;
+const BRIEFING_BYTES = 11_200;
+
+/** Every field the board shows for a job today. A view that loses one is a
+ * board regression, whatever the queries look like. */
+const JOB_VIEW_FIELDS = [
+  'baseBranch', 'displayName', 'id', 'lane', 'lastAgentActivity', 'note', 'parentJobId',
+  'prState', 'prUrl', 'repo', 'rounds', 'status', 'title', 'updatedAt',
+] as const;
+
+const cleanupDirs: string[] = [];
+afterAll(() => {
+  for (const dir of cleanupDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+interface Fixture {
+  readonly api: LedgerApi;
+  readonly engine: BoardEngine;
+}
+
+/**
+ * Seed the live shape directly through the ledger's own connection, in ONE
+ * transaction: the fixture is the state under test, and 1 157 individual
+ * `addJob` commits would spend the whole test's budget on fsyncs.
+ */
+function seed(dataDir: string, roundsPerJob: number, lanesPerJob: number): void {
+  const db = new DatabaseSync(join(dataDir, 'ledger', 'ledger.db'));
+  const sentence = 'Acceptance item in a production-sized briefing. ';
+  const briefing = `# Briefing\n\n${sentence.repeat(Math.ceil(BRIEFING_BYTES / sentence.length))}`.slice(0, BRIEFING_BYTES);
+  db.exec('BEGIN');
+  const insertJob = db.prepare(
+    `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable,
+                       commissioner, target_ref, target_sha, parent_job_id, created_at, updated_at)
+     VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, ?, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`,
+  );
+  const insertRound = db.prepare(
+    `INSERT INTO rounds (id, job_id, seq, status, target_ref, verdict, lenses, created_at, updated_at)
+     VALUES (?, ?, ?, 'verdict-posted', ?, 'READY', '[]', ?, ?)`,
+  );
+  const insertLens = db.prepare(
+    'INSERT INTO lens_states (round_id, lens, state, agent_id, note, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)',
+  );
+  const insertLane = db.prepare(
+    `INSERT INTO worktrees (id, kind, repo_path, repo_name, path, branch, sha, job_id, round_id, status, note,
+                            created_at, updated_at, lane_token)
+     VALUES (?, 'job', '/tmp/repo', 'gru-command', ?, ?, 'sha', ?, NULL, ?, NULL, ?, ?, NULL)`,
+  );
+  for (let index = 0; index < JOB_COUNT; index += 1) {
+    const id = fixtureJobId(index);
+    const timestamp = `2026-11-27T12:00:${String(index % 60).padStart(2, '0')}.000Z`;
+    insertJob.run(
+      id, `Heist ${id}`, `https://github.com/acme/gru-command/pull/${String(index + 1)}`, briefing, timestamp, timestamp,
+    );
+    for (let round = 0; round < roundsPerJob; round += 1) {
+      const roundId = `${id}-round-${String(round)}`;
+      insertRound.run(
+        roundId, id, round + 1, `https://github.com/acme/gru-command/pull/${String(index + 1)}`,
+        '2026-11-27T12:10:00.000Z', '2026-11-27T12:20:00.000Z',
+      );
+      insertLens.run(roundId, 'adversarial', 'clean', '2026-11-27T12:20:00.000Z');
+    }
+    for (let lane = 0; lane < lanesPerJob; lane += 1) {
+      const createdAt = `2026-11-27T12:0${String(lane)}:00.000Z`;
+      insertLane.run(
+        `${id}-lane-${String(lane)}`, `/tmp/lanes/${id}/${String(lane)}`, `gru/${id}-${String(lane)}`, id,
+        lane === lanesPerJob - 1 ? 'active' : 'swept', createdAt, createdAt,
+      );
+    }
+  }
+  db.exec('COMMIT');
+  db.close();
+}
+
+function fixtureJobId(index: number): string {
+  return `job-${String(index).padStart(4, '0')}`;
+}
+
+function boot(roundsPerJob: number, lanesPerJob: number): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-command-shared-reads-'));
+  cleanupDirs.push(dir);
+  const ledgerDb = new LedgerDb(dir, { log: () => {} });
+  seed(dir, roundsPerJob, lanesPerJob);
+  const bus = new EventBus();
+  const api = new LedgerApi(ledgerDb.handle, { bus });
+  return { api, engine: new BoardEngine({ ledger: api, bus }) };
+}
+
+function jobCount(snapshot: BoardSnapshot): number {
+  return snapshot.repos.reduce((total, repo) => total + repo.jobs.length, 0);
+}
+
+/** One measured pass: the statements it issued, and the snapshot it built. */
+function measure(spy: SqlSpy, read: () => BoardSnapshot): { readonly statements: number; readonly sql: readonly string[] } {
+  spy.clear();
+  read();
+  return { statements: spy.statements.length, sql: spy.statements.map((statement) => statement.sql) };
+}
+
+describe('shared job reads — the briefing never reaches the event loop', () => {
+  let live: Fixture;
+
+  beforeAll(() => {
+    live = boot(1, 1);
+  });
+
+  it('no on-loop read selects the briefing column', () => {
+    const api = live.api;
+    const spy = spyOnSql();
+    try {
+      const snapshot = live.engine.snapshot();
+      live.engine.mailbox.snapshot();
+      live.engine.mailbox.getAttentionRow('nothing');
+      trackedLanes({ ledger: api, resolveRemote: () => null });
+      const jobs = api.listJobs();
+      api.getJob(jobs[0]!.id);
+      api.listWorktreesByJob();
+      api.listRoundsByJob();
+      api.specialistStartsByRound();
+
+      // Not vacuous: these paths do read the job table.
+      expect(jobReads(spy.statements).length).toBeGreaterThan(0);
+      // …and not one of those reads carries the briefing, by name or by `*`.
+      expect(briefingReads(spy.statements)).toEqual([]);
+      // The whole pass still sees every job, briefing or not.
+      expect(jobCount(snapshot)).toBe(JOB_COUNT);
+      expect(jobs).toHaveLength(JOB_COUNT);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('the explicit full read still carries the briefing — the narrowing is a choice, not a dropped column', () => {
+    const spy = spyOnSql();
+    try {
+      const job = live.api.getJobWithBriefing(fixtureJobId(0));
+      expect(job?.briefing?.length).toBe(BRIEFING_BYTES);
+      expect(briefingReads(spy.statements)).toHaveLength(1);
+      spy.clear();
+      expect(live.api.getJob(fixtureJobId(0))?.id).toBe(fixtureJobId(0));
+      expect(briefingReads(spy.statements)).toEqual([]);
+      expect(live.api.listJobsWithBriefings()).toHaveLength(JOB_COUNT);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('the legacy report backfill still receives the briefing it classifies by', () => {
+    // A legacy row: delivered, PR-less, no recorded deliverable, and an id
+    // that matches no classifier pattern — its KIND can only come from the
+    // briefing text, so a plan built on a shared read would list it for the
+    // owner instead of proposing the report obligation.
+    const legacy = live.api.addJob({
+      id: 'legacy-lane-without-a-pattern',
+      repo: 'gru-command',
+      title: 'Legacy report lane',
+      briefing: 'Deliver the review of the failing lens.',
+    });
+    live.api.setJobStatus(legacy.id, 'delivered');
+    const spy = spyOnSql();
+    let plan;
+    try {
+      plan = planLegacyReportBackfill(live.api);
+    } finally {
+      spy.restore();
+    }
+    const proposal = plan.proposals.find((entry) => entry.job.id === legacy.id);
+    expect(proposal).toMatchObject({ outcome: 'obligation-opened', deliverable: 'review' });
+    expect(briefingReads(spy.statements).length).toBeGreaterThan(0);
+  });
+});
+
+describe('a board snapshot over the live shape is bounded', () => {
+  let oneEach: Fixture;
+  let fiveEach: Fixture;
+
+  beforeAll(() => {
+    oneEach = boot(1, 1);
+    fiveEach = boot(5, 5);
+  });
+
+  it('issues the same, bounded statement count however many rounds and lanes each job carries', () => {
+    const spy = spyOnSql();
+    try {
+      // Warm the mailbox projection (the board's own cold first pass also
+      // reconciles the mailbox once), then measure the steady-state pass.
+      oneEach.engine.snapshot();
+      fiveEach.engine.snapshot();
+
+      const one = measure(spy, () => oneEach.engine.snapshot());
+      const five = measure(spy, () => fiveEach.engine.snapshot());
+
+      // 37 statements: one batched read per relation (jobs, agents, children,
+      // rounds, lens states, worktrees, specialist starts), the bounded
+      // notification/decision/event pages, and the mailbox's cached reads. The
+      // number must NOT move when each of the 1 157 jobs gains four more rounds
+      // and four more lanes — that is the per-job listRounds/listWorktrees
+      // fan-out (3 561 statements a snapshot on the base commit) staying gone.
+      expect(one.statements).toBe(37);
+      expect(five.statements).toBe(one.statements);
+      expect(briefingReads(spy.statements)).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('keeps a cold pass bounded per job, including the mailbox evidence reads', () => {
+    const fresh = boot(1, 1);
+    const spy = spyOnSql();
+    try {
+      const cold = measure(spy, () => fresh.engine.snapshot());
+      // The first pass ALSO runs the mailbox projection, whose per-job
+      // evidence reads (implementer, obligations, decisions, directives,
+      // latest events) remain one small indexed read each — ≤ 6 per job on
+      // this fixture, and never a briefing read.
+      expect(cold.statements).toBeLessThanOrEqual(6 * JOB_COUNT + 40);
+      expect(briefingReads(cold.sql)).toEqual([]);
+    } finally {
+      spy.restore();
+    }
+  });
+
+  it('shows every job with the fields it shows today, and every trackable lane', () => {
+    const snapshot = oneEach.engine.snapshot();
+    expect(jobCount(snapshot)).toBe(JOB_COUNT);
+    const seen = new Set<string>();
+    for (const repo of snapshot.repos) {
+      for (const job of repo.jobs) {
+        expect(Object.keys(job).sort()).toEqual([...JOB_VIEW_FIELDS].sort());
+        expect(seen.has(job.id)).toBe(false);
+        seen.add(job.id);
+        expect(job.rounds).toHaveLength(1);
+        expect(job.lane).toMatchObject({ branch: `gru/${job.id}-0`, status: 'active' });
+        expect(job.prUrl).toBe(`https://github.com/acme/gru-command/pull/${String(Number(job.id.slice(4)) + 1)}`);
+        expect(job.prState).toBe('open');
+      }
+    }
+    expect(seen.size).toBe(JOB_COUNT);
+    for (let index = 0; index < JOB_COUNT; index += 1) expect(seen.has(fixtureJobId(index))).toBe(true);
+
+    // The poller's act set is complete at this scale: every fixture job is a
+    // live lane with a GitHub PR, so every one of them is tracked.
+    const lanes = trackedLanes({ ledger: oneEach.api, resolveRemote: () => null });
+    expect(lanes).toHaveLength(JOB_COUNT);
+    expect(new Set(lanes.map((lane) => lane.jobId))).toEqual(seen);
+
+    // Every round is rendered, whatever the fan-out looked like underneath.
+    const rounds = fiveEach.engine.snapshot().repos.flatMap((repo) => repo.jobs).flatMap((job) => job.rounds);
+    expect(rounds).toHaveLength(JOB_COUNT * 5);
+  });
+});
