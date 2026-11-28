@@ -359,9 +359,6 @@ const JOB_COLUMNS = [
   'id', 'repo', 'title', 'status', 'base_branch', 'pr_url', 'note', 'created_at', 'updated_at',
   'display_name', 'deliverable', 'commissioner', 'target_ref', 'target_sha', 'parent_job_id',
 ] as const;
-const JOB_COLUMNS_SQL = JOB_COLUMNS.join(', ');
-/** The row prefix for a joined `jobs` alias (`SELECT j.<col>, …`). */
-const jobColumnsFor = (alias: string): string => JOB_COLUMNS.map((column) => `${alias}.${column}`).join(', ');
 
 /** How many `round.specialist-started` rows one round's journal reads (the
  * ledger's own attempt bound; 16 real runs plus the recorded ceiling). */
@@ -1418,6 +1415,8 @@ const DIRECTIVE_CONTROL_SQL = `kind IN ('silas.directive-retired', 'silas.direct
 
 export class LedgerApi {
   private readonly db: DatabaseSync;
+  /** Resolved {@link sharedJobProjection} for this connection. */
+  private jobProjectionCache: string | null = null;
   private readonly bus: EventBus | null;
   /** Process-local ownership across the asynchronous gap BEFORE a worker
    * has a registered spawning turn. Historical durable requests are NOT a
@@ -2462,6 +2461,24 @@ export class LedgerApi {
    *  migration prefixes; the API must keep working there). */
   private jobsColumnCache: Set<string> | null = null;
 
+  /** The shared `jobs` projection as THIS connection can read it: every
+   * {@link JOB_COLUMNS} entry the table actually carries, never `briefing`.
+   * A ledger older than one of those migrations returns the columns it has
+   * (the missing ones map to null, exactly as `SELECT *` did before this
+   * narrowing), and the resolved list is cached for the connection's life. */
+  private sharedJobProjection(): string {
+    if (this.jobProjectionCache === null) {
+      const present = this.jobsColumns();
+      this.jobProjectionCache = JOB_COLUMNS.filter((column) => present.has(column)).join(', ');
+    }
+    return this.jobProjectionCache;
+  }
+
+  /** {@link sharedJobProjection} qualified for a joined `jobs` alias. */
+  private sharedJobProjectionFor(alias: string): string {
+    return this.sharedJobProjection().split(', ').map((column) => `${alias}.${column}`).join(', ');
+  }
+
   private jobsColumns(): Set<string> {
     if (this.jobsColumnCache === null) {
       const rows = this.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name?: unknown }>;
@@ -2646,7 +2663,7 @@ export class LedgerApi {
 
   /** One job's shared row — no briefing (see {@link JobSummary}). */
   getJob(id: string): JobSummary | null {
-    const row = this.db.prepare(`SELECT ${JOB_COLUMNS_SQL} FROM jobs WHERE id = ?`).get(id) as Row | undefined;
+    const row = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE id = ?`).get(id) as Row | undefined;
     return row === undefined ? null : this.jobSummaryFromRow(row);
   }
 
@@ -2664,8 +2681,8 @@ export class LedgerApi {
   listJobs(repo?: string): readonly JobSummary[] {
     const rows =
       repo === undefined
-        ? (this.db.prepare(`SELECT ${JOB_COLUMNS_SQL} FROM jobs ORDER BY updated_at DESC, id`).all() as Row[])
-        : (this.db.prepare(`SELECT ${JOB_COLUMNS_SQL} FROM jobs WHERE repo = ? ORDER BY updated_at DESC, id`).all(repo) as Row[]);
+        ? (this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs ORDER BY updated_at DESC, id`).all() as Row[])
+        : (this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE repo = ? ORDER BY updated_at DESC, id`).all(repo) as Row[]);
     return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
@@ -2690,7 +2707,7 @@ export class LedgerApi {
     }
     const rows = this.db
       .prepare(
-        `SELECT ${jobColumnsFor('j')} FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'blocked'
             AND NOT EXISTS (SELECT 1 FROM job_obligations o WHERE o.job_id = j.id)
           ORDER BY j.updated_at DESC, j.id
@@ -8626,7 +8643,7 @@ export class LedgerApi {
     const cursorClause = opts.cursor !== undefined ? 'AND rowid > ?' : '';
     const rows = this.db
       .prepare(
-        `SELECT ${JOB_COLUMNS_SQL} FROM jobs WHERE status = 'delivered' AND deliverable IN (${placeholders})
+        `SELECT ${this.sharedJobProjection()} FROM jobs WHERE status = 'delivered' AND deliverable IN (${placeholders})
            AND target_ref IS NOT NULL ${cursorClause}
          ORDER BY rowid LIMIT ?`,
       )
@@ -8647,7 +8664,7 @@ export class LedgerApi {
     const cursorClause = opts.cursor !== undefined ? 'AND rowid > ?' : '';
     const rows = this.db
       .prepare(
-        `SELECT ${JOB_COLUMNS_SQL} FROM jobs WHERE status IN ('working', 'delivered') AND deliverable IN (${placeholders}) ${cursorClause}
+        `SELECT ${this.sharedJobProjection()} FROM jobs WHERE status IN ('working', 'delivered') AND deliverable IN (${placeholders}) ${cursorClause}
          ORDER BY rowid LIMIT ?`,
       )
       .all(...REPORT_DELIVERABLES, ...(opts.cursor !== undefined ? [opts.cursor] : []), limit) as Row[];
@@ -8672,7 +8689,7 @@ export class LedgerApi {
     }
     const rows = this.db
       .prepare(
-        `SELECT ${jobColumnsFor('j')} FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'working'
             AND EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.handoff')
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.minion-spawned')
@@ -8711,7 +8728,7 @@ export class LedgerApi {
     }
     const rows = this.db
       .prepare(
-        `SELECT ${jobColumnsFor('j')} FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'working'
             AND EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.handoff')
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.minion-spawned')
@@ -8747,7 +8764,7 @@ export class LedgerApi {
    * a report's auto-supersede reads them through this lookup. */
   findJobByPrUrl(url: string): JobSummary | null {
     if (url.trim() === '') return null;
-    const row = this.db.prepare(`SELECT ${JOB_COLUMNS_SQL} FROM jobs WHERE pr_url = ? ORDER BY updated_at DESC, id LIMIT 1`).get(url) as Row | undefined;
+    const row = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE pr_url = ? ORDER BY updated_at DESC, id LIMIT 1`).get(url) as Row | undefined;
     return row === undefined ? null : this.jobSummaryFromRow(row);
   }
 
