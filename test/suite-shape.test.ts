@@ -391,7 +391,7 @@ const PINS: Record<string, number> = {
   'service-shutdown.test.ts': 20,
   'silas-deterministic-seam.test.ts': 3,
   'session-store.test.ts': 87,
-  'shutdown.test.ts': 8,
+  'shutdown.test.ts': 9,
   'silas-driver.test.ts': 179,
   'silas-verification-debt.test.ts': 27,
   'silas-followthrough.test.ts': 2,
