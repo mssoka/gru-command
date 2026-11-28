@@ -261,8 +261,8 @@ describe('graceful shutdown', () => {
       } finally {
         db.close();
       }
-      // A later boot over the same (now reported) record stays quiet; within
-      // this boot the report is emitted exactly once.
+      // The report is emitted exactly once for this boot (the in-process
+      // test pins that a later boot over the marked record stays quiet).
       const exitCode = await new Promise<number | null>((resolveExit) => {
         child.on('exit', (code) => resolveExit(code));
         child.kill('SIGTERM');
