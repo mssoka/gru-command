@@ -1973,3 +1973,9 @@ gc-597-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b
 # is NOT in heavyTestPaths(), so the briefing's heavy-config command selects no
 # files and exits 1; it runs under the default config instead.
 gc-597-directive = "npx vitest run test/claude-directive.test.ts"
+
+# #597 parity/docs fix (verification-lens round-1 finding): the new top-level
+# adapter test block needs its docs/RUNTIME-PARITY.md adapter-blocks row. This
+# scope also re-runs the fast-phase verification scheduler suite that was
+# contention-red in the first full run (50 ms run clock under host load).
+gc-597-focused = "npx vitest run test/runtime-parity.test.ts test/verification-scheduler.test.ts test/suite-shape.test.ts"
