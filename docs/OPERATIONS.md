@@ -226,18 +226,21 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   or a fatal exit naming the error the crash-forensics handler caught (written
   before that process exits). A record with no terminal entry means the
   process did not finish its shutdown through its own seam — it was killed
-  outright (SIGKILL, OOM, a forced stop) or it is still shutting down (a
-  normal service-manager `SIGTERM` goes through the seam and does write one).
-  When the recorded pid is positively gone, or the record names another host,
+  outright (SIGKILL, OOM, a kill no handler ran for) or it is still shutting
+  down (a normal service-manager `SIGTERM` goes through the seam and does
+  write one; a guard-forced exit writes `forced`). When the recorded pid is
+  positively gone, or the record names another host,
   the next boot says so in one log line and one durable service event —
   `service.shutdown-unfinished`, or `service.shutdown-fatal` when the terminal
   entry names a fatal error — naming the predecessor's pid, host and last
   recorded stage (and the failure, for a fatal end), then marks the record
   reported so one predecessor is never blamed twice. A live pid belongs to a
-  shutdown still in progress and is left alone; an absent, earlier-release or
-  unparseable (this release's) record is logged at debug only and never
-  auto-reported. A boot whose durable event cannot be recorded leaves the
-  record unmarked, so a later boot retries it.
+  shutdown still in progress and is left alone (the local pid is the proof: a
+  reused pid held by an unrelated live process defers the report until that
+  pid is gone); an absent, earlier-release or unparseable (this release's)
+  record is logged at debug only and never auto-reported. A boot whose durable
+  event cannot be recorded leaves the record unmarked so a later boot retries
+  it, unless this process's own shutdown replaces the record first.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.
