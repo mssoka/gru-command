@@ -6245,31 +6245,32 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   }
 
-  it.each(['stdout', 'stderr', 'both'] as const)(
-    'settles a replied turn within seconds of its CLI exiting while a descendant holds %s open, exactly once',
-    async (held) => {
-      const { fx, release, exitMarker } = heldStdioFixture(held);
-      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
-      const events = collect(handle);
-      try {
-        const turn = handle.prompt('answer plainly');
-        void turn.catch(() => { /* settled by dispose if the bound failed */ });
-        await settlesWithin(turn, 15_000);
-        // The 60 s background limit could not have settled it: the CLI itself
-        // exited long before, and only the open descendant pipe was left.
-        expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
-        expect(deltas(events, 'text_delta').join('')).toBe('echo: answer plainly');
-        // The exit-settle destroys the held streams (so `close` follows) and
-        // still emits the terminal events once.
-        expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
-        expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
-        expect(events.some((event) => event.type === 'error')).toBe(false);
-      } finally {
-        release();
-        await handle.dispose();
-      }
-    },
-  );
+  async function repliedTurnSettles(held: 'stdout' | 'stderr' | 'both'): Promise<void> {
+    const { fx, release, exitMarker } = heldStdioFixture(held);
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('answer plainly');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      await settlesWithin(turn, 15_000);
+      // The 60 s background limit could not have settled it: the CLI itself
+      // exited long before, and only the open descendant pipe was left.
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      expect(deltas(events, 'text_delta').join('')).toBe('echo: answer plainly');
+      // The exit-settle destroys the held streams (so `close` follows) and
+      // still emits the terminal events once.
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+    } finally {
+      release();
+      await handle.dispose();
+    }
+  }
+
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds stdout open, exactly once', () => repliedTurnSettles('stdout'));
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds stderr open, exactly once', () => repliedTurnSettles('stderr'));
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds both pipes open, exactly once', () => repliedTurnSettles('both'));
 
   it('settles a CLI stopped at the background limit whose exit leaves a descendant holding stdout open, keeping the ordinary stop notice', async () => {
     const { fx, release, exitMarker } = heldStdioFixture('stdout', {
