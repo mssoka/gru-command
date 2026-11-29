@@ -130,10 +130,14 @@ function amend(h: Harness, jobId: string, body: string): void {
   expect(result.status).toBe('accepted');
 }
 
-function pipelineOn(h: Harness, options: { readonly dispatch?: PipelineDispatchPort; readonly available?: () => number } = {}): PipelineService {
+function pipelineOn(
+  h: Harness,
+  options: { readonly dispatch?: PipelineDispatchPort; readonly available?: () => number; readonly retryBackoffMs?: number } = {},
+): PipelineService {
   const pipeline = new PipelineService({
     ledger: h.ledger,
     dispatch: options.dispatch ?? h.dispatch,
+    ...(options.retryBackoffMs === undefined ? {} : { retryBackoffMs: options.retryBackoffMs }),
     capacity: () => {
       const available = options.available?.() ?? 4;
       return { capacity: 4, occupied: 4 - available, queued: 0, available };
@@ -447,7 +451,42 @@ describe('a dispatch carries its correction (#640)', () => {
     expect(h.ledger.listJobAmendments('pipe-once')).toHaveLength(1);
   });
 
-  it('adopts at boot a pipeline job that already holds its correction: job and amendment were committed together', async () => {
+  it('keeps the correction of an entry requeued after a failed admission, and applies it exactly once when it is admitted', async () => {
+    const h = boot();
+    const offered: unknown[] = [];
+    const pipeline = pipelineOn(h, {
+      // Long enough that only the explicit pass below retries.
+      retryBackoffMs: 60_000,
+      dispatch: {
+        async dispatch(input) {
+          offered.push(input.correction);
+          if (offered.length === 1) throw new Error('admission failed before any job existed');
+          return h.dispatch.dispatch(input);
+        },
+      },
+    });
+    pipeline.enqueue({ id: 'pipe-retry', repoPath: h.repoPath, title: 'Refunds', briefing: BRIEFING, holdReason: 'review pending' });
+    const attached = pipeline.attachCorrection('pipe-retry', CORRECTION).correction;
+    pipeline.clearHold('pipe-retry', 'pushed back');
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('pipe-retry')).toMatchObject({ state: 'waiting', failureCount: 1, correction: attached });
+    expect(h.ledger.getJob('pipe-retry')).toBeNull();
+    expect(h.ledger.listEventsAfter(0, { kinds: ['job.amendment-accepted'] })).toEqual([]);
+
+    pipeline.schedule();
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('pipe-retry', 'job.delivered')).not.toBeNull());
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('pipe-retry')).toMatchObject({ state: 'admitted', correction: attached });
+    expect(offered).toEqual([CORRECTION, CORRECTION]);
+    expect(h.ledger.listJobAmendments('pipe-retry')).toMatchObject([{ version: 1, body: CORRECTION.body }]);
+    expect(h.ledger.listEventsAfter(0, { kinds: ['job.amendment-accepted'] })).toHaveLength(1);
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.correction-attached'] })).toHaveLength(1);
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]!.split(CORRECTION.body)).toHaveLength(2); // once
+    expect(payloadOf(h, 'pipe-retry', 'job.delivered')['work_revision']).toBe(1);
+  });
+
+  it('keeps the amendment of a pipeline job that survives a kill after delivery, when boot adopts it', async () => {
     const h = boot();
     // The first process dispatches, then dies before it marks the entry admitted.
     const dying = pipelineOn(h, {

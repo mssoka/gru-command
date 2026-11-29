@@ -185,10 +185,11 @@ entry is `waiting` or `ready` (held or not):
 - a malformed or invalid correction is `400 correction_invalid`, and an unknown
   entry is `404 not_found`.
 
-Attach the correction before you clear the entry's hold. It does not change
-eligibility, so an entry with no hold may be admitted before the call arrives;
-for an entry with no hold that only the briefing-review gate defers, attach it
-before the push-back, which admits the entry.
+For every entry, held or not, attach the correction first, then record the
+push-back, and clear the hold last. A push-back can admit an entry that is not
+held at once, and an admitted entry refuses the attach. Attaching does not
+change eligibility, so an entry that nothing blocks may be admitted before the
+call arrives.
 
 At admission the correction goes to the dispatch service, which creates the job
 and the amendment in one transaction (amendment #1, the same row and contract
@@ -361,9 +362,9 @@ never an admission-failure count.
 The discipline stays Gru's: while an entry is held, review the exact briefing
 and clear the hold on READY when the review was its only condition (when the
 hold also names an outside heist, keep it until that heist lands); on
-CHANGES-NEEDED record a push-back, attach the [correction](#correction) to the
-held entry, and then clear the hold (see the role). The dispatch carries it, so
-the worker's first turn runs on the corrected contract. A finding that disagrees
+CHANGES-NEEDED attach the [correction](#correction) to the entry, then record
+the push-back, and then clear the hold (see the role). The dispatch carries it,
+so the worker's first turn runs on the corrected contract. A finding that disagrees
 with the owner's intent is escalated as `scope-design` and never released.
 Only when the entry was already admitted does the correction go as an ordinary
 amendment: a material amendment made after admission reaches the worker with the

@@ -23,11 +23,11 @@ Source: GH-505. Internal identifier: `briefing-review`.
    needs every armed lens to be READY.
 4. **Gru routes** the result: fix the briefing and re-commission; or record a
    push-back with a reason when you judged the finding and are shipping as
-   written. At the round cap, record a push-back on the last reviewed text, then
+   written. At the round cap, record a push-back on the last reviewed text and
    dispatch that exact text without the `briefing_review` block and WITH one
    correction that fixes that round's blocking findings (the dispatch's
-   `correction` field; for a held pipeline entry, attach it before clearing the
-   hold — [see the cap](#round-cap)). Its `approval.reference` names owner
+   `correction` field; for a pipeline entry, held or not, attach it BEFORE the
+   push-back — [see the cap](#round-cap)). Its `approval.reference` names owner
    ruling journal j-1200. A plain disagreement never escalates. The one
    exception is a finding whose content says the owner's requested outcome
    cannot be met as stated: it cannot be repaired by an amendment without
@@ -95,16 +95,19 @@ higher tier and never removes a lens. A **decided** review refuses a raise with
 `round` starts at 1 per chain. Three trailing CHANGES-NEEDED rounds mean the
 briefing is not converging, not that it needs another polish: the next revision
 is refused 409 `briefing_review_round_cap`. At the cap, record a push-back on
-the last reviewed text, then dispatch that exact text without the
+the last reviewed text and dispatch that exact text without the
 `briefing_review` block and with one correction that fixes that round's blocking
 findings (owner ruling 2026-11-29, #640); its `approval.reference` names owner
 ruling journal j-1200:
 
-- a direct dispatch sends it in the `correction` field of `POST /api/dispatch`
+- a direct dispatch records the push-back, then sends the correction in the
+  `correction` field of `POST /api/dispatch`
   (`{ "body", "supersedes"?, "approval": { "by", "reference" } }`);
-- a held pipeline entry takes it with
-  `POST /api/pipeline/entries/<id>/correction` before the hold is cleared
-  ([PIPELINE.md](./PIPELINE.md#correction));
+- a pipeline entry, held or not, takes it with
+  `POST /api/pipeline/entries/<id>/correction` **before the push-back is
+  recorded** ([PIPELINE.md](./PIPELINE.md#correction)), because a push-back can
+  admit an entry that is not held at once, and an admitted entry refuses it; a
+  hold is cleared last;
 - only when the entry was already admitted does the correction go afterwards, as
   one material amendment (`POST /api/dispatch/amendment`).
 

@@ -341,8 +341,8 @@ heist reaches the briefing-review round cap (three trailing CHANGES-NEEDED
 rounds), Gru records a push-back on the last reviewed text and dispatches that
 exact text without the `briefing_review` block and WITH one correction that
 fixes that round's blocking findings: the dispatch's `correction`, or, for a
-held pipeline entry, a correction attached before the hold is cleared. Only when
-the entry was already admitted does Gru append it afterwards as one
+pipeline entry, held or not, a correction attached before the push-back is
+recorded. Only when the entry was already admitted does Gru append it afterwards as one
 `effect: "material"` amendment through `POST /api/dispatch/amendment`. Either
 way its `approval.reference` cites owner ruling journal j-1200. A round cap
 never escalates to the owner, except for a finding whose content says the

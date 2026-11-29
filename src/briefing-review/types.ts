@@ -76,10 +76,11 @@ export const BRIEFING_REVIEW_ROUND_CAP = 3;
  * dispatch (#640). Keep it short: a pipeline deferral stores the whole
  * refusal in at most 1000 characters. */
 export const BRIEFING_REVIEW_CAP_ROUTE =
-  'record a push-back with POST /api/briefing-review/pushback on that text, then dispatch that exact text without a briefing_review block, ' +
-  "with one correction for that round's blocking findings (approval.reference: owner ruling journal j-1200) in the dispatch's correction field; " +
-  'for a held pipeline entry, POST /api/pipeline/entries/<id>/correction before clearing the hold. ' +
-  'Only if already admitted, append it as a material amendment with POST /api/dispatch/amendment';
+  'record a push-back with POST /api/briefing-review/pushback on that text and dispatch that exact text without a briefing_review block, ' +
+  "with one correction for that round's blocking findings (approval.reference: owner ruling journal j-1200). " +
+  "Direct dispatch: send it in the dispatch's correction field. " +
+  'Pipeline entry, held or not: attach it FIRST (POST /api/pipeline/entries/<id>/correction), then push back, which can admit the entry. ' +
+  'Only if already admitted, use POST /api/dispatch/amendment';
 
 const FINDING_CODE = /^[A-Za-z][A-Za-z0-9_.:-]*$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;

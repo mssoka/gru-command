@@ -216,9 +216,11 @@ function expectCapGuidance(message: string): void {
   expect(message).toContain('POST /api/briefing-review/pushback');
   expect(message).toContain('dispatch that exact text');
   expect(message).toContain('without a briefing_review block, with one correction');
-  expect(message).toContain("in the dispatch's correction field");
-  expect(message).toContain('for a held pipeline entry, POST /api/pipeline/entries/<id>/correction before clearing the hold');
-  expect(message).toContain('Only if already admitted, append it as a material amendment with POST /api/dispatch/amendment');
+  expect(message).toContain("Direct dispatch: send it in the dispatch's correction field.");
+  expect(message).toContain(
+    'Pipeline entry, held or not: attach it FIRST (POST /api/pipeline/entries/<id>/correction), then push back, which can admit the entry.',
+  );
+  expect(message).toContain('Only if already admitted, use POST /api/dispatch/amendment');
   expect(message).not.toContain('immediately append');
   expect(message).toContain('journal j-1200');
   expect(message).not.toContain('re-commission at this tier');
