@@ -10,7 +10,9 @@
  * migrate-on-boot path (the migration set is forward-only), writes the
  * plan (idempotent — re-running a settled plan is a no-op), records
  * `report.backfilled` per row, and exits nonzero if any row failed. The
- * owner reviews the dry-run list BEFORE any apply.
+ * owner reviews the dry-run list BEFORE any apply. A migrating apply copies
+ * the ledger first, as the service does (`[ledger] copy_before_migration`),
+ * and says where; a copy that cannot be made stops it with nothing migrated.
  */
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -116,8 +118,23 @@ function main(): void {
   try {
     let ledger: LedgerApi;
     if (args.apply) {
-      db = new LedgerDb(config.dataDir);
+      db = new LedgerDb(config.dataDir, {
+        copyBeforeMigration: config.ledger.copyBeforeMigration,
+        // The ledger's warnings (a migration without a copy, an older copy
+        // that could not be removed) reach the operator, not a void.
+        log: (level, msg, fields) => {
+          if (level === 'warn' || level === 'error') process.stderr.write(`report-jobs-backfill: ${msg} ${JSON.stringify(fields ?? {})}\n`);
+        },
+      });
       ledger = new LedgerApi(db.handle, {});
+      if (db.migrationCopy !== null) {
+        const removed = [...db.migrationCopy.replaced.removed, ...db.migrationCopy.prune.removed];
+        process.stderr.write(
+          `report-jobs-backfill: the ledger was copied to ${db.migrationCopy.path} before it was migrated ` +
+            `from schema version ${db.migrationCopy.fromVersion} to ${db.migrationCopy.toVersion}` +
+            `${removed.length > 0 ? `; older copies removed: ${removed.join(', ')}` : ''}\n`,
+        );
+      }
     } else {
       try {
         readOnly = new DatabaseSync(ledgerPath, { readOnly: true });
