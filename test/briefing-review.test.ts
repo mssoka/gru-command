@@ -291,7 +291,7 @@ describe('Nefario briefing review — commission and identity', () => {
     });
     // The lens job is a read-only investigation planning job whose row holds
     // the exact briefing between this review's markers.
-    const job = h.ledger.getJob(lensJobId(armed.reviewId, 'stranger'))!;
+    const job = h.ledger.getJobWithBriefing(lensJobId(armed.reviewId, 'stranger'))!;
     expect(job.deliverable).toBe('investigation');
     const prompt = job.briefing!;
     const { open, close } = briefingMarkers(armed.reviewId);
@@ -356,7 +356,7 @@ describe('Nefario briefing review — commission and identity', () => {
     const armedEvents = h.ledger.listEventsAfter(0, { kinds: [BRIEFING_REVIEW_ARMED] });
     expect(armedEvents).toHaveLength(2);
     expect(readArmed(armedEvents[0]!)).toMatchObject({ reviewId: first.body.reviewId, round: 1, briefingSha256: first.body.briefingSha256 });
-    expect(h.ledger.getJob(first.body.jobs[0]!.jobId)!.briefing).toContain(BRIEFING);
+    expect(h.ledger.getJobWithBriefing(first.body.jobs[0]!.jobId)!.briefing).toContain(BRIEFING);
   });
 
   it('a live tier raise unions the lenses, keeps the round and review, inherits the results already submitted, and dispatches only the new lenses', async () => {

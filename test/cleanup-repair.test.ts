@@ -657,6 +657,7 @@ describe('a moved repository\'s lanes are repaired by identity (#427 PR 2b)', ()
         listAgents: () => [],
         registerAgent: (() => undefined) as unknown as LedgerApi['registerAgent'],
         getJob: (id: string) => h.ledger.getJob(id),
+        getJobWithBriefing: (id: string) => h.ledger.getJobWithBriefing(id),
         getAgent: () => null,
         latestJobEvent: () => null,
       },

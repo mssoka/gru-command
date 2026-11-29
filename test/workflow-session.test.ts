@@ -106,6 +106,7 @@ describe('production owned workflow session binding', () => {
     const worker = { id: 'worker', jobId: f.lane.id, sessionFile: file, role: 'minion' as const, parentage: 'top-level' as const };
     const records = { getAgent: () => worker, listAgents: () => [worker],
       getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
+      getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
       getWorktree: (id: string) => id === f.lane.id ? f.lane : null, listWorktrees: () => [f.lane],
     };
     const h = host('pi', f, serviceWorkflowAuthority(f.dataDir, () => records));
@@ -418,6 +419,7 @@ describe('registered scheduled verification policy transport', () => {
       const owner = { id: 'retained-owner', jobId: f.lane.id, sessionFile: file, role: 'minion' as const, parentage: 'top-level' as const };
       const records = { getAgent: () => owner, listAgents: () => [owner],
         getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
+        getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
         getWorktree: (id: string) => id === f.lane.id ? f.lane : null, listWorktrees: () => [f.lane] };
       const h = host(runtimeId, f, serviceWorkflowAuthority(f.dataDir, () => records, undefined, f.session.workerVerification!.configFile), f.session.workerVerification!.configFile);
       try {
@@ -468,6 +470,7 @@ describe('registered scheduled verification policy transport', () => {
   it('review-1 owned fallback resource resolution retains config authority on declared-scope lanes', () => {
     const f = verificationLane(); roots.push(f.root);
     const records = { getAgent: () => null, listAgents: () => [], getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
+      getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
       getWorktree: () => f.lane, listWorktrees: () => [f.lane] };
     const authority = serviceWorkflowAuthority(f.dataDir, () => records, undefined, configPathFor(f.config.instanceDir));
     const resources = authority.resolveReviewResources(f.lane.id);

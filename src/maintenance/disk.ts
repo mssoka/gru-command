@@ -6,7 +6,7 @@ import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { ReclaimMode, WorktreesConfig } from '../config.js';
 import { laneIsBusy } from '../dispatch/branch-idle.js';
 import type { EventBus } from '../events/bus.js';
-import { NotificationDecisionRefusal, type EventRecord, type JobRecord, type LedgerApi, type NotificationRecord, type WorktreeRecord } from '../ledger/api.js';
+import { NotificationDecisionRefusal, type EventRecord, type JobSummary, type LedgerApi, type NotificationRecord, type WorktreeRecord } from '../ledger/api.js';
 import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, jobTerminalSince } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
@@ -1702,7 +1702,7 @@ export class DiskService {
 
   /** When the job's newest status change made it terminal, or null when
    * it is open or the time cannot be read. */
-  private terminalSince(job: JobRecord): number | null {
+  private terminalSince(job: JobSummary): number | null {
     return jobTerminalSince(this.opts.ledger, job);
   }
 

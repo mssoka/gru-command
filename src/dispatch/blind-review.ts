@@ -224,7 +224,7 @@ export function admitBlindReview(input: {
   }
 
   // (1) The parent's EFFECTIVE contract, administrative clarifications included.
-  const parent = parentJobId === null ? null : ledger.getJob(parentJobId);
+  const parent = parentJobId === null ? null : ledger.getJobWithBriefing(parentJobId);
   const contract = parent === null ? null : ledger.effectiveContract(parent.id);
   let rule = DEFAULT_BLIND_ISOLATION_RULE;
   if (parent !== null) {

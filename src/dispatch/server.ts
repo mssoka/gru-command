@@ -1057,7 +1057,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           },
         });
       }
-      json(res, 200, job);
+      // The flow API answers with the whole job record.
+      json(res, 200, options.ledger.requireJobWithBriefing(job.id));
       return true;
     }
     // Issue #161: tracked child workers. The admission surface carries the
