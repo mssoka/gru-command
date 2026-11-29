@@ -2717,6 +2717,15 @@ export class LedgerApi {
     return row === undefined ? null : this.jobFromRow(row);
   }
 
+  /** {@link getJobWithBriefing} for a job that must exist: the whole record an
+   * HTTP job write answers with, as it always has (the write's own result is
+   * the narrow shared row). One row, never a loop pass. */
+  requireJobWithBriefing(id: string): JobRecord {
+    const job = this.getJobWithBriefing(id);
+    if (job === null) throw new RecordNotFound(`job "${id}" not found`);
+    return job;
+  }
+
   /** Every job row without its briefing, newest first — the board, pollers,
    * mailbox and digests share this read. Callers that need briefings use
    * {@link listJobsWithBriefings}. */

@@ -418,7 +418,7 @@ describe('board server — HTTP API', () => {
       blockers = [];
       const done = await postJson(port, '/api/jobs/job-cancel/status', 'board-test-token', { status: 'binned', by: 'gru', reason: 'canceled by Gru' });
       expect(done.status).toBe(200);
-      expect(done.body).toMatchObject({ id: 'job-cancel', status: 'binned', closeout: { state: 'complete', generation: 1 } });
+      expect(done.body).toMatchObject({ id: 'job-cancel', status: 'binned', briefing: 'briefing for job-cancel', closeout: { state: 'complete', generation: 1 } });
       expect(api.getDirective('req-cancel')).toMatchObject({ state: 'retired', retiredBy: 'canceled-request-closeout' });
       expect(api.findNotificationByKind('silas.directive-unreconciled.req-cancel', 'active')).toBeNull();
       expect(api.findNotificationByKind('silas.directive-unreconciled.req-cancel', 'any')).toMatchObject({ resolvedBy: 'canceled-request-closeout', ackedAt: null });
@@ -428,6 +428,7 @@ describe('board server — HTTP API', () => {
       const again = await postJson(port, '/api/jobs/job-cancel/status', 'board-test-token', { status: 'binned', by: 'gru' });
       expect(again.status).toBe(200);
       expect((again.body as { closeout: unknown }).closeout).toEqual((done.body as { closeout: unknown }).closeout);
+      expect(again.body).toMatchObject({ id: 'job-cancel', briefing: 'briefing for job-cancel' });
       expect(api.latestEventSeq()).toBe(before);
       // Any job outside the eligibility rule takes today's path, response unchanged.
       api.addJob({ id: 'job-plain', repo: 'demo-repo', title: 'plain' });
@@ -1055,7 +1056,7 @@ describe('board server — HTTP API', () => {
     const jobId = 'closeout-http';
     const head = '3c44e87e2e9e64cbc3301d7806540df6273438e6';
     const prUrl = 'https://github.com/acme/gru-command/pull/178';
-    api.addJob({ id: jobId, repo: 'demo-repo', title: 'Closeout HTTP' });
+    api.addJob({ id: jobId, repo: 'demo-repo', title: 'Closeout HTTP', briefing: 'the administrative closeout briefing' });
     api.setJobStatus(jobId, 'working');
     api.setJobPr(jobId, prUrl);
     api.setJobStatus(jobId, 'in-review');
@@ -1083,12 +1084,14 @@ describe('board server — HTTP API', () => {
     expect(accepted.status).toBe(200);
     const acceptedBody = accepted.body as { job: { status: string }; event: { kind: string; seq: number }; idempotent: boolean };
     expect(acceptedBody.job.status).toBe('done');
+    // The write answers with the whole job record, as it always has.
+    expect(accepted.body).toMatchObject({ job: { id: jobId, briefing: 'the administrative closeout briefing' } });
     expect(acceptedBody.event.kind).toBe('job.admin-closeout');
     expect(acceptedBody.idempotent).toBe(false);
 
     const replay = await postJson(port, `/api/jobs/${jobId}/closeout`, 'board-test-token', body);
     expect(replay.status).toBe(200);
-    expect(replay.body).toMatchObject({ idempotent: true, event: { seq: acceptedBody.event.seq }, job: { status: 'done' } });
+    expect(replay.body).toMatchObject({ idempotent: true, event: { seq: acceptedBody.event.seq }, job: { status: 'done', briefing: 'the administrative closeout briefing' } });
     expect(api.listJobEventsByKinds(jobId, ['job.admin-closeout'])).toHaveLength(1);
 
     // A changed request against the closed lane is the typed 409.

@@ -544,11 +544,9 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               return;
             }
           }
-          const updated = ledger.setJobStatus(id, status);
-          // The board's write API answers with the whole job record, as it
-          // always has: the shared read that feeds the loop is narrow, so the
-          // response takes the explicit full read (one row, never a loop pass).
-          json(res, 200, ledger.getJobWithBriefing(updated.id) ?? updated);
+          ledger.setJobStatus(id, status);
+          // The board's write API answers with the whole job record.
+          json(res, 200, ledger.requireJobWithBriefing(id));
           return;
         }
         // Administrative closeout (owner ruling j-1115): the guarded path for
@@ -596,23 +594,21 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           }
           const closedAt = typeof closedAtRaw === 'string' ? closedAtRaw : undefined;
           const reason = strField(body, 'reason');
-          json(
-            res,
-            200,
-            ledger.adminCloseParkedJob({
-              jobId: id,
-              expectedStatus: 'parked',
-              expectedPrUrl,
-              provider: {
-                provider: 'github',
-                state: 'closed',
-                merged: false,
-                headSha,
-                ...(closedAt !== undefined ? { closedAt } : {}),
-              },
-              reason,
-            }),
-          );
+          const closeout = ledger.adminCloseParkedJob({
+            jobId: id,
+            expectedStatus: 'parked',
+            expectedPrUrl,
+            provider: {
+              provider: 'github',
+              state: 'closed',
+              merged: false,
+              headSha,
+              ...(closedAt !== undefined ? { closedAt } : {}),
+            },
+            reason,
+          });
+          // `job` is the whole record here too.
+          json(res, 200, { ...closeout, job: ledger.requireJobWithBriefing(id) });
           return;
         }
         if (req.method === 'POST' && path.startsWith('/api/rounds/') && (path.endsWith('/status') || path.endsWith('/verdict'))) {

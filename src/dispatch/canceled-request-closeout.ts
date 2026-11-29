@@ -159,13 +159,6 @@ export class CanceledRequestCloseout {
     this.deps = deps;
   }
 
-  /** The closeout response carries the whole job record, as it always has: the
-   * shared write result is the narrow row, so the answer takes the explicit
-   * full read (one row, never a loop pass). */
-  private fullJob(job: JobSummary): JobRecord {
-    return this.deps.ledger.getJobWithBriefing(job.id) ?? { ...job, briefing: null };
-  }
-
   private get route(): RetirementRouteInput & { readonly ledger: LedgerApi } {
     const { ledger, worktrees, pendingProducerBlockers, workerGate } = this.deps;
     return { ledger, worktrees, pendingProducerBlockers, ...(workerGate !== undefined ? { workerGate } : {}) };
@@ -266,13 +259,13 @@ export class CanceledRequestCloseout {
     // 5. A completed closeout answers again with its original member.
     if (job !== null && job.status === 'binned') {
       const latest = ledger.latestCloseoutForJob(jobId);
-      if (latest !== null && latest.state === 'complete') return completeBody(this.fullJob(job), latest);
+      if (latest !== null && latest.state === 'complete') return completeBody(ledger.requireJobWithBriefing(jobId), latest);
     }
     // A keep-parked completion leaves the job parked, so the repeat is answered
     // from the intent the caller named — never from another request's.
     if (asked.requestId !== undefined && mode === 'keep-parked' && job !== null) {
       const latest = ledger.latestCloseoutForRequest(asked.requestId);
-      if (latest !== null && latest.jobId === jobId && latest.state === 'complete' && latest.mode === 'keep-parked') return completeBody(this.fullJob(job), latest);
+      if (latest !== null && latest.jobId === jobId && latest.state === 'complete' && latest.mode === 'keep-parked') return completeBody(ledger.requireJobWithBriefing(jobId), latest);
     }
     // 6. An eligible job takes the closeout; 7. anything else falls through.
     const evaluation = this.evaluateCloseout(jobId);
@@ -341,7 +334,7 @@ export class CanceledRequestCloseout {
   }
 
   private respond(outcome: DriveOutcome): CloseoutHttpResult {
-    return outcome.kind === 'complete' ? completeBody(this.fullJob(outcome.job), outcome.intent)
+    return outcome.kind === 'complete' ? completeBody(this.deps.ledger.requireJobWithBriefing(outcome.job.id), outcome.intent)
       : outcome.kind === 'stopped' ? stoppedBody(outcome.intent) : supersededBody(outcome.intent.supersededReason);
   }
 
