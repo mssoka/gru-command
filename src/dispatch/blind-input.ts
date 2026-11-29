@@ -66,7 +66,9 @@ export type BlindViolationCode =
   /** A package file or diff path the target's own git objects do not bear out. */
   | 'unbound-package'
   /** Claims inputs (required_inputs) named for a blind reviewer. */
-  | 'claims-input';
+  | 'claims-input'
+  /** Earlier findings (review_delta.prior_findings) named for a blind reviewer (#636). */
+  | 'prior-findings';
 
 export interface BlindViolation {
   readonly code: BlindViolationCode;
