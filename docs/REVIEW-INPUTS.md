@@ -327,7 +327,9 @@ exists without it, and a refused correction creates no job
 (`400 correction_invalid`). Only an ordinary implementation dispatch takes one
 (`400 correction_unsupported_lane` for a `review`, `investigation` or `artifact`
 deliverable, a read-only lane, a child lane or a pre-bootstrap patch lane). Its
-`job.amendment-accepted` event adds `carried_by_dispatch: true`.
+`job.amendment-accepted` event adds `carried_by_dispatch: true`. It owes no
+continuation, so unlike a later material amendment that event triggers nothing in
+Silas.
 
 The minion's first prompt then carries the job's effective contract (what the
 contract read above returns) and the `CONTRACT REVISION` note, as a fresh
