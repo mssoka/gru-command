@@ -442,7 +442,7 @@ async function main(): Promise<number> {
   // #464: review-owner markers carry this process's start identity, read
   // once here, before anything can write one, so a failure is loud at boot.
   if (thisProcessIdentity() === null) {
-    logger.log('warn', 'process start identity cannot be read; review-owner markers carry none, so a restart under the same pid cannot prove their host gone', {
+    logger.log('warn', 'process start identity cannot be read; review-owner markers and session locks carry none, so a restart cannot prove their holder gone while its pid is taken', {
       pid: process.pid, platform: process.platform,
     });
   }

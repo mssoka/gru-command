@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -125,6 +125,9 @@ const readShutdownRecord = (dataDir: string): DurableShutdownRecord =>
 const tempDataDir = (): string => mkdtempSync(join(tmpdir(), 'gru-shutdown-record-'));
 /** chmod-based failures need a non-root runner: root bypasses DAC modes. */
 const PRIVILEGED_USER = typeof process.getuid === 'function' && process.getuid() === 0;
+
+/** The store's line when a terminal write is about to be tried again. */
+const TERMINAL_RETRY_LINE = 'shutdown terminal entry could not be written — trying once more';
 
 /** The instant every forged predecessor record is stamped with. */
 const FORGED_AT = '2026-11-28T19:55:26.205Z';
@@ -2304,6 +2307,63 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       }
     } finally {
       chmodSync(sessionsDir, 0o700);
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a terminal entry that fails to write once is written on the retry, so the next boot has nothing to report', async () => {
+    const dataDir = tempDataDir();
+    const staging = `${shutdownRecordPath(dataDir)}.tmp-${process.pid}`;
+    const storeLines: string[] = [];
+    // The store announces its retry. The fault clears there, so on the real
+    // filesystem the first write fails and the second succeeds.
+    const store = new SessionStore(dataDir, {
+      log: (_level, msg) => {
+        storeLines.push(msg);
+        if (msg === TERMINAL_RETRY_LINE) rmSync(staging, { recursive: true, force: true });
+      },
+    });
+    try {
+      const run = runShutdown({
+        store,
+        // The last step before the terminal write: make its staged write fail.
+        handle: { stop: async () => { mkdirSync(staging); } } as unknown as ServiceHandle,
+      });
+      await run.exited;
+      expect(run.exits).toEqual([0]);
+      expect(readShutdownRecord(dataDir).terminal).toMatchObject({ outcome: 'complete', stage: 'handle' });
+      expect(storeLines.filter((msg) => msg === TERMINAL_RETRY_LINE)).toHaveLength(1);
+      expect(run.lines.some((line) => line.msg === 'shutdown record terminal write failed')).toBe(false);
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        const report = reportWithPids('gone', nextBoot);
+        expect(report.events).toEqual([]);
+        expect(report.lines.filter((line) => line.level !== 'debug')).toEqual([]);
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a fatal exit during ordinary operation whose first write fails is recorded on the retry', () => {
+    const dataDir = tempDataDir();
+    const staging = `${shutdownRecordPath(dataDir)}.tmp-${process.pid}`;
+    const store = new SessionStore(dataDir, {
+      log: (_level, msg) => {
+        if (msg === TERMINAL_RETRY_LINE) rmSync(staging, { recursive: true, force: true });
+      },
+    });
+    try {
+      mkdirSync(staging);
+      const crash = fatalExit(store, new Error('crash on a busy disk'));
+      expect(crash.exits).toEqual([1]);
+      expect(crash.lines.map((line) => line.msg)).toEqual(['uncaught exception']);
+      expect(readShutdownRecord(dataDir).terminal).toMatchObject({ outcome: 'fatal' });
+    } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }

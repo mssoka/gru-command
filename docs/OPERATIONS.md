@@ -269,10 +269,13 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   two shutdowns that begin in the same millisecond (or across a backwards
   clock step) still get distinct, ordered generations. Exactly one writer owns
   the file at a time: the writer with the highest generation may take it over
-  (the takeover is logged); a writer with an equal or lower generation is
-  refused by name and logged, and an older, still-draining writer's terminal
-  entry goes to the carried-forward index (which the next boot settles
-  silently when that shutdown completed). The carried-forward index's own
+  (logged when the record it replaces has no terminal entry, so an ordinary
+  restart over a finished record says nothing); a writer with an equal or lower
+  generation is refused by name and logged, and an older, still-draining
+  writer's terminal entry goes to the carried-forward index (which the next
+  boot settles silently when that shutdown completed). A terminal entry that
+  cannot be written is tried once more before the process exits; one that never
+  reached the disk is not treated as written. The carried-forward index's own
   writes are serialised by the same kind of coordination lock, so one process
   never overwrites another's entry; a write that finds the index busy is
   refused and logged rather than waiting. Both files are written to a staging

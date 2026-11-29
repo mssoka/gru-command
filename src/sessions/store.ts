@@ -18,6 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { withSessionLockCoordination } from './lock-coordination.js';
+import { processIdentitySync } from '../runtime/review-host-exit.js';
 import type { LogLevel } from '../logger.js';
 
 /** Minimal structured-log sink the store depends on. */
@@ -29,6 +30,11 @@ export interface SessionLockInfo {
   readonly bootId: string;
   readonly acquiredAt: string;
   readonly heartbeatAt: string;
+  /** When the holding process started, as the OS reports it (see
+   * `processIdentitySync`). It tells the holder apart from a later process
+   * given the same pid. Absent in a lock an earlier build wrote, and where
+   * the platform cannot report it. */
+  readonly startIdentity?: string;
 }
 
 export class LockBusyError extends Error {
@@ -51,8 +57,8 @@ export class LockUnreadableError extends Error {
     readonly detail: string,
   ) {
     super(
-      `session lock ${file} is unreadable (${detail}); refusing to steal — ` +
-        'investigate the lock file (a corrupt lock is never auto-deleted)',
+      `session lock ${file} is unreadable (${detail}); refusing to take it over. A lock left empty or ` +
+        'cut short is reclaimed once it has gone unchanged for 60 s; any other needs investigating',
     );
     this.name = 'LockUnreadableError';
   }
@@ -277,6 +283,19 @@ interface SizeSnapshot {
 }
 
 const LOCK_HEARTBEAT_MS = 5_000;
+/** How long an unreadable lock must have gone unchanged before it can be
+ * reclaimed: far past the heartbeat a running holder restores it on. */
+const UNREADABLE_LOCK_RECLAIM_AGE_MS = 60_000;
+/** The pause before a shutdown's terminal entry is written a second time. */
+const SHUTDOWN_TERMINAL_RETRY_PAUSE_MS = 25;
+
+/** The form of a start identity (`linux`, `ps`): two forms never compare. */
+const identityForm = (identity: string): string => identity.slice(0, identity.indexOf(':') + 1);
+
+/** Block this thread briefly. The one caller is on its way out. */
+const pauseSync = (ms: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
 const BACKUP_INTERVAL_MS = 60 * 60 * 1000; // hourly (SPEC ruling 12)
 /** One ISO-hour slot: the span a generation's stamp stands for. */
 const BACKUP_SLOT_MS = 60 * 60 * 1000;
@@ -328,6 +347,7 @@ export class SessionStore {
   private readonly retention: number;
   private readonly backupMaxAgeMs: number;
   private readonly log: StoreLog;
+  private readonly readStartIdentity: (pid: number) => string | null;
   private readonly heldLocks = new Set<string>();
   private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
   private backupTimer: ReturnType<typeof setInterval> | null = null;
@@ -337,7 +357,13 @@ export class SessionStore {
 
   constructor(
     readonly dataDir: string,
-    opts: { retention?: number; backupMaxAgeMs?: number; log?: StoreLog } = {},
+    opts: {
+      retention?: number;
+      backupMaxAgeMs?: number;
+      log?: StoreLog;
+      /** The OS start identity of the process holding a pid (tests supply one). */
+      processStartIdentity?: (pid: number) => string | null;
+    } = {},
   ) {
     if (opts.backupMaxAgeMs !== undefined && (!Number.isSafeInteger(opts.backupMaxAgeMs) || opts.backupMaxAgeMs < 0)) {
       throw new Error(
@@ -357,6 +383,7 @@ export class SessionStore {
     this.retention = opts.retention ?? DEFAULT_BACKUP_RETENTION;
     this.backupMaxAgeMs = opts.backupMaxAgeMs ?? BACKUP_MAX_AGE_MS;
     this.log = opts.log ?? (() => {});
+    this.readStartIdentity = opts.processStartIdentity ?? processIdentitySync;
     // Session transcripts carry full prompt/tool content — the sessions
     // dir is owner-only; nothing else should traverse it.
     mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
@@ -403,12 +430,14 @@ export class SessionStore {
   private acquireLockWithinCoordination(sessionFile: string, allowStaleTakeover: boolean): void {
     if (this.heldLocks.has(sessionFile)) return; // already ours (re-entrant)
     const lockFile = this.lockFileFor(sessionFile);
+    const startIdentity = this.startIdentityOf(process.pid);
     const info: SessionLockInfo = {
       host: hostname(),
       pid: process.pid,
       bootId: this.bootId,
       acquiredAt: new Date().toISOString(),
       heartbeatAt: new Date().toISOString(),
+      ...(startIdentity === null ? {} : { startIdentity }),
     };
     // Each EEXIST either throws LockBusyError (genuinely held) or steals a
     // stale/unreadable lock; the bounded counter keeps a pathological
@@ -439,7 +468,18 @@ export class SessionStore {
     const heartbeat = setInterval(() => {
       try {
         withSessionLockCoordination(sessionFile, () => {
-          const current = JSON.parse(readFileSync(lockFile, 'utf-8')) as SessionLockInfo;
+          const text = readFileSync(lockFile, 'utf-8');
+          let current: SessionLockInfo;
+          try {
+            current = JSON.parse(text) as SessionLockInfo;
+          } catch {
+            // Our lock, no longer readable. An unreadable lock past its age
+            // gate can be reclaimed, so a running holder restores its own
+            // long before that.
+            writeFileSync(lockFile, `${JSON.stringify({ ...info, heartbeatAt: new Date().toISOString() })}\n`, 'utf-8');
+            this.log('warn', 'unreadable session lock restored by its holder', { lockFile });
+            return;
+          }
           if (current.host === info.host && current.pid === info.pid && current.bootId === info.bootId) {
             const next = `${JSON.stringify({ ...current, heartbeatAt: new Date().toISOString() })}\n`;
             // Fixed-length rewrite keeps the lock file tiny (pid, bootId
@@ -507,12 +547,18 @@ export class SessionStore {
    * minute. The proof is at least as strong as the age gate it replaces:
    *  - the recorded identity is complete and bound to THIS host (host, a
    *    positive safe-integer pid, a non-empty boot id, a parseable heartbeat);
-   *  - the recorded pid is positively absent (ESRCH; EPERM is retained
-   *    ownership, never absence);
+   *  - the recorded PROCESS is positively gone: its pid is absent (ESRCH), or
+   *    the process now holding it started at another time than the one the
+   *    lock recorded (a pid handed on by a host restart, or a container whose
+   *    service always runs as one pid). A live pid (EPERM included) with no
+   *    recorded start, one that cannot be read, or one in another form is
+   *    retained ownership, never absence;
    *  - the exact lock pathname is unchanged — device/inode AND complete
    *    content re-checked right before the unlink — so a replacement installed
    *    during observation is never deleted.
-   * A live holder is still refused and two writers are never admitted.
+   * A live holder is still refused and two writers are never admitted. A lock
+   * nothing can be read from has no owner to prove: see
+   * {@link reclaimUnreadableLock}.
    */
   private stealIfStale(lockFile: string): void {
     let holder: SessionLockInfo;
@@ -525,7 +571,13 @@ export class SessionStore {
       try {
         holder = JSON.parse(readFileSync(lockFile, 'utf-8')) as SessionLockInfo;
       } catch (secondError) {
-        throw new LockUnreadableError(lockFile, String(secondError ?? firstError));
+        // Text that does not parse can be a cut write; anything else that
+        // stops the read stays refused.
+        if (!(secondError instanceof SyntaxError)) {
+          throw new LockUnreadableError(lockFile, String(secondError ?? firstError));
+        }
+        this.reclaimUnreadableLock(lockFile, String(secondError));
+        return;
       }
     }
     if (typeof holder !== 'object' || holder === null || Array.isArray(holder)) throw new LockUnreadableError(lockFile, 'owner identity is not an object');
@@ -537,10 +589,16 @@ export class SessionStore {
       throw new LockBusyError(lockFile, holder);
     }
     const snapshot = statSync(lockFile);
-    try { process.kill(holder.pid, 0); throw new LockBusyError(lockFile, holder); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw new LockBusyError(lockFile, holder);
+    let pidAlive = true;
+    try {
+      process.kill(holder.pid, 0);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') pidAlive = false;
+      else if (code !== 'EPERM') throw new LockBusyError(lockFile, holder);
     }
+    // A live pid is the holder only while it is the same process.
+    if (pidAlive && !this.holderReplaced(holder)) throw new LockBusyError(lockFile, holder);
     // The coordinator serializes cooperative owners. Re-read the inode and
     // complete identity as well: absence of a predecessor never permits
     // deleting a replacement installed during observation.
@@ -557,6 +615,57 @@ export class SessionStore {
       // heartbeat (its last write to the lock file): telemetry that says how
       // long the lock was left behind, never the proof (amendment #19 / V1).
       heartbeat_age_ms: age,
+    });
+  }
+
+  /** The start identity of the process now holding `pid`, or null when it
+   * cannot be read: a failed read proves nothing. */
+  private startIdentityOf(pid: number): string | null {
+    try {
+      return this.readStartIdentity(pid);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Whether a DIFFERENT process now holds the lock's live pid. Only a
+   * recorded start and a readable one in the same form can show that; a lock
+   * an earlier build wrote records none, so its live pid is its holder. */
+  private holderReplaced(holder: SessionLockInfo): boolean {
+    const recorded = holder.startIdentity;
+    if (typeof recorded !== 'string' || recorded === '') return false;
+    const current = this.startIdentityOf(holder.pid);
+    return current !== null && identityForm(current) === identityForm(recorded) && current !== recorded;
+  }
+
+  /**
+   * Reclaim a lock nothing can be read from, once it is old. A lock is created
+   * and then written, not renamed into place, so a power cut or a kill in
+   * between leaves it empty or half written, with no owner to prove absent.
+   * Only age can free it: a running holder restores an unreadable lock at its
+   * next heartbeat, so one unchanged for the whole gate has none. The file must
+   * still be the same one, byte for byte, right before the unlink.
+   */
+  private reclaimUnreadableLock(lockFile: string, detail: string): void {
+    const seen = statSync(lockFile);
+    const bytes = readFileSync(lockFile);
+    let parses = true;
+    try {
+      JSON.parse(bytes.toString('utf8'));
+    } catch {
+      parses = false;
+    }
+    if (parses) throw new LockUnreadableError(lockFile, 'it changed while it was being judged');
+    const age = Date.now() - seen.mtimeMs;
+    if (!(age > UNREADABLE_LOCK_RECLAIM_AGE_MS)) throw new LockUnreadableError(lockFile, detail);
+    const current = statSync(lockFile);
+    if (current.ino !== seen.ino || current.dev !== seen.dev || current.mtimeMs !== seen.mtimeMs ||
+        !readFileSync(lockFile).equals(bytes)) {
+      throw new LockUnreadableError(lockFile, 'it changed while it was being judged');
+    }
+    this.unlinkLockFile(lockFile);
+    this.log('warn', 'unreadable session lock reclaimed after the age gate', {
+      lockFile, bytes: bytes.length, age_ms: Math.round(age), detail,
     });
   }
 
@@ -782,6 +891,24 @@ export class SessionStore {
    * an error: nothing began, and nothing is reported next boot.
    */
   finishShutdownRecord(outcome: ShutdownTerminalOutcome, reason?: string): void {
+    try {
+      this.writeShutdownTerminal(outcome, reason);
+    } catch (error) {
+      // One more try before the process leaves (a moment of lock contention, a
+      // write that failed once): without a terminal entry a finished shutdown
+      // reads as unfinished at the next start.
+      this.log('warn', 'shutdown terminal entry could not be written — trying once more', {
+        outcome,
+        error: String(error),
+      });
+      pauseSync(SHUTDOWN_TERMINAL_RETRY_PAUSE_MS);
+      this.writeShutdownTerminal(outcome, reason);
+    }
+  }
+
+  /** One attempt at {@link finishShutdownRecord}. A terminal entry that does
+   * not reach the disk is not kept, so a later attempt can still write it. */
+  private writeShutdownTerminal(outcome: ShutdownTerminalOutcome, reason: string | undefined): void {
     let current = this.shutdownRecord;
     if (current === null) {
       // Owner amendment #20 / Y3: an uncaught exception or unhandled rejection
@@ -814,9 +941,10 @@ export class SessionStore {
       current = this.shutdownRecord;
     }
     if (current === null) return;
-    // The FIRST terminal entry is how this process actually left: a later
-    // "complete" after a forced exit (only reachable through a test's
-    // recording exit, since production exits immediately) never rewrites it.
+    // The FIRST terminal entry to reach the disk is how this process actually
+    // left: a later "complete" after a forced exit (only reachable through a
+    // test's recording exit, since production exits immediately) never
+    // rewrites it.
     if (current.terminal !== null) return;
     const detail = reason === undefined ? '' : reason.trim().slice(0, SHUTDOWN_TERMINAL_REASON_MAX);
     const next: ShutdownRecord = {
@@ -828,6 +956,17 @@ export class SessionStore {
         ...(detail === '' ? {} : { reason: detail }),
       },
     };
+    try {
+      this.persistShutdownTerminal(next, outcome);
+    } catch (error) {
+      this.shutdownRecord = current;
+      throw error;
+    }
+  }
+
+  /** Put a terminal record on the disk: in the main record, or, when a newer
+   * shutdown owns that, in the carried-forward index. */
+  private persistShutdownTerminal(next: ShutdownRecord, outcome: ShutdownTerminalOutcome): void {
     this.shutdownRecord = next;
     try {
       this.writeShutdownRecordFile();
@@ -1254,13 +1393,18 @@ export class SessionStore {
     if (sameShutdownPredecessor(holder, record)) return; // this writer's own record
     if (holder.generation < record.generation) {
       this.carryReplacedShutdownRecord(holder);
-      this.log('warn', 'shutdown record ownership taken over from an older shutdown', {
-        file: this.shutdownRecordFile,
-        previous_pid: holder.pid,
-        previous_generation: holder.generation,
-        owner_pid: record.pid,
-        owner_generation: record.generation,
-      });
+      // An ordinary restart replaces the record its predecessor finished. Only
+      // one with no terminal entry (a writer still going, or one that never
+      // finished) is worth a line.
+      if (holder.terminal === null) {
+        this.log('warn', 'shutdown record ownership taken over from an older shutdown', {
+          file: this.shutdownRecordFile,
+          previous_pid: holder.pid,
+          previous_generation: holder.generation,
+          owner_pid: record.pid,
+          owner_generation: record.generation,
+        });
+      }
       return;
     }
     this.log('warn', 'shutdown record write refused — a newer shutdown owns it', {

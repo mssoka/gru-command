@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -33,6 +33,7 @@ import { configPathFor, loadConfig, type GruCommandConfig } from '../src/config.
 import { ClaudeCodeRuntime } from '../src/runtime/claude-adapter.js';
 import { withFallbacks } from '../src/runtime/fallbacks.js';
 import { SessionStore } from '../src/sessions/store.js';
+import { thisProcessIdentity } from '../src/runtime/review-host-exit.js';
 import type {
   AgentCapabilities,
   AgentHandle,
@@ -1467,6 +1468,49 @@ describe('chat server (real sockets, stub Gru)', () => {
       await client.close();
     } finally {
       await harness.close();
+    }
+  });
+
+  it.skipIf(thisProcessIdentity() === null)('a start after a lock whose recorded pid another process now holds brings the chat back with no owner action', async () => {
+    // A host restart hands the old service's pid to someone else; in a
+    // container it is often the new service itself, as here. The pid is
+    // alive, so only its start identity says the holder is gone.
+    const dataDir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-lock-'));
+    cleanupDirs.push(dataDir);
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const sessionDir = store.sessionDirFor('gru', dataDir);
+    mkdirSync(sessionDir, { recursive: true });
+    const sessionFile = join(sessionDir, 'resumed.jsonl');
+    writeFileSync(sessionFile, '{"type":"session","version":3}\n');
+    const own = thisProcessIdentity()!;
+    const fresh = new Date().toISOString();
+    writeFileSync(store.lockFileFor(sessionFile), JSON.stringify({
+      host: hostname(), pid: process.pid, bootId: 'before-the-restart', acquiredAt: fresh, heartbeatAt: fresh,
+      startIdentity: own.startsWith('ps:') ? 'ps:Thu Jan  1 00:00:00 1970' : own.replace(/[0-9]+$/u, '1'),
+    }));
+    const harness = await makeHarness({
+      spawnGru: async () => {
+        store.acquireLock(sessionFile);
+        return new StubGruHandle(sessionFile, 'stub-after-restart');
+      },
+      spawnBackoffBaseMs: 5,
+      spawnBackoffMaxMs: 25,
+    });
+    try {
+      harness.chat.warmup();
+      await pollUntil(
+        () => harness.logs.some((line) =>
+          line.msg === 'gru session live' || line.msg === 'gru warmup failed — automatic retries are exhausted'),
+        'the boot warmup to end',
+        20_000,
+      );
+      // Live on the first attempt, with no client and no message.
+      expect(harness.logs.some((line) => line.msg === 'gru session live')).toBe(true);
+      expect(harness.logs.some((line) => line.msg === 'gru spawn failed')).toBe(false);
+      expect(store.isHeld(sessionFile)).toBe(true);
+    } finally {
+      await harness.close();
+      store.dispose();
     }
   });
 

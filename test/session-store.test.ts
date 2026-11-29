@@ -1,12 +1,14 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
+import { spawn } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { LockBusyError, LockUnreadableError, SessionStore, ShutdownRecordOwnedError } from '../src/sessions/store.js';
 import { SessionLockCoordinationError, withSessionLockCoordination } from '../src/sessions/lock-coordination.js';
+import { processIdentity, thisProcessIdentity } from '../src/runtime/review-host-exit.js';
 
 const cleanupDirs: string[] = [];
 afterAll(() => {
@@ -26,6 +28,20 @@ function seedSession(store: SessionStore, role = 'gru', text = '{"type":"session
   writeFileSync(file, text, 'utf-8');
   return file;
 }
+
+/** A fresh lock on this host held by `pid`, with the start identity it
+ * recorded (none for a lock an earlier build wrote). */
+const heldBy = (pid: number, startIdentity: string | undefined): string => {
+  const fresh = new Date().toISOString();
+  return JSON.stringify({
+    host: hostname(), pid, bootId: 'holder-before-the-restart', acquiredAt: fresh, heartbeatAt: fresh,
+    ...(startIdentity === undefined ? {} : { startIdentity }),
+  });
+};
+
+/** The same form of start identity, naming an earlier start. */
+const earlierStart = (identity: string): string =>
+  identity.startsWith('ps:') ? 'ps:Thu Jan  1 00:00:00 1970' : identity.replace(/[0-9]+$/u, '1');
 
 /** One predecessor's shutdown record, as the carried-forward index takes it. */
 const carriedRecord = (pid: number, bootId: string): Parameters<SessionStore['deferShutdownRecord']>[0] => ({
@@ -427,7 +443,210 @@ describe('SessionStore', () => {
     }
   });
 
-  it('refuses to steal an unreadable lock (loud, never auto-deleted)', () => {
+  it('records the holder\'s start identity in the lock it takes, and the heartbeat keeps it', () => {
+    vi.useFakeTimers();
+    const store = new SessionStore(tmpDataDir(), { log: () => {}, processStartIdentity: () => 'linux:boot-1:100' });
+    const file = seedSession(store);
+    try {
+      store.acquireLock(file);
+      const taken = JSON.parse(readFileSync(store.lockFileFor(file), 'utf-8')) as { startIdentity?: string; heartbeatAt: string };
+      expect(taken.startIdentity).toBe('linux:boot-1:100');
+      vi.advanceTimersByTime(5_000);
+      const beaten = JSON.parse(readFileSync(store.lockFileFor(file), 'utf-8')) as { startIdentity?: string; heartbeatAt: string };
+      expect(beaten.heartbeatAt).not.toBe(taken.heartbeatAt);
+      expect(beaten.startIdentity).toBe('linux:boot-1:100');
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reclaims a lock whose pid is alive but belongs to a different process than the one that took it (a restart handed the pid on)', () => {
+    // After a power cut or a host restart the recorded pid can be anyone's.
+    // A live pid with another start identity is not the holder.
+    for (const probeAnswer of ['alive', 'EPERM'] as const) {
+      const logs: { readonly msg: string; readonly fields?: Record<string, unknown> }[] = [];
+      const store = new SessionStore(tmpDataDir(), {
+        log: (level, msg, fields) => {
+          if (level === 'warn') logs.push({ msg, ...(fields !== undefined ? { fields } : {}) });
+        },
+        processStartIdentity: (pid) => (pid === 4_242 ? 'linux:boot-2:900' : 'linux:boot-2:1000'),
+      });
+      const file = seedSession(store);
+      writeFileSync(store.lockFileFor(file), heldBy(4_242, 'linux:boot-1:100'), 'utf-8');
+      const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+        if (probeAnswer === 'alive') return true;
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      });
+      try {
+        expect(() => store.acquireLock(file), probeAnswer).not.toThrow();
+        expect(store.ownedLockIdentity(file), probeAnswer).toMatchObject({ pid: process.pid });
+        // The same record the absent-pid path writes.
+        const reclaim = logs.find((line) => line.msg === 'stale session lock reclaimed after local owner absence');
+        expect(reclaim?.fields, probeAnswer).toMatchObject({ lockFile: store.lockFileFor(file), holder_pid: 4_242 });
+        expect(typeof reclaim?.fields?.['heartbeat_age_ms'], probeAnswer).toBe('number');
+      } finally {
+        probe.mockRestore();
+        store.dispose();
+      }
+    }
+  });
+
+  it('refuses a live pid whose start identity is the one the lock recorded', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {}, processStartIdentity: () => 'linux:boot-1:100' });
+    const file = seedSession(store);
+    const bytes = heldBy(4_242, 'linux:boot-1:100');
+    writeFileSync(store.lockFileFor(file), bytes, 'utf-8');
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      expect(readFileSync(store.lockFileFor(file), 'utf-8')).toBe(bytes);
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('refuses a live pid when nothing proves it is a different process: no recorded identity, one that cannot be read, or one in another form', () => {
+    const cases: {
+      readonly name: string;
+      readonly recorded: string | undefined;
+      readonly read: () => string | null;
+    }[] = [
+      { name: 'a lock written by an earlier build records none', recorded: undefined, read: () => 'linux:boot-2:900' },
+      { name: 'an empty recorded identity', recorded: '', read: () => 'linux:boot-2:900' },
+      { name: 'the holder\'s identity cannot be read', recorded: 'linux:boot-1:100', read: () => null },
+      { name: 'reading it fails', recorded: 'linux:boot-1:100', read: () => { throw new Error('ps is not available'); } },
+      { name: 'recorded in another form', recorded: 'ps:Sun Nov 29 12:00:00 2026', read: () => 'linux:boot-2:900' },
+    ];
+    for (const variant of cases) {
+      const store = new SessionStore(tmpDataDir(), { log: () => {}, processStartIdentity: variant.read });
+      const file = seedSession(store);
+      const bytes = heldBy(4_242, variant.recorded);
+      writeFileSync(store.lockFileFor(file), bytes, 'utf-8');
+      const probe = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        expect(() => store.acquireLock(file), variant.name).toThrow(LockBusyError);
+        expect(readFileSync(store.lockFileFor(file), 'utf-8'), variant.name).toBe(bytes);
+      } finally {
+        probe.mockRestore();
+        store.dispose();
+      }
+    }
+  });
+
+  it.skipIf(thisProcessIdentity() === null)('reclaims this service\'s own pid recorded by an earlier start, and refuses it under the same start (a container that always runs as one pid)', () => {
+    const own = thisProcessIdentity()!;
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    try {
+      writeFileSync(store.lockFileFor(file), heldBy(process.pid, own), 'utf-8');
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      writeFileSync(store.lockFileFor(file), heldBy(process.pid, earlierStart(own)), 'utf-8');
+      expect(() => store.acquireLock(file)).not.toThrow();
+      expect(store.ownedLockIdentity(file)).toMatchObject({ pid: process.pid });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it.skipIf(thisProcessIdentity() === null)('reads a real running process: its own start keeps the lock, any other start is a reused pid', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    try {
+      const running = await processIdentity(child.pid!);
+      expect(running).not.toBeNull();
+      writeFileSync(store.lockFileFor(file), heldBy(child.pid!, running!), 'utf-8');
+      expect(() => store.acquireLock(file)).toThrow(LockBusyError);
+      writeFileSync(store.lockFileFor(file), heldBy(child.pid!, earlierStart(running!)), 'utf-8');
+      expect(() => store.acquireLock(file)).not.toThrow();
+    } finally {
+      child.kill('SIGKILL');
+      store.dispose();
+    }
+  });
+
+  it('reclaims an empty or cut-short lock only once it is older than the 60 s age gate', () => {
+    // The lock is created and then written, so a power cut or a kill between
+    // the two leaves it empty or half written: no owner can be read from it.
+    const logs: { readonly msg: string; readonly fields?: Record<string, unknown> }[] = [];
+    const store = new SessionStore(tmpDataDir(), {
+      log: (level, msg, fields) => {
+        if (level === 'warn') logs.push({ msg, ...(fields !== undefined ? { fields } : {}) });
+      },
+    });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const writtenAgo = (bytes: string, ageMs: number): void => {
+      writeFileSync(lockFile, bytes, 'utf-8');
+      const at = new Date(Date.now() - ageMs);
+      utimesSync(lockFile, at, at);
+    };
+    try {
+      for (const bytes of ['', '\u0000'.repeat(64), '{"host":"half-writ']) {
+        writtenAgo(bytes, 30_000);
+        expect(() => store.acquireLock(file), JSON.stringify(bytes)).toThrow(LockUnreadableError);
+        expect(readFileSync(lockFile, 'utf-8'), JSON.stringify(bytes)).toBe(bytes);
+        writtenAgo(bytes, 61_000);
+        expect(() => store.acquireLock(file), JSON.stringify(bytes)).not.toThrow();
+        expect(store.ownedLockIdentity(file)).toMatchObject({ pid: process.pid });
+        store.releaseLock(file);
+      }
+      expect(logs.filter((line) => line.msg === 'unreadable session lock reclaimed after the age gate')).toHaveLength(3);
+      expect(logs.at(-1)?.fields).toMatchObject({ lockFile });
+      expect(logs.at(-1)?.fields?.['age_ms'] as number).toBeGreaterThan(60_000);
+      // Text that parses but names no owner is not a cut write: it stays.
+      writtenAgo('[]', 61_000);
+      expect(() => store.acquireLock(file)).toThrow(LockUnreadableError);
+      expect(readFileSync(lockFile, 'utf-8')).toBe('[]');
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('never deletes an unreadable lock that changed while it was being judged', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    writeFileSync(lockFile, '', 'utf-8');
+    const old = new Date(Date.now() - 61_000);
+    utimesSync(lockFile, old, old);
+    const replacement = heldBy(4_242, undefined);
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementationOnce(() => {
+      writeFileSync(lockFile, replacement, 'utf-8');
+      return realNow();
+    });
+    try {
+      expect(() => store.acquireLock(file)).toThrow(LockUnreadableError);
+      expect(readFileSync(lockFile, 'utf-8')).toBe(replacement);
+    } finally {
+      clock.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('a running holder restores its own unreadable lock at its next heartbeat, so it never grows old enough to be taken', () => {
+    vi.useFakeTimers();
+    const logs: string[] = [];
+    const store = new SessionStore(tmpDataDir(), { log: (level, msg) => { if (level === 'warn') logs.push(msg); } });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    try {
+      store.acquireLock(file);
+      const mine = store.ownedLockIdentity(file);
+      writeFileSync(lockFile, '', 'utf-8');
+      vi.advanceTimersByTime(5_000);
+      expect(JSON.parse(readFileSync(lockFile, 'utf-8'))).toMatchObject({ pid: mine.pid, bootId: mine.bootId, host: mine.host });
+      expect(logs).toContain('unreadable session lock restored by its holder');
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses to steal a freshly written unreadable lock (loud)', () => {
     const store = new SessionStore(tmpDataDir());
     const file = seedSession(store);
     const lockFile = store.lockFileFor(file);
@@ -631,6 +850,57 @@ describe('SessionStore', () => {
       starting.dispose();
       crashing.dispose();
     }
+  });
+
+  it('a terminal entry that never reached the disk can still be written by a later call; one that did stays first', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const recordPath = join(store.sessionsDir, 'store-shutdown-checkpoint.json');
+    const terminal = (): unknown => {
+      const read = store.readShutdownRecord();
+      if (read.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${read.state}`);
+      return read.record.terminal;
+    };
+    try {
+      store.writeShutdownCheckpoint({ pending: [] });
+      // The staged write fails both times: nothing reached the disk.
+      mkdirSync(`${recordPath}.tmp-${process.pid}`);
+      expect(() => store.finishShutdownRecord('forced')).toThrow(/EISDIR/);
+      expect(terminal()).toBeNull();
+      rmSync(`${recordPath}.tmp-${process.pid}`, { recursive: true });
+      store.finishShutdownRecord('complete');
+      expect(terminal()).toMatchObject({ outcome: 'complete' });
+      store.finishShutdownRecord('fatal', 'a late failure');
+      expect(terminal()).toMatchObject({ outcome: 'complete' });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('replacing a finished predecessor\'s record is quiet; taking over one with no terminal entry says so', () => {
+    const takeovers = (finish: 'complete' | 'failed' | 'forced' | 'fatal' | null): number => {
+      const dataDir = tmpDataDir();
+      const warned: string[] = [];
+      const older = new SessionStore(dataDir, { log: () => {} });
+      const newer = new SessionStore(dataDir, { log: (level, msg) => { if (level === 'warn') warned.push(msg); } });
+      try {
+        older.writeShutdownCheckpoint({ pending: [] });
+        older.recordShutdownStage('handle');
+        if (finish !== null) older.finishShutdownRecord(finish);
+        newer.writeShutdownCheckpoint({ pending: [] });
+        newer.recordShutdownStage('chat');
+        return warned.filter((msg) => msg === 'shutdown record ownership taken over from an older shutdown').length;
+      } finally {
+        older.dispose();
+        newer.dispose();
+      }
+    };
+    // An ordinary restart replaces a record its writer finished.
+    expect(takeovers('complete')).toBe(0);
+    expect(takeovers('failed')).toBe(0);
+    expect(takeovers('forced')).toBe(0);
+    expect(takeovers('fatal')).toBe(0);
+    // A writer that may still be going, or never finished, is worth a line.
+    expect(takeovers(null)).toBe(1);
   });
 
   it('the first terminal entry is how the process left: a later one never rewrites it', () => {
