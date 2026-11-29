@@ -1959,7 +1959,9 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         const logger = recordingLogger();
         const events: { kind: string }[] = [];
         reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
-        expect(logger.lines).toEqual([]);
+        // The missing main record is debug-only "no predecessor evidence";
+        // NOTHING is reported about the completed predecessor.
+        expect(logger.lines.filter((line) => line.level !== 'debug')).toEqual([]);
         expect(events).toEqual([]);
       } finally {
         nextBoot.dispose();
