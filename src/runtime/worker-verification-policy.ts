@@ -6,9 +6,17 @@ import { loadWorktreeManifest } from '../worktrees/manifest.js';
 /**
  * Host-owned admission snapshot for one registered job lane that declares
  * verification scopes (issue #315). It is derived from the lane's own
- * `[verify]` table and the loaded instance config path — never from prompts,
- * basenames or project BMAD text — and it refuses the observed direct
- * producer commands before they start.
+ * `[verify]` table, the job's own registered scopes (#665, read from the
+ * ledger by the host) and the loaded instance config path — never from
+ * prompts, basenames or project BMAD text — and it refuses the observed
+ * direct producer commands before they start.
+ *
+ * It is a snapshot taken when the session is spawned and kept for every turn
+ * of that session. A scope declared later — a line added to the manifest or a
+ * scope registered with the job, mid-turn or between turns — joins the scope
+ * list and the producer prefixes at the session's next spawn (a restart, a
+ * resume, a recovery); until then the prefixes the snapshot holds, the fixed
+ * ones included, are still refused. Both routes behave the same here.
  *
  * This is a bounded refusal guard for known conventional producer commands,
  * not a general-purpose shell sandbox: opaque scripts, interpreters and
@@ -19,7 +27,11 @@ export interface WorkerVerificationPolicy {
   readonly jobId: string;
   readonly laneId: string;
   readonly cwd: string;
+  /** Every scope the job may request: the manifest's and its own, sorted. */
   readonly scopes: readonly string[];
+  /** The job's own registered scopes among them (#665), sorted. Absent in a
+   * policy written before job scopes existed. */
+  readonly jobScopes?: readonly string[];
   /** Conventional executable-command word prefixes that must use the scheduler. */
   readonly producerPrefixes: readonly (readonly string[])[];
   readonly helper: string;
@@ -472,16 +484,33 @@ function declaredProducerPrefixes(commands: readonly string[], laneRoot: string)
   return prefixes;
 }
 
+/** A job's own registered scope, as the policy reads it (#665). */
+export interface PolicyJobScope {
+  readonly scope: string;
+  readonly command: string;
+}
+
 /**
- * Build the policy for one registered lane. `undefined` means the lane
- * declares no verification scopes (nothing to route). A job lane that DOES
- * declare scopes but has no absolute instance config path is a host bug and
- * fails loud rather than advertising an unusable next action.
+ * Build the policy for one registered lane. `undefined` means neither the
+ * lane's manifest nor the job declares a verification scope (nothing to
+ * route). A job lane that DOES have scopes but has no absolute instance
+ * config path is a host bug and fails loud rather than advertising an
+ * unusable next action. `jobScopes` are the job's own registered scopes
+ * (#665); every one of their commands adds its producer prefixes, a scope
+ * whose name the manifest also declares included (more prefixes only refuse
+ * more).
  */
-export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string): WorkerVerificationPolicy | undefined {
+export function workerVerificationPolicy(
+  lane: WorktreeLane,
+  configFile?: string,
+  jobScopes: readonly PolicyJobScope[] = [],
+): WorkerVerificationPolicy | undefined {
   if (lane.kind !== 'job') return undefined;
   const manifest = loadWorktreeManifest(lane.path);
-  const scopes = Object.keys(manifest?.verify ?? {}).sort();
+  const manifestVerify = manifest?.verify ?? {};
+  const manifestScopes = Object.keys(manifestVerify).sort();
+  const ownScopes = [...new Set(jobScopes.map(({ scope }) => scope))].sort();
+  const scopes = [...new Set([...manifestScopes, ...ownScopes])].sort();
   if (scopes.length === 0) return undefined;
   if (lane.jobId === null) {
     throw new Error(`verification policy requires the registered job identity for lane ${lane.id}; repair its worktree record`);
@@ -492,7 +521,7 @@ export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string
         'pass configPathFor(config.instanceDir)',
     );
   }
-  const commands = scopes.map((scope) => (manifest as { verify: Record<string, string> }).verify[scope] as string);
+  const commands = [...manifestScopes.map((scope) => manifestVerify[scope] as string), ...jobScopes.map(({ command }) => command)];
   const producerPrefixes = [...FIXED_PRODUCER_PREFIXES, ...declaredProducerPrefixes(commands, lane.path), ...directProducerPrefixes(lane.path)]
     .map((words) => Object.freeze([...words]));
   return Object.freeze({
@@ -500,6 +529,7 @@ export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string
     laneId: lane.id,
     cwd: lane.path,
     scopes: Object.freeze(scopes),
+    jobScopes: Object.freeze(ownScopes),
     producerPrefixes: Object.freeze(producerPrefixes),
     helper: join(PACKAGE_ROOT, 'dist/verify/capture-cli.js'),
     configFile,
@@ -569,11 +599,17 @@ export function verificationShellQuote(value: string): string {
 export function workerVerificationRefusal(policy: WorkerVerificationPolicy): string {
   const helper = verificationShellQuote(policy.helper);
   const config = verificationShellQuote(policy.configFile);
+  // A policy written before #665 carries no jobScopes field.
+  const own = policy.jobScopes ?? [];
   return [
     `Minion verification refused before execution: job ${policy.jobId} must use its scheduled declared scopes (${policy.scopes.join(', ')}).`,
+    ...(own.length === 0 ? [] : [`Of those, ${own.join(', ')} ${own.length === 1 ? 'is' : 'are'} this job's own registered scope${own.length === 1 ? '' : 's'}.`]),
     `Schedule the scope with the authenticated capture helper: node ${helper} run --job ${verificationShellQuote(policy.jobId)} ` +
       `--scope <declared-scope> --sink <new-exclusive-path> --expected-head <head> --request-id <durable-id> ` +
       `--url <ops-url> --config ${config}.`,
+    `To schedule a command no scope declares, register it for this job first: node ${helper} register-scope --job ${verificationShellQuote(policy.jobId)} ` +
+      `--scope <new-name> --command-file <file holding the command> --url <ops-url> --config ${config} ` +
+      '(no tracked file changes; the repository\'s .gru-command/worktree.toml is for scopes every job uses).',
     'No run was submitted and no receipt was created. This is a bounded refusal for known producer commands, not a shell sandbox.',
     `If an admitted capture times out, reconcile that existing request identity: node ${helper} status --request-id <existing-id> --url <ops-url> --config ${config}. ` +
       'A timeout is not termination or PASS; never rerun unchanged proof to recover logs.',

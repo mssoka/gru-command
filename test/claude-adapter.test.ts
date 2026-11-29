@@ -1323,7 +1323,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
     const h = makeFallbackRuntimeHarness((role, opts) => registry.spawn(role, opts), dataDir);
     class ClaudeRegistry extends RuntimeRegistry { override runtimeIdFor() { return 'claude-code' as const; } }
     const registry = new ClaudeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: loadConfig({ GRU_COMMAND_HOME: dataDir }), store: fx.store,
-      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor }),
+      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor, workflowJobScopesFor: h.authority.workflowJobScopesFor }),
       claude: { binary: DOUBLE, reviewSettingsFile: join(dataDir, 'absent-review-settings.json') },
     });
     try {
@@ -1355,7 +1355,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
     writeFileSync(join(f.lane.path, '_bmad/custom/config.toml'), 'NOT TOML');
     class ClaudeRegistry extends RuntimeRegistry { override runtimeIdFor() { return 'claude-code' as const; } }
     const claude = new ClaudeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config, store: new SessionStore(f.dataDir),
-      workflowLaneFor: () => f.lane }), claude: { binary: DOUBLE } });
+      workflowLaneFor: () => f.lane, workflowJobScopesFor: () => [] }), claude: { binary: DOUBLE } });
     const first = await claude.spawn('minion', { cwd: f.lane.path, agentId: 'same-worker' });
     try {
       await first.prompt('build'); await first.dispose();

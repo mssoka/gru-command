@@ -497,9 +497,15 @@ verification budget.
   `POST /api/verify {job_id, scope}` (`scope` defaults to `full`) —
   instead of running the suite themselves. The command comes from the
   project's own declaration in `.gru-command/worktree.toml` (`[verify]`,
-  `scope = "command"` pairs), and it runs inside the job's lane worktree.
-  A repo that declares no verify command gets a loud 409 — no guessed
-  command, ever.
+  `scope = "command"` pairs: the standing scopes every job uses), then from
+  the job's own registered scopes (#665): a command one job needs for its own
+  proof is registered for that job with
+  `PUT /api/verify/jobs/<job>/scopes/<name> {"command": …}` (or the capture
+  helper's `register-scope`), never added to the tracked manifest
+  ([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). It runs inside the
+  job's lane worktree. A job with no verify command from either gets a loud
+  409 — no guessed command, ever — and an unknown scope a 400 that lists both
+  sets.
 - **The scheduler owns concurrency.** At most `[verify] max_concurrent`
   runs (default 1) run at once; further requests queue FIFO (except a long
   scope whose own cap is full, below). A queued request's wait is bounded
@@ -685,16 +691,20 @@ verification budget.
   timer; a stall longer than the client's idle limit is outside it.
 
 - **Workers cannot bypass a declared contract (issue #315).** A job lane
-  whose `.gru-command/worktree.toml` declares `[verify]` scopes carries a
-  host-owned admission policy into both runtime adapters. A normal worker
+  whose `.gru-command/worktree.toml` declares `[verify]` scopes, or whose job
+  registered its own (#665), carries a host-owned admission policy into both
+  runtime adapters; the job's scopes add the producer commands they name. The
+  policy is a snapshot taken at the session's spawn: a scope declared later,
+  by either route, joins it at the next spawn. A normal worker
   Bash call that runs a known unscheduled producer (the raw `npm test`,
   `npx vitest run …`, declared `npm run …` scripts, or their bare/local-bin
   equivalents) is refused BEFORE any child process starts: the pi runtime
   blocks the SDK `tool_call`, and claude-code loads a private PreToolUse
   hook plus native Bash ask routing to the host policy. The refusal names the declared
-  scopes and the authenticated capture helper's `run`/`status` actions, so
-  the supported path and the timeout-reconcile step are always one message
-  away. The guard never rewrites the command string, never submits a run
+  scopes (and which of them are the job's own), the authenticated capture
+  helper's `run`/`status` actions, and its `register-scope` action for a
+  command no scope declares, so the supported path and the timeout-reconcile
+  step are always one message away. The guard never rewrites the command string, never submits a run
   itself and never infers coverage; ordinary reads, Git operations and the
   capture helper run normally. It is a bounded refusal for the known
   conventional producer forms, NOT a general-purpose shell sandbox — opaque

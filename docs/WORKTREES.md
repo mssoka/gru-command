@@ -25,9 +25,9 @@ to = ".env.local"        #   worktree-relative (no ..)
 [[setup]]                # one-time command, cwd = the worktree
 command = "npm install"
 
-[verify]                 # verification commands by scope (POST /api/verify;
-full = "npm test"        #   see FLOW.md §4c — default scope `full`)
-quick = "npm run lint"
+[verify]                 # standing verification commands by scope, the ones
+full = "npm test"        #   every job uses (POST /api/verify; FLOW.md §4c —
+quick = "npm run lint"   #   default scope `full`); a job's own go to the service
 
 [gate]                   # optional opt-out; without it, full = "ci"
 full = "local"           #   require the local full run even where CI runs
@@ -67,6 +67,66 @@ keep working. In this repository `test/test-budgets.test.ts` lints every scope
 against a named grandfather list for scopes declared before the lint; the CLI
 does not know that list, so it reports those scopes too — lint the scopes you
 add with `--scope`.
+
+### A job's own verify scopes
+
+`[verify]` holds the repository's **standing** scopes: the ones every job uses
+(`full`, a `typecheck`). A command that one job needs for its own proof — the
+focused tests of its change, a fails-before leg, a mutation check — is
+registered with the service for that job (#665), and no tracked file changes:
+
+```
+PUT /api/verify/jobs/<job>/scopes/<name>      {"command": "<shell command>"}
+GET /api/verify/jobs/<job>/scopes
+```
+
+or, from a lane, the capture helper (`node dist/verify/capture-cli.js
+register-scope --job <job> --scope <name> --command-file <file> --url <ops-url>
+--config <config>`, and `list-scopes`). Both need the ops token. The job then
+requests it like any scope: `POST /api/verify {job_id, scope}` resolves the
+manifest first, then the job's scopes, and everything after resolution
+(queueing, the dedupe key, the events and the command they record, receipts,
+the evidence a review reads) is the same.
+
+- **Names** follow the manifest rule, and the reserved names stay reserved. A
+  name the lane's manifest declares is refused (`409
+  scope_declared_by_manifest`): request the standing scope, or pick another
+  name. If the manifest gains the name later (a merged base) with a different
+  command, a request for it answers `409 scope_shadowed` instead of running
+  either.
+- **Commands** are trimmed, non-empty, at most 32 KiB, with no NUL. A command
+  that reads as a credential is refused (`credential_in_command`): the ledger
+  holds no credential in a command line (#534). Read a secret from the
+  environment or a file at run time. A job holds at most 64 names.
+- **Who may register:** an open job with an active lane. A finished job
+  (`merged`, `done`, `binned`) answers `409 job_finished`, a parked one `409
+  job_held`, a job with no lane `409 no_active_lane`. Every job's scopes stay
+  readable through the GET.
+- **Declaring a name again** with the same command changes nothing (`200`,
+  `changed: false`); a new command is the next `revision` (`200`, `changed:
+  true`, the `previous` one named) and is recorded. A run of that scope already
+  queued or running keeps the command it was admitted with (the answer names it
+  under `in_flight`), and a reconnect of that run's `request_id` still attaches
+  to it; the next request runs the new command as its own run. Replaying a
+  finished request id after the change is a different submission and is
+  refused as `request_id_conflict`, as when a manifest line changes.
+- **The scope lint runs at registration**, with the npm scripts and the named
+  test files read from the lane, and its findings come back and are recorded
+  with the declaration; it never refuses one. `heavy-config` is reported as not
+  checked: it needs the repository's list of heavy test files, which only this
+  repository's own test of its manifest supplies.
+- **Reviewers see them.** A review round's frozen spec carries a `HOST-RECORDED
+  JOB VERIFY SCOPES` block (name, revision, time, command, lint) after its
+  other evidence blocks ([REVIEW-INPUTS.md](REVIEW-INPUTS.md)).
+- **The worker's verification policy** includes the job's scopes and the
+  producer commands they name. It is built when the session is spawned, so a
+  scope registered during a session joins it at the next spawn, the same as a
+  line added to the manifest.
+- Storage is the ledger ([LEDGER.md](LEDGER.md), migration 43); the read on the
+  verify path costs that one row.
+
+A lane whose manifest still declares per-job scopes keeps working: manifest
+scopes resolve first, as before.
 
 **`[gate]`** (#641) says what counts as the repository's full check. Most
 repositories leave it out.

@@ -5,7 +5,7 @@ import { materializeBmadRuntime, PACKAGE_ROOT, readBmadRuntimeBinding } from '..
 import type { WorktreeLane, WorktreePort } from '../dispatch/worktree-port.js';
 import type { AgentRecord, JobRecord } from '../ledger/api.js';
 import type { ManagedSkillSet, ManagedWorkflowSession, SpawnOptions } from '../runtime/types.js';
-import { workerVerificationPolicy } from '../runtime/worker-verification-policy.js';
+import { workerVerificationPolicy, type PolicyJobScope } from '../runtime/worker-verification-policy.js';
 import { WORKFLOW_SOURCE } from './manifest.js';
 import { verifiedWorkflowResourceText, createWorkflowRuntimeBinder, loadBundledWorkflowRuntime, renderWorkflow, validateWorkflowContext, workflowRuntimeForInvocation, type WorkflowContext } from './runtime.js';
 
@@ -80,6 +80,10 @@ export function createWorkflowSessionBinder(
   runsBuildFor: (lane: WorktreeLane) => boolean = () => true,
   agentFor?: (options: SpawnOptions) => string | undefined,
   verificationConfigFile?: string,
+  /** #665: the job's own registered verify scopes (the ledger's rows). The
+   * service wires it through {@link serviceWorkflowAuthority}; omitted = the
+   * job has none (unit fixtures). */
+  jobScopesFor: (jobId: string) => readonly PolicyJobScope[] = () => [],
 ): (options: SpawnOptions) => ManagedWorkflowSession {
   const storeRoot = join(dataDir, 'bmad-runtime'); // retain the historical store and private Git binding
   const bind = createWorkflowRuntimeBinder(storeRoot, packageRoot);
@@ -90,9 +94,11 @@ export function createWorkflowSessionBinder(
     }
     captureLaneHandoff(lane)();
     const agentId = agentFor?.(options) ?? options.agentId;
-    // Host-owned policy is derived from the registered lane's own declaration,
-    // never from the prompt or the workflow binding (issue #315).
-    const workerVerification = workerVerificationPolicy(lane, verificationConfigFile);
+    // Host-owned policy is derived from the registered lane's own declaration
+    // and the job's registered scopes (#665), never from the prompt or the
+    // workflow binding (issue #315). It is built once per session spawn.
+    const workerVerification = workerVerificationPolicy(lane, verificationConfigFile,
+      lane.kind === 'job' && lane.jobId !== null ? jobScopesFor(lane.jobId) : []);
     const assignment = { cwd: lane.path, ...(agentId !== undefined ? { agentId } : {}),
       ...(workerVerification !== undefined ? { workerVerification } : {}) };
     const reference = readBmadRuntimeBinding(lane.path, storeRoot);
@@ -154,15 +160,20 @@ export function serviceWorkflowAuthority(dataDir: string, records: () => Pick<Wo
   getAgent(id: string): WorkflowAgent | null;
   listAgents(): readonly WorkflowAgent[];
   getJob(id: string): Pick<JobRecord, 'id' | 'deliverable'> | null;
+  listJobVerifyScopes(jobId: string): readonly PolicyJobScope[];
 }, packageRoot = PACKAGE_ROOT, verificationConfigFile?: string): {
   readonly workflowLaneFor: (options: SpawnOptions) => WorktreeLane | null;
   readonly workflowBuildFor: (lane: WorktreeLane) => boolean;
   readonly workflowAgentFor: (options: SpawnOptions) => string | undefined;
+  /** #665: the job's own registered verify scopes, for its worker policy. */
+  readonly workflowJobScopesFor: (jobId: string) => readonly PolicyJobScope[];
   readonly resolveReviewResources: (jobId: string) => { readonly skillPath: string; readonly skillContent: string; readonly artifactRoot: string };
 } {
   const workflowLaneFor = (options: SpawnOptions): WorktreeLane | null => registeredWorkflowLane(options, records(), records());
+  const workflowJobScopesFor = (jobId: string): readonly PolicyJobScope[] => records().listJobVerifyScopes(jobId);
   return {
     workflowLaneFor,
+    workflowJobScopesFor,
     workflowAgentFor: (options) => recordedWorkflowAgent(options, records())?.id,
     workflowBuildFor: (lane) => {
       const job = records().getJob(lane.id);
@@ -176,7 +187,7 @@ export function serviceWorkflowAuthority(dataDir: string, records: () => Pick<Wo
       }
       // Resource selection is authorized by the explicit registered JOB, not
       // permission to spawn a replacement implementation worker by its cwd.
-      const session = createWorkflowSessionBinder(dataDir, () => lane, packageRoot, undefined, undefined, verificationConfigFile)({ cwd: lane.path });
+      const session = createWorkflowSessionBinder(dataDir, () => lane, packageRoot, undefined, undefined, verificationConfigFile, workflowJobScopesFor)({ cwd: lane.path });
       return ownedFallbackReviewResources(session, dataDir, packageRoot);
     },
   };

@@ -255,6 +255,24 @@ iid and head sha; an `UNAVAILABLE` record from a GitLab event carries only the
 event provenance and a reason. Local scheduled verification never satisfies this
 block, and no `github.*` event is ever synthesized for a merge request.
 
+### A job's registered verify scopes (#665)
+
+A job's own verify scopes live in the ledger, not in
+`.gru-command/worktree.toml`, so they are not in the diff a reviewer reads
+([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). At freeze the host
+renders the job's registered scopes into the frozen spec context as a
+`HOST-RECORDED JOB VERIFY SCOPES` block, after every other evidence block:
+each scope's name, revision, the time it was declared, its command (one
+line-safe JSON literal, cut past 8,000 characters) and the scope lint as it
+ran at registration (findings, and the checks not run). The scopes are
+listed by name up to a 64 KiB bound and the rest are counted. A spec that
+cannot hold the block carries a short omission notice instead, and one that
+cannot hold even that freezes without it (logged): the scopes are context,
+not a verification result, so they never refuse a freeze. A job that
+registered no scope freezes no block, exactly as before. The run a round binds
+is still the host-recorded verification block above, which names the command
+that run executed.
+
 ### PR-body evidence at admission (#635)
 
 The same live head probe that names the freeze's head also reads the pull

@@ -1514,4 +1514,33 @@ export const MIGRATIONS: readonly Migration[] = [
         BEGIN SELECT RAISE(ABORT, 'jobs.briefing is retired: the briefing lives in job_briefings'); END;
     `,
   },
+  {
+    // #665: a job's own verify scopes live with the job, not in the shared
+    // `.gru-command/worktree.toml`. One row per (job, scope) holds the
+    // current declaration; each declaration is also a
+    // `verification.scope-declared` event (the history). The verify path
+    // reads one row by its key, or the names alone, which the primary-key
+    // index covers, so it never reads a command it does not run. `command`
+    // is the last column: a long one spills to overflow pages that only a
+    // read of it walks (docs/EVENT-LOOP-STALLS.md). A build without this
+    // migration refuses the migrated ledger at boot (the unknown-version
+    // guard in `migrate`).
+    // LANDING COLLISION (same convention as migrations 10-42): id 43 is a
+    // branch-local next-contiguous number for an UNSHIPPED feature; if
+    // owner-merged main lands first, re-number ONLY this never-applied
+    // migration (never a hole).
+    id: 43,
+    name: 'job-verify-scopes',
+    sql: `
+      CREATE TABLE job_verify_scopes (
+        job_id      TEXT NOT NULL REFERENCES jobs(id),
+        scope       TEXT NOT NULL,
+        revision    INTEGER NOT NULL CHECK (revision >= 1),
+        declared_at TEXT NOT NULL,
+        lint        TEXT NOT NULL,
+        command     TEXT NOT NULL,
+        PRIMARY KEY (job_id, scope)
+      );
+    `,
+  },
 ];

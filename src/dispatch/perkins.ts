@@ -85,6 +85,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import { admissionPreflight, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, ReviewAdmissionError, type AdmissionMissingInput } from './perkins-review/admission.js';
 import { prBodyCountExceedsRollup, rollupFromCiRecord } from '../review-inputs/pr-evidence.js';
+import { appendJobVerifyScopes, renderJobVerifyScopes } from '../verify/job-scopes.js';
 import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
@@ -5781,6 +5782,15 @@ export class WaveRunner {
         spec = appendCiEvidence({
           spec,
           block: ci.block,
+          maxBytes: FROZEN_SPEC_MAX_BYTES,
+          log: (level, msg, fields) => this.log(level, msg, { job: job.id, ...fields }),
+        });
+        // #665: the job's own registered verify scopes are not in the diff,
+        // so the round reads them here. Last, so they never push an evidence
+        // block out of the bound; a job without any freezes as before.
+        spec = appendJobVerifyScopes({
+          spec,
+          block: renderJobVerifyScopes(job.id, this.opts.ledger.listJobVerifyScopes(job.id)),
           maxBytes: FROZEN_SPEC_MAX_BYTES,
           log: (level, msg, fields) => this.log(level, msg, { job: job.id, ...fields }),
         });

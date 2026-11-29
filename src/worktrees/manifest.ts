@@ -64,6 +64,10 @@ const RESERVED_SCOPE_OWNERS: Readonly<Record<string, string>> = {
   [RESERVED_CAPTURE_SCOPE]: "GC's PR media camera",
 };
 
+/** A verify scope name, in the manifest and as a job's own scope (#665):
+ * a lowercase identifier of at most 32 characters. */
+export const VERIFY_SCOPE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+
 /** True for a verify scope GC holds budget slots under itself. */
 export function isReservedVerifyScope(scope: string): boolean {
   return Object.hasOwn(RESERVED_SCOPE_OWNERS, scope);
@@ -352,7 +356,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
       throw new Error(`worktree manifest ${source}: [verify] must be a table of scope = command strings`);
     }
     for (const [scope, command] of Object.entries(rawVerify as Record<string, unknown>)) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(scope)) {
+      if (!VERIFY_SCOPE_NAME.test(scope)) {
         throw new Error(
           `worktree manifest ${source} [verify] scope "${scope}" must be a lowercase identifier (a-z, 0-9, _, -, ≤32 chars)`,
         );

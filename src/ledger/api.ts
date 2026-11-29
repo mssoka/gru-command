@@ -10,6 +10,18 @@ import { newLaneToken, processCommandSha256 } from '../worktrees/lane-provenance
 import { isCommitId, readOnboardingProof } from '../onboarding/proof-record.js';
 import { groupAlive, pidAlive, readGitState } from '../verify/scheduler.js';
 import { planCommand } from '../verify/build-reuse.js';
+import {
+  checkJobMayDeclare,
+  checkJobVerifyScopeCommand,
+  checkJobVerifyScopeName,
+  JOB_VERIFY_SCOPE_EVENT,
+  JOB_VERIFY_SCOPES_MAX,
+  JobVerifyScopeRefusal,
+  jobVerifyScopeLintJson,
+  parseJobVerifyScopeLint,
+  type JobVerifyScope,
+  type JobVerifyScopeLint,
+} from '../verify/job-scopes.js';
 import { redactCredentials } from '../redaction.js';
 import { FROZEN_MANIFEST_MAX_BYTES, readReviewCheckpointBytes, type FrozenReviewInputs } from '../dispatch/perkins-review/artifacts.js';
 import { canonicalRebriefEvidence, type RebriefReceiptEvidence } from './rebrief-evidence.js';
@@ -1365,6 +1377,18 @@ function nstr(value: unknown): string | null {
   return value === null || value === undefined ? null : str(value);
 }
 
+/** One `job_verify_scopes` row (#665). */
+function jobVerifyScopeFromRow(row: Row): JobVerifyScope {
+  return {
+    jobId: str(row.job_id),
+    scope: str(row.scope),
+    command: str(row.command),
+    revision: Number(row.revision),
+    declaredAt: str(row.declared_at),
+    lint: parseJobVerifyScopeLint(str(row.lint)),
+  };
+}
+
 export function requireSafeRecordId(value: string, name: string, maxLength = 128): void {
   if (!isSafePipelineRecordId(value, maxLength)) {
     throw new Error(`${name} must be a safe ${maxLength}-character record identifier`);
@@ -1768,6 +1792,90 @@ export class LedgerApi {
       : `job_id = ? AND kind IN (${kinds.map(() => '?').join(', ')})`;
     return (this.db.prepare(`SELECT * FROM events WHERE ${where} ORDER BY seq ${order} LIMIT ?`)
       .all(jobId, ...(kinds ?? []), limit) as Row[]).map((row) => this.eventFromRow(row));
+  }
+
+  /** #665: one registered verify scope of a job (its current declaration),
+   * read by its primary key; null when the job registered no such name. */
+  getJobVerifyScope(jobId: string, scope: string): JobVerifyScope | null {
+    const row = this.db
+      .prepare('SELECT job_id, scope, revision, declared_at, lint, command FROM job_verify_scopes WHERE job_id = ? AND scope = ?')
+      .get(jobId, scope) as Row | undefined;
+    return row === undefined ? null : jobVerifyScopeFromRow(row);
+  }
+
+  /** #665: the names of a job's registered verify scopes, sorted. The
+   * primary-key index covers the read: no command is loaded. */
+  jobVerifyScopeNames(jobId: string): readonly string[] {
+    return (this.db.prepare('SELECT scope FROM job_verify_scopes WHERE job_id = ? ORDER BY scope').all(jobId) as Row[])
+      .map((row) => str(row.scope));
+  }
+
+  /** #665: every registered verify scope of one job, sorted by name: that
+   * job's rows only, never its event history. */
+  listJobVerifyScopes(jobId: string): readonly JobVerifyScope[] {
+    return (this.db
+      .prepare('SELECT job_id, scope, revision, declared_at, lint, command FROM job_verify_scopes WHERE job_id = ? ORDER BY scope')
+      .all(jobId) as Row[]).map(jobVerifyScopeFromRow);
+  }
+
+  /**
+   * #665: declare (or re-declare) one of a job's own verify scopes. The name
+   * and command rules hold here for every caller; the route adds the
+   * lane-dependent ones (an active lane, no clash with its manifest). A job
+   * that is finished or parked registers nothing. Declaring the same command
+   * again changes nothing and records nothing; a new command is the next
+   * revision and a `verification.scope-declared` event, in one transaction.
+   * A run already queued or running keeps the command it was admitted with.
+   */
+  declareJobVerifyScope(input: {
+    readonly jobId: string;
+    readonly scope: string;
+    readonly command: string;
+    readonly lint: JobVerifyScopeLint;
+  }): { readonly declared: JobVerifyScope; readonly previous: JobVerifyScope | null; readonly changed: boolean } {
+    checkJobVerifyScopeName(input.scope);
+    const command = checkJobVerifyScopeCommand(input.command);
+    return this.transaction(() => {
+      const job = this.getJob(input.jobId);
+      if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
+      checkJobMayDeclare(job, isJobTerminal(job.status));
+      const previous = this.getJobVerifyScope(input.jobId, input.scope);
+      if (previous !== null && previous.command === command) return { declared: previous, previous, changed: false };
+      if (previous === null && this.jobVerifyScopeNames(input.jobId).length >= JOB_VERIFY_SCOPES_MAX) {
+        throw new JobVerifyScopeRefusal(409, 'too_many_scopes',
+          `job "${input.jobId}" already registered ${String(JOB_VERIFY_SCOPES_MAX)} verify scopes, the most one job may hold; ` +
+          're-declare one of them with the new command instead of adding a name');
+      }
+      const declaredAt = nowIso();
+      const revision = (previous?.revision ?? 0) + 1;
+      const lint = JSON.stringify(jobVerifyScopeLintJson(input.lint));
+      this.db
+        .prepare(`INSERT INTO job_verify_scopes (job_id, scope, revision, declared_at, lint, command) VALUES (?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(job_id, scope) DO UPDATE SET revision = excluded.revision, declared_at = excluded.declared_at,
+                    lint = excluded.lint, command = excluded.command`)
+        .run(input.jobId, input.scope, revision, declaredAt, lint, command);
+      // The history: each declaration, with the command it replaced. Masked
+      // like every verification event (#534); the command was refused above
+      // if masking would change it, so the record is the command as run.
+      this.appendEvent({
+        kind: JOB_VERIFY_SCOPE_EVENT,
+        jobId: input.jobId,
+        payload: {
+          scope: input.scope,
+          revision,
+          command: redactCredentials(command),
+          previous_revision: previous?.revision ?? null,
+          previous_command: previous === null ? null : redactCredentials(previous.command),
+          declared_at: declaredAt,
+          lint: jobVerifyScopeLintJson(input.lint),
+        },
+      });
+      return {
+        declared: { jobId: input.jobId, scope: input.scope, command, revision, declaredAt, lint: parseJobVerifyScopeLint(lint) },
+        previous,
+        changed: true,
+      };
+    });
   }
 
   /** R8-2 (gh-169, corrected by j-1594 native-verification-history-search):

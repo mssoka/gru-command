@@ -548,7 +548,7 @@ describe('job binding', () => {
     const home = tempDir('gru-command-bmad-service-');
     const config = loadConfig({ GRU_COMMAND_HOME: home });
     const options = serviceRegistryOptions({ config, store: {} as SessionStore, reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER,
-      workflowLaneFor: () => serviceRecord,
+      workflowLaneFor: () => serviceRecord, workflowJobScopesFor: () => [],
     });
     const seen: Array<ManagedSkillSet | undefined> = [];
     const caps = { streaming: false, steer: 'queued' as const, resume: 'file' as const, images: false, thinking: false, thinkingLevelControl: false, followUp: false };

@@ -58,6 +58,19 @@ import {
  *   node dist/verify/capture-cli.js status --request-id <id> --url <base> --config <c>
  *   node dist/verify/capture-cli.js withdraw --owner <sink>.owner.json
  *
+ * A job's own verify scopes (#665): a command the repository's manifest does
+ * not declare is registered for the job with the service, never added to the
+ * tracked `.gru-command/worktree.toml` (that file keeps the standing scopes
+ * every job uses), and then run with `run --scope <name>`:
+ *
+ *   node dist/verify/capture-cli.js register-scope --job <id> --scope <name> \
+ *     (--command <text> | --command-file <path>) --url <base> --config <c>
+ *   node dist/verify/capture-cli.js list-scopes --job <id> --url <base> --config <c>
+ *
+ * `register-scope` prints the service's answer (the scope, its revision and
+ * the scope lint's findings, which never refuse it) and repeats each finding
+ * on stderr; a refusal exits 4 with the service's reason.
+ *
  * `withdraw` validates pid + start time + command/cwd before signalling;
  * malformed records, dead owners and recycled pids never touch an
  * unrelated process, and sink/receipt files are never deleted.
@@ -371,6 +384,9 @@ function printUsage(stream: (text: string) => void): void {
       '              [--url <base>] [--config <path> | --token <token>]',
       '  capture status --request-id <id> [--url <base>] [--config <path> | --token <token>] [--out <path>]',
       '  capture withdraw --owner <owner.json> [--kill-grace-ms <n>]',
+      '  capture register-scope --job <id> --scope <name> (--command <text> | --command-file <path>)',
+      '              [--url <base>] [--config <path> | --token <token>]',
+      '  capture list-scopes --job <id> [--url <base>] [--config <path> | --token <token>]',
       '',
     ].join('\n'),
   );
@@ -849,6 +865,94 @@ async function commandWithdraw(
   return CAPTURE_EXIT.ok;
 }
 
+/** The job-scope route a subcommand calls (#665). */
+function jobScopesUrl(baseUrl: string, jobId: string, scope?: string): string {
+  return `${baseUrl}/api/verify/jobs/${encodeURIComponent(jobId)}/scopes${scope === undefined ? '' : `/${encodeURIComponent(scope)}`}`;
+}
+
+/** `register-scope` (#665): declare one of the job's own verify scopes. */
+async function commandRegisterScope(
+  flags: Map<string, string>,
+  deps: CaptureCliDeps,
+  stderr: (text: string) => void,
+  stdout: (text: string) => void,
+): Promise<CaptureExitCode> {
+  const jobId = required(flags, 'job');
+  const scope = required(flags, 'scope');
+  const inline = flags.get('command');
+  const file = flags.get('command-file');
+  if ((inline === undefined) === (file === undefined)) {
+    throw new UsageError('give exactly one of --command <text> or --command-file <path> (a file keeps a long or quoted command intact)');
+  }
+  let command: string;
+  if (file !== undefined) {
+    try {
+      command = readFileSync(file, 'utf-8');
+    } catch (error) {
+      throw new UsageError(`cannot read --command-file ${file}: ${String(error instanceof Error ? error.message : error)}`);
+    }
+  } else {
+    command = inline as string;
+  }
+  const { baseUrl, token } = resolveOps(flags);
+  const fetchImpl = transportFor(deps);
+  let response: Response;
+  try {
+    response = await fetchImpl(jobScopesUrl(baseUrl, jobId, scope), {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ command }),
+    });
+  } catch (error) {
+    stderr(`capture: register-scope unreachable: ${describeTransportError(error)}\n`);
+    return CAPTURE_EXIT.unknown;
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    stderr(`capture: register-scope refused (HTTP ${String(response.status)}): ${text.slice(0, 2000)}\n`);
+    return CAPTURE_EXIT.admissionFailed;
+  }
+  stdout(text.endsWith('\n') ? text : `${text}\n`);
+  try {
+    const answer = JSON.parse(text) as {
+      readonly lint?: { readonly findings?: readonly { readonly check?: unknown; readonly detail?: unknown }[]; readonly not_checked?: readonly { readonly check?: unknown; readonly reason?: unknown }[] };
+      readonly in_flight?: { readonly detail?: unknown } | null;
+    };
+    for (const finding of answer.lint?.findings ?? []) stderr(`capture: scope lint [${String(finding.check)}] ${String(finding.detail)}\n`);
+    for (const unchecked of answer.lint?.not_checked ?? []) stderr(`capture: scope lint not checked [${String(unchecked.check)}] ${String(unchecked.reason)}\n`);
+    if (answer.in_flight !== null && answer.in_flight !== undefined) stderr(`capture: ${String(answer.in_flight.detail)}\n`);
+  } catch {
+    stderr('capture: register-scope answer is not JSON; the scope may still be registered — check with list-scopes\n');
+  }
+  return CAPTURE_EXIT.ok;
+}
+
+/** `list-scopes` (#665): the job's registered scopes and its manifest's. */
+async function commandListScopes(
+  flags: Map<string, string>,
+  deps: CaptureCliDeps,
+  stderr: (text: string) => void,
+  stdout: (text: string) => void,
+): Promise<CaptureExitCode> {
+  const jobId = required(flags, 'job');
+  const { baseUrl, token } = resolveOps(flags);
+  const fetchImpl = transportFor(deps);
+  let response: Response;
+  try {
+    response = await fetchImpl(jobScopesUrl(baseUrl, jobId), { headers: { authorization: `Bearer ${token}` } });
+  } catch (error) {
+    stderr(`capture: list-scopes unreachable: ${describeTransportError(error)}\n`);
+    return CAPTURE_EXIT.unknown;
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    stderr(`capture: list-scopes HTTP ${String(response.status)}: ${text.slice(0, 2000)}\n`);
+    return CAPTURE_EXIT.usage;
+  }
+  stdout(text.endsWith('\n') ? text : `${text}\n`);
+  return CAPTURE_EXIT.ok;
+}
+
 export async function runCaptureCli(argv: readonly string[], deps: CaptureCliDeps = {}): Promise<CaptureExitCode> {
   const stdout = deps.stdout ?? ((text: string) => process.stdout.write(text));
   const stderr = deps.stderr ?? ((text: string) => process.stderr.write(text));
@@ -873,6 +977,10 @@ export async function runCaptureCli(argv: readonly string[], deps: CaptureCliDep
         return await commandStatus(flags, deps, stderr, stdout);
       case 'withdraw':
         return await commandWithdraw(flags, deps, stderr, stdout);
+      case 'register-scope':
+        return await commandRegisterScope(flags, deps, stderr, stdout);
+      case 'list-scopes':
+        return await commandListScopes(flags, deps, stderr, stdout);
       default:
         stderr(`capture: unknown command "${command}"\n`);
         printUsage(stderr);
