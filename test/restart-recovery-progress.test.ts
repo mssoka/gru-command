@@ -2809,9 +2809,12 @@ describe('restart-recovery-progress — exact native request matrix', () => {
       if (kind === 'ceased') {
         expect(() => service.reconsider()).toThrow('ceased cleanup publication failed');
         expect(failed).toBe(true);
-        expect(() => settleNativeDirective(f.deps, f.identity)).toThrow(/retained producer cleanup/u);
-        expect(f.ledger.getDirective(f.intent.requestId)?.state).toBe('admitted');
         expect(f.ledger.latestJobEvent(f.intent.jobId, 'job.delivered')).toBeNull();
+        // #637: the fence re-asks its retained handle when read. The ceased
+        // receipt commits now (or is found committed), and only then does the
+        // fence release, so the completion settles without waiting for a retry.
+        expect(settleNativeDirective(f.deps, f.identity)).toBe(true);
+        expect(f.ledger.latestJobEvent(f.intent.jobId, 'silas.directive-producer-ceased')).not.toBeNull();
       }
       service.reconsider(); await service.settled();
       expect(f.ledger.getDirective(f.intent.requestId)?.state).toBe('settled');

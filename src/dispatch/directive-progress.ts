@@ -128,11 +128,140 @@ interface CleanupOwner {
 }
 const cleanupIncarnations = new WeakMap<AgentHandle, string>();
 const unknownCleanup = new WeakMap<LedgerApi, Map<string, CleanupOwner>>();
+/** The in-process cleanup custody fencing a job. Each retained handle is
+ * asked again at read time (#637): one that has since proven cessation (a
+ * claude-code session proves it only after its child and bridge close,
+ * after the disposal that retained it) records its `ceased` receipt and stops
+ * fencing here, instead of waiting for a retry or a restart. A handle whose
+ * cessation is still unknown, or whose receipt cannot be written, keeps the
+ * fence. */
 function cleanupOwnershipBlockers(ledger: LedgerApi, jobId: string): readonly string[] {
+  const owners = [...(unknownCleanup.get(ledger)?.values() ?? [])].filter((owner) => owner.identity.jobId === jobId);
+  for (const owner of owners) {
+    let ceased = false;
+    try { ceased = owner.handle.cessationEvidence?.() === 'ceased'; } catch { /* unknown keeps the fence */ }
+    if (!ceased || owner.retry !== null) continue;
+    try { recordCleanup({ ledger }, owner.identity, owner.handle, owner.producerStartSeq); } catch { /* the receipt is retried; the fence stands */ }
+  }
   return [...(unknownCleanup.get(ledger)?.values() ?? [])].filter((owner) => owner.identity.jobId === jobId)
     .map(({ identity, handle }) => `retained producer cleanup: minion ${handle.id}, request ${identity.requestId}`);
 }
-function recordCleanup(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, handle: AgentHandle, producerStartSeq?: number): void {
+
+/** One fence gating a job (#637 inventory): what it is, since when, why, and
+ * what releases it. Read-only: building it changes nothing, except that a
+ * stale fence the reader proves expired is released on the way. */
+export interface JobFence {
+  readonly kind: 'verification-run' | 'directive' | 'rebrief' | 'recovery-hold' | 'admission' | 'producer' | 'queued-turn' |
+    'supervised-producer' | 'cleanup-custody' | 'unreadable';
+  readonly subject: string;
+  readonly since: string | null;
+  readonly ageMs: number | null;
+  readonly detail: string;
+  readonly release: string;
+}
+
+/** Every fence currently gating `jobId`, oldest-first within each kind: the
+ * job's unsettled verification runs, live directive requests (with their
+ * tagged producer fences), unresolved re-brief markers, open recovery holds,
+ * in-process admissions, supervised producers and retained cleanup custody.
+ * The same readers the refusals use, so a stuck lane is diagnosable from one
+ * answer. */
+export function jobFenceInventory(deps: {
+  readonly ledger: LedgerApi;
+  readonly pendingProducerBlockers: (jobId: string) => readonly string[];
+  readonly workerGate?: Pick<PacingGate, 'view'>;
+}, jobId: string, now: number = Date.now()): readonly JobFence[] {
+  const { ledger } = deps;
+  const ageOf = (since: string | null): number | null => {
+    if (since === null) return null;
+    const ms = Date.parse(since);
+    return Number.isFinite(ms) ? Math.max(0, now - ms) : null;
+  };
+  const fences: JobFence[] = [];
+  const push = (fields: Omit<JobFence, 'ageMs'>): void => { fences.push({ ...fields, ageMs: ageOf(fields.since) }); };
+  // One unreadable source degrades to a named entry; the others still answer.
+  const read = (source: string, collect: () => void): void => {
+    try { collect(); } catch (error) {
+      push({ kind: 'unreadable', subject: source, since: null, detail: `the ${source} could not be read (${String(error)})`,
+        release: 'not known: read the named source directly' });
+    }
+  };
+  read('verification runs', () => {
+    for (const run of ledger.listUnsettledVerificationRuns(jobId)) {
+      const queued = run.startedAt === null;
+      push({ kind: 'verification-run', subject: run.runId ?? '(a run recorded without an id)', since: run.startedAt ?? run.requestedAt,
+        detail: `${queued ? 'queued' : 'running'} scope ${run.scope ?? 'unknown'} at ${run.head === null ? 'no recorded head' : run.head.slice(0, 12)}` +
+          (run.requestedAt === null ? '' : `, requested ${run.requestedAt}`),
+        release: queued
+          ? 'settles when it runs, when it is cancelled before it spawns, or when the lane moves past the head it was queued for'
+          : 'settles when the run completes or times out, or when a cancel proves its process group gone' });
+    }
+  });
+  read('directive requests', () => {
+    const lane = ledger.listWorktrees({ jobId }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+    for (const row of ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES })) {
+      let blockers: readonly { readonly text: string; readonly custody: 'unknown' | 'live' }[];
+      try { blockers = ledger.directiveOwnershipBlockers(row.requestId, lane?.id ?? ''); } catch (error) {
+        blockers = [{ text: `its producer fences could not be read (${String(error)})`, custody: 'unknown' }];
+      }
+      push({ kind: 'directive', subject: row.requestId, since: row.createdAt,
+        detail: `${row.state}${row.failReason === null ? '' : ` (${row.failReason})`}; producer fences: ` +
+          (blockers.length === 0 ? 'none' : blockers.map(({ text, custody }) => `[${custody}] ${text}`).join('; ')),
+        release: 'settles when its native turn completes; an interrupted request needs POST /api/silas/directives/<id>/recover, ' +
+          'which is refused while a live fence above is named' });
+    }
+  });
+  read('re-brief markers', () => {
+    for (const marker of ledger.listPendingRebriefs({ jobId })) {
+      push({ kind: 'rebrief', subject: `${marker.id} (${marker.kind})`, since: marker.requestedAt,
+        detail: marker.agentId === null ? 'unresolved re-brief request, no worker bound' : `unresolved re-brief request bound to ${marker.agentId}`,
+        release: 'settles with its re-brief delivery, or its recovery decision' });
+    }
+  });
+  read('recovery holds', () => {
+    for (const hold of ledger.listDirectiveRecoveryHolds({ jobId, openOnly: true })) {
+      push({ kind: 'recovery-hold', subject: hold.requestId, since: hold.retiredAt, detail: `${hold.kind} by ${hold.retiredBy}: ${hold.reason}`,
+        release: 'released by a fresh accepted directive or re-brief for the job' });
+    }
+  });
+  read('in-process admissions', () => {
+    for (const admission of ledger.listJobAdmissions(jobId)) {
+      push({ kind: 'admission', subject: admission, since: null, detail: 'an in-process producer is between its reservation and its registration',
+        release: 'released when that producer settles' });
+    }
+  });
+  read('live producers', () => {
+    for (const text of ledger.liveProducerBlockers(jobId)) {
+      // Admissions and verification runs are listed by their own kinds above.
+      if (text.startsWith('in-flight admission(s):') || text.startsWith('unsettled verification run(s)')) continue;
+      push({ kind: 'producer', subject: text, since: null, detail: text,
+        release: 'released when that worker turn, child worker or review round settles' });
+    }
+  });
+  read('pacing queue', () => {
+    if (deps.workerGate === undefined) return;
+    const agents = new Set(ledger.listAgents().filter((agent) => agent.jobId === jobId).map((agent) => agent.id));
+    for (const entry of deps.workerGate.view().worker.queued.filter((queued) => queued.id === jobId || agents.has(queued.id))) {
+      push({ kind: 'queued-turn', subject: entry.id, since: entry.queuedAt, detail: `a worker turn waits for a pacing slot: ${entry.label}`,
+        release: 'released when the turn gets its slot and runs, or is withdrawn' });
+    }
+  });
+  read('supervised producers', () => {
+    for (const text of deps.pendingProducerBlockers(jobId)) {
+      push({ kind: 'supervised-producer', subject: text, since: null, detail: text,
+        release: 'released when the minion\'s turn, retry or restart settles; open-turn state left on a quiet idle or disposed handle is released when read' });
+    }
+  });
+  read('cleanup custody', () => {
+    for (const text of cleanupOwnershipBlockers(ledger, jobId)) {
+      push({ kind: 'cleanup-custody', subject: text, since: null, detail: text,
+        release: 'released once the retained handle proves cessation and its receipt is written' });
+    }
+  });
+  return fences;
+}
+
+function recordCleanup(deps: Pick<DirectiveProgressDeps, 'ledger'>, identity: DirectiveTurnIdentity, handle: AgentHandle, producerStartSeq?: number): void {
   let incarnation = cleanupIncarnations.get(handle);
   if (incarnation === undefined) { incarnation = randomUUID(); cleanupIncarnations.set(handle, incarnation); }
   const key = `${identity.requestId}:${producerStartSeq ?? incarnation}`;
