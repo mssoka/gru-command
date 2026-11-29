@@ -11,23 +11,26 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { parse } from 'smol-toml';
+import { basename, join } from 'node:path';
+import { parse, stringify } from 'smol-toml';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   announceConfigDefaults,
+  assertDefaultUpgrades,
   CONFIG_DEFAULTS_EVENT,
   CONFIG_DEFAULTS_NOTICE_KIND,
   ConfigDefaultsError,
   configDefaultsNotice,
   DEFAULT_UPGRADES,
   editTomlValues,
+  isSecretKey,
   latestDefaultsVersion,
   logConfigDefaultsOutcome,
   planDefaultUpgrades,
@@ -57,6 +60,8 @@ function tempDir(): string {
 
 const NOW = (): Date => new Date('2026-11-29T12:34:56.789Z');
 const BACKUP = 'config.toml.before-defaults-1-20261129T123456789Z';
+/** The record that waits beside the config until the owner has been told. */
+const PENDING = 'config.toml.defaults-pending-1-20261129T123456789Z.json';
 const FAKE_TOKEN = 'fake-pairing-token';
 
 const AUTOPILOT: DefaultUpgrade = {
@@ -134,7 +139,13 @@ function applied(outcome: DefaultsStepOutcome): Extract<DefaultsStepOutcome, { s
   return (outcome as Extract<DefaultsStepOutcome, { status: 'applied' }>).report;
 }
 
-/** The file is as it was, with no backup and no temporary file beside it. */
+const pendingRecords = (at: Instance): readonly string[] =>
+  readdirSync(at.dir).filter((name) => name.startsWith('config.toml.defaults-pending-'));
+
+/** The stamp the service would load from the file as it is now. */
+const stampOf = (at: Instance): number => Number(parse(readFileSync(at.file, 'utf-8'))['defaults_version'] ?? 0);
+
+/** The file is as it was, with no backup, record or temporary file beside it. */
 function expectUntouched(at: Instance, text: string): void {
   expect(readFileSync(at.file, 'utf-8')).toBe(text);
   expect(readdirSync(at.dir)).toEqual(['config.toml']);
@@ -159,10 +170,15 @@ function ledgerRig() {
     db.handle.prepare('SELECT payload FROM events WHERE kind = ? ORDER BY seq').all(CONFIG_DEFAULTS_EVENT)
       .map((row) => JSON.parse(String((row as { payload: unknown }).payload)) as Record<string, unknown>);
   const notices = () => ledger.listNotifications({ limit: 50 }).filter((row) => row.kind === CONFIG_DEFAULTS_NOTICE_KIND);
-  return { ledger, notifications, rang, lines, log, events, notices, tell: (outcome: DefaultsStepOutcome) => {
+  /** What a start that reaches the board does with whatever is waiting. */
+  const announce = (at: Instance): void => {
+    announceConfigDefaults({ instanceDir: at.dir, stamp: stampOf(at) }, { ledger, notifications, log });
+  };
+  const tell = (at: Instance, outcome: DefaultsStepOutcome): void => {
     logConfigDefaultsOutcome(outcome, log);
-    announceConfigDefaults(outcome, { ledger, notifications, log });
-  } };
+    announce(at);
+  };
+  return { ledger, notifications, rang, lines, log, events, notices, announce, tell };
 }
 
 describe('new defaults for an existing config: what is rewritten', () => {
@@ -191,7 +207,9 @@ describe('new defaults for an existing config: what is rewritten', () => {
       const at = instance(text);
       const report = applied(step(at));
       expect(report.changes).toEqual([]);
-      expect(report.skipped).toEqual([{ version: 1, description: AUTOPILOT.description, reason: `left as it is because you had changed ${changed}` }]);
+      expect(report.skipped).toEqual([{
+        version: 1, description: AUTOPILOT.description, reason: `left as it is because you had changed ${changed}`, byHand: [],
+      }]);
       expect(readFileSync(at.file, 'utf-8')).toBe(text.replace('# a comment inside an array\n]\n', `# a comment inside an array\n]\n${STAMP_LINE}\n`));
     }
   });
@@ -219,14 +237,17 @@ describe('new defaults for an existing config: what is rewritten', () => {
     writeFileSync(at.file, optedOut, 'utf-8');
     expect(step(at)).toEqual({ status: 'nothing-to-do' });
     expect(readFileSync(at.file, 'utf-8')).toBe(optedOut);
-    expect(readdirSync(at.dir).sort()).toEqual(['config.toml', BACKUP]);
+    expect(readdirSync(at.dir).sort()).toEqual(['config.toml', BACKUP, PENDING]);
   });
 
   it('considers entries above the stamp in order, updates an existing stamp line, and leaves a newer stamp alone', () => {
     const second: DefaultUpgrade = {
       version: 2,
       description: 'A later default',
-      when: [{ key: 'silas.autopilot.default_mode', oldDefault: 'enforce' }],
+      when: [
+        { key: 'silas.autopilot.default_mode', oldDefault: 'enforce' },
+        { key: 'silas.sweep_interval_ms', oldDefault: 300_000 },
+      ],
       set: [{ key: 'silas.sweep_interval_ms', newValue: 600_000 }],
     };
     const both = planDefaultUpgrades(OLD_FILE, { upgrades: [AUTOPILOT, second], env: instance(OLD_FILE).env, home: '/home/tester', now: NOW });
@@ -239,7 +260,10 @@ describe('new defaults for an existing config: what is rewritten', () => {
     // A key two entries write in one start is told as one change, with the
     // line that restores what the owner had before.
     const again: DefaultUpgrade = {
-      version: 2, description: 'The same mode again', when: [], set: [{ key: 'silas.autopilot.default_mode', newValue: 'off' }],
+      version: 2,
+      description: 'The same mode again',
+      when: [{ key: 'silas.autopilot.default_mode', oldDefault: 'enforce' }],
+      set: [{ key: 'silas.autopilot.default_mode', newValue: 'off' }],
     };
     const twice = planDefaultUpgrades(OLD_FILE, { upgrades: [AUTOPILOT, again], env: instance(OLD_FILE).env, home: '/home/tester', now: NOW });
     expect(twice).toMatchObject({ status: 'rewrite' });
@@ -291,6 +315,197 @@ describe('new defaults for an existing config: what is rewritten', () => {
     applied(step(only));
     expect(readFileSync(only.file, 'utf-8')).toBe(`workspace_root = "/srv/fixture/code"\n${STAMP_LINE}\n`);
   });
+
+  it('rewrites exactly the right line in each other way TOML can spell these settings', () => {
+    const root = 'workspace_root = "/srv/fixture/code"\n';
+    const table = '[silas.autopilot]\nenabled = false\ndefault_mode = "dry-run"\n';
+    const upgraded = '[silas.autopilot]\nenabled = true\ndefault_mode = "enforce"\n';
+    const cases: readonly { readonly name: string; readonly before: string; readonly after: string }[] = [
+      {
+        name: 'dotted keys at the top of the file',
+        before: `${root}silas.autopilot.enabled = false\nsilas.autopilot.default_mode = "dry-run"\n\n[server]\nport = 0\n`,
+        after: `${root}silas.autopilot.enabled = true\nsilas.autopilot.default_mode = "enforce"\n${STAMP_LINE}\n\n[server]\nport = 0\n`,
+      },
+      {
+        name: 'tables out of order',
+        before: `${root}[silas.autopilot.rules]\n[provider_recovery]\nenabled = false\n${table}[silas]\nenabled = false\n`,
+        after: `${root}${STAMP_LINE}\n[silas.autopilot.rules]\n[provider_recovery]\nenabled = false\n${upgraded}[silas]\nenabled = false\n`,
+      },
+      {
+        name: 'a commented-out key line',
+        before: `${root}[silas.autopilot]\n# enabled = false\ndefault_mode = "dry-run"\n`,
+        after: `${root}${STAMP_LINE}\n[silas.autopilot]\n# enabled = false\ndefault_mode = "enforce"\n`,
+      },
+      {
+        name: 'quoted leaf keys',
+        before: `${root}[silas.autopilot]\n"enabled" = false\n'default_mode' = "dry-run"\n`,
+        after: `${root}${STAMP_LINE}\n[silas.autopilot]\n"enabled" = true\n'default_mode' = "enforce"\n`,
+      },
+      // After the real table, where a lexer that lost the string would take
+      // the look-alike for the setting.
+      {
+        name: 'a literal multi-line string holding a look-alike',
+        before: `${root}${table}[env]\nNOTE = '''\n${table}'''\n`,
+        after: `${root}${STAMP_LINE}\n${upgraded}[env]\nNOTE = '''\n${table}'''\n`,
+      },
+      {
+        name: 'a basic multi-line string holding a look-alike',
+        before: `${root}${table}[env]\nNOTE = """\n${table}"""\n`,
+        after: `${root}${STAMP_LINE}\n${upgraded}[env]\nNOTE = """\n${table}"""\n`,
+      },
+      {
+        name: 'a stamp line already there',
+        before: `${root}defaults_version = 0 # mine\ndata_dir = "/srv/fixture/data"\n${table}`,
+        after: `${root}defaults_version = 1 # mine\ndata_dir = "/srv/fixture/data"\n${upgraded}`,
+      },
+    ];
+    for (const { name, before, after } of cases) {
+      const at = instance(before);
+      expect(step(at), name).toMatchObject({ status: 'applied' });
+      expect(readFileSync(at.file, 'utf-8'), name).toBe(after);
+    }
+
+    // A key under an array of tables is another key: the editor ignores it.
+    // (No such table loads, so this is the editor on its own.)
+    const write = new Map([['silas.autopilot.enabled', 'true']]);
+    expect(() => editTomlValues('[[silas.autopilot]]\nenabled = false\n', write, 1)).toThrow(/no `key = value` line found/u);
+    expect(editTomlValues('[[notes]]\nenabled = false\n[silas.autopilot]\nenabled = false\n', write, 1))
+      .toBe(`${STAMP_LINE}\n[[notes]]\nenabled = false\n[silas.autopilot]\nenabled = true\n`);
+  });
+
+  it('refuses a file that starts with a byte-order mark, by name, and leaves it as it is', () => {
+    const marked = `\uFEFF${OLD_FILE}`;
+    const at = instance(marked);
+    expect(step(at)).toMatchObject({
+      status: 'failed', error: 'ConfigDefaultsError', code: 'read', detail: expect.stringContaining('does not parse'),
+    });
+    expectUntouched(at, marked);
+  });
+});
+
+describe('new defaults for an existing config: a registry that is safe to add to', () => {
+  it('refuses, before anything is planned, an upgrade that sets a value its `when` does not name', () => {
+    const blind: DefaultUpgrade = {
+      ...AUTOPILOT,
+      set: [...AUTOPILOT.set, { key: 'silas.sweep_interval_ms', newValue: 600_000 }],
+    };
+    const at = instance(OLD_FILE);
+    expect(step(at, { upgrades: [blind] })).toMatchObject({
+      status: 'failed', error: 'ConfigDefaultsError', code: 'registry',
+      detail: expect.stringContaining('silas.sweep_interval_ms without naming it in `when`'),
+    });
+    expectUntouched(at, OLD_FILE);
+    // Refused even where there would be nothing to plan.
+    expect(() => planDefaultUpgrades('defaults_version = 9\n', { upgrades: [blind] })).toThrow(/without naming it in `when`/u);
+  });
+
+  it('takes {} as the old default of a table that is empty or absent, and of nothing else', () => {
+    const base = 'workspace_root = "/srv/fixture/code"\n[silas.autopilot]\nenabled = false\ndefault_mode = "dry-run"\n';
+    const holds = {
+      'an empty table': `${base}\n[silas.autopilot.rules]\n# only a comment\n`,
+      'no table at all': base,
+      'an empty inline table': `${base}rules = {}\n`,
+    };
+    for (const [name, text] of Object.entries(holds)) {
+      expect(applied(step(instance(text))).changes, name).toHaveLength(2);
+    }
+    const changed = {
+      'a table with an entry': `${base}\n[silas.autopilot.rules]\nsweep-ack = "off"\n`,
+      'a dotted entry': `${base}rules.sweep-ack = "off"\n`,
+      'an inline entry': `${base}rules = { sweep-ack = "off" }\n`,
+    };
+    for (const [name, text] of Object.entries(changed)) {
+      const report = applied(step(instance(text)));
+      expect(report.changes, name).toEqual([]);
+      expect(report.skipped[0]?.reason, name).toContain('silas.autopilot.rules');
+    }
+  });
+
+  it('holds back only the upgrade it cannot rewrite, applies the later ones, moves the stamp and says to change it by hand', () => {
+    const sweep: DefaultUpgrade = {
+      version: 2,
+      description: 'Sweeps run less often by default',
+      when: [{ key: 'silas.sweep_interval_ms', oldDefault: 300_000 }],
+      set: [{ key: 'silas.sweep_interval_ms', newValue: 600_000 }],
+    };
+    const byHandReason = 'this setting is written in a form GC cannot change safely; change it by hand';
+    const forms = {
+      'an inline table': '[silas]\nautopilot = { enabled = false, default_mode = "dry-run" }\nsweep_interval_ms = 300000\n',
+      'a value over several lines': [
+        '[silas]', 'sweep_interval_ms = 300000', '[silas.autopilot]', 'enabled = false', 'default_mode = """\\', '  dry-run"""', '',
+      ].join('\n'),
+    };
+    const stamp2 = STAMP_LINE.replace('defaults_version = 1', 'defaults_version = 2');
+    for (const [name, text] of Object.entries(forms)) {
+      const at = instance(text);
+      const rig = ledgerRig();
+      const outcome = step(at, { upgrades: [AUTOPILOT, sweep] });
+      const report = applied(outcome);
+      expect(report.changes.map((change) => change.key), name).toEqual(['silas.sweep_interval_ms']);
+      expect(report.skipped, name).toEqual([{
+        version: 1, description: AUTOPILOT.description, reason: byHandReason,
+        byHand: [
+          { key: 'silas.autopilot.enabled', newValue: true },
+          { key: 'silas.autopilot.default_mode', newValue: 'enforce' },
+        ],
+      }]);
+      // The whole group is left as written, its rewritable half included.
+      expect(readFileSync(at.file, 'utf-8'), name).toBe(
+        `${stamp2}\n${text.replace('sweep_interval_ms = 300000', 'sweep_interval_ms = 600000')}`,
+      );
+      rig.tell(at, outcome);
+      expect(rig.events()[0], name).toMatchObject({ skipped: [{ version: 1, reason: byHandReason }] });
+      const detail = rig.notices()[0]?.detail ?? '';
+      expect(detail, name).toContain(`Not changed: ${AUTOPILOT.description}.`);
+      expect(detail, name).toContain('This setting is written in a form GC cannot change safely; change it by hand.');
+      expect(detail, name).toContain('- silas.autopilot.enabled: set it to true\n- silas.autopilot.default_mode: set it to "enforce"');
+      expect(detail, name).toContain('- Under [silas]: sweep_interval_ms = 300000');
+      expect(step(at, { upgrades: [AUTOPILOT, sweep] }), name).toEqual({ status: 'nothing-to-do' });
+    }
+
+    // Nothing else to change: the notice is still posted, and claims no change.
+    const alone = instance(forms['an inline table']);
+    const rig = ledgerRig();
+    rig.tell(alone, step(alone));
+    const [notice] = rig.notices();
+    expect(notice?.title).toBe('A new recommended setting could not be applied to your settings file');
+    assertOwnerFacingText('title', notice?.title ?? '');
+    expect(notice?.detail).toContain('- silas.autopilot.enabled: set it to true');
+    expect(notice?.detail).not.toContain('To undo it');
+    expect(stampOf(alone)).toBe(1);
+  });
+
+  it('removes the temporary files a killed attempt left behind, and nothing else', () => {
+    const stale = ['.config.toml.defaults-4242.tmp', '.config.toml.defaults-pending-4242.tmp'];
+    const kept = [
+      '.config.toml.defaults-4242.tmp.bak', '.config.toml.defaults-mine.tmp', 'config.toml.defaults-4242.tmp',
+      '.other.toml.defaults-4242.tmp', 'config.toml.before-defaults-1-20260101T000000000Z', 'config.toml.backup-20260101T000000000Z',
+    ];
+    // With nothing left to upgrade, and with an upgrade still due.
+    for (const text of [`defaults_version = 1\n${OLD_FILE}`, OLD_FILE]) {
+      const at = instance(text);
+      for (const name of [...stale, ...kept]) writeFileSync(join(at.dir, name), `token = "${FAKE_TOKEN}"\n`);
+      step(at);
+      const left = readdirSync(at.dir);
+      for (const name of stale) expect(left).not.toContain(name);
+      expect(left).toEqual(expect.arrayContaining(kept));
+    }
+
+    // A symlinked config's temporary file lies beside the file it points at.
+    const elsewhere = tempDir();
+    writeFileSync(join(elsewhere, 'my-config.toml'), `defaults_version = 1\n${OLD_FILE}`, { mode: 0o600 });
+    writeFileSync(join(elsewhere, '.my-config.toml.defaults-7.tmp'), 'stale');
+    const dir = tempDir();
+    symlinkSync(join(elsewhere, 'my-config.toml'), join(dir, 'config.toml'));
+    step({ dir, file: join(dir, 'config.toml'), env: { GRU_COMMAND_HOME: dir } });
+    expect(readdirSync(elsewhere)).toEqual(['my-config.toml']);
+
+    // A process the guard refuses removes nothing either.
+    const refused = instance(OLD_FILE);
+    writeFileSync(join(refused.dir, stale[0] as string), 'stale');
+    expect(step(refused, { guard: () => { throw new Error('a worktree checkout'); } })).toMatchObject({ status: 'failed', code: 'refused' });
+    expect(readdirSync(refused.dir).sort()).toEqual([stale[0], 'config.toml']);
+  });
 });
 
 describe('new defaults for an existing config: writing and proof', () => {
@@ -306,18 +521,18 @@ describe('new defaults for an existing config: writing and proof', () => {
             expect(statSync(backup).mode & 0o777).toBe(0o640);
             expect(readFileSync(at.file, 'utf-8')).toBe(OLD_FILE);
           }
-          writes.push(path === backup ? 'backup' : 'new');
+          writes.push(path === backup ? 'backup' : basename(path).startsWith('.config.toml.defaults-pending-') ? 'record' : 'new');
           writeFileSync(path, data, { mode, flag: 'wx' });
           chmodSync(path, mode);
         },
       },
     }));
-    expect(writes).toEqual(['backup', 'new']);
+    expect(writes).toEqual(['backup', 'new', 'record']);
 
     // The shipped writer keeps the permissions on both files too.
     const real = instance(OLD_FILE, 0o640);
     applied(step(real));
-    expect(readdirSync(real.dir).sort()).toEqual(['config.toml', BACKUP]);
+    expect(readdirSync(real.dir).sort()).toEqual(['config.toml', BACKUP, PENDING]);
     expect(readFileSync(join(real.dir, BACKUP), 'utf-8')).toBe(OLD_FILE);
     expect(statSync(join(real.dir, BACKUP)).mode & 0o777).toBe(0o640);
     expect(statSync(real.file).mode & 0o777).toBe(0o640);
@@ -325,7 +540,20 @@ describe('new defaults for an existing config: writing and proof', () => {
 
   it('leaves the config untouched when a write fails, and reports it by name', () => {
     const failures: DefaultsStepOptions['ops'][] = [
+      // The first rename (the record's), then the config's own.
       { rename: () => { throw new Error('injected: no space left'); } },
+      {
+        rename: (from, to) => {
+          if (basename(to) === 'config.toml') throw new Error('injected: no space left');
+          renameSync(from, to);
+        },
+      },
+      {
+        writeNewFile: (path, data, mode) => {
+          if (basename(path).startsWith('.config.toml.defaults-pending-')) throw new Error('injected: no space left');
+          writeFileSync(path, data, { mode, flag: 'wx' });
+        },
+      },
       {
         writeNewFile: (path, data) => {
           // Half a file, then the failure.
@@ -375,14 +603,6 @@ describe('new defaults for an existing config: writing and proof', () => {
       {
         name: 'a new value the loader refuses', text: OLD_FILE, code: 'proof', says: 'does not load',
         options: { upgrades: [{ ...AUTOPILOT, set: [{ key: 'silas.autopilot.default_mode', newValue: 'always' }] }] },
-      },
-      {
-        name: 'an inline table', code: 'edit', says: 'inline table',
-        text: '[silas]\nautopilot = { enabled = false, default_mode = "dry-run" }\n',
-      },
-      {
-        name: 'a value over several lines', code: 'edit', says: 'several lines',
-        text: '[silas.autopilot]\nenabled = false\ndefault_mode = """\\\n  dry-run"""\n',
       },
     ];
     for (const { name, text, code, says, options } of cases) {
@@ -447,9 +667,10 @@ describe('new defaults for an existing config: telling the owner', () => {
   it('records one event and one plain board notice for a rewrite, once, without ringing', () => {
     const at = instance(OLD_FILE);
     const rig = ledgerRig();
-    rig.tell(step(at));
+    rig.tell(at, step(at));
+    expect(pendingRecords(at)).toEqual([]);
     // The next boot has nothing to do, so nothing is said again.
-    rig.tell(step(at));
+    rig.tell(at, step(at));
 
     expect(rig.events()).toEqual([{
       version: 1,
@@ -480,28 +701,130 @@ describe('new defaults for an existing config: telling the owner', () => {
 
   it('records a skipped upgrade without a notice, and a failed step only in the log', () => {
     const rig = ledgerRig();
-    rig.tell(step(instance(OLD_FILE.replace('"dry-run"', '"off"'))));
+    const owners = instance(OLD_FILE.replace('"dry-run"', '"off"'));
+    rig.tell(owners, step(owners));
     expect(rig.events()).toHaveLength(1);
     expect(rig.events()[0]).toMatchObject({ changes: [], skipped: [{ version: 1, reason: expect.stringContaining('default_mode') }] });
     expect(rig.notices()).toEqual([]);
 
-    rig.tell(step(instance('[silas]\nautopilot = { enabled = false }\n')));
+    const failed = instance(OLD_FILE);
+    rig.tell(failed, step(failed, { edit: (text) => text }));
     expect(rig.events()).toHaveLength(1);
     expect(rig.notices()).toEqual([]);
     expect(rig.lines.at(-1)).toContain('"level":"error"');
     expect(rig.lines.at(-1)).toContain('ConfigDefaultsError');
   });
 
-  it('never lets a failed ledger or board write stop the boot', () => {
+  it('never lets a failed ledger or board write stop the boot, and retries at the next start without saying it twice', () => {
+    const at = instance(OLD_FILE);
+    applied(step(at));
     const rig = ledgerRig();
-    const outcome = step(instance(OLD_FILE));
-    expect(() => announceConfigDefaults(outcome, {
-      ledger: { appendCustomEvent: () => { throw new Error('ledger is read-only'); } },
-      notifications: { post: () => { throw new Error('board is read-only'); } },
+    const instanceAt = { instanceDir: at.dir, stamp: 1 };
+    expect(() => announceConfigDefaults(instanceAt, {
+      ledger: {
+        appendCustomEvent: () => { throw new Error('ledger is read-only'); },
+        latestEventByPayloadField: () => null,
+      },
+      notifications: rig.notifications,
       log: rig.log,
     })).not.toThrow();
-    expect(rig.lines).toHaveLength(2);
-    expect(rig.lines.join('\n')).toContain(BACKUP);
+    expect(pendingRecords(at)).toEqual([PENDING]);
+    expect(rig.lines.join('\n')).toContain('ledger is read-only');
+
+    // The event is written, then the board refuses: the record waits.
+    announceConfigDefaults(instanceAt, {
+      ledger: rig.ledger,
+      notifications: { post: () => { throw new Error('board is read-only'); } },
+      log: rig.log,
+    });
+    expect(rig.events()).toHaveLength(1);
+    expect(rig.notices()).toEqual([]);
+    expect(pendingRecords(at)).toEqual([PENDING]);
+
+    rig.announce(at);
+    expect(rig.events()).toHaveLength(1);
+    expect(rig.notices()).toHaveLength(1);
+    expect(pendingRecords(at)).toEqual([]);
+  });
+
+  it('still tells the owner at the next start when a start died after the rewrite and before telling, exactly once', () => {
+    const at = instance(OLD_FILE, 0o640);
+    // This start rewrites the config and ends before it can say anything.
+    applied(step(at));
+    expect(pendingRecords(at)).toEqual([PENDING]);
+    expect(statSync(join(at.dir, PENDING)).mode & 0o777).toBe(0o600);
+
+    const rig = ledgerRig();
+    const next = step(at);
+    expect(next).toEqual({ status: 'nothing-to-do' });
+    rig.tell(at, next);
+    rig.tell(at, step(at));
+    expect(rig.events()).toMatchObject([{ version: 1, backup: BACKUP, changes: [{ key: 'silas.autopilot.enabled' }, { key: 'silas.autopilot.default_mode' }] }]);
+    expect(rig.notices()).toHaveLength(1);
+    expect(rig.notices()[0]?.detail).toContain(`Your previous file was kept beside it as ${BACKUP}.`);
+    expect(pendingRecords(at)).toEqual([]);
+  });
+
+  it('removes a record with nothing left to post, and one whose rewrite never replaced the config', () => {
+    const at = instance(OLD_FILE);
+    applied(step(at));
+    const record = readFileSync(join(at.dir, PENDING), 'utf-8');
+    const rig = ledgerRig();
+    rig.announce(at);
+    // Died after posting and before removing the record.
+    writeFileSync(join(at.dir, PENDING), record);
+    rig.announce(at);
+    expect(rig.events()).toHaveLength(1);
+    expect(rig.notices()).toHaveLength(1);
+    expect(pendingRecords(at)).toEqual([]);
+
+    // Died before the config was replaced: the record's version is above the
+    // file's stamp, so nothing changed and nothing is said.
+    const never = instance(OLD_FILE);
+    writeFileSync(join(never.dir, PENDING), record);
+    const quiet = ledgerRig();
+    quiet.announce(never);
+    expect(quiet.events()).toEqual([]);
+    expect(quiet.notices()).toEqual([]);
+    expect(pendingRecords(never)).toEqual([]);
+
+    // And the attempt that follows records only itself.
+    const retried = instance(OLD_FILE);
+    writeFileSync(join(retried.dir, PENDING), record);
+    applied(step(retried, { now: () => new Date('2026-11-30T00:00:00.000Z') }));
+    expect(pendingRecords(retried)).toEqual(['config.toml.defaults-pending-1-20261130T000000000Z.json']);
+    const told = ledgerRig();
+    told.announce(retried);
+    expect(told.events()).toHaveLength(1);
+    expect(told.notices()).toHaveLength(1);
+  });
+
+  it('has the record complete beside the config before the config is replaced, and none when it is not', () => {
+    const at = instance(OLD_FILE);
+    let seen: unknown = null;
+    applied(step(at, {
+      ops: {
+        rename: (from, to) => {
+          if (basename(to) === 'config.toml') {
+            expect(readFileSync(at.file, 'utf-8')).toBe(OLD_FILE);
+            seen = JSON.parse(readFileSync(join(at.dir, PENDING), 'utf-8'));
+          }
+          renameSync(from, to);
+        },
+      },
+    }));
+    expect(seen).toMatchObject({ version: 1, fromVersion: 0, backup: BACKUP, skipped: [], changes: [{ oldValue: false, newValue: true }, {}] });
+
+    // A record that cannot be read is left where it is, and said loud.
+    const broken = instance(`defaults_version = 1\n${OLD_FILE}`);
+    writeFileSync(join(broken.dir, PENDING), '{"version": 1');
+    const rig = ledgerRig();
+    expect(() => rig.announce(broken)).not.toThrow();
+    expect(pendingRecords(broken)).toEqual([PENDING]);
+    expect(rig.events()).toEqual([]);
+    expect(rig.lines.at(-1)).toContain('"level":"error"');
+    // No instance folder, nothing waiting, nothing said.
+    announceConfigDefaults({ instanceDir: join(broken.dir, 'absent'), stamp: 0 }, { ledger: rig.ledger, notifications: rig.notifications, log: () => { throw new Error('nothing to say'); } });
   });
 
   it('never puts a value of a secret-looking key in the event, the log or the notice', () => {
@@ -509,7 +832,11 @@ describe('new defaults for an existing config: telling the owner', () => {
     const rotate: DefaultUpgrade = {
       version: 1,
       description: 'Two guarded settings changed',
-      when: [{ key: 'auth.token', oldDefault: secrets[0] as string }],
+      when: [
+        { key: 'auth.token', oldDefault: secrets[0] as string },
+        { key: 'env.API_KEY', oldDefault: secrets[2] as string },
+        { key: 'silas.sweep_interval_ms', oldDefault: 300_000 },
+      ],
       set: [
         { key: 'auth.token', newValue: secrets[1] as string },
         { key: 'env.API_KEY', newValue: secrets[3] as string },
@@ -519,9 +846,11 @@ describe('new defaults for an existing config: telling the owner', () => {
     const at = instance(`[auth]\ntoken = "${secrets[0]}"\n[env]\nAPI_KEY = "${secrets[2]}"\n[silas]\nsweep_interval_ms = 300000\n`);
     const rig = ledgerRig();
     const outcome = step(at, { upgrades: [rotate] });
-    rig.tell(outcome);
+    // The record that waits on disk holds them hidden already.
+    const waiting = readFileSync(join(at.dir, PENDING), 'utf-8');
+    rig.tell(at, outcome);
     expect(readFileSync(at.file, 'utf-8')).toContain(`token = "${secrets[1]}"`);
-    const said = JSON.stringify([outcome, rig.events(), rig.lines, rig.notices()]);
+    const said = JSON.stringify([outcome, waiting, rig.events(), rig.lines, rig.notices()]);
     for (const secret of secrets) expect(said).not.toContain(secret);
     expect(rig.events()[0]?.['changes']).toMatchObject([
       { key: 'auth.token', old: '[hidden]', new: '[hidden]' },
@@ -561,5 +890,87 @@ describe('the defaults_version stamp', () => {
         /defaults_version must be a non-negative integer/u,
       );
     }
+  });
+});
+
+describe('the shipped registry', () => {
+  const values: CompleteConfigValues = {
+    instanceDir: '/srv/fixture/instance', workspaceRoot: '/srv/fixture/code', managedRepos: [], host: '127.0.0.1',
+    port: 7665, token: FAKE_TOKEN, runtime: 'claude-code', model: 'default', thinkingLevel: 'default', roles: {},
+  };
+
+  /** What is wrong with a registry, rule by rule, against a freshly generated config. */
+  function registryProblems(upgrades: readonly DefaultUpgrade[]): readonly string[] {
+    const reference = renderReferenceConfig(values);
+    const at = instance(reference);
+    const exists = (key: string): boolean => {
+      let node: unknown = parse(reference);
+      for (const segment of key.split('.')) {
+        if (typeof node !== 'object' || node === null || !Object.hasOwn(node, segment)) return false;
+        node = (node as Record<string, unknown>)[segment];
+      }
+      return true;
+    };
+    // The type the loader accepts for a key is whatever it loads there.
+    const loadsWith = (key: string, value: unknown): boolean => {
+      const config = parse(reference) as Record<string, unknown>;
+      const segments = key.split('.');
+      const leaf = segments.pop() as string;
+      let node = config;
+      for (const segment of segments) node = node[segment] as Record<string, unknown>;
+      node[leaf] = value;
+      try {
+        loadConfig(at.env, '/home/tester', stringify(config));
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const problems: string[] = [];
+    let previous = 0;
+    for (const upgrade of upgrades) {
+      if (!Number.isSafeInteger(upgrade.version) || upgrade.version <= previous) problems.push(`version ${upgrade.version} does not increase`);
+      previous = upgrade.version;
+      const named = [
+        ...upgrade.when.map(({ key, oldDefault }) => ({ side: 'old default', key, value: oldDefault as unknown })),
+        ...upgrade.set.map(({ key, newValue }) => ({ side: 'new value', key, value: newValue as unknown })),
+      ];
+      for (const { side, key, value } of named) {
+        if (isSecretKey(key)) problems.push(`${side} of ${key}: a secret-looking key`);
+        if (!exists(key)) problems.push(`${side} of ${key}: not a key of the reference config`);
+        else if (!loadsWith(key, value)) problems.push(`${side} of ${key}: the loader refuses it`);
+      }
+    }
+    return problems;
+  }
+
+  it('names only keys the reference config has, with values the loader accepts, in increasing versions, none secret', () => {
+    expect(registryProblems(DEFAULT_UPGRADES)).toEqual([]);
+    expect(() => assertDefaultUpgrades(DEFAULT_UPGRADES)).not.toThrow();
+    // The first real entry passes every rule.
+    expect(registryProblems([AUTOPILOT])).toEqual([]);
+  });
+
+  it('catches a bad entry under each of those rules', () => {
+    const entry = (key: string, oldDefault: boolean | string, newValue: boolean | string, version = 1): DefaultUpgrade => ({
+      version, description: 'A fixture entry', when: [{ key, oldDefault }], set: [{ key, newValue }],
+    });
+    expect(registryProblems([entry('silas.autopilot.enabeld', false, true)])).toEqual([
+      'old default of silas.autopilot.enabeld: not a key of the reference config',
+      'new value of silas.autopilot.enabeld: not a key of the reference config',
+    ]);
+    expect(registryProblems([entry('silas.autopilot.enabled', 'no', true)])).toEqual([
+      'old default of silas.autopilot.enabled: the loader refuses it',
+    ]);
+    expect(registryProblems([entry('silas.autopilot.enabled', false, 'yes')])).toEqual([
+      'new value of silas.autopilot.enabled: the loader refuses it',
+    ]);
+    expect(registryProblems([entry('silas.autopilot.enabled', false, true, 2), entry('silas.autopilot.enabled', true, false, 2)])).toEqual([
+      'version 2 does not increase',
+    ]);
+    expect(registryProblems([entry('auth.token', 'a-fake-token', 'another-fake-token')])).toEqual([
+      'old default of auth.token: a secret-looking key',
+      'new value of auth.token: a secret-looking key',
+    ]);
   });
 });

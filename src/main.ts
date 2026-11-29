@@ -683,9 +683,12 @@ async function main(): Promise<number> {
     onNeedsOwner: (notification) => surfaceInChat(notification),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  // What the boot's default-upgrade step rewrote, now that it can be
-  // recorded: one ledger event and one informational board notice.
-  announceConfigDefaults(configDefaults, { ledger, notifications, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // What the default-upgrade step rewrote, now that it can be recorded: this
+  // start's, and any an earlier start ended without telling.
+  announceConfigDefaults(
+    { instanceDir: config.instanceDir, stamp: config.defaultsVersion },
+    { ledger, notifications, log: (level, msg, fields) => logger.log(level, msg, fields) },
+  );
   // Default-branch CI alert (#446): a managed repo's default-branch
   // workflow turning red wakes Gru; a newer passing run resolves it.
   const defaultBranchCi = new DefaultBranchCiWatch({

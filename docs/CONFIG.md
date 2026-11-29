@@ -229,20 +229,28 @@ it.
   beside `config.toml` as `config.toml.before-defaults-<version>-<UTC time>`,
   with the same permissions (it holds your pairing token). The new file
   then replaces the old one in one atomic rename.
+- **A setting that cannot be changed safely.** A value is rewritten only
+  where it is a plain `key = value` line. If one of an upgrade's settings is
+  written inside an inline table or spread over several lines, that whole
+  upgrade is skipped and named for you to change by hand. Later upgrades
+  still apply, and the stamp moves.
 - **What you see.** The service log and a `config.defaults-applied` ledger
   event name each change with its old and new value, each skipped upgrade
   with its reason, and the backup. Values of keys whose names look secret
-  are hidden. When a value changed, the board's FEED carries one notice
-  with the lines that undo it.
+  are hidden. When a value changed, or a setting is yours to change by
+  hand, the board's FEED carries one notice with the lines to use. What is
+  still to be told waits beside the config in an owner-only record
+  (`config.toml.defaults-pending-*.json`) from before the file is replaced
+  until it is posted, so a start that ends early tells you at the next one.
 - **Undo** by putting those lines back, leaving `defaults_version` as it
   is, then `gru restart`. Copying the whole backup over `config.toml` also
   restores the old stamp, so the next start applies the upgrade again.
 - **It never stops the service.** The new text must differ from the old in
-  exactly the intended values and the stamp, and must load; a value the
-  editor cannot rewrite in place (inside an inline table, or spread over
-  several lines) fails that check. On any failure the file is left as it
-  was, the log names the error (`ConfigDefaultsError`), the service starts
-  on the unchanged file, and the next start tries again.
+  exactly the intended values and the stamp, and must load. On any failure
+  the file is left as it was, the log names the error
+  (`ConfigDefaultsError`), the service starts on the unchanged file, and
+  the next start tries again. A temporary file a killed start left behind
+  is removed at the next one; backups are never removed.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
   first.

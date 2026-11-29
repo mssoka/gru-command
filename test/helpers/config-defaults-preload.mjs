@@ -16,6 +16,7 @@ DEFAULT_UPGRADES.splice(0, DEFAULT_UPGRADES.length, {
   when: [
     { key: 'silas.autopilot.enabled', oldDefault: false },
     { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
+    { key: 'workspace_root', oldDefault: process.env.GRU_TEST_OLD_WORKSPACE ?? '/nonexistent/workspace' },
   ],
   set: [
     { key: 'silas.autopilot.enabled', newValue: true },

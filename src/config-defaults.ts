@@ -4,6 +4,7 @@ import {
   existsSync,
   fsyncSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -51,10 +52,12 @@ export interface DefaultUpgrade {
   /** One plain sentence the owner reads. */
   readonly description: string;
   /** Every one must still hold its old default, or the whole entry is skipped:
-   * the owner configured that area. A key absent from the file holds it. */
+   * the owner configured that area. A key absent from the file holds it, so
+   * `{}` asks for a table that is empty or absent. */
   readonly when: readonly { readonly key: string; readonly oldDefault: DefaultValue }[];
   /** Written when the entry applies; a key absent from the file is not
-   * written (the code default already applies). Keys are dotted paths. */
+   * written (the code default already applies). Keys are dotted paths, and
+   * each must also be in `when`: an upgrade only overwrites an old default. */
   readonly set: readonly { readonly key: string; readonly newValue: boolean | number | string }[];
 }
 
@@ -70,7 +73,7 @@ export function latestDefaultsVersion(upgrades: readonly DefaultUpgrade[] = DEFA
   return upgrades.at(-1)?.version ?? 0;
 }
 
-export type ConfigDefaultsErrorCode = 'registry' | 'read' | 'edit' | 'proof' | 'refused' | 'write';
+export type ConfigDefaultsErrorCode = 'registry' | 'read' | 'edit' | 'proof' | 'refused' | 'write' | 'record';
 
 /** Why the step changed nothing. The message never quotes a config value. */
 export class ConfigDefaultsError extends Error {
@@ -97,7 +100,13 @@ export interface SkippedDefault {
   readonly version: number;
   readonly description: string;
   readonly reason: string;
+  /** Empty when the owner configured the area. When the upgrade was due but
+   * the file spells one of its settings in a form the editor cannot rewrite:
+   * the values for the owner to set by hand, safe to show like a change. */
+  readonly byHand: readonly { readonly key: string; readonly newValue: unknown }[];
 }
+
+export const UNWRITABLE_REASON = 'this setting is written in a form GC cannot change safely; change it by hand';
 
 export interface DefaultsReport {
   readonly fromVersion: number;
@@ -123,8 +132,13 @@ export const HIDDEN_VALUE = '[hidden]';
 const SECRET_NAME = /token|secret|password|key/iu;
 const SECRET_TABLES: ReadonlySet<string> = new Set(['auth', 'env']);
 
+/** A setting whose values are never logged, recorded or shown. */
+export function isSecretKey(key: string): boolean {
+  return SECRET_NAME.test(key) || SECRET_TABLES.has(key.split('.')[0] ?? '');
+}
+
 function shownValue(key: string, value: unknown): unknown {
-  return SECRET_NAME.test(key) || SECRET_TABLES.has(key.split('.')[0] ?? '') ? HIDDEN_VALUE : value;
+  return isSecretKey(key) ? HIDDEN_VALUE : value;
 }
 
 type TomlTable = Record<string, unknown>;
@@ -168,6 +182,14 @@ export function assertDefaultUpgrades(upgrades: readonly DefaultUpgrade[]): void
     }
     if (upgrade.set.some((entry) => entry.key === STAMP_KEY)) {
       throw new ConfigDefaultsError('registry', `default upgrade ${String(upgrade.version)} must not set ${STAMP_KEY}: the step owns it`);
+    }
+    const unguarded = upgrade.set.find((entry) => !upgrade.when.some((condition) => condition.key === entry.key));
+    if (unguarded !== undefined) {
+      throw new ConfigDefaultsError(
+        'registry',
+        `default upgrade ${String(upgrade.version)} sets ${unguarded.key} without naming it in \`when\`: ` +
+          'an upgrade may only overwrite a value that still holds its old default',
+      );
     }
   }
 }
@@ -334,6 +356,24 @@ export function editTomlValues(text: string, writes: ReadonlyMap<string, string>
   return lines.join('');
 }
 
+/** Run a piece of the line editor: whatever else it throws leaves as a named
+ * error, without the source lines a parser message quotes. */
+function inEditor<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof ConfigDefaultsError) throw error;
+    throw new ConfigDefaultsError('edit', `the editor could not rewrite the file: ${tomlErrorSummary(error)}`);
+  }
+}
+
+/** Whether the editor can replace each key's value in place: a plain
+ * `key = value` line (dotted or not) holding the whole value. */
+function rewritableIn(text: string): (key: string) => boolean {
+  const { values } = inEditor(() => layoutOf(text.split(/(?<=\n)/u)));
+  return (key) => (values.get(pathId(key.split('.')))?.end ?? null) !== null;
+}
+
 function tomlLiteral(value: boolean | number | string): string {
   return typeof value === 'string' ? tomlString(value) : String(value);
 }
@@ -393,6 +433,7 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
   const writes = new Map<string, string>();
   const changes: AppliedDefault[] = [];
   const skipped: SkippedDefault[] = [];
+  const rewritable = rewritableIn(text);
   for (const upgrade of upgrades.filter((entry) => entry.version > stamp)) {
     const changedByOwner = upgrade.when.filter(({ key, oldDefault }) => {
       const current = lookup(expected, key);
@@ -403,12 +444,26 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
         version: upgrade.version,
         description: upgrade.description,
         reason: `left as it is because you had changed ${changedByOwner.map((entry) => entry.key).join(', ')}`,
+        byHand: [],
       });
       continue;
     }
-    for (const { key, newValue } of upgrade.set) {
+    const due = upgrade.set.flatMap(({ key, newValue }) => {
       const current = lookup(expected, key);
-      if (current === ABSENT || isDeepStrictEqual(current, newValue)) continue;
+      return current === ABSENT || isDeepStrictEqual(current, newValue) ? [] : [{ key, newValue, current }];
+    });
+    // One setting the editor cannot rewrite holds back its own group (they
+    // belong together) and nothing else: later upgrades still apply.
+    if (due.some(({ key }) => !rewritable(key))) {
+      skipped.push({
+        version: upgrade.version,
+        description: upgrade.description,
+        reason: UNWRITABLE_REASON,
+        byHand: due.map(({ key, newValue }) => ({ key, newValue: shownValue(key, newValue) })),
+      });
+      continue;
+    }
+    for (const { key, newValue, current } of due) {
       changes.push({
         version: upgrade.version,
         description: upgrade.description,
@@ -422,13 +477,7 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
   }
   expected[STAMP_KEY] = latest;
 
-  let next: string;
-  try {
-    next = (options.edit ?? editTomlValues)(text, writes, latest);
-  } catch (error) {
-    if (error instanceof ConfigDefaultsError) throw error;
-    throw new ConfigDefaultsError('edit', `the editor could not rewrite the file: ${tomlErrorSummary(error)}`);
-  }
+  const next = inEditor(() => (options.edit ?? editTomlValues)(text, writes, latest));
   const after = parseConfigText(next, 'proof', 'the edited file');
   if (!isDeepStrictEqual(after, expected)) {
     throw new ConfigDefaultsError(
@@ -455,6 +504,64 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
       backup: `config.toml.before-defaults-${String(latest)}-${at}`,
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// What was applied and not yet told: a record beside the config, on disk
+// from just before the file is replaced until the owner has been told.
+// ---------------------------------------------------------------------------
+
+const BACKUP_PREFIX = 'config.toml.before-defaults-';
+const PENDING_PREFIX = 'config.toml.defaults-pending-';
+const PENDING_SUFFIX = '.json';
+
+/** Named after its backup, which is what keys the event and the notice. */
+function pendingRecordName(backup: string): string {
+  return `${PENDING_PREFIX}${backup.slice(BACKUP_PREFIX.length)}${PENDING_SUFFIX}`;
+}
+
+function pendingRecordNames(directory: string): readonly string[] {
+  return readdirSync(directory).filter((name) => name.startsWith(PENDING_PREFIX) && name.endsWith(PENDING_SUFFIX)).sort();
+}
+
+function isReport(value: unknown): value is DefaultsReport {
+  const rows = (list: unknown, texts: readonly string[]): boolean =>
+    Array.isArray(list) && list.every((row) => isTable(row) && texts.every((field) => typeof row[field] === 'string'));
+  return (
+    isTable(value) &&
+    Number.isSafeInteger(value['version']) &&
+    Number.isSafeInteger(value['fromVersion']) &&
+    typeof value['backup'] === 'string' &&
+    rows(value['changes'], ['description', 'key']) &&
+    rows(value['skipped'], ['description', 'reason']) &&
+    (value['skipped'] as readonly TomlTable[]).every((entry) => Array.isArray(entry['byHand']))
+  );
+}
+
+function readPendingRecord(path: string): DefaultsReport {
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (error) {
+    throw new ConfigDefaultsError('record', `the pending record cannot be read: ${(error as NodeJS.ErrnoException).code ?? 'it is not JSON'}`);
+  }
+  if (!isReport(value)) throw new ConfigDefaultsError('record', 'the pending record is not in the expected shape');
+  return value;
+}
+
+/** Drop the records of attempts that never replaced the config: their version
+ * is above the file's stamp, so their upgrades are still due. A record that
+ * cannot be read stays for the announcement to report. */
+function dropUnappliedRecords(directory: string, stamp: number): void {
+  for (const name of pendingRecordNames(directory)) {
+    let record: DefaultsReport;
+    try {
+      record = readPendingRecord(join(directory, name));
+    } catch {
+      continue;
+    }
+    if (record.version > stamp) rmSync(join(directory, name), { force: true });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -488,9 +595,37 @@ export interface DefaultsStepOptions extends PlanOptions {
   readonly guard?: (config: GruCommandConfig) => void;
 }
 
+/** The guard's say on a process about to write in the instance. */
+function permit(guard: DefaultsStepOptions['guard'], config: GruCommandConfig): void {
+  try {
+    guard?.(config);
+  } catch (error) {
+    throw new ConfigDefaultsError('refused', `this process may not rewrite the config: ${(error as Error).message}`);
+  }
+}
+
+/** A process killed between writing a temporary file and renaming it leaves
+ * it for good, and the config's copy holds the pairing token. Only these two
+ * exact name patterns are removed; backups stay. */
+function removeLeftTemporaries(configPath: string, target: string, options: DefaultsStepOptions): void {
+  const matching = (directory: string, prefix: string): readonly string[] =>
+    readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.startsWith(prefix) && /^\d+\.tmp$/u.test(entry.name.slice(prefix.length)))
+      .map((entry) => join(directory, entry.name));
+  const left = [
+    ...matching(dirname(target), `.${basename(target)}.defaults-`),
+    ...matching(dirname(configPath), `.${PENDING_PREFIX}`),
+  ];
+  if (left.length === 0) return;
+  // Removing is writing too: the same say as for a rewrite.
+  if (options.guard !== undefined) permit(options.guard, loadConfig(options.env ?? process.env, options.home ?? homedir()));
+  for (const path of left) rmSync(path, { force: true });
+}
+
 function applyToFile(configPath: string, options: DefaultsStepOptions): DefaultsReport | null {
   // A symlinked config keeps its link: the file it points at is replaced.
   const target = realpathSync(configPath);
+  removeLeftTemporaries(configPath, target, options);
   const identity = (): string => {
     const info = statSync(target);
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
@@ -504,28 +639,32 @@ function applyToFile(configPath: string, options: DefaultsStepOptions): Defaults
   }
   const plan = planDefaultUpgrades(text, options);
   if (plan.status === 'nothing-to-do') return null;
-  try {
-    options.guard?.(plan.config);
-  } catch (error) {
-    throw new ConfigDefaultsError('refused', `this process may not rewrite the config: ${(error as Error).message}`);
-  }
+  permit(options.guard, plan.config);
   const ops: ConfigFileOps = { ...FILE_OPS, ...options.ops };
   // Beside config.toml itself, never beside a symlink's target.
-  const backup = join(dirname(configPath), plan.report.backup);
+  const directory = dirname(configPath);
+  const backup = join(directory, plan.report.backup);
   const temporary = join(dirname(target), `.${basename(target)}.defaults-${String(process.pid)}.tmp`);
+  const record = join(directory, pendingRecordName(plan.report.backup));
+  const recordTemporary = join(directory, `.${PENDING_PREFIX}${String(process.pid)}.tmp`);
   const created: string[] = [];
   try {
+    dropUnappliedRecords(directory, plan.report.fromVersion);
     if (existsSync(backup)) throw new Error(`${plan.report.backup} already exists`);
     created.push(backup);
     ops.writeNewFile(backup, original, mode);
-    rmSync(temporary, { force: true });
     created.push(temporary);
     ops.writeNewFile(temporary, Buffer.from(plan.text, 'utf-8'), mode);
+    // What there is to tell is on disk before the file it describes: a start
+    // that ends before telling leaves it for the next one.
+    created.push(recordTemporary, record);
+    ops.writeNewFile(recordTemporary, Buffer.from(JSON.stringify(plan.report), 'utf-8'), 0o600);
+    ops.rename(recordTemporary, record);
     if (identity() !== read) throw new Error('config.toml changed while the update was being prepared');
     ops.rename(temporary, target);
   } catch (error) {
-    // The rename is the only step that touches the config, so it still holds
-    // its old bytes; the copies this attempt made are removed with it.
+    // The last rename is the only step that touches the config, so it still
+    // holds its old bytes; what this attempt made is removed with it.
     for (const path of created) rmSync(path, { force: true });
     throw new ConfigDefaultsError('write', `could not write the new config: ${(error as Error).message}`);
   }
@@ -611,7 +750,18 @@ function undoLine({ key, oldValue }: AppliedDefault): string {
   return `- ${where}: ${line}`;
 }
 
-/** The board notice for changed settings: informational, never rings. */
+/** A setting for the owner to change by hand, by its full dotted name: the
+ * file spells it its own way, and a second table added beside an inline one
+ * would stop the service from starting. */
+function byHandLine({ key, newValue }: SkippedDefault['byHand'][number]): string {
+  return `- ${key}: set it to ${newValue === HIDDEN_VALUE ? 'the new value, which is not shown here' : shownLiteral(newValue)}`;
+}
+
+/** Upgrades the owner has to apply by hand. */
+const unwritten = (report: DefaultsReport): readonly SkippedDefault[] => report.skipped.filter((entry) => entry.byHand.length > 0);
+
+/** The board notice for changed settings and for those the update could not
+ * change itself: informational, never rings. */
 export function configDefaultsNotice(report: DefaultsReport): {
   readonly id: string;
   readonly kind: typeof CONFIG_DEFAULTS_NOTICE_KIND;
@@ -621,54 +771,89 @@ export function configDefaultsNotice(report: DefaultsReport): {
   readonly detail: string;
 } {
   const changes = netChanges(report.changes);
+  const changed = changes.length === 0 ? [] : [
+    'You had never changed these settings, so the update switched them to the new recommended values. Nothing is needed from you.',
+    '',
+    ...[...new Set(report.changes.map((change) => change.description))].map((description) => `What changed: ${description}.`),
+    ...changes.map((change) => `- ${change.key}: was ${shownLiteral(change.oldValue)}, now ${shownLiteral(change.newValue)}`),
+    '',
+    'To undo it, open config.toml in the Gru Command folder, change these lines back where they are, then run: gru restart',
+    ...changes.map(undoLine),
+    '',
+  ];
+  const leftForOwner = unwritten(report).flatMap((entry) => [
+    `Not changed: ${entry.description}.`,
+    `${entry.reason.charAt(0).toUpperCase()}${entry.reason.slice(1)}.`,
+    'To use the new values, change these where config.toml already sets them, then run: gru restart',
+    ...entry.byHand.map(byHandLine),
+    '',
+  ]);
   return {
     id: `${CONFIG_DEFAULTS_NOTICE_KIND}:${report.backup}`,
     kind: CONFIG_DEFAULTS_NOTICE_KIND,
     routing: 'fyi',
     severity: 'info',
-    title: 'This update changed some of your settings to the new recommended values',
+    title: changes.length > 0
+      ? 'This update changed some of your settings to the new recommended values'
+      : 'A new recommended setting could not be applied to your settings file',
     detail: [
-      'You had never changed these settings, so the update switched them to the new recommended values. Nothing is needed from you.',
-      '',
-      ...[...new Set(report.changes.map((change) => change.description))].map((description) => `What changed: ${description}.`),
-      ...changes.map((change) => `- ${change.key}: was ${shownLiteral(change.oldValue)}, now ${shownLiteral(change.newValue)}`),
-      '',
-      'To undo it, open config.toml in the Gru Command folder, put these lines back, then run: gru restart',
-      ...changes.map(undoLine),
-      '',
+      ...changed,
+      ...leftForOwner,
       `Your previous file was kept beside it as ${report.backup}.`,
-      `Change only the lines above and leave the ${STAMP_KEY} line as it is, so no later update changes them again. ` +
-        'Copying the whole old file back would apply the new values again at the next start.',
+      ...(changes.length === 0 ? [] : [
+        `Change only the lines above and leave the ${STAMP_KEY} line as it is, so no later update changes them again. ` +
+          'Copying the whole old file back would apply the new values again at the next start.',
+      ]),
     ].join('\n'),
   };
 }
 
-/** Record the rewrite and, when a value changed, tell the owner on the board.
- * Never throws: the config is already written, and the service must start. */
+type AnnouncementPorts = {
+  readonly ledger: Pick<LedgerApi, 'appendCustomEvent' | 'latestEventByPayloadField'>;
+  readonly notifications: Pick<NotificationCenter, 'post'>;
+  readonly log: Log;
+};
+
+/** One event and, when there is something for the owner to read, one notice.
+ * Both are keyed on the backup's name, so a repeat posts nothing. */
+function tellOwner(report: DefaultsReport, ports: AnnouncementPorts): void {
+  if (ports.ledger.latestEventByPayloadField(CONFIG_DEFAULTS_EVENT, 'backup', report.backup) === null) {
+    ports.ledger.appendCustomEvent({ kind: CONFIG_DEFAULTS_EVENT, payload: recorded(report) });
+  }
+  if (report.changes.length > 0 || unwritten(report).length > 0) ports.notifications.post(configDefaultsNotice(report));
+}
+
+/**
+ * Tell the owner whatever is waiting to be told: each pending record, left by
+ * this start or by one that ended before getting here, is posted and then
+ * removed. `stamp` is the loaded config's: a record above it belongs to a
+ * rewrite that never replaced the file, and is removed unsaid. Never throws:
+ * the service must start, and a record that fails waits for the next one.
+ */
 export function announceConfigDefaults(
-  outcome: DefaultsStepOutcome,
-  ports: {
-    readonly ledger: Pick<LedgerApi, 'appendCustomEvent'>;
-    readonly notifications: Pick<NotificationCenter, 'post'>;
-    readonly log: Log;
-  },
+  instance: { readonly instanceDir: string; readonly stamp: number },
+  ports: AnnouncementPorts,
 ): void {
-  if (outcome.status !== 'applied') return;
-  const attempt = (what: string, write: () => void): void => {
+  const attempt = (record: string | null, work: () => void): void => {
     try {
-      write();
+      work();
     } catch (error) {
-      ports.log('error', `new default settings were applied, but the ${what} could not be written`, {
+      ports.log('error', 'new default settings are not announced yet — the record is kept and retried at the next start', {
+        record,
         error: String(error),
-        ...recorded(outcome.report),
       });
     }
   };
-  attempt('ledger event', () => {
-    ports.ledger.appendCustomEvent({ kind: CONFIG_DEFAULTS_EVENT, payload: recorded(outcome.report) });
-  });
-  if (outcome.report.changes.length === 0) return;
-  attempt('board notice', () => {
-    ports.notifications.post(configDefaultsNotice(outcome.report));
+  attempt(null, () => {
+    if (!existsSync(instance.instanceDir)) return;
+    for (const name of pendingRecordNames(instance.instanceDir)) {
+      attempt(name, () => {
+        const path = join(instance.instanceDir, name);
+        const report = readPendingRecord(path);
+        if (report.version <= instance.stamp) tellOwner(report, ports);
+        else ports.log('warn', 'removed the record of a settings rewrite that never replaced config.toml', { record: name });
+        rmSync(path, { force: true });
+      });
+    }
   });
 }

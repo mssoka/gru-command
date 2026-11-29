@@ -4,9 +4,9 @@
  * The registry is the test's own (test/helpers/config-defaults-preload.mjs);
  * the instance is a throwaway home with a fake token.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CONFIG_DEFAULTS_EVENT, CONFIG_DEFAULTS_NOTICE_KIND } from '../src/config-defaults.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -30,6 +30,9 @@ function instanceDirs(): { home: string; workspace: string; moved: string } {
 
 const backups = (home: string): readonly string[] =>
   readdirSync(home).filter((name) => name.startsWith('config.toml.before-defaults-'));
+
+const pendingRecords = (home: string): readonly string[] =>
+  readdirSync(home).filter((name) => name.startsWith('config.toml.defaults-pending-'));
 
 function logRecords(home: string): readonly Record<string, unknown>[] {
   return readFileSync(join(home, 'logs', 'service.log'), 'utf8')
@@ -62,7 +65,7 @@ describe('new default settings at the compiled service start', () => {
       reviewEnabled: false,
       requireWebDist: false,
       nodeImport: preload,
-      extraEnv: { GRU_TEST_NEW_WORKSPACE: moved },
+      extraEnv: { GRU_TEST_OLD_WORKSPACE: workspace, GRU_TEST_NEW_WORKSPACE: moved },
       extraConfig: ['[silas.autopilot]', 'enabled = false # mine to keep', 'default_mode = "dry-run"'],
     };
     const first = await startRealService(options);
@@ -80,6 +83,7 @@ describe('new default settings at the compiled service start', () => {
     expect(logRecords(home).filter((record) => record['msg'] === 'new default settings checked against config.toml')).toHaveLength(1);
     expect(told(home).events).toHaveLength(1);
     expect(told(home).notices).toEqual([{ routing: 'fyi', title: expect.stringContaining('new recommended values') }]);
+    expect(pendingRecords(home)).toEqual([]);
 
     const second = await startRealService({ ...options, keepConfig: true });
     await second.stop();
@@ -90,8 +94,42 @@ describe('new default settings at the compiled service start', () => {
     expect(readFileSync(join(home, 'logs', 'service.log'), 'utf8')).not.toContain('defaults-service-token');
   }, 180_000);
 
-  it('starts on the unchanged config when the step fails, and says so by name', async () => {
+  it('still tells the owner at the next start when a start died after the rewrite and before telling them', async () => {
     const { home, workspace, moved } = instanceDirs();
+    const options = {
+      port: await pickFreePort(),
+      token: 'defaults-service-token',
+      home,
+      workspace,
+      reviewEnabled: false,
+      requireWebDist: false,
+      nodeImport: preload,
+      extraEnv: { GRU_TEST_OLD_WORKSPACE: workspace, GRU_TEST_NEW_WORKSPACE: moved },
+      extraConfig: ['[silas.autopilot]', 'enabled = false', 'default_mode = "dry-run"'],
+    };
+    // A corrupt chat log refuses the start after the config is rewritten and
+    // the ledger is open, before anything is said.
+    const frames = join(home, 'chat', 'gru.frames.jsonl');
+    mkdirSync(join(home, 'chat'), { recursive: true });
+    writeFileSync(frames, 'not a frame\nnot a frame either\n');
+    await expect(startRealService(options)).rejects.toThrow(/exited/u);
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toContain('defaults_version = 1');
+    expect(told(home)).toEqual({ events: [], notices: [] });
+    expect(pendingRecords(home)).toHaveLength(1);
+
+    rmSync(frames);
+    for (let start = 0; start < 2; start += 1) {
+      const service = await startRealService({ ...options, keepConfig: true });
+      await service.stop();
+      expect(told(home).events, `start ${start}`).toHaveLength(1);
+      expect(told(home).notices, `start ${start}`).toHaveLength(1);
+      expect(pendingRecords(home), `start ${start}`).toEqual([]);
+    }
+    expect(backups(home)).toHaveLength(1);
+  }, 180_000);
+
+  it('starts on the unchanged config when the step fails, and says so by name', async () => {
+    const { home, workspace } = instanceDirs();
     const service = await startRealService({
       port: await pickFreePort(),
       token: 'defaults-service-token',
@@ -100,9 +138,10 @@ describe('new default settings at the compiled service start', () => {
       reviewEnabled: false,
       requireWebDist: false,
       nodeImport: preload,
-      extraEnv: { GRU_TEST_NEW_WORKSPACE: moved },
-      // An inline table: the editor has no line to rewrite.
-      extraConfig: ['[silas]', 'autopilot = { enabled = false, default_mode = "dry-run" }'],
+      // The new workspace would hold the data folder, which the loader
+      // refuses: the proof fails, and only the new text is refused.
+      extraEnv: { GRU_TEST_OLD_WORKSPACE: workspace, GRU_TEST_NEW_WORKSPACE: dirname(home) },
+      extraConfig: ['[silas.autopilot]', 'enabled = false', 'default_mode = "dry-run"'],
     });
     let config = '';
     try {
@@ -111,7 +150,7 @@ describe('new default settings at the compiled service start', () => {
     } finally {
       await service.stop();
     }
-    expect(config).toContain('autopilot = { enabled = false, default_mode = "dry-run" }');
+    expect(config).toContain('enabled = false\ndefault_mode = "dry-run"');
     expect(config).toContain(`workspace_root = "${workspace}"`);
     expect(config).not.toContain('defaults_version');
     expect(backups(home)).toEqual([]);
