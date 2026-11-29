@@ -23,8 +23,8 @@ import { briefingReads, jobReads, spyOnSql, type SpiedStatement, type SqlSpy } f
  * which columns, which statements, how many — never a wall-clock bound: on an
  * idle host even the base commit reads 13 MB in tens of milliseconds, so a
  * timing assertion could not fail before the fix and would not prove anything
- * after it. Nothing here asserts pages read: reading a column stored after
- * `briefing` still walks its overflow pages (docs/EVENT-LOOP-STALLS.md).
+ * after it. The pages a read touches are asserted where the text is stored,
+ * in test/ledger-job-briefings.test.ts (docs/EVENT-LOOP-STALLS.md).
  */
 const JOB_COUNT = 1157;
 const BRIEFING_BYTES = 11_200;
@@ -58,10 +58,11 @@ function seed(dataDir: string, roundsPerJob: number, lanesPerJob: number): void 
   const briefing = `# Briefing\n\n${sentence.repeat(Math.ceil(BRIEFING_BYTES / sentence.length))}`.slice(0, BRIEFING_BYTES);
   db.exec('BEGIN');
   const insertJob = db.prepare(
-    `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable,
+    `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, display_name, deliverable,
                        commissioner, target_ref, target_sha, parent_job_id, created_at, updated_at)
-     VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, ?, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`,
+     VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`,
   );
+  const insertBriefing = db.prepare('INSERT INTO job_briefings (job_id, briefing) VALUES (?, ?)');
   const insertRound = db.prepare(
     `INSERT INTO rounds (id, job_id, seq, status, target_ref, verdict, lenses, created_at, updated_at)
      VALUES (?, ?, ?, 'verdict-posted', ?, 'READY', '[]', ?, ?)`,
@@ -78,8 +79,9 @@ function seed(dataDir: string, roundsPerJob: number, lanesPerJob: number): void 
     const id = fixtureJobId(index);
     const timestamp = `2026-11-27T12:00:${String(index % 60).padStart(2, '0')}.000Z`;
     insertJob.run(
-      id, `Heist ${id}`, `https://github.com/acme/gru-command/pull/${String(index + 1)}`, briefing, timestamp, timestamp,
+      id, `Heist ${id}`, `https://github.com/acme/gru-command/pull/${String(index + 1)}`, timestamp, timestamp,
     );
+    insertBriefing.run(id, briefing);
     for (let round = 0; round < roundsPerJob; round += 1) {
       const roundId = `${id}-round-${String(round)}`;
       insertRound.run(
@@ -195,12 +197,11 @@ describe('shared job reads — no shared read copies the briefing', () => {
   it('materialises a bounded payload over the stored briefing text — the text the pass used to copy', () => {
     // About 13 MB of `briefing` text over 1 157 rows, which `SELECT *` copied
     // into the process inside one uninterruptible native call. A shared read
-    // may carry the rows, never that text. (This bounds what is copied, not the
-    // pages SQLite reads to get there.)
+    // may carry the rows, never that text.
     const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
     let stored: number;
     try {
-      stored = Number((db.prepare('SELECT sum(length(briefing)) AS bytes FROM jobs').get() as { bytes: number }).bytes);
+      stored = Number((db.prepare('SELECT sum(length(briefing)) AS bytes FROM job_briefings').get() as { bytes: number }).bytes);
     } finally {
       db.close();
     }

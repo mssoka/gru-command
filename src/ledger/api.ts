@@ -343,12 +343,9 @@ export interface JobRecord {
 
 /** A job row read WITHOUT its briefing — the shape every shared read returns.
  *
- * `briefing` is by far the largest column in `jobs`. Leaving it out means a
- * shared read no longer copies that text into the process. It does NOT stop
- * SQLite reading its overflow pages: a row's values are stored in column
- * order, six columns were added after `briefing` (`display_name` through
- * `parent_job_id`), and reading one that is not NULL walks the whole chain.
- * Moving the briefing out of the row is the follow-up (see
+ * `briefing` is by far the largest text a job has. It is stored beside the row,
+ * in `job_briefings` (migration 42), so a shared read neither copies it into
+ * the process nor reads its pages: no `jobs` row carries it (see
  * `docs/EVENT-LOOP-STALLS.md`). A caller that needs the text asks for it
  * with the explicit full read ({@link LedgerApi.getJobWithBriefing} /
  * {@link LedgerApi.listJobsWithBriefings} / {@link
@@ -2494,6 +2491,43 @@ export class LedgerApi {
    *  migration prefixes; the API must keep working there). */
   private jobsColumnCache: Set<string> | null = null;
 
+  /** Resolved {@link briefingsBesideRow} for this connection. */
+  private briefingTableCache: boolean | null = null;
+
+  /** Whether this connection's schema keeps briefings in `job_briefings`
+   * (migration 42). A ledger opened on an older migration prefix keeps them in
+   * `jobs.briefing`. The schema decides, never the data. */
+  private briefingsBesideRow(): boolean {
+    if (this.briefingTableCache === null) {
+      this.briefingTableCache = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'job_briefings'")
+        .get() !== undefined;
+    }
+    return this.briefingTableCache;
+  }
+
+  /** Job rows WITH their briefing: the one query that reads the text. `tail`
+   * filters and orders the `jobs` rows, which it names `j`. A job with no
+   * briefing row reads as a null briefing. */
+  private jobRowsWithBriefing(tail: string, ...params: readonly (string | number)[]): Row[] {
+    const select = this.briefingsBesideRow()
+      ? `SELECT ${this.sharedJobProjectionFor('j')}, b.briefing AS briefing
+           FROM jobs j LEFT JOIN job_briefings b ON b.job_id = j.id`
+      : 'SELECT j.* FROM jobs j';
+    return this.db.prepare(`${select} ${tail}`).all(...params) as Row[];
+  }
+
+  /** Store a job's briefing where this schema keeps it. Call it inside the
+   * transaction that writes the job row. */
+  private writeBriefing(jobId: string, briefing: string): void {
+    this.db
+      .prepare(this.briefingsBesideRow()
+        ? `INSERT INTO job_briefings (briefing, job_id) VALUES (?, ?)
+             ON CONFLICT(job_id) DO UPDATE SET briefing = excluded.briefing`
+        : 'UPDATE jobs SET briefing = ? WHERE id = ?')
+      .run(briefing, jobId);
+  }
+
   /** The shared `jobs` projection as THIS connection can read it: every
    * {@link JOB_COLUMNS} entry the table actually carries, never `briefing`.
    * A ledger older than one of those migrations returns the columns it has
@@ -2663,21 +2697,22 @@ export class LedgerApi {
         .prepare(
           hasDeliverable
             ? hasReportColumns
-              ? `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable, commissioner, target_ref, target_sha, created_at, updated_at)
-                 VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
-              : `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable, created_at, updated_at)
-                 VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?, ?)`
-            : `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, created_at, updated_at)
-               VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?)`,
+              ? `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, display_name, deliverable, commissioner, target_ref, target_sha, created_at, updated_at)
+                 VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`
+              : `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, display_name, deliverable, created_at, updated_at)
+                 VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?, ?)`
+            : `INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, display_name, created_at, updated_at)
+               VALUES (?, ?, ?, 'dispatched', ?, NULL, NULL, ?, ?, ?)`,
         )
         .run(
-          input.id, input.repo, input.title, input.baseBranch ?? null, input.briefing ?? null, displayName,
+          input.id, input.repo, input.title, input.baseBranch ?? null, displayName,
           ...(hasDeliverable ? [input.deliverable ?? null] : []),
           ...(hasReportColumns
             ? [input.commissioner ?? null, input.targetRef ?? null, input.targetSha ?? null]
             : []),
           ts, ts,
         );
+      if (input.briefing !== undefined && input.briefing !== null) this.writeBriefing(input.id, input.briefing);
       if (parentJobId !== null) {
         this.db.prepare('UPDATE jobs SET parent_job_id = ? WHERE id = ?').run(parentJobId, input.id);
       }
@@ -2712,7 +2747,7 @@ export class LedgerApi {
    * that genuinely need the text (rebrief identity, effective contract,
    * dispatch continuity). Never call it from a per-pass loop. */
   getJobWithBriefing(id: string): JobRecord | null {
-    const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as Row | undefined;
+    const row = this.jobRowsWithBriefing('WHERE j.id = ?', id)[0];
     return row === undefined ? null : this.jobFromRow(row);
   }
 
@@ -2740,10 +2775,9 @@ export class LedgerApi {
    * classification). It carries the whole briefing column, so it belongs to
    * one-shot planning, never to a loop that repeats. */
   listJobsWithBriefings(repo?: string): readonly JobRecord[] {
-    const rows =
-      repo === undefined
-        ? (this.db.prepare('SELECT * FROM jobs ORDER BY updated_at DESC, id').all() as Row[])
-        : (this.db.prepare('SELECT * FROM jobs WHERE repo = ? ORDER BY updated_at DESC, id').all(repo) as Row[]);
+    const rows = repo === undefined
+      ? this.jobRowsWithBriefing('ORDER BY j.updated_at DESC, j.id')
+      : this.jobRowsWithBriefing('WHERE j.repo = ? ORDER BY j.updated_at DESC, j.id', repo);
     return rows.map((row) => this.jobFromRow(row));
   }
 
@@ -3178,7 +3212,8 @@ export class LedgerApi {
       if (this.listJobAmendments(id).length > 0) {
         throw new Error(`job "${id}" has accepted canonical amendments; the briefing cannot be rewritten`);
       }
-      this.db.prepare('UPDATE jobs SET briefing = ?, updated_at = ? WHERE id = ?').run(briefing, nowIso(), id);
+      this.writeBriefing(id, briefing);
+      this.db.prepare('UPDATE jobs SET updated_at = ? WHERE id = ?').run(nowIso(), id);
       this.appendEvent({ kind: 'job.briefing', jobId: id, payload: { bytes: briefing.length } });
       return this.getJobWithBriefing(id) as JobRecord;
     });
@@ -8861,13 +8896,12 @@ export class LedgerApi {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(`listLegacyDeliveredJobs requires a positive integer limit, got ${String(limit)}`);
     }
-    const cursorClause = opts.cursor !== undefined ? 'AND rowid > ?' : '';
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM jobs WHERE status = 'delivered' AND pr_url IS NULL AND deliverable IS NULL ${cursorClause}
-         ORDER BY rowid LIMIT ?`,
-      )
-      .all(...(opts.cursor !== undefined ? [opts.cursor] : []), limit) as Row[];
+    const cursorClause = opts.cursor !== undefined ? 'AND j.rowid > ?' : '';
+    const rows = this.jobRowsWithBriefing(
+      `WHERE j.status = 'delivered' AND j.pr_url IS NULL AND j.deliverable IS NULL ${cursorClause}
+       ORDER BY j.rowid LIMIT ?`,
+      ...(opts.cursor !== undefined ? [opts.cursor] : []), limit,
+    );
     return rows.map((row) => this.jobFromRow(row));
   }
 

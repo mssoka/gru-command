@@ -888,7 +888,7 @@ describe('retained-creation continuation custody', () => {
     for (const [guard, change, reason] of [
       ['target-ref', 'UPDATE jobs SET target_ref = \'refs/heads/fixture\' WHERE id = ?', /report or pull-request state/u],
       ['target-sha', 'UPDATE jobs SET target_sha = \'0123456789012345678901234567890123456789\' WHERE id = ?', /report or pull-request state/u],
-      ['blank-briefing', 'UPDATE jobs SET briefing = \'   \' WHERE id = ?', /no original briefing to reuse/u],
+      ['blank-briefing', 'UPDATE job_briefings SET briefing = \'   \' WHERE job_id = ?', /no original briefing to reuse/u],
     ] as const) {
       const jobId = `ledger-job-scope-${guard}`;
       const retained = syntheticRetained(h, jobId);
