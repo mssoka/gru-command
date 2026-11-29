@@ -738,6 +738,9 @@ describe('break-ins become fix heists (#351 §4)', () => {
     await new Promise((resolve) => setImmediate(resolve));
     const [card] = h.rows(FIX_PROPOSAL_KIND);
     expect(card).toMatchObject({ routing: 'needs-owner', decision: { reservedClass: 'authority-cost', options: [{ id: 'accept' }, { id: 'decline' }] } });
+    // The fix proposal is NOT producer-withdrawable; its promise must not
+    // inherit the withdrawable raid card's line.
+    expect(card!.decision!.ifNothing).toBe('If you do nothing, nothing starts and no quota is spent; this request stays open until you answer.');
     // The face states the break in plain words; the invariant, the
     // counterexample and the replay seed are evidence, in Details (#570).
     expect(card!.decision!.context).toMatch(/Vector found a way to break one of the guarantees/u);

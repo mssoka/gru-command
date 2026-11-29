@@ -64,6 +64,7 @@ import {
 import {
   parseDecisionOptions,
   parseStoredNotificationDecision,
+  notificationIsDecided,
   producerWithdrawable,
   serializeNotificationDecision,
   type NotificationDecision,
@@ -829,7 +830,8 @@ export type NotificationDecisionRefusalCode =
   | 'not_discussion'
   | 'decision_present'
   | 'legacy_closed'
-  | 'not_withdrawable';
+  | 'not_withdrawable'
+  | 'acknowledged';
 
 export class NotificationDecisionRefusal extends Error {
   constructor(
@@ -6602,7 +6604,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6632,7 +6634,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6674,7 +6676,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(kind) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6725,7 +6727,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
-      if (current.routing === 'needs-owner' && current.decision !== null && current.decidedAt === null) {
+      if (current.routing === 'needs-owner' && current.decision !== null && !notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" is an unanswered owner decision and cannot be resolved by a generic producer`,
@@ -6741,9 +6743,12 @@ export class LedgerApi {
   /**
    * Producer withdrawal of a stale owner PROPOSAL (#351): the thing proposed
    * changed before the owner answered, so the question no longer exists.
-   * Only kinds the attention registry marks producer-withdrawable qualify; a
-   * decided proposal is never withdrawn (its follow-through owns it), and an
-   * already-resolved row is returned as it is. Audited with `withdrawn: true`.
+   * Only the kinds `producerWithdrawable` lists qualify (notification-decision.ts):
+   * the producer services' proposals, owner approvals included, call this in
+   * process; Gru's own `gru.owner-escalation` reaches it through the HTTP
+   * route, whose narrower guard is `withdrawalVerdict`. A decided proposal is
+   * never withdrawn (its follow-through owns it), and an already-resolved row
+   * is returned as it is. Audited with `withdrawn: true`.
    */
   withdrawOwnerProposal(id: string, detail: string): NotificationRecord | null {
     if (detail.trim() === '') throw new Error('proposal withdrawal detail must be non-empty');
@@ -6751,10 +6756,15 @@ export class LedgerApi {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
       if (current.routing !== 'needs-owner' || !producerWithdrawable(current.kind)) {
-        throw new NotificationDecisionRefusal('not_withdrawable', `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`);
+        throw new NotificationDecisionRefusal(
+          'not_withdrawable',
+          current.routing !== 'needs-owner'
+            ? `notification "${id}" (${current.kind}) is ${current.routing}; only a needs-owner card is on the owner surface a producer may withdraw`
+            : `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`,
+        );
       }
-      if (current.decidedAt !== null) {
-        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);
+      if (notificationIsDecided(current)) {
+        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records an owner decision; it is carried out, never withdrawn`);
       }
       this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
       this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
@@ -6821,7 +6831,7 @@ export class LedgerApi {
           `notification "${id}" is ${current.routing}; use the disposition route for machine attention`,
         );
       }
-      if (current.decidedAt === null) {
+      if (!notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" has no recorded owner decision — it cannot be resolved by follow-through`,
@@ -6947,12 +6957,25 @@ export class LedgerApi {
           `notification "${id}" no longer carries the decision that was displayed; refresh before choosing`,
         );
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         // Same option: an idempotent replay (a retried click confirms the
         // recorded choice), even when follow-through has since resolved the
         // row. An unknown option remains a typed input error; a different
         // valid option is refused rather than silently replacing the record.
-        if (current.decidedOption === optionId) return current;
+        if (current.decidedOption === optionId) {
+          // A partial pre-upgrade row can carry the option without the time.
+          // The idempotent replay fills the missing audit fields (the choice
+          // is unchanged), so every decided reader sees one complete record.
+          if (current.decidedAt !== null) return current;
+          const at = nowIso();
+          this.db.prepare('UPDATE notifications SET decided_at = ?, decided_by = ? WHERE id = ?').run(at, by, id);
+          this.appendEvent({
+            kind: 'notification.decision',
+            agentId: current.agentId,
+            payload: { id, optionId, by },
+          });
+          return this.getNotification(id);
+        }
         if (!current.decision.options.some((candidate) => candidate.id === optionId)) {
           throw new NotificationDecisionRefusal(
             'unknown_option',
@@ -6961,7 +6984,7 @@ export class LedgerApi {
         }
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}"; it is not replaced`,
+          `notification "${id}" already records an owner decision; it is not replaced`,
         );
       }
       if (current.resolvedAt !== null) {
@@ -7022,10 +7045,10 @@ export class LedgerApi {
       if (current.resolvedAt !== null) {
         throw new NotificationDecisionRefusal('not_open', `notification "${id}" is already resolved`);
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}" — its options are not replaced`,
+          `notification "${id}" already records an owner decision — its options are not replaced`,
         );
       }
       if (current.decision.discussion !== true) {
@@ -7085,7 +7108,7 @@ export class LedgerApi {
       // Legacy means the STORED column is empty — never a stored decision
       // that merely failed to parse — and nothing was ever decided on it.
       const storedDecision = stored.decision_json !== null;
-      const alreadyDecided = current.decidedOption !== null;
+      const alreadyDecided = notificationIsDecided(current);
       if (current.decision !== null || storedDecision || alreadyDecided) {
         throw new NotificationDecisionRefusal(
           'decision_present',

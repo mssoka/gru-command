@@ -11,7 +11,7 @@ import { LedgerApi, MachineDispositionRefusedError, type NotificationRecord } fr
 import { LedgerDb } from '../src/ledger/db.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { ownerAttentionFor, requiresTypedDecision } from '../src/notifications/attention.js';
-import { onboardingJobId, onboardingKeyOfJob, onboardingRepoKey, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
+import { onboardingJobId, onboardingKeyOfJob, onboardingRepoKey, onboardingTitle, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
 import { ONBOARDING_CONSENT_FILE, onboardingConsentPath, writeOnboardingConsent } from '../src/onboarding/consent.js';
 import { ONBOARDING_EVENTS } from '../src/onboarding/ledger.js';
 import type { OriginManifestProbe } from '../src/onboarding/origin-manifest.js';
@@ -23,6 +23,8 @@ import {
   ONBOARDING_RECONCILE_INTERVAL_MS,
   OnboardingRefusal,
   OnboardingService,
+  proposalTitle,
+  shownOwner,
   type OnboardingDispatchInput,
 } from '../src/onboarding/service.js';
 
@@ -213,6 +215,79 @@ describe('onboarding scan and cards (#427)', () => {
     expect(h.dispatched.map((input) => input.jobId)).toEqual(['onboard-swift-app']);
     expect(h.ledger.getNotification(failed[0]!.id)?.resolvedAt).not.toBeNull();
     expect(h.ledger.getNotification(card.id)?.resolvedAt).not.toBeNull();
+  });
+
+  it('closes a card that records only the decision time as answered, never by withdrawal, when its repository leaves managed_repos', async () => {
+    const h = harness();
+    h.repo('web');
+    const first = await started(h.service({ mode: 'proposed' }));
+    const [card] = h.rows(ONBOARDING_PROPOSAL_KIND);
+    first.stop();
+    (h.ledger as unknown as { readonly db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+      .prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(card!.id);
+
+    await started(h.service({ managed: [] }));
+
+    expect(h.ledger.getNotification(card!.id)).toMatchObject({ resolvedBy: 'gru', decidedOption: null });
+    expect(h.ledger.getNotification(card!.id)?.resolutionDetail).toContain('no longer in managed_repos');
+    expect(h.logs.filter((line) => line.msg === 'onboarding could not close a stale card or row')).toEqual([]);
+  });
+
+  it('posts the proposal for a long managed-repository name without overflowing the do-nothing bound', async () => {
+    const h = harness();
+    const longName = 'r'.repeat(180);
+    h.repo(longName);
+    const service = await started(h.service({ mode: 'proposed' }));
+    const [card] = h.rows(ONBOARDING_PROPOSAL_KIND);
+    expect(card).toBeDefined();
+    // decision.context (600) and ifNothing (300) are bounded; the capped
+    // name keeps both lines legal for a valid long repository name.
+    expect(shownOwner(longName).length).toBe(64);
+    expect(card!.decision?.context.length).toBeLessThanOrEqual(600);
+    // The exact rendered do-nothing line: a 180-character name overflows the
+    // 300 cap if the interpolation is not capped.
+    expect(card!.decision?.ifNothing).toBe(
+      `If you do nothing, ${shownOwner(longName)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
+    );
+    // 237 characters with the 64-character name; the full 180-character name
+    // would render 353, past the 300 bound, so this card exists only because
+    // of the cap.
+    expect(card!.decision!.ifNothing).toHaveLength(237);
+    expect(card!.decision!.ifNothing!.replace(shownOwner(longName), longName)).toHaveLength(353);
+    // Every owner-facing name site uses the capped name; the full name
+    // stays in evidence.
+    const capped = shownOwner(longName);
+    expect(card!.title).toContain(capped);
+    expect(card!.title).not.toContain(longName);
+    expect(card!.decision?.question).toContain(capped);
+    expect(card!.decision?.recommendation).toContain(capped);
+    expect(card!.decision?.recommendation).not.toContain(longName);
+    const decline = card!.decision?.options.find((option) => option.id === 'decline');
+    expect(decline?.consequence).toContain(capped);
+    expect(decline?.consequence).not.toContain(longName);
+    expect(card!.decision?.question).not.toContain(longName);
+    expect(card!.detail).toContain(longName);
+    // The title quoted on the card is the title the dispatch and briefing use.
+    const quoted = /titled "([^"]+)"/u.exec(card!.decision!.context)?.[1];
+    expect(quoted).toBe(proposalTitle(longName));
+    expect(quoted).toContain('…');
+    await decide(h, service, card!.id, 'accept');
+    expect(h.dispatched[0]?.title).toBe(quoted);
+    const briefingTitles = [...(h.dispatched[0]?.briefing ?? '').matchAll(/titled ("[^"]+")/gu)].map((match) => match[1]);
+    expect(briefingTitles).toEqual([JSON.stringify(quoted), JSON.stringify(quoted)]);
+  });
+
+  it('caps the owner-facing display name without splitting an escape or a surrogate', () => {
+    // The display function escapes combining marks; the cap must cut between
+    // whole escapes, never through one.
+    const escaped = shownOwner('\u0301'.repeat(70));
+    expect(escaped.length).toBeLessThanOrEqual(64);
+    expect(escaped.endsWith('…')).toBe(true);
+    expect(escaped.replace(/\\u\{[0-9a-f]+\}/gu, '')).not.toContain('\\u{');
+    // An astral character at the cut boundary must not become a lone surrogate.
+    const astral = shownOwner(`${'r'.repeat(62)}😀${'r'.repeat(10)}`);
+    expect(astral.length).toBeLessThanOrEqual(64);
+    expect(astral).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
   });
 
   it('Restart: a card still waiting gets no second card', async () => {
@@ -487,6 +562,7 @@ describe('failure rows, stale cards and follow-through (#427)', () => {
     expect(h.ledger.getNotification(cardTitled(h, 'Set up docs for Gru Command').id)?.resolvedAt).not.toBeNull();
     await started(h.service({ managed: [] }));
     expect(h.ledger.getNotification(cardTitled(h, 'Set up web for Gru Command').id)).toMatchObject({ resolvedBy: 'producer-withdrawn', decidedOption: null });
+    expect(cardTitled(h, 'Set up web for Gru Command').decision?.ifNothing).toContain('sender withdraws it');
     expect(h.ledger.getNotification(cardTitled(h, 'Set up api for Gru Command').id)).toMatchObject({ decidedOption: 'accept' });
     expect(h.ledger.getNotification(cardTitled(h, 'Set up api for Gru Command').id)?.resolvedAt).not.toBeNull();
     expect(h.dispatched).toEqual([]);
@@ -638,7 +714,7 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
   });
 
   it('the briefing names no language or tool and tells the minion where to look, what to write and what to open', () => {
-    const briefing = renderOnboardingBriefing({ repo: 'swift-app', origin: { defaultBranch: 'main', headSha: 'a'.repeat(40) } });
+    const briefing = renderOnboardingBriefing({ repo: 'swift-app', title: onboardingTitle('swift-app'), origin: { defaultBranch: 'main', headSha: 'a'.repeat(40) } });
     const ecosystem = /\b(?:npm|npx|yarn|pnpm|node|nodejs|bun|deno|javascript|typescript|python|pip|pipenv|poetry|uv|ruby|bundler?|gem|rake|go|golang|rust|cargo|java|maven|mvn|gradle|kotlin|swift|swiftpm|xcode|xcodebuild|cocoapods|carthage|dotnet|nuget|php|composer|elixir|mix|haskell|stack|cabal|make|makefile|cmake|bazel|docker|lockfile|package\.json|requirements\.txt|gemfile)\b/iu;
     expect(briefing.replace(/swift-app/gu, '<repo>')).not.toMatch(ecosystem);
     expect(briefing).toMatch(/CI configuration, its build and dependency files, and its README/u);
@@ -651,7 +727,7 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect(briefing).toMatch(/Never write a setup command that needs a secret .*; name the secret in the PR body instead/u);
     expect(briefing).toContain('Before opening a PR, look for an open PR titled "Onboard swift-app to GC" from an earlier onboarding heist; if there is one, update it instead of opening a duplicate');
     expect(briefing).toContain(`at ${'a'.repeat(40)}`);
-    const unverified = renderOnboardingBriefing({ repo: 'swift-app', origin: null });
+    const unverified = renderOnboardingBriefing({ repo: 'swift-app', title: onboardingTitle('swift-app'), origin: null });
     expect(unverified).toContain('GC could not read origin when this heist was dispatched');
     expect(unverified.replace(/swift-app/gu, '<repo>')).not.toMatch(ecosystem);
   });
