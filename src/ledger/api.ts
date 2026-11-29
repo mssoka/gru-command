@@ -3109,7 +3109,8 @@ export class LedgerApi {
     readonly expectedContractSha256: string;
     readonly idempotencyKey?: string | null;
     /** Required (owner rule 1, 2026-10-08): does the approved change need
-     * implementation (`material`) or not (`administrative`)? */
+     * implementation (`material`), only a record correction (`evidence`,
+     * #633), or nothing (`administrative`)? */
     readonly effect: AmendmentEffect;
   }): AddJobAmendmentResult {
     return this.transaction(() => {
@@ -3146,7 +3147,8 @@ export class LedgerApi {
         return this.rejectAmendment(
           input.jobId,
           'invalid',
-          'effect must be "material" (the change requires implementation) or "administrative" (no implementation)',
+          'effect must be "material" (the change requires implementation), "evidence" (it corrects only the record: ' +
+            'PR body, docs, diagnosis, cited names or counts) or "administrative" (no implementation)',
           input,
         );
       }

@@ -40,12 +40,17 @@ export const AMENDMENT_CONTRACT_MAX_BYTES = 192 * 1024;
  * What an accepted amendment asks of the lane (owner rule 1, 2026-10-08).
  * `material`: the approved change requires implementation — the delivered
  * candidate is outdated until a continuation carrying this revision
- * delivers, and a review of the old candidate is superseded. `administrative`:
- * a clarification, typo or bookkeeping update — it never restarts work and
- * never blocks review. Rows accepted before the field existed are `null`
- * (unclassified) and never gate anything: history is not re-decided.
+ * delivers, and a review of the old candidate is superseded. `evidence`
+ * (#633): the change corrects only the record — the PR body, docs, a
+ * diagnosis, a cited test name or count — never code or behaviour: it updates
+ * the contract reviewers judge against, raises no work revision, supersedes
+ * no review and wakes no continuation; a directive or re-brief carries it in
+ * the effective contract it is composed with. `administrative`: a clarification, typo or
+ * bookkeeping update — it never restarts work and never blocks review. Rows
+ * accepted before the field existed are `null` (unclassified) and never gate
+ * anything: history is not re-decided.
  */
-export const AMENDMENT_EFFECTS = ['material', 'administrative'] as const;
+export const AMENDMENT_EFFECTS = ['material', 'evidence', 'administrative'] as const;
 export type AmendmentEffect = (typeof AMENDMENT_EFFECTS)[number];
 
 export function isAmendmentEffect(value: unknown): value is AmendmentEffect {
@@ -241,6 +246,15 @@ export function amendmentSupersessions(amendments: readonly JobAmendmentRecord[]
   return supersededBy;
 }
 
+/** The contract line each effect renders. The material and administrative
+ * lines are byte-identical to before evidence existed, so already-frozen
+ * contract hashes never move. */
+const AMENDMENT_EFFECT_LINES: Readonly<Record<AmendmentEffect, string>> = {
+  material: 'effect: MATERIAL — requires implementation; the candidate must carry this revision before review',
+  evidence: 'effect: EVIDENCE — corrects the record only (PR body, docs, diagnosis, cited names or counts); no new work revision; review checks the record against it',
+  administrative: 'effect: ADMINISTRATIVE — no implementation required',
+};
+
 /** Render the effective acceptance. Zero amendments return the original
  * briefing bytes EXACTLY (backward compatibility: existing jobs freeze
  * byte-identical specs). */
@@ -283,9 +297,7 @@ export function renderEffectiveContract(
       `body_sha256: ${amendment.bodySha256}`,
       // Unclassified (pre-effect) rows render byte-identically to before, so
       // already-frozen contract hashes never move.
-      ...(amendment.effect === null ? [] : [amendment.effect === 'material'
-        ? 'effect: MATERIAL — requires implementation; the candidate must carry this revision before review'
-        : 'effect: ADMINISTRATIVE — no implementation required']),
+      ...(amendment.effect === null ? [] : [AMENDMENT_EFFECT_LINES[amendment.effect]]),
       superseder === undefined
         ? 'status: EFFECTIVE'
         : `status: NOT EFFECTIVE — superseded by amendment #${superseder}`,
