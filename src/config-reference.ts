@@ -1,5 +1,6 @@
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { latestDefaultsVersion, STAMP_KEY } from './config-defaults.js';
 import { decisionsConfigFor } from './decisions/config-template.js';
 import {
   CLAUDE_CODE_THINKING_LEVELS,
@@ -63,6 +64,7 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   'workspace_root',
   'managed_repos',
   'data_dir',
+  'defaults_version',
   '[server]',
   '[auth]',
   '[env]',
@@ -305,6 +307,9 @@ export function renderReferenceConfig(
     `data_dir = ${tomlString(
       portableStatePath(preserved?.dataDir ?? values.instanceDir, values.home),
     )}`,
+    '# New default settings this file has been checked against, applied at service start; leave this line as it is.',
+    // A re-run keeps the file's own stamp: values it preserves are not yet checked.
+    `${STAMP_KEY} = ${preserved?.defaultsVersion ?? latestDefaultsVersion()}`,
     '',
     '[server]',
     '# Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all',

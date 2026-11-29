@@ -204,6 +204,49 @@ The section is optional. Without it, nothing changes.
   non-empty string when present — an empty override is meaningless; omit
   it instead.
 
+## New defaults for existing installs
+
+An update never regenerates `config.toml`, and a generated file writes
+every key out. So a release that changes a default ships a **default
+upgrade** with it, and the service applies it to your file at its next
+start, before it loads the config. `gru update`, `gru roll` and the
+board's Update Now button all end in that start. No `gru` command applies
+it.
+
+- An upgrade covers settings that belong together. It applies only while
+  **every one of them still holds its old default** (a key the file does
+  not have counts as the default). If you changed any of them, all of them
+  stay as they are.
+- Only the values change. Comments, order and every other line stay
+  byte for byte as they were. A key the file does not have is not added:
+  the new built-in default already applies to it.
+- **The stamp.** `defaults_version` records the newest upgrade the file
+  has been checked against (no line means 0). It moves even when an upgrade
+  was skipped, so each one is considered once: set a value back afterwards
+  and no later start touches it. A new install is generated with the newest
+  version. Leave the line as it is.
+- **The backup.** Before anything is written, the previous file is copied
+  beside `config.toml` as `config.toml.before-defaults-<version>-<UTC time>`,
+  with the same permissions (it holds your pairing token). The new file
+  then replaces the old one in one atomic rename.
+- **What you see.** The service log and a `config.defaults-applied` ledger
+  event name each change with its old and new value, each skipped upgrade
+  with its reason, and the backup. Values of keys whose names look secret
+  are hidden. When a value changed, the board's FEED carries one notice
+  with the lines that undo it.
+- **Undo** by putting those lines back, leaving `defaults_version` as it
+  is, then `gru restart`. Copying the whole backup over `config.toml` also
+  restores the old stamp, so the next start applies the upgrade again.
+- **It never stops the service.** The new text must differ from the old in
+  exactly the intended values and the stamp, and must load; a value the
+  editor cannot rewrite in place (inside an inline table, or spread over
+  several lines) fails that check. On any failure the file is left as it
+  was, the log names the error (`ConfigDefaultsError`), the service starts
+  on the unchanged file, and the next start tries again.
+- **Rolling back** to a build from before `defaults_version` existed: that
+  build refuses the unknown key, so delete the line (or restore the backup)
+  first.
+
 ## Schema
 
 The block below is GENERATED from `src/config-reference.ts` — the same
@@ -230,6 +273,8 @@ managed_repos = ["project-a", "project-c"]
 # redirect all state to the old machine on restore. Explicit
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
+# New default settings this file has been checked against, applied at service start; leave this line as it is.
+defaults_version = 0
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -859,6 +904,7 @@ example.
 | Unknown top-level key | `unknown top-level key \`x\` (valid keys: …)` |
 | Unknown key in a table | `unknown key \`x\` in [server] (valid keys: …)` |
 | Wrong type | `workspace_root must be a string, got number` |
+| Bad defaults stamp | `defaults_version must be a non-negative integer, got: -1` |
 | Wrong managed list type | `managed_repos must be an array of repository names` |
 | Invalid managed name | `managed_repos[0] must be a plain directory name under workspace_root` |
 | Duplicate managed name | `managed_repos must not contain duplicate repository names` |

@@ -2439,6 +2439,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/cli/service.js",
   "dist/cli/workflow-runtime.js",
   "dist/cli/yield-report.js",
+  "dist/config-defaults.js",
   "dist/config-reference.js",
   "dist/config.js",
   "dist/decisions/backtest.js",

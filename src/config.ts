@@ -843,6 +843,9 @@ export interface GruCommandConfig {
   readonly briefingReview: BriefingReviewConfig;
   /** `[env]`: applied once at service boot (src/service-environment.ts). */
   readonly env: ConfiguredEnvironment;
+  /** `defaults_version`: the newest default upgrade this file has been
+   * checked against (src/config-defaults.ts); 0 when the file has none. */
+  readonly defaultsVersion: number;
   /** Absolute path the config was loaded from; null when running on pure defaults. */
   readonly sourceFile: string | null;
   /** Absolute per-instance directory holding config, identity, logs, sessions. */
@@ -1026,6 +1029,7 @@ const TOP_LEVEL_KEYS = [
   'workspace_root',
   'managed_repos',
   'data_dir',
+  'defaults_version',
   'server',
   'auth',
   'runtimes',
@@ -1324,6 +1328,9 @@ function configState(file: string): 'present' | 'absent' {
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
+  /** Text to validate as the config file's contents instead of reading them;
+   * the file's own permissions still apply. */
+  proposed?: string,
 ): GruCommandConfig {
   const instanceDir = instanceDirFromEnv(env);
   const file = configPathFor(instanceDir);
@@ -1374,13 +1381,14 @@ export function loadConfig(
   let decisions: DecisionsConfig = DEFAULT_DECISIONS_CONFIG;
   let briefingReview: BriefingReviewConfig = DEFAULT_BRIEFING_REVIEW_CONFIG;
   let configuredEnv = new ConfiguredEnvironment([]);
+  let defaultsVersion = 0;
   let sourceFile: string | null = null;
 
-  if (configState(file) === 'present') {
+  if (proposed !== undefined || configState(file) === 'present') {
     sourceFile = file;
     let text: string;
     try {
-      text = readFileSync(file, 'utf-8');
+      text = proposed ?? readFileSync(file, 'utf-8');
     } catch (error) {
       const errno = (error as NodeJS.ErrnoException).code;
       throw new ConfigError(
@@ -1438,6 +1446,9 @@ export function loadConfig(
     }
     if (raw['data_dir'] !== undefined) {
       dataDir = expandTilde(requireString(raw['data_dir'], file, 'data_dir'), home);
+    }
+    if (raw['defaults_version'] !== undefined) {
+      defaultsVersion = requireNonNegativeInt(raw['defaults_version'], file, 'defaults_version');
     }
     if (raw['server'] !== undefined) {
       const table = requireTable(raw['server'], file, 'server');
@@ -2111,6 +2122,7 @@ export function loadConfig(
     decisions,
     briefingReview,
     env: configuredEnv,
+    defaultsVersion,
     sourceFile,
     instanceDir,
   };
