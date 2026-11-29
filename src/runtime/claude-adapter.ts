@@ -163,6 +163,71 @@ const RESUME_SCAN_PREFIX_BYTES = 256 * 1024;
 
 const execFileAsync = promisify(execFile);
 
+/** Bound on the one process listing the resume check makes. */
+const CONVERSATION_CHECK_TIMEOUT_MS = 10_000;
+
+/** A Claude CLI outside this service's own processes still has the
+ * conversation open: a second one would be a second writer of it. A refusal
+ * like a busy lock, never adapter health and never a transcript to replace. */
+export class ClaudeConversationOpenError extends Error {
+  constructor(readonly conversationId: string, readonly pids: readonly number[]) {
+    super(
+      `another Claude CLI (pid ${pids.join(', ')}) still has conversation ${conversationId} open, so a second one ` +
+        'was not started. An earlier service left it running, or it was opened by hand: close it, or wait for it to finish',
+    );
+    this.name = 'ClaudeConversationOpenError';
+  }
+}
+
+/** Whether a command line is a Claude CLI that has this conversation: it
+ * takes the id, as a whole word, by one of the two flags GC gives the CLI,
+ * and the words before that flag name Claude (in any case). A `grep`, a
+ * `tail` of the transcript or an editor does not count. */
+export function commandResumesConversation(command: string, conversationId: string): boolean {
+  const id = conversationId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const flag = new RegExp(`(?<!\\S)--(?:resume|session-id)(?:=|\\s+)${id}(?!\\S)`, 'u').exec(command);
+  return flag !== null && /claude/iu.test(command.slice(0, flag.index));
+}
+
+/** One running process, as the resume check reads it. */
+export interface ListedProcess {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly command: string;
+}
+
+/** The rows of `ps -o pid=,ppid=,command=`. */
+export function parseProcessRows(output: string): readonly ListedProcess[] {
+  return output.split('\n').flatMap((line) => {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.+)$/u.exec(line);
+    return row === null ? [] : [{ pid: Number(row[1]), ppid: Number(row[2]), command: row[3]! }];
+  });
+}
+
+/** Every process with its parent and command line, from one listing, so the
+ * two cannot disagree. `ww`: a `ps` that honours an exported COLUMNS would cut
+ * the line, and the flags sit far along it. */
+async function listProcessesWithParents(): Promise<readonly ListedProcess[]> {
+  const { stdout } = await execFileAsync('ps', ['-axww', '-o', 'pid=,ppid=,command='], {
+    timeout: CONVERSATION_CHECK_TIMEOUT_MS,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return parseProcessRows(String(stdout));
+}
+
+/** Whether the parent chain of `pid` reaches `ancestor`. */
+function descendsFrom(pid: number, ancestor: number, parents: ReadonlyMap<number, number>): boolean {
+  const walked = new Set<number>();
+  for (let current = pid; current > 1 && !walked.has(current);) {
+    walked.add(current);
+    const parent = parents.get(current);
+    if (parent === undefined) return false;
+    if (parent === ancestor) return true;
+    current = parent;
+  }
+  return false;
+}
+
 /** Caller-facing resume problems (bad/stale transcript path or content) —
  * never adapter health (same exclusion class as LockBusyError). */
 export class ResumeFileError extends Error {
@@ -200,6 +265,8 @@ export interface ClaudeCodeRuntimeOptions {
   readonly toolHeartbeatMs?: number;
   /** Test seam for the user Claude settings source (never the review repo). */
   readonly reviewSettingsFile?: string;
+  /** Test seam for the processes the resume check reads. */
+  readonly listProcesses?: () => Promise<readonly ListedProcess[]>;
   readonly log?: Log;
 }
 
@@ -237,6 +304,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
   private readonly backgroundStopGraceMs: number;
   private readonly log: Log;
   private readonly reviewSettingsFile: string;
+  private readonly listProcesses: () => Promise<readonly ListedProcess[]>;
   /** Long-tool heartbeat cadence override; derived from the supervision
    * window at spawn when unset (construction must not touch config). */
   private readonly toolHeartbeatMs: number | null;
@@ -256,7 +324,44 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     this.backgroundStopGraceMs = opts.backgroundStopGraceMs ?? DEFAULT_BACKGROUND_STOP_GRACE_MS;
     this.log = opts.log ?? (() => {});
     this.reviewSettingsFile = opts.reviewSettingsFile ?? userClaudeSettingsFile();
+    this.listProcesses = opts.listProcesses ?? listProcessesWithParents;
     this.toolHeartbeatMs = opts.toolHeartbeatMs ?? null;
+  }
+
+  /**
+   * Refuse to resume a conversation that a Claude CLI outside this service
+   * still has open. The shipped launchd and systemd units end a service's CLI
+   * with it; a service killed outright without them can leave one running,
+   * and so can someone who resumed the conversation by hand. Checked each time
+   * a conversation is reopened, not only after a lock reclaim: a refusal
+   * releases the lock, so the next attempt has no reclaim left to see. Turns
+   * on an open handle are not checked.
+   *
+   * A match is this service's own only when its parent chain, in the same
+   * listing, reaches this process (a closing handle's CLI may not be gone
+   * yet, and cessation tracking has it). Any other match counts, one whose
+   * chain cannot be followed included. Where no process can be listed there
+   * is nothing to judge: the resume goes ahead, with a warning, or a host
+   * without a usable `ps` could never bring Gru back.
+   */
+  private async refuseWhileAnotherCliHasIt(conversationId: string): Promise<void> {
+    let processes: readonly ListedProcess[];
+    try {
+      processes = await this.listProcesses();
+      if (processes.length === 0) throw new Error('the process listing named no process');
+    } catch (error) {
+      this.log('warn', 'processes cannot be listed — resuming without the check for another Claude CLI on this conversation', {
+        conversation_id: conversationId,
+        error: String(error),
+      });
+      return;
+    }
+    const parents = new Map(processes.map((entry) => [entry.pid, entry.ppid] as const));
+    const others = processes
+      .filter((entry) => commandResumesConversation(entry.command, conversationId))
+      .map((entry) => entry.pid)
+      .filter((pid) => !descendsFrom(pid, process.pid, parents));
+    if (others.length > 0) throw new ClaudeConversationOpenError(conversationId, others);
   }
 
   /** Long-tool heartbeat cadence for a new handle (config-derived). */
@@ -554,6 +659,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           );
         }
         sessionFile = resumeFile;
+        await this.refuseWhileAnotherCliHasIt(sessionId);
       } else {
         sessionId = randomUUID();
         const dir = this.store.sessionDirFor(role, cwd);
@@ -653,13 +759,15 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         }
       }
       // Caller-facing errors never touch adapter health: state conflicts
-      // (SessionAlreadyActiveError, LockBusyError) and bad resume input
-      // (ResumeFileError) are the caller's problem; genuine infrastructure
+      // (SessionAlreadyActiveError, LockBusyError, a conversation another CLI
+      // has open) and bad resume input (ResumeFileError) are the caller's
+      // problem; genuine infrastructure
       // failure (fs, binary) latches the adapter down.
       if (
         !(error instanceof SessionAlreadyActiveError) &&
         !(error instanceof LockBusyError) &&
-        !(error instanceof ResumeFileError)
+        !(error instanceof ResumeFileError) &&
+        !(error instanceof ClaudeConversationOpenError)
       ) {
         this.down = String(error);
       }

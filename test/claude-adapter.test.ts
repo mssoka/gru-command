@@ -5,7 +5,7 @@ import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_pr
 import { EventEmitter, once } from 'node:events';
 import { appendFileSync, closeSync, constants as fsConstants, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, copyFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createConnection } from 'node:net';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -14,6 +14,10 @@ import type { WorkerVerificationPolicy } from '../src/runtime/worker-verificatio
 import {
   CLAUDE_CODE_CAPABILITIES,
   ClaudeCodeRuntime,
+  ClaudeConversationOpenError,
+  commandResumesConversation,
+  parseProcessRows,
+  type ListedProcess,
   backgroundStopNotice,
   checkedInProjectMcpConfig,
   claudeChildEnv,
@@ -40,6 +44,7 @@ import {
   type StreamFrame,
 } from '../src/runtime/stream-json.js';
 import { LockBusyError, SessionStore } from '../src/sessions/store.js';
+import { isUnusableBoundaryError } from '../src/runtime/session-tree.js';
 import { DirectiveBookkeepingError, DirectiveCheckpointError, inspectDirectiveProducers, prepareClaudeDirectiveBinding, readDirectiveBinding, readDirectiveCompletion, type DirectiveNativeBinding, type DirectiveTurnIdentity } from '../src/runtime/directive-checkpoint.js';
 import type { AgentHandle, RuntimeEvent } from '../src/runtime/types.js';
 import { ReviewMcpBridge } from '../src/runtime/review-mcp-bridge.js';
@@ -141,7 +146,7 @@ interface Fixture {
   runtime: ClaudeCodeRuntime;
 }
 
-function fixture(knobs: { killGraceMs?: number; backgroundStopGraceMs?: number; toolHeartbeatMs?: number; reviewSettingsFile?: string; spawnProcess?: typeof spawn; configToml?: string } = {}): Fixture {
+function fixture(knobs: { killGraceMs?: number; backgroundStopGraceMs?: number; toolHeartbeatMs?: number; reviewSettingsFile?: string; spawnProcess?: typeof spawn; configToml?: string; listProcesses?: () => Promise<readonly ListedProcess[]> } = {}): Fixture {
   const home = mkdtempSync(join(tmpdir(), 'gru-command-claude-'));
   const workspace = mkdtempSync(join(tmpdir(), 'gru-command-ws-'));
   cleanupDirs.push(home, workspace);
@@ -156,6 +161,7 @@ function fixture(knobs: { killGraceMs?: number; backgroundStopGraceMs?: number; 
     store,
     binary: DOUBLE,
     ...(knobs.spawnProcess !== undefined ? { spawnProcess: knobs.spawnProcess } : {}),
+    ...(knobs.listProcesses !== undefined ? { listProcesses: knobs.listProcesses } : {}),
     ...(knobs.killGraceMs !== undefined ? { killGraceMs: knobs.killGraceMs } : {}),
     ...(knobs.backgroundStopGraceMs !== undefined ? { backgroundStopGraceMs: knobs.backgroundStopGraceMs } : {}),
     ...(knobs.toolHeartbeatMs !== undefined ? { toolHeartbeatMs: knobs.toolHeartbeatMs } : {}),
@@ -163,6 +169,35 @@ function fixture(knobs: { killGraceMs?: number; backgroundStopGraceMs?: number; 
     log: (level, msg, fields) => logs.push({ level, msg, fields }),
   });
   return { home, workspace, store, logs, doubleLog, runtime };
+}
+
+/** Above any pid a host hands out, so a listed pid is never a real one. */
+const listedPid = (n: number): number => 10_000_000 + n;
+
+type ListedRow = readonly [pid: number, ppid: number, command: string];
+
+/** A process listing for the resume check: this service, then `rows`. */
+const listing = (...rows: readonly ListedRow[]): readonly ListedProcess[] =>
+  [[process.pid, 1, 'node dist/main.js'] as const, ...rows].map(([pid, ppid, command]) => ({ pid, ppid, command }));
+
+/** A conversation to reopen: one turn, then its handle closed. */
+async function endedConversation(fx: Fixture): Promise<{ file: string; conversation: string }> {
+  const first = await fx.runtime.spawn('gru');
+  await first.prompt('write something');
+  const file = first.sessionFile!;
+  await first.dispose();
+  return { file, conversation: extractSessionId(readFileSync(file, 'utf8'))! };
+}
+
+/** Reopen a conversation: the error that refused it, or `resumed`. */
+async function reopen(fx: Fixture, file: string): Promise<unknown> {
+  return fx.runtime.spawn('gru', { resumeFile: file }).then(
+    async (handle) => {
+      await handle.dispose();
+      return 'resumed';
+    },
+    (error: unknown) => error,
+  );
 }
 
 function collect(handle: { subscribe(l: (e: RuntimeEvent) => void): () => void }): RuntimeEvent[] {
@@ -4455,6 +4490,157 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
     const leftovers = readdirSync(dir).filter((n) => n.endsWith('.jsonl') || n.endsWith('.lock'));
     expect(leftovers).toEqual([]);
     expect(runtime.health().state).toBe('down'); // genuine infra failure latches
+  });
+
+  it('refuses to resume while a Claude CLI from outside this service still has the conversation, and resumes once it is gone', async () => {
+    // The runtime's own listing, answered by a stand-in `ps` first on PATH.
+    const fx = fixture();
+    const { file, conversation } = await endedConversation(fx);
+    const bytes = readFileSync(file, 'utf8');
+    const bin = mkdtempSync(join(tmpdir(), 'gru-command-ps-'));
+    cleanupDirs.push(bin);
+    const rows = join(bin, 'rows');
+    const asked = join(bin, 'asked');
+    writeFileSync(join(bin, 'ps'), [
+      '#!/bin/sh',
+      'case "$*" in',
+      `  *pid=,ppid=,command=*) echo "$*" >> '${asked}'; cat '${rows}' ;;`,
+      '  *) exit 1 ;;',
+      'esac',
+      '',
+    ].join('\n'));
+    chmodSync(join(bin, 'ps'), 0o755);
+    const own = `  ${String(process.pid)}     1 node dist/main.js\n`;
+    // What a service killed outright leaves: its CLI, its chain ending at pid 1.
+    writeFileSync(rows, `${own}${String(listedPid(1))}     1 claude -p --verbose --resume ${conversation} --tools Read\n`);
+    const path = process.env['PATH'];
+    process.env['PATH'] = `${bin}${delimiter}${path ?? ''}`;
+    try {
+      const refusal = await reopen(fx, file);
+      expect(refusal).not.toBe('resumed');
+      expect(refusal).toBeInstanceOf(ClaudeConversationOpenError);
+      expect((refusal as ClaudeConversationOpenError).pids).toEqual([listedPid(1)]);
+      expect(String(refusal)).toContain(`pid ${String(listedPid(1))}`);
+      expect(readFileSync(asked, 'utf8')).toBe('-axww -o pid=,ppid=,command=\n');
+      // A refusal like a busy lock: the transcript is untouched, nothing stays
+      // held, the adapter is not marked down, and chat never takes it for a
+      // transcript to replace with a fresh conversation.
+      expect(readFileSync(file, 'utf8')).toBe(bytes);
+      expect(fx.store.isHeld(file)).toBe(false);
+      expect(existsSync(`${file}.lock`)).toBe(false);
+      expect(fx.runtime.health().state).toBe('ok');
+      expect(isUnusableBoundaryError(refusal)).toBe(false);
+      writeFileSync(rows, own);
+      expect(await reopen(fx, file)).toBe('resumed');
+    } finally {
+      if (path === undefined) delete process.env['PATH'];
+      else process.env['PATH'] = path;
+    }
+  });
+
+  it('takes for its own only a process whose parent chain reaches this service, and refuses every other match, one it cannot follow included', async () => {
+    let processes: readonly ListedProcess[] = [];
+    let listings = 0;
+    const fx = fixture({
+      listProcesses: async () => {
+        listings += 1;
+        return processes;
+      },
+    });
+    const { file, conversation } = await endedConversation(fx);
+    const cli = `claude -p --resume ${conversation}`;
+    // Its own child, and a grandchild through a wrapper: a CLI a closing
+    // handle has not seen exit yet. Outside this service, only processes that
+    // mention the conversation without having it.
+    processes = listing(
+      [listedPid(1), process.pid, cli],
+      [listedPid(2), process.pid, 'sh /srv/wrapper.sh'],
+      [listedPid(3), listedPid(2), cli],
+      [listedPid(4), 1, `tail -f /srv/gru/sessions/gru/2026_${conversation}.jsonl`],
+      [listedPid(5), 1, `grep -r -- --resume ${conversation} /srv/gru`],
+    );
+    expect(await reopen(fx, file)).toBe('resumed');
+    expect(listings).toBe(1);
+    const others: readonly (readonly [what: string, pid: number, rows: readonly ListedRow[]])[] = [
+      ['left by an earlier service, now under pid 1', listedPid(11), [[listedPid(11), 1, cli]]],
+      ['left under a user service manager that adopts orphans', listedPid(12), [
+        [listedPid(20), 1, '/usr/lib/systemd/systemd --user'], [listedPid(12), listedPid(20), cli],
+      ]],
+      ['a second instance\'s CLI', listedPid(13), [
+        [listedPid(21), 1, 'node /srv/other/dist/main.js'], [listedPid(13), listedPid(21), cli],
+      ]],
+      ['its parent is not in the listing', listedPid(14), [[listedPid(14), listedPid(99), cli]]],
+      ['its parent chain loops', listedPid(15), [
+        [listedPid(15), listedPid(22), cli], [listedPid(22), listedPid(15), 'sh'],
+      ]],
+      ['beside one of its own', listedPid(16), [[listedPid(1), process.pid, cli], [listedPid(16), 1, cli]]],
+    ];
+    for (const [what, pid, rows] of others) {
+      processes = listing(...rows);
+      expect(await reopen(fx, file), what).toMatchObject({ name: 'ClaudeConversationOpenError', pids: [pid] });
+    }
+  });
+
+  it('counts only a Claude command line that takes the conversation by --resume or --session-id, never a grep, a tail or an editor', () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    for (const command of [
+      `claude -p --output-format stream-json --resume ${id} --permission-mode bypassPermissions`,
+      `/opt/dev/.local/bin/claude -p --verbose --session-id ${id}`,
+      `claude --resume=${id}`,
+      `/opt/tools/Claude --resume ${id}`,
+      `/opt/Apps With Spaces/Claude/claude.app/Contents/MacOS/claude --session-id=${id} -p`,
+      `node --no-warnings /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume ${id}`,
+    ]) expect(commandResumesConversation(command, id), command).toBe(true);
+    for (const command of [
+      `tail -f /srv/gru/sessions/gru/2026_${id}.jsonl`,
+      `vim /srv/claude/sessions/2026_${id}.jsonl`,
+      `grep -r ${id} /srv/claude`,
+      `grep -r -- --resume ${id} /srv/gru`,
+      `grep -e --session-id=${id} service.log`,
+      `claude --resume ${id}0`,
+      `claude --resume ${id}-copy`,
+      `claude --resumes ${id}`,
+      `claude --no--resume ${id}`,
+      `claude --resume 99999999-2222-4333-8444-555555555555 ${id}`,
+      `claude -r ${id}`,
+    ]) expect(commandResumesConversation(command, id), command).toBe(false);
+    // The rows `ps` prints, on either platform; anything else is no process.
+    expect(parseProcessRows(
+      '  PID  PPID COMMAND\n    1     0 /sbin/launchd\n  4101     1 claude -p --resume ' +
+        `${id}\n4194304 4101 node /srv/a path/with  two spaces.js\n   77\n\n`,
+    )).toEqual([
+      { pid: 1, ppid: 0, command: '/sbin/launchd' },
+      { pid: 4101, ppid: 1, command: `claude -p --resume ${id}` },
+      { pid: 4_194_304, ppid: 4101, command: 'node /srv/a path/with  two spaces.js' },
+    ]);
+  });
+
+  it('resumes with a warning where processes cannot be listed, and lists only when a conversation is reopened, never for a turn', async () => {
+    const answers: (() => Promise<readonly ListedProcess[]>)[] = [];
+    let listings = 0;
+    const fx = fixture({
+      listProcesses: () => {
+        listings += 1;
+        return answers.shift()!();
+      },
+    });
+    const warnings = (): number => fx.logs.filter((line) => line.level === 'warn' && line.msg ===
+      'processes cannot be listed — resuming without the check for another Claude CLI on this conversation').length;
+    const { file } = await endedConversation(fx);
+    // A new conversation has nothing to look for, and neither do its turns.
+    expect(listings).toBe(0);
+    answers.push(() => Promise.reject(new Error('spawn ps ENOENT')));
+    const blind = await fx.runtime.spawn('gru', { resumeFile: file });
+    expect(warnings()).toBe(1);
+    await blind.prompt('two');
+    await blind.prompt('three');
+    expect(listings).toBe(1);
+    await blind.dispose();
+    // A listing with no row at all cannot be a real one either.
+    answers.push(async () => []);
+    expect(await reopen(fx, file)).toBe('resumed');
+    expect(warnings()).toBe(2);
+    expect(listings).toBe(2);
   });
 });
 
