@@ -305,10 +305,11 @@ before any job row exists: a finding answers `422 review_evidence_refused`
 with `checks`, `findings` (check, line, detail) and `opt_out`. That gate fails
 open: no PR, a body that cannot be read (only GitHub bodies are read, through
 `gh`), the marker, a replay of a job id that already exists, or any unexpected
-error admits the dispatch with a logged note. Its outcome is reused for ten
-minutes for the same PR, target and body, so the lenses of one round pay for
-one check, and its git reads share a 5-second budget (past it, citations are
-noted "not fully checked").
+error admits the dispatch with a logged note. An admitted outcome is reused
+for ten minutes for the same PR, target and body, so a round's later lenses
+skip the git and status reads (each still reads the body); a refusal is judged
+again on the next dispatch. Its git reads share a 5-second budget (past it,
+citations are noted "not fully checked").
 
 Run `node tools/check-pr-evidence.mjs --body <file> --repo . [--rev <sha>]
 [--rollup <json>] [--statuses <n>]` to check a body before requesting a

@@ -551,7 +551,9 @@ export function prEvidenceReviewGate(options: {
     const readers = evidenceReaders(repoPath, targetSha, options.gitBudgetMs ?? EVIDENCE_GIT_BUDGET_MS, now);
     const result = checkPrEvidence({ body, rollup, statuses, readFile: readers.readFile, findFiles: readers.findFiles, head: targetSha });
     const outcome = { findings: result.findings, note: result.notes.length === 0 ? null : result.notes.join('; ') };
-    cache.set(key, { at: now(), outcome });
+    // Only an admit is reused: a refusal is judged again, so a commit status
+    // or a CI record that lands after it is seen at once.
+    if (outcome.findings.length === 0) cache.set(key, { at: now(), outcome });
     while (cache.size > GATE_CACHE_MAX) cache.delete(cache.keys().next().value as string);
     return outcome;
   };

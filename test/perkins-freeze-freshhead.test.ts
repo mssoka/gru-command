@@ -447,7 +447,7 @@ describe('freeze-time integration on PR rounds', () => {
     const spawner = vi.fn() as unknown as AgentSpawner;
     // The cited test is missing, so every round is refused: the question is
     // only whether the count claim is refused beside it.
-    const body = 'CI: all 4 checks passed.\n\n- `test/two.test.ts` › **two returns two for every caller**\n';
+    let body = 'CI: all 4 checks passed.\n\n- `test/two.test.ts` › **two returns two for every caller**\n';
     let statuses = 1;
     const reads: string[] = [];
     const wave = new WaveRunner({
@@ -468,6 +468,11 @@ describe('freeze-time integration on PR rounds', () => {
     const refused = await captureFailure(() => wave.runRound({ jobId: job.id }));
     expect((refused as ReviewAdmissionError).missing.map((entry) => entry.input)).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
     expect((refused as ReviewAdmissionError).missing[0]!.detail).toContain('3 recorded check runs and 0 commit statuses');
+    // A claim at or below the recorded runs never reads the statuses.
+    body = 'CI: all 3 checks passed.\n\n- `test/two.test.ts` › **two returns two for every caller**\n';
+    const atRuns = await captureFailure(() => wave.runRound({ jobId: job.id }));
+    expect((atRuns as ReviewAdmissionError).missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    expect(reads).toHaveLength(2);
     expect(spawner).not.toHaveBeenCalled();
   });
 
