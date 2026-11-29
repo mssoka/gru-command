@@ -27,6 +27,12 @@
  *   live and is removed by the release that sweeps it.
  */
 
+/** #644: the branch a job lane was cut from, recorded at creation only when
+ * its base came from a verified origin fetch, in the job's events as
+ * `{ id, base_branch, base_sha }` (`id` is the lane id). The review coverage
+ * carry reads it: without it a base merge is always reviewed again. */
+export const LANE_BASE_BRANCH_EVENT = 'worktree.base-branch-recorded';
+
 /** One managed worktree lane (registry shape, ruling 18b). */
 export interface WorktreeLane {
   /** The owning job id (kind 'job'), round id (kind 'review'), or child

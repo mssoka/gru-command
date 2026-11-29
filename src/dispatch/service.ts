@@ -29,6 +29,7 @@ import {
   assertLaneUsesBoundStore,
   bindReviewDelta,
   blobText,
+  carryReviewCoverage,
   changedPaths,
   checkReviewDelta,
   isAncestorCommit,
@@ -41,6 +42,8 @@ import {
   ReviewSourceUnwiredError,
   storeCommit,
   targetBlob,
+  type CoverageCarryAnswer,
+  type CoverageCarryRequest,
   type ReviewDelta,
   type ReviewDeltaBinding,
   type ReviewRequiredInput,
@@ -1651,6 +1654,13 @@ export class DispatchService {
    * LATER read by the same reviewer still invalidates its coverage). */
   observeBlindAccess(jobId: string, results: readonly ObservedToolResult[]): BlindCoverage {
     return recordObservedAccess(this.opts.ledger, jobId, results, 'operator');
+  }
+
+  /** #644: may the review coverage counted at an earlier head of this job's
+   * change stand for a new one? Proven from the job lane's repository and
+   * recorded either way. */
+  coverageCarry(jobId: string, request: CoverageCarryRequest): CoverageCarryAnswer {
+    return carryReviewCoverage(this.opts.ledger, this.worktreesFor(jobId), jobId, request);
   }
 
   /** Capture the minion's opt-in lessons block (a bonus, never the

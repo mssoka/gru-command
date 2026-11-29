@@ -861,7 +861,7 @@ async function prove(input: OnboardingProofInput, dir: string, log: Log, process
     if (input.signal.aborted) throw new ProofStopping();
     const started = Date.now();
     try {
-      await applyWorktreeManifest({ links: [], copies: [], setup: [entry], verify: {}, gate: manifest.gate }, applyOptions);
+      await applyWorktreeManifest({ links: [], copies: [], setup: [entry], verify: {}, gate: manifest.gate, review: manifest.review }, applyOptions);
       setup.push({ command: entry.command, ms: Date.now() - started, ok: true });
     } catch (error) {
       setup.push({ command: entry.command, ms: Date.now() - started, ok: false });

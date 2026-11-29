@@ -994,3 +994,121 @@ readback checks only the record's structure, never the current admission
 limits, so a later change to a bound cannot strand an admitted round. A
 malformed record, or a delta record with no matching `job.review-source-verified`
 (a crash between the two writes), is refused by name before any effect.
+
+## 9. Coverage carry (issue #644)
+
+A head can move without changing anything a reviewer would judge: a
+documentation correction, or a merge of the base branch that leaves the change
+alone. The service can prove that, and the last counted review then covers the
+new head. It is on by default; a repository opts out in its manifest. This
+relaxes a review gate, so every doubt answers "not carried".
+
+`POST /api/dispatch/jobs/<job_id>/coverage-carry` (board bearer):
+
+```json
+{ "last_reviewed_sha": "<head with counted coverage>", "target_sha": "<new head>",
+  "base_sha": "<the base commit merged in; only for a base merge>" }
+```
+
+It answers `200` with `{ "carried": true, "class", "receipt" }` or
+`{ "carried": false, "reason" }`. "Not carried" is an ordinary answer: run the
+review round. `receipt` is the carried record's event sequence number. Other
+statuses: `400 invalid_request` (each id must be an exact commit id of 7-64 hex
+characters; unknown fields are refused), `404 job_not_found`, `409 job_terminal`,
+and `409 report_job` for a `review`, `investigation` or `artifact` job (ask on
+the job whose change was reviewed).
+
+The service decides from the repository the job's lane branched in; nothing the
+caller says about the content is used. It reads the commits as they are
+(`git --no-replace-objects`, no grafts, `--ignore-submodules=none`), so a local
+`git replace` ref, a graft or a submodule `ignore` setting changes nothing.
+
+**Both classes need all of these** (reason code when one fails):
+
+- the job has a job lane (`lane_unavailable`) whose repository can be read
+  (`repository_unavailable`);
+- both commits are in that object store (`last_reviewed_unknown`,
+  `target_unknown`; a branch spelled like an id does not count), they differ
+  (`same_head`), and `last_reviewed_sha` is an ancestor of `target_sha`
+  (`not_ancestor`: a rebase never carries);
+- the files `last_reviewed_sha..target_sha` changes can be read
+  (`delta_unreadable`, `delta_record_unreadable`), number at most 500
+  (`delta_too_large`), and are plain additions, modifications, deletions or type
+  changes (`delta_rename_or_copy`);
+- none is under `.gru-command/`, in any letter case (`gru_command_changed`);
+- the manifest **as it stood at `last_reviewed_sha`** can be read
+  (`manifest_unreadable`) and does not set `[review] carry = false`
+  (`disabled`). A range therefore never widens its own exemption.
+
+**Class `documentation`** (tried first):
+
+- every changed path matches the repository's documentation paths
+  (`not_documentation`). Without `[review] docs` they are `docs/**` and, at the
+  repository root, `README*`, `CHANGELOG*`, `LICENSE*` and `CONTRIBUTING*`.
+  Markdown elsewhere is not documentation by default: it is often behaviour
+  (prompts, role files). The globs judge paths only, so by default every file
+  under `docs/` counts, a script or a docs-build config included; a repository
+  that keeps code there narrows `docs`. `docs = []` turns the class off
+  (`documentation_off`);
+- no changed entry is a submodule pointer (`submodule_changed`);
+- the range holds no merge commit (`merge_in_range`). A merge can drop the other
+  side's work while changing no file between the two heads (`git merge -s ours`
+  of the base branch leaves the tree identical, and the pull request then
+  reverts the base), so a merge is only ever judged as a base integration.
+
+**Class `base-integration`** (only with `base_sha`; its reason is then the
+answer when documentation did not apply):
+
+- `base_sha` is in the store (`base_unknown`) and is an ancestor of the target
+  (`base_not_in_target`);
+- the job lane recorded the branch it was cut from (`base_branch_unrecorded`),
+  that branch's `refs/remotes/origin/<branch>` resolves
+  (`base_branch_unresolved`), and `base_sha` is reachable from it
+  (`base_not_on_base_branch`). The record is the event
+  `worktree.base-branch-recorded`, written at lane creation only when the base
+  was a verified origin fetch ([WORKTREES.md](WORKTREES.md#5a-base-provenance-owner-incident-2026-09-23)).
+  Lanes created before this release, local-fallback lanes and adopted creation
+  receipts have none and never carry a base merge. `jobs.base_branch` and
+  `origin/HEAD` never stand in. A pull request aimed at another branch merges
+  commits the recorded branch cannot reach, so it gets a review round;
+- with `m1` the merge base of `last_reviewed_sha` and `base_sha`, and `m2` that
+  of `target_sha` and `base_sha` (exactly one each, `merge_base_ambiguous`), the
+  paths changed in `m1..last_reviewed_sha` and in `m2..target_sha` are the same
+  set (`change_paths_differ`), and each has the same tree entry at both heads:
+  object, mode and kind (`change_files_differ`);
+- `base_sha` is the newest base-branch commit the target holds, that is, the
+  merge base of the target and the base branch (`newer_base_in_target`).
+  Otherwise a later base commit merged with `-s ours` goes unexamined while the
+  pull request reverts it;
+- the base's own movement `m1..base_sha` touches none of the change's paths
+  (`base_changed_change_files`). A merge that keeps the change's copy of a file
+  the base also edited leaves the file identical at both heads, and the change
+  now undoes the base's edit.
+
+Together these mean the change against its new base is the change that was
+reviewed against its old one, entry for entry, and every other file is the base
+branch's own.
+
+**Record.** A carried answer appends one `job.review-coverage-carried` with both
+heads, the class, the changed paths (counted, up to 50 listed), `base_sha` and
+`base_branch` when used, and the blob of the manifest that was read (`null` when
+there was none). Asking again for the same two heads returns the same receipt
+and writes nothing. Every other answer appends
+`job.review-coverage-not-carried` with both heads and the reason
+([LEDGER.md](LEDGER.md)).
+
+**What it does not do.** The service records the proof; no service step
+enforces review coverage. The shipped gc-build guidance
+([GC-WORKFLOWS.md](GC-WORKFLOWS.md)) asks before a later round and keeps these
+rules: a carry is never used for the first round, never replaces a lens that
+failed or has no counted coverage, is always asked from a head a lens actually
+reviewed (so carries do not chain), and never replaces CI or the final native
+Perkins review, which still judge the exact final head.
+
+**Opting out** ([WORKTREES.md](WORKTREES.md#1-bootstrap-manifest-18a)):
+
+```toml
+[review]
+carry = false            # every head move is reviewed again
+# docs = ["handbook/**"] # or only change what counts as documentation ([] = none)
+```

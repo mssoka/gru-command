@@ -32,6 +32,10 @@ quick = "npm run lint"
 [gate]                   # optional opt-out; without it, full = "ci"
 full = "local"           #   require the local full run even where CI runs
 
+[review]                 # optional; without it the coverage carry is on
+docs = ["handbook/**"]   #   what counts as documentation ([] = nothing)
+carry = false            #   review every head move again
+
 [capture]                # PR media (PR-MEDIA.md): what owes media, and how
 paths = ["web/src/**"]   #   GC's camera starts the app to film the shot list
 serve = "npm run dev -- --port {port}"
@@ -88,6 +92,28 @@ repositories leave it out.
 - A service older than the release that brought `[gate]` refuses the table as
   an unknown key, so update every GC instance that works on a repository before
   committing its first `[gate]` table.
+
+**`[review]`** (#644) sets the review coverage carry: when a head moves but
+nothing a reviewer would judge changed, the service can prove it and the last
+counted review stands
+([REVIEW-INPUTS.md](./REVIEW-INPUTS.md#9-coverage-carry-issue-644)). It is on
+by default; most repositories leave the table out.
+
+- `carry` (`true` by default): `false` reviews every head move again.
+- `docs`: globs for what counts as documentation, matched like
+  `[capture] paths`. The default is the conventional places only: `docs/**`
+  and, at the root, `README*`, `CHANGELOG*`, `LICENSE*`, `CONTRIBUTING*`.
+  Setting `docs` replaces that list; `[]` turns the documentation class off (a
+  base merge may still carry). No absolute path, `..`, `[ ]` or `{ }` set, or
+  list of exclusions only.
+- `docs` and `carry` are the only keys; anything else fails loud.
+- The service reads the table from the manifest **as committed at the last
+  reviewed head**, never from the working tree or the new head, and any change
+  under `.gru-command/` is reviewed again. So an opt-out takes effect from the
+  first reviewed head that contains it; an uncommitted manifest has no say.
+- A service older than the release that brought `[review]` refuses the table as
+  an unknown key, so update every GC instance that works on a repository before
+  committing its first `[review]` table.
 
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:
@@ -1114,7 +1140,13 @@ for a fetched live-verified base, `local-head-fallback` when the lane
 branched from the host clone's local HEAD instead. The fallback is
 never silent: the row carries it, the `worktree.created` event carries
 it, and a `worktree-base-fallback` FYI notification names the stale
-risk. Review lanes apply the same fetch discipline to `origin/<branch>`
+risk. A job lane whose base is `origin` also records the branch it was
+cut from, as the event `worktree.base-branch-recorded
+{ id, base_branch, base_sha }` after `worktree.created` (#644). The
+review coverage carry reads it to check a merged base commit
+([REVIEW-INPUTS.md](./REVIEW-INPUTS.md#9-coverage-carry-issue-644));
+fallback lanes, adopted creation receipts (which name no branch), review
+and child lanes, and lanes created before it have none. Review lanes apply the same fetch discipline to `origin/<branch>`
 refs; an unfetchable origin ref refuses outright — a stale review is a
 wrong review, not an offline one. Lane release re-resolves through the
 same contract, so follow-on work starts from the fetched head too; a

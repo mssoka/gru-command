@@ -89,6 +89,36 @@ Every lens finding declares its class: `behaviour` (the code does the wrong
 thing), `evidence` (the record does not match the code: counts, cited names,
 docs) or `process` (scope or manifest hygiene).
 
+## When the head moves: coverage carry
+
+Before commissioning a later round because the head changed, ask the service
+whether coverage carries: `POST /api/dispatch/jobs/{{context.jobId}}/coverage-carry`
+with `{ "last_reviewed_sha": "<last head with counted coverage>", "target_sha": "<new head>" }`,
+adding `"base_sha": "<merged base commit>"` when the new commits are a merge of the
+base branch. The service decides from the repository alone and answers
+`{ "carried": true, "class", "receipt" }` or `{ "carried": false, "reason" }`.
+Two kinds of head move can carry: commits with no merge among them that change
+only documentation, and a merge of the base branch that leaves the reviewed
+change as it was. The repository's `.gru-command/worktree.toml` can narrow or
+turn off both (`[review]`).
+
+- When it answers carried, write the receipt, class and both heads in the review
+  triage log and commission no reviewers for that head: the answer covers every
+  lens, the blind lens included.
+- When it answers not carried, run the later round as below. Not carried is an
+  ordinary answer, not a fault; treat any other response, an error included, the
+  same way.
+- Always ask from the last head a lens actually reviewed, never from a head that
+  was itself only carried, so carries do not chain.
+- A carry is never used for the first round, never replaces a lens that failed or
+  has no counted coverage, and never replaces CI or the final native Perkins
+  review, which still judge the exact final head.
+- Do not ask, and run the round, when the new commits are meant to fix a
+  `behaviour` finding: a carry shows that nothing reviewable moved, never that a
+  fix works. When carried commits fixed an `evidence` or `process` finding, close
+  it by comparing the corrected text against the code at the new head, and name
+  the receipt in the closure's row.
+
 ## Rounds after the first
 
 The first round of each lens reviews the whole change. A later round of a lens
@@ -245,7 +275,8 @@ exactly what it was compared with. Any other fixed group — one with a
 `behaviour` or `process` member, or any fix that commits (a docs commit moves the
 head) — is re-reviewed on the new head by every lens its route requires, as a
 round after the first, so final-head coverage and blind coverage of the exact
-head still hold.
+head still hold. The one exception is a head the coverage carry above answers
+carried for.
 
 Use [[gc-resource:skills/gc-build/references/claims-check.md]] to check evidence
 honesty and [[gc-resource:skills/gc-build/references/deletion-check.md]] for
@@ -253,6 +284,8 @@ removals. Do not offload known required work into new backlog.
 Re-engage independent reviewers on the resulting changed head, each lens
 incrementally from the last head it reviewed with counted coverage; preserve
 previous receipts and record what changed. Re-run affected verification and
-confirm exact final-head coverage before concluding review.
+confirm exact final-head coverage before concluding review. Exact final-head
+coverage is met by a counted review at the final head, or by a counted review at
+an earlier head plus a carried receipt from that head to the final one.
 
 Continue to [[gc-resource:skills/gc-build/present.md]].

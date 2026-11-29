@@ -17,6 +17,7 @@ import type { SessionStore } from '../src/sessions/store.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { installGitShim, ticking } from './helpers/slow-git.js';
 import { runWorktreePortContract } from './helpers/worktree-port-contract.js';
+import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
 
 /**
  * Worktree manager (SPEC ruling 18): branch-for-jobs at a fresh sha,
@@ -497,6 +498,47 @@ describe('base resolution (owner incident 2026-09-23): the lane branches from FE
       sha: local,
     });
     expect(h.baseFallbacks[0]?.detail).toMatch(/no-such-origin|fetch/i);
+  });
+
+  it('records the branch a job lane was cut from only when its base came from a verified origin fetch (#644)', async () => {
+    const recorded = (h: Harness, jobId: string): unknown => h.ledger.latestJobEvent(jobId, LANE_BASE_BRANCH_EVENT)?.payload ?? null;
+    // Verified: the live default, here not `main`, fetched now.
+    const h = harness();
+    const trunk = h.make('fixture-base-record');
+    trunk.git(['branch', '-m', 'main', 'trunk']);
+    const origin = attachBareOrigin(trunk);
+    trunk.git(['push', '--quiet', 'origin', 'refs/heads/trunk']);
+    execFileSync('git', ['-C', origin, 'symbolic-ref', 'HEAD', 'refs/heads/trunk'], { stdio: 'ignore' });
+    trunk.git(['remote', 'set-head', 'origin', 'trunk']);
+    ledgerJob(h, 'job-verified', trunk);
+    const tip = advanceOrigin(origin, 'trunk', 'src/trunk.ts', 'export const trunk = 1;\n');
+    const row = await h.manager.createJobWorktree({ repoPath: trunk.path, jobId: 'job-verified' });
+    expect(row.baseSource).toBe('origin');
+    expect(recorded(h, 'job-verified')).toEqual({ id: 'job-verified', base_branch: 'trunk', base_sha: tip });
+    // It follows the creation record it belongs to.
+    const kinds = h.ledger.listEvents({ limit: 100 }).filter((event) => event.jobId === 'job-verified').sort((a, b) => a.seq - b.seq).map((event) => event.kind);
+    expect(kinds.indexOf('worktree.created')).toBeGreaterThan(-1);
+    expect(kinds.indexOf(LANE_BASE_BRANCH_EVENT)).toBeGreaterThan(kinds.indexOf('worktree.created'));
+    // A review lane is not cut from a base branch.
+    h.ledger.addRound({ jobId: 'job-verified', targetRef: 'HEAD' });
+    await h.manager.createReviewWorktree({ repoPath: trunk.path, roundId: 'job-verified-r1', ref: 'origin/trunk', jobId: 'job-verified' });
+    expect(h.ledger.listJobEventsByKinds('job-verified', [LANE_BASE_BRANCH_EVENT], { limit: 10 })).toHaveLength(1);
+
+    // Not verified: the origin default is only a cached guess (the remote is unreachable now).
+    const offline = h.make('fixture-base-record-offline');
+    attachBareOrigin(offline);
+    offline.git(['push', '--quiet', 'origin', 'refs/heads/main']);
+    offline.git(['remote', 'set-head', 'origin', 'main']);
+    offline.git(['remote', 'set-url', 'origin', join(offline.path, '..', 'no-such-origin.git')]);
+    ledgerJob(h, 'job-offline', offline);
+    expect((await h.manager.createJobWorktree({ repoPath: offline.path, jobId: 'job-offline' })).baseSource).toBe('local-head-fallback');
+    expect(recorded(h, 'job-offline')).toBeNull();
+
+    // Not verified: no origin at all.
+    const local = h.make('fixture-base-record-local');
+    ledgerJob(h, 'job-local', local);
+    expect((await h.manager.createJobWorktree({ repoPath: local.path, jobId: 'job-local' })).baseSource).toBe('local-head-fallback');
+    expect(recorded(h, 'job-local')).toBeNull();
   });
 
   it('review lanes never check out a stale origin tip: the tracking ref is fetched first', async () => {

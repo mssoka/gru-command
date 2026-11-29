@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { bindBmadRuntime, inspectMaterializedBmadRuntime, loadBundledBmadRuntime, materializeBmadRuntime } from '../src/bmad/runtime.js';
 import { runWorkflowRuntimeCli } from '../src/cli/workflow-runtime.js';
+import { parseCoverageCarryRequest } from '../src/dispatch/review-source.js';
 import { parseWorkflowManifest, WORKFLOW_ENTRYPOINTS, WORKFLOW_RESOURCE_DIR, WORKFLOW_SOURCE } from '../src/workflows/manifest.js';
 import { bindWorkflowRuntime, createWorkflowRuntimeBinder, loadBundledWorkflowRuntime, renderWorkflow, workflowLauncherCommand, WorkflowResourceError, writeWorkflowManifest, type WorkflowContext } from '../src/workflows/runtime.js';
 
@@ -42,7 +43,7 @@ function textAt(snapshot: string, name: string): string { return readFileSync(jo
 describe('GC-owned workflow resources', () => {
   it('has a GC identity, ordinary local integrity, license/attribution and its own build verifier', () => {
     const bundle = loadBundledWorkflowRuntime(repoRoot);
-    expect(bundle.id).toBe('gru-command-workflows@8');
+    expect(bundle.id).toBe('gru-command-workflows@9');
     expect(bundle.manifest).not.toHaveProperty('upstream');
     expect(bundle.manifest).not.toHaveProperty('customization');
     expect(bundle.files.get('LICENSE')!.toString()).toContain('MIT License');
@@ -63,9 +64,9 @@ describe('GC-owned workflow resources', () => {
     appendFileSync(join(root, WORKFLOW_RESOURCE_DIR, 'scripts/render.mjs'), '\n// GC-maintained helper change.\n');
     expect(() => loadBundledWorkflowRuntime(root)).toThrow(/does not match its sha256/u);
     const lines: string[] = [];
-    runWorkflowRuntimeCli(['manifest', root, '--version', '9'], (line) => lines.push(line));
+    runWorkflowRuntimeCli(['manifest', root, '--version', '10'], (line) => lines.push(line));
     const after = loadBundledWorkflowRuntime(root);
-    expect(after.id).toBe('gru-command-workflows@9');
+    expect(after.id).toBe('gru-command-workflows@10');
     expect(after.contentSha256).not.toBe(before.contentSha256);
     expect(lines[0]).toContain('owned local resources');
     const invocation = renderWorkflow(materializeBmadRuntime(after, temp()), fixture());
@@ -371,6 +372,49 @@ describe('GC-owned workflow resources', () => {
     );
   });
 
+  it('asks the service to carry coverage across a head move, and states every limit on a carry (#644)', () => {
+    const context = fixture();
+    const invocation = renderWorkflow(runtime(), context, 'normal');
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    const review = flat('review.md');
+    expect(review).toContain(
+      'Before commissioning a later round because the head changed, ask the service whether coverage carries: ' +
+        `\`POST /api/dispatch/jobs/${context.jobId}/coverage-carry\` with ` +
+        '`{ "last_reviewed_sha": "<last head with counted coverage>", "target_sha": "<new head>" }`, ' +
+        'adding `"base_sha": "<merged base commit>"` when the new commits are a merge of the base branch.',
+    );
+    // The body the playbook shows is one the boundary accepts, with and without the base commit.
+    const example = /with `(\{[^`]*\})`, adding `("base_sha": "<merged base commit>")`/u.exec(review)!;
+    const filled = (text: string): Record<string, unknown> => JSON.parse(
+      text.replace('<last head with counted coverage>', 'a'.repeat(40)).replace('<new head>', 'b'.repeat(40)).replace('<merged base commit>', 'c'.repeat(40)),
+    ) as Record<string, unknown>;
+    expect(parseCoverageCarryRequest(filled(example[1]!))).toEqual({ lastReviewedSha: 'a'.repeat(40), targetSha: 'b'.repeat(40) });
+    expect(parseCoverageCarryRequest(filled(`{ ${example[2]!}, ${example[1]!.slice(1)}`))).toMatchObject({ baseSha: 'c'.repeat(40) });
+    expect(review).toContain('The service decides from the repository alone and answers `{ "carried": true, "class", "receipt" }` or `{ "carried": false, "reason" }`.');
+    expect(review).toContain('Two kinds of head move can carry: commits with no merge among them that change only documentation, and a merge of the base branch that leaves the reviewed change as it was.');
+    expect(review).toContain("The repository's `.gru-command/worktree.toml` can narrow or turn off both (`[review]`).");
+    expect(review).toContain('When it answers carried, write the receipt, class and both heads in the review triage log and commission no reviewers for that head: the answer covers every lens, the blind lens included.');
+    expect(review).toContain('When it answers not carried, run the later round as below. Not carried is an ordinary answer, not a fault; treat any other response, an error included, the same way.');
+    expect(review).toContain('Always ask from the last head a lens actually reviewed, never from a head that was itself only carried, so carries do not chain.');
+    expect(review).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces CI or the final native Perkins review, which still judge the exact final head.');
+    expect(review).toContain('Do not ask, and run the round, when the new commits are meant to fix a `behaviour` finding: a carry shows that nothing reviewable moved, never that a fix works.');
+    expect(review).toContain("When carried commits fixed an `evidence` or `process` finding, close it by comparing the corrected text against the code at the new head, and name the receipt in the closure's row.");
+    expect(review).toContain('so final-head coverage and blind coverage of the exact head still hold. The one exception is a head the coverage carry above answers carried for.');
+    expect(review).toContain('confirm exact final-head coverage before concluding review. Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one.');
+    // Asked before a round is commissioned, so it is read before how to commission one.
+    expect(review.indexOf('## When the head moves: coverage carry')).toBeGreaterThan(-1);
+    expect(review.indexOf('## When the head moves: coverage carry')).toBeLessThan(review.indexOf('## Rounds after the first'));
+
+    const handoff = flat('present.md');
+    expect(handoff).toContain('For independent review only, before commissioning a later round because the head changed, ask the service whether coverage carries, as ');
+    expect(handoff).toContain(`${join(invocation.snapshotDir, 'skills/gc-build/review.md')}`);
+    expect(handoff).toContain('Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one.');
+    expect(handoff).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces CI or the final native Perkins review, which still judge the exact final head.');
+    expect(handoff).toContain('exact reviewed/tested head (when review counted at an earlier head, each carry receipt with its class and both heads), review receipts/dispositions');
+    // CI is not carried: the old-head rule stands as it was.
+    expect(handoff).toContain("A red CI result, or a missing one for this head, is never evidence of a pass, and an old head's CI never covers a new head.");
+  });
+
   it('a lane bound to the shipped @1 package keeps its retained copy after @2 replaces the package in place, while a new lane binds @2', () => {
     // Exact bytes of gru-command-workflows@1 as shipped at 408250ac; live lanes are bound to these.
     const shippedRoot = join(repoRoot, 'test/fixtures/gc-workflows-v1');
@@ -393,7 +437,7 @@ describe('GC-owned workflow resources', () => {
     cpSync(join(repoRoot, WORKFLOW_RESOURCE_DIR), join(installed, WORKFLOW_RESOURCE_DIR), { recursive: true });
     const current = createWorkflowRuntimeBinder(store, installed);
     expect(current(old)).toEqual(a);
-    expect(current(fresh).runtimeId).toBe('gru-command-workflows@8');
+    expect(current(fresh).runtimeId).toBe('gru-command-workflows@9');
     const rendered = renderWorkflow({ id: a.runtimeId, dir: a.root, contentSha256: a.contentSha256, skillsDir: a.skillsDir, skills: a.skills },
       { ...context, worktreeRoot: old, knowledgeRoot: join(old, 'gru-output') }, 'review');
     const review = readFileSync(rendered.entrypoint, 'utf-8');
@@ -481,13 +525,13 @@ describe('GC-owned workflow resources', () => {
     git(context.projectRoot, ['worktree', 'add', '-qb', 'two', two]);
     const store = temp();
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 9);
+    writeWorkflowManifest(rootB, 10);
     const bindA = createWorkflowRuntimeBinder(store, repoRoot);
     const bindB = createWorkflowRuntimeBinder(store, rootB);
     const a = bindA(one);
     expect(bindB(one)).toEqual(a);
-    expect(bindB(two).runtimeId).toBe('gru-command-workflows@9');
-    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@8', laneBound: true });
+    expect(bindB(two).runtimeId).toBe('gru-command-workflows@10');
+    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@9', laneBound: true });
     const originalRecord = readFileSync(join(git(one, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json'), 'utf-8');
     rmSync(a.root, { recursive: true });
     expect(() => bindB(one)).toThrow(/never switches runtimes/u);
@@ -514,7 +558,7 @@ describe('GC-owned workflow resources', () => {
     const store = temp();
     const a = loadBundledWorkflowRuntime(repoRoot);
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 9);
+    writeWorkflowManifest(rootB, 10);
     const b = loadBundledWorkflowRuntime(rootB);
     const result = bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => b,
       beforePublish: () => { bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => a }); } });
@@ -561,12 +605,12 @@ describe('GC-owned workflow resources', () => {
       expect(existsSync(valid.artifactRoot)).toBe(false);
     }
     const packageB = packageCopy();
-    writeWorkflowManifest(packageB, 9);
+    writeWorkflowManifest(packageB, 10);
     writeFileSync(file, JSON.stringify(valid));
     const output: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageB], (line) => output.push(line));
-    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@9' });
-    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@9' });
+    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@10' });
+    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@10' });
   });
 
   it('CLI invocation validates a bound lane under retained A, not the installed B validator', () => {
@@ -584,18 +628,18 @@ describe('GC-owned workflow resources', () => {
       runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageRoot], (line) => output.push(line));
       return JSON.parse(output[0]!) as { runtimeId: string };
     };
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@8');
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@9');
     const bindingFile = join(git(lane, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json');
     const original = readFileSync(bindingFile, 'utf-8');
     rmSync((JSON.parse(original) as { runtime_dir: string }).runtime_dir, { recursive: true });
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@8'); // identical-byte restoration after validation
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@9'); // identical-byte restoration after validation
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const packageB = packageCopy();
     const validator = join(packageB, WORKFLOW_RESOURCE_DIR, 'scripts/context.mjs');
     writeFileSync(validator, readFileSync(validator, 'utf-8').replace('export function validateContext(raw, protectedRoots = []) {',
       'export function validateContext(raw, protectedRoots = []) {\n  if (raw?.projectId === "legacy") throw new Error("B rejects legacy");'));
-    writeWorkflowManifest(packageB, 9);
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@8');
+    writeWorkflowManifest(packageB, 10);
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@9');
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const next = { ...valid, worktreeRoot: fresh, knowledgeRoot: join(fresh, 'gru-output'), artifactRoot: join(temp(), 'new-job') };
     writeFileSync(file, JSON.stringify(next));
@@ -604,7 +648,7 @@ describe('GC-owned workflow resources', () => {
     expect(existsSync(next.artifactRoot)).toBe(false);
     rmSync(join(packageB, WORKFLOW_RESOURCE_DIR), { recursive: true });
     writeFileSync(file, JSON.stringify(valid));
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@8'); // no current bundle available
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@9'); // no current bundle available
   });
 
   it('the explicit render CLI records the bound workflow and rejects incomplete/unknown arguments', () => {
@@ -613,7 +657,7 @@ describe('GC-owned workflow resources', () => {
     writeFileSync(file, JSON.stringify(context));
     const lines: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', temp(), '--package-root', repoRoot, '--route', 'small-change'], (line) => lines.push(line));
-    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@8' });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@9' });
     for (const args of [[], ['verify', '--bogus'], ['manifest', repoRoot, '--version', '0'], ['render', '--context', file], ['render', '--unknown', 'x']]) {
       expect(() => runWorkflowRuntimeCli(args, () => {})).toThrow(/usage:/u);
     }

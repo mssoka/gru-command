@@ -24,9 +24,20 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    and an old head's CI never covers a new head. If the head changes, affected
    checks and independent review must cover the new final head. Never claim an
    old-head result covers newly edited executable bytes.
+
+   For independent review only, before commissioning a later round because the
+   head changed, ask the service whether coverage carries, as
+   [[gc-resource:skills/gc-build/review.md]] describes. Exact final-head coverage
+   is met by a counted review at the final head, or by a counted review at an
+   earlier head plus a carried receipt from that head to the final one. A carry is
+   never used for the first round, never replaces a lens that failed or has no
+   counted coverage, and never replaces CI or the final native Perkins review,
+   which still judge the exact final head.
 2. Prepare one focused ordinary non-draft PR when publication is authorized.
-   Include purpose, scope, requirements traceability, exact reviewed/tested head,
-   review receipts/dispositions, verification and honest residual limitations.
+   Include purpose, scope, requirements traceability, exact reviewed/tested head
+   (when review counted at an earlier head, each carry receipt with its class and
+   both heads), review receipts/dispositions, verification and honest residual
+   limitations.
    Do not enqueue another job, mutate production state, merge or roll out unless
    separately authorized. The owner retains merge/rollout authority.
 3. Development review is not native Perkins clearance. Preserve the existing
