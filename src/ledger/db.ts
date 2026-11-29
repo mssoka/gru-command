@@ -1425,4 +1425,44 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_owner_approvals_job ON owner_approvals(job_id);
     `,
   },
+  {
+    // Evidence amendments (#633): an approved correction of the record only
+    // (PR body, docs, diagnosis, cited names) raises no work revision. The
+    // effect CHECK cannot be altered in place, so the table is rebuilt with
+    // every row and index unchanged; no other table references it. LANDING
+    // COLLISION (same convention as migrations 10-39): renumber ONLY this
+    // never-applied migration if main lands id 40 first.
+    id: 40,
+    name: 'amendment-evidence-effect',
+    sql: `
+      CREATE TABLE job_amendments_new (
+        id                        TEXT PRIMARY KEY,
+        job_id                    TEXT NOT NULL REFERENCES jobs(id),
+        version                   INTEGER NOT NULL,
+        body                      TEXT NOT NULL,
+        body_sha256               TEXT NOT NULL,
+        supersedes                TEXT NOT NULL,
+        approval_by               TEXT NOT NULL,
+        approval_reference        TEXT NOT NULL,
+        previous_contract_sha256  TEXT NOT NULL,
+        contract_sha256           TEXT NOT NULL,
+        request_sha256            TEXT NOT NULL,
+        idempotency_key           TEXT,
+        created_at                TEXT NOT NULL,
+        effect                    TEXT CHECK (effect IS NULL OR effect IN ('material','evidence','administrative')),
+        UNIQUE (job_id, version)
+      );
+      INSERT INTO job_amendments_new (id, job_id, version, body, body_sha256, supersedes, approval_by,
+          approval_reference, previous_contract_sha256, contract_sha256, request_sha256, idempotency_key, created_at, effect)
+        SELECT id, job_id, version, body, body_sha256, supersedes, approval_by, approval_reference,
+          previous_contract_sha256, contract_sha256, request_sha256, idempotency_key, created_at, effect
+        FROM job_amendments;
+      DROP TABLE job_amendments;
+      ALTER TABLE job_amendments_new RENAME TO job_amendments;
+      CREATE INDEX idx_job_amendments_job ON job_amendments(job_id);
+      CREATE UNIQUE INDEX idx_job_amendments_idempotency
+        ON job_amendments(job_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
+    `,
+  },
 ];

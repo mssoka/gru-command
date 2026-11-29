@@ -412,6 +412,42 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 10_00
 }
 
 describe('directive retirement — evidence-fenced control closure', () => {
+  it('#637 GET /api/dispatch/jobs/<id>/fences lists every fence gating a job with its basis, age and release, and is authenticated', async () => {
+    let blockers: readonly string[] = [];
+    const h = await boot({ pendingProducerBlockers: () => blockers }); const repo = makeFixtureRepo('fence-inventory-http'); cleanupRepos.push(repo);
+    const jobId = 'fence-inventory-job';
+    const { row } = await seededLiveRequest(h, repo, jobId, 'inventory-live-request');
+    expect((await call(h.port, 'GET', `/api/dispatch/jobs/${jobId}/fences`)).status).toBe(401);
+    expect((await call(h.port, 'GET', '/api/dispatch/jobs/no-such-job/fences', undefined, TOKEN)).status).toBe(404);
+    // A queued verification that never started, and one that started.
+    const queuedAt = h.ledger.appendCustomEvent({ kind: 'verification.requested', jobId,
+      payload: { request_id: 'inventory-queued', run_id: 'run-queued', scope: 'full', head: 'a'.repeat(40) } });
+    h.ledger.appendCustomEvent({ kind: 'verification.requested', jobId, payload: { request_id: 'inventory-running', run_id: 'run-running', scope: 'static', head: 'b'.repeat(40) } });
+    h.ledger.appendCustomEvent({ kind: 'verification.started', jobId, payload: { run_id: 'run-running', pid: 4242, scope: 'static', sha: 'b'.repeat(40) } });
+    blockers = ['supervised producer: inventory-minion (open turn/control/tool)'];
+    const read = await call(h.port, 'GET', `/api/dispatch/jobs/${jobId}/fences`, undefined, TOKEN);
+    expect(read.status).toBe(200);
+    expect(read.json).toMatchObject({ job_id: jobId, status: h.ledger.getJob(jobId)!.status });
+    const fences = field<readonly { kind: string; subject: string; since: string | null; age_ms: number | null; detail: string; release: string }[]>(read.json, 'fences');
+    expect(fences.map(({ kind, subject }) => `${kind} ${subject}`)).toEqual([
+      'verification-run run-queued', 'verification-run run-running', `directive ${row.requestId}`,
+      'supervised-producer supervised producer: inventory-minion (open turn/control/tool)',
+    ]);
+    const queued = fences[0]!;
+    expect(queued).toMatchObject({ since: queuedAt.ts, detail: expect.stringContaining('queued scope full at aaaaaaaaaaaa'),
+      release: expect.stringContaining('when the lane moves past the head it was queued for') });
+    expect(queued.age_ms).toBeGreaterThanOrEqual(0);
+    expect(fences[1]).toMatchObject({ detail: expect.stringContaining('running scope static'), release: expect.stringContaining('process group gone') });
+    expect(fences[2]).toMatchObject({ since: row.createdAt, detail: expect.stringContaining(`${row.state}; producer fences:`),
+      release: expect.stringContaining(`POST /api/silas/directives/<id>/recover`) });
+    // A settled run leaves the inventory; the read changes nothing else.
+    h.ledger.appendCustomEvent({ kind: 'verification.cancelled', jobId, payload: { run_id: 'run-queued', started: false, cancelled: true, by: 'gru-command', reason: 'head superseded', process_group_gone: true } });
+    const watermark = h.ledger.latestEventSeq();
+    const after = field<readonly { kind: string; subject: string }[]>((await call(h.port, 'GET', `/api/dispatch/jobs/${jobId}/fences`, undefined, TOKEN)).json, 'fences');
+    expect(after.map(({ kind, subject }) => `${kind} ${subject}`)).not.toContain('verification-run run-queued');
+    expect(h.ledger.latestEventSeq()).toBe(watermark);
+  });
+
   it('refuses the actual guarded HTTP retirement for restored generation debt despite ACK and absent handles (GH-280)', async () => {
     const repo = makeFixtureRepo('retire-restored-cleanup'); cleanupRepos.push(repo);
     let supervisor: Supervisor | null = null;
@@ -3728,6 +3764,14 @@ describe('fresh-session successor and orphaned recovery debt (#470)', () => {
     blockers = ['supervised restart pending'];
     const live = await call(h.port, 'POST', recoverPath(row.requestId), body, TOKEN);
     expect(live.status).toBe(409); expect(live.json).toMatchObject({ error: 'recovery_refused', detail: expect.stringContaining('cessation is not proven') });
+    // #637: the refusal names what holds the lane, and the fence inventory shows it too.
+    expect(field<readonly string[]>(live.json, 'blockers')).toEqual(['supervised restart pending']);
+    const fences = await call(h.port, 'GET', `/api/dispatch/jobs/${jobId}/fences`, undefined, TOKEN);
+    expect(fences.status).toBe(200);
+    expect(field<readonly { kind: string; subject: string }[]>(fences.json, 'fences')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'directive', subject: row.requestId }),
+      expect.objectContaining({ kind: 'supervised-producer', subject: 'supervised restart pending' }),
+    ]));
     blockers = [];
     expect(h.ledger.latestEventSeq()).toBe(watermark);
     expect(h.ledger.getDirective(row.requestId)?.state).toBe('dispatching'); expect(h.ledger.getDirective('fresh-session-rebrief')).toBeNull();
