@@ -52,7 +52,6 @@ async function fixture(): Promise<Fixture> {
     listJobEvents: (jobId, opts) => ledger.listJobEvents(jobId, opts),
     latestEventByPayloadField: (kind, field, value) => ledger.latestEventByPayloadField(kind, field, value),
     getJob: (id) => ledger.getJob(id),
-    getJobWithBriefing: (id) => ledger.getJobWithBriefing(id),
     // Lanes are looked up per job, as the ledger does.
     listWorktrees: (opts) => lanes.filter((lane) => lane.jobId === opts?.jobId),
   };
