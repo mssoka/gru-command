@@ -115,19 +115,17 @@ describe('FOR YOU plain language — the owner-card write boundary (#570)', () =
   });
 
   it('the do-nothing line and FOR YOU.md describe the withdrawal the service actually has', () => {
-    // The owner is told a question can be withdrawn instead of answered; the
-    // standard must name the route, who may use it, and the line that means
-    // "nothing happens if you do nothing" must say the same thing.
+    // Amendment 1/2: the route extends the existing producer-withdrawal
+    // mechanism to Gru's own escalation; every other kind keeps its own path.
     const doc = readFileSync(join(import.meta.dirname, '..', 'docs', 'FOR-YOU.md'), 'utf-8').replace(/\s+/gu, ' ');
-    expect(OWNER_NOTHING_DEFAULT).toContain('withdrawn by the sender');
+    expect(OWNER_NOTHING_DEFAULT).toContain('answered or withdrawn');
     expect(doc).toContain(OWNER_NOTHING_DEFAULT);
     expect(doc).toContain('POST /api/notifications/{id}/withdraw');
-    expect(doc).toContain("Only the card's producer may withdraw it.");
-    expect(doc).toContain('shared bearer proves a paired caller, not an actor');
-    expect(doc).toContain('An owner-only stop is never withdrawn by this route');
-    expect(doc).toContain('the language boundary checks it');
+    expect(doc).toContain('gru.owner-escalation');
     expect(doc).toContain('producer-withdrawn');
-    for (const code of ['not_owner_decision', 'owner_only_stop', 'not_withdrawable', 'not_poster', 'decision_recorded', 'not_open']) {
+    expect(doc).toContain('shared bearer proves a paired caller, not an actor');
+    expect(doc).toContain('the same language boundary as the question');
+    for (const code of ['not_withdrawable', 'decision_recorded', 'not_open']) {
       expect(doc, code).toContain(code);
     }
   });

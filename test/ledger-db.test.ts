@@ -201,21 +201,13 @@ describe('ledger db + migration runner', () => {
     const old = new LedgerDb(dir, { migrations: MIGRATIONS.slice(0, 35) });
     old.handle.prepare(`INSERT INTO notifications (id, ts, kind, routing, severity, title, detail, resolved_at, resolved_by)
       VALUES ('n-old', 't', 'k', 'needs-owner', 'error', 'T', 'D', 't2', 'gru')`).run();
-    // A producer-withdrawn row written before migration 40: the later
-    // migration marks it withdrawn with the timestamp it was closed at, and
-    // never invents the producer it did not record.
-    old.handle.prepare(`INSERT INTO notifications (id, ts, kind, routing, severity, title, detail, resolved_at, resolved_by)
-      VALUES ('n-withdrawn', 't', 'k', 'needs-owner', 'error', 'T', 'D', 't3', 'producer-withdrawn')`).run();
     expect(old.handle.prepare('PRAGMA table_info(notifications)').all().map((row) => row['name'])).not.toContain('resolution_detail');
-    expect(old.handle.prepare('PRAGMA table_info(notifications)').all().map((row) => row['name'])).not.toContain('withdrawn_at');
     old.close();
     const upgraded = new LedgerDb(dir);
     expect(upgraded.handle.prepare("SELECT id, name FROM schema_migrations WHERE id = 36").get()).toEqual({ id: 36, name: 'notification-resolution-detail' });
     expect(upgraded.handle.prepare('PRAGMA table_info(notifications)').all().find((row) => row['name'] === 'resolution_detail')).toMatchObject({ type: 'TEXT', notnull: 0 });
-    expect(upgraded.handle.prepare("SELECT id, name FROM schema_migrations WHERE id = 40").get()).toEqual({ id: 40, name: 'notification-withdrawal' });
     const api = new LedgerApi(upgraded.handle);
-    expect(api.getNotification('n-old')).toMatchObject({ resolvedBy: 'gru', detail: 'D', resolutionDetail: null, withdrawnAt: null });
-    expect(api.getNotification('n-withdrawn')).toMatchObject({ resolvedBy: 'producer-withdrawn', resolvedAt: 't3', withdrawnAt: 't3', withdrawnBy: null });
+    expect(api.getNotification('n-old')).toMatchObject({ resolvedBy: 'gru', detail: 'D', resolutionDetail: null });
     upgraded.close();
   });
 

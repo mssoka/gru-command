@@ -12,6 +12,8 @@ import { parseDecisionOptions, parseNotificationDecision, serializeNotificationD
 import { isJobStatus, isRoundStatus, isRoundVerdict } from '../ledger/states.js';
 import { isAgentState } from '../runtime/types.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import { assertOwnerFacingText } from '../notifications/owner-language.js';
+import { withdrawalVerdict } from '../notifications/withdrawal.js';
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
@@ -784,12 +786,15 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             return;
           }
           if (suffix === '/withdraw') {
-            // The card's producer takes back a question that no longer needs
-            // an answer. `by` must name the producer the card's kind carries
-            // (the shared bearer proves a paired caller, never an actor); the
-            // ledger enforces the whole rule set — an undecided, open, non-stop
-            // card only, and an identical replay writes nothing. A blank
-            // reason is a malformed request, never a silent withdrawal.
+            // Gru takes back its own open, undecided escalation because the
+            // question no longer needs an answer. Only `gru.owner-escalation`
+            // is in this route's scope; every other kind keeps its producer's
+            // own path. `by` is AUDITED ATTRIBUTION ONLY: the board's shared
+            // bearer proves a paired caller, never an actor, so it is written
+            // to this route's request log, never onto the durable withdrawal
+            // (which is the same `producer-withdrawn` shape the existing
+            // proposals use). The reason is owner-facing (the card's Result
+            // line), so it is checked here before the row is closed.
             const by = strField(body, 'by').trim();
             const reason = strField(body, 'reason').trim();
             if (by === '' || reason === '') {
@@ -800,7 +805,22 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               json(res, 400, { error: 'bad_request', detail: 'withdrawal by is at most 200 and reason at most 4000 characters' });
               return;
             }
-            const row = notifications.withdraw(id, by, reason, { credential: 'shared-bearer', declaredActor: by });
+            // `by` is attribution on the route's own request log, never the
+            // withdrawal's author: the durable row keeps producer-withdrawn.
+            log('info', 'notification withdrawal requested', { id, by });
+            const target = ledger.getNotification(id);
+            if (target === null) {
+              json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
+              return;
+            }
+            const verdict = withdrawalVerdict(id, target);
+            if (verdict.kind === 'refused') throw new NotificationDecisionRefusal(verdict.code, verdict.message);
+            if (verdict.kind === 'replay') {
+              json(res, 200, target);
+              return;
+            }
+            assertOwnerFacingText('withdrawal reason', reason);
+            const row = ledger.withdrawOwnerProposal(id, reason);
             if (row === null) {
               json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
               return;

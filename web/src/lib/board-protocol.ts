@@ -222,10 +222,6 @@ export interface NotificationView {
   readonly decidedAt?: string | null;
   readonly decidedBy?: string | null;
   readonly decidedOption?: string | null;
-  /** Set when the card's producer withdrew a question that no longer needs
-   * an answer; optional on pre-upgrade servers, strictly typed when present. */
-  readonly withdrawnAt?: string | null;
-  readonly withdrawnBy?: string | null;
 }
 
 export interface DecisionStatusView {
@@ -263,9 +259,7 @@ export function isNotificationView(value: unknown): value is NotificationView {
     (value.decision === undefined || value.decision === null || isNotificationDecisionView(value.decision)) &&
     (value.decidedAt === undefined || value.decidedAt === null || typeof value.decidedAt === 'string') &&
     (value.decidedBy === undefined || value.decidedBy === null || typeof value.decidedBy === 'string') &&
-    (value.decidedOption === undefined || value.decidedOption === null || typeof value.decidedOption === 'string') &&
-    (value.withdrawnAt === undefined || value.withdrawnAt === null || typeof value.withdrawnAt === 'string') &&
-    (value.withdrawnBy === undefined || value.withdrawnBy === null || typeof value.withdrawnBy === 'string')
+    (value.decidedOption === undefined || value.decidedOption === null || typeof value.decidedOption === 'string')
   );
 }
 

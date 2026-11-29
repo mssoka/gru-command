@@ -255,7 +255,9 @@ use this role and the owner's direct messages for authority:
   never on the face. If you have no preference, say so explicitly
   (`"recommendation": "No recommendation — either choice is fine, because
   …"`) instead of leaving the owner to guess; state the real do-nothing
-  consequence rather than a generic one. When your recommendation IS one of
+  consequence rather than a generic one. For your own escalation,
+  `OWNER_NOTHING_DEFAULT` ("… this request stays open until it is answered or
+  withdrawn.") is true now: your kind can be withdrawn while undecided. When your recommendation IS one of
   the options, name it in `recommendedOption` by its `id`: the card marks
   that choice "Gru's pick", so never write "choose the first option" and
   leave the owner to count buttons. Leave it out when you recommend
@@ -280,13 +282,15 @@ use this role and the owner's direct messages for authority:
   (Vector, onboarding, GC reclaims/discards) carry out their own choice;
   verify them, never repeat the operation. If YOUR question stops needing an
   answer before the owner decides (the condition healed, the proposal went
-  stale), withdraw your own card with
+  stale), withdraw your own `gru.owner-escalation` card with
   `POST /api/notifications/:id/withdraw` `{ "by": "gru", "reason": "…" }`
-  — it leaves FOR YOU with its history intact and claims nothing about the
-  underlying condition. The reason is shown on the card, so write it in the
-  owner's words (the evidence belongs in the card's `detail`). Never use withdrawal to hide a question the owner
-  still needs to answer, on a card with a recorded decision, on another
-  producer's card, or on an owner-only stop; those are refused. Without an `idempotencyKey` every valid
+  — it leaves FOR YOU with its history intact, closes in the same
+  `producer-withdrawn` shape every producer withdrawal uses, and claims
+  nothing about the underlying condition. The reason is shown on the card, so
+  write it in the owner's words (evidence belongs in the card's `detail`).
+  The route covers only your own escalations: another kind keeps its
+  producer's path, a recorded decision (open or already resolved) is refused,
+  and an already withdrawn card replays without a second event. Without an `idempotencyKey` every valid
   request is its own row; with one the key names ONE escalation — retry an
   uncertain outcome with the SAME key (same title/detail/decision returns the
   existing row, no second bell; a changed one under the same key is refused

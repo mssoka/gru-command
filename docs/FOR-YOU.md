@@ -38,11 +38,12 @@ Every question card states:
 
 **No automatic do-nothing default.** When inaction really changes nothing,
 say so deliberately with `OWNER_NOTHING_DEFAULT` ("If you do nothing,
-nothing changes and this request stays open until it is answered. A
-question that no longer needs an answer is withdrawn by the sender.").
-When inaction has a specific consequence, state that one instead: GC asks
-again in 30 days, the sweep stays paused, the disk keeps filling, the job
-stays parked.
+nothing changes and this request stays open until it is answered or
+withdrawn."). When inaction has a specific consequence, state that one
+instead: GC asks again in 30 days, the sweep stays paused, the disk keeps
+filling, the job stays parked. The line has to be true for the kind in front
+of the owner: a card that can be withdrawn may say so; a kind that stays open
+until answered writes that instead.
 
 **No silent missing recommendation.** A producer with no preference writes
 the explicit form, which the card renders without the "Gru recommends:"
@@ -66,55 +67,48 @@ claim that the underlying condition was resolved, and **never** a deletion.
 The card keeps its question, its evidence, its decision and its ack history;
 it only leaves the tray.
 
-`POST /api/notifications/{id}/withdraw` with `{ "by": "<producer>",
-"reason": "<non-blank>" }` records the withdrawal and answers the updated
-row. The rules the ledger enforces:
+Withdrawal already existed for producer proposals — Vector's raids and fixes,
+onboarding, GC's reclaims and discards, worktree sweep pauses and owner
+approvals — through their in-process producer path. This standard adds the
+one door they did not need and Gru did: an authenticated route for **Gru's
+own `gru.owner-escalation` cards**.
 
-- **Only the card's producer may withdraw it.** The kind names the producer:
-  `gru.*` → `gru`, `vector.*` → `vector`, `onboarding.*` → `onboarding`,
-  `intake.*` → `intake`, `lessons.*` → `lessons`, `silas.*` → `silas`;
-  `owner-approval.*`, `worktree*`, `disk.*`, `supervision.*`,
-  `job-stop-unproven*`, `port-squat`, `roll-port-squat` and
-  `perkins-app-bundle-missing` → `gc`; `decisions.*` → `gru`. An unknown
-  kind has no producer and is refused. `by` is the caller's **declaration**:
-  the board's shared bearer proves a paired caller, not an actor, so the
-  service compares the declared name with the producer the kind carries —
-  the same declared-actor limit as `/disposition`.
-- **Only an open, undecided card.** A card with a recorded decision is
-  follow-through debt: it is carried out and resolved through
-  `POST /api/notifications/{id}/disposition`, never withdrawn. An already
-  resolved or withdrawn card is refused; an identical replay of the same
-  withdrawal answers the row again and writes nothing.
-- **An owner-only stop is never withdrawn by this route.** A stop — an
-  unproven producer stop, an owner-transferred recovery stop or an
-  unconfirmed restart cleanup — belongs to the owner, so the refusal is the
-  typed `owner_only_stop`. The owner-approval service keeps its own producer
-  rail: when the subject of an undecided approval has itself ended, its
-  reconcile withdraws that confirmation card and ends the record `withdrawn`
-  — the question is withdrawn, the stop is never settled that way, and an
-  agent cannot use this route for it.
-- **Nothing is deleted.** The row keeps `withdrawn_at`, `withdrawn_by`, the
-  reason in `resolution_detail`, and exactly one `notification.resolved`
-  event with `by: "producer-withdrawn"`, `withdrawnBy: "<producer>"` and
-  `withdrawn: true`. `resolvedBy` reads `producer-withdrawn` (the closure
-  role, never a claimed Gru action); the owner's ack, if one was recorded,
-  stays as it was. A row withdrawn before migration 40 keeps its
-  `producer-withdrawn` resolution and gains its timestamp, with no invented
-  actor.
+`POST /api/notifications/{id}/withdraw` with `{ "by": "<actor>",
+"reason": "<non-blank>" }` answers the updated row. The rules:
+
+- **The route covers `gru.owner-escalation` only.** Every other kind is
+  refused as `not_withdrawable` (409); its producer keeps its own path. That
+  includes the owner-approval cards: the owner-approval service still
+  withdraws an undecided approval card when its subject itself ended, and
+  records that as a withdrawal of the question, never a decision — no route
+  settles a stop.
+- **`by` is audited attribution only.** The board's shared bearer proves a
+  paired caller, not an actor, so the route records `by` on its own request
+  log and never as the withdrawal's author; the kind is the boundary.
+- **Only an open, undecided `gru.owner-escalation`.** A card with a recorded
+  decision is follow-through debt: refused `decision_recorded` whether it is
+  still open or already resolved through `/disposition`. An already withdrawn
+  card replays idempotently with no second event; another resolved card is
+  `not_open`.
+- **Nothing is deleted.** The row keeps its question, evidence, decision and
+  ack history, and closes in the same durable shape every existing producer
+  withdrawal uses: `resolvedBy` reads `producer-withdrawn`, `resolvedAt`
+  records the time, the reason sits in `resolutionDetail`, and exactly one
+  `notification.resolved` event carries `by: "producer-withdrawn"` and
+  `withdrawn: true`. There is no new column.
 - **It ends the FOR YOU obligation.** The withdrawn card leaves the tray and
   no longer counts as an owner row, exactly as a resolved card does, without
-  claiming the condition itself was resolved. The reason is owner-facing
-  text — it is the card's `Result:` line — so the language boundary checks
-  it like the question itself; evidence such as ids, paths and logs belongs
-  in `detail`, the card's one evidence slot.
+  claiming the condition itself was resolved. The reason is owner-facing text
+  — it is the card's `Result:` line — so the route checks it with the same
+  language boundary as the question; evidence such as ids, paths and logs
+  belongs in `detail`.
 - **Malformed input is loud.** A blank `by` or `reason` is `400`; an unknown
-  id is `404`; every rule above is a typed `409 decision_refused` code
-  (`not_owner_decision`, `owner_only_stop`, `not_withdrawable`, `not_poster`,
-  `decision_recorded`, `not_open`).
+  id is `404`; a decided card, another kind or an already resolved
+  non-withdrawn card is a typed `409 decision_refused`.
 
-The default do-nothing line states the same promise the service now keeps:
-an unanswered question stays open, and the sender withdraws it when it no
-longer needs an answer.
+The default do-nothing line remains true: a card that can be withdrawn stays
+open until answered or withdrawn, and a kind that cannot be withdrawn writes
+its own do-nothing line instead.
 
 **The pick is stated, never inferred.** A recommendation such as "choose
 the first option" makes the owner count buttons, so a producer whose
@@ -160,8 +154,8 @@ carry the row's `detail`; the Book of Lessons proposal row renders its
 proposal summary line; and a card's `Result:` line shows the producer's own
 resolution text. They are evidence readers, not the owner's question, and
 this boundary does not inspect them — except the reason of a withdrawal,
-which is new owner-facing text: the ledger checks it like the question before
-it stores it, and evidence belongs in `detail`.
+which the route checks like the question before it stores it, and evidence
+belongs in `detail`.
 
 ## Refused vocabulary
 
@@ -206,8 +200,8 @@ routing is `needs-owner`:
    row's stored legacy title is not rewritten, so it is not re-judged
 5. `LedgerApi.updateNotificationDetail` when the row's effective routing is
    `needs-owner` and the title changes
-6. `LedgerApi.withdrawNotification` — the withdrawal reason, the new
-   owner-facing text the route stores (evidence belongs in `detail`)
+6. The `POST /api/notifications/{id}/withdraw` route — the withdrawal reason
+   (the card's `Result:` line); evidence belongs in `detail`
 
 **Fail-forward for swallowing or retrying producers.** A producer that
 retries or swallows its post (the Gru wake stops, the lessons conflict

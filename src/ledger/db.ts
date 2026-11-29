@@ -1425,25 +1425,4 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_owner_approvals_job ON owner_approvals(job_id);
     `,
   },
-  {
-    // Withdrawal of a FOR YOU card whose question no longer needs an answer.
-    // The card keeps its question and its whole history: `resolution_detail`
-    // already carries the producer's reason, and these two nullable columns
-    // mark the closure as a withdrawal and name the producer that recorded
-    // it, so a reader never has to infer either from the event stream. Both
-    // withdrawal writers set them: the authenticated route and the existing
-    // stale-proposal path. A row withdrawn before this migration keeps its
-    // `producer-withdrawn` resolution and gains its timestamp; it never
-    // invents an actor (the producer was not recorded then).
-    // LANDING COLLISION (same convention as migrations 10-39): renumber ONLY
-    // this never-applied migration if main lands id 40 first.
-    id: 40,
-    name: 'notification-withdrawal',
-    sql: `
-      ALTER TABLE notifications ADD COLUMN withdrawn_at TEXT;
-      ALTER TABLE notifications ADD COLUMN withdrawn_by TEXT;
-      UPDATE notifications SET withdrawn_at = resolved_at
-       WHERE resolved_by = 'producer-withdrawn' AND resolved_at IS NOT NULL;
-    `,
-  },
 ];

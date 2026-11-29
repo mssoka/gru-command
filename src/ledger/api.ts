@@ -68,8 +68,7 @@ import {
   type NotificationDecision,
   type NotificationDecisionOption,
 } from './notification-decision.js';
-import { assertOwnerCardLanguage, assertOwnerFacingText } from '../notifications/owner-language.js';
-import { notificationProducer, withdrawalVerdict } from '../notifications/withdrawal.js';
+import { assertOwnerCardLanguage } from '../notifications/owner-language.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -743,16 +742,6 @@ export interface NotificationRecord {
   readonly decidedAt: string | null;
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
-  /** Set when the card's producer withdrew a question that no longer needs
-   * an answer (never a decision, never a deletion): the authenticated route
-   * (`withdrawNotification`) and the producer's own stale-proposal path
-   * (`withdrawOwnerProposal`) both set them. `resolvedBy` then reads
-   * `producer-withdrawn`, `resolutionDetail` carries the reason, and the
-   * question, decision and ack history stay exactly as they were. A row
-   * withdrawn before migration 40 keeps its timestamp and has no actor
-   * (`withdrawnBy` null); null otherwise. */
-  readonly withdrawnAt: string | null;
-  readonly withdrawnBy: string | null;
 }
 
 /** Marker for not-found failures the HTTP surface maps to 404 (typed —
@@ -813,9 +802,7 @@ export type NotificationDecisionRefusalCode =
   | 'not_discussion'
   | 'decision_present'
   | 'legacy_closed'
-  | 'not_withdrawable'
-  | 'not_poster'
-  | 'owner_only_stop';
+  | 'not_withdrawable';
 
 export class NotificationDecisionRefusal extends Error {
   constructor(
@@ -6508,90 +6495,9 @@ export class LedgerApi {
       if (current.decidedAt !== null) {
         throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);
       }
-      const at = nowIso();
-      const producer = notificationProducer(current.kind) ?? 'producer';
-      this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ?, withdrawn_at = ?, withdrawn_by = ? WHERE id = ?')
-        .run(at, 'producer-withdrawn', detail, at, producer, id);
-      this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', withdrawnBy: producer, detail, withdrawn: true } });
+      this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
+      this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
       return this.getNotification(id);
-    });
-  }
-
-  /**
-   * Withdraw an open FOR YOU card whose question no longer needs an answer:
-   * the card's producer records that the decision no longer needs to be
-   * made, with a reason. This is not a decision, not a resolution of the
-   * underlying condition and never a deletion:
-   *
-   *   - only the card's producer may withdraw it (see
-   *     src/notifications/withdrawal.ts);
-   *   - a recorded owner decision is follow-through debt and is refused;
-   *   - an owner-only stop is the owner's to settle and is refused;
-   *   - an already resolved/withdrawn card is refused, except an identical
-   *     replay of the same withdrawal (idempotent, no second event).
-   *
-   * The row keeps its question, decision, ack history and detail; it gains
-   * `withdrawn_at`/`withdrawn_by`, `resolution_detail` carries the reason,
-   * `resolved_at/by` close it, and exactly one `notification.resolved` event
-   * records the withdrawal. Returns null only for an unknown id.
-   */
-  withdrawNotification(
-    id: string,
-    by: string,
-    reason: string,
-    provenance: NotificationProvenance = { credential: 'internal', declaredActor: null },
-  ): NotificationRecord | null {
-    const actor = by.trim();
-    const detail = reason.trim();
-    if (actor === '') throw new Error('withdrawal by must be non-empty');
-    if (detail === '') throw new Error('withdrawal reason must be non-empty');
-    if (provenance.credential.trim() === '') throw new BlankProvenanceCredentialError('owner-card withdrawal');
-    // The reason is shown on the card's result line, so it is owner-facing
-    // text like the question itself: machine vocabulary belongs in `detail`.
-    assertOwnerFacingText('withdrawal reason', detail);
-    return this.transaction(() => {
-      const current = this.getNotification(id);
-      if (current === null) return null;
-      const verdict = withdrawalVerdict(id, current, actor, detail);
-      if (verdict.kind === 'refused') throw new NotificationDecisionRefusal(verdict.code, verdict.message);
-      if (verdict.kind === 'replay') return current;
-      const at = nowIso();
-      const changed = this.db
-        .prepare(
-          'UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ?, withdrawn_at = ?, withdrawn_by = ? WHERE id = ? AND resolved_at IS NULL',
-        )
-        .run(at, 'producer-withdrawn', detail, at, actor, id);
-      if (changed.changes !== 1) {
-        // A racing writer closed it between the read and this write. Re-read
-        // and answer truthfully: an identical withdrawal is still a replay;
-        // anything else is the same typed refusal the rule set would give.
-        const after = this.getNotification(id);
-        if (after !== null) {
-          const recheck = withdrawalVerdict(id, after, actor, detail);
-          if (recheck.kind === 'replay') return after;
-          if (recheck.kind === 'refused') throw new NotificationDecisionRefusal(recheck.code, recheck.message);
-        }
-        throw new NotificationDecisionRefusal('not_open', `notification "${id}" was closed before the withdrawal could be recorded`);
-      }
-      this.appendEvent({
-        kind: 'notification.resolved',
-        agentId: current.agentId,
-        payload: {
-          id,
-          // `by` stays the closure ROLE, never the producer's name: the
-          // morning digest classifies a notification.resolved by `by: 'gru'`
-          // as a Gru action/machine disposition. The producer is named in
-          // `withdrawnBy` (and on the row), the same shape the stale-proposal
-          // path has always used.
-          by: 'producer-withdrawn',
-          withdrawnBy: actor,
-          detail,
-          withdrawn: true,
-          credential: provenance.credential,
-          declaredActor: provenance.declaredActor,
-        },
-      });
-      return this.getNotification(id) as NotificationRecord;
     });
   }
 
@@ -13548,8 +13454,6 @@ export class LedgerApi {
       decidedAt: nstr(row.decided_at),
       decidedBy: nstr(row.decided_by),
       decidedOption: nstr(row.decided_option),
-      withdrawnAt: nstr(row.withdrawn_at),
-      withdrawnBy: nstr(row.withdrawn_by),
     };
   }
 }

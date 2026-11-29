@@ -81,9 +81,12 @@ export interface NotificationDecision {
  * its repository, or swept; #427 PR 3: GC got under its disk budget and
  * above the floor without the proposed reclaim; #523/#565: the request,
  * marker generation or recovery subject proposed for an owner action changed
- * or ended some other way). Every other undecided owner row stays open until
+ * or ended some other way). A `gru.owner-escalation` is the same question
+ * asked by Gru: its producer withdraws it through
+ * `POST /api/notifications/:id/withdraw` when the condition healed or the
+ * proposal went stale. Every other undecided owner row stays open until
  * answered. */
-const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch',
+const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch',
   'disk.reclaim-proposal', 'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
   'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop'];
 
