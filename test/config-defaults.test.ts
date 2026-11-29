@@ -72,7 +72,7 @@ const AUTOPILOT: DefaultUpgrade = {
   when: [
     { key: 'silas.autopilot.enabled', oldDefault: false },
     { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
-    { key: 'silas.autopilot.rules', oldDefault: {} },
+    { key: 'silas.autopilot.rules', oldDefault: {}, builtIn: { 'verification-repair': 'off' } },
   ],
   set: [
     { key: 'silas.autopilot.enabled', newValue: true },
@@ -930,6 +930,38 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     expect(rig.notices()[0]?.detail).toContain('- Under [silas.autopilot]: enabled = false\n- Under [silas.autopilot]: default_mode = "dry-run"');
   });
 
+  it('upgrades an old file that gained only the generated verification-repair line, as a wizard re-run writes it', () => {
+    const old = instance(oldGeneratedFile());
+    // What the wizard writes over an old file: the owner's values, the
+    // file's own stamp, and the built-in rule line every render carries.
+    const rerendered = renderReferenceConfig(values, loadConfig(old.env, '/home/tester'));
+    expect(rerendered).toContain('\ndefaults_version = 0\n');
+    expect(rerendered).toContain('\nverification-repair = "off"\n');
+    // The same line in a file of the old shape.
+    const oldShape = oldGeneratedFile().replace('overrides `default_mode`.\n', 'overrides `default_mode`.\nverification-repair = "off"\n');
+    const upgrade = (text: string): string => {
+      const from = text.indexOf('[silas.autopilot]\n');
+      return text.slice(0, from) + text.slice(from)
+        .replace('\nenabled = false\n', '\nenabled = true\n')
+        .replace('\ndefault_mode = "dry-run"\n', '\ndefault_mode = "enforce"\n');
+    };
+    const forms = {
+      'a file the wizard re-rendered': { before: rerendered, after: upgrade(rerendered).replace('\ndefaults_version = 0\n', '\ndefaults_version = 1\n') },
+      'the old shape with that line': { before: oldShape, after: stamped(upgrade(oldShape)) },
+    };
+    for (const [name, { before, after }] of Object.entries(forms)) {
+      const at = instance(before);
+      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      expect(report.changes.map((change) => change.key), name).toEqual(['silas.autopilot.enabled', 'silas.autopilot.default_mode']);
+      expect(report.skipped, name).toEqual([]);
+      // The line itself stays, byte for byte.
+      expect(readFileSync(at.file, 'utf-8'), name).toBe(after);
+      const autopilot = loadConfig(at.env, '/home/tester').silas.autopilot;
+      expect(autopilot, name).toEqual({ enabled: true, defaultMode: 'enforce', rules: { 'verification-repair': 'off' } });
+      expect(SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => autopilotRuleMode(autopilot, ruleId) === 'enforce'), name).toHaveLength(7);
+    }
+  });
+
   it('leaves alone a file whose owner turned it on, changed the default mode or set a rule, and still moves the stamp', () => {
     const rule = (line: string) => (text: string): string => text.replace('overrides `default_mode`.\n', `overrides \`default_mode\`.\n${line}\n`);
     const owners: Record<string, (text: string) => string> = {
@@ -938,6 +970,8 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       'enforced every rule while off': (text) => text.replace('default_mode = "dry-run"', 'default_mode = "enforce"'),
       'set one rule': rule('sweep-ack = "enforce"'),
       'turned verification repair on': rule('verification-repair = "enforce"'),
+      'set verification repair to record only': rule('verification-repair = "dry-run"'),
+      'set a rule of their own beside the generated line': rule('sweep-ack = "off"\nverification-repair = "off"'),
     };
     for (const [name, change] of Object.entries(owners)) {
       const before = change(oldGeneratedFile());

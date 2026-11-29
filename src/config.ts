@@ -458,9 +458,9 @@ export type SilasAutopilotRuleMode = 'off' | 'dry-run' | 'enforce';
  * ({@link SILAS_AUTOPILOT_BUILT_IN_MODES}), and otherwise `defaultMode`,
  * which defaults to `enforce`. An explicit value always wins, and an absent
  * table or key takes the default. A file that still holds both old defaults
- * (`enabled = false`, `default_mode = "dry-run"`) and no rule is switched
- * over once by default upgrade 1 (src/config-defaults.ts); any other file
- * keeps what it says.
+ * (`enabled = false`, `default_mode = "dry-run"`) and no rule of its own is
+ * switched over once by default upgrade 1 (src/config-defaults.ts); any other
+ * file keeps what it says.
  */
 export interface SilasAutopilotConfig {
   readonly enabled: boolean;

@@ -20,6 +20,7 @@ import {
   configPathFor,
   instanceDirFromEnv,
   loadConfig,
+  SILAS_AUTOPILOT_BUILT_IN_MODES,
   tomlErrorSummary,
   tomlString,
   type GruCommandConfig,
@@ -46,6 +47,15 @@ export type DefaultValue =
   | readonly DefaultValue[]
   | { readonly [key: string]: DefaultValue };
 
+/** One setting that must still hold its old default. */
+export interface DefaultCondition {
+  readonly key: string;
+  readonly oldDefault: DefaultValue;
+  /** For a table: entries that only repeat a built-in value. A generated file
+   * writes them, so such an entry is not the owner's change. */
+  readonly builtIn?: { readonly [key: string]: DefaultValue };
+}
+
 export interface DefaultUpgrade {
   /** 1, 2, …, strictly increasing: the stamp `defaults_version` compares to. */
   readonly version: number;
@@ -54,7 +64,7 @@ export interface DefaultUpgrade {
   /** Every one must still hold its old default, or the whole entry is skipped:
    * the owner configured that area. A key absent from the file holds it, so
    * `{}` asks for a table that is empty or absent. */
-  readonly when: readonly { readonly key: string; readonly oldDefault: DefaultValue }[];
+  readonly when: readonly DefaultCondition[];
   /** Written when the entry applies; a key absent from the file is not
    * written (the code default already applies). Keys are dotted paths, and
    * each must also be in `when`: an upgrade only overwrites an old default. */
@@ -66,13 +76,19 @@ export interface DefaultUpgrade {
 export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
   {
     // #653: the autopilot ships on and enforcing. A rule's built-in mode
-    // (verification repair, off) needs no entry in the file.
+    // (verification repair, off) needs no entry in the file, and every render
+    // writes it anyway (a wizard re-run included), so such a line does not
+    // count as the owner's. The constant is the one the renderer writes from.
     version: 1,
     description: "Silas's routine follow-through now runs in code by default",
     when: [
       { key: 'silas.autopilot.enabled', oldDefault: false },
       { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
-      { key: 'silas.autopilot.rules', oldDefault: {} },
+      {
+        key: 'silas.autopilot.rules',
+        oldDefault: {},
+        builtIn: SILAS_AUTOPILOT_BUILT_IN_MODES as Readonly<Record<string, string>>,
+      },
     ],
     set: [
       { key: 'silas.autopilot.enabled', newValue: true },
@@ -172,6 +188,14 @@ function lookup(table: TomlTable, key: string): unknown {
     node = node[segment];
   }
   return node;
+}
+
+/** A table without the entries that only repeat a built-in value. */
+function withoutBuiltIns(value: unknown, builtIn: DefaultCondition['builtIn']): unknown {
+  if (builtIn === undefined || !isTable(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).filter(([key, entry]) => !(Object.hasOwn(builtIn, key) && isDeepStrictEqual(entry, builtIn[key]))),
+  );
 }
 
 /** Set a key that `lookup` found. */
@@ -451,9 +475,9 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
   const skipped: SkippedDefault[] = [];
   const rewritable = rewritableIn(text);
   for (const upgrade of upgrades.filter((entry) => entry.version > stamp)) {
-    const changedByOwner = upgrade.when.filter(({ key, oldDefault }) => {
+    const changedByOwner = upgrade.when.filter(({ key, oldDefault, builtIn }) => {
       const current = lookup(expected, key);
-      return current !== ABSENT && !isDeepStrictEqual(current, oldDefault);
+      return current !== ABSENT && !isDeepStrictEqual(withoutBuiltIns(current, builtIn), oldDefault);
     });
     if (changedByOwner.length > 0) {
       skipped.push({

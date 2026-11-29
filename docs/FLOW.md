@@ -1035,9 +1035,10 @@ the judgment; the dispatch surface is the mechanical hand.
   **Existing installs:**
   generated configs of the earlier default carry `enabled = false` and
   `default_mode = "dry-run"` explicitly. The first service start with this
-  default switches such a file over once, while it holds both and no rule
-  ([CONFIG.md](./CONFIG.md#new-defaults-for-existing-installs)); a file
-  whose owner changed any of the three is left as it is. A file with no such
+  default switches such a file over once, while it holds both and no rule of
+  its own (the generated `verification-repair = "off"` line does not count;
+  [CONFIG.md](./CONFIG.md#new-defaults-for-existing-installs)); a file whose
+  owner changed any of the three is left as it is. A file with no such
   table, or without one of those keys, takes the new default for it.
   Because a pass runs on every trigger, a family does not repeat on every
   pass work that did not finish. A paused release waits for its FOR YOU card

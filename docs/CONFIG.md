@@ -218,8 +218,9 @@ in a file that never changed it.
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds its old default** (a key the file does
-  not have counts as the default). If you changed any of them, all of them
-  stay as they are.
+  not have counts as the default, and so does a rule line that only repeats
+  the rule's built-in mode, which every generated file writes). If you
+  changed any of them, all of them stay as they are.
 - Only the values change. Comments, order and every other line stay
   byte for byte as they were. A key the file does not have is not added:
   the new built-in default already applies to it.
@@ -585,7 +586,8 @@ escalate_at = 4
 # failed directive wait for news from the job, or an hour.
 # A file generated before this was the default is switched over once, at a
 # service start, if it still says `enabled = false` and
-# `default_mode = "dry-run"` and sets no rule below. Other choices are kept.
+# `default_mode = "dry-run"` and sets no rule of its own below (a line that
+# only repeats a rule's built-in mode does not count). Other choices are kept.
 enabled = true
 # Issue #443: the mode of every rule without its own entry below, including
 # rules added by later releases. One rule is the exception: verification-repair
@@ -1159,9 +1161,11 @@ verification-repair = "enforce"
 `enabled = false` and `default_mode = "dry-run"`. The first service start of
 a build with this default switches it over once
 ([default upgrade 1](#new-defaults-for-existing-installs)), as long as it
-still holds both values and has no rule under `[silas.autopilot.rules]`. If
-you changed any of the three, all of them stay as you set them. To opt in
-yourself then, set these two lines under `[silas.autopilot]` and restart:
+still holds both values and has no rule of your own under
+`[silas.autopilot.rules]`. The generated `verification-repair = "off"` line,
+which a re-run of the setup wizard adds, does not count. If you changed any
+of the three, all of them stay as you set them. To opt in yourself then, set
+these two lines under `[silas.autopilot]` and restart:
 
 ```toml
 [silas.autopilot]
