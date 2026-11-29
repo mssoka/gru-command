@@ -6442,8 +6442,8 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     const signals: string[] = [];
     const spawnProcess = scriptedTurn({
       after: ({ child }) => {
-        child.kill = (signal: string) => {
-          signals.push(signal);
+        child.kill = (signal?: NodeJS.Signals | number) => {
+          signals.push(String(signal));
           if (signal === 'SIGTERM') {
             setTimeout(() => {
               setImmediate(() => {
