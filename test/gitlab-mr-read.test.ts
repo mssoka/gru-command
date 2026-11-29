@@ -349,11 +349,12 @@ describe('readGitLabMr', () => {
     const probeCalls: Call[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       probeCalls.push({ url: String(input), init });
-      return json({ source_branch: 'feature/review', sha: TARGET });
+      return json({ source_branch: 'feature/review', sha: TARGET, description: 'Tests: all 3 checks passed.' });
     }) as typeof fetch);
     try {
       const head = await defaultPrHeadProbe({ prUrl: `https://${HOST}/${PROJECT}/-/merge_requests/7`, repoPath: '', branchRef: '' });
-      expect(head).toEqual({ headRefName: 'feature/review', headSha: TARGET });
+      // The same read carries the description admission checks (#635).
+      expect(head).toEqual({ headRefName: 'feature/review', headSha: TARGET, body: 'Tests: all 3 checks passed.' });
       const readerCalls = double(() => json(mrBody()));
       await readGitLabMr(REQUEST, { fetch: readerCalls.fetch, env: { GITLAB_TOKEN: 'tok_probe_plain_7c1d' } });
       expect(probeCalls).toHaveLength(1);

@@ -255,6 +255,30 @@ iid and head sha; an `UNAVAILABLE` record from a GitLab event carries only the
 event provenance and a reason. Local scheduled verification never satisfies this
 block, and no `github.*` event is ever synthesized for a merge request.
 
+### PR-body evidence at admission (#635)
+
+The same live head probe that names the freeze's head also reads the pull
+request's description (one `gh api` call; the GitLab merge request's
+`description`). Admission then checks two claims that have a recorded source,
+before any lens starts:
+
+- `pr-body-ci-count`: an explicit check-count claim ("all 16 checks",
+  "16/16 checks", "16 checks passed") must equal the number of check runs in
+  the frozen GREEN record above. No green record (or one cut at its 50-check
+  bound): not checked. A test count ("302 tests") has no recorded source and is
+  not checked.
+- `pr-body-cited-test`: a test file cited with a test name right after it
+  (`` `name.test.ts` › **test name** ``, `test/x.test.ts:12 "test name"`,
+  `` `test/x.test.ts > test name` ``) must exist at the frozen head, the line
+  must exist, and the name must occur in a file the paragraph cites.
+
+Quotations, code, fenced blocks and blockquotes are never read as claims (the
+rules are in `src/review-inputs/pr-evidence.ts`). A mismatch refuses admission
+naming the check; it is never retried automatically, because only an edited body
+(`gh pr edit`) changes it. Run `node tools/check-pr-evidence.mjs --body <file>
+--repo . [--rollup <json>]` to check a body before requesting the review. A round
+without a pull request (a local pin) has no body and runs neither check.
+
 ## 3. Approved canonical amendments
 
 Amendments are append-only and versioned. The original briefing is never

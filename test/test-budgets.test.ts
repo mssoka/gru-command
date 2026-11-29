@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ import {
   heavyTestPaths,
   resolveWorkerBudget,
 } from './helpers/test-budgets.js';
+import { lintVerifyScope, scopeTestFiles, sourceSpawnsBuild, type VerifyScopeLintCheck } from '../src/verify/scope-lint.js';
 
 /**
  * Policy guard for workload-aware test budgets (owner-approved journal
@@ -188,69 +189,65 @@ describe('workload-aware test budgets', () => {
     expect(heavy).toContain('include: heavyTestPaths()');
   });
 
-  it('routes live scope segments that name heavy files through the heavy config, and only heavy files', () => {
-    const manifest = parseToml(
-      readFileSync(join(import.meta.dirname, '..', '.gru-command', 'worktree.toml'), 'utf-8'),
-    ) as { verify?: Record<string, string> };
+  it('lints every live verify scope (heavy routing, declared build, report paths, producer exits, POSIX grep) against a named grandfather list', () => {
+    const root = join(import.meta.dirname, '..');
+    const manifest = parseToml(readFileSync(join(root, '.gru-command', 'worktree.toml'), 'utf-8')) as { verify?: Record<string, string> };
     const scopes = manifest.verify ?? {};
     expect(Object.keys(scopes).length).toBeGreaterThan(0);
-    expect(scopes['perkins-stage1-baseline']).toBeDefined();
-    const heavyPaths = heavyTestPaths();
+    const packageScripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8')) as { scripts: Record<string, string> }).scripts;
+    // The test files the scopes name that literally spawn a dist/ entry.
+    const named = new Set(Object.values(scopes).flatMap((command) => [...scopeTestFiles(command)]));
+    // (A file that exists only inside an archived base is not read.)
+    const buildConsumers = [...named].filter((file) =>
+      existsSync(join(root, file)) && sourceSpawnsBuild(readFileSync(join(root, file), 'utf-8')));
+    // The detector must keep seeing the service and wizard spawns it exists for.
+    expect(buildConsumers).toEqual(expect.arrayContaining(['test/shutdown.test.ts', 'test/wizard.test.ts']));
+    // Grandfathered scopes (issue #635): each was declared before the lint
+    // existed and names the exact checks it fails today. A scope that is
+    // fixed must leave this list (the assertion below fails while it stays),
+    // and no new scope may join it — fix the scope instead.
+    const GRANDFATHERED: Readonly<Record<string, readonly VerifyScopeLintCheck[]>> = {
+      // These run a test that spawns dist/ (the service, the wizard, the
+      // review-build identity probe) behind a hand-rolled `npx tsc` chain or
+      // no build at all, so build reuse cannot see a declared build.
+      'terminal-rebrief': ['dist-needs-build'],
+      'pr142-review-triage': ['dist-needs-build'],
+      'runtime-capability-decoupling': ['dist-needs-build'],
+      'review-git-env-catalog': ['dist-needs-build'],
+      'publisher-timeout-discriminator': ['dist-needs-build'],
+      'full-fail-diagnosis': ['dist-needs-build'],
+      'ten-timeout-cases': ['dist-needs-build'],
+      'formal-verdicts-focused': ['dist-needs-build'],
+      'parked-closeout-repair': ['dist-needs-build'],
+      'main-suite-red-focused': ['dist-needs-build'],
+      'pi-1-4-catalog': ['dist-needs-build'],
+      // An expected-RED baseline inside a pinned pre-policy git archive:
+      // base cee0ecb predates the heavy/fast phase split, so that base has
+      // no heavy config and its default config excludes nothing — the named
+      // files really run (no vacuous pass), and its RED comes from set -e
+      // propagating the vitest exit. It also builds inside the archive.
+      'wizard-bmad-retry-baseline': ['heavy-config'],
+    };
+    const findings = new Map<string, Set<string>>();
+    const details: string[] = [];
     for (const [scope, command] of Object.entries(scopes)) {
-      // These diagnostics intentionally run inside a pinned pre-policy git
-      // archive without a heavy config. They are expected-RED baselines,
-      // not current-tree verification segments; live scopes stay guarded.
-      // Each exemption stays tied to the actual archived baseline: pinned
-      // base SHA, archive command, isolated directory (and, where the
-      // script ends unconditionally RED, exit 1) — restores the PR #179
-      // isolation tie. wizard-bmad-retry-baseline archives base cee0ecb,
-      // which predates the heavy/fast phase split entirely: that base has
-      // no heavy config and its default config excludes nothing, so the
-      // named files really run (no vacuous-pass risk the live guard
-      // exists to catch); its expected RED comes from set -e propagating
-      // the vitest exit, not an unconditional exit 1.
-      if (scope === 'perkins-stage1-baseline') {
-        expect(command).toContain('git archive "$base"');
-        expect(command).toContain('base=9bb51b05af5d8f0a0cd389788d1d3f19607d5361');
-        expect(command).toContain('cd "$d"');
-        expect(command).toContain('exit 1');
-        continue;
-      }
-      if (scope === 'wizard-bmad-retry-baseline') {
-        expect(command).toContain('git archive "$base"');
-        expect(command).toContain('base=cee0ecbe53229d05c13f909dd11d4b31e886db72');
-        expect(command).toContain('cd "$d"');
-        continue;
-      }
-      if (scope === 'perkins-stage1-baseline') {
-        expect(command).toContain('git archive "$base"');
-        expect(command).toContain('base=9bb51b05af5d8f0a0cd389788d1d3f19607d5361');
-        expect(command).toContain('cd "$d"');
-        expect(command).toContain('exit 1');
-        continue;
-      }
-      if (scope === 'wizard-bmad-retry-baseline') {
-        expect(command).toContain('git archive "$base"');
-        expect(command).toContain('base=cee0ecbe53229d05c13f909dd11d4b31e886db72');
-        continue;
-      }
-      for (const segment of command.split('&&').map((part) => part.trim())) {
-        if (segment.includes('--config vitest.heavy.config.ts')) {
-          // The heavy include is an explicit list: a fast file named here is
-          // silently never run while the scope still exits 0.
-          for (const path of segment.match(/\btest\/[\w./-]+\.test\.ts\b/g) ?? []) {
-            expect(heavyPaths, `${scope} names a fast file in its heavy-config segment: ${path}`).toContain(path);
-          }
-          continue;
-        }
-        const namesHeavy = heavyPaths.some((path) => segment.includes(path));
-        if (!namesHeavy) continue;
-        expect(
-          segment,
-          `${scope} names a classified heavy file without --config vitest.heavy.config.ts: ${segment}`,
-        ).toContain('--config vitest.heavy.config.ts');
+      for (const finding of lintVerifyScope(scope, command, { heavyPaths: heavyTestPaths(), packageScripts, buildConsumers })) {
+        if (!findings.has(scope)) findings.set(scope, new Set());
+        findings.get(scope)!.add(finding.check);
+        if (GRANDFATHERED[scope] === undefined) details.push(`${scope}: [${finding.check}] ${finding.detail}`);
       }
     }
+    expect(details, 'verify scopes declared after issue #635 must lint clean').toEqual([]);
+    for (const [scope, checks] of Object.entries(GRANDFATHERED)) {
+      expect(scopes[scope], `grandfathered scope ${scope} no longer exists: drop it from the list`).toBeDefined();
+      expect([...(findings.get(scope) ?? [])].sort(), `grandfathered scope ${scope} fails exactly its listed checks`).toEqual([...checks].sort());
+    }
+    // The grandfathered baseline stays tied to its archived, pre-split base
+    // (the PR #179 isolation tie): pinned base SHA, archive, isolated dir.
+    const baseline = scopes['wizard-bmad-retry-baseline']!;
+    expect(baseline).toContain('git archive "$base"');
+    expect(baseline).toContain('base=cee0ecbe53229d05c13f909dd11d4b31e886db72');
+    expect(baseline).toContain('cd "$d"');
   });
 
   it('keeps the ten-timeout-cases -t pattern matching every observed case', () => {

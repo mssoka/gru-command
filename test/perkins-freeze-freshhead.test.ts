@@ -12,6 +12,7 @@ import {
   type PrHeadProbe,
 } from '../src/dispatch/perkins-review/fresh-head.js';
 import { WaveRunner, type FallbackGateOutcome, type WaveOutcome } from '../src/dispatch/perkins.js';
+import { ReviewAdmissionError } from '../src/dispatch/perkins-review/admission.js';
 import { freezeReviewInputs, sourceMovementSinceFreeze } from '../src/dispatch/perkins-review/artifacts.js';
 import type { AgentSpawner } from '../src/dispatch/service.js';
 import { EventBus } from '../src/events/bus.js';
@@ -389,6 +390,40 @@ describe('freeze-time integration on PR rounds', () => {
     expect(escalations[0]!.detail).toContain(tip);
     const blocked = ledger.listJobEvents(job.id).find((event) => event.kind === 'job.review-freeze-blocked');
     expect(blocked?.payload).toMatchObject({ code: 'head-mismatch', branchRef: 'feature/lane' });
+  });
+
+  it('refuses a PR round at admission, before any lens, when the body the head probe read cites a test the head lacks (#635)', async () => {
+    const { repo, stale, tip } = staleLocalFixture('freeze-pr-body');
+    const root = tempDir('gru-freeze-body-port-');
+    const artifacts = tempDir('gru-freeze-body-artifacts-');
+    const ledger = makeLedger();
+    const port = new GitReviewPort(root, 'feature/lane', stale, ledger);
+    await port.createJobWorktree({ repoPath: repo.path, jobId: 'job-body' });
+    const job = ledger.addJob({
+      id: 'job-body', repo: 'fixture', title: 'cited test', baseBranch: 'main',
+      briefing: 'Acceptance: two returns 2.',
+    });
+    ledger.setJobStatus(job.id, 'working');
+    settleLane(ledger, job.id);
+    ledger.setJobPr(job.id, 'https://github.com/acme/fixture/pull/15');
+    const spawner = vi.fn() as unknown as AgentSpawner;
+    const body = 'Tests: `test/two.test.ts` › **two returns two for every caller**\n';
+    const wave = new WaveRunner({
+      ledger,
+      worktrees: port,
+      spawner,
+      reviewArtifactRoot: artifacts,
+      prHeadProbe: async () => ({ headRefName: 'feature/lane', headSha: tip, body }),
+      escalate: () => undefined,
+    });
+
+    const failure = await captureFailure(() => wave.runRound({ jobId: job.id }));
+    expect(failure).toBeInstanceOf(ReviewAdmissionError);
+    expect((failure as ReviewAdmissionError).message).toContain('[pr-body-cited-test]');
+    expect((failure as ReviewAdmissionError).message).toContain('test/two.test.ts');
+    expect(spawner).not.toHaveBeenCalled();
+    const preflight = ledger.listJobEvents(job.id).find((event) => event.kind === 'round.admission-preflight');
+    expect(preflight?.payload).toMatchObject({ ok: false, missing: [expect.objectContaining({ input: 'pr-body-cited-test' })] });
   });
 
   it('keeps an explicit commit pin reviewable without fetching or probing the host', async () => {

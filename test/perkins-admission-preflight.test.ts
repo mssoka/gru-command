@@ -295,6 +295,51 @@ describe('Perkins admission preflight (gh-169)', () => {
     expect(ciCheck?.ok).toBe(true);
   });
 
+  it('refuses a PR body whose CI count or cited test does not hold at the frozen head, naming the check, never retryable (#635)', () => {
+    const repo = makeFixtureRepo('admission-pr-body');
+    fixtures.trackRepo(repo);
+    const base = repo.head();
+    repo.git(['checkout', '-b', 'feature/pr-body']);
+    repo.commitFile('test/answer.test.ts', "describe('answer', () => {\n  test('returns forty-three for the fixture input', () => {});\n});\n");
+    const target = repo.commitFile('src/main.ts', 'export const answer = 43;\n');
+    const ciGreen = {
+      seq: 3, ts: '2026-11-29T00:00:00.000Z', kind: 'github.ci-green', agentId: null, jobId: 'job-pr-body', roundId: null, lens: null,
+      payload: { repo: 'acme/fixture', branch: 'feature/pr-body', pr: 7, sha: target, checks: ['fast', 'heavy', 'static'] },
+    };
+    const ci = renderRecordedCiEvidence({ events: { branchState: null, ciGreen, ciFailed: null }, targetSha: target, expectedRepo: 'acme/fixture', expectedPr: 7 });
+    expect(ci.record.state).toBe('green');
+    let spec = appendRecordedVerification({ spec: 'Acceptance: answer returns 43.', evidence: null });
+    spec = appendCiEvidence({ spec, block: ci.block, maxBytes: 256 * 1024 });
+    const review = freezeReviewInputs({
+      roundId: 'round-pr-body', repoPath: repo.path, artifactRoot: temp('admission-pr-body-artifacts'), baseRef: base,
+      targetRef: target, movementRef: 'feature/pr-body', spec, ciEvidence: ci.record, jobId: 'job-pr-body',
+    });
+    const truthful = 'CI: all 3 checks passed.\n\n- `answer.test.ts` › **returns forty-three for the fixture input**\n';
+    const passed = admissionPreflight(review, 'feature/pr-body', { prBody: truthful });
+    expect(passed.missing).toEqual([]);
+    expect(passed.checks.filter((check) => check.name.startsWith('pr-body-'))).toEqual([
+      { name: 'pr-body-ci-count', ok: true, detail: null },
+      { name: 'pr-body-cited-test', ok: true, detail: null },
+    ]);
+    // A round without a PR body (a local pin) runs neither check.
+    expect(admissionPreflight(review, 'feature/pr-body').checks.some((check) => check.name.startsWith('pr-body-'))).toBe(false);
+
+    const wrong = 'CI: all 4 checks passed.\n\n- `test/answer.test.ts` › **returns forty-two for the fixture input**\n';
+    const refused = admissionPreflight(review, 'feature/pr-body', { prBody: wrong });
+    expect(refused.missing.map((entry) => entry.input)).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
+    expect(refused.missing.every((entry) => entry.retryable === undefined)).toBe(true);
+    expect(refused.missing[0]!.detail).toContain(`claims 4 CI checks ("all 4 checks"), but the recorded green rollup at ${target} holds 3 check runs`);
+    expect(refused.missing[1]!.detail).toContain('"returns forty-two for the fixture input" in test/answer.test.ts');
+    const error = new ReviewAdmissionError(refused.missing);
+    expect(error.message).toContain('[pr-body-ci-count] [pr-body-cited-test]');
+
+    // The cited file must exist at the FROZEN head, not in the checkout.
+    writeFileSync(join(repo.path, 'test', 'later.test.ts'), "test('exists only in the working tree now', () => {});\n");
+    const unfrozen = admissionPreflight(review, 'feature/pr-body', { prBody: '- `test/later.test.ts` › **exists only in the working tree now**' });
+    expect(unfrozen.missing.map((entry) => entry.input)).toContain('pr-body-cited-test');
+    expect(unfrozen.missing.find((entry) => entry.input === 'pr-body-cited-test')!.detail).toContain('no such test file exists at head');
+  });
+
   it('refuses a supplied spec that carries no verification section — absence must be explicit, never silent', () => {
     const repo = makeFixtureRepo('admission-no-verification');
     fixtures.trackRepo(repo);

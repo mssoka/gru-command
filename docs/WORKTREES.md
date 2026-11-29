@@ -41,6 +41,23 @@ and `pr-media-capture` for GC's PR media camera
 ([PR-MEDIA.md](./PR-MEDIA.md#gcs-camera)); a manifest that declares either is
 refused by name.
 
+**Scope lint (#635).** `node tools/lint-verify-scopes.mjs` (after a build)
+checks `[verify]` commands for the mistakes reviews kept catching, one line per
+finding naming its check: `posix-grep-class` (a grep pattern using `\s`, `\d`
+or `\w` without `-P`, vacuous under BSD/macOS grep), `report-path-cleared` (a
+`--outputFile` report at a fixed path must be removed before its producer runs,
+or live under a fresh `mktemp` directory), `producer-exit-asserted` (a `-t`
+named-case gate or a report writer must not lose its exit to a pipe without
+`pipefail`, `|| true`, or `;` sequencing), `dist-needs-build` (a scope that
+spawns `dist/` must declare `npm run build` before it; build reuse only
+substitutes a declared build) and `heavy-config` (with `--heavy`/`--heavy-list`:
+a heavy test file runs only under `--config vitest.heavy.config.ts`, and that
+config runs only heavy files). The rules are in `src/verify/scope-lint.ts`. The
+lint is a repository check, not a manifest rule: loading a manifest never runs
+it, so an existing lane's scopes keep working. In this repository
+`test/test-budgets.test.ts` lints every scope, with a named grandfather list
+for scopes declared before the lint.
+
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:
 

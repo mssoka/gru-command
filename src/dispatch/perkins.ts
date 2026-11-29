@@ -5672,7 +5672,7 @@ export class WaveRunner {
     }
     const artifactRoot = this.artifactRoot();
     const candidateRef = input.armedTargetRef ?? input.targetRef ?? jobWorktree.branch ?? jobWorktree.sha;
-    const { targetSha, movementRef, targetBranch } = await this.resolveFreezeTarget({
+    const { targetSha, movementRef, targetBranch, prBody } = await this.resolveFreezeTarget({
       job,
       jobWorktree,
       candidateRef,
@@ -6055,6 +6055,7 @@ export class WaveRunner {
       const admission = admissionPreflight(frozenReview, movementRef, {
         precomputedRemoteMovement,
         frozenManifestReceiptRequired: true,
+        ...(prBody !== undefined ? { prBody } : {}),
         ...(receiptValid ? { frozenManifestSha256: (uniqueReceipt!.payload as { sha256: string }).sha256 } : {}),
       });
       // R9-6: a git step that would not stop is refused and escalated
@@ -6346,7 +6347,7 @@ export class WaveRunner {
     readonly armedTargetRef?: string;
     /** True when the caller explicitly named `candidateRef` (target_ref). */
     explicitTarget: boolean;
-  }): Promise<{ readonly targetSha: string; readonly movementRef: string; readonly targetBranch?: string }> {
+  }): Promise<{ readonly targetSha: string; readonly movementRef: string; readonly targetBranch?: string; readonly prBody?: string }> {
     // A PR refresh moves the review target, never the identity the request
     // originally named. Remote-only/default PR hints have no captured name.
     if (input.armedTargetRef !== undefined) this.assertNamedTargetIdentity(input.jobWorktree.path, input.armedTargetRef);
@@ -6453,7 +6454,12 @@ export class WaveRunner {
         fetched: fresh.targetSha,
         movementRef: fresh.movementRef,
       });
-      return { targetSha: fresh.targetSha, movementRef: fresh.movementRef, targetBranch: fresh.prHeadRefName };
+      return {
+        targetSha: fresh.targetSha, movementRef: fresh.movementRef, targetBranch: fresh.prHeadRefName,
+        // Issue #635: the description the same probe read; its evidence
+        // claims are checked at admission against the frozen head.
+        ...(fresh.prBody !== null ? { prBody: fresh.prBody } : {}),
+      };
     } catch (error) {
       if (error instanceof PrHeadVerificationError) {
         const detail = error.message.replace(/[\r\n]+/gu, ' ').slice(0, 1000);
