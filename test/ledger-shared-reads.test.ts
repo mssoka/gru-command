@@ -47,6 +47,10 @@ interface Fixture {
   readonly engine: BoardEngine;
 }
 
+function keepsBriefingsBesideRow(db: DatabaseSync): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'job_briefings'").get() !== undefined;
+}
+
 /**
  * Seed the live shape directly through the ledger's own connection, in ONE
  * transaction: the fixture is the state under test, and 1 157 individual
@@ -62,7 +66,11 @@ function seed(dataDir: string, roundsPerJob: number, lanesPerJob: number): void 
                        commissioner, target_ref, target_sha, parent_job_id, created_at, updated_at)
      VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`,
   );
-  const insertBriefing = db.prepare('INSERT INTO job_briefings (job_id, briefing) VALUES (?, ?)');
+  // Where this tree's schema keeps the text, so the same fixture also seeds the
+  // base trees the fails-before runs overlay this file on.
+  const insertBriefing = db.prepare(keepsBriefingsBesideRow(db)
+    ? 'INSERT INTO job_briefings (briefing, job_id) VALUES (?, ?)'
+    : 'UPDATE jobs SET briefing = ? WHERE id = ?');
   const insertRound = db.prepare(
     `INSERT INTO rounds (id, job_id, seq, status, target_ref, verdict, lenses, created_at, updated_at)
      VALUES (?, ?, ?, 'verdict-posted', ?, 'READY', '[]', ?, ?)`,
@@ -81,7 +89,7 @@ function seed(dataDir: string, roundsPerJob: number, lanesPerJob: number): void 
     insertJob.run(
       id, `Heist ${id}`, `https://github.com/acme/gru-command/pull/${String(index + 1)}`, timestamp, timestamp,
     );
-    insertBriefing.run(id, briefing);
+    insertBriefing.run(briefing, id);
     for (let round = 0; round < roundsPerJob; round += 1) {
       const roundId = `${id}-round-${String(round)}`;
       insertRound.run(
@@ -201,7 +209,8 @@ describe('shared job reads — no shared read copies the briefing', () => {
     const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
     let stored: number;
     try {
-      stored = Number((db.prepare('SELECT sum(length(briefing)) AS bytes FROM job_briefings').get() as { bytes: number }).bytes);
+      const table = keepsBriefingsBesideRow(db) ? 'job_briefings' : 'jobs';
+      stored = Number((db.prepare(`SELECT sum(length(briefing)) AS bytes FROM ${table}`).get() as { bytes: number }).bytes);
     } finally {
       db.close();
     }

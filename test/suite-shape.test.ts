@@ -292,6 +292,7 @@ const PINS: Record<string, number> = {
   'ledger-db.test.ts': 16,
   'ledger-job-parent.test.ts': 5,
   'ledger-shared-reads.test.ts': 8,
+  'ledger-job-briefings.test.ts': 9,
   'lessons-bible.test.ts': 110,
   'line-safe.test.ts': 2,
   'lessons-bible-lock.test.ts': 5,
