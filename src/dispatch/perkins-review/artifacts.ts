@@ -497,6 +497,13 @@ child.stderr.on('data', (chunk) => { errBytes += chunk.length; if (errBytes <= N
 child.on('error', (error) => report({ outcome: 'spawn-error', message: String(error) }));
 child.on('exit', (code, signal) => {
   if (done) return;
+  // Output already past the bound when git exits is overflow, whatever the
+  // pipes hold at this instant (#262). stdout's bound is enforced as each
+  // chunk arrives; stderr's only from here on, so it is checked before any
+  // read: a same-group writer the scheduler has not run since the last read
+  // leaves the pipe momentarily empty, and the first would-block below must
+  // not turn a flood already counted into "incomplete".
+  if (errBytes > Number(maxBytes)) return report({ outcome: 'overflow' });
   // Only what is already in the pipes when git exits can complete its
   // answer (#262): read it synchronously at this exit observation — the
   // earliest point the runner can know — without ever waiting. A pipe that
