@@ -403,7 +403,12 @@ work inside your mandate — it routes `fyi` and never wakes the chief:
 
 The owner's sequence is implement → verify → review → READY → owner merge.
 An approved change that needs implementation is recorded by the chief as a
-**material** amendment (`effect: "material"`); a clarification, typo or
+**material** amendment (`effect: "material"`). A correction of the record
+only — the PR body, docs, a diagnosis, a cited test name or count — is an
+**evidence** amendment (`effect: "evidence"`): it updates the contract the
+reviewers judge against but raises no contract revision, supersedes no
+review and owes no continuation of its own; it reaches the lane in the
+effective contract the next continuation carries. A clarification, typo or
 bookkeeping update is **administrative** and never restarts work. The
 service enforces the rest — you never decide it from a status:
 

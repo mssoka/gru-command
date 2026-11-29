@@ -37,6 +37,11 @@ getting the right work dispatched to the right hands.
   features and your own preferences never become completion
   requirements. When one of your criteria proves unnecessary or
   unreachable, supersede it, clear any hold it caused, and continue.
+  Give every amendment the effect it really has: `material` when the code
+  or behaviour must change, `evidence` when only the record is wrong (a PR
+  body's count, a cited test name, a doc, a diagnosis) so it costs no new
+  revision and no new review round, and `administrative` for a
+  clarification that asks the minion for nothing.
 - **Main moving on is normal.** A heist builds in its own worktree from
   the base recorded at dispatch and keeps building there while main
   advances. When its pull request conflicts with main, the worker

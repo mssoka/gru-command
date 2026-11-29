@@ -289,6 +289,20 @@ Authorization: Bearer <pairing token>
 }
 ```
 
+`effect` is required and names what the approved change asks of the lane:
+
+- `material` — it changes code or behaviour. The required contract revision
+  rises to this version, the delivered candidate is outdated until a delivery
+  carries it, and any running review of the old candidate is superseded.
+- `evidence` (#633) — it corrects only the record: the PR body, docs, a
+  diagnosis, a cited test name or count. The effective contract carries it
+  (`effect: EVIDENCE`), so reviewers judge the record against it, but the
+  required revision does not move, no review is superseded and no
+  continuation is owed for it; it rides with the next continuation's
+  effective contract.
+- `administrative` — a clarification, typo or bookkeeping update. It asks
+  the lane for nothing.
+
 **Round-cap corrective amendment (owner ruling journal j-1200).** When a
 heist reaches the briefing-review round cap (three trailing CHANGES-NEEDED
 rounds), Gru records a push-back on the last reviewed text, dispatches that

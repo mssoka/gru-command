@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi, type AddJobAmendmentResult } from '../src/ledger/api.js';
-import { LedgerDb } from '../src/ledger/db.js';
+import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
+import { DatabaseSync } from 'node:sqlite';
+import { laneIsBusy } from '../src/dispatch/branch-idle.js';
+import { silasWakeEvent } from '../src/dispatch/silas-driver.js';
+import { requiredWorkRevision } from '../src/review-inputs/amendments.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -258,5 +262,70 @@ describe('canonical job amendments', () => {
     expect(contract.version).toBe(0);
     expect(contract.text).toBe('Old briefing bytes.\nWith newlines.  ');
     expect(contract.amendmentIds).toEqual([]);
+  });
+});
+
+describe('#633 — evidence amendments', () => {
+  it('update the contract and its reviewers, raise no work revision, and leave the material gate exactly as it was', () => {
+    const { api } = boot();
+    api.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
+    api.setJobStatus('job-1', 'working');
+    api.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-1', payload: { sha: 'a'.repeat(40) } });
+    const material = accepted(amendment(api, api.effectiveContract('job-1')!.contractSha256, 'Also pin the stderr half.')).amendment;
+    expect(api.workRevisionState('job-1')).toEqual({ required: 1, delivered: 0 });
+    const evidence = accepted(amendment(api, api.effectiveContract('job-1')!.contractSha256,
+      'The PR body says 16 checks; the recorded rollup has 15.', { effect: 'evidence' })).amendment;
+    expect(evidence).toMatchObject({ version: 2, effect: 'evidence' });
+    // Visible to every reviewer that freezes the effective contract…
+    const text = api.effectiveContract('job-1')!.text!;
+    expect(text).toContain('## Amendment #2');
+    expect(text).toContain('effect: EVIDENCE — corrects the record only (PR body, docs, diagnosis, cited names or counts); no new work revision');
+    expect(text).toContain('The PR body says 16 checks; the recorded rollup has 15.');
+    expect(api.latestJobEvent('job-1', 'job.amendment-accepted')?.payload).toMatchObject({ effect: 'evidence', required_work_revision: 1 });
+    // …without marking a revision pending, and without waking Silas for a continuation.
+    expect(api.workRevisionState('job-1')).toEqual({ required: material.version, delivered: 0 });
+    expect(requiredWorkRevision([{ version: 1, effect: 'evidence' }, { version: 2, effect: 'administrative' }])).toBe(0);
+    expect(silasWakeEvent({ kind: 'job.amendment-accepted', payload: { effect: 'evidence' } })).toBe(false);
+    expect(silasWakeEvent({ kind: 'job.amendment-accepted', payload: { effect: 'material' } })).toBe(true);
+    // The gate still refuses a delivery that does not carry the material revision…
+    expect(laneIsBusy(api, api.getJob('job-1')!)).toBe(true);
+    // …and one that carries it owes nothing for the evidence version above it.
+    api.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-1', payload: { sha: 'b'.repeat(40), work_revision: 1 } });
+    expect(api.workRevisionState('job-1')).toEqual({ required: 1, delivered: 1 });
+    const evidenceOnly = boot();
+    evidenceOnly.api.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
+    evidenceOnly.api.setJobStatus('job-1', 'working');
+    evidenceOnly.api.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-1', payload: { sha: 'c'.repeat(40) } });
+    accepted(amendment(evidenceOnly.api, evidenceOnly.api.effectiveContract('job-1')!.contractSha256, 'Cited test name is wrong.', { effect: 'evidence' }));
+    expect(evidenceOnly.api.workRevisionState('job-1')).toEqual({ required: 0, delivered: 0 });
+    expect(laneIsBusy(evidenceOnly.api, evidenceOnly.api.getJob('job-1')!)).toBe(false);
+  });
+
+  it('the effect migration keeps every earlier row and index, and admits evidence while refusing an unknown effect', () => {
+    const dir = temp('gru-amendments-migration-');
+    const before = MIGRATIONS.filter((migration) => migration.name !== 'amendment-evidence-effect');
+    expect(before).toHaveLength(MIGRATIONS.length - 1);
+    const old = new LedgerDb(dir, { migrations: before });
+    const oldApi = new LedgerApi(old.handle, { bus: new EventBus() });
+    oldApi.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
+    accepted(amendment(oldApi, oldApi.effectiveContract('job-1')!.contractSha256, 'Material row.', { idempotencyKey: 'k-1' }));
+    accepted(amendment(oldApi, oldApi.effectiveContract('job-1')!.contractSha256, 'Administrative row.', { effect: 'administrative' }));
+    const rowsBefore = old.handle.prepare('SELECT * FROM job_amendments ORDER BY version').all();
+    old.close();
+    const raw = new DatabaseSync(join(dir, 'ledger', 'ledger.db'));
+    raw.prepare('UPDATE job_amendments SET effect = NULL WHERE version = 2').run(); // an unclassified legacy row
+    raw.close();
+    const { api, db } = boot(dir);
+    try {
+      expect(db.handle.prepare('SELECT * FROM job_amendments ORDER BY version').all())
+        .toEqual(rowsBefore.map((row, index) => (index === 1 ? { ...row, effect: null } : row)));
+      expect(api.listJobAmendments('job-1').map((row) => row.effect)).toEqual(['material', null]);
+      const indexes = (db.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'job_amendments' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
+      expect(indexes).toEqual(['idx_job_amendments_idempotency', 'idx_job_amendments_job']);
+      // The idempotency index still binds a key to one request.
+      expect(amendment(api, api.effectiveContract('job-1')!.contractSha256, 'A different body under k-1.', { idempotencyKey: 'k-1' }).status).toBe('rejected');
+      accepted(amendment(api, api.effectiveContract('job-1')!.contractSha256, 'Evidence row.', { effect: 'evidence' }));
+      expect(() => db.handle.prepare("UPDATE job_amendments SET effect = 'sometimes' WHERE version = 1").run()).toThrow(/CHECK constraint/);
+    } finally { db.close(); }
   });
 });
