@@ -71,8 +71,10 @@ export function jobReads(statements: readonly SpiedStatement[]): readonly string
   return sqlText(statements).filter((sql) => /\bFROM\s+jobs\b/iu.test(sql));
 }
 
-/** The job reads that carry the briefing column — the ones no per-pass path
- * may issue. `SELECT *` counts: it selects every column, briefing included. */
+/** The reads that carry a job's briefing — the ones no per-pass path may
+ * issue: a statement that reads or joins `job_briefings`, where the text lives,
+ * or a `jobs` read that selects the old column or `*`. */
 export function briefingReads(statements: readonly SpiedStatement[]): readonly string[] {
-  return jobReads(statements).filter((sql) => /\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|(?:[a-z_]+\.)?\*)/iu.test(sql));
+  const jobRows = new Set(jobReads(statements).filter((sql) => /\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|(?:[a-z_]+\.)?\*)/iu.test(sql)));
+  return sqlText(statements).filter((sql) => jobRows.has(sql) || /\b(?:FROM|JOIN)\s+job_briefings\b/iu.test(sql));
 }

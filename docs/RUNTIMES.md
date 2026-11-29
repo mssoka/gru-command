@@ -499,6 +499,41 @@ prompt/tool content, so nothing but the owner should traverse it.
   until a person removes it. The refusal says which kind it is. A lock whose
   first write fails is removed by the process that created it. The lock is
   released on graceful shutdown and on handle dispose.
+- **Another Claude CLI on the same conversation**: GC's session file has one
+  writer, the service, but the CLI keeps its own conversation file, and a
+  resumed turn passes `--resume` with the same id. The shipped launchd and
+  systemd units end a service's CLI with it. A service killed outright without
+  them can leave that CLI running, and someone can resume the conversation by
+  hand. So each time the claude-code runtime reopens a conversation, it lists
+  the host's processes once (`ps -axww -o pid=,ppid=,command=`, off the event
+  loop, bounded at 10 s) and refuses, naming the pid, while a Claude CLI from
+  outside the service has that conversation. Turns on an already open
+  conversation are not checked, so a CLI started by hand beside a running
+  service is not caught. The check runs whether or not a lock was reclaimed:
+  a refusal releases the lock, so the next attempt would have no reclaim to
+  see.
+  - **What counts:** a command line with `--resume` or `--session-id` (the two
+    flags GC passes; the short `-r` is not recognised) followed by this
+    conversation's id as a whole word, where the words before that flag name
+    Claude. A `grep`, a `tail` of the transcript or an editor does not count,
+    unless its own earlier words name Claude too.
+  - **Whose it is:** the service's own only when the match's parent chain, in
+    that same listing, reaches the service's process, so an ordinary restart is
+    never refused. Every other match counts: a CLI an earlier service left, one
+    from a second instance, one opened by hand, and one whose chain cannot be
+    followed. (A service running as pid 1 in a bare container takes everything
+    under pid 1 for its own; restarting that container leaves no CLI behind.)
+  - **When processes cannot be listed** (no usable `ps`, or no rows) there is
+    nothing to judge: the resume goes ahead with a warning.
+  - **What you see, and how it clears:** the refusal is like a busy lock: the
+    adapter stays up and the transcript is kept. In chat, the first failure
+    saves one `Gru could not start: …` line naming the pid. Later tries save no
+    new line: whoever sent a message gets a passing "try again" error, and the
+    pid is in the service log. Nothing ends the other CLI and nothing watches
+    it. The boot's three tries span a few seconds; after them the chat comes
+    back on the next try (a message, or any other wake) made once that CLI has
+    exited.
+  Pi sessions run inside the service, so they have no such child.
 - **Hourly rolling backup**: an hourly pass (and one at boot) copies only
   the tracked session files whose content changed since that source's
   last recorded backup into `<data_dir>/sessions/backups/` with an
@@ -550,7 +585,9 @@ Stop the service (this releases every session lock — single-writer
 preserved by the stop), open the newest session jsonl under the path
 `/health` declares with the pi CLI (or any editor), edit/inspect, restart
 the service. The boot scan surfaces files that grew, shrank, or vanished
-while you were in there.
+while you were in there. If you resumed a Claude conversation by hand
+(`claude --resume <id>`), close it before restarting: the service will not
+resume a conversation another Claude CLI still has open.
 
 ## /health liveness (SPEC rulings 5/12)
 

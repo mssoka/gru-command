@@ -1150,3 +1150,41 @@ external-wait debt alone do not widen FOR GRU. Independently eligible threads
 retain all applicable obligations and their follow-up clocks. A report debt
 held for its commissioning job is scheduled, not yet due
 ([Report closure](#report-closure-and-the-commissioners-hold-issues-220-642)).
+
+## Job briefings live beside the job row (migration 42)
+
+`job_briefings (job_id TEXT PRIMARY KEY REFERENCES jobs(id), briefing TEXT NOT
+NULL)` holds each job's briefing. A job with no row has no briefing. The text
+used to be `jobs.briefing`; because six columns were added after it, reading any
+of them walked the briefing's overflow pages
+(`docs/EVENT-LOOP-STALLS.md`). The migration copies every non-null value into
+the new table and sets the column to NULL, in one transaction.
+
+- `jobs.briefing` stays, always NULL: dropping it would rewrite every row again.
+  Two triggers refuse text written into it, so an older process still running
+  against the ledger, or a mistake in new code, fails loudly instead of storing
+  text that nothing reads.
+- `getJobWithBriefing`, `listJobsWithBriefings` and `listLegacyDeliveredJobs`
+  join the side table; `addJob` and `setJobBriefing` write it in the job row's
+  transaction. On a ledger opened on an older migration prefix the same calls
+  use the column.
+- The migration runs no `VACUUM`. The database file grows by about the size of
+  the briefings, and the pages they freed are reused by later writes.
+
+**Rolling back.** A build without migration 42 refuses this ledger when it opens
+it (`ledger schema version 42 is applied but unknown to this build`), so it does
+not start. Nothing copies the ledger before migrating. To go back to an older
+build, restore a copy of `<data_dir>/ledger/` taken before the update, with the
+service stopped; everything recorded since that copy is lost. Otherwise fix
+forward.
+
+The check runs only when a build opens the ledger:
+
+- do not run a newer build's `report-backfill --apply`, or a second service,
+  against a data directory an older service is still running on. Either one
+  migrates under it (a second service migrates before it finds the port taken),
+  and the older process then reads every briefing as empty until it restarts.
+  `gru update` and `gru roll` do not do this: they build, then restart;
+- `report-backfill` without `--apply` opens the ledger read-only and skips the
+  check. An older build's dry run against a migrated ledger sees every briefing
+  as empty and lists those lanes for the owner. It writes nothing.

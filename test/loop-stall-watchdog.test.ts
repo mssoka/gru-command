@@ -63,26 +63,39 @@ interface Harness {
   tick(): void;
   /** Stand in for the rest of a two-minute stall: both clocks jump. */
   jumpTwoMinutes(): void;
+  /** The wall clock the supervisor reads. */
+  wallNow(): number;
   stallPayloads(): Record<string, unknown>[];
   dispose(): void;
 }
 
-function bootSupervisor(stallEvidence: LoopStallEvidenceSource | undefined, logs: LogLine[] = []): Harness {
+/** `wallStartsAtMs` puts the supervisor's wall clock at a chosen instant. A
+ * test that posts more than one stall needs it: the stall FYI is one per UTC
+ * hour, so the real minute would otherwise decide how many there are. Leave it
+ * out under a real watchdog, whose wall-clock times are the real ones. */
+function bootSupervisor(
+  stallEvidence: LoopStallEvidenceSource | undefined,
+  logs: LogLine[] = [],
+  wallStartsAtMs?: number,
+): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'gc-loop-stall-'));
   cleanupDirs.push(dir);
   const db = new LedgerDb(dir);
   const bus = new EventBus();
   const api = new LedgerApi(db.handle, { bus });
   const notifications = new NotificationCenter({ ledger: api, bus });
+  const startOffsetMs = wallStartsAtMs === undefined ? 0 : wallStartsAtMs - Date.now();
   let skewMs = 0;
+  const wallNow = (): number => Date.now() + startOffsetMs + skewMs;
   const supervisor = new Supervisor({
     config: { enabled: true, turnSilenceMs: 60_000, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 },
     registry: emptyRegistry,
     ledger: api,
     notifications,
-    // The real clocks, so the watchdog's own wall-clock times fall inside
-    // the gap; the skew is the part of the stall the test does not sit out.
-    wallNow: () => Date.now() + skewMs,
+    // The real clocks unless a start was chosen, so the watchdog's own
+    // wall-clock times fall inside the gap; the skew is the part of the
+    // stall the test does not sit out.
+    wallNow,
     monotonicNow: () => performance.now() + skewMs,
     suspendEvidence: async () => false,
     log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
@@ -96,6 +109,7 @@ function bootSupervisor(stallEvidence: LoopStallEvidenceSource | undefined, logs
     jumpTwoMinutes: () => {
       skewMs += 120_000;
     },
+    wallNow,
     stallPayloads: () =>
       api
         .listEvents({ limit: 100 })
@@ -283,9 +297,10 @@ describe('event-loop stall attribution', () => {
         disposed += 1;
       },
     };
-    const h = bootSupervisor(source);
+    // Ten past the hour: both stalls below belong to one hourly FYI.
+    const h = bootSupervisor(source, [], Date.parse('2026-01-15T12:10:00.000Z'));
     try {
-      const before = Date.now();
+      const before = h.wallNow();
       h.tick();
       h.jumpTwoMinutes();
       h.tick();
@@ -318,12 +333,35 @@ describe('event-loop stall attribution', () => {
       expect(failed?.['evidence_note']).toBe('the stall watchdog failed: Error: watchdog exploded');
       expect(failed?.['stacks']).toEqual([]);
       expect(fyi()).toHaveLength(1);
+      expect(fyi()[0]?.id).toBe('supervision.loop-stall.20260115T12');
       expect(fyi()[0]?.title).toContain('stalled 2 times');
       expect(fyi()[0]?.detail).toContain('Latest stall: What blocked it is unknown: the stall watchdog failed: Error: watchdog exploded.');
     } finally {
       h.dispose();
     }
     expect(disposed).toBe(1);
+  });
+
+  it('two stalls either side of an hour boundary make one FYI in each hour', async () => {
+    // By design: the FYI aggregates one UTC clock hour, however close two stalls are.
+    const h = bootSupervisor(undefined, [], Date.parse('2026-01-15T12:57:00.000Z'));
+    try {
+      h.tick();
+      h.jumpTwoMinutes(); // found at 12:59
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(1), { timeout: 5_000 });
+      h.jumpTwoMinutes(); // found at 13:01
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(2), { timeout: 5_000 });
+      const fyi = h.api.listNotifications({ limit: 10 }).filter((note) => note.kind === 'supervision.loop-stall');
+      expect(fyi.map((note) => note.id).sort()).toEqual([
+        'supervision.loop-stall.20260115T12',
+        'supervision.loop-stall.20260115T13',
+      ]);
+      for (const note of fyi) expect(note.title).toContain('stalled 1 time,');
+    } finally {
+      h.dispose();
+    }
   });
 
   it('a deep stack keeps its innermost and outermost frames around one marker', async () => {

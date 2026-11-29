@@ -1478,4 +1478,40 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'pipeline-correction',
     sql: 'ALTER TABLE pipeline_entries ADD COLUMN correction TEXT;',
   },
+  {
+    // The briefing leaves the `jobs` row (docs/EVENT-LOOP-STALLS.md). SQLite
+    // keeps a row's values in column order and six columns were added after
+    // `briefing`, so reading any of them walked the briefing's overflow pages,
+    // on the event loop. The text moves to its own table in this one
+    // transaction. `jobs.briefing` STAYS, always NULL: dropping it would
+    // rewrite every row again for nothing once it is empty, and a ledger on an
+    // older migration prefix still keeps the text there. The two triggers hold
+    // "always NULL": a write of text into the retired column (an older process
+    // still running against this ledger, or new code by mistake) fails loudly
+    // instead of storing text that nothing reads. No VACUUM: it rewrites the
+    // whole file under an exclusive lock at boot. The freed pages are reused.
+    // A build without this migration refuses the migrated ledger at boot (the
+    // unknown-version guard in `migrate`).
+    // LANDING COLLISION (same convention as migrations 10-41): id 42 is a
+    // branch-local next-contiguous number for an UNSHIPPED feature; if
+    // owner-merged main lands first, re-number ONLY this never-applied
+    // migration (never a hole).
+    id: 42,
+    name: 'job-briefing-table',
+    sql: `
+      CREATE TABLE job_briefings (
+        job_id   TEXT PRIMARY KEY REFERENCES jobs(id),
+        briefing TEXT NOT NULL
+      );
+      INSERT INTO job_briefings (job_id, briefing)
+        SELECT id, briefing FROM jobs WHERE briefing IS NOT NULL;
+      UPDATE jobs SET briefing = NULL WHERE briefing IS NOT NULL;
+      CREATE TRIGGER jobs_briefing_retired_insert BEFORE INSERT ON jobs
+        WHEN NEW.briefing IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'jobs.briefing is retired: the briefing lives in job_briefings'); END;
+      CREATE TRIGGER jobs_briefing_retired_update BEFORE UPDATE OF briefing ON jobs
+        WHEN NEW.briefing IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'jobs.briefing is retired: the briefing lives in job_briefings'); END;
+    `,
+  },
 ];

@@ -5,11 +5,11 @@
  * Copies a ledger (never opens it for writing), or builds the regression
  * test's fixture, then reports on that private ledger:
  *
- *  - the shared job read: `SELECT * FROM jobs` (every column, briefing
- *    included) against the same projection without `briefing` — the payload
- *    every on-loop pass used to materialise, and what the callers use. The
- *    bytes and times are of the rows returned; they say nothing about pages
- *    read (see the document's page-read section);
+ *  - the shared job read: `SELECT * FROM jobs` against the projection without
+ *    `briefing`. Before migration 42 `SELECT *` carries every briefing — the
+ *    payload every on-loop pass used to materialise; after it, no `jobs` row
+ *    holds one. The bytes and times are of the rows returned; for pages read
+ *    see tools/measure-briefing-pages.mjs;
  *  - every SQL statement each on-loop pass issues, with the statements that
  *    select `briefing` counted separately: `BoardEngine.snapshot()` first
  *    (cold) and steady-state, then one mailbox projection, one GitHub poll's
@@ -20,7 +20,8 @@
  * `working` jobs, each with an 11 200-byte briefing, a GitHub PR and
  * `--rounds` verdict-posted rounds and `--lanes` worktree rows (default 1 of
  * each). Run it on a candidate (after `npm run build`) and on the base commit
- * (copy this file into that tree) to see the difference.
+ * (copy this file into that tree) to see the difference: it seeds and reads
+ * the briefing wherever that tree's schema keeps it.
  *
  * usage: node tools/measure-board-snapshot.mjs [--db <ledger.db>] [--keep]
  *        node tools/measure-board-snapshot.mjs --fixture [--rounds <n>] [--lanes <n>] [--keep]
@@ -84,6 +85,9 @@ const workDir = mkdtempSync(join(tmpdir(), 'gru-board-snapshot-'));
 mkdirSync(join(workDir, 'ledger'), { recursive: true });
 const copyPath = join(workDir, 'ledger', 'ledger.db');
 
+/** Whether this ledger keeps briefings beside the job row (migration 42). */
+const briefingsBesideRow = (db) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'job_briefings'").get() !== undefined;
+
 /** The same rows `test/ledger-shared-reads.test.ts` seeds, in one transaction. */
 function seedFixture() {
   new LedgerDb(workDir, { log: () => {} }).close();
@@ -91,9 +95,13 @@ function seedFixture() {
   const sentence = 'Acceptance item in a production-sized briefing. ';
   const briefing = `# Briefing\n\n${sentence.repeat(Math.ceil(BRIEFING_BYTES / sentence.length))}`.slice(0, BRIEFING_BYTES);
   db.exec('BEGIN');
-  const job = db.prepare(`INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable,
+  const beside = briefingsBesideRow(db);
+  const job = db.prepare(`INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, display_name, deliverable,
       commissioner, target_ref, target_sha, parent_job_id, created_at, updated_at)
-    VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, ?, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`);
+    VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`);
+  const store = db.prepare(beside
+    ? 'INSERT INTO job_briefings (briefing, job_id) VALUES (?, ?)'
+    : 'UPDATE jobs SET briefing = ? WHERE id = ?');
   const round = db.prepare(`INSERT INTO rounds (id, job_id, seq, status, target_ref, verdict, lenses, created_at, updated_at)
     VALUES (?, ?, ?, 'verdict-posted', ?, 'READY', '[]', ?, ?)`);
   const lens = db.prepare('INSERT INTO lens_states (round_id, lens, state, agent_id, note, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)');
@@ -104,7 +112,8 @@ function seedFixture() {
     const id = `job-${String(index).padStart(4, '0')}`;
     const pr = `https://github.com/acme/gru-command/pull/${index + 1}`;
     const at = `2026-11-27T12:00:${String(index % 60).padStart(2, '0')}.000Z`;
-    job.run(id, `Heist ${id}`, pr, briefing, at, at);
+    job.run(id, `Heist ${id}`, pr, at, at);
+    store.run(briefing, id);
     for (let n = 0; n < roundsPerJob; n += 1) {
       round.run(`${id}-round-${n}`, id, n + 1, pr, '2026-11-27T12:10:00.000Z', '2026-11-27T12:20:00.000Z');
       lens.run(`${id}-round-${n}`, 'adversarial', 'clean', '2026-11-27T12:20:00.000Z');
@@ -131,7 +140,9 @@ const NARROW = 'id, repo, title, status, base_branch, pr_url, note, created_at, 
 
 function readCosts() {
   const db = new DatabaseSync(copyPath, { readOnly: true });
-  const totals = db.prepare('SELECT count(*) AS jobs, sum(length(briefing)) AS briefing_bytes, max(length(briefing)) AS longest FROM jobs').get();
+  const totals = db.prepare(briefingsBesideRow(db)
+    ? 'SELECT (SELECT count(*) FROM jobs) AS jobs, sum(length(briefing)) AS briefing_bytes, max(length(briefing)) AS longest FROM job_briefings'
+    : 'SELECT count(*) AS jobs, sum(length(briefing)) AS briefing_bytes, max(length(briefing)) AS longest FROM jobs').get();
   const time = (label, sql) => {
     const started = performance.now();
     const rows = db.prepare(sql).all();
@@ -159,7 +170,8 @@ async function statementCosts() {
   const api = new LedgerApi(db.handle, { bus });
   const engine = new BoardEngine({ ledger: api, bus });
   const report = (label, ms, extra) => {
-    const briefing = statements.filter((sql) => /\bFROM\s+jobs\b/iu.test(sql) && (/\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|[a-z_]+\.\*)/iu.test(sql)));
+    const briefing = statements.filter((sql) => /\b(?:FROM|JOIN)\s+job_briefings\b/iu.test(sql)
+      || (/\bFROM\s+jobs\b/iu.test(sql) && (/\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|[a-z_]+\.\*)/iu.test(sql))));
     process.stdout.write(`\n${label}: ${statements.length} statements, ${ms.toFixed(1)} ms, ${extra}, ${briefing.length} statement(s) selecting briefing\n`);
   };
   const pass = async (label, read) => {
