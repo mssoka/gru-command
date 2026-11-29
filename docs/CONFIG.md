@@ -681,10 +681,12 @@ max_concurrent = 1
 # Scope names whose runs are LONG, e.g. ["full", "typecheck"]: names from
 # a repo's .gru-command/worktree.toml [verify] table (lowercase
 # identifiers). While any is set AND the effective concurrency (see
-# worker_budget) is at least 2, ONE slot is reserved for runs of every
-# other scope: a long scope runs at most max_concurrent - 1 at a time,
-# and a queued short scope is admitted ahead of a waiting long one. A
-# name no repo declares simply never matches. Empty = []; at an
+# worker_budget) is at least 2, ONE slot is kept for runs of every other
+# scope while one of them is queued: a queued short scope is
+# admitted ahead of a waiting long one. With no short scope queued the
+# kept slot is lent to a long scope instead of sitting idle, so a short
+# scope that arrives later waits for the next slot to free. A name no
+# repo declares simply never matches. Empty = []; at an
 # effective concurrency of 1 nothing is reserved (the one slot cannot be
 # withheld from a whole class without starving it), so the setting is
 # inert there.
