@@ -224,10 +224,13 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   process that began a shutdown, every teardown stage it entered, and the
   terminal entry its own process wrote: `complete`, `failed`, a forced exit,
   or a fatal exit naming the error the crash-forensics handler caught (written
-  before that process exits, when the record is writable). A fatal exit whose
-  record write fails leaves no terminal entry: the record stays readable at its
-  last stage, the human-readable fatal line in `logs/service.log` names the
-  cause, and the next boot reports that unfinished shutdown. A record with no terminal entry means the
+  before that process exits, when the record is writable). A fatal exit during
+  ordinary operation — before any shutdown checkpoint — opens a minimal record
+  at stage `fatal-exit` so the crash is durable and the next boot reports it.
+  A fatal exit whose record write fails leaves no terminal entry: the record
+  stays readable at its last stage, the human-readable fatal line in
+  `logs/service.log` names the cause, and the next boot reports that
+  unfinished shutdown. A record with no terminal entry means the
   process did not finish its shutdown through its own seam — it was killed
   outright (SIGKILL, OOM, a kill no handler ran for) or it is still shutting
   down (a normal service-manager `SIGTERM` goes through the seam and does
@@ -249,10 +252,17 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   unmarked predecessor before its checkpoint replaces the record, so it is lost
   only if that re-report also fails. A `complete` or `failed` terminal entry
   is a decision: that shutdown reached its own end and its own log line (or the
-  crash line) is the record; it is never re-reported here. Exactly one writer
-  owns the file at a time: the NEWEST shutdown may take it over (the takeover
-  is logged) and an older, still-draining writer's next write is refused by
-  name and logged, so a predecessor can never erase a newer process's stage.
+  crash line) is the record; it is never re-reported here. The record carries
+  a monotonic `generation` claimed under the store's cross-process coordination
+  lock — not a wall clock — so two shutdowns that begin in the same
+  millisecond (or across a backwards clock step) still get distinct, ordered
+  generations. Exactly one writer owns the file at a time: the writer with the
+  highest generation may take it over (the takeover is logged); a writer with
+  an equal or lower generation is refused by name and logged, and an older,
+  still-draining writer's terminal still lands durably in the carried-forward
+  index (which the next boot settles silently, never as an unfinished
+  shutdown). The carried-forward index's own writes are serialised by the same
+  coordination lock, so two processes deferring at once cannot lose an entry.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.

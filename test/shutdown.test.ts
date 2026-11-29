@@ -230,6 +230,7 @@ describe('graceful shutdown', () => {
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'wave',
       stages: [
         { name: 'shutdown-begin', at: startedAt },

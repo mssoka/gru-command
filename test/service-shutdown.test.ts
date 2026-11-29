@@ -123,6 +123,8 @@ const readShutdownRecord = (dataDir: string): DurableShutdownRecord =>
   JSON.parse(readFileSync(shutdownRecordPath(dataDir), 'utf-8')) as DurableShutdownRecord;
 
 const tempDataDir = (): string => mkdtempSync(join(tmpdir(), 'gru-shutdown-record-'));
+/** chmod-based failures need a non-root runner: root bypasses DAC modes. */
+const PRIVILEGED_USER = typeof process.getuid === 'function' && process.getuid() === 0;
 
 function fakeStore(order: string[]): SessionStore {
   return {
@@ -611,6 +613,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'wave',
       stages: [
         { name: 'shutdown-begin', at: startedAt },
@@ -686,6 +689,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         bootId: 'still-draining-boot',
         printedAt: startedAt,
         startedAt,
+        generation: 1,
         stage: 'chat',
         stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
         terminal: null,
@@ -787,6 +791,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'predecessor-with-a-reused-pid',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'wave',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
       terminal: null,
@@ -811,6 +816,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         bootId: store.ownBootId,
         printedAt: startedAt,
         startedAt,
+        generation: 1,
         stage: 'wave',
         stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
         terminal: null,
@@ -845,6 +851,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'draining-predecessor',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -919,6 +926,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'draining-predecessor',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -1046,6 +1054,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId,
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -1102,6 +1111,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         bootId: 'refreshed-predecessor',
         printedAt: startedAt,
         startedAt,
+        generation: 1,
         stage,
         stages,
         terminal: null,
@@ -1171,6 +1181,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'finished-predecessor',
       printedAt: '2026-11-24T18:43:05.000Z',
       startedAt: '2026-11-24T18:43:05.000Z',
+      generation: 1,
       stage: 'handle',
       stages: [{ name: 'shutdown-begin', at: '2026-11-24T18:43:05.000Z' }, { name: 'handle', at: '2026-11-24T18:43:08.000Z' }],
       reported: null,
@@ -1220,6 +1231,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         bootId: 'out-of-range',
         printedAt: '2026-11-01T00:00:00.000Z',
         startedAt: '2026-11-01T00:00:00.000Z',
+        generation: 1,
         stage: 'shutdown-begin',
         stages: [{ name: 'shutdown-begin', at: '2026-11-01T00:00:00.000Z' }],
         terminal: null,
@@ -1258,6 +1270,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'wave',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
       terminal: null,
@@ -1301,6 +1314,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'predecessor-boot',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'wave',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
       terminal: null,
@@ -1553,6 +1567,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'unprobeable-predecessor',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -1591,6 +1606,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId: 'unreported-predecessor',
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -1686,7 +1702,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
-  it('a real stage-record write failure is logged, the shutdown still reaches its terminal state, and the next boot reads the record (amendment #8)', async () => {
+  it.skipIf(PRIVILEGED_USER)('a real stage-record write failure is logged, the shutdown still reaches its terminal state, and the next boot reads the record (amendment #8)', async () => {
     const dataDir = tempDataDir();
     const sessionsDir = join(dataDir, 'sessions');
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1742,7 +1758,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
-  it('a fatal handler whose record write fails for real logs, exits, and leaves the record readable at its last stage — no terminal entry is claimed (amendment #13)', () => {
+  it.skipIf(PRIVILEGED_USER)('a fatal handler whose record write fails for real logs, exits, and leaves the record readable at its last stage — no terminal entry is claimed (amendment #13)', () => {
     const dataDir = tempDataDir();
     const sessionsDir = join(dataDir, 'sessions');
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1808,6 +1824,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       bootId,
       printedAt: startedAt,
       startedAt,
+      generation: 1,
       stage: 'chat',
       stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
       terminal: null,
@@ -1854,9 +1871,13 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         expect(logger.lines.map((line) => line.level)).toEqual(['warn', 'error']);
         expect(events).toHaveLength(1);
         expect(readShutdownRecord(dataDir).reported).not.toBeNull();
-        // The cleanup failed, so the entry is still there — but the main
-        // record's marker is the idempotence anchor.
+        // The cleanup failed, so the entry is still there. BOTH markers exist:
+        // the main record's `reported` and the entry's own `reported_at`
+        // (amendment #19 / X3), so either cleanup failing cannot re-emit.
         expect(existsSync(deferredPath)).toBe(true);
+        const markedEntry = real.readDeferredShutdownRecords();
+        if (markedEntry.state !== 'ok') throw new Error(`expected the carried index, got ${markedEntry.state}`);
+        expect(markedEntry.entries.find((entry) => entry.record.pid === 999_999_979)?.reported_at).toBeTypeOf('string');
 
         // A later boot must consult the marker and NOT emit a second event.
         const fresh = new SessionStore(dataDir, { log: () => {} });
@@ -1908,6 +1929,86 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       }
     } finally {
       real.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a completed older shutdown lands in the carried index as completed and is never reported as unfinished (amendment #20 / Y1)', () => {
+    const dataDir = tempDataDir();
+    const older = new SessionStore(dataDir, { log: () => {} });
+    const newer = new SessionStore(dataDir, { log: () => {} });
+    try {
+      // The older shutdown begins; a newer one then takes the record over.
+      older.writeShutdownCheckpoint({ pending: [] });
+      older.recordShutdownStage('chat');
+      newer.writeShutdownCheckpoint({ pending: [] });
+      newer.recordShutdownStage('wave');
+      // The older process finishes normally: its own main-record write is
+      // refused (the newer owner), so its terminal must land durably in the
+      // carried-forward index — never be lost, and never read as unfinished.
+      expect(() => older.finishShutdownRecord('complete')).not.toThrow();
+      const carried = older.readDeferredShutdownRecords();
+      if (carried.state !== 'ok') throw new Error(`expected the carried index, got ${carried.state}`);
+      expect(carried.entries).toHaveLength(1);
+      expect(carried.entries[0]?.record.terminal).toMatchObject({ outcome: 'complete', stage: 'chat' });
+      // With the carried entry as the only evidence, the next boot settles it
+      // silently: a completed predecessor is not an unfinished shutdown.
+      rmSync(join(dataDir, 'sessions', 'store-shutdown-checkpoint.json'));
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toEqual([]);
+        expect(events).toEqual([]);
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      older.dispose();
+      newer.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a fatal exit during ordinary operation opens a minimal record and the next boot reports it (amendment #20 / Y3)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const handlers = new Map<string, (value: unknown) => void>();
+    const exits: number[] = [];
+    try {
+      registerFatalExitHandlers({
+        store: () => store,
+        logger: recordingLogger(),
+        exit: (code) => { exits.push(code); },
+        on: (event, handler) => { handlers.set(event, handler); },
+      });
+      // No shutdown checkpoint ever ran: an uncaught exception during normal
+      // operation is the common crash shape.
+      handlers.get('uncaughtException')?.(new Error('crash before any shutdown'));
+      expect(exits).toEqual([1]);
+      const record = readShutdownRecord(dataDir);
+      expect(record.stage).toBe('fatal-exit');
+      expect(record.terminal).toMatchObject({
+        outcome: 'fatal',
+        stage: 'fatal-exit',
+        reason: expect.stringContaining('crash before any shutdown'),
+      });
+      // The next boot reads the fatal terminal and reports it with its reason.
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string; payload?: unknown }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toHaveLength(1);
+        expect(logger.lines[0]?.msg).toContain('ended in a fatal error');
+        expect(String(logger.lines[0]?.fields?.['reason'])).toContain('crash before any shutdown');
+        expect(events).toEqual([expect.objectContaining({ kind: FATAL_SHUTDOWN_EVENT })]);
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

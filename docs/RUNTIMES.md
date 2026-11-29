@@ -466,8 +466,11 @@ prompt/tool content, so nothing but the owner should traverse it.
   a fresh heartbeat does not block a proven-absent reclaim. The proof is
   local: pid liveness is namespace-scoped, and the one-service-per-instance
   design assumes one pid namespace per host shares the data dir. A live
-  holder is still refused, and two writers are never admitted. The lock is
-  released on graceful shutdown and on handle dispose.
+  holder is still refused, and two writers are never admitted. The reclaim's
+  `heartbeat_age_ms` is the age, at the reclaim moment, of the holder's last
+  recorded heartbeat (its last write to the lock file) — telemetry that says
+  how long the lock was left behind, never the proof. The lock is released on
+  graceful shutdown and on handle dispose.
 - **Hourly rolling backup**: an hourly pass (and one at boot) copies only
   the tracked session files whose content changed since that source's
   last recorded backup into `<data_dir>/sessions/backups/` with an

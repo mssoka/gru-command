@@ -336,6 +336,15 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       return false;
     }
   };
+  const markCarried = (record: ShutdownRecord): boolean => {
+    try {
+      store.markDeferredShutdownRecordReported(record, process.pid);
+      return true;
+    } catch (error) {
+      logger.error('carried-forward shutdown record could not be marked reported', { error: String(error) });
+      return false;
+    }
+  };
   const clearCarried = (record: ShutdownRecord): boolean => {
     try {
       store.clearDeferredShutdownRecord(record);
@@ -380,9 +389,12 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
         if (decision.kind === 'report') {
           if (emit(authoritative, decision)) {
             reportedPredecessor = authoritative;
-            // Mark FIRST: the marker is the idempotence anchor, so a failed
-            // entry cleanup can never produce a second event.
-            if (markReported(authoritative)) clearCarried(snapshot);
+            // Mark BOTH the authoritative record and the carried entry first
+            // (amendments #15 X3, #13 Z2): either marker alone would survive
+            // the other's cleanup, so a failed cleanup can never re-emit.
+            const mainMarked = markReported(authoritative);
+            const entryMarked = markCarried(snapshot);
+            if (mainMarked && entryMarked) clearCarried(snapshot);
           }
         } else if (decision.kind === 'settle') {
           clearCarried(snapshot);

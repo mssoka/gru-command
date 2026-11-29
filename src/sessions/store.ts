@@ -68,12 +68,12 @@ export class ShutdownRecordOwnedError extends Error {
   constructor(
     readonly file: string,
     readonly holder: ShutdownRecord,
-    readonly writer: Pick<ShutdownRecord, 'pid' | 'startedAt'>,
+    readonly writer: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'generation'>,
   ) {
     super(
-      `shutdown record ${file} is owned by pid ${String(holder.pid)} (began ${holder.startedAt}, ` +
-        `stage ${holder.stage}); refusing to overwrite a newer shutdown's record from pid ` +
-        `${String(writer.pid)} (began ${writer.startedAt}) — the older writer stands down`,
+      `shutdown record ${file} is owned by pid ${String(holder.pid)} (generation ${String(holder.generation)}, ` +
+        `stage ${holder.stage}); refusing the older writer pid ${String(writer.pid)} ` +
+        `(generation ${String(writer.generation)}) — the older writer stands down`,
     );
     this.name = 'ShutdownRecordOwnedError';
   }
@@ -166,6 +166,10 @@ export function sameShutdownPredecessor(
  * `shutdown begin` (the pre-first-await checkpoint). */
 export const SHUTDOWN_BEGIN_STAGE = 'shutdown-begin';
 
+/** The stage name a fatal exit during ordinary operation opens its minimal
+ * record with (owner amendment #20 / Y3): no shutdown checkpoint ran. */
+export const SHUTDOWN_FATAL_EXIT_STAGE = 'fatal-exit';
+
 /** One stage a shutdown entered, and when it began. */
 export interface ShutdownStageEntry {
   readonly name: string;
@@ -212,6 +216,15 @@ export interface ShutdownRecord {
   readonly printedAt: string;
   /** When the shutdown began (the same instant, named by its own contract). */
   readonly startedAt: string;
+  /**
+   * The writer's ordering generation (owner amendment #19 / X1): a monotonic,
+   * intrinsic counter claimed under the store's cross-process coordination
+   * lock, NOT a wall-clock stamp. A new shutdown claims `onDisk + 1` inside
+   * that lock, so two processes whose shutdowns begin in the same
+   * millisecond (or after a backwards clock step) still get distinct,
+   * ordered generations. Equal generations are refused deterministically.
+   */
+  readonly generation: number;
   /** The stage the shutdown is in (the last entry of {@link stages}). */
   readonly stage: string;
   /** Every stage the shutdown entered, in order. */
@@ -531,7 +544,12 @@ export class SessionStore {
     }
     this.unlinkLockFile(lockFile);
     this.log('warn', 'stale session lock reclaimed after local owner absence', {
-      lockFile, holder_pid: holder.pid, heartbeat_age_ms: age,
+      lockFile,
+      holder_pid: holder.pid,
+      // The age, at this reclaim moment, of the holder's last recorded
+      // heartbeat (its last write to the lock file): telemetry that says how
+      // long the lock was left behind, never the proof (amendment #19 / V1).
+      heartbeat_age_ms: age,
     });
   }
 
@@ -693,23 +711,28 @@ export class SessionStore {
     // The BEGIN fact is durable FIRST: a process killed during the scan below
     // (or during pendingSnapshot before it) must still leave the shutdown it
     // began, or the next boot would read a previous record's terminal entry as
-    // if nothing had started.
-    this.shutdownRecord = {
-      version: SHUTDOWN_RECORD_VERSION,
-      phase: 'shutdown-checkpoint',
-      pid: process.pid,
-      host: hostname(),
-      bootId: this.bootId,
-      printedAt: at,
-      startedAt: at,
-      stage: SHUTDOWN_BEGIN_STAGE,
-      stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
-      terminal: null,
-      reported: null,
-      sessions: {},
-      pendingWork: input.pending,
-    };
-    this.writeShutdownRecordFile();
+    // if nothing had started. The generation is CLAIMED under the shared
+    // coordination lock (amendment #19 / X1): `onDisk + 1`, never a clock.
+    this.withShutdownRecordCoordination(() => {
+      this.shutdownRecord = {
+        version: SHUTDOWN_RECORD_VERSION,
+        phase: 'shutdown-checkpoint',
+        pid: process.pid,
+        host: hostname(),
+        bootId: this.bootId,
+        printedAt: at,
+        startedAt: at,
+        generation: this.claimShutdownRecordGeneration(),
+        stage: SHUTDOWN_BEGIN_STAGE,
+        stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: input.pending,
+      };
+      this.assertOwnsShutdownRecord(this.shutdownRecord);
+      this.writeShutdownRecord(this.shutdownRecord);
+    });
     // Then the H4 last-seen sizes (one synchronous scan) enrich the same
     // record; a scan failure is the caller's loud checkpoint failure and the
     // begin record stands.
@@ -736,21 +759,7 @@ export class SessionStore {
     const name = stage.trim();
     if (name === '') throw new Error('shutdown stage name must not be empty');
     const at = new Date().toISOString();
-    const current = this.shutdownRecord ?? {
-      version: SHUTDOWN_RECORD_VERSION,
-      phase: 'shutdown-checkpoint' as const,
-      pid: process.pid,
-      host: hostname(),
-      bootId: this.bootId,
-      printedAt: at,
-      startedAt: at,
-      stage: SHUTDOWN_BEGIN_STAGE,
-      stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
-      terminal: null,
-      reported: null,
-      sessions: {},
-      pendingWork: [] as readonly unknown[],
-    } satisfies ShutdownRecord;
+    const current = this.shutdownRecord ?? this.openFallbackShutdownRecord(at);
     this.shutdownRecord = { ...current, stage: name, stages: [...current.stages, { name, at }] };
     this.writeShutdownRecordFile();
   }
@@ -764,14 +773,44 @@ export class SessionStore {
    * an error: nothing began, and nothing is reported next boot.
    */
   finishShutdownRecord(outcome: ShutdownTerminalOutcome, reason?: string): void {
-    const current = this.shutdownRecord;
+    let current = this.shutdownRecord;
+    if (current === null) {
+      // Owner amendment #20 / Y3: an uncaught exception or unhandled rejection
+      // during ORDINARY operation happens before any shutdown checkpoint. Open
+      // a minimal record for it, so the crash is durable and the next boot can
+      // report it, instead of the claim holding only for a fatal exit during
+      // shutdown. Other outcomes with no open record mean nothing began.
+      if (outcome !== 'fatal') return;
+      const at = new Date().toISOString();
+      this.withShutdownRecordCoordination(() => {
+        this.shutdownRecord = {
+          version: SHUTDOWN_RECORD_VERSION,
+          phase: 'shutdown-checkpoint',
+          pid: process.pid,
+          host: hostname(),
+          bootId: this.bootId,
+          printedAt: at,
+          startedAt: at,
+          generation: this.claimShutdownRecordGeneration(),
+          stage: SHUTDOWN_FATAL_EXIT_STAGE,
+          stages: [{ name: SHUTDOWN_FATAL_EXIT_STAGE, at }],
+          terminal: null,
+          reported: null,
+          sessions: {},
+          pendingWork: [],
+        };
+        this.assertOwnsShutdownRecord(this.shutdownRecord);
+        this.writeShutdownRecord(this.shutdownRecord);
+      });
+      current = this.shutdownRecord;
+    }
     if (current === null) return;
     // The FIRST terminal entry is how this process actually left: a later
     // "complete" after a forced exit (only reachable through a test's
     // recording exit, since production exits immediately) never rewrites it.
     if (current.terminal !== null) return;
     const detail = reason === undefined ? '' : reason.trim().slice(0, SHUTDOWN_TERMINAL_REASON_MAX);
-    this.shutdownRecord = {
+    const next: ShutdownRecord = {
       ...current,
       terminal: {
         outcome,
@@ -780,7 +819,33 @@ export class SessionStore {
         ...(detail === '' ? {} : { reason: detail }),
       },
     };
-    this.writeShutdownRecordFile();
+    this.shutdownRecord = next;
+    try {
+      this.writeShutdownRecordFile();
+    } catch (error) {
+      // Owner amendments #19 / V1.1 and #20 / Y1: a legitimate older writer's
+      // terminal must still be recorded — its own main-record write is refused
+      // because a newer shutdown owns the file, so the terminal lands in the
+      // carried-forward index instead (which the next boot settles silently,
+      // never as an unfinished shutdown).
+      if (!(error instanceof ShutdownRecordOwnedError)) throw error;
+      try {
+        this.deferShutdownRecord(next);
+        this.log('warn', 'terminal recorded in the carried-forward index — a newer shutdown owns the main record', {
+          outcome,
+          stage: next.stage,
+          holder_pid: error.holder.pid,
+          writer_pid: next.pid,
+        });
+        return;
+      } catch (carryError) {
+        this.log('warn', 'terminal could not be recorded in the carried-forward index', {
+          outcome,
+          error: String(carryError),
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -848,6 +913,7 @@ export class SessionStore {
       typeof record['host'] !== 'string' || record['host'] === '' ||
       typeof record['bootId'] !== 'string' || record['bootId'] === '' ||
       typeof record['startedAt'] !== 'string' ||
+      !Number.isSafeInteger(record['generation']) || (record['generation'] as number) <= 0 ||
       typeof record['stage'] !== 'string' || record['stage'] === '' ||
       !validTerminal(terminal) || !validReported(reported) ||
       typeof record['sessions'] !== 'object' || record['sessions'] === null ||
@@ -867,7 +933,16 @@ export class SessionStore {
    */
   markShutdownRecordReported(
     byPid: number,
-    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'stage' | 'stages' | 'terminal'>,
+    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'generation' | 'stage' | 'stages' | 'terminal'>,
+  ): void {
+    this.withShutdownRecordCoordination(() => {
+      this.markShutdownRecordReportedWithinCoordination(byPid, expected);
+    });
+  }
+
+  private markShutdownRecordReportedWithinCoordination(
+    byPid: number,
+    expected: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'generation' | 'stage' | 'stages' | 'terminal'>,
   ): void {
     const read = this.readShutdownRecord();
     if (read.state !== 'ok') {
@@ -880,6 +955,7 @@ export class SessionStore {
     if (
       current.pid !== expected.pid ||
       current.startedAt !== expected.startedAt ||
+      current.generation !== expected.generation ||
       current.stage !== expected.stage ||
       current.stages.length !== expected.stages.length ||
       current.stages.some((entry, index) => entry.name !== expected.stages[index]?.name) ||
@@ -918,6 +994,12 @@ export class SessionStore {
    *    naming what was dropped, only when the cap is reached.
    */
   deferShutdownRecord(record: ShutdownRecord): void {
+    this.withDeferredRecordCoordination(() => {
+      this.deferShutdownRecordWithinCoordination(record);
+    });
+  }
+
+  private deferShutdownRecordWithinCoordination(record: ShutdownRecord): void {
     const existing = this.readDeferredShutdownRecords();
     const entries = existing.state === 'ok' ? [...existing.entries] : [];
     if (existing.state === 'corrupt' || existing.state === 'legacy') {
@@ -1022,6 +1104,12 @@ export class SessionStore {
    * predecessor exists or the index cannot be rewritten.
    */
   markDeferredShutdownRecordReported(record: ShutdownRecord, byPid: number): void {
+    this.withDeferredRecordCoordination(() => {
+      this.markDeferredShutdownRecordReportedWithinCoordination(record, byPid);
+    });
+  }
+
+  private markDeferredShutdownRecordReportedWithinCoordination(record: ShutdownRecord, byPid: number): void {
     const existing = this.readDeferredShutdownRecords();
     if (existing.state !== 'ok') {
       throw new Error(`carried-forward shutdown record ${this.deferredRecordFile} is not readable (${existing.state})`);
@@ -1047,6 +1135,12 @@ export class SessionStore {
 
   /** Remove ONE carried-forward entry (it was reported, or it is settled). */
   clearDeferredShutdownRecord(record: ShutdownRecord): void {
+    this.withDeferredRecordCoordination(() => {
+      this.clearDeferredShutdownRecordWithinCoordination(record);
+    });
+  }
+
+  private clearDeferredShutdownRecordWithinCoordination(record: ShutdownRecord): void {
     const existing = this.readDeferredShutdownRecords();
     if (existing.state !== 'ok') return;
     const remaining = existing.entries.filter((entry) => !sameShutdownPredecessor(entry.record, record));
@@ -1075,14 +1169,65 @@ export class SessionStore {
     renameSync(staging, this.shutdownRecordFile);
   }
 
+  /** Run a main-record observation/transition under the shared cross-process
+   * coordination lock (the same primitive the session locks use). */
+  private withShutdownRecordCoordination<T>(operation: () => T): T {
+    return withSessionLockCoordination(this.shutdownRecordFile, operation);
+  }
+
+  /** Run a carried-forward-index observation/transition under its own
+   * cross-process coordination lock (owner amendment #20 / Y2): the index is a
+   * shared read-modify-write file, so a plain read+rename can lose an entry. */
+  private withDeferredRecordCoordination<T>(operation: () => T): T {
+    return withSessionLockCoordination(this.deferredRecordFile, operation);
+  }
+
+  /** The next monotonic generation for this data dir: `onDisk + 1` (or 1 for a
+   * missing/legacy/corrupt record). Called INSIDE the coordination lock, so two
+   * writers can never claim the same generation. */
+  private claimShutdownRecordGeneration(): number {
+    const onDisk = this.readShutdownRecord();
+    return onDisk.state === 'ok' ? onDisk.record.generation + 1 : 1;
+  }
+
+  /** The minimal record a writer opens when its checkpoint never landed (the
+   * stage fallback, or a fatal exit during ordinary operation). Claimed under
+   * the coordination lock. */
+  private openFallbackShutdownRecord(at: string): ShutdownRecord {
+    return this.withShutdownRecordCoordination(() => {
+      const record: ShutdownRecord = {
+        version: SHUTDOWN_RECORD_VERSION,
+        phase: 'shutdown-checkpoint',
+        pid: process.pid,
+        host: hostname(),
+        bootId: this.bootId,
+        printedAt: at,
+        startedAt: at,
+        generation: this.claimShutdownRecordGeneration(),
+        stage: SHUTDOWN_BEGIN_STAGE,
+        stages: [{ name: SHUTDOWN_BEGIN_STAGE, at }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      };
+      this.assertOwnsShutdownRecord(record);
+      this.writeShutdownRecord(record);
+      return record;
+    });
+  }
+
   /**
-   * The main record's single-writer rule (owner amendment #15 / E1). The NEWEST
-   * shutdown owns the file: a writer whose record began at or after the record
-   * on disk may write it (taking over from an older one, which is logged), a
-   * writer whose own record is the one on disk may refresh it, and a writer
-   * whose record began EARLIER stands down with a named error. That makes it
-   * impossible for an older, still-draining process to erase a newer
-   * process's stage — the losing writer's refusal is recorded, never silent.
+   * The main record's single-writer rule (owner amendments #15 / E1 and #19 /
+   * X1). Generations are the ordering: a new shutdown CLAIMS `onDisk + 1`
+   * under the coordination lock, so two writers that begin in the same
+   * millisecond (or across a backwards clock step) still get distinct,
+   * ordered generations. The writer whose generation is the record's may
+   * refresh it; a writer with a higher generation takes the record over (the
+   * takeover is logged); a writer with an EQUAL or lower generation stands
+   * down with a named error and a recorded refusal. Equal generations are
+   * therefore refused deterministically, never resolved by whoever compares
+   * true first.
    */
   private assertOwnsShutdownRecord(record: ShutdownRecord): void {
     const onDisk = this.readShutdownRecord();
@@ -1098,33 +1243,36 @@ export class SessionStore {
     }
     const holder = onDisk.record;
     if (sameShutdownPredecessor(holder, record)) return; // this writer's own record
-    if (holder.startedAt <= record.startedAt) {
+    if (holder.generation < record.generation) {
       this.log('warn', 'shutdown record ownership taken over from an older shutdown', {
         file: this.shutdownRecordFile,
         previous_pid: holder.pid,
-        previous_started_at: holder.startedAt,
+        previous_generation: holder.generation,
         owner_pid: record.pid,
-        owner_started_at: record.startedAt,
+        owner_generation: record.generation,
       });
       return;
     }
     this.log('warn', 'shutdown record write refused — a newer shutdown owns it', {
       file: this.shutdownRecordFile,
       holder_pid: holder.pid,
-      holder_started_at: holder.startedAt,
+      holder_generation: holder.generation,
       holder_stage: holder.stage,
       writer_pid: record.pid,
-      writer_started_at: record.startedAt,
+      writer_generation: record.generation,
     });
     throw new ShutdownRecordOwnedError(this.shutdownRecordFile, holder, record);
   }
 
-  /** Write THIS process's open shutdown record (never a record it only read). */
+  /** Write THIS process's open shutdown record (never a record it only read),
+   * with the ownership check and the write under the coordination lock. */
   private writeShutdownRecordFile(): void {
     const record = this.shutdownRecord;
     if (record === null) throw new Error('no shutdown record is open to write');
-    this.assertOwnsShutdownRecord(record);
-    this.writeShutdownRecord(record);
+    this.withShutdownRecordCoordination(() => {
+      this.assertOwnsShutdownRecord(record);
+      this.writeShutdownRecord(record);
+    });
   }
 
   /**
