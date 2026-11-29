@@ -434,8 +434,18 @@ disk_budget_gb = 30
 # lanes wait in a queue while GC frees space (review lanes never wait).
 # 0 disables the floor.
 min_free_disk_gb = 10
-# "automatic": GC frees space on its own. "proposed": GC posts one FOR YOU
-# card listing each step and the space it frees; Accept runs them.
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a
+# lane cleanup has not released after 30 minutes. "proposed" opts cleanup
+# out: it frees nothing unasked (over the budget or under the floor it posts
+# one FOR YOU card listing each step and the space it frees; Accept runs
+# them), and the autopilot and Silas are offered a finished lane at once
+# (set sweep-ack = "off" under [silas.autopilot.rules] to keep the
+# autopilot from releasing it).
+# With [silas] sweep_interval_ms = 0, a lane cleanup could not release
+# reaches them at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]
@@ -477,7 +487,10 @@ sweep_interval_ms = 300000
 # re-wake on an unchanged digest; a changed digest, an event whose
 # digest is non-empty, or a passed decision recheck always wakes (an
 # empty digest never wakes on its own; a due decision recheck still
-# does). The wake prompt carries
+# does). One event is excepted: the delivery of a report-type job
+# (deliverable review, investigation or artifact) never wakes Silas,
+# because the report is for whoever commissioned it. The next sweep, or
+# a wake with another cause, reads the digest. The wake prompt carries
 # digest DELTA rows plus a pointer to GET /api/silas/digest, and the
 # static operating brief (orders, ops surface, skills) is injected
 # once per session — re-injected only when the brief hash changes,
@@ -505,18 +518,35 @@ rebrief_at = 3
 escalate_at = 4
 
 [silas.autopilot]
-# Issue #243: the unambiguous rule families executed in code, BEFORE any
-# LLM wake. `enabled` is the global kill switch (default off). Issue #443:
-# `default_mode` applies to EVERY family without an explicit entry below —
-# including families added by later releases — and defaults to `dry-run`,
-# so enabling the autopilot never enforces a family by itself.
-enabled = false
-default_mode = "dry-run"
+# Routine ops steps run in code before Silas is woken, so they cost no model turn
+# (issue #243): arming and re-arming reviews, fix directives and re-briefs,
+# PR conflict integration, registering a delivered PR, and releasing a finished
+# lane (at most three a pass). It is on by default.
+# `enabled = false` turns all of it off.
+# A rule can be set to "off" or "dry-run" under [silas.autopilot.rules].
+# A step that did not finish is not repeated on every pass: a paused release
+# waits for its FOR YOU card; a call that failed, a deferred review and a
+# failed directive wait for news from the job, or an hour.
+# An update never rewrites an existing config file. If yours says
+# `enabled = false` or `default_mode = "dry-run"`, set `enabled = true` and
+# `default_mode = "enforce"` to turn it on.
+enabled = true
+# Issue #443: the mode of every rule without its own entry below, including
+# rules added by later releases. One rule is the exception: verification-repair
+# stays off, whatever this says, until its own entry turns it on.
+default_mode = "enforce"
 
 [silas.autopilot.rules]
-# Per-family mode: "off" (records nothing, calls nothing), "dry-run"
-# (records the would-call), or "enforce" (performs exactly one call).
-# A family listed here always overrides `default_mode`.
+# Per-rule mode: "off" (records nothing, calls nothing), "dry-run" (records
+# the call it would make) or "enforce" (makes it). A rule listed here
+# overrides `default_mode`; `enabled = false` still turns it off.
+# Rules: clean-abort-service-restart, verdict-rung-directive,
+# verdict-rung-rebrief, verification-repair, pr-conflict-rebase, sweep-ack,
+# delivered-pr-register, pr-review-trigger.
+# verification-repair is off unless you turn it on: it sends a repair directive
+# for every failed verification run, including runs that fail on purpose, so
+# it stays off until it can tell them apart.
+verification-repair = "off"
 
 [provider_recovery]
 # Provider-recovery sensor (owner-approved 2026-09-28): watches EXPLICIT
@@ -681,10 +711,12 @@ max_concurrent = 1
 # Scope names whose runs are LONG, e.g. ["full", "typecheck"]: names from
 # a repo's .gru-command/worktree.toml [verify] table (lowercase
 # identifiers). While any is set AND the effective concurrency (see
-# worker_budget) is at least 2, ONE slot is reserved for runs of every
-# other scope: a long scope runs at most max_concurrent - 1 at a time,
-# and a queued short scope is admitted ahead of a waiting long one. A
-# name no repo declares simply never matches. Empty = []; at an
+# worker_budget) is at least 2, ONE slot is kept for runs of every other
+# scope while one of them is queued: a queued short scope is
+# admitted ahead of a waiting long one. With no short scope queued the
+# kept slot is lent to a long scope instead of sitting idle, so a short
+# scope that arrives later waits for the next slot to free. A name no
+# repo declares simply never matches. Empty = []; at an
 # effective concurrency of 1 nothing is reserved (the one slot cannot be
 # withheld from a whole class without starving it), so the setting is
 # inert there.
@@ -1012,18 +1044,76 @@ key.
   once, and once the disk has 10 GB free the lanes are created one at a time.
   Review lanes never wait. A floor at or above the disk's size could never be
   met: GC treats it as off and tells Gru.
-- **`reclaim_mode = "automatic"`** (default) frees the space on its own. With
-  **`"proposed"`**, GC posts one FOR YOU card listing each step and the space
-  it frees, and does nothing until you Accept. Decline changes nothing, and GC
-  asks again once its usage grows by another 10% of the budget past its usage
-  when you declined. Switching back to `"automatic"` withdraws an open card at
-  the next start.
+- **`reclaim_mode = "automatic"`** (default) frees the space on its own, and
+  releases a finished job's lane itself, about ten minutes after the job ends,
+  whether or not the disk is over its budget. Say job 12 is merged at 10:00 and
+  GC uses 8 GB of its 30: at a check from 10:10 on, GC saves what the lane
+  holds, removes it, and deletes its branch if the branch's commits are kept
+  elsewhere. It never kills a process or asks about one: a lane with a process
+  in it, a paused release, a hold or a review still running is left. Cleanup
+  goes first: the autopilot (`sweep-ack`) or Silas releases only a lane
+  cleanup has not released after 30 minutes. With
+  `[silas] sweep_interval_ms = 0`, such a lane reaches them at the next wake,
+  which may be later than that. With **`"proposed"`**, cleanup's opt-out, it
+  frees nothing unasked, and the autopilot and Silas are offered a finished
+  lane at once; to keep the autopilot from releasing it, set
+  `sweep-ack = "off"` under `[silas.autopilot.rules]`. Over the budget or
+  under the floor, GC posts one FOR YOU card listing each step and the space
+  it frees, and does nothing until you Accept. Decline changes nothing, and GC asks again once its usage
+  grows by another 10% of the budget past its usage when you declined.
+  Switching back to `"automatic"` withdraws an open card at the next start.
 
 When GC is over the budget or under the floor and nothing it can free remains
 (every lane in use, say), Gru gets one row naming GC's usage by category, the
 largest lanes and how much of the disk is not GC's. The row closes itself once
 the condition clears. `0` turns the budget or the floor off; the board's disk
-row and `GET /api/disk` still show the numbers.
+row and `GET /api/disk` still show the numbers. With both at `0` there is no
+disk limit to hold, but `"automatic"` still releases finished jobs' lanes;
+`"proposed"` is what turns that off.
+
+### Silas autopilot: on by default
+
+`[silas.autopilot]` runs Silas's routine ops steps in code before the Silas
+model is woken, so they cost no model turn
+([FLOW.md](./FLOW.md#ops-follow-through-silas-hosted-owner-ruling-2026-09-21)
+lists them). Say a heist's pull request turns green: the next pass starts its
+review, and Silas gets no turn for it.
+
+It is on and enforcing by default, with one rule off (below). To turn it down:
+
+- **All of it:** `enabled = false`.
+- **One rule:** set it to `"off"` (does nothing) or `"dry-run"` (only records
+  what it would do) under `[silas.autopilot.rules]`, for example
+  `sweep-ack = "off"`.
+- **Every rule without its own entry:** `default_mode = "dry-run"` or `"off"`.
+
+**One rule ships off.** `verification-repair` would send a repair directive for
+every failed verification run, including runs that fail on purpose, so it
+stays off until it can tell them apart. Meanwhile Silas judges each failed
+run. `default_mode` does not turn it on. To turn it on anyway, give it its own
+entry, `"enforce"` or `"dry-run"`:
+
+```toml
+[silas.autopilot.rules]
+verification-repair = "enforce"
+```
+
+**After an update.** `gru update` (`install.sh --update`) never rewrites your
+`config.toml`, and a generated file states `enabled = false` and
+`default_mode = "dry-run"`, so your instance keeps those until you change
+them. To opt in, set these two lines under `[silas.autopilot]` and restart:
+
+```toml
+[silas.autopilot]
+enabled = true
+default_mode = "enforce"
+```
+
+A file with no `[silas.autopilot]` table, or without one of those two keys,
+takes the new default for what it leaves out. That includes a file that says
+`enabled = true` and has no `default_mode`: its unlisted rules now enforce,
+all but `verification-repair`, which is off unless its own entry says
+otherwise.
 
 ### Nefario's briefing review: stage auto, 1, 2 or 3
 

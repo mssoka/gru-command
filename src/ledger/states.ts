@@ -126,6 +126,24 @@ export function isJobTerminal(status: JobStatus): status is TerminalJobStatus {
   return JOB_TERMINAL.has(status);
 }
 
+/** When a finished job's newest status change made it terminal, in epoch
+ * milliseconds; null while the job is open, or when that time cannot be read
+ * (no such record, one naming another status, or an unreadable time). Disk
+ * cleanup (#427) times a finished job's settle from it, and the Silas digest
+ * how long cleanup has had the job's lane. */
+export function jobTerminalSince(
+  ledger: {
+    listJobEventsByKinds(jobId: string, kinds: readonly string[], opts?: { limit?: number }): readonly { readonly ts: string; readonly payload: unknown }[];
+  },
+  job: { readonly id: string; readonly status: JobStatus },
+): number | null {
+  if (!isJobTerminal(job.status)) return null;
+  const event = ledger.listJobEventsByKinds(job.id, ['job.status'], { limit: 1 })[0];
+  if (event === undefined || (event.payload as { readonly to?: unknown } | null)?.to !== job.status) return null;
+  const at = Date.parse(event.ts);
+  return Number.isNaN(at) ? null : at;
+}
+
 /** Raw-string form of the predicate (parsers validating persisted values
  * use the SAME declaration instead of re-typing the terminal names). */
 export function isTerminalJobStatus(value: string): value is TerminalJobStatus {

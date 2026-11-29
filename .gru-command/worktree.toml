@@ -1958,6 +1958,74 @@ gc-release-path-red-r6 = 'set -e; root="$PWD"; base=31b3248aa8ff3b9746cea080a596
 # classifier and exit codes as the other red legs).
 gc-release-path-red-r7 = 'set -e; root="$PWD"; base=064412fe8610b9fcd6c3623a4c1d346c74bf03c9; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-release-path-red-r7.XXXXXX"); trap "rm -rf -- \"$d\"" EXIT; git archive "$base" | tar -x -C "$d"; git show HEAD:test/worktree-handoff-layouts.test.ts > "$d/test/worktree-handoff-layouts.test.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "release-path-red-r7: base=%s candidate=%s\n" "$base" "$(git rev-parse HEAD)"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; set +e; npx vitest run --reporter=default --reporter=json --outputFile.json="$d/results.json" test/worktree-handoff-layouts.test.ts -t "checkout path that stands again right after a half-removal finish"; a=$?; set -e; echo "release-path-red-r7 vitest exit=$a EXPECTED-NONZERO: the round-5 head fails this case"; if [ "$a" -eq 0 ]; then echo "FAILS-BEFORE CLAIM BROKEN: the new test passed against the round-5 head"; exit 2; fi; node "$root/tools/assert-named-red-baseline.mjs" release-path-red-r7 "$d/results.json" "lane release in a repository whose worktree inventory holds other lanes and folders GC did not create answers a checkout path that stands again right after a half-removal finish with the residue refusal, not a git failure" || exit 2; echo "EXPECTED-NONZERO: every named case REDs by assertion against the round-5 head"; exit 1'
 
+# #597 exit-settle: an ordinary turn must settle a named grace after its CLI
+# exits even when a descendant keeps stdout/stderr open (Node's `close` waits
+# for every stream), and a CLI that exits without a result must fail within the
+# same bound. `gc-597-red` overlays the FINAL claude-adapter test file and the
+# double helper on an isolated `git archive` of the base 8151ff2a and runs the
+# whole #597 describe (the `-t` filter is a substring of its title: eleven tests
+# at this head, the five acceptance cases plus the amendment-2/4/5/6/7 coverage
+# cases). Ten of the eleven RED by assertion on the base; the amendment-4
+# forced-kill case passes there because the base clears its escalation on the
+# child's close, and it guards the head's deferred-stop path instead. The
+# classifier requires the five acceptance titles and records the newer coverage
+# failures as excluded; the base-red proof for the escalation re-check is the G1
+# case. It refuses any import/setup failure as proof. The snapshot directory is
+# preserved and named in _bmad-output/gate-prep/gc-597-red.last-snapshot.txt.
+gc-597-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b; headrev=$(git rev-parse HEAD); prep=_bmad-output/gate-prep; mkdir -p "$prep"; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-red.XXXXXX"); git archive "$base" | tar -x -C "$d"; git show "$headrev":test/claude-adapter.test.ts > "$d/test/claude-adapter.test.ts"; git show "$headrev":test/helpers/claude-double.mjs > "$d/test/helpers/claude-double.mjs"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-red base=%s head=%s dir=%s\n" "$base" "$headrev" "$d" > "$prep/gc-597-red.last-snapshot.txt"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; set +e; npx vitest run --reporter=default --reporter=json --outputFile.json="$d/results.json" --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "an ordinary Claude turn settles when its CLI exits"; a=$?; set -e; echo "gc-597-red vitest exit=$a EXPECTED-NONZERO: the base holds every held-pipe case"; if [ "$a" -eq 0 ]; then echo "FAILS-BEFORE CLAIM BROKEN: the #597 cases passed against the base"; exit 2; fi; node "$root/tools/assert-named-red-baseline.mjs" gc-597 "$d/results.json" "an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) settles a replied turn within seconds of its CLI exiting while a descendant holds stdout open, exactly once" "an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) settles a replied turn within seconds of its CLI exiting while a descendant holds stderr open, exactly once" "an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) settles a replied turn within seconds of its CLI exiting while a descendant holds both pipes open, exactly once" "an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) settles a CLI stopped at the background limit whose exit leaves a descendant holding stdout open, keeping the ordinary stop notice" "an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) settles as a failure a CLI that exits with no result frame while a descendant holds stdout open" || exit 2; echo "EXPECTED-NONZERO: the ten base-red #597 cases RED; the forced-kill case passes on base by design"; exit 1'
+
+# #597 directive coverage, per accepted amendment #1: claude-directive.test.ts
+# is NOT in heavyTestPaths(), so the briefing's heavy-config command selects no
+# files and exits 1; it runs under the default config instead.
+gc-597-directive = "npx vitest run test/claude-directive.test.ts"
+
+# #597 parity/docs fix (verification-lens round-1 finding): the new top-level
+# adapter test block needs its docs/RUNTIME-PARITY.md adapter-blocks row. This
+# scope also re-runs the fast-phase verification scheduler suite that was
+# contention-red in the first full run (50 ms run clock under host load).
+gc-597-focused = "npx vitest run test/runtime-parity.test.ts test/verification-scheduler.test.ts test/suite-shape.test.ts"
+
+# #597 parity fix alone (green evidence at the exact head, separate from the
+# pre-existing load-sensitive scheduler case in gc-597-focused).
+gc-597-parity = "npx vitest run test/runtime-parity.test.ts test/suite-shape.test.ts"
+
+# #597 amendment M1 mutant proof: the FINAL adapter source with only the
+# exit-edge `drainStdio();` call removed must fail the M1 case. The archived
+# head is the candidate itself; the run never edits the lane. Exit 2 if the
+# mutant survives (the M1 test would not pin the drain), exit 1 when it REDs.
+gc-597-m1-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-m1-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -pi -e "s/^\\s*drainStdio\\(\\);\\s*$//" "$d/src/runtime/claude-adapter.ts"; if grep -qE "^[[:space:]]*drainStdio\(\);$" "$d/src/runtime/claude-adapter.ts"; then echo "MUTATION NOT APPLIED"; exit 2; fi; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-m1-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "drains a buffered reply"; a=$?; set -e; echo "gc-597-m1-mutant vitest exit=$a EXPECTED-NONZERO: without the drain the buffered reply/result are dropped"; if [ "$a" -eq 0 ]; then echo "M1 MUTANT SURVIVED: removing the drain still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the M1 case REDs when the drain is removed"; exit 1'
+
+# #597 amendment 4 E1: repeated-run proof for the deterministic forced-kill
+# stop test (the double exits 30 ms after SIGTERM, 270 ms before the 300 ms
+# SIGKILL deadline).
+gc-597-m2-repeat = 'set -e; for i in $(seq 1 10); do echo "gc-597-m2-repeat run ${i}/10"; npx vitest run --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "never reported as a forced kill"; done'
+
+# #597 amendment 5 mutant: the deferred stop with its exited-child re-check
+# removed must fail the "exited before the limit gets no stop notice" case.
+gc-597-f1-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-f1-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -0pi -e "s/\\n\\s*if \\(child\\.exitCode !== null \\|\\| child\\.signalCode !== null\\) return;//" "$d/src/runtime/claude-adapter.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-f1-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "gets no stop notice"; a=$?; set -e; echo "gc-597-f1-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "F1 MUTANT SURVIVED: removing the exited-child re-check still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the F1 case REDs when the re-check is removed"; exit 1'
+
+# #597 amendment 6 G1 mutant: the escalation's exited-child re-check removed.
+gc-597-g1-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-g1-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -0pi -e "s/\\n\\s*if \\(settled \\|\\| target\\.exitCode !== null \\|\\| target\\.signalCode !== null\\) return;//" "$d/src/runtime/claude-adapter.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-g1-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "whose exit already landed"; a=$?; set -e; echo "gc-597-g1-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "G1 MUTANT SURVIVED: removing the escalation re-check still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the G1 case REDs when the re-check is removed"; exit 1'
+
+# #597 amendment 6 G2 mutant: the post-exit data re-arm removed.
+gc-597-g2-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-g2-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -pi -e "s/ noteExitData\\(\\);//g" "$d/src/runtime/claude-adapter.ts"; if grep -q "noteExitData();" "$d/src/runtime/claude-adapter.ts"; then echo "G2 MUTATION NOT APPLIED"; exit 2; fi; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-g2-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "re-arms the settle"; a=$?; set -e; echo "gc-597-g2-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "G2 MUTANT SURVIVED: removing the re-arm still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the G2 case REDs when the re-arm is removed"; exit 1'
+
+# #597 amendment 7 R1 mutant: raising the 5 s drain cap out of reach must fail
+# the cap case (the writer re-arms the quiet grace forever).
+gc-597-cap-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-cap-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -pi -e "s/const CLAUDE_EXIT_DRAIN_CAP_MS = 5_000;/const CLAUDE_EXIT_DRAIN_CAP_MS = 600_000;/" "$d/src/runtime/claude-adapter.ts"; if grep -q "CLAUDE_EXIT_DRAIN_CAP_MS = 5_000" "$d/src/runtime/claude-adapter.ts"; then echo "CAP MUTATION NOT APPLIED"; exit 2; fi; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-cap-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "drain cap while a writer"; a=$?; set -e; echo "gc-597-cap-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "CAP MUTANT SURVIVED: raising the cap still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the cap case REDs when the cap is out of reach"; exit 1'
+
+# #597 amendment 8 mutant: the data handlers no longer stand aside during the
+# drain, so read()'s emission and take() both parse each drained chunk. The
+# M1/8 case must fail on the duplicated reply text / transcript line.
+gc-597-double-parse-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-double-parse-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -0pi -e "s/\n\s*if \(drainingStdio\) return;//g" "$d/src/runtime/claude-adapter.ts"; if grep -qF "if (drainingStdio) return;" "$d/src/runtime/claude-adapter.ts"; then echo "DOUBLE-PARSE MUTATION NOT APPLIED"; exit 2; fi; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-double-parse-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "drains a buffered reply"; a=$?; set -e; echo "gc-597-double-parse-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "DOUBLE-PARSE MUTANT SURVIVED: duplicate parsing still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the M1/8 case REDs under duplicate parsing"; exit 1'
+
+# #635 deterministic review checks: the verify-scope lint (and this repo's
+# scopes linted against its grandfather list), the PR-body evidence checks, the
+# CLIs, the head probe's description read, the Perkins admission refusal and
+# the route-B review-dispatch gate.
+gc-635-focused = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run test/verify-scope-lint.test.ts test/pr-evidence.test.ts test/test-budgets.test.ts test/suite-shape.test.ts test/prune-stale-dist.test.ts test/gitlab-mr-read.test.ts test/review-ci-evidence.test.ts test/review-source-preflight.test.ts && npx vitest run --config vitest.heavy.config.ts test/perkins-admission-preflight.test.ts test/perkins-freeze-freshhead.test.ts"
+gc-635-static = "node tools/patch-vitest-rpc-timeout.mjs && npm run lint && npm run typecheck && npm run build"
+
 # Admission-retry determinism (main-line flake, not any lane's diff): the #537
 # admission-retry case ran its retried submission as `node -e "process.exit(0)"`
 # under a 50 ms run budget, so a loaded host's interpreter start-up decided it

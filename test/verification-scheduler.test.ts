@@ -13,6 +13,7 @@ import {
   VerificationScheduler,
   groupAlive,
   pidAlive,
+  readCheckoutHead,
   verificationEnvironment,
   type VerificationLease,
   type VerificationProgress,
@@ -23,6 +24,8 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
 import { laneIsBusy } from '../src/dispatch/branch-idle.js';
+import { computeSilasDigest } from '../src/dispatch/silas-driver.js';
+import { DEFAULT_SILAS_CONFIG } from '../src/config.js';
 
 /**
  * The verification scheduler (contention fix, 2026-09-22): one global test
@@ -90,6 +93,8 @@ function makeScheduler(opts: {
   killGraceMs?: number;
   /** Issue #559 seam: the answer to "is the cancelled run's group alive?". */
   cancellationProbe?: () => boolean;
+  /** #637: the lane HEAD the stale sweep compares a queued run against. */
+  readLaneHead?: (cwd: string) => string | null;
 } = {}): Harness {
   const storageDir = join(tempDir(), 'verify');
   const records: VerificationRecord[] = [];
@@ -108,6 +113,7 @@ function makeScheduler(opts: {
     disposeGraceMs: 500,
     ...(opts.staleMaxAgeMs === undefined ? {} : { staleMaxAgeMs: opts.staleMaxAgeMs }),
     ...(opts.cancellationProbe === undefined ? {} : { cancellationProbe: opts.cancellationProbe }),
+    ...(opts.readLaneHead === undefined ? {} : { readLaneHead: opts.readLaneHead }),
   });
   return { scheduler, records, storageDir };
 }
@@ -902,7 +908,7 @@ describe('verification scheduler — global budget', () => {
     scheduler.release(held);
   });
 
-  it('a second long scope waits while a long holder occupies the only reserved slot at max_concurrent 2', async () => {
+  it('a second long scope takes the idle reserved slot beside a long holder at max_concurrent 2 (#637 ruling)', async () => {
     const { scheduler } = makeScheduler({
       maxConcurrent: 2,
       workerBudget: 8,
@@ -910,53 +916,44 @@ describe('verification scheduler — global budget', () => {
     });
     scheduler.start();
     const held = await scheduler.acquire(spec('job-full'));
-    const settled: Promise<SettledLease> = scheduler.acquire(scopedSpec('job-typecheck', 'typecheck')).then(
-      (lease): SettledLease => ({ lease }),
-      (error: unknown): SettledLease => ({ error }),
-    );
-    await flush();
-    // The long class owns `max_concurrent - 1` = 1 slot: the second long waits
-    // even though a slot is physically free.
-    expect(scheduler.queuedCount()).toBe(1);
-    expect(scheduler.activeCount()).toBe(1);
+    // No short scope is queued, so the reserved slot is lent instead of idling
+    // (owner ruling 2026-11-29, #637): the second long runs at once.
+    const second = await scheduler.acquire(scopedSpec('job-typecheck', 'typecheck'));
+    expect(second).toMatchObject({ jobId: 'job-typecheck' });
+    expect(scheduler.activeCount()).toBe(2);
+    expect(scheduler.queuedCount()).toBe(0);
+    scheduler.release(second);
     scheduler.release(held);
-    const result = await settled;
-    expect(result.error).toBeUndefined();
-    expect(result.lease).toMatchObject({ jobId: 'job-typecheck' });
-    if (result.lease !== undefined) scheduler.release(result.lease);
   });
 
-  it('a long scope never takes the slot a short scope holds at max_concurrent 2 (short-only reservation)', async () => {
+  it('a long scope takes the idle reserved slot beside a short holder, and a later short waits for the next free slot (#637 ruling)', async () => {
     const { scheduler } = makeScheduler({ maxConcurrent: 2, workerBudget: 8, longScopes: ['full'] });
     scheduler.start();
     const shortA = await scheduler.acquire(scopedSpec('job-short-a', 'focused'));
-    const settled: Promise<SettledLease> = scheduler.acquire(spec('job-long')).then(
+    // Before the ruling the long waited here while the free slot sat idle.
+    const long = await scheduler.acquire(spec('job-long'));
+    expect(scheduler.activeCount()).toBe(2);
+    expect(scheduler.queuedCount()).toBe(0);
+    // The cost the ruling accepts: a short arriving now waits for a slot.
+    const settled: Promise<SettledLease> = scheduler.acquire(scopedSpec('job-short-b', 'static')).then(
       (lease): SettledLease => ({ lease }),
       (error: unknown): SettledLease => ({ error }),
     );
     await flush();
     expect(scheduler.queuedCount()).toBe(1);
-    expect(scheduler.activeCount()).toBe(1);
-    // The free slot is the short class's: another short scope takes it.
-    const shortB = await scheduler.acquire(scopedSpec('job-short-b', 'static'));
-    expect(scheduler.activeCount()).toBe(2);
-    expect(scheduler.queuedCount()).toBe(1);
     scheduler.release(shortA);
-    await flush();
-    // One short holder still occupies a slot: the long's cap is 1, so it waits.
-    expect(scheduler.queuedCount()).toBe(1);
-    expect(scheduler.activeCount()).toBe(1);
-    scheduler.release(shortB);
     const result = await settled;
     expect(result.error).toBeUndefined();
-    expect(result.lease).toMatchObject({ jobId: 'job-long' });
+    expect(result.lease).toMatchObject({ jobId: 'job-short-b' });
     if (result.lease !== undefined) scheduler.release(result.lease);
+    scheduler.release(long);
   });
 
-  it('admits a queued long scope once a draining short backlog empties (deferral, never a permanent block)', async () => {
-    // The mirror of the red case: a short backlog that keeps the reserved slot
-    // busy defers the long scope, and the moment no short run is left the long
-    // is admitted instead of waiting out its derived deadline.
+  it('a queued short beats a queued long for a freed slot, and the long takes the next one once no short is queued', async () => {
+    // The reservation still holds where it matters: while a short scope waits,
+    // a freed slot goes to it and never to the long ahead of it. Once no short
+    // is queued, the long takes the next free slot beside the remaining short
+    // holder instead of waiting for the box to empty (#637 ruling).
     const { scheduler } = makeScheduler({ maxConcurrent: 2, workerBudget: 8, longScopes: ['full'] });
     scheduler.start();
     const shortA = await scheduler.acquire(scopedSpec('job-short-a', 'focused'));
@@ -979,33 +976,26 @@ describe('verification scheduler — global budget', () => {
     );
     await flush();
     expect(scheduler.queuedCount()).toBe(3);
-    // The backlog drains through the reserved slot one run at a time: each
-    // release hands the slot to the next queued short, and the long stays
-    // queued while any short run holds a slot.
     scheduler.release(shortA);
     await flush();
-    // The free slot went to the queued short, not to the long: the long waits
-    // while a short run holds the slot it would need.
+    // The free slot went to the queued short, not to the long ahead of it.
     expect(longGranted).toBe(false);
     expect(scheduler.queuedCount()).toBe(2);
-    expect(scheduler.activeCount()).toBe(2);
     const grantedC = await shortC;
     expect(grantedC.error).toBeUndefined();
     scheduler.release(shortB);
     await flush();
-    expect(scheduler.queuedCount()).toBe(1);
+    expect(longGranted).toBe(false);
     const grantedD = await shortD;
     expect(grantedD.error).toBeUndefined();
     if (grantedC.lease !== undefined) scheduler.release(grantedC.lease);
-    await flush();
-    // One short holder still occupies a slot: the long's cap of 1 is full.
-    expect(scheduler.queuedCount()).toBe(1);
-    if (grantedD.lease !== undefined) scheduler.release(grantedD.lease);
-    // The backlog is empty: the long is granted at once, never blocked.
+    // No short is queued any more: the long takes the slot beside D at once.
     const result = await settled;
     expect(result.error).toBeUndefined();
     expect(result.lease).toMatchObject({ jobId: 'job-long' });
+    expect(scheduler.activeCount()).toBe(2);
     expect(scheduler.queuedCount()).toBe(0);
+    if (grantedD.lease !== undefined) scheduler.release(grantedD.lease);
     if (result.lease !== undefined) scheduler.release(result.lease);
   });
 
@@ -1029,21 +1019,145 @@ describe('verification scheduler — global budget', () => {
     expect(shortFrames[0]).toMatchObject({ type: 'queued', position: 2 });
     scheduler.release(shortA);
     await flush();
-    // The order-preserving skip: the short behind the long is granted, the
-    // long keeps waiting for its own cap.
+    // The order-preserving skip: the short behind the long is granted while
+    // the reserved slot is still a queued short's.
     expect(scheduler.queuedCount()).toBe(1);
     expect(scheduler.activeCount()).toBe(2);
     const grantedShort = await shortC;
     expect(grantedShort.error).toBeUndefined();
     expect(grantedShort.lease).toMatchObject({ jobId: 'job-short-c' });
     scheduler.release(shortB);
-    await flush();
-    expect(scheduler.queuedCount()).toBe(1);
-    if (grantedShort.lease !== undefined) scheduler.release(grantedShort.lease);
+    // No short is queued now: the long takes the freed slot beside C (#637 ruling).
     const grantedLong = await long;
     expect(grantedLong.error).toBeUndefined();
     expect(grantedLong.lease).toMatchObject({ jobId: 'job-long' });
+    expect(scheduler.activeCount()).toBe(2);
+    if (grantedShort.lease !== undefined) scheduler.release(grantedShort.lease);
     if (grantedLong.lease !== undefined) scheduler.release(grantedLong.lease);
+  });
+
+  it('cancels a queued run whose lane moved past the head it was requested for, before it spawns (#637)', async () => {
+    const requested = 'a'.repeat(40);
+    const heads = new Map<string, string | null>([[process.cwd(), requested]]);
+    const reads: string[] = [];
+    const { scheduler, records } = makeScheduler({
+      maxConcurrent: 1,
+      sweepIntervalMs: 2_000_000,
+      readLaneHead: (cwd) => { reads.push(cwd); return heads.get(cwd) ?? null; },
+    });
+    scheduler.start();
+    const held = await scheduler.acquire(spec('job-holder'));
+    const stale = scheduler.submit(headedSpec('job-lane', requested, undefined, 'req-stale'))
+      .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+    // A run that names no head (`head: null`) is never judged by the sweep.
+    const unheaded = scheduler.submit({ ...spec('job-unheaded'), head: null, requestId: 'req-unheaded' })
+      .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+    await flush();
+    expect(scheduler.queuedCount()).toBe(2);
+    // The lane still sits at the requested head, or its HEAD cannot be read: nothing is superseded.
+    expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+    // One HEAD read per checkout per pass (the head-less run is never read for).
+    expect(reads).toHaveLength(1);
+    heads.set(process.cwd(), null);
+    expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+    expect(reads).toHaveLength(2);
+    expect(scheduler.queuedCount()).toBe(2);
+    // The lane moved on: the run queued for the old head is cancelled before any spawn.
+    heads.set(process.cwd(), 'c'.repeat(40));
+    const superseded = scheduler.supersedeStaleWaiters();
+    expect(superseded).toHaveLength(1);
+    const result = await stale;
+    expect('error' in result ? (result.error as Error).name : 'outcome').toBe('VerificationCancelledError');
+    expect('error' in result ? (result.error as Error).message : '').toContain('head superseded: queued for aaaaaaaaaaaa, the lane is now at cccccccccccc');
+    const cancelled = records.filter((record) => record.kind === 'verification.cancelled');
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]).toMatchObject({ jobId: 'job-lane', payload: { run_id: superseded[0], started: false, process_group_gone: true, by: 'gru-command', head: requested } });
+    expect(records.some((record) => record.kind === 'verification.started' && record.payload['run_id'] === superseded[0])).toBe(false);
+    // A typed, retryable admission failure — never evidence about the suite.
+    expect(scheduler.attemptStatus({ requestId: 'req-stale' })).toMatchObject({ state: 'admission-failed', started: false, error: { code: 'verification_cancelled' } });
+    expect(reads).toEqual([process.cwd(), process.cwd(), process.cwd()]);
+    expect(scheduler.queuedCount()).toBe(1);
+    scheduler.release(held);
+    const ran = await unheaded;
+    expect('outcome' in ran ? ran.outcome.ok : ran.error).toBe(true);
+    // Settled runs are not judged again.
+    expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+  });
+
+  it('the stale sweep supersedes queued runs on its own, judges only full heads, and reads a real checkout (#637)', async () => {
+    const repo = makeFixtureRepo('verify-scheduler-head');
+    repos.push(repo);
+    const head = readCheckoutHead(repo.path);
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(readCheckoutHead(tempDir())).toBeNull();
+    let laneHead: string | null = 'a'.repeat(40);
+    const { scheduler, records } = makeScheduler({ maxConcurrent: 1, sweepIntervalMs: 20, readLaneHead: () => laneHead });
+    scheduler.start();
+    try {
+      const held = await scheduler.acquire(spec('job-holder'));
+      const full = scheduler.submit(headedSpec('job-full-head', 'a'.repeat(40), undefined, 'req-full'))
+        .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+      // An abbreviated head is never compared: it would read as moved on every sweep.
+      const short = scheduler.submit(headedSpec('job-short-head', 'aaaaaaa', undefined, 'req-short'))
+        .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+      await flush();
+      expect(scheduler.queuedCount()).toBe(2);
+      laneHead = 'c'.repeat(40);
+      // No direct call: the sweep timer runs it.
+      await waitFor(() => records.some((record) => record.kind === 'verification.cancelled'));
+      expect('error' in (await full)).toBe(true);
+      expect(records.filter((record) => record.kind === 'verification.cancelled').map((record) => record.jobId)).toEqual(['job-full-head']);
+      expect(scheduler.queuedCount()).toBe(1);
+      scheduler.release(held);
+      await short;
+    } finally { await scheduler.dispose(); }
+  });
+
+  it('instance 3 (#637): a queued run for a superseded head stops withholding the lane\'s revision continuation, with no restart', async () => {
+    const db = new LedgerDb(tempDir());
+    try {
+      const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+      const jobId = 'gc-card-withdrawal';
+      ledger.addJob({ id: jobId, repo: 'r', title: 't', briefing: 'Goal: withdraw a card.' });
+      ledger.setJobStatus(jobId, 'working');
+      const requested = '0'.repeat(39) + 'b'; // the head the full run was queued for
+      const delivered = 'b4e7edd6'.padEnd(40, '0'); // the head the lane delivered since
+      ledger.appendCustomEvent({ kind: 'job.delivered', jobId, payload: { sha: delivered } });
+      ledger.setJobPr(jobId, 'https://github.com/acme/fixture/pull/631');
+      ledger.setJobStatus(jobId, 'in-review');
+      expect(ledger.addJobAmendment({ jobId, body: 'Pin the withdrawal race.', supersedes: [], approval: { by: 'gru', reference: 'j-1432' },
+        expectedContractSha256: ledger.effectiveContract(jobId)!.contractSha256, effect: 'material' }).status).toBe('accepted');
+      let laneHead = requested;
+      const records: VerificationRecord[] = [];
+      const scheduler = new VerificationScheduler({
+        storageDir: join(tempDir(), 'verify'),
+        limits: { maxConcurrent: 1, workerBudget: 4, lockWaitTimeoutMs: 5_000, runTimeoutMs: 20_000 },
+        record: (record) => { records.push(record); ledger.appendCustomEvent({ kind: record.kind, jobId: record.jobId, payload: record.payload }); },
+        sweepIntervalMs: 2_000_000,
+        readLaneHead: () => laneHead,
+      });
+      scheduler.start();
+      try {
+        const digest = () => computeSilasDigest({ ledger, blockersForRound: async () => ({ blockers: [], note: null }), config: DEFAULT_SILAS_CONFIG, trigger: 'sweep' });
+        const busy = await scheduler.acquire(spec('job-other'));
+        const queued = scheduler.submit(headedSpec(jobId, requested, undefined, 'gc-card-withdrawal-full-final'))
+          .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+        await flush();
+        // The queued, never-started run owns the lane: the continuation is withheld.
+        expect(ledger.hasUnsettledVerificationRun(jobId)).toBe(true);
+        expect((await digest()).revisionContinuations).toEqual([]);
+        laneHead = delivered;
+        expect(scheduler.supersedeStaleWaiters()).toHaveLength(1);
+        expect('error' in (await queued)).toBe(true);
+        // The run settled before it ever spawned, and the continuation is owed now.
+        expect(records.map((record) => record.kind)).toEqual(['verification.requested', 'verification.cancelled']);
+        expect(ledger.hasUnsettledVerificationRun(jobId)).toBe(false);
+        expect((await digest()).revisionContinuations).toEqual([
+          { jobId, repo: 'r', requiredRevision: 1, deliveredRevision: 0, pendingVersions: [1] },
+        ]);
+        scheduler.release(busy);
+      } finally { await scheduler.dispose(); }
+    } finally { db.close(); }
   });
 
   it('admits a long scope at max_concurrent 1: the reservation is inert and never a permanent zero-slot class', async () => {
@@ -1096,26 +1210,27 @@ describe('verification scheduler — global budget', () => {
     // queue index — a client's queue reading keeps its meaning.
     const { scheduler } = makeScheduler({ maxConcurrent: 2, workerBudget: 8, longScopes: ['full'] });
     scheduler.start();
-    const short = await scheduler.acquire(scopedSpec('job-short', 'focused'));
+    const shortA = await scheduler.acquire(scopedSpec('job-short-a', 'focused'));
+    const shortB = await scheduler.acquire(scopedSpec('job-short-b', 'focused'));
     const frames: VerificationProgress[] = [];
     const settled: Promise<SettledLease> = scheduler.acquire(spec('job-long'), (frame) => { frames.push(frame); }).then(
       (lease): SettledLease => ({ lease }),
       (error: unknown): SettledLease => ({ error }),
     );
     await flush();
-    expect(frames[0]).toMatchObject({ type: 'queued', position: 1, active: 1, limit: 2 });
-    scheduler.release(short);
+    expect(frames[0]).toMatchObject({ type: 'queued', position: 1, active: 2, limit: 2 });
+    scheduler.release(shortA);
     const result = await settled;
     expect(result.error).toBeUndefined();
     if (result.lease !== undefined) scheduler.release(result.lease);
+    scheduler.release(shortB);
   });
 
-  it('re-derives a long scope\'s wait past a short claim that took the free slot (the fast path re-arms waiters)', async () => {
-    // Timeline in fake milliseconds: the short holder A bounds the queue at
-    // 600 s. A SECOND short scope claims the free slot at 500 s (a fast-path
-    // claim, not a pump grant), so its own bound is 1 100 s. Without the
-    // re-arm at that claim the long scope's deadline would still be 600 s and
-    // it would be failed at it; with it the wait is re-derived to 1 100 s.
+  it('a long scope queued behind two short holders keeps its derived wait and takes the first freed slot (#637 ruling)', async () => {
+    // Timeline in fake milliseconds: two short holders bound the queue at
+    // 600 s. The long waits past the 60 s lock-wait floor without being failed
+    // there, and the moment one short releases (no short queued) the long is
+    // granted the freed slot beside the other — never idling until both end.
     vi.useFakeTimers();
     try {
       const { scheduler, records } = makeScheduler({
@@ -1128,6 +1243,7 @@ describe('verification scheduler — global budget', () => {
       });
       scheduler.start();
       const shortA = await scheduler.acquire(scopedSpec('job-short-a', 'focused'));
+      const shortB = await scheduler.acquire(scopedSpec('job-short-b', 'focused'));
       const settled: Promise<SettledLease> = scheduler.acquire(spec('job-long')).then(
         (lease): SettledLease => ({ lease }),
         (error: unknown): SettledLease => ({ error }),
@@ -1135,20 +1251,15 @@ describe('verification scheduler — global budget', () => {
       await flush();
       expect(scheduler.queuedCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(500_000);
-      const shortB = await scheduler.acquire(scopedSpec('job-short-b', 'focused'));
-      expect(scheduler.activeCount()).toBe(2);
-      // Past the deadline the queue had before B's claim, inside B's bound.
-      await vi.advanceTimersByTimeAsync(200_000);
       expect(scheduler.queuedCount()).toBe(1);
       expect(records.some((record) => record.kind === 'verification.lock-timeout')).toBe(false);
       scheduler.release(shortA);
-      await flush();
-      expect(scheduler.queuedCount()).toBe(1); // B still holds a slot: the long's cap is 1
-      scheduler.release(shortB);
       const result = await settled;
       expect(result.error).toBeUndefined();
       expect(result.lease).toMatchObject({ jobId: 'job-long' });
+      expect(scheduler.activeCount()).toBe(2);
       if (result.lease !== undefined) scheduler.release(result.lease);
+      scheduler.release(shortB);
     } finally {
       vi.useRealTimers();
     }

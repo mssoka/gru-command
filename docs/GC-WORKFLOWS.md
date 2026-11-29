@@ -67,11 +67,28 @@ this is routing compatibility, not an external BMAD dependency.
   all four; a risk raised during review adds its lenses on the same head),
   reasoned fixes, verification and ordinary PR handoff.
 - Planning and review helper entrypoints are also independently resolvable.
+- Since `gru-command-workflows@7`, the hand-off (`skills/gc-build/present.md`)
+  takes the CI result on the exact final head as the full check wherever the code
+  host reports CI checks for the PR or MR head, with no local full-suite run on
+  top; with no CI, the repository's full checks still run locally. The
+  verification lens and the claims check accept that recorded CI result as
+  evidence for the suite it ran (#641). This is the default for every repository.
+  One that needs its local full run (when its CI does not run the whole suite,
+  say) opts out with `[gate] full = "local"` in `.gru-command/worktree.toml`
+  ([WORKTREES.md](WORKTREES.md#1-bootstrap-manifest-18a)): the hand-off then
+  requires the declared full verification scope locally even where CI runs, and
+  the verification lens counts a missing local run as a gap.
 - Since `gru-command-workflows@5`, `skills/gc-build/review.md` sends a failed
   blind report that was delivered or dismissed to the coverage release
   (`POST /api/dispatch/jobs/<job>/blind-coverage/release`, #513, documented in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md)) instead of waiting for it to be parked
   or binned, and names the readback field a worker reads (`qualifying: true`).
+- Since `gru-command-workflows@6`, the acceptance lens in
+  `skills/briefing-review/lenses.md` cites two codes from Gru's briefing canon
+  (#639): `mechanism-unnamed` (a universal or absence-shaped criterion that
+  names no mechanism making it true, nor a test that fails without it) and
+  `wrong-rule-passes` (a check that would still pass with an adjacent
+  predicate or a stale copy).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

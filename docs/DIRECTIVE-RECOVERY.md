@@ -140,6 +140,35 @@ retired row is a `retire_conflict`. Retirement resolves the request's
 the request is still active: an open, waiting **or** suspended recovery debt
 keeps the card as the pointer back to that debt.
 
+### What fences a job (#637)
+
+`GET /api/dispatch/jobs/<id>/fences` (bearer-authenticated) lists the fences
+the service's own refusal readers report for the job, oldest first within each
+kind, each with `kind`, `subject`, `since`, `age_ms` (null for in-process
+fences, which keep no start time), `detail` and `release` (what releases it).
+It changes nothing, except that a stale fence the read proves expired is
+released on the way and its release recorded (a
+`supervision.producer-fence-released` event, or a retained handle's
+`silas.directive-producer-ceased` receipt):
+
+- `verification-run`: an unsettled verification run, queued or running, with
+  its scope and head. A queued run whose lane has moved past the head it was
+  queued for is cancelled before it spawns (`verification.cancelled`,
+  `by: "gru-command"`), so it leaves this list on the scheduler's next sweep.
+- `directive`: a live directive request with its tagged producer fences
+  (`[live]` or `[unknown]` custody).
+- `rebrief`, `recovery-hold`, `admission` (an in-process producer between
+  reservation and registration), `producer` (an open worker turn, a
+  non-terminal child worker or a live review round), `queued-turn` (a worker
+  turn waiting for a pacing slot), `supervised-producer` and
+  `cleanup-custody` (a retained handle still proving cessation).
+- `unreadable`: a source that could not be read; the other kinds still
+  answer.
+
+A `/recover` refusal on producer fences (`409 recovery_refused`,
+"actual producer cessation is not proven") now carries the `blockers` list
+that decided it; other refusals name their reason in `detail`.
+
 ### Refusals (all leave the record byte-identical)
 
 | HTTP | error | Meaning / next step |
@@ -1299,7 +1328,19 @@ Successor decisions additionally require **separate current-authority**
 `expected_work_revision` and `expected_contract_sha256` expectations,
 read from `current_approved_authority`. These are not the predecessor's
 accepted revision/hash. Owner amendment acceptance advances the control
-epoch and refuses old queued/in-flight continuation. An exact old request
+epoch and refuses an old queued request and a crash continuation. A turn
+this service is running right now (natively admitted, still held by its
+own `directive <request>` admission) absorbs purely additive amendments
+instead (#632): its tool fence and its completion pass when only accepted
+amendments with no `supersedes` entry advanced the epoch, the first of them
+amending exactly the contract the turn was accepted with. Its delivery
+carries the revision it was accepted at, and a material amendment it did not
+carry stays pending for the one revision continuation. The turn is not told
+mid-way: it finishes (and may commit and push) the work it was accepted for,
+and only the revision gate holds review until the continuation delivers. A
+retraction or replacement, any other control change, a report lane, a turn
+not yet natively admitted and a restart's reconcile of an earlier
+completion all keep the strict rule. An exact old request
 may nevertheless be retired with a distinctly named fresh successor on
 its still-approved live lane when **only approved amendments** account
 for its epoch mismatch, producer cessation is proven, and the new current
