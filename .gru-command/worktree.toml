@@ -1976,3 +1976,12 @@ gc-stall-job-read-migrations = "node tools/patch-vitest-rpc-timeout.mjs && npx v
 # the host is contended (the literal `full` scope still runs the whole chain).
 gc-stall-job-read-gate-fast = "npm run lint && npm run typecheck && npm run build && npm run test:backend"
 gc-stall-job-read-gate-tail = "node tools/patch-vitest-rpc-timeout.mjs && npm run test:backend:heavy && npm run test:web"
+
+# `npm test`'s heavy phase (46 files) and web phase, split into windows that fit
+# one verification budget each on a contended host. Together they cover every
+# heavy file exactly once (`gc-stall-job-read-heavy` above is the watchdog file
+# alone, the one the briefing names).
+gc-stall-job-read-heavy-1 = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/admission-retry-service.test.ts test/bob-state-service.test.ts test/cleanup-repair.test.ts test/creation-continuation.test.ts test/intake-approval-packaged.test.ts test/lan-phone-raw-client.test.ts test/lane-lifecycle.test.ts test/lessons-dream-service.test.ts test/restart-recovery-progress.test.ts test/review-git-environment.test.ts test/review-supersession.test.ts test/service-port-guard.test.ts test/thread-capture-real.test.ts test/verification-server.test.ts test/wizard-interactive.test.ts test/worktrees-server.test.ts"
+gc-stall-job-read-heavy-2 = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/branch-idle-guard.test.ts test/config-env-service.test.ts test/directive-own-run-fence.test.ts test/dispatch-e2e.test.ts test/fix-directive.test.ts test/install-one-line.test.ts test/listener-probe.test.ts test/onboarding-real-service.test.ts test/prebootstrap-patch.test.ts test/property-repair-ci.test.ts test/shutdown.test.ts test/uploads-dir.test.ts test/wake-e2e.test.ts test/wizard-register.test.ts test/worktree-manager.test.ts"
+gc-stall-job-read-heavy-3 = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/canceled-request-closeout.test.ts test/claude-adapter.test.ts test/creation-continuation-custody.test.ts test/disk-budget.test.ts test/gc-bootstrap-retirement.test.ts test/ghost-agent-boot.test.ts test/install.test.ts test/loop-stall-watchdog.test.ts test/onboarding-proof.test.ts test/pr-media-camera.test.ts test/property-real-tool-campaign.test.ts test/rehearsal.test.ts test/review-owner-cessation.test.ts test/wizard.test.ts test/workflow-runtime-packaged.test.ts"
+gc-stall-job-read-web = "npm run test -w web"
