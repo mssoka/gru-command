@@ -58,6 +58,27 @@ export class LockUnreadableError extends Error {
   }
 }
 
+/**
+ * The main shutdown record already belongs to a NEWER shutdown (owner
+ * amendment #15 / E1): exactly one writer owns it at a time, and an older
+ * draining process stands down rather than erase the newer process's stage.
+ * The message names the holder; the stand-down is also logged by the store.
+ */
+export class ShutdownRecordOwnedError extends Error {
+  constructor(
+    readonly file: string,
+    readonly holder: ShutdownRecord,
+    readonly writer: Pick<ShutdownRecord, 'pid' | 'startedAt'>,
+  ) {
+    super(
+      `shutdown record ${file} is owned by pid ${String(holder.pid)} (began ${holder.startedAt}, ` +
+        `stage ${holder.stage}); refusing to overwrite a newer shutdown's record from pid ` +
+        `${String(writer.pid)} (began ${writer.startedAt}) — the older writer stands down`,
+    );
+    this.name = 'ShutdownRecordOwnedError';
+  }
+}
+
 export interface GrowthFinding {
   readonly file: string;
   readonly kind: 'grew' | 'shrunk' | 'deleted';
@@ -1054,10 +1075,55 @@ export class SessionStore {
     renameSync(staging, this.shutdownRecordFile);
   }
 
+  /**
+   * The main record's single-writer rule (owner amendment #15 / E1). The NEWEST
+   * shutdown owns the file: a writer whose record began at or after the record
+   * on disk may write it (taking over from an older one, which is logged), a
+   * writer whose own record is the one on disk may refresh it, and a writer
+   * whose record began EARLIER stands down with a named error. That makes it
+   * impossible for an older, still-draining process to erase a newer
+   * process's stage — the losing writer's refusal is recorded, never silent.
+   */
+  private assertOwnsShutdownRecord(record: ShutdownRecord): void {
+    const onDisk = this.readShutdownRecord();
+    if (onDisk.state === 'missing') return;
+    if (onDisk.state !== 'ok') {
+      // No readable owner evidence (an earlier release's record or a corrupt
+      // one): take it over and say so.
+      this.log('warn', 'shutdown record has no readable owner — replacing it', {
+        file: this.shutdownRecordFile,
+        state: onDisk.state,
+      });
+      return;
+    }
+    const holder = onDisk.record;
+    if (sameShutdownPredecessor(holder, record)) return; // this writer's own record
+    if (holder.startedAt <= record.startedAt) {
+      this.log('warn', 'shutdown record ownership taken over from an older shutdown', {
+        file: this.shutdownRecordFile,
+        previous_pid: holder.pid,
+        previous_started_at: holder.startedAt,
+        owner_pid: record.pid,
+        owner_started_at: record.startedAt,
+      });
+      return;
+    }
+    this.log('warn', 'shutdown record write refused — a newer shutdown owns it', {
+      file: this.shutdownRecordFile,
+      holder_pid: holder.pid,
+      holder_started_at: holder.startedAt,
+      holder_stage: holder.stage,
+      writer_pid: record.pid,
+      writer_started_at: record.startedAt,
+    });
+    throw new ShutdownRecordOwnedError(this.shutdownRecordFile, holder, record);
+  }
+
   /** Write THIS process's open shutdown record (never a record it only read). */
   private writeShutdownRecordFile(): void {
     const record = this.shutdownRecord;
     if (record === null) throw new Error('no shutdown record is open to write');
+    this.assertOwnsShutdownRecord(record);
     this.writeShutdownRecord(record);
   }
 

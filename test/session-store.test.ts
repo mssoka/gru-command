@@ -5,7 +5,7 @@ import { join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { LockBusyError, LockUnreadableError, SessionStore } from '../src/sessions/store.js';
+import { LockBusyError, LockUnreadableError, SessionStore, ShutdownRecordOwnedError } from '../src/sessions/store.js';
 import { SessionLockCoordinationError, withSessionLockCoordination } from '../src/sessions/lock-coordination.js';
 
 const cleanupDirs: string[] = [];
@@ -522,6 +522,42 @@ describe('SessionStore', () => {
     } finally {
       probe.mockRestore();
       store.dispose();
+    }
+  });
+
+  it('the newest shutdown owns the main record; an older draining writer stands down and is recorded (amendment #15)', () => {
+    const dataDir = tmpDataDir();
+    vi.useFakeTimers();
+    try {
+      const refusals: string[] = [];
+      vi.setSystemTime(new Date('2026-11-29T10:00:00.000Z'));
+      const older = new SessionStore(dataDir, {
+        log: (level, msg) => {
+          if (level === 'warn') refusals.push(msg);
+        },
+      });
+      older.writeShutdownCheckpoint({ pending: [] });
+      older.recordShutdownStage('chat');
+      vi.setSystemTime(new Date('2026-11-29T10:00:01.000Z'));
+      const newer = new SessionStore(dataDir, { log: () => {} });
+      newer.writeShutdownCheckpoint({ pending: [] });
+      newer.recordShutdownStage('wave');
+      const recordPath = join(older.sessionsDir, 'store-shutdown-checkpoint.json');
+      const read = (): { stage: string; startedAt: string } =>
+        JSON.parse(readFileSync(recordPath, 'utf-8')) as { stage: string; startedAt: string };
+      // The newer shutdown took the record over.
+      expect(read().stage).toBe('wave');
+      expect(read().startedAt).toBe('2026-11-29T10:00:01.000Z');
+      // The older, still-draining writer stands down: refused by name, and the
+      // refusal is recorded (never silent). The newer stage survives.
+      expect(() => older.recordShutdownStage('pipeline')).toThrow(ShutdownRecordOwnedError);
+      expect(refusals).toContain('shutdown record write refused — a newer shutdown owns it');
+      expect(read().stage).toBe('wave');
+      expect(read().startedAt).toBe('2026-11-29T10:00:01.000Z');
+      older.dispose();
+      newer.dispose();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

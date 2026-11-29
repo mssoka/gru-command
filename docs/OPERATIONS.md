@@ -249,7 +249,10 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   unmarked predecessor before its checkpoint replaces the record, so it is lost
   only if that re-report also fails. A `complete` or `failed` terminal entry
   is a decision: that shutdown reached its own end and its own log line (or the
-  crash line) is the record; it is never re-reported here.
+  crash line) is the record; it is never re-reported here. Exactly one writer
+  owns the file at a time: the NEWEST shutdown may take it over (the takeover
+  is logged) and an older, still-draining writer's next write is refused by
+  name and logged, so a predecessor can never erase a newer process's stage.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.
