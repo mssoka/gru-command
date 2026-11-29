@@ -1579,7 +1579,11 @@ describe('chat server (real sockets, stub Gru)', () => {
       // End state 2c: the APPLIED spacing follows the gate and its cap
       // deterministically (fake clock): base 2 ms doubles to 4, capped at 3.
       let spacingCalls = 0;
+      const spacingWaits: unknown[] = [];
       const spaced = createChatServer({
+        log: (_level, msg, fields) => {
+          if (msg === 'gru warmup failed — the service retries on its own') spacingWaits.push(fields?.['next_attempt_in_ms']);
+        },
         config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
         frameLog: ChatFrameLog.load(chatDir),
         pointer: new GruSessionPointer(chatDir, () => {}),
@@ -1603,6 +1607,9 @@ describe('chat server (real sockets, stub Gru)', () => {
       expect(spacingCalls).toBe(2); // the second applied wait is the 3 ms cap
       await vi.advanceTimersByTimeAsync(1);
       expect(spacingCalls).toBe(3);
+      // Each wait it chose is the gate's own, so no retry wakes early only to
+      // be turned away. (The clock is faked, so the values are exact.)
+      expect(spacingWaits).toEqual([2, 3]);
       await spaced.dispose();
 
       // End state 2b: the applied timer is CLAMPED to the gate's cap.

@@ -466,6 +466,7 @@ describe('SessionStore', () => {
     const store = new SessionStore(dataDir, { log: () => {} });
     const recordPath = join(store.sessionsDir, 'store-shutdown-checkpoint.json');
     store.writeShutdownCheckpoint({ pending: [] });
+    store.recordShutdownStage('chat');
     const parsed = store.readShutdownRecord();
     if (parsed.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${parsed.state}`);
     const before = { record: parsed.record, raw: JSON.parse(readFileSync(recordPath, 'utf-8')) as Record<string, unknown> };
@@ -474,7 +475,8 @@ describe('SessionStore', () => {
       { name: 'startedAt', patch: { startedAt: '2000-01-01T00:00:00.000Z' } },
       { name: 'generation', patch: { generation: 99 } },
       { name: 'stage', patch: { stage: 'wave' } },
-      { name: 'stage list', patch: { stages: [...before.record.stages, { name: 'chat', at: '2000-01-01T00:00:00.000Z' }] } },
+      { name: 'longer stage list', patch: { stages: [...before.record.stages, { name: 'wave', at: '2000-01-01T00:00:00.000Z' }] } },
+      { name: 'shorter stage list', patch: { stages: before.record.stages.slice(0, 1) } },
       { name: 'terminal', patch: { terminal: { outcome: 'complete', stage: 'handle', at: '2000-01-01T00:00:00.000Z' } } },
       { name: 'already reported', patch: { reported: { at: '2000-01-01T00:00:00.000Z', by_pid: 1 } } },
     ];
@@ -602,6 +604,57 @@ describe('SessionStore', () => {
     }
   });
 
+
+  it('every main-record write takes the shared coordination lock: while another writer holds it, each is refused and the record is untouched (amendment #15)', () => {
+    const dataDir = tmpDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const starting = new SessionStore(dataDir, { log: () => {} });
+    const crashing = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = join(store.sessionsDir, 'store-shutdown-checkpoint.json');
+    try {
+      store.writeShutdownCheckpoint({ pending: [] });
+      const parsed = store.readShutdownRecord();
+      if (parsed.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${parsed.state}`);
+      const bytes = readFileSync(recordPath, 'utf-8');
+      // Without the lock, a check made here could be overtaken before its
+      // write landed, and the older writer would win after all.
+      withSessionLockCoordination(recordPath, () => {
+        expect(() => store.markShutdownRecordReported(process.pid, parsed.record)).toThrow(SessionLockCoordinationError);
+        expect(() => store.recordShutdownStage('chat')).toThrow(SessionLockCoordinationError);
+        expect(() => store.finishShutdownRecord('complete')).toThrow(SessionLockCoordinationError);
+        expect(() => starting.writeShutdownCheckpoint({ pending: [] })).toThrow(SessionLockCoordinationError);
+        expect(() => crashing.finishShutdownRecord('fatal', 'boom')).toThrow(SessionLockCoordinationError);
+      });
+      expect(readFileSync(recordPath, 'utf-8')).toBe(bytes);
+    } finally {
+      store.dispose();
+      starting.dispose();
+      crashing.dispose();
+    }
+  });
+
+  it('the first terminal entry is how the process left: a later one never rewrites it', () => {
+    // A forced exit is followed by nothing in production. Where anything does
+    // run on (a late completion or a crash), the record keeps the first.
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const terminal = (): unknown => {
+      const read = store.readShutdownRecord();
+      if (read.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${read.state}`);
+      return read.record.terminal;
+    };
+    try {
+      store.writeShutdownCheckpoint({ pending: [] });
+      store.recordShutdownStage('wave');
+      store.finishShutdownRecord('forced');
+      const first = terminal();
+      expect(first).toMatchObject({ outcome: 'forced', stage: 'wave' });
+      store.finishShutdownRecord('complete');
+      store.finishShutdownRecord('fatal', 'a late failure');
+      expect(terminal()).toEqual(first);
+    } finally {
+      store.dispose();
+    }
+  });
 
   it('generations, not clocks, order two writers: a stepped-back clock still takes over and an equal generation stands down (amendment #19 / X1)', () => {
     // Only the wall clock is faked. Every stamp below is chosen here, so a

@@ -717,8 +717,9 @@ export class SessionStore {
     const at = new Date().toISOString();
     // The BEGIN fact is durable FIRST: a process killed during the scan below
     // must still leave the shutdown it began, or the next boot would read a
-    // previous record's terminal entry as if nothing had started. The generation is CLAIMED under the shared
-    // coordination lock (amendment #19 / X1): `onDisk + 1`, never a clock.
+    // previous record's terminal entry as if nothing had started. The
+    // generation is CLAIMED under the shared coordination lock (amendment
+    // #19 / X1): `onDisk + 1`, never a clock.
     this.withShutdownRecordCoordination(() => {
       this.shutdownRecord = {
         version: SHUTDOWN_RECORD_VERSION,
