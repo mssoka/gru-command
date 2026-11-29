@@ -255,6 +255,68 @@ iid and head sha; an `UNAVAILABLE` record from a GitLab event carries only the
 event provenance and a reason. Local scheduled verification never satisfies this
 block, and no `github.*` event is ever synthesized for a merge request.
 
+### PR-body evidence at admission (#635)
+
+The same live head probe that names the freeze's head also reads the pull
+request's description (one `gh api` call; the GitLab merge request's
+`description`). Admission then checks two claims that have a recorded source,
+before any lens starts:
+
+- `pr-body-ci-count`: an explicit check-count claim ("all 16 checks",
+  "16/16 checks", "16 checks passed") whose sentence names CI, GitHub or "at the
+  head", or that sits on a line starting `CI:`, is compared with the frozen
+  GREEN GitHub check-run record above. Only the last such claim is judged; a
+  sentence about a round, an earlier, previous or local run is history, not a
+  claim. Green runs may be skipped or neutral and the record does not say
+  which, so a claim at or below the recorded total passes. GitHub's own "All
+  N checks" also counts legacy commit statuses (Vercel, codecov), which the
+  record does not hold: only for a claim above the check runs does GC read the
+  head's status count (`gh api repos/{o}/{r}/commits/{sha}/status`, one short
+  call), and it refuses only a claim above check runs plus statuses — a failed
+  read leaves the claim noted, never refused. No
+  green GitHub record (a GitLab record holds one pipeline entry; a record cut at
+  its 50-check bound): not checked. A test count ("302 tests") has no recorded
+  source and is not checked.
+- `pr-body-cited-test`: a test file cited with a test name right after it
+  (`` `name.test.ts` › **test name** ``, `test/x.test.ts:12 "test name"`,
+  `` `test/x.test.ts > test name` ``) must exist at the frozen head (a path
+  missing there is looked up by suffix first), the line must exist, and the
+  name must occur in a file the paragraph cites. Curly and straight quotes
+  compare equal, `%s`/`$var`/`${…}` placeholders in a declared title match
+  anything, and a file that builds titles at run time (`.each`, template or
+  non-literal titles) is never judged for a missing name.
+
+Quotations, code, fenced blocks (at any indentation), blockquotes, and
+paragraphs about moving, removing, renaming, replacing, splitting or follow-up
+work are never read as claims (the rules are in
+`src/review-inputs/pr-evidence.ts`). A finding refuses admission naming the
+check and the body line; it is never retried automatically, because only an
+edited body (`gh pr edit`) changes it. An operational git failure never
+refuses: the check passes with a "not checked" note in the admission record.
+
+**Opt-out.** A body carrying `<!-- gru-command: evidence-checks off -->`
+skips both checks (recorded as "not checked"), so a false positive is never a
+dead end; every refusal names this marker.
+
+**Development-review lenses.** A `POST /api/dispatch` review job
+(`deliverable: "review"`) whose `target_ref` is the PR (or whose parent job
+has a registered PR) gets the same checks against its proven `target_sha`,
+before any job row exists: a finding answers `422 review_evidence_refused`
+with `checks`, `findings` (check, line, detail) and `opt_out`. That gate fails
+open: no PR, a body that cannot be read (only GitHub bodies are read, through
+`gh`), the marker, a replay of a job id that already exists, or any unexpected
+error admits the dispatch with a logged note. An admitted outcome is reused
+for ten minutes for the same PR, target and body, so a round's later lenses
+skip the git and status reads (each still reads the body); a refusal is judged
+again on the next dispatch. Its git reads share a 5-second budget (past it,
+citations are noted "not fully checked").
+
+Run `node tools/check-pr-evidence.mjs --body <file> --repo . [--rev <sha>]
+[--rollup <json>] [--statuses <n>]` to check a body before requesting a
+review. The checks are
+built for GitHub pull requests on npm/vitest repositories (GC's own). A round
+without a pull request (a local pin) has no body and runs neither check.
+
 ## 3. Approved canonical amendments
 
 Amendments are append-only and versioned. The original briefing is never

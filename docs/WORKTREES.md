@@ -44,6 +44,30 @@ and `pr-media-capture` for GC's PR media camera
 ([PR-MEDIA.md](./PR-MEDIA.md#gcs-camera)); a manifest that declares either is
 refused by name.
 
+**Scope lint (#635).** `node tools/lint-verify-scopes.mjs` (after a build)
+checks `[verify]` commands for the mistakes reviews kept catching, one line per
+finding naming its check: `posix-grep-class` (a grep pattern using `\s`, `\d`
+or `\w`: not POSIX — GNU and macOS grep accept `\s` as an extension, busybox
+and other greps need `[[:space:]]`; `-P` is no portable fix, stock BSD/macOS
+grep rejects it), `report-path-cleared` (a `--outputFile` report at a fixed
+path must be removed before its producer runs, or live under a fresh `mktemp`
+directory), `producer-exit-asserted` (a `-t` named-case gate or a report writer
+must not lose its exit to a pipe without `pipefail`/`PIPESTATUS`, `|| true`, or
+`;` sequencing that nothing later asserts), `dist-needs-build` (a scope that
+spawns `dist/` must declare an `npm run build` whose failure stops it — `npm
+run build || true` does not count; build reuse only substitutes a declared
+build) and `heavy-config` (with `--heavy`/`--heavy-list`: a heavy test file
+runs only under `--config vitest.heavy.config.ts`, that config runs only heavy
+files, and a heavy path inside a command the lint cannot read must name the
+heavy config too). The rules are in `src/verify/scope-lint.ts` and follow GC's
+own npm/vitest conventions; on another toolchain only the grep, report-path and
+producer-exit checks have anything to find. The lint is a repository check, not
+a manifest rule: loading a manifest never runs it, so an existing lane's scopes
+keep working. In this repository `test/test-budgets.test.ts` lints every scope
+against a named grandfather list for scopes declared before the lint; the CLI
+does not know that list, so it reports those scopes too — lint the scopes you
+add with `--scope`.
+
 **`[gate]`** (#641) says what counts as the repository's full check. Most
 repositories leave it out.
 
