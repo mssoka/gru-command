@@ -1991,16 +1991,17 @@ renamed='allows retrying a never-started admission failure under a RENAMED reque
 # mode=passed requires it to have run and passed.
 guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=statuses.length>0&&statuses.every((s)=>s==="passed");if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" statuses="+statuses.join(","));'
 busy=""
+# Installed BEFORE the burners exist and single-quoted, so $busy and $d expand
+# when the trap FIRES and every exit path (success, exit 2/3/4, a failed step, a
+# signal handled by the shell) kills exactly the burners this run started and
+# reaps them before the tree goes.
+trap 'kill $busy 2>/dev/null || true; wait $busy 2>/dev/null || true; rm -rf -- "$d"' EXIT
 run=0
 while [ "$run" -lt 12 ]; do
   run=$((run+1))
   /bin/sh -c 'while :; do :; done' gru-admission-flake-burner &
   busy="$busy $!"
 done
-# The action is single-quoted so $busy and $d expand when the trap FIRES, never
-# when it is defined: every exit path (success, exit 2/3/4, a failed step) kills
-# exactly the burners this run started and reaps them before the tree goes.
-trap 'kill $busy 2>/dev/null || true; wait $busy 2>/dev/null || true; rm -rf -- "$d"' EXIT
 printf 'admission-flake burners at start: %s\n' "$busy"
 ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
 git archive "$base" | tar -x -C "$d"
@@ -2039,11 +2040,35 @@ set +e
 npx vitest run --reporter=json --outputFile="$prep/admission-flake-negative.json" test/verification-scheduler.test.ts -t "$renamed" > "$prep/admission-flake-negative.log" 2>&1
 negative_code=$?
 set -e
-if node -e "$guard" "$prep/admission-flake-negative.json" "$renamed" passed 2>/dev/null; then
+set +e
+node -e "$guard" "$prep/admission-flake-negative.json" "$renamed" passed > "$prep/admission-flake-negative.gate.log" 2>&1
+gate_code=$?
+set -e
+printf 'admission-flake negative control: vitest exit=%d, name gate exit=%d\n' "$negative_code" "$gate_code"
+if [ "$gate_code" -eq 0 ]; then
   printf 'NAMED-CASE GUARD BROKEN: a filter that matched no case was accepted\n'
+  cat "$prep/admission-flake-negative.gate.log"
   exit 2
 fi
-printf 'admission-flake negative control: vitest exit=%d, the named-case guard rejected it\n' "$negative_code"
+if [ "$gate_code" -ne 3 ]; then
+  printf 'NAMED-CASE GATE ERROR: expected the no-match exit 3, got %d\n' "$gate_code"
+  cat "$prep/admission-flake-negative.gate.log"
+  exit 2
+fi
+# The probe that keeps the control honest: an ABSENT report must never read as
+# the no-match rejection. The gate exits 1 there (report unreadable) and its
+# stderr is kept, and the control above accepts only exit 3, so a missing report
+# fails the scope instead of printing its success line.
+set +e
+node -e "$guard" "$prep/admission-flake-absent-report.json" "$renamed" passed > "$prep/admission-flake-absent-report.log" 2>&1
+absent_code=$?
+set -e
+printf 'admission-flake absent-report probe: name gate exit=%d, stderr: %s\n' "$absent_code" "$(head -c 240 "$prep/admission-flake-absent-report.log" | tr '\n' ' ')"
+if [ "$absent_code" -eq 0 ] || [ "$absent_code" -eq 3 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as a pass or as the no-match rejection\n'
+  exit 2
+fi
+printf 'admission-flake negative control: vitest exit=%d, name gate exit=3 (no-match) rejected; absent report exit=%d, also rejected\n' "$negative_code" "$absent_code"
 kill $busy 2>/dev/null || true
 wait $busy 2>/dev/null || true
 survivors=0
@@ -2071,3 +2096,38 @@ admission-flake-gate-heavy-a = "node tools/patch-vitest-rpc-timeout.mjs && npm r
 admission-flake-gate-heavy-b = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=2/4"
 admission-flake-gate-heavy-c = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=3/4"
 admission-flake-gate-heavy-d = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=4/4"
+
+# The amendment 4 H2 demonstration: an ABSENT report must never read as the
+# repeat scope's no-match rejection. This scope runs the same guard against a
+# removed report and fails (exit 1, EXPECTED-NONZERO) on the exit code 1 the
+# guard produces there, recording that admission-flake-repeat's control cannot
+# print its success line without the report.
+admission-flake-negative-missing = '''
+set -e
+root="$PWD"
+prep="$root/_bmad-output/gate-prep"
+mkdir -p "$prep"
+renamed='allows retrying a never-started admission failure under a RENAMED request_id'
+# Verbatim copy of admission-flake-repeat's guard (amendment 4 H2). This scope
+# exists only to RECORD that the repeat scope's negative control cannot print its
+# success line when the report is absent: the guard exits 1 there, the control
+# accepts only the no-match exit 3, so this scope fails (exit 1, expected).
+guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=statuses.length>0&&statuses.every((s)=>s==="passed");if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" statuses="+statuses.join(","));'
+rm -f "$prep/admission-flake-absent-report.json"
+set +e
+node -e "$guard" "$prep/admission-flake-absent-report.json" "$renamed" passed > "$prep/admission-flake-absent-report.log" 2>&1
+gate_code=$?
+set -e
+printf 'admission-flake absent-report demonstration: name gate exit=%d\n' "$gate_code"
+printf 'admission-flake absent-report stderr: %s\n' "$(head -c 240 "$prep/admission-flake-absent-report.log" | tr '\n' ' ')"
+if [ "$gate_code" -eq 0 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as a PASS\n'
+  exit 2
+fi
+if [ "$gate_code" -eq 3 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as the no-match rejection\n'
+  exit 2
+fi
+printf 'EXPECTED-NONZERO: admission-flake-repeat accepts only the no-match exit 3 and fails on this exit %d, so an absent or unparseable report can never print its control success line\n' "$gate_code"
+exit 1
+'''
