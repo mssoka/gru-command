@@ -164,7 +164,7 @@ const PINS: Record<string, number> = {
   'for-you-withdrawal-docs.test.ts': 1,
   'rate-limit-retry.test.ts': 6,
   'onboarding-origin.test.ts': 7,
-  'onboarding-service.test.ts': 30,
+  'onboarding-service.test.ts': 31,
   'onboarding-real-service.test.ts': 1,
   'onboarding-proof.test.ts': 147,
   'redaction.test.ts': 17,

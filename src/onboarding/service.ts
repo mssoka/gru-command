@@ -266,9 +266,21 @@ const shown = (repo: string): string => displayManagedRepoName(repo);
  * name can be long, and the decision's `context` (600) and `ifNothing` (300)
  * are bounded. Evidence keeps the full name in `detail`. */
 const OWNER_REPO_NAME_MAX = 64;
-const shownOwner = (repo: string): string => {
-  const name = shown(repo);
-  return name.length <= OWNER_REPO_NAME_MAX ? name : `${name.slice(0, OWNER_REPO_NAME_MAX - 1)}…`;
+export const shownOwner = (repo: string): string => {
+  const displayed = shown(repo);
+  if (displayed.length <= OWNER_REPO_NAME_MAX) return displayed;
+  // Cap the DISPLAYED name, but cut only between the display tokens of whole
+  // source code points: a UTF-16 slice could split an astral character or a
+  // `\u{...}` escape the display function emits for a mark/control.
+  const raw = [...repo];
+  let low = 0;
+  let high = raw.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (shown(raw.slice(0, mid).join('')).length <= OWNER_REPO_NAME_MAX - 1) low = mid;
+    else high = mid - 1;
+  }
+  return `${shown(raw.slice(0, low).join(''))}…`;
 };
 
 const result = (repo: string, action: OnboardingAction, fields: Partial<Omit<RepoScan, 'repo' | 'action'>> = {}): RepoScan => ({
@@ -692,7 +704,7 @@ export class OnboardingService {
       if (this.abort.signal.aborted) return result(repo, 'none', { origin: probe?.state ?? null, detail: 'the service is stopping; nothing dispatched' });
       try {
         if (this.opts.dispatch === undefined) throw new Error('no onboarding dispatch path is wired on this service');
-        await this.opts.dispatch({ jobId, repoPath, title: onboardingTitle(shown(repo)), briefing: renderOnboardingBriefing({ repo, origin }) });
+        await this.opts.dispatch({ jobId, repoPath, title: onboardingTitle(shownOwner(repo)), briefing: renderOnboardingBriefing({ repo, origin }) });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (this.opts.ledger.getJob(jobId) === null) return this.dispatchFailed(repo, jobId, detail, probe?.state ?? null);

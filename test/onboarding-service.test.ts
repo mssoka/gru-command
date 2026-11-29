@@ -23,6 +23,7 @@ import {
   ONBOARDING_RECONCILE_INTERVAL_MS,
   OnboardingRefusal,
   OnboardingService,
+  shownOwner,
   type OnboardingDispatchInput,
 } from '../src/onboarding/service.js';
 
@@ -219,19 +220,36 @@ describe('onboarding scan and cards (#427)', () => {
     const h = harness();
     const longName = 'r'.repeat(180);
     h.repo(longName);
-    const service = h.service({ mode: 'proposed' });
-    expect(await service.scan()).toEqual([expect.objectContaining({ action: 'proposed' })]);
+    const service = await started(h.service({ mode: 'proposed' }));
     const [card] = h.rows(ONBOARDING_PROPOSAL_KIND);
     expect(card).toBeDefined();
-    // decision.ifNothing is bounded at 300; the do-nothing line must not
-    // interpolate an unbounded managed-repo name.
+    // decision.context (600) and ifNothing (300) are bounded; the capped
+    // name keeps both lines legal for a valid long repository name.
+    expect(card!.decision?.context.length).toBeLessThanOrEqual(600);
     expect(card!.decision?.ifNothing?.length).toBeLessThanOrEqual(300);
     expect(card!.decision?.ifNothing).toContain('sender withdraws it');
-    // The repository is still named on the question face.
     // The face shows the capped name; the full name stays in evidence.
     expect(card!.decision?.question).toContain('r'.repeat(63));
     expect(card!.decision?.question).toContain('…');
     expect(card!.detail).toContain(longName);
+    // The title quoted on the card is the title the dispatch actually uses.
+    const quoted = /titled "([^"]+)"/u.exec(card!.decision!.context)?.[1];
+    expect(quoted).toContain('…');
+    await decide(h, service, card!.id, 'accept');
+    expect(h.dispatched[0]?.title).toBe(quoted);
+  });
+
+  it('caps the owner-facing display name without splitting an escape or a surrogate', () => {
+    // The display function escapes combining marks; the cap must cut between
+    // whole escapes, never through one.
+    const escaped = shownOwner('\u0301'.repeat(70));
+    expect(escaped.length).toBeLessThanOrEqual(64);
+    expect(escaped.endsWith('…')).toBe(true);
+    expect(escaped.replace(/\\u\{[0-9a-f]+\}/gu, '')).not.toContain('\\u{');
+    // An astral character at the cut boundary must not become a lone surrogate.
+    const astral = shownOwner(`${'r'.repeat(62)}😀${'r'.repeat(10)}`);
+    expect(astral.length).toBeLessThanOrEqual(64);
+    expect(astral).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
   });
 
   it('Restart: a card still waiting gets no second card', async () => {
