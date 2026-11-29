@@ -8,6 +8,7 @@
  * usage: node tools/measure-table-payloads.mjs [--db <ledger.db>]
  */
 import { existsSync } from 'node:fs';
+import console from 'node:console';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 
