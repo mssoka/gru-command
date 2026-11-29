@@ -6707,7 +6707,7 @@ export class LedgerApi {
           this.appendEvent({
             kind: 'notification.decision',
             agentId: current.agentId,
-            payload: { id, option: optionId, by },
+            payload: { id, optionId, by },
           });
           return this.getNotification(id);
         }
