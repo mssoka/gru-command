@@ -684,16 +684,16 @@ describe('POST /api/verify', () => {
     await harness.close();
   });
 
-  it('wires [verify] long_scopes into the scheduler: two long scopes serialize at max_concurrent 2', async () => {
-    // Issue #537: the long class is configuration, not a client claim. Both
-    // declared scopes are long, so the second run waits at the long cap
-    // (max_concurrent - 1 = 1) while the first holds the gate. Unwired, the
-    // scheduler would admit it to the free slot at once: two active, none
-    // queued.
+  it('wires [verify] long_scopes into the scheduler: a queued short scope takes a freed slot ahead of an earlier queued long one', async () => {
+    // Issue #537 and the #637 ruling: the long class is configuration, not a
+    // client claim. While a short scope is queued, a freed slot goes to it
+    // ahead of a long scope queued before it; unwired, FIFO would hand the
+    // slot to the long one first. (With no short queued, an idle slot is lent
+    // to a long run.)
     const gate = [
       "import { existsSync, writeFileSync } from 'node:fs';",
-      'const release = process.argv[2];',
-      "writeFileSync('gate-started.txt', 'started');",
+      'const [release, started] = process.argv.slice(2);',
+      "writeFileSync(started, 'started');",
       'const deadline = Date.now() + 20000;',
       'while (!existsSync(release) && Date.now() < deadline) {',
       '  await new Promise((resolve) => setTimeout(resolve, 25));',
@@ -703,26 +703,36 @@ describe('POST /api/verify', () => {
     const harness = await boot({
       manifest: [
         '[verify]',
-        'full = "node gate.mjs held.txt"',
-        'typecheck = "node gate.mjs held.txt"',
+        'full = "node gate.mjs held-a.txt started-a.txt"',
+        'static = "node gate.mjs held-b.txt started-b.txt"',
+        'typecheck = "node -e \\"process.exit(0)\\""',
+        'focused = "node -e \\"process.exit(0)\\""',
         '',
       ].join('\n'),
       files: { 'gate.mjs': gate },
       maxConcurrent: 2,
       longScopes: ['full', 'typecheck'],
     });
-    const first = call(harness.port, { job_id: harness.jobId, scope: 'full' });
-    await waitFor(() => existsSync(join(harness.lanePath, 'gate-started.txt')));
-    const second = call(harness.port, { job_id: harness.jobId, scope: 'typecheck' });
-    await waitFor(() => harness.server.view().activeRuns + harness.server.view().queuedRuns === 2);
-    expect(harness.server.view()).toMatchObject({ activeRuns: 1, queuedRuns: 1 });
-    // Release the first run; the ledger proves the second started after it.
-    writeFileSync(join(harness.lanePath, 'held.txt'), 'go');
-    const firstResult = await first;
-    expect(outcomeOf(completedFrame(firstResult.frames))['ok']).toBe(true);
-    const secondResult = await second;
-    expect(secondResult.frames[0]).toMatchObject({ type: 'queued', position: 1 });
-    expect(outcomeOf(completedFrame(secondResult.frames))['ok']).toBe(true);
+    const holderA = call(harness.port, { job_id: harness.jobId, scope: 'full' });
+    await waitFor(() => existsSync(join(harness.lanePath, 'started-a.txt')));
+    const holderB = call(harness.port, { job_id: harness.jobId, scope: 'static' });
+    await waitFor(() => existsSync(join(harness.lanePath, 'started-b.txt')));
+    const long = call(harness.port, { job_id: harness.jobId, scope: 'typecheck' });
+    await waitFor(() => harness.server.view().queuedRuns === 1);
+    const short = call(harness.port, { job_id: harness.jobId, scope: 'focused' });
+    await waitFor(() => harness.server.view().queuedRuns === 2);
+    expect(harness.server.view()).toMatchObject({ activeRuns: 2, queuedRuns: 2 });
+    // Free the short holder's slot: the queued short is granted before the earlier long.
+    writeFileSync(join(harness.lanePath, 'held-b.txt'), 'go');
+    expect(outcomeOf(completedFrame((await holderB).frames))['ok']).toBe(true);
+    expect(outcomeOf(completedFrame((await short).frames))['ok']).toBe(true);
+    expect(outcomeOf(completedFrame((await long).frames))['ok']).toBe(true);
+    const started = [...harness.ledger.listJobEventsByKinds(harness.jobId, ['verification.started'])]
+      .sort((left, right) => left.seq - right.seq).map((event) => (event.payload as { scope?: unknown }).scope);
+    expect(started.indexOf('focused')).toBeGreaterThan(-1);
+    expect(started.indexOf('focused')).toBeLessThan(started.indexOf('typecheck'));
+    writeFileSync(join(harness.lanePath, 'held-a.txt'), 'go');
+    expect(outcomeOf(completedFrame((await holderA).frames))['ok']).toBe(true);
     await harness.close();
   });
 

@@ -32,7 +32,10 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *
  *  - at most `maxConcurrent` runs in flight, FIFO beyond that, except that a
  *    configured `longScopes` class caps at `maxConcurrent - 1` and the
- *    reserved slot admits a short scope past a queued long one (issue #537);
+ *    reserved slot admits a short scope past a queued long one (issue #537),
+ *    and is lent to a long run when no short scope is queued (#637);
+ *  - a queued run whose lane moved past the head it was requested for is
+ *    cancelled before it spawns, on the sweep (#637);
  *  - total test workers across runs ≤ `workerBudget` (auto: cores - 2),
  *    enforced by the run wrapper's environment;
  *  - the active holder set is persisted (`<storageDir>/scheduler.json`)
@@ -589,6 +592,16 @@ export interface VerificationSchedulerOptions {
    * never consulted by the run-timeout path or by dispose().
    */
   readonly cancellationProbe?: () => boolean;
+  /**
+   * The lane checkout's current HEAD (#637), read for each queued run on the
+   * stale sweep: a queued run whose lane has moved past the head it was
+   * requested for is cancelled before it spawns, so it stops fencing its lane
+   * (see {@link VerificationScheduler.supersedeStaleWaiters}). Null answers
+   * (an unreadable checkout) supersede nothing. Omitted = queued runs are
+   * judged only at their spawn, as before; the service always wires
+   * {@link readCheckoutHead}.
+   */
+  readonly readLaneHead?: (cwd: string) => string | null;
   readonly now?: () => number;
   /**
    * Narrow build reuse (issue #318). Default: enabled with the default
@@ -983,9 +996,15 @@ export class VerificationScheduler {
       : this.concurrencyLimit;
   }
 
-  /** True when one more run of `scope` may hold a slot right now. */
+  /** True when one more run of `scope` may hold a slot right now. A long
+   * scope's cap leaves the reserved slot to short scopes only while a short
+   * scope is queued for it (owner ruling 2026-11-29, #637): an idle reserved
+   * slot is lent to a long run, so it never sits empty while long runs wait.
+   * A short scope that arrives later waits for the next slot to free. */
   private hasCapacityFor(scope: string): boolean {
-    return this.slots.size < this.effectiveLimit(scope);
+    if (this.slots.size < this.effectiveLimit(scope)) return true;
+    return this.longScopes.has(scope) && this.slots.size < this.concurrencyLimit &&
+      !this.waiters.some((waiter) => !waiter.settled && !this.longScopes.has(waiter.spec.scope));
   }
 
   /** How long after its grant a held slot is released as stale (`max-age`). */
@@ -1081,6 +1100,57 @@ export class VerificationScheduler {
     )));
     const state = runs.every((run) => run.state === 'stopped') ? 'stopped' : 'unproven';
     return { state, runs, detail: unprovenCancelDetail(runs) };
+  }
+
+  /**
+   * Cancel every queued run whose lane has moved past the head it was
+   * requested for (#637). Such a run can never be evidence (its spawn-time
+   * check would end it as `head_changed` after its whole wait), yet until it
+   * reaches a slot it counts as an unsettled verification that owns its lane
+   * and withholds the lane's next step. It is cancelled before it spawns, so
+   * its one terminal is the pre-spawn `verification.cancelled` and the fence
+   * settles now. Only queued runs are judged (a granted run is judged at its
+   * spawn); a HEAD that cannot be read supersedes nothing. Returns the run ids
+   * it cancelled.
+   */
+  supersedeStaleWaiters(): readonly string[] {
+    const read = this.opts.readLaneHead;
+    if (read === undefined || this.disposed) return [];
+    const heads = new Map<string, string | null>();
+    const superseded: string[] = [];
+    // The reads are synchronous: one pass spends at most this long on them,
+    // and the waiters it did not reach are judged on the next sweep.
+    const budgetEnds = Date.now() + SUPERSEDE_READ_BUDGET_MS;
+    for (const waiter of [...this.waiters]) {
+      const requested = waiter.spec.head ?? null;
+      // Only a full object id is compared: an abbreviated head or a ref name
+      // would read as "moved" on every sweep.
+      if (waiter.settled || requested === null || !FULL_OBJECT_ID.test(requested)) continue;
+      if (!heads.has(waiter.spec.cwd)) {
+        if (Date.now() >= budgetEnds) break;
+        let head: string | null = null;
+        try { head = read(waiter.spec.cwd); } catch (error) {
+          this.log('warn', 'queued verification lane HEAD could not be read; the run stays queued', { run: waiter.runId, cwd: waiter.spec.cwd, error: String(error) });
+        }
+        heads.set(waiter.spec.cwd, head);
+      }
+      const head = heads.get(waiter.spec.cwd) ?? null;
+      if (head === null || head === requested) continue;
+      // A bare acquire() holder has no attempt: only a submitted run is settled here.
+      const attempt = [...this.attempts.values()].find((candidate) => candidate.runId === waiter.runId);
+      if (attempt === undefined || attempt.started || attempt.cancellation !== null) continue;
+      superseded.push(waiter.runId);
+      this.log('info', 'queued verification superseded: its lane moved past the head it was requested for', {
+        run: waiter.runId, job: waiter.spec.jobId, scope: waiter.spec.scope, requested_head: requested, lane_head: head,
+      });
+      this.cancelAttempt(attempt, {
+        by: 'gru-command',
+        reason: `head superseded: queued for ${requested.slice(0, 12)}, the lane is now at ${head.slice(0, 12)}`,
+      }, this.cancelDeadline()).catch((error: unknown) => {
+        this.log('error', 'superseded queued verification could not be cancelled; it stays queued', { run: waiter.runId, error: String(error) });
+      });
+    }
+    return superseded;
   }
 
   /** One attempt's whole cancel bound: its TERM phase, its SIGKILL and the
@@ -1182,6 +1252,7 @@ export class VerificationScheduler {
       try {
         this.reconcileStale();
         this.retryNoStart();
+        this.supersedeStaleWaiters();
       } catch (error) {
         this.log('error', 'verification stale sweep failed', { error: String(error) });
       }
@@ -3087,4 +3158,22 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
     error: outcome.error,
     ...(outcome.checks === undefined ? {} : { checks: outcome.checks }),
   };
+}
+
+/** How long one stale-sweep pass may spend reading queued checkouts' HEADs. */
+const SUPERSEDE_READ_BUDGET_MS = 2_000;
+
+/** A full SHA-1 or SHA-256 object id. */
+const FULL_OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
+/** A checkout's tracked HEAD for {@link VerificationSchedulerOptions.readLaneHead}:
+ * `git rev-parse HEAD`, bounded; an unreadable checkout answers null. */
+export function readCheckoutHead(cwd: string): string | null {
+  try {
+    // Bounded short: it runs on the sweep, once per queued checkout.
+    const sha = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 }).trim();
+    return FULL_OBJECT_ID.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
 }

@@ -1764,6 +1764,36 @@ export class LedgerApi {
     return this.unsettledVerificationRunIds(jobId, 1).length > 0;
   }
 
+  /** The runs {@link hasUnsettledVerificationRun} counts, with what was
+   * requested and whether it started (#637 fence inventory): oldest first. */
+  listUnsettledVerificationRuns(jobId: string): readonly {
+    readonly runId: string | null;
+    readonly scope: string | null;
+    readonly head: string | null;
+    readonly requestedAt: string | null;
+    readonly startedAt: string | null;
+  }[] {
+    return this.unsettledVerificationRunIds(jobId).map((runId) => {
+      const rows = this.db.prepare(`SELECT seq, kind, ts, payload FROM events WHERE job_id = ? AND kind IN ('verification.requested', 'verification.started')
+        AND json_extract(payload, '$.run_id') IS ? ORDER BY seq`).all(jobId, runId) as Row[];
+      const requested = rows.find((row) => row.kind === 'verification.requested');
+      const started = rows.find((row) => row.kind === 'verification.started');
+      const first = requested ?? started;
+      let payload: Record<string, unknown> = {};
+      try { payload = first === undefined ? {} : JSON.parse(String(first.payload)) as Record<string, unknown>; } catch { payload = {}; }
+      return {
+        order: first === undefined ? 0 : Number(first.seq),
+        run: {
+          runId,
+          scope: typeof payload['scope'] === 'string' ? payload['scope'] : null,
+          head: typeof payload['head'] === 'string' ? payload['head'] : typeof payload['sha'] === 'string' ? payload['sha'] : null,
+          requestedAt: requested === undefined ? null : String(requested.ts),
+          startedAt: started === undefined ? null : String(started.ts),
+        },
+      };
+    }).sort((left, right) => left.order - right.order).map(({ run }) => run);
+  }
+
   /** The run ids {@link hasUnsettledVerificationRun} counts (a run recorded
    * without an id is one `null` entry), at most `limit` of them. */
   private unsettledVerificationRunIds(jobId: string, limit = -1): readonly (string | null)[] {
@@ -2981,7 +3011,7 @@ export class LedgerApi {
   /** Producers the service can see running: open worker turns, in-flight
    * admissions, non-terminal tracked children, live review rounds and
    * unsettled verification runs. */
-  private liveProducerBlockers(jobId: string): readonly string[] {
+  liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
     const openTurns = this.listAgents().filter(
       (agent) => agent.jobId === jobId && (agent.state === 'spawning' || agent.state === 'streaming'),
@@ -3079,7 +3109,8 @@ export class LedgerApi {
     readonly expectedContractSha256: string;
     readonly idempotencyKey?: string | null;
     /** Required (owner rule 1, 2026-10-08): does the approved change need
-     * implementation (`material`) or not (`administrative`)? */
+     * implementation (`material`), only a record correction (`evidence`,
+     * #633), or nothing (`administrative`)? */
     readonly effect: AmendmentEffect;
   }): AddJobAmendmentResult {
     return this.transaction(() => {
@@ -3116,7 +3147,8 @@ export class LedgerApi {
         return this.rejectAmendment(
           input.jobId,
           'invalid',
-          'effect must be "material" (the change requires implementation) or "administrative" (no implementation)',
+          'effect must be "material" (the change requires implementation), "evidence" (it corrects only the record: ' +
+            'PR body, docs, diagnosis, cited names or counts) or "administrative" (no implementation)',
           input,
         );
       }
