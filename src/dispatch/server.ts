@@ -25,7 +25,7 @@ import { closeoutIntentView, type CanceledRequestCloseout } from './canceled-req
 import { abandonLiveDirectiveFromRoute, abandonPendingRebriefFromRoute, isOwnerDecision, OWNER_CONFIRMATION_REQUIRED,
   OwnerDecisionRequiredError, recoveryOwnerActionFromRoute, recoverInterruptedDirectiveFromRoute, recoverInterruptedRebriefFromRoute,
   resolveRetirementLane, retireInterruptedDirectiveFromRoute } from './directive-recovery.js';
-import { executeAcceptedDirective, type DirectiveProgressDeps } from './directive-progress.js';
+import { executeAcceptedDirective, jobFenceInventory, type DirectiveProgressDeps } from './directive-progress.js';
 import { surfaceRecoveryOwnerTransfer } from './recovery-owner.js';
 import { resolveGitCommit } from './perkins-review/artifacts.js';
 import type { RecoveryOwnerActionInput } from '../ledger/recovery-owner.js';
@@ -1621,6 +1621,26 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       });
       return true;
     }
+    // #637: every fence currently gating a job — kind, subject, age, and what
+    // releases it — in one authenticated read.
+    const fencesMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/fences$/.exec(path);
+    if (req.method === 'GET' && fencesMatch !== null) {
+      if (!authed(req, res)) return true;
+      const jobId = decodeURIComponent(fencesMatch[1] ?? '');
+      const job = options.ledger.getJob(jobId);
+      if (job === null) {
+        json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+        return true;
+      }
+      const fences = jobFenceInventory({ ledger: options.ledger, pendingProducerBlockers: options.pendingProducerBlockers }, jobId);
+      json(res, 200, {
+        job_id: jobId,
+        status: job.status,
+        fences: fences.map((entry) => ({ kind: entry.kind, subject: entry.subject, since: entry.since, age_ms: entry.ageMs,
+          detail: entry.detail, release: entry.release })),
+      });
+      return true;
+    }
     // Canonical job amendments (owner ruling j-969): authenticated,
     // append-only, expected-contract-hash concurrency, audited provenance.
     // The bearer token is the service authority; approval provenance is
@@ -2204,7 +2224,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             custody_verdict: 'custody_verdict' in outcome ? outcome.custody_verdict : null });
       } catch (error) {
         if (!(error instanceof DirectiveCheckpointError || error instanceof DirectiveRetirementError)) throw error;
-        json(res, 409, { error: 'recovery_refused', detail: error.message });
+        // The refusal names what holds the lane (#637), so a stuck lane can act on it.
+        json(res, 409, { error: 'recovery_refused', detail: error.message,
+          ...(error instanceof DirectiveRetirementError && error.blockers.length > 0 ? { blockers: error.blockers } : {}) });
       }
       return true;
     }

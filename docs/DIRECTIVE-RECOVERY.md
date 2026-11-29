@@ -140,6 +140,26 @@ retired row is a `retire_conflict`. Retirement resolves the request's
 the request is still active: an open, waiting **or** suspended recovery debt
 keeps the card as the pointer back to that debt.
 
+### What fences a job (#637)
+
+`GET /api/dispatch/jobs/<id>/fences` (bearer-authenticated, read-only) lists
+every fence currently gating the job, oldest first within each kind, each
+with `kind`, `subject`, `since`, `age_ms`, `detail` and `release` (what
+releases it):
+
+- `verification-run`: an unsettled verification run, queued or running, with
+  its scope and head. A queued run whose lane has moved past the head it was
+  queued for is cancelled before it spawns (`verification.cancelled`,
+  `by: "gru-command"`), so it leaves this list on the scheduler's next sweep.
+- `directive`: a live directive request with its tagged producer fences
+  (`[live]` or `[unknown]` custody).
+- `rebrief`, `recovery-hold`, `admission` (an in-process producer between
+  reservation and registration), `supervised-producer` and
+  `cleanup-custody` (a retained handle still proving cessation).
+
+A `/recover` refusal (`409 recovery_refused`) now carries the same
+`blockers` list that decided it.
+
 ### Refusals (all leave the record byte-identical)
 
 | HTTP | error | Meaning / next step |

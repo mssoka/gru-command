@@ -1333,6 +1333,11 @@ export class Supervisor {
         agent.openTurn = false;
         agent.openControl = false;
         agent.compactionWarned = false;
+        // A disposed handle runs no tool and holds no background task (#637):
+        // a tool its refused turn never closed must not outlive it as an
+        // open producer the job's writers and recovery wait on.
+        agent.openToolCalls.clear();
+        agent.backgroundTasks = [];
         // A breaker-STOPPED agent keeps its record: the escalation names
         // it and the ack must find it to re-arm (deleting here would strand
         // the stopped agent — same reasoning as inRestart stickiness).
@@ -4922,12 +4927,57 @@ export class Supervisor {
         isDeepStrictEqual((start?.payload as { native_producer?: unknown } | undefined)?.native_producer, currentNative.producer);
       // Only this exact admitted physical turn's own tools are allowed.
       // Restart/retry/control, competing producers and cleanup fences remain.
-      const open = agent.openControl || !ownNative && (agent.openTurn || agent.openToolCalls.size > 0);
+      const open = (agent.openControl || !ownNative && (agent.openTurn || agent.openToolCalls.size > 0)) &&
+        !this.releaseStaleOpenState(agent, row);
       return pending || open ? [`supervised producer: ${row.id} (${pending ? 'pending recovery/retry' : 'open turn/control/tool'})`] : [];
     });
     const flights = [...this.restartingAgents].flatMap(([agent, flight]) =>
       flight.authority?.jobId === jobId ? [`restart in flight: ${agent.agentId}`] : []);
     return [...retained, ...rejected, ...unjournaled, ...supervised, ...flights];
+  }
+
+  /**
+   * Open turn/tool/control bookkeeping that outlived the turn it described
+   * (#637): the record still says a turn, tool or compaction is open, but its
+   * handle is gone or reports `idle`/`disposed` with no prompt pending in the
+   * runtime and no background task. A refused directive turn leaves exactly
+   * this (its refused tool never sees a `tool_end`), and it fenced the job's
+   * writers, bin and recovery until a restart. The stale state is released
+   * with a recorded event naming its basis; a handle that is streaming,
+   * spawning or erroring, a prompt still pending, a background task, and an
+   * open compaction on a handle that is not disposed all keep the fence.
+   * Returns true when it released.
+   */
+  private releaseStaleOpenState(agent: SupervisedAgent, row: { readonly id: string; readonly jobId: string | null; readonly state: string }): boolean {
+    if (agent.backgroundTasks.length > 0) return false;
+    const handle = agent.handle;
+    let state: string;
+    let pending: boolean;
+    try {
+      state = handle === null ? 'disposed' : handle.health().state;
+      pending = handle !== null && (handle.pendingTurn?.() ?? null) !== null;
+    } catch (error) {
+      this.log('warn', 'supervised producer health could not be read; its fence stands', { agent_id: agent.agentId, error: String(error) });
+      return false;
+    }
+    if ((state !== 'idle' && state !== 'disposed') || pending) return false;
+    // A compaction runs while its session otherwise reads idle: an open
+    // control is stale only once the handle itself is gone.
+    if (agent.openControl && state !== 'disposed') return false;
+    const basis = {
+      handle: handle === null ? 'disposed' : 'held',
+      handle_state: state,
+      row_state: row.state,
+      open_turn: agent.openTurn,
+      open_control: agent.openControl,
+      open_tool_calls: [...agent.openToolCalls.keys()].slice(0, 20),
+    };
+    agent.openTurn = false;
+    agent.openControl = false;
+    agent.openToolCalls.clear();
+    this.log('warn', 'stale open producer state released: its handle runs no turn', { agent_id: agent.agentId, job_id: row.jobId, ...basis });
+    this.recordEvent('supervision.producer-fence-released', agent.agentId, { job_id: row.jobId, basis });
+    return true;
   }
 
   /** Board feed: supervision view for one agent id (or null). */

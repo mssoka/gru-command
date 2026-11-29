@@ -1045,6 +1045,44 @@ describe('supervisor — watchdog + restart ladder', () => {
   });
 });
 
+it('#637 an open tool a refused turn never closed stops fencing its job once the handle runs no turn, with a recorded basis', async () => {
+  const h = boot();
+  try {
+    const jobId = 'gh637-stale-open-tool';
+    h.api.addJob({ id: jobId, repo: 'fixture', title: 'refused directive turn' }); h.api.setJobStatus(jobId, 'working');
+    const handle = new FakeHandle('minion', 'gh637-refused-minion', null);
+    h.api.registerAgent({ id: handle.id, role: 'minion', jobId });
+    h.registry.adopt(handle);
+    const fence = [`supervised producer: ${handle.id} (open turn/control/tool)`];
+    handle.setState('streaming');
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'tool_start', callId: 'refused-call', tool: 'bash' });
+    // While the turn streams, its open tool fences the job's writers.
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
+    // A prompt the runtime still holds keeps the fence even where health reads idle.
+    handle.pendingTurnSnapshot = { text: 'accepted directive', owner: `dispatch:${jobId}` };
+    handle.state = 'idle';
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
+    // The refused turn ended with no tool_end or turn_end: idle, nothing pending.
+    handle.pendingTurnSnapshot = null;
+    handle.setState('idle');
+    const released = () => h.api.listEvents({ limit: 100 }).filter((event) => event.kind === 'supervision.producer-fence-released');
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]));
+    expect(released()).toHaveLength(1);
+    expect(released()[0]).toMatchObject({ agentId: handle.id, payload: { job_id: jobId,
+      basis: { handle: 'held', handle_state: 'idle', open_turn: true, open_control: false, open_tool_calls: ['refused-call'] } } });
+    // Released once: a later read neither fences nor records again.
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]);
+    expect(released()).toHaveLength(1);
+    // A new turn that really opens a tool fences again.
+    handle.setState('streaming');
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'tool_start', callId: 'live-call', tool: 'bash' });
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
+    expect(handle.promptCount).toBe(0); expect(h.registry.spawnCalls).toEqual([]);
+  } finally { h.dispose(); }
+});
+
 it('R13 retained UNKNOWN producer inventory follows its original job after logical-agent reassociation', async () => {
   const h = boot();
   try {

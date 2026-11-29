@@ -1764,6 +1764,31 @@ export class LedgerApi {
     return this.unsettledVerificationRunIds(jobId, 1).length > 0;
   }
 
+  /** The runs {@link hasUnsettledVerificationRun} counts, with what was
+   * requested and whether it started (#637 fence inventory): oldest first. */
+  listUnsettledVerificationRuns(jobId: string): readonly {
+    readonly runId: string | null;
+    readonly scope: string | null;
+    readonly head: string | null;
+    readonly requestedAt: string | null;
+    readonly startedAt: string | null;
+  }[] {
+    return this.unsettledVerificationRunIds(jobId).map((runId) => {
+      const rows = this.db.prepare(`SELECT kind, ts, payload FROM events WHERE job_id = ? AND kind IN ('verification.requested', 'verification.started')
+        AND json_extract(payload, '$.run_id') IS ? ORDER BY seq`).all(jobId, runId) as Row[];
+      const requested = rows.find((row) => row.kind === 'verification.requested');
+      const started = rows.find((row) => row.kind === 'verification.started');
+      const payload = (requested ?? started) === undefined ? {} : JSON.parse(String((requested ?? started)!.payload)) as Record<string, unknown>;
+      return {
+        runId,
+        scope: typeof payload['scope'] === 'string' ? payload['scope'] : null,
+        head: typeof payload['head'] === 'string' ? payload['head'] : typeof payload['sha'] === 'string' ? payload['sha'] : null,
+        requestedAt: requested === undefined ? null : String(requested.ts),
+        startedAt: started === undefined ? null : String(started.ts),
+      };
+    }).sort((left, right) => (left.requestedAt ?? left.startedAt ?? '').localeCompare(right.requestedAt ?? right.startedAt ?? ''));
+  }
+
   /** The run ids {@link hasUnsettledVerificationRun} counts (a run recorded
    * without an id is one `null` entry), at most `limit` of them. */
   private unsettledVerificationRunIds(jobId: string, limit = -1): readonly (string | null)[] {
