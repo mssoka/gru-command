@@ -165,6 +165,10 @@ max_references = 3                # pointer lines injected into one briefing/dir
 # Silas closes the delivered→PR→review loop without a human ping and breaks
 # recurring blocker loops (directive → re-brief fresh minion → escalate).
 # No review-round cap: while blockers evolve, the loop continues.
+# Events wake him as they happen, with one exception: the delivery of a
+# report-type job (deliverable review, investigation or artifact) never does,
+# because the report is for whoever commissioned it. The next sweep, or a wake
+# with another cause, reads the digest.
 enabled = true                    # false hosts no silas slot and fires no wakes
 sweep_interval_ms = 300000        # periodic ops sweep; 0 disables (event wakes stay live)
 poll_interval_ms = 60000          # GitHub signal poll (POLL-ONLY): merged PRs, conflicts, CI
