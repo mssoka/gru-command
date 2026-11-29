@@ -1618,9 +1618,10 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
     };
   }
 
-  // #665: the job's scopes ride in the manifest; a block that would push the
-  // manifest past its bound becomes the omission notice, then nothing, so the
-  // scopes (context, never a verification result) never refuse a freeze.
+  // #665: the job's scopes ride in the manifest. A block too large for the
+  // room the rest of the manifest leaves is rendered smaller, then replaced
+  // by the fixed omission notice; a manifest with no room even for the
+  // notice refuses the freeze, so a round never freezes with neither.
   const manifestWith = (jobScopes: string | null): FrozenReviewInputs => ({
     schemaVersion: 2,
     roundId: input.roundId,
