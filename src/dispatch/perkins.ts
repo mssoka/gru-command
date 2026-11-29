@@ -57,7 +57,7 @@ import {
   workingDiffHiddenText,
   FROZEN_MANIFEST_MAX_BYTES,
   FROZEN_SPEC_MAX_BYTES,
-  type DiffHiddenTextFile,
+  type DiffHiddenText,
   type FreezeReviewInput,
   type FrozenReview,
 } from './perkins-review/artifacts.js';
@@ -1791,7 +1791,7 @@ export interface FallbackReviewRunInput {
   readonly diff: string;
   /** Changed text files the working diff carries only as binary patches
    * (an attribute or setting made git treat them as binary). */
-  readonly hiddenText: readonly DiffHiddenTextFile[];
+  readonly hiddenText: DiffHiddenText;
   readonly skillPath: string;
   /** Verified package bytes frozen at resource resolution, not a late file read. */
   readonly skillContent?: string;
@@ -2089,16 +2089,13 @@ export function captureFallbackInput(lanePath: string, baseRef: string): Pick<Fa
   if (prepared.error !== undefined || prepared.status !== 0) {
     throw new Error(`cannot prepare the complete fallback working diff: ${prepared.error?.message ?? prepared.stderr.trim().slice(0, 200)}`);
   }
-  const result = spawnSync('git', ['-C', lanePath, ...reviewDiffArgv(['--find-renames', '--binary', '--full-index', baseRef])],
+  const result = spawnSync('git', ['-C', lanePath, ...reviewDiffArgv(['--find-renames', '--unified=3', '--binary', '--full-index', baseRef])],
     { encoding: 'utf8', env: reviewDiffEnv(env), maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
   // Read while the intent-to-add markers hold, as the diff was: untracked
-  // files are in both.
-  let hiddenText: readonly DiffHiddenTextFile[] | Error;
-  try {
-    hiddenText = result.error === undefined && result.status === 0 ? workingDiffHiddenText(lanePath, baseRef, ['--find-renames']) : [];
-  } catch (error) {
-    hiddenText = error instanceof Error ? error : new Error(String(error));
-  }
+  // files are in both. Detection is bounded and never fails the capture.
+  const hiddenText = result.error === undefined && result.status === 0
+    ? workingDiffHiddenText(lanePath, baseRef, ['--find-renames'], result.stdout)
+    : { files: [], unlisted: 0, unchecked: 0 };
   const restored = spawnSync('git', ['-C', lanePath, 'reset', '-q', '--'], { encoding: 'utf8', env, timeout: 10_000 });
   if (restored.error !== undefined || restored.status !== 0) {
     throw new Error(`cannot restore fallback diff intake markers: ${restored.error?.message ?? restored.stderr.trim().slice(0, 200)}`);
@@ -2106,7 +2103,6 @@ export function captureFallbackInput(lanePath: string, baseRef: string): Pick<Fa
   if (result.error !== undefined || result.status !== 0) {
     throw new Error(`cannot compute the complete fallback working diff: ${result.error?.message ?? result.stderr.trim().slice(0, 200)}`);
   }
-  if (hiddenText instanceof Error) throw new Error(`cannot list the text the fallback working diff carries as binary: ${hiddenText.message.slice(0, 200)}`);
   if (resolveGitCommit(lanePath, 'HEAD') !== headRef) throw new FallbackSafetyRefusal('fallback HEAD changed while capturing its working diff');
   const diff = result.stdout;
   if (boundedDiff(diff) !== diff) {
@@ -5543,6 +5539,7 @@ export class WaveRunner {
         sessionFile: handle.sessionFile,
         jobId: input.jobId,
       });
+      const hiddenTextNotice = renderHiddenTextNotice(input.hiddenText, 'fallback', input.headRef);
       const prompt = [
         `Apply the verified GC-owned review helper ${input.skillPath}, supplied completely in your system instructions, to this complete host-captured CURRENT working diff.`,
         `Host-verified canonical base: ${input.baseRef}; checkout HEAD: ${input.headRef}; complete working diff SHA-256: ${input.diffSha256}. Uncommitted bytes are included, so HEAD alone is not the candidate.`,
@@ -5554,7 +5551,7 @@ export class WaveRunner {
         '',
         '--- WORKING DIFF (base → working tree) ---',
         input.diff,
-        ...(input.hiddenText.length === 0 ? [] : ['', renderHiddenTextNotice(input.hiddenText, 'fallback', input.headRef)]),
+        ...(hiddenTextNotice === '' ? [] : ['', hiddenTextNotice]),
       ].join('\n');
       if (input.signal.aborted) throw new Error('review operation aborted');
       const session = handle;

@@ -651,7 +651,9 @@ function frozenBlobContains(review: FrozenReview, path: string, evidence: string
 /** Frozen path diffs memoized per review (same immutability argument). */
 const pathDiffCache = new WeakMap<FrozenReview, Map<string, string>>();
 
-function frozenPathDiff(review: FrozenReview, path: string): string {
+/** The frozen diff of one path, in which a specialist finding's evidence is
+ * grounded. Exported for the real-git settings pins in the guard tests. */
+export function frozenPathDiff(review: FrozenReview, path: string): string {
   let cache = pathDiffCache.get(review);
   if (cache === undefined) {
     cache = new Map();
@@ -670,6 +672,17 @@ function frozenPathDiff(review: FrozenReview, path: string): string {
   }
   cache.set(path, diff);
   return diff;
+}
+
+/** The changed paths a literal pathspec selects between two revisions: the
+ * prior-revision reader's exactness check. Exported for the real-git
+ * settings pins in the guard tests. */
+export function priorRevisionSelectedPaths(repoPath: string, priorTargetSha: string, targetSha: string, path: string): readonly string[] {
+  return execFileSync('git', ['-C', repoPath, ...reviewDiffArgv([
+    '--find-renames', '--name-only', '-z', priorTargetSha, targetSha, '--', `:(literal)${path}`,
+  ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
+    .split('\0')
+    .filter((entry) => entry !== '');
 }
 
 /** Child grounding: a finding that cites a real file must quote that file
@@ -946,9 +959,9 @@ function renderSpecialistPrompt(
   // Non-blind paths receive the promised frozen evidence as untrusted text
   // beside the attachment images the host attaches to the same prompt.
   const evidenceSection = lens === 'blind' ? '' : renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
-  // Every lens, blind included, is told which changed text the diff does not
-  // show: the host derives the list from the frozen diff and its blobs.
-  const hiddenTextSection = renderHiddenTextNotice(review.manifest.diffHiddenText?.files ?? [], lens === 'blind' ? 'blind' : 'tree', review.manifest.targetSha);
+  // A non-blind lens is told which changed text the diff does not show. The
+  // blind lens is not: its inputs and output contract stay as they are.
+  const hiddenTextSection = lens === 'blind' ? '' : renderHiddenTextNotice(review.hiddenText, 'tree', review.manifest.targetSha);
   const prompt = (lens === 'blind'
     ? renderTemplateOnce(rendered, {
       // The blind child's only grounding: the exact paths its location
@@ -2363,11 +2376,7 @@ export class PerkinsWholeReview {
           // pathspec that selected a directory's descendants, a
           // masquerading replacement, or a path that is a file in neither
           // revision is refused — zero matches no longer bypass the check.
-          const selectedPaths = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
-            '--find-renames', '--name-only', '-z', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
-          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
-            .split('\0')
-            .filter((entry) => entry !== '');
+          const selectedPaths = priorRevisionSelectedPaths(review.manifest.repoPath, priorTargetSha, review.manifest.targetSha, value.path);
           const blobIn = (revision: string): boolean => {
             try {
               return execFileSync('git', [
@@ -3244,7 +3253,7 @@ export class PerkinsWholeReview {
     },
   ): string {
     const evidenceSection = renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
-    const hiddenTextSection = renderHiddenTextNotice(review.manifest.diffHiddenText?.files ?? [], 'tree', review.manifest.targetSha);
+    const hiddenTextSection = renderHiddenTextNotice(review.hiddenText, 'tree', review.manifest.targetSha);
     const deltaRound = plan.reviewScope === 'delta' && priorTargetSha !== null;
     const integrationRound = plan.reviewScope === 'integration' && priorTargetSha !== null;
     // The EFFECTIVE whole-candidate coverage of this integration round: the

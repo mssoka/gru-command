@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freezeReviewInputs, type FrozenReview } from '../src/dispatch/perkins-review/artifacts.js';
 import { deltaSince, integrationSince, parseRawChanges, rawChanges } from '../src/dispatch/perkins-review/convergence.js';
 import { loadPerkinsPolicy } from '../src/dispatch/perkins-review/policy.js';
-import { PerkinsWholeReview } from '../src/dispatch/perkins-review/whole.js';
+import { frozenPathDiff, PerkinsWholeReview, priorRevisionSelectedPaths } from '../src/dispatch/perkins-review/whole.js';
 import { captureFallbackInput } from '../src/dispatch/perkins.js';
 import { bindReviewDelta, gitReviewSourcePreflight } from '../src/dispatch/review-source.js';
 import { fakeWholeSpawner, groundedFinding } from './helpers/perkins-whole-double.js';
@@ -503,6 +503,19 @@ describe('later rounds and the fallback show a moved submodule pointer too', () 
     }
   });
 
+  it('the fallback working diff keeps three lines of context whatever diff.context says', () => {
+    const r = repo();
+    const lines = (changed: string): string => Array.from({ length: 30 }, (_, n) => (n === 14 ? changed : `line ${String(n + 1)}`)).join('\n') + '\n';
+    r.write('long.txt', lines('line 15'));
+    const base = r.commit('base');
+    r.write('long.txt', lines('LINE 15'));
+    r.commit('change');
+    const plain = captureFallbackInput(r.path, base).diff;
+    expect(plain).toContain('@@ -12,7 +12,7 @@');
+    r.git(['config', 'diff.context', '10']);
+    expect(captureFallbackInput(r.path, base).diff).toBe(plain);
+  });
+
   it('diff.noprefix no longer breaks the delta parse: a path under a/ and a mode-only change keep their names', () => {
     const r = repo();
     r.write('a/inner.txt', 'one\n');
@@ -547,8 +560,18 @@ describe('later rounds and the fallback show a moved submodule pointer too', () 
     expect(unit.integrationPaths).toEqual(['café.txt', 'keep.txt', 'lib', 'move-me.txt', 'moved.txt']);
     expect(unit.diff).toBe(before(['diff', '--no-ext-diff', '--no-color', '--find-renames', '--find-copies', '--unified=3', base, target, '--',
       ...unit.integrationPaths.map((path) => `:(literal)${path}`)]));
+    expect(priorRevisionSelectedPaths(r.path, prior, target, 'keep.txt')).toEqual(
+      before(['diff', '--name-only', '-z', '--no-ext-diff', '--no-color', prior, target, '--', ':(literal)keep.txt']).split('\0').filter(Boolean));
+    expect(priorRevisionSelectedPaths(r.path, prior, target, 'lib')).toEqual(['lib']);
     const round = await secondRound(r, base, prior, target, 'keep.txt');
     expect(round.toolErrors).toEqual([]);
+    const frozen = freezeReviewInputs({
+      roundId: `diff-settings-grounding-${String(rounds)}`, repoPath: r.path, artifactRoot: temp('gru-diff-settings-round-'),
+      baseRef: base, targetRef: target, movementRef: 'feature/later', spec: 'move the pointer',
+    });
+    for (const path of ['keep.txt', 'lib', 'moved.txt', 'café.txt']) {
+      expect(frozenPathDiff(frozen, path), path).toBe(before(['diff', '--no-ext-diff', '--no-color', '--unified=3', base, target, '--', `:(literal)${path}`]));
+    }
     expect(round.selected?.diff).toBe(before(['diff', '--no-ext-diff', '--no-color', '--no-textconv', '--text', '--unified=3', prior, target, '--', ':(literal)keep.txt']));
     expect(round.list?.changes.map((change) => change.newPath).sort()).toEqual(['café.txt', 'keep.txt', 'lib', 'moved.txt']);
     r.write('uncommitted.txt', 'not yet added\n');

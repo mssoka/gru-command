@@ -362,9 +362,17 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
       fail(name, 'bytes no longer match the digest declared in the frozen manifest');
     } else {
       try {
-        const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-        if (JSON.stringify(parsed) !== JSON.stringify(hiddenText.files)) {
-          fail(name, 'the frozen hidden-text list does not match the manifest list');
+        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as Partial<Record<'files' | 'unlisted' | 'unchecked', unknown>> | null;
+        const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+        const files = parsed !== null && Array.isArray(parsed.files) ? parsed.files as readonly unknown[] : null;
+        const shapeOk = files !== null && count(parsed!.unlisted) && count(parsed!.unchecked) && files.every((file) => {
+          const entry = file as Partial<Record<'path' | 'from' | 'change', unknown>> | null;
+          return entry !== null && typeof entry === 'object' && typeof entry.path === 'string' && entry.path !== '' &&
+            (entry.from === null || typeof entry.from === 'string') &&
+            ['added', 'deleted', 'modified', 'renamed', 'copied'].includes(entry.change as string);
+        });
+        if (!shapeOk || files.length !== hiddenText.listed || parsed!.unlisted !== hiddenText.unlisted || parsed!.unchecked !== hiddenText.unchecked) {
+          fail(name, 'the frozen hidden-text list is malformed or does not match the counts in the manifest');
         } else pass(name);
       } catch (error) {
         fail(name, `the frozen hidden-text list is not valid UTF-8 JSON: ${sanitizeDetail(error)}`);
