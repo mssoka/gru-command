@@ -2057,14 +2057,17 @@ printf 'admission-flake repeat base=%s candidate=%s before=%d/%d after=%d/%d bur
 [ "$after_failures" -eq 0 ]
 '''
 
-# `npm test` proven in three self-contained windows on this contended host
-# (amendment 3 F3): the literal `full` scope still runs the whole chain, and
-# these three are exactly it — lint, typecheck, build, the fast backend and the
-# web unit suite; then the heavy backend as vitest's own two shards, each with
-# the RPC patch AND the build it inspects, because a single heavy run cannot
-# finish inside the shipped 30-minute run_timeout_ms here (recorded timeouts at
-# 17801849ae and 9f18f341). Together they run `npm test`'s commands; each scope
-# builds what it inspects, so the heavy tests boot the delivered head's build.
+# `npm test` proven in self-contained windows on this contended host (amendment
+# 3 F3): the literal `full` scope still runs the whole chain, and these five
+# scopes are exactly it — lint, typecheck, build, the fast backend and the web
+# unit suite in one window; then the heavy backend as vitest's own four shards,
+# each with the RPC patch AND the build it inspects, because one heavy run
+# cannot finish inside the shipped 30-minute run_timeout_ms here (recorded
+# timeouts at 17801849ae and 9f18f341; CI runs the same command with six). Each
+# scope builds what it inspects, so the heavy tests boot the delivered head's
+# build, never a stale dist/.
 admission-flake-gate-fast = "npm run lint && npm run typecheck && npm run build && npm run test:backend && npm run test:web"
-admission-flake-gate-heavy-a = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=1/2"
-admission-flake-gate-heavy-b = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=2/2"
+admission-flake-gate-heavy-a = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=1/4"
+admission-flake-gate-heavy-b = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=2/4"
+admission-flake-gate-heavy-c = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=3/4"
+admission-flake-gate-heavy-d = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=4/4"
