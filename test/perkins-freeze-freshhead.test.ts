@@ -426,6 +426,51 @@ describe('freeze-time integration on PR rounds', () => {
     expect(preflight?.payload).toMatchObject({ ok: false, missing: [expect.objectContaining({ input: 'pr-body-cited-test' })] });
   });
 
+  it('reads the head\'s commit statuses only for a count above the check runs, and refuses only beyond runs plus statuses (#635)', async () => {
+    const { repo, stale, tip } = staleLocalFixture('freeze-pr-statuses');
+    const root = tempDir('gru-freeze-statuses-port-');
+    const artifacts = tempDir('gru-freeze-statuses-artifacts-');
+    const ledger = makeLedger();
+    const port = new GitReviewPort(root, 'feature/lane', stale, ledger);
+    await port.createJobWorktree({ repoPath: repo.path, jobId: 'job-statuses' });
+    const job = ledger.addJob({
+      id: 'job-statuses', repo: 'fixture', title: 'status count', baseBranch: 'main',
+      briefing: 'Acceptance: two returns 2.',
+    });
+    ledger.setJobStatus(job.id, 'working');
+    settleLane(ledger, job.id);
+    ledger.setJobPr(job.id, 'https://github.com/acme/fixture/pull/16');
+    ledger.appendCustomEvent({
+      kind: 'github.ci-green', jobId: job.id,
+      payload: { repo: 'acme/fixture', branch: 'feature/lane', pr: 16, sha: tip, checks: ['fast', 'heavy', 'static'] },
+    });
+    const spawner = vi.fn() as unknown as AgentSpawner;
+    // The cited test is missing, so every round is refused: the question is
+    // only whether the count claim is refused beside it.
+    const body = 'CI: all 4 checks passed.\n\n- `test/two.test.ts` › **two returns two for every caller**\n';
+    let statuses = 1;
+    const reads: string[] = [];
+    const wave = new WaveRunner({
+      ledger,
+      worktrees: port,
+      spawner,
+      reviewArtifactRoot: artifacts,
+      prHeadProbe: async () => ({ headRefName: 'feature/lane', headSha: tip, body }),
+      commitStatusCount: async (prUrl, sha) => { reads.push(`${prUrl}@${sha}`); return statuses; },
+      escalate: () => undefined,
+    });
+
+    const tolerated = await captureFailure(() => wave.runRound({ jobId: job.id }));
+    expect(tolerated).toBeInstanceOf(ReviewAdmissionError);
+    expect((tolerated as ReviewAdmissionError).missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    expect(reads).toEqual([`https://github.com/acme/fixture/pull/16@${tip}`]);
+    statuses = 0;
+    const refused = await captureFailure(() => wave.runRound({ jobId: job.id }));
+    expect((refused as ReviewAdmissionError).missing.map((entry) => entry.input)).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
+    expect((refused as ReviewAdmissionError).missing[0]!.detail).toContain('3 recorded check runs and 0 commit statuses');
+    expect(spawner).not.toHaveBeenCalled();
+  });
+
   it('keeps an explicit commit pin reviewable without fetching or probing the host', async () => {
     const repo = makeFixtureRepo('freeze-fresh-pin');
     repos.push(repo);

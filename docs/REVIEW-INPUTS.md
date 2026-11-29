@@ -268,7 +268,12 @@ before any lens starts:
   GREEN GitHub check-run record above. Only the last such claim is judged; a
   sentence about a round, an earlier, previous or local run is history, not a
   claim. Green runs may be skipped or neutral and the record does not say
-  which, so a claim is refused only when it exceeds the recorded total. No
+  which, so a claim at or below the recorded total passes. GitHub's own "All
+  N checks" also counts legacy commit statuses (Vercel, codecov), which the
+  record does not hold: only for a claim above the check runs does GC read the
+  head's status count (`gh api repos/{o}/{r}/commits/{sha}/status`, one short
+  call), and it refuses only a claim above check runs plus statuses — a failed
+  read leaves the claim noted, never refused. No
   green GitHub record (a GitLab record holds one pipeline entry; a record cut at
   its 50-check bound): not checked. A test count ("302 tests") has no recorded
   source and is not checked.
@@ -299,10 +304,15 @@ has a registered PR) gets the same checks against its proven `target_sha`,
 before any job row exists: a finding answers `422 review_evidence_refused`
 with `checks`, `findings` (check, line, detail) and `opt_out`. That gate fails
 open: no PR, a body that cannot be read (only GitHub bodies are read, through
-`gh`), or the marker admits the dispatch with a logged note.
+`gh`), the marker, a replay of a job id that already exists, or any unexpected
+error admits the dispatch with a logged note. Its outcome is reused for ten
+minutes for the same PR, target and body, so the lenses of one round pay for
+one check, and its git reads share a 5-second budget (past it, citations are
+noted "not fully checked").
 
 Run `node tools/check-pr-evidence.mjs --body <file> --repo . [--rev <sha>]
-[--rollup <json>]` to check a body before requesting a review. The checks are
+[--rollup <json>] [--statuses <n>]` to check a body before requesting a
+review. The checks are
 built for GitHub pull requests on npm/vitest repositories (GC's own). A round
 without a pull request (a local pin) has no body and runs neither check.
 

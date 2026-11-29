@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity } from '../src/dispatch/perkins-review/fresh-head.js';
-import { readGitHubPrBody } from '../src/dispatch/review-source.js';
+import { readGitHubCommitStatusCount, readGitHubPrBody } from '../src/dispatch/review-source.js';
 import type { CiEvidenceRecord } from '../src/review-inputs/ci-evidence.js';
 import {
   checkPrEvidence,
@@ -47,7 +47,7 @@ function findHead(basename: string): readonly string[] {
 }
 
 function run(body: string, extra: Partial<PrEvidenceInput> = {}) {
-  return checkPrEvidence({ body, rollup: { checkCount: 15, sha: SHA }, readFile: readHead, findFiles: findHead, ...extra });
+  return checkPrEvidence({ body, rollup: { checkCount: 15, sha: SHA }, statuses: 0, readFile: readHead, findFiles: findHead, ...extra });
 }
 
 function found(body: string, extra: Partial<PrEvidenceInput> = {}): string[] {
@@ -87,6 +87,7 @@ function fakeGh(body: string): string {
     'for arg in "$@"; do jq="$arg"; done',
     `if [ "$jq" = '${GITHUB_PR_IDENTITY_JQ}' ]; then printf 'feature/x\\t%s\\n' '${'c'.repeat(40)}'; cat '${bodyFile}'; printf '\\n'; exit 0; fi`,
     `if [ "$jq" = '.body // ""' ]; then cat '${bodyFile}'; printf '\\n'; exit 0; fi`,
+    `if [ "$jq" = '.total_count' ]; then printf '2\\n'; exit 0; fi`,
     'echo "unexpected jq: $jq" >&2; exit 3',
     '',
   ].join('\n'));
@@ -112,13 +113,26 @@ describe('PR-body evidence (#635)', () => {
       expect(result.findings.map((finding) => finding.check), claim).toEqual(['pr-body-ci-count']);
       expect(result.findings[0]?.line, claim).toBe(3);
       expect(result.findings[0]?.detail).toContain('line 3: the PR body claims 16 CI checks');
-      expect(result.findings[0]?.detail).toContain(`recorded green rollup at ${SHA} holds 15 check runs`);
+      expect(result.findings[0]?.detail).toContain(`the head ${SHA} has 15 recorded check runs and 0 commit statuses`);
     }
     // The total, or fewer (the successful count when some runs were skipped or neutral).
     expect(found('CI is green: all 15 checks passed, 15/15 checks.')).toEqual([]);
     expect(found('CI: 14 checks passed (+1 skipped).')).toEqual([]);
     // No rollup recorded: nothing to compare with.
     expect(found('CI: all 16 checks passed.', { rollup: null })).toEqual([]);
+  });
+
+  it('pr-body-ci-count: a claim above the check runs counts commit statuses too, and an unknown status count never refuses', () => {
+    // GitHub's "All 17 checks" = 15 check runs + 2 commit statuses (Vercel, codecov).
+    expect(found('CI: all 17 checks have passed.', { statuses: 2 })).toEqual([]);
+    const beyond = run('CI: all 18 checks have passed.', { statuses: 2 });
+    expect(beyond.findings.map((finding) => finding.check)).toEqual(['pr-body-ci-count']);
+    expect(beyond.findings[0]?.detail).toContain('15 recorded check runs and 2 commit statuses');
+    for (const statuses of [null, undefined]) {
+      const unknown = run('CI: all 18 checks have passed.', { statuses });
+      expect(unknown.findings).toEqual([]);
+      expect(unknown.notes.join('\n')).toContain('commit statuses could not be read');
+    }
   });
 
   it('pr-body-ci-count: only a claim tied to CI counts, history is not a claim, and only the last claim is judged', () => {
@@ -273,12 +287,15 @@ describe('PR-body evidence (#635)', () => {
     expect(identity).toEqual({ headRefName: 'feature/x', headSha: 'c'.repeat(40), body });
     expect(await withPath(gh, () => readGitHubPrBody(url))).toBe(body);
     expect(await withPath(fakeGh(''), () => readGitHubPrBody(url))).toBe('');
+    expect(await withPath(gh, () => readGitHubCommitStatusCount(url, 'd'.repeat(40)))).toBe(2);
+    expect(await withPath(gh, () => readGitHubCommitStatusCount(url, 'not-a-sha'))).toBeNull();
     // Not a GitHub pull request, or gh failing: no body (the gate fails open).
     expect(await readGitHubPrBody('https://gitlab.example.test/o/r/-/merge_requests/3')).toBeNull();
     const broken = temp('gru-broken-gh-');
     writeFileSync(join(broken, 'gh'), '#!/bin/sh\nexit 4\n');
     chmodSync(join(broken, 'gh'), 0o755);
     expect(await withPath(broken, () => readGitHubPrBody(url))).toBeNull();
+    expect(await withPath(broken, () => readGitHubCommitStatusCount(url, 'd'.repeat(40)))).toBeNull();
   });
 
   it('the CLI checks a body file against a checkout and a rollup, exiting 1 on findings, 0 when clean and 2 on usage', () => {
@@ -296,11 +313,18 @@ describe('PR-body evidence (#635)', () => {
     const clean = cli(['--body', good, '--rollup', rollup]);
     expect(clean.status, clean.stderr).toBe(0);
     expect(clean.stdout).toContain('1 CI count claim(s) and 3 test citation(s) checked: no findings');
-    const refused = cli(['--body', bad, '--rollup', rollup]);
+    const refused = cli(['--body', bad, '--rollup', rollup, '--statuses', '0']);
     expect(refused.status, refused.stderr).toBe(1);
     expect(refused.stdout).toContain('[pr-body-ci-count] line 14: the PR body claims 16 CI checks');
     expect(refused.stdout).toContain('[pr-body-cited-test] line 12: the PR body cites the test "a test that was never written"');
     expect(refused.stdout).toContain(PR_EVIDENCE_OPT_OUT);
+    // Without --statuses a claim above the check runs is noted, not refused;
+    // with the head's real status count it may be true.
+    const noStatuses = cli(['--body', bad, '--rollup', rollup]);
+    expect(noStatuses.stdout).not.toContain('[pr-body-ci-count]');
+    expect(noStatuses.stderr).toContain('commit statuses could not be read');
+    expect(cli(['--body', bad, '--rollup', rollup, '--statuses', '1']).stdout).not.toContain('[pr-body-ci-count]');
+    expect(cli(['--body', good, '--statuses', 'many']).status).toBe(2);
     const noRollup = cli(['--body', bad]);
     expect(noRollup.status).toBe(1);
     expect(noRollup.stdout).not.toContain('[pr-body-ci-count]');

@@ -325,10 +325,16 @@ describe('Perkins admission preflight (gh-169)', () => {
     expect(admissionPreflight(review, 'feature/pr-body').checks.some((check) => check.name.startsWith('pr-body-'))).toBe(false);
 
     const wrong = 'CI: all 4 checks passed.\n\n- `test/answer.test.ts` › **returns forty-two for the fixture input**\n';
-    const refused = admissionPreflight(review, 'feature/pr-body', { prBody: wrong });
+    const refused = admissionPreflight(review, 'feature/pr-body', { prBody: wrong, prStatusCount: 0 });
     expect(refused.missing.map((entry) => entry.input)).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
     expect(refused.missing.every((entry) => entry.retryable === undefined)).toBe(true);
-    expect(refused.missing[0]!.detail).toContain(`claims 4 CI checks ("all 4 checks"), but the recorded green rollup at ${target} holds 3 check runs`);
+    expect(refused.missing[0]!.detail).toContain(`claims 4 CI checks ("all 4 checks"), but the head ${target} has 3 recorded check runs and 0 commit statuses`);
+    // GitHub's total counts legacy commit statuses too: 3 runs + 1 status = 4 is true.
+    expect(admissionPreflight(review, 'feature/pr-body', { prBody: wrong, prStatusCount: 1 }).missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    // An unknown status count leaves the claim noted, never refused.
+    const unknownStatuses = admissionPreflight(review, 'feature/pr-body', { prBody: wrong });
+    expect(unknownStatuses.missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    expect(unknownStatuses.checks.find((check) => check.name === 'pr-body-ci-count')?.detail).toContain('commit statuses could not be read');
     expect(refused.missing[1]!.detail).toContain('"returns forty-two for the fixture input" in test/answer.test.ts');
     const error = new ReviewAdmissionError(refused.missing);
     expect(error.message).toContain('[pr-body-ci-count] [pr-body-cited-test]');

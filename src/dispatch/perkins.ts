@@ -84,6 +84,8 @@ import {
   type CiEvidenceRecord,
 } from '../review-inputs/ci-evidence.js';
 import { admissionPreflight, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, ReviewAdmissionError, type AdmissionMissingInput } from './perkins-review/admission.js';
+import { prBodyCountExceedsRollup, rollupFromCiRecord } from '../review-inputs/pr-evidence.js';
+import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
 import { appendOnboardingProof, renderOnboardingProofEvidence } from '../onboarding/proof.js';
@@ -1980,6 +1982,10 @@ export interface WaveRunnerOptions {
    * round's fetched branch tip is validated against. Production probes the
    * code host; tests inject a deterministic double. */
   readonly prHeadProbe?: PrHeadProbe;
+  /** Issue #635: reads a PR head's legacy commit-status count, consulted
+   * only when the PR body's count claim exceeds the frozen check runs.
+   * Production asks GitHub through `gh`; null fails the claim open. */
+  readonly commitStatusCount?: (prUrl: string, sha: string) => Promise<number | null>;
   /** The `fetch` the freeze's one GitLab merge-request read (the exact-head
    * CI evidence of a GitLab MR job) uses. Production uses the global
    * `fetch`; tests inject a deterministic double. */
@@ -6042,6 +6048,14 @@ export class WaveRunner {
       const precomputedRemoteMovement = await probeAdvertisedTipMovementAsync(
         frozenReview, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, { signal: setupSignal },
       );
+      // Issue #635: GitHub's "All N checks" counts legacy commit statuses
+      // the rollup does not record. Read them only for a claim that exceeds
+      // the frozen check runs; any failure leaves the claim unchecked.
+      let prStatusCount: number | null | undefined;
+      if (prBody !== undefined && job.prUrl !== null &&
+        prBodyCountExceedsRollup(prBody, rollupFromCiRecord(frozenReview.manifest.reviewEvidence?.ci ?? null, targetSha))) {
+        prStatusCount = await (this.opts.commitStatusCount ?? readGitHubCommitStatusCount)(job.prUrl, targetSha).catch(() => null);
+      }
       // R8-3: the UNIQUE freeze receipt with full identity validation — a
       // duplicate or conflicting receipt refuses under the manifest's name
       // instead of trusting whichever the latest-event lookup returned.
@@ -6056,6 +6070,7 @@ export class WaveRunner {
         precomputedRemoteMovement,
         frozenManifestReceiptRequired: true,
         ...(prBody !== undefined ? { prBody } : {}),
+        ...(prStatusCount !== undefined ? { prStatusCount } : {}),
         ...(receiptValid ? { frozenManifestSha256: (uniqueReceipt!.payload as { sha256: string }).sha256 } : {}),
       });
       // R9-6: a git step that would not stop is refused and escalated

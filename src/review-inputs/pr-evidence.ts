@@ -19,9 +19,13 @@ import { CI_BRANCH_STATE_EVENT, CI_EVIDENCE_MAX_CHECKS, CI_GREEN_EVENT } from '.
  *   record holds one synthetic pipeline entry, so it is never a rollup).
  *   Green means every run completed as success, skipped or neutral, and the
  *   record does not carry which, so a claim of N passes when N is at most the
- *   recorded total (N may be the successful count) and is refused only when
- *   it exceeds it. Skipped with no green rollup, or a record cut at its
- *   50-check bound. A claimed TEST count ("302 tests") has no recorded
+ *   recorded total (N may be the successful count). GitHub's own "All N
+ *   checks" also counts legacy commit statuses (Vercel, codecov), which the
+ *   rollup does not record, so an N above the check runs is refused only
+ *   when it also exceeds check runs plus the head's commit-status count — a
+ *   count the caller reads only then; an unknown count leaves the claim
+ *   unchecked with a note. Skipped with no green rollup, or a record cut at
+ *   its 50-check bound. A claimed TEST count ("302 tests") has no recorded
  *   source anywhere in GC, so it is not checked.
  *
  * - `pr-body-cited-test`: a test file citation (a `dir/…/name.test.ts`
@@ -78,6 +82,10 @@ export interface PrEvidenceInput {
   readonly body: string;
   /** Null: no rollup is recorded, so count claims are not checked. */
   readonly rollup: PrEvidenceRollup | null;
+  /** The head's legacy commit-status count (GitHub's "All N checks" counts
+   * them beside check runs). Read only when a claim exceeds the check runs;
+   * absent or null there means unknown, and the claim is not refused. */
+  readonly statuses?: number | null;
   /** Read a repo-relative file at the head: its text, or null when the
    * path does not exist there. A throw is an operational failure: the
    * citation is left unchecked and noted, never refused. */
@@ -445,25 +453,45 @@ function headLabel(head: string | null | undefined): string {
   return head === undefined || head === null ? 'the head' : `head ${head}`;
 }
 
+/** True when the body's judged count claim exceeds the rollup's check runs:
+ * only then is the head's commit-status count worth reading. */
+export function prBodyCountExceedsRollup(body: string, rollup: PrEvidenceRollup | null): boolean {
+  if (rollup === null || prBodyOptsOut(body)) return false;
+  const last = countClaims(proseBlocks(body)).at(-1);
+  return last !== undefined && last.claimed > rollup.checkCount;
+}
+
 /** `pr-body-ci-count` alone: needs no repository read. */
-export function checkPrBodyCiCount(input: Pick<PrEvidenceInput, 'body' | 'rollup' | 'head'>): {
+export function checkPrBodyCiCount(input: Pick<PrEvidenceInput, 'body' | 'rollup' | 'head' | 'statuses'>): {
   readonly findings: readonly PrEvidenceFinding[];
   readonly ciClaims: number;
+  readonly notes: readonly string[];
 } {
-  if (input.rollup === null || prBodyOptsOut(input.body)) return { findings: [], ciClaims: 0 };
+  if (input.rollup === null || prBodyOptsOut(input.body)) return { findings: [], ciClaims: 0, notes: [] };
   const rollup = input.rollup;
   const last = countClaims(proseBlocks(input.body)).at(-1);
-  if (last === undefined) return { findings: [], ciClaims: 0 };
+  if (last === undefined) return { findings: [], ciClaims: 0, notes: [] };
   // N below the total may be the successful count (skipped and neutral runs
   // are green too, and the record does not say which): only an overcount
-  // is provably wrong.
-  if (last.claimed <= rollup.checkCount) return { findings: [], ciClaims: 1 };
+  // is provably wrong — and GitHub's own total also counts legacy commit
+  // statuses, which the rollup does not record, so an overcount is refused
+  // only against check runs PLUS a known status count.
+  if (last.claimed <= rollup.checkCount) return { findings: [], ciClaims: 1, notes: [] };
+  const statuses = input.statuses;
+  if (statuses === undefined || statuses === null) {
+    return {
+      findings: [], ciClaims: 1,
+      notes: [`line ${last.line} claims ${last.claimed} CI checks, more than the ${rollup.checkCount} recorded check runs, but the head's commit statuses could not be read: not checked`],
+    };
+  }
+  if (last.claimed <= rollup.checkCount + statuses) return { findings: [], ciClaims: 1, notes: [] };
   return {
     ciClaims: 1,
+    notes: [],
     findings: [{
       check: 'pr-body-ci-count',
       line: last.line,
-      detail: `line ${last.line}: the PR body claims ${last.claimed} CI checks ("${short(last.excerpt)}"), but the recorded green rollup at ${rollup.sha ?? headLabel(input.head)} holds ${rollup.checkCount} check runs — correct the body (gh pr edit) to the recorded count`,
+      detail: `line ${last.line}: the PR body claims ${last.claimed} CI checks ("${short(last.excerpt)}"), but the head ${rollup.sha ?? headLabel(input.head)} has ${rollup.checkCount} recorded check runs and ${statuses} commit statuses — correct the body (gh pr edit) to the real count`,
     }],
   };
 }
@@ -585,7 +613,7 @@ export function checkPrEvidence(input: PrEvidenceInput): PrEvidenceResult {
     findings: [...count.findings, ...cited.findings],
     ciClaims: count.ciClaims,
     citations: cited.citations,
-    notes: cited.notes,
+    notes: [...count.notes, ...cited.notes],
     optedOut,
   };
 }

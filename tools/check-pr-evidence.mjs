@@ -13,7 +13,7 @@
  * `<!-- gru-command: evidence-checks off -->` is not checked.
  *
  * usage: node tools/check-pr-evidence.mjs --body <file|-> [--repo <dir>]
- *          [--rev <commit>] [--rollup <json file>]
+ *          [--rev <commit>] [--rollup <json file>] [--statuses <n>]
  *   --body    the PR body (`-` reads stdin)
  *   --repo    the repository checkout (default: the current directory)
  *   --rev     read cited files at this commit instead of the working tree
@@ -23,6 +23,11 @@
  *             of check names. It is judged like admission's frozen record
  *             (rollupFromCiRecord): only a green GitHub check-run record of
  *             1–49 runs. Without one, count claims are not checked.
+ *   --statuses the head's legacy commit-status count (`gh api
+ *             repos/o/r/commits/<sha>/status --jq .total_count`): GitHub's
+ *             "All N checks" counts them beside check runs. A claim above
+ *             the check runs is refused only when it also exceeds runs plus
+ *             statuses; without --statuses such a claim is noted, not refused.
  *
  * Exit 0 = no findings; 1 = findings; 2 = usage error or unreadable input.
  * Needs the build (it runs dist/review-inputs/pr-evidence.js).
@@ -46,16 +51,17 @@ let bodyFile = null;
 let repo = process.cwd();
 let rev = null;
 let rollupFile = null;
+let statuses = null;
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
   if (arg === '-h' || arg === '--help') {
     process.stdout.write(
-      'usage: node tools/check-pr-evidence.mjs --body <file|-> [--repo <dir>] [--rev <commit>] [--rollup <json file>]\n' +
+      'usage: node tools/check-pr-evidence.mjs --body <file|-> [--repo <dir>] [--rev <commit>] [--rollup <json file>] [--statuses <n>]\n' +
         '  Checks pr-body-ci-count (claimed CI check counts) and pr-body-cited-test (cited tests exist at the head).\n',
     );
     process.exit(0);
   }
-  if (!['--body', '--repo', '--rev', '--rollup'].includes(arg)) {
+  if (!['--body', '--repo', '--rev', '--rollup', '--statuses'].includes(arg)) {
     fail(arg.startsWith('-') ? `unknown option: ${arg}` : `unexpected argument: ${arg}`, 2);
   }
   const value = args[index + 1];
@@ -64,7 +70,10 @@ for (let index = 0; index < args.length; index += 1) {
   if (arg === '--body') bodyFile = value;
   else if (arg === '--repo') repo = resolve(value);
   else if (arg === '--rev') rev = value;
-  else rollupFile = resolve(value);
+  else if (arg === '--statuses') {
+    if (!/^\d+$/u.test(value)) fail('--statuses requires a non-negative integer', 2);
+    statuses = Number(value);
+  } else rollupFile = resolve(value);
 }
 if (bodyFile === null) fail('missing --body <file> (the PR body; - reads stdin)', 2);
 
@@ -158,7 +167,7 @@ const findFiles = (basename) => {
   return listed === null ? null : listed.filter((path) => path === basename || path.endsWith(`/${basename}`));
 };
 
-const result = checkPrEvidence({ body, rollup, readFile, findFiles, head: rev });
+const result = checkPrEvidence({ body, rollup, statuses, readFile, findFiles, head: rev });
 if (result.optedOut) {
   process.stdout.write('the body carries <!-- gru-command: evidence-checks off -->: nothing checked\n');
   process.exit(0);

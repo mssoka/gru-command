@@ -37,7 +37,7 @@ import {
   type ReviewSourcePreflight,
   type ReviewEvidenceGate,
 } from './review-source.js';
-import { PrEvidenceRefusedError } from '../review-inputs/pr-evidence.js';
+import { PrEvidenceRefusedError, type PrEvidenceFinding } from '../review-inputs/pr-evidence.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -756,13 +756,22 @@ export class DispatchService {
 
     // Issue #635: the reviewed PR's body must not claim evidence the
     // target lacks — refused before any job row, worktree or reviewer turn.
-    if (reviewSource !== null && input.creationContinuation === undefined && this.opts.reviewEvidence !== undefined) {
-      const gate = await this.opts.reviewEvidence({
-        jobId: input.jobId,
-        source: reviewSource,
-        ...(targetRef !== undefined ? { targetRef } : {}),
-        ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
-      });
+    // A job row that already exists (a replay of an admitted dispatch) is
+    // never re-judged, and an unexpected gate failure admits with a note:
+    // only a deliberate finding refuses.
+    if (reviewSource !== null && input.creationContinuation === undefined && this.opts.reviewEvidence !== undefined &&
+      this.opts.ledger.getJob(input.jobId) === null) {
+      let gate: { readonly findings: readonly PrEvidenceFinding[]; readonly note: string | null };
+      try {
+        gate = await this.opts.reviewEvidence({
+          jobId: input.jobId,
+          source: reviewSource,
+          ...(targetRef !== undefined ? { targetRef } : {}),
+          ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
+        });
+      } catch (error) {
+        gate = { findings: [], note: `the PR-body evidence gate failed (${error instanceof Error ? error.message : String(error)}): not checked` };
+      }
       if (gate.note !== null) this.opts.log?.('info', 'review dispatch PR-body evidence partly unchecked', { job: input.jobId, note: gate.note });
       if (gate.findings.length > 0) throw new PrEvidenceRefusedError(input.jobId, gate.findings);
     }

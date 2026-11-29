@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fileAtCommit, treeFinder } from '../review-source.js';
+import { evidenceReaders } from '../review-source.js';
 import {
   checkPrBodyCiCount,
   checkPrBodyCitedTests,
@@ -52,6 +52,10 @@ export interface AdmissionPreflightOptions {
    * retryable: the body must be corrected. Absent: no PR body to check (a
    * local pin, or a round with no pull request). */
   readonly prBody?: string;
+  /** Issue #635: the head's legacy commit-status count, read by the caller
+   * only when the body's count claim exceeds the recorded check runs.
+   * Absent or null: unknown, and such a claim is noted, never refused. */
+  readonly prStatusCount?: number | null;
 }
 
 /**
@@ -460,13 +464,17 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
         body: options.prBody,
         rollup: rollupFromCiRecord(review.manifest.reviewEvidence?.ci ?? null, targetSha),
         head: targetSha,
+        statuses: options.prStatusCount ?? null,
       });
-      if (count.findings.length === 0) pass('pr-body-ci-count');
-      else fail('pr-body-ci-count', refusal(count.findings));
+      if (count.findings.length > 0) fail('pr-body-ci-count', refusal(count.findings));
+      else if (count.notes.length > 0) note('pr-body-ci-count', count.notes.join('; '));
+      else pass('pr-body-ci-count');
+      // Git reads share one time budget: past it, citations are noted.
+      const readers = evidenceReaders(repoPath, targetSha);
       const cited = checkPrBodyCitedTests({
         body: options.prBody,
-        readFile: (path) => fileAtCommit(repoPath, targetSha, path),
-        findFiles: treeFinder(repoPath, targetSha),
+        readFile: readers.readFile,
+        findFiles: readers.findFiles,
         head: targetSha,
       });
       if (cited.findings.length > 0) fail('pr-body-cited-test', refusal(cited.findings));

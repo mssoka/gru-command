@@ -25,7 +25,7 @@ import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
 import { TranscriptService } from './transcripts/service.js';
-import { gitReviewSourcePreflight, prEvidenceReviewGate, readGitHubPrBody } from './dispatch/review-source.js';
+import { gitReviewSourcePreflight, prEvidenceReviewGate, readGitHubCommitStatusCount, readGitHubPrBody } from './dispatch/review-source.js';
 import { DispatchService } from './dispatch/service.js';
 import { WorktreeManager } from './worktrees/manager.js';
 import { postSweepPausedCard, settleSweptLaneCards, SweepDecisionFollower } from './worktrees/sweep-decisions.js';
@@ -1364,7 +1364,7 @@ async function main(): Promise<number> {
     parentTools: parentToolsFor,
     reviewSource: gitReviewSourcePreflight,
     // Issue #635: a review lens's PR body is checked before its job row.
-    reviewEvidence: prEvidenceReviewGate({ ledger, readPrBody: readGitHubPrBody }),
+    reviewEvidence: prEvidenceReviewGate({ ledger, readPrBody: readGitHubPrBody, readStatusCount: readGitHubCommitStatusCount }),
     preBootstrapPatchRoot,
     ...(config.lessons.enabled ? { lessons: lessonReferences, lessonsCapture } : {}),
     log: (level, msg, fields) => logger.log(level, msg, fields),

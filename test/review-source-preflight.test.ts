@@ -365,6 +365,92 @@ describe('review source preflight (service)', () => {
     }
   });
 
+  it('the route-B gate tolerates a count up to check runs plus commit statuses, refuses beyond, reuses its outcome, and never throws (#635)', async () => {
+    const f = sharedOriginFixture();
+    const pull = 'https://github.com/o/r/pull/9';
+    const source = {
+      objectStore: join(f.full.path, '.git'), repoPath: f.full.path, targetSha: f.target, targetBase: null, rangeCommits: null,
+      inputs: [], source: 'repository' as const, packageSha256: null,
+    };
+    const ciGreen = { seq: 1, ts: '2026-11-29T00:00:00.000Z', kind: 'github.ci-green', agentId: null, jobId: 'lane', roundId: null, lens: null,
+      payload: { repo: 'o/r', pr: 9, sha: f.target, checks: ['fast', 'heavy', 'static'] } };
+    const ledger = {
+      getJob: (id: string) => ({ id, prUrl: pull }) as unknown as ReturnType<LedgerApi['getJob']>,
+      latestJobEvent: (_job: string, kind: string) => (kind === 'github.ci-green' ? ciGreen : null),
+    };
+    let statuses: number | null | 'throw' = 1;
+    let clock = 0;
+    const statusReads: string[] = [];
+    const gate = prEvidenceReviewGate({
+      ledger,
+      readPrBody: async () => 'CI: all 4 checks passed.',
+      readStatusCount: async (prUrl, sha) => {
+        statusReads.push(`${prUrl}@${sha}`);
+        if (statuses === 'throw') throw new Error('gh timed out');
+        return statuses;
+      },
+      now: () => clock,
+    });
+    const input = { jobId: 'lens-1', targetRef: pull, parentJobId: 'lane', source };
+    // 4 claimed = 3 check runs + 1 commit status: true, admitted.
+    expect(await gate(input)).toEqual({ findings: [], note: null });
+    expect(statusReads).toEqual([`${pull}@${f.target}`]);
+    // The next lens of the round reuses the outcome: no second read.
+    statuses = 0;
+    expect(await gate({ ...input, jobId: 'lens-2' })).toEqual({ findings: [], note: null });
+    expect(statusReads).toHaveLength(1);
+    // Past the ten-minute reuse window, a claim above runs + statuses is refused.
+    clock = 11 * 60 * 1000;
+    const refused = await gate({ ...input, jobId: 'lens-3' });
+    expect(refused.findings.map((finding) => finding.check)).toEqual(['pr-body-ci-count']);
+    expect(refused.findings[0]?.detail).toContain('3 recorded check runs and 0 commit statuses');
+    // An unreadable status count fails open with a note.
+    clock = 22 * 60 * 1000;
+    statuses = 'throw';
+    const unknown = await gate({ ...input, jobId: 'lens-4' });
+    expect(unknown.findings).toEqual([]);
+    expect(unknown.note).toContain('commit statuses could not be read');
+    // A spent git budget notes the citations instead of refusing them.
+    const spent = prEvidenceReviewGate({ ledger, readPrBody: async () => '- `test/missing.test.ts` › **the cited case that the target never had**', gitBudgetMs: 0 });
+    const budget = await spent(input);
+    expect(budget.findings).toEqual([]);
+    expect(budget.note).toContain('not fully checked');
+    // Any unexpected failure (here a ledger that throws) admits with a note.
+    const broken = prEvidenceReviewGate({
+      ledger: { getJob: () => { throw new Error('ledger closed'); }, latestJobEvent: () => null },
+      readPrBody: async () => 'CI: all 4 checks passed.',
+    });
+    const failed = await broken(input);
+    expect(failed.findings).toEqual([]);
+    expect(failed.note).toContain('ledger closed');
+  });
+
+  it('a gate that throws admits the lens, and a replayed job id is never re-judged (#635)', async () => {
+    const f = sharedOriginFixture();
+    let calls = 0;
+    const throwing = rig({ reviewEvidence: () => async () => { calls += 1; throw new Error('gate exploded'); } });
+    try {
+      expect((await (await throwing.service.dispatch(review(f.full.path, f.target))).settled).ok).toBe(true);
+      expect(calls).toBe(1);
+      expect(throwing.ledger.getJob('rev-1')).not.toBeNull();
+    } finally {
+      throwing.close();
+    }
+    calls = 0;
+    const refusing = rig({ reviewEvidence: () => async () => {
+      calls += 1;
+      return { findings: [{ check: 'pr-body-cited-test' as const, line: 1, detail: 'line 1: an edited body' }], note: null };
+    } });
+    try {
+      refusing.ledger.addJob({ id: 'rev-1', repo: 'shared-app', title: 'review', baseBranch: 'main', briefing: 'review the delta' });
+      const replay = await refusing.service.dispatch(review(f.full.path, f.target)).then(() => null, (e: unknown) => e);
+      expect(replay).not.toBeInstanceOf(PrEvidenceRefusedError);
+      expect(calls).toBe(0);
+    } finally {
+      refusing.close();
+    }
+  });
+
   it('leaves non-review dispatches and the PR lane untouched by the preflight', async () => {
     const f = sharedOriginFixture();
     const r = rig();
