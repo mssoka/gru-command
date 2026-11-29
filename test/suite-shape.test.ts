@@ -369,6 +369,7 @@ const PINS: Record<string, number> = {
   'stage1-baseline-scope.test.ts': 11,
   'review-runtime-swap.test.ts': 22,
   'review-source-preflight.test.ts': 13,
+  'review-delta.test.ts': 6,
   'review-supersession.test.ts': 68,
   'review-owner-cessation.test.ts': 27,
   'review-path.test.ts': 26,

@@ -42,7 +42,7 @@ function textAt(snapshot: string, name: string): string { return readFileSync(jo
 describe('GC-owned workflow resources', () => {
   it('has a GC identity, ordinary local integrity, license/attribution and its own build verifier', () => {
     const bundle = loadBundledWorkflowRuntime(repoRoot);
-    expect(bundle.id).toBe('gru-command-workflows@5');
+    expect(bundle.id).toBe('gru-command-workflows@6');
     expect(bundle.manifest).not.toHaveProperty('upstream');
     expect(bundle.manifest).not.toHaveProperty('customization');
     expect(bundle.files.get('LICENSE')!.toString()).toContain('MIT License');
@@ -63,9 +63,9 @@ describe('GC-owned workflow resources', () => {
     appendFileSync(join(root, WORKFLOW_RESOURCE_DIR, 'scripts/render.mjs'), '\n// GC-maintained helper change.\n');
     expect(() => loadBundledWorkflowRuntime(root)).toThrow(/does not match its sha256/u);
     const lines: string[] = [];
-    runWorkflowRuntimeCli(['manifest', root, '--version', '6'], (line) => lines.push(line));
+    runWorkflowRuntimeCli(['manifest', root, '--version', '7'], (line) => lines.push(line));
     const after = loadBundledWorkflowRuntime(root);
-    expect(after.id).toBe('gru-command-workflows@6');
+    expect(after.id).toBe('gru-command-workflows@7');
     expect(after.contentSha256).not.toBe(before.contentSha256);
     expect(lines[0]).toContain('owned local resources');
     const invocation = renderWorkflow(materializeBmadRuntime(after, temp()), fixture());
@@ -204,7 +204,9 @@ describe('GC-owned workflow resources', () => {
     expect(review).toMatch(/Triage only after every launched reviewer has reported or ended without a report\./u);
     expect(review).toMatch(/A failed lens is a reviewer job that ended without a report \(crashed, cancelled,\s+refused or stopped\), reported its content missing or unreadable, or delivered a\s+blind report that `blind-coverage` does not read `qualifying: true`/u);
     expect(review).toMatch(/treat that\s+lens's coverage as missing until a replacement reports/u);
-    expect(review).toMatch(/A replacement or later\s+re-review of that lens covers from the last head where it had counted coverage \(or\s+the base\), never a narrower focused delta/u);
+    // #636: a replacement or later re-review is incremental from the last head the lens covered, never a later one, and keeps every surface it flagged.
+    expect(review).not.toMatch(/never a narrower focused delta/u);
+    expect(review).toMatch(/A replacement or later\s+re-review of that lens covers from the last head where it had counted coverage \(or\s+the base\): that head is its `target_base` and `review_delta\.last_reviewed_sha`,\s+never a later head it did not cover, and every surface it flagged stays in scope\s+through `prior_findings`/u);
     expect(review).toMatch(/A failed blind report never counts as coverage, whatever `blind-coverage` says\. If\s+its replacement is refused `409 blind_coverage_owned`, do not retry in a loop/u);
     // #513: a delivered or dismissed failed report is released; only a live failed job is parked or binned.
     expect(review).toMatch(/service accepts a same-head replacement only once the failed report no longer owns\s+the coverage\. For a report that was delivered or dismissed \(job `delivered` or\s+`done`\), release it with `POST \/api\/dispatch\/jobs\/<failed job>\/blind-coverage\/release`\s+and `\{ "reason": "<why it cannot serve as a completed review>", "by": "gru" \}`: one\s+audited event, nothing else changes, and the replacement is admitted and names it in\s+`replaces`/u);
@@ -214,6 +216,29 @@ describe('GC-owned workflow resources', () => {
     expect(review).toMatch(/Review stays incomplete until every required lens is covered;\s+only the edge-case lens on a knowledge-root-only change may instead be recorded\s+not applicable/u);
     // Exactly one defined verdict per finding.
     expect(review).toMatch(/Disregard any\s+severity a reviewer assigned/u);
+    // #634: every finding carries a class, the triage row records it, and an unclear one counts as behaviour.
+    expect(review).toMatch(/Every lens finding declares its class: `behaviour` \(the code does the wrong\s+thing\), `evidence` \(the record does not match the code: counts, cited names,\s+docs\) or `process` \(scope or manifest hygiene\)/u);
+    expect(review).toMatch(/row id, reviewed head, class, verdict, evidence and a reasoned disposition for\s+every finding/u);
+    expect(review).toMatch(/a\s+finding whose class is unclear counts as `behaviour`/u);
+    for (const lens of ['adversarial', 'edge-cases', 'verification', 'intent-alignment']) {
+      const prompt = textAt(invocation.snapshotDir, `review-prompts/${lens}.md`);
+      expect(prompt.replace(/\s+/gu, ' '), lens).toContain('`behaviour` (the code does the wrong thing), `evidence` (the record does not match the code: counts, cited names, docs) or `process` (scope or manifest hygiene)');
+      expect(prompt, lens).toMatch(/In a round after the first, your brief's REVIEW DELTA block names the last\s+reviewed head, the new head, the delta range/u);
+      expect(prompt, lens).toMatch(/rely on the last review for code the delta does\s+not\s+touch/u);
+      // Only the claims lenses answer the two questions per prior finding; the blind lens gets none.
+      if (lens === 'adversarial') expect(prompt).not.toMatch(/findings to re-check|addressed yes\|no/u);
+      else expect(prompt, lens).toMatch(/Begin the report with one line per listed finding id —\s+`<id>: addressed yes\|no; regressed yes\|no` — each answer with its evidence, read\s+at the anchor on the new head whether or not the delta touches it/u);
+    }
+    // #634: an evidence-only group fixed in the record closes on its check or a direct comparison, with no new lens round; anything else gets every lens.
+    expect(review).toMatch(/A group whose members are all `evidence`,\s+fixed by changing only the record \(docs, the PR body, a cited count or name —\s+never code or tests\), is closed on the fixed head by the deterministic evidence\s+check passing \(#635\) where one covers the record, or else by verifying the\s+corrected record against the code directly and logging what you compared; it\s+commissions no new lens round/u);
+    expect(review).toMatch(/Any other fixed group — one with a `behaviour` or\s+`process` member, or whose fix changed code or tests — is re-reviewed on the\s+fixed head by every lens its route requires, as a round after the first/u);
+    expect(review).toMatch(/Re-engage independent reviewers on the resulting changed head unless every fixed\s+group closed as `evidence`, each lens incrementally from the last head it\s+reviewed/u);
+    // #636: rounds after the first are incremental by construction; the first round reviews the whole change.
+    expect(review).toMatch(/## Rounds after the first\s+The first round of each lens reviews the whole change\. Every later round is\s+incremental: commission the lens with `target_base` set to the last head that\s+lens reviewed with counted coverage, and a `review_delta` naming that same head/u);
+    expect(review).toMatch(/Each claims lens gets every logged finding, from every lens \(the blind lens's\s+included\), that was fixed since or is still open, and answers for each by id\s+whether it is addressed and whether the surface it touched regressed, then\s+reads everything new in the delta in full/u);
+    expect(review).toMatch(/A prior finding's anchor stays in\s+scope even where the delta does not touch it, so no lens loses sight of a\s+surface it flagged/u);
+    expect(review).toMatch(/The blind lens gets the delta only: its\s+`review_delta` carries no `prior_findings` \(with them it is refused\s+`422 blind_input_refused`, violation `prior-findings`\)/u);
+    expect(review).toMatch(/A head that does not\s+descend from the last reviewed head \(a rebase\) has no delta: review it as a\s+first round/u);
     expect(review).toMatch(/Render exactly one verdict:/u);
     expect(review).toMatch(/- `high` \(intolerable\), `medium` \(tolerable\) or `low` \(cosmetic or negligible\) —\s+the bad outcome is real/u);
     expect(review).toMatch(/- `false` — you checked and the outcome does not occur/u);
@@ -278,6 +303,7 @@ describe('GC-owned workflow resources', () => {
     expect(spec).toContain('| Scenario | Input / state | Expected output / behavior | Error handling |');
     expect(spec).toMatch(/outermost surface the intent names/u);
     expect(spec).toMatch(/## Review triage log\s+Append one row per reviewer finding on every review pass, carried rows included:\s+reviewed head/u);
+    expect(spec).toMatch(/row id \(a later round's `review_delta` names it\), reviewer,\s+location, class \(`behaviour`, `evidence` or `process`\), claim, verdict/u);
     expect(spec).toMatch(/corrected \(a spec detail, with its evidence\), rejected with its reason, owner\s+ruling with the ruling, owner decision pending, pre-existing, or unsettled with\s+what would settle it/u);
     expect(spec).toMatch(/A carried row is marked\s+`carried`, records the head range it was compared over and keeps its original\s+verdict and disposition/u);
     expect(textAt(invocation.snapshotDir, 'plan.md')).toMatch(/Score its risk from the investigation/u);
@@ -312,7 +338,7 @@ describe('GC-owned workflow resources', () => {
     cpSync(join(repoRoot, WORKFLOW_RESOURCE_DIR), join(installed, WORKFLOW_RESOURCE_DIR), { recursive: true });
     const current = createWorkflowRuntimeBinder(store, installed);
     expect(current(old)).toEqual(a);
-    expect(current(fresh).runtimeId).toBe('gru-command-workflows@5');
+    expect(current(fresh).runtimeId).toBe('gru-command-workflows@6');
     const rendered = renderWorkflow({ id: a.runtimeId, dir: a.root, contentSha256: a.contentSha256, skillsDir: a.skillsDir, skills: a.skills },
       { ...context, worktreeRoot: old, knowledgeRoot: join(old, 'gru-output') }, 'review');
     const review = readFileSync(rendered.entrypoint, 'utf-8');
@@ -400,13 +426,13 @@ describe('GC-owned workflow resources', () => {
     git(context.projectRoot, ['worktree', 'add', '-qb', 'two', two]);
     const store = temp();
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 6);
+    writeWorkflowManifest(rootB, 7);
     const bindA = createWorkflowRuntimeBinder(store, repoRoot);
     const bindB = createWorkflowRuntimeBinder(store, rootB);
     const a = bindA(one);
     expect(bindB(one)).toEqual(a);
-    expect(bindB(two).runtimeId).toBe('gru-command-workflows@6');
-    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@5', laneBound: true });
+    expect(bindB(two).runtimeId).toBe('gru-command-workflows@7');
+    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@6', laneBound: true });
     const originalRecord = readFileSync(join(git(one, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json'), 'utf-8');
     rmSync(a.root, { recursive: true });
     expect(() => bindB(one)).toThrow(/never switches runtimes/u);
@@ -433,7 +459,7 @@ describe('GC-owned workflow resources', () => {
     const store = temp();
     const a = loadBundledWorkflowRuntime(repoRoot);
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 6);
+    writeWorkflowManifest(rootB, 7);
     const b = loadBundledWorkflowRuntime(rootB);
     const result = bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => b,
       beforePublish: () => { bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => a }); } });
@@ -480,12 +506,12 @@ describe('GC-owned workflow resources', () => {
       expect(existsSync(valid.artifactRoot)).toBe(false);
     }
     const packageB = packageCopy();
-    writeWorkflowManifest(packageB, 6);
+    writeWorkflowManifest(packageB, 7);
     writeFileSync(file, JSON.stringify(valid));
     const output: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageB], (line) => output.push(line));
-    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@6' });
-    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@6' });
+    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@7' });
+    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@7' });
   });
 
   it('CLI invocation validates a bound lane under retained A, not the installed B validator', () => {
@@ -503,18 +529,18 @@ describe('GC-owned workflow resources', () => {
       runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageRoot], (line) => output.push(line));
       return JSON.parse(output[0]!) as { runtimeId: string };
     };
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@5');
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@6');
     const bindingFile = join(git(lane, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json');
     const original = readFileSync(bindingFile, 'utf-8');
     rmSync((JSON.parse(original) as { runtime_dir: string }).runtime_dir, { recursive: true });
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@5'); // identical-byte restoration after validation
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@6'); // identical-byte restoration after validation
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const packageB = packageCopy();
     const validator = join(packageB, WORKFLOW_RESOURCE_DIR, 'scripts/context.mjs');
     writeFileSync(validator, readFileSync(validator, 'utf-8').replace('export function validateContext(raw, protectedRoots = []) {',
       'export function validateContext(raw, protectedRoots = []) {\n  if (raw?.projectId === "legacy") throw new Error("B rejects legacy");'));
-    writeWorkflowManifest(packageB, 6);
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@5');
+    writeWorkflowManifest(packageB, 7);
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@6');
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const next = { ...valid, worktreeRoot: fresh, knowledgeRoot: join(fresh, 'gru-output'), artifactRoot: join(temp(), 'new-job') };
     writeFileSync(file, JSON.stringify(next));
@@ -523,7 +549,7 @@ describe('GC-owned workflow resources', () => {
     expect(existsSync(next.artifactRoot)).toBe(false);
     rmSync(join(packageB, WORKFLOW_RESOURCE_DIR), { recursive: true });
     writeFileSync(file, JSON.stringify(valid));
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@5'); // no current bundle available
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@6'); // no current bundle available
   });
 
   it('the explicit render CLI records the bound workflow and rejects incomplete/unknown arguments', () => {
@@ -532,7 +558,7 @@ describe('GC-owned workflow resources', () => {
     writeFileSync(file, JSON.stringify(context));
     const lines: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', temp(), '--package-root', repoRoot, '--route', 'small-change'], (line) => lines.push(line));
-    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@5' });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@6' });
     for (const args of [[], ['verify', '--bogus'], ['manifest', repoRoot, '--version', '0'], ['render', '--context', file], ['render', '--unknown', 'x']]) {
       expect(() => runWorkflowRuntimeCli(args, () => {})).toThrow(/usage:/u);
     }

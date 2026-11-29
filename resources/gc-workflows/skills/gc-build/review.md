@@ -85,6 +85,35 @@ There is no minimum finding quota, no total/per-phase tool-call ceiling and no
 minimum number of review rounds. A clean review may return `No actionable findings.`
 Do not manufacture defects to fill a target. These rules apply to both routes.
 
+Every lens finding declares its class: `behaviour` (the code does the wrong
+thing), `evidence` (the record does not match the code: counts, cited names,
+docs) or `process` (scope or manifest hygiene).
+
+## Rounds after the first
+
+The first round of each lens reviews the whole change. Every later round is
+incremental: commission the lens with `target_base` set to the last head that
+lens reviewed with counted coverage, and a `review_delta` naming that same head:
+`{"round": N, "last_reviewed_sha": "<that head>", "prior_findings": [{"id":
+"<triage row id>", "anchor": "<path or path:line>", "class": "<class>", "claim":
+"<one line>"}]}` (at most 64 findings with unique ids; when `target_base` is
+omitted the service uses `last_reviewed_sha`). The service reads the delta's
+files from git and briefs the lens with the last reviewed head, the new head,
+the delta range, exactly those files and the prior findings; a malformed or
+unusable delta is refused `400 review_delta_invalid` before any job exists.
+Each claims lens gets every logged finding, from every lens (the blind lens's
+included), that was fixed since or is still open, and answers for each by id
+whether it is addressed and whether the surface it touched regressed, then
+reads everything new in the delta in full. A prior finding's anchor stays in
+scope even where the delta does not touch it, so no lens loses sight of a
+surface it flagged; outside the delta and those anchors a lens may rely on its
+verdict at the last reviewed head. The blind lens gets the delta only: its
+`review_delta` carries no `prior_findings` (with them it is refused
+`422 blind_input_refused`, violation `prior-findings`) and its `input_package`
+`base_sha` is the last reviewed head or an earlier one. A head that does not
+descend from the last reviewed head (a rebase) has no delta: review it as a
+first round.
+
 ## Triage and fixes
 
 Triage only after every launched reviewer has reported or ended without a report.
@@ -94,7 +123,9 @@ blind report that `blind-coverage` does not read `qualifying: true`. Record it,
 re-commission it or report the infrastructure failure as above, and treat that
 lens's coverage as missing until a replacement reports. A replacement or later
 re-review of that lens covers from the last head where it had counted coverage (or
-the base), never a narrower focused delta; triage its findings when they arrive.
+the base): that head is its `target_base` and `review_delta.last_reviewed_sha`,
+never a later head it did not cover, and every surface it flagged stays in scope
+through `prior_findings`; triage its findings when they arrive.
 A failed blind report never counts as coverage, whatever `blind-coverage` says. If
 its replacement is refused `409 blind_coverage_owned`, do not retry in a loop: the
 service accepts a same-head replacement only once the failed report no longer owns
@@ -115,8 +146,10 @@ only the edge-case lens on a knowledge-root-only change may instead be recorded
 not applicable. Disregard any
 severity a reviewer assigned. Record one row per finding in the review triage log
 of the working spec (or small-change note) under the private artifact root —
-reviewed head, verdict, evidence and a reasoned disposition for every finding;
-never drop, merge or silently skip one.
+row id, reviewed head, class, verdict, evidence and a reasoned disposition for
+every finding; never drop, merge or silently skip one. Keep the class the lens
+declared unless the evidence shows another, and say why when you change it; a
+finding whose class is unclear counts as `behaviour`.
 
 On a re-review of a changed head, match each finding against the logged rows
 first. Carry a row forward when the finding has the same location and claim and,
@@ -175,11 +208,22 @@ verdict. Then:
 - Fix all actionable in-scope defects — every other surviving group — and
   add/run regressions.
 
+Close each fixed group by its class. A group whose members are all `evidence`,
+fixed by changing only the record (docs, the PR body, a cited count or name —
+never code or tests), is closed on the fixed head by the deterministic evidence
+check passing (#635) where one covers the record, or else by verifying the
+corrected record against the code directly and logging what you compared; it
+commissions no new lens round. Any other fixed group — one with a `behaviour` or
+`process` member, or whose fix changed code or tests — is re-reviewed on the
+fixed head by every lens its route requires, as a round after the first.
+
 Use [[gc-resource:skills/gc-build/references/claims-check.md]] to check evidence
 honesty and [[gc-resource:skills/gc-build/references/deletion-check.md]] for
 removals. Do not offload known required work into new backlog.
-Re-engage independent reviewers on the resulting changed head; preserve previous
-receipts and record what changed. Re-run affected verification and confirm exact
-final-head coverage before concluding review.
+Re-engage independent reviewers on the resulting changed head unless every fixed
+group closed as `evidence`, each lens incrementally from the last head it
+reviewed; preserve previous receipts and record what changed. Re-run affected
+verification and confirm exact final-head coverage before concluding review; a
+final delta that only closed `evidence` groups is covered by those closures.
 
 Continue to [[gc-resource:skills/gc-build/present.md]].

@@ -652,6 +652,8 @@ lifecycle fact — so a settled report read as independent coverage.
   refusal: the request or the wait stays for a later pass.
 - **No claims (#360).** `required_inputs` (claims inputs) on a blind reviewer are
   refused as `claims-input`; a reviewer that needs them is `review_role: "claims"`.
+  A blind reviewer named with `review_delta.prior_findings` (section 8) is
+  refused as `prior-findings`: a later blind round gets the delta only.
 - **Role-specific host context.** The admitted role decides what GC adds to a
   reviewer's prompt. A blind reviewer gets no Book of Lessons lookup or pointer on
   any path (dispatch, directive, re-brief, provider recovery), and no child
@@ -793,3 +795,53 @@ answered `409 blind_coverage_unreadable` whose correction names the
 `review.blind-coverage-released` event to repair) instead of reading as not
 released.
 
+## 8. Incremental review rounds (issues #636, #634)
+
+The first round of a development-review lens reviews the whole change. A
+later round is incremental: the commissioner's `POST /api/dispatch` (review
+jobs only) adds
+
+```json
+"review_delta": {
+  "round": 2,
+  "last_reviewed_sha": "<the head this lens last reviewed with counted coverage>",
+  "prior_findings": [
+    { "id": "R1-E1", "anchor": "src/limit.ts:12", "class": "behaviour", "claim": "the limit is off by one" }
+  ]
+}
+```
+
+- `round` is an integer from 2 to 1000; `last_reviewed_sha` an exact commit id.
+  `target_base` must name the same commit, or be omitted (the service then uses
+  `last_reviewed_sha`), so the REVIEW SOURCE range is the delta.
+- `prior_findings` is optional (absent = none), else a non-empty array of at
+  most 64 findings with unique ids (letters, digits, `.`, `_`, `-`; at most 64
+  characters). `anchor` is a repo-relative `path` or `path:line` inside the
+  repository (at most 512 characters); `claim` is one line of at most 500
+  characters; `class` is `behaviour` (the code does the wrong thing), `evidence`
+  (the record does not match the code: counts, cited names, docs) or `process`
+  (scope or manifest hygiene). No field holds a control, separator or other
+  line-unsafe character, and unknown fields are refused.
+
+A malformed or unusable delta answers `400 review_delta_invalid`
+(`retry_authorized: false`) before any job row, worktree or reviewer exists:
+a non-review job, a `target_base` that is not `last_reviewed_sha`, a new head
+that does not descend from it (a rebase has no delta: review it as a first
+round), or a blind `input_package` whose `base_sha` is newer than
+`last_reviewed_sha` (it would cover less than the delta). A last reviewed head
+the selected object store lacks is `422 review_source_unavailable`. A blind
+reviewer with `prior_findings` is `422 blind_input_refused`, violation
+`prior-findings`.
+
+The service reads the delta from git (`git diff --name-only --no-renames
+<last>..<target>` in the verified object store), records it as
+`job.review-delta-bound`, and briefs the reviewer with a `REVIEW DELTA` block:
+the last reviewed head, the new head, the delta range, exactly the files the
+delta changes, and — claims lenses only — each prior finding with its id,
+class and anchor (marked changed in the delta, or outside it and still in
+scope) and the two questions it must answer: is it addressed at the new head,
+and did the surface it touched regress. Every listed file gets a full read; a
+lens may rely on the last review only where neither the delta nor a prior
+anchor reaches. A fresh session on the same lane (provider recovery, a re-brief
+or a directive that cannot resume) gets the same block back from the record; a
+malformed record is refused by name before any effect.

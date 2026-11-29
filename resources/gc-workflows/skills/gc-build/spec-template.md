@@ -49,8 +49,11 @@ into {{context.knowledgeRoot}}, never private prompts, logs or credentials.
 ## Review triage log
 
 Append one row per reviewer finding on every review pass, carried rows included:
-reviewed head, reviewer, location, claim, verdict (`high`, `medium`, `low`,
-`false` or `maybe-false`), evidence and disposition — fixed with its commit,
+reviewed head, row id (a later round's `review_delta` names it), reviewer,
+location, class (`behaviour`, `evidence` or `process`), claim, verdict (`high`,
+`medium`, `low`, `false` or `maybe-false`), evidence and disposition — fixed with
+its commit (an `evidence` group closed without a new lens round also names the
+check or comparison that closed it),
 corrected (a spec detail, with its evidence), rejected with its reason, owner
 ruling with the ruling, owner decision pending, pre-existing, or unsettled with
 what would settle it. A carried row is marked

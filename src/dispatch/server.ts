@@ -36,7 +36,9 @@ import { deliveredTargetSha, type SilasOpsDigest } from './silas-driver.js';
 import { isVerdictRungRule, parseSilasRouteRuleId, strictOptStrField } from './silas-rules.js';
 import type { WorktreePort } from './worktree-port.js';
 import {
+  parseReviewDelta,
   REVIEW_INPUT_LENSES,
+  ReviewDeltaError,
   ReviewSourceUnavailableError,
   type ReviewRequiredInput,
   type ReviewSourcePackage,
@@ -823,6 +825,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       try {
         preBootstrapPatch = Object.hasOwn(body, 'prebootstrap_patch') ? parsePreBootstrapPatchReference(body['prebootstrap_patch']) : undefined;
         const inputPackage = Object.hasOwn(body, 'input_package') ? parseBlindInputPackage(body['input_package']) : undefined;
+        // #636: a review round after the first (its delta and prior findings).
+        const reviewDelta = Object.hasOwn(body, 'review_delta') ? parseReviewDelta(body['review_delta']) : undefined;
         outcome = await options.dispatch.dispatch({
           jobId: strField(body, 'job_id'),
           repoPath: strField(body, 'repo_path'),
@@ -837,6 +841,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(targetBase !== undefined ? { targetBase } : {}),
           ...(requiredInputs !== undefined ? { requiredInputs } : {}),
           ...(sourcePackage !== undefined ? { sourcePackage } : {}),
+          ...(reviewDelta !== undefined ? { reviewDelta } : {}),
           ...(parentJobId !== undefined ? { parentJobId } : {}),
           briefing: strField(body, 'briefing'),
           ...(completionHandoff !== undefined ? { completionHandoff } : {}),
@@ -870,6 +875,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             detail: error.message,
             retry_authorized: false,
           });
+          return true;
+        }
+        // #636: a malformed or unusable review_delta, named before any job.
+        if (error instanceof ReviewDeltaError) {
+          json(res, 400, { error: 'review_delta_invalid', detail: error.message, retry_authorized: false });
           return true;
         }
         if (error instanceof ReviewSourceUnavailableError) {

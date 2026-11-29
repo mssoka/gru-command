@@ -25,12 +25,20 @@ import { BRIEFING_REVIEW_DISPATCHED } from '../briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
 import {
   assertLaneUsesBoundStore,
+  bindReviewDelta,
   blobText,
   changedPaths,
+  checkReviewDelta,
   isAncestorCommit,
+  renderReviewDeltaBlock,
   renderReviewSourceBlock,
+  REVIEW_DELTA_EVENT,
+  ReviewDeltaError,
+  reviewDeltaPayload,
   storeCommit,
   targetBlob,
+  type ReviewDelta,
+  type ReviewDeltaBinding,
   type ReviewRequiredInput,
   type ReviewSourceBinding,
   type ReviewSourcePackage,
@@ -293,6 +301,8 @@ export function renderMinionBriefing(input: {
   deliverable?: JobDeliverable;
   /** Issue #317: the preflight-verified review source, bound verbatim. */
   reviewSource?: ReviewSourceBinding;
+  /** #636: a round after the first — the delta and the findings to re-check. */
+  reviewDelta?: ReviewDeltaBinding;
   /** #360 R5-B3: an admitted blind reviewer's package — its input. */
   blindPackage?: BlindInputPackage;
   /** Nefario lens jobs (GH-505): a read-only planning review. The standing
@@ -311,6 +321,7 @@ export function renderMinionBriefing(input: {
     'BRIEFING:',
     input.briefing,
     ...(input.reviewSource === undefined ? [] : ['', ...renderReviewSourceBlock(input.reviewSource)]),
+    ...(input.reviewDelta === undefined ? [] : ['', ...renderReviewDeltaBlock(input.reviewDelta)]),
     ...(input.blindPackage === undefined ? [] : ['', ...renderBlindPackageBlock(input.blindPackage)]),
     ...(lessonsSection === '' ? [] : ['', lessonsSection]),
     ...WORKER_RULE_BLOCKS.flatMap((block) => ['', block]),
@@ -613,6 +624,11 @@ export class DispatchService {
     targetBase?: string;
     requiredInputs?: readonly ReviewRequiredInput[];
     sourcePackage?: ReviewSourcePackage;
+    /** #636: a review round after the first names the head it last reviewed
+     * and the findings to re-check; the round reviews only the delta (plus
+     * those findings' anchors). Review jobs only; never prior findings for a
+     * blind lens. */
+    reviewDelta?: ReviewDelta;
     /** The commissioning job: a minion dispatching a specialist
      * (megaminion) names its own job so the child nests under that heist. */
     parentJobId?: string;
@@ -695,8 +711,8 @@ export class DispatchService {
         throw new PreBootstrapPatchError('lane_unsupported', `job "${input.jobId}": prebootstrap_patch requires a fresh top-level job lane`);
       }
       if (input.commissioner !== undefined || input.targetRef !== undefined || input.targetSha !== undefined || input.targetBase !== undefined ||
-          input.requiredInputs !== undefined || input.sourcePackage !== undefined || input.reviewRole !== undefined || input.inputPackage !== undefined ||
-          input.parentContractSha256 !== undefined || input.readOnly === true || input.briefingReview !== undefined) {
+          input.requiredInputs !== undefined || input.sourcePackage !== undefined || input.reviewDelta !== undefined ||
+          input.reviewRole !== undefined || input.inputPackage !== undefined || input.parentContractSha256 !== undefined || input.readOnly === true || input.briefingReview !== undefined) {
         throw new PreBootstrapPatchError('lane_unsupported', `job "${input.jobId}": prebootstrap_patch does not compose with report/review metadata`);
       }
       if (this.opts.preBootstrapPatchRoot === undefined) {
@@ -721,11 +737,16 @@ export class DispatchService {
     // (0b) Issue #317: prove the ACTUAL selected object store holds the
     // review inputs BEFORE any job row, worktree or reviewer turn exists. A
     // refusal throws ReviewSourceUnavailableError — never a report.
+    // #636: a round after the first is validated before any effect too.
+    if (input.reviewDelta !== undefined && input.deliverable !== 'review') {
+      throw new ReviewDeltaError(`job "${input.jobId}": review_delta applies to deliverable "review" only`);
+    }
+    const reviewDelta = input.reviewDelta === undefined ? null : checkReviewDelta(input.reviewDelta);
     const namesSourceFields = input.targetBase !== undefined || input.requiredInputs !== undefined || input.sourcePackage !== undefined;
     if (namesSourceFields && input.deliverable !== 'review') {
       throw new Error(`job "${input.jobId}": target_base/required_inputs/source_package only apply to review jobs`);
     }
-    if (namesSourceFields && this.opts.reviewSource === undefined) {
+    if ((namesSourceFields || reviewDelta !== null) && this.opts.reviewSource === undefined) {
       throw new Error(`job "${input.jobId}": review source preflight is not wired — refusing to admit a review whose source cannot be proven`);
     }
     // #360 R5-B2: a blind package is bound to the target's git objects by
@@ -741,7 +762,10 @@ export class DispatchService {
             jobId: input.jobId,
             repoPath: input.repoPath,
             targetSha,
-            ...(input.targetBase !== undefined ? { targetBase: input.targetBase.trim() } : {}),
+            // A round after the first reviews from its last reviewed head.
+            ...(input.targetBase !== undefined
+              ? { targetBase: input.targetBase.trim() }
+              : reviewDelta !== null ? { targetBase: reviewDelta.lastReviewedSha } : {}),
             ...(input.requiredInputs !== undefined ? { requiredInputs: input.requiredInputs } : {}),
             ...(input.sourcePackage !== undefined ? { sourcePackage: input.sourcePackage } : {}),
           })
@@ -752,6 +776,26 @@ export class DispatchService {
     // compares the recorded target_sha to full oids by exact string. The
     // raw value is the fallback only when no preflight ran.
     const recordedTargetSha = reviewSource?.targetSha ?? targetSha;
+
+    // #636: the delta is read from the verified store (exactly the files
+    // last_reviewed_sha..target_sha changes). A blind package must cover the
+    // whole delta: its base is the last reviewed head or an earlier one.
+    let reviewDeltaBinding: ReviewDeltaBinding | null = null;
+    if (reviewDelta !== null) {
+      if (reviewSource === null) {
+        throw new ReviewDeltaError(`job "${input.jobId}": review_delta needs a verified review source (target_sha and the review source preflight)`);
+      }
+      reviewDeltaBinding = bindReviewDelta(input.jobId, reviewSource, reviewDelta);
+      const pkg = input.inputPackage;
+      // A base the store lacks is the package binding's own refusal below.
+      const packageBase = pkg === undefined ? null : storeCommit(reviewSource.objectStore, pkg.baseSha);
+      if (pkg !== undefined && packageBase !== null && !isAncestorCommit(reviewSource.objectStore, packageBase, reviewDeltaBinding.lastReviewedSha)) {
+        throw new ReviewDeltaError(
+          `job "${input.jobId}": input_package.base_sha ${pkg.baseSha} is not review_delta.last_reviewed_sha ` +
+            `${reviewDeltaBinding.lastReviewedSha} or an earlier head, so the blind package would cover less than the delta — build it from last_reviewed_sha..target_sha`,
+        );
+      }
+    }
 
     // (0) Issue #316: a blind reviewer's input is validated against the
     // parent's EFFECTIVE isolation rule before any job, worktree or reviewer
@@ -774,6 +818,7 @@ export class DispatchService {
       inputPackage: input.inputPackage,
       parentContractSha256: input.parentContractSha256,
       requiredInputs: input.requiredInputs,
+      priorFindings: reviewDelta?.priorFindings,
       ...(reviewSource !== null ? { bindPackage: bindBlindPackage(reviewSource) } : {}),
     });
 
@@ -826,6 +871,9 @@ export class DispatchService {
           package_sha256: reviewSource.packageSha256,
         },
       });
+    }
+    if (reviewDeltaBinding !== null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
     }
 
     if (blindAdmission !== null) recordBlindAdmission(this.opts.ledger, job.id, blindAdmission, input.inputPackage);
@@ -1307,6 +1355,7 @@ export class DispatchService {
         reviewRole,
         ...(input.readOnly === true ? { readOnly: true } : {}),
         ...(reviewSource !== null ? { reviewSource } : {}),
+        ...(reviewDeltaBinding !== null ? { reviewDelta: reviewDeltaBinding } : {}),
         ...(blindAdmission?.payload.role === 'blind' && input.inputPackage !== undefined ? { blindPackage: input.inputPackage } : {}),
         agentId: handle.id,
         ...(this.opts.parentTools !== undefined && this.opts.parentTools(handle.id).length > 0

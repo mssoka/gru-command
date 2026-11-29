@@ -20,7 +20,7 @@ import { readGitState } from '../verify/scheduler.js';
 import { readDirectiveSessionHeader } from '../runtime/directive-checkpoint.js';
 import { settleRetries, type PacingGate, type PacingLease, type RetrySettlement } from '../runtime/pacing.js';
 import { admittedBlindPackage, BlindPackageRecordError, isAdmittedBlind, renderBlindPackageBlock } from './blind-review.js';
-import { laneMissingObjects, renderReviewSourceBlock, ReviewSourceRecordError, verifiedReviewSource } from './review-source.js';
+import { laneMissingObjects, recordedReviewDelta, renderReviewDeltaBlock, renderReviewSourceBlock, ReviewSourceRecordError, verifiedReviewSource } from './review-source.js';
 import type { ReviewRole } from './blind-input.js';
 
 /**
@@ -171,8 +171,9 @@ function admittedBlind(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string)
 
 /** A fresh session's review input, re-rendered from the durable records as
  * at its first briefing: the verified REVIEW SOURCE block (any review whose
- * dispatch recorded one, once the lane is shown to read its objects), then
- * an admitted blind reviewer's frozen package. Empty for any other job. Only
+ * dispatch recorded one, once the lane is shown to read its objects), the
+ * REVIEW DELTA block of a round after the first (#636), then an admitted
+ * blind reviewer's frozen package. Empty for any other job. Only
  * a record that cannot be re-delivered refuses by name; any other fault (a
  * git failure among them) propagates, so its request stays for
  * reconciliation. */
@@ -189,8 +190,13 @@ export function freshReviewInput(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobI
         throw new ReviewInputUnavailableError(`fresh reviewer refused before any effect: job "${jobId}": lane ${lanePath} cannot read the verified objects ${missing.join(', ')}`);
       }
     }
+    const delta = recordedReviewDelta(ledger, jobId);
     const pkg = admittedBlindPackage(ledger, jobId);
-    return [...(source === null ? [] : [renderReviewSourceBlock(source).join('\n')]), ...(pkg === null ? [] : [renderBlindPackageBlock(pkg).join('\n')])];
+    return [
+      ...(source === null ? [] : [renderReviewSourceBlock(source).join('\n')]),
+      ...(delta === null ? [] : [renderReviewDeltaBlock(delta).join('\n')]),
+      ...(pkg === null ? [] : [renderBlindPackageBlock(pkg).join('\n')]),
+    ];
   } catch (error) {
     if (error instanceof BlindPackageRecordError || error instanceof ReviewSourceRecordError) {
       throw new ReviewInputUnavailableError(`fresh reviewer refused before any effect: ${error.message}`, { cause: error });
