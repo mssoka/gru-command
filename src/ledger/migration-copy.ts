@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, statfsSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, statfsSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -63,7 +63,7 @@ export const DEFAULT_MIGRATION_COPY_PORTS: MigrationCopyPorts = {
   freeBytes: (dir) => {
     try {
       const stats = statfsSync(dir);
-      return stats.bavail * stats.bsize;
+      return Number(stats.bavail) * Number(stats.bsize);
     } catch {
       // Unknown, not zero: the copy itself is the proof, and its own error
       // says what failed.
@@ -172,8 +172,10 @@ function verifyCopy(path: string, applied: number, fromVersion: number): void {
  * `VACUUM INTO` keeps every rowid, which the ledger orders several tables by;
  * it writes the used pages only, so the copy is no larger than the ledger.
  * It is synchronous: the boot copies before it listens. Throws
- * {@link LedgerMigrationCopyError} when any step fails; a partial copy this
- * call created is removed, a file that was already there is never touched.
+ * {@link LedgerMigrationCopyError} when any step fails. The file is created
+ * here first, exclusively and owner-only, so a partial copy removed on failure
+ * is always this call's own; a file that was already there is refused, never
+ * touched.
  */
 export function copyLedgerBeforeMigration(
   db: DatabaseSync,
@@ -195,16 +197,21 @@ export function copyLedgerBeforeMigration(
     ledger: input.ledgerPath, copy: path, fromVersion: input.fromVersion, toVersion: input.toVersion, neededBytes, freeBytes, reason, cause,
   });
   if (freeBytes !== null && freeBytes < neededBytes) throw refuse('not enough free space');
-  if (existsSync(path)) throw refuse(`${path} already exists and is not this copy`);
+  try {
+    // Owner-only, like the rest of the data directory. SQLite writes into an
+    // existing empty file; 'wx' refuses one that is already there.
+    closeSync(openSync(path, 'wx', 0o600));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw refuse(code === 'EEXIST' ? `${path} already exists and is not this copy` : `cannot create ${path} (${(error as Error).message})`, error);
+  }
   try {
     db.prepare('VACUUM INTO ?').run(path);
   } catch (error) {
     removePartial(path);
-    throw refuse(`SQLite could not write ${path} (${(error as Error).message})`, error);
+    throw refuse(`SQLite could not copy the ledger into ${path} (${(error as Error).message})`, error);
   }
   try {
-    // Owner-only, like the rest of the data directory.
-    chmodSync(path, 0o600);
     syncCopy(path);
     verifyCopy(path, input.applied, input.fromVersion);
   } catch (error) {
@@ -220,7 +227,7 @@ export function copyLedgerBeforeMigration(
   };
 }
 
-/** Remove what this call wrote; a failure here must not hide the copy's own error. */
+/** Remove the file this call created; a failure here must not hide the copy's own error. */
 function removePartial(path: string): void {
   try {
     if (existsSync(path)) unlinkSync(path);

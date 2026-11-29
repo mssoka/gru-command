@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -166,7 +166,7 @@ describe('the ledger copy taken before a migration', () => {
     new LedgerDb(dir, { migrations: PREVIOUS }).close();
   });
 
-  it.skipIf(runAsRoot)('a copy SQLite cannot write (no permission in the ledger folder) throws the named error and leaves the ledger unmigrated', () => {
+  it.skipIf(runAsRoot)('a copy that cannot be created (no permission in the ledger folder) throws the named error and leaves the ledger unmigrated', () => {
     const dir = tmpDir();
     seedPrevious(dir);
     const ledgerDir = join(dir, 'ledger');
@@ -186,10 +186,36 @@ describe('the ledger copy taken before a migration', () => {
       holder.close();
     }
     expect(error).toBeInstanceOf(LedgerMigrationCopyError);
-    expect((error as Error).message).toContain(`SQLite could not write ${join(ledgerDir, copyName(LATEST - 1, LATEST, AT))}`);
+    expect((error as Error).message).toContain(`cannot create ${join(ledgerDir, copyName(LATEST - 1, LATEST, AT))}`);
     expect((error as Error).message).toContain('copy_before_migration = false under [ledger] in config.toml');
     expect(copiesIn(dir)).toEqual([]);
     expect(snapshot(ledgerPath)).toEqual(before);
+  });
+
+  it('a copy SQLite cannot make (a damaged page in the ledger) throws the named error, removes its partial file and migrates nothing', () => {
+    const dir = tmpDir();
+    seedPrevious(dir);
+    const ledgerPath = join(dir, 'ledger', 'ledger.db');
+    // Damage the jobs table's page in the closed ledger: the open and the
+    // migration guards read other pages, VACUUM INTO reads every page.
+    const probe = new DatabaseSync(ledgerPath, { readOnly: true });
+    const { rootpage } = probe.prepare("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'jobs'").get() as { rootpage: number };
+    const { page_size: pageSize } = probe.prepare('PRAGMA page_size').get() as { page_size: number };
+    probe.close();
+    const fd = openSync(ledgerPath, 'r+');
+    try { writeSync(fd, Buffer.alloc(pageSize, 0xff), 0, pageSize, (rootpage - 1) * pageSize); } finally { closeSync(fd); }
+
+    const error = caught(() => new LedgerDb(dir, { copyPorts: { now: () => AT } }));
+    expect(error).toBeInstanceOf(LedgerMigrationCopyError);
+    expect((error as Error).message).toContain(`SQLite could not copy the ledger into ${join(dir, 'ledger', copyName(LATEST - 1, LATEST, AT))}`);
+    expect((error as Error).message).toMatch(/malformed|corrupt/u);
+    expect(copiesIn(dir)).toEqual([]);
+    const unmigrated = new DatabaseSync(ledgerPath, { readOnly: true });
+    try {
+      expect(version(unmigrated)).toBe(LATEST - 1);
+    } finally {
+      unmigrated.close();
+    }
   });
 
   it('a new ledger, an up-to-date ledger and a ledger newer than the build make no copy', () => {

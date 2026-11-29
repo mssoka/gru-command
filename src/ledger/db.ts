@@ -170,7 +170,7 @@ export class LedgerDb {
       }
     });
 
-    // Copy first (docs/LEDGER.md, "Going back to the previous build"): an
+    // Copy first (docs/LEDGER.md, "Copy before a migration"): an
     // existing ledger with a migration pending is copied before the first
     // one runs, because the build it came from refuses it once migrated. A
     // new ledger (nothing applied yet) has nothing to go back to. A copy that

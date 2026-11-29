@@ -295,7 +295,7 @@ const PINS: Record<string, number> = {
   'ledger-job-parent.test.ts': 5,
   'ledger-shared-reads.test.ts': 8,
   'ledger-job-briefings.test.ts': 9,
-  'ledger-migration-copy.test.ts': 6,
+  'ledger-migration-copy.test.ts': 7,
   'ledger-migration-copy-service.test.ts': 2,
   'lessons-bible.test.ts': 110,
   'line-safe.test.ts': 2,
