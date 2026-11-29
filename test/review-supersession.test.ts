@@ -738,7 +738,7 @@ it('R14 first-implementation coverage preserves actual legacy ownership while cl
 });
 
 describe('#633 — an evidence amendment over HTTP', () => {
-  it('updates the contract a running review judges against, raises no work revision and supersedes nothing', async () => {
+  it('updates the contract the next frozen round judges against, raises no work revision and supersedes the running review not at all', async () => {
     const h = await heldReview({ mode: 'running' });
     const { port } = await serve(h);
     const roundId = h.wave.activeReview(h.jobId)!.roundIds[0]!;

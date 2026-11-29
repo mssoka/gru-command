@@ -8,7 +8,8 @@ import { LedgerApi, type AddJobAmendmentResult } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
 import { DatabaseSync } from 'node:sqlite';
 import { laneIsBusy } from '../src/dispatch/branch-idle.js';
-import { silasWakeEvent } from '../src/dispatch/silas-driver.js';
+import { computeSilasDigest, silasWakeEvent } from '../src/dispatch/silas-driver.js';
+import { DEFAULT_SILAS_CONFIG } from '../src/config.js';
 import { requiredWorkRevision } from '../src/review-inputs/amendments.js';
 
 const dirs: string[] = [];
@@ -266,7 +267,7 @@ describe('canonical job amendments', () => {
 });
 
 describe('#633 — evidence amendments', () => {
-  it('update the contract and its reviewers, raise no work revision, and leave the material gate exactly as it was', () => {
+  it('update the contract and its reviewers, raise no work revision, and leave the material gate exactly as it was', async () => {
     const { api } = boot();
     api.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
     api.setJobStatus('job-1', 'working');
@@ -280,6 +281,12 @@ describe('#633 — evidence amendments', () => {
     const text = api.effectiveContract('job-1')!.text!;
     expect(text).toContain('## Amendment #2');
     expect(text).toContain('effect: EVIDENCE — corrects the record only (PR body, docs, diagnosis, cited names or counts); no new work revision');
+    // The two older lines are byte-identical to before evidence existed: already-frozen contract hashes never move.
+    expect(text).toContain('\neffect: MATERIAL — requires implementation; the candidate must carry this revision before review\n');
+    const administrative = boot().api;
+    administrative.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
+    accepted(amendment(administrative, administrative.effectiveContract('job-1')!.contractSha256, 'Typo.', { effect: 'administrative' }));
+    expect(administrative.effectiveContract('job-1')!.text).toContain('\neffect: ADMINISTRATIVE — no implementation required\n');
     expect(text).toContain('The PR body says 16 checks; the recorded rollup has 15.');
     expect(api.latestJobEvent('job-1', 'job.amendment-accepted')?.payload).toMatchObject({ effect: 'evidence', required_work_revision: 1 });
     // …without marking a revision pending, and without waking Silas for a continuation.
@@ -289,6 +296,13 @@ describe('#633 — evidence amendments', () => {
     expect(silasWakeEvent({ kind: 'job.amendment-accepted', payload: { effect: 'material' } })).toBe(true);
     // The gate still refuses a delivery that does not carry the material revision…
     expect(laneIsBusy(api, api.getJob('job-1')!)).toBe(true);
+    // …and the one continuation owed names only the material version, never the evidence one.
+    api.setJobPr('job-1', 'https://github.com/acme/fixture/pull/633');
+    api.setJobStatus('job-1', 'in-review');
+    const digest = await computeSilasDigest({ ledger: api, blockersForRound: async () => ({ blockers: [], note: null }), config: DEFAULT_SILAS_CONFIG, trigger: 'sweep' });
+    expect(digest.revisionContinuations).toEqual([
+      { jobId: 'job-1', repo: 'r', requiredRevision: 1, deliveredRevision: 0, pendingVersions: [1] },
+    ]);
     // …and one that carries it owes nothing for the evidence version above it.
     api.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-1', payload: { sha: 'b'.repeat(40), work_revision: 1 } });
     expect(api.workRevisionState('job-1')).toEqual({ required: 1, delivered: 1 });
@@ -311,6 +325,8 @@ describe('#633 — evidence amendments', () => {
     accepted(amendment(oldApi, oldApi.effectiveContract('job-1')!.contractSha256, 'Material row.', { idempotencyKey: 'k-1' }));
     accepted(amendment(oldApi, oldApi.effectiveContract('job-1')!.contractSha256, 'Administrative row.', { effect: 'administrative' }));
     const rowsBefore = old.handle.prepare('SELECT * FROM job_amendments ORDER BY version').all();
+    // Before migration 40 the schema refuses the evidence effect outright.
+    expect(() => old.handle.prepare("UPDATE job_amendments SET effect = 'evidence' WHERE version = 1").run()).toThrow(/CHECK constraint/);
     old.close();
     const raw = new DatabaseSync(join(dir, 'ledger', 'ledger.db'));
     raw.prepare('UPDATE job_amendments SET effect = NULL WHERE version = 2').run(); // an unclassified legacy row

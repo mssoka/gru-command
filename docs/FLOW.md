@@ -98,7 +98,10 @@ endpoints (`POST /api/dispatch/amendment`,
 **material** amendment (owner rules 2026-10-08) makes the delivered candidate
 outdated: review stays fenced until a continuation carrying that revision
 delivers, and a review already owning the lane is superseded — proven stopped
-before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). See
+before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). An
+**evidence** amendment corrects only the record (a PR body's count, a cited
+test name, a doc): it raises no revision and supersedes no review, and the next
+round frozen after it judges the record against it. See
 [REVIEW-INPUTS.md](./REVIEW-INPUTS.md); a private-evidence arm is refused on
 the bmad-review fallback route rather than silently reviewed without it. The arm
 first passes the **branch-idle guard**: while any lane is actively

@@ -407,8 +407,8 @@ An approved change that needs implementation is recorded by the chief as a
 only — the PR body, docs, a diagnosis, a cited test name or count — is an
 **evidence** amendment (`effect: "evidence"`): it updates the contract the
 reviewers judge against but raises no contract revision, supersedes no
-review and owes no continuation of its own; it reaches the lane in the
-effective contract the next continuation carries. A clarification, typo or
+review and owes no continuation — no row asks you to act on it; a directive
+or re-brief you send later carries it in the effective contract. A clarification, typo or
 bookkeeping update is **administrative** and never restarts work. The
 service enforces the rest — you never decide it from a status:
 

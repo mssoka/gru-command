@@ -296,10 +296,16 @@ Authorization: Bearer <pairing token>
   carries it, and any running review of the old candidate is superseded.
 - `evidence` (#633) — it corrects only the record: the PR body, docs, a
   diagnosis, a cited test name or count. The effective contract carries it
-  (`effect: EVIDENCE`), so reviewers judge the record against it, but the
-  required revision does not move, no review is superseded and no
-  continuation is owed for it; it rides with the next continuation's
-  effective contract.
+  (`effect: EVIDENCE`), but the required revision does not move, no review
+  is superseded, no continuation is owed for it and nothing wakes for it.
+  It prompts no turn by itself: whoever owns the record corrects it — Gru
+  edits a PR body it owns, or sends the minion a directive naming the
+  correction. A directive or re-brief continuation carries it, because it
+  carries the whole effective contract; a resumed provider-recovery turn
+  carries only pending material amendments, so it does not. Reviewers judge
+  the record against it from the next round frozen after it: an approval
+  frozen before it no longer matches the current acceptance, so the same
+  head is reviewed again, with no new delivery and no new revision.
 - `administrative` — a clarification, typo or bookkeeping update. It asks
   the lane for nothing.
 
