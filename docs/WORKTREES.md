@@ -1521,14 +1521,17 @@ most three releases run a pass, and while more could be released the next pass
 comes 15 seconds later. Only the lanes it releases are sized. It posts no card
 and no row, and changes nothing of the budget's or the floor's. Its steps and
 pass are recorded with the trigger `housekeeping:<what asked for the check>`
-(`housekeeping:reconcile`, say). The Silas digest offers a finished job's lane
-(`releaseEligible`) only once the job has been finished 30 minutes, so Silas
-sees what cleanup could not release; a job whose end time cannot be read is
-offered at once. With `[silas] sweep_interval_ms = 0`, a lane cleanup could not
-release reaches Silas at the next wake, which may be later than 30 minutes. `"proposed"` is the opt-out: no housekeeping, and the digest
-offers a finished lane at once. Housekeeping runs with the budget and the floor
-both off too, so `reclaim_mode` is its one off switch; those checks then do
-nothing else, with no usage walk and no free-space read.
+(`housekeeping:reconcile`, say). Cleanup goes first: every Silas digest, the
+autopilot's among them, offers a finished job's lane (`releaseEligible`) only
+once the job has been finished 30 minutes, so the autopilot (`sweep-ack`) and
+Silas release only what cleanup could not; a job whose end time cannot be read
+is offered at once. With `[silas] sweep_interval_ms = 0`, a lane cleanup could
+not release reaches them at the next wake, which may be later than 30 minutes.
+`"proposed"` is cleanup's opt-out: no housekeeping, and the digests offer a
+finished lane at once, so the autopilot (unless `sweep-ack` is off or dry-run)
+or Silas releases it. Housekeeping runs with the budget and the floor both off
+too, so `reclaim_mode` is its one off switch; those checks then do nothing
+else, with no usage walk and no free-space read.
 
 **The budget** (`disk_budget_gb`, default 30) is checked at start, every five
 minutes and after each lane is created. Over it, with `reclaim_mode =
@@ -1592,8 +1595,9 @@ touched: a released lane's bytes less its preserve copy, the review folders
 before and after, a slimmed lane before and after. The service's shutdown waits up to
 five seconds for a step in flight.
 
-**`reclaim_mode = "proposed"`** does none of that, housekeeping included: GC
-frees nothing until the owner accepts. Over the budget or under the floor, it
+**`reclaim_mode = "proposed"`** does none of that, housekeeping included: GC's
+disk reclaim frees nothing until the owner accepts (the autopilot's `sweep-ack`
+is a switch of its own). Over the budget or under the floor, it
 posts one FOR YOU card
 (kind `disk.reclaim-proposal`, a typed owner decision) listing exactly the steps
 it would take, each with the space it would free, stopping the list once the
@@ -1701,5 +1705,5 @@ rules); the row stays active. The handler's log line names `worktree_id`, `check
 # setup_timeout_ms = 120000
 # disk_budget_gb = 30              # 0 disables the budget (§8)
 # min_free_disk_gb = 10            # 0 disables the floor (§8)
-# reclaim_mode = "automatic"       # GC releases finished lanes itself; "proposed" is the opt-out (§8)
+# reclaim_mode = "automatic"       # GC releases finished lanes itself; "proposed" opts that cleanup out (§8)
 ```

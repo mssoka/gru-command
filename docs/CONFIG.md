@@ -436,14 +436,16 @@ disk_budget_gb = 30
 min_free_disk_gb = 10
 # "automatic" (default): GC frees space on its own, and releases a finished
 # job's lane itself about ten minutes after the job ends, whether or not the
-# disk is over its budget (also with the budget and the floor both 0); Silas
-# is offered a finished lane only when cleanup has not released it after 30
-# minutes. "proposed" is the opt-out: GC frees nothing unasked (over the
-# budget or under the floor it posts one FOR YOU card listing each step and
-# the space it frees; Accept runs them), and Silas is offered a finished
-# lane at once.
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a
+# lane cleanup has not released after 30 minutes. "proposed" opts cleanup
+# out: it frees nothing unasked (over the budget or under the floor it posts
+# one FOR YOU card listing each step and the space it frees; Accept runs
+# them), and the autopilot and Silas are offered a finished lane at once
+# (set sweep-ack = "off" under [silas.autopilot.rules] to keep the
+# autopilot from releasing it).
 # With [silas] sweep_interval_ms = 0, a lane cleanup could not release
-# reaches Silas at the next wake, which may be later than 30 minutes.
+# reaches them at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]
@@ -1048,14 +1050,16 @@ key.
   GC uses 8 GB of its 30: at a check from 10:10 on, GC saves what the lane
   holds, removes it, and deletes its branch if the branch's commits are kept
   elsewhere. It never kills a process or asks about one: a lane with a process
-  in it, a paused release, a hold or a review still running is left, and Silas
-  is offered a finished lane only when cleanup has not released it after 30
-  minutes. With `[silas] sweep_interval_ms = 0`, a lane cleanup could not
-  release reaches Silas at the next wake, which may be later than that. With
-  **`"proposed"`**, the opt-out, GC frees nothing unasked, and Silas is
-  offered a finished lane at once; over the budget or under the floor, GC posts
-  one FOR YOU card listing each step and the space it frees, and does nothing
-  until you Accept. Decline changes nothing, and GC asks again once its usage
+  in it, a paused release, a hold or a review still running is left. Cleanup
+  goes first: the autopilot (`sweep-ack`) or Silas releases only a lane
+  cleanup has not released after 30 minutes. With
+  `[silas] sweep_interval_ms = 0`, such a lane reaches them at the next wake,
+  which may be later than that. With **`"proposed"`**, cleanup's opt-out, it
+  frees nothing unasked, and the autopilot and Silas are offered a finished
+  lane at once; to keep the autopilot from releasing it, set
+  `sweep-ack = "off"` under `[silas.autopilot.rules]`. Over the budget or
+  under the floor, GC posts one FOR YOU card listing each step and the space
+  it frees, and does nothing until you Accept. Decline changes nothing, and GC asks again once its usage
   grows by another 10% of the budget past its usage when you declined.
   Switching back to `"automatic"` withdraws an open card at the next start.
 

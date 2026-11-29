@@ -7,6 +7,9 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardEngine } from '../src/board/engine.js';
 import { loadConfig } from '../src/config.js';
+import { createSilasAutopilotOps } from '../src/dispatch/silas-autopilot-ops.js';
+import { createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
+import { computeSilasDigest } from '../src/dispatch/silas-driver.js';
 import { renderConfigDocBlock } from '../src/config-reference.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { EventBus } from '../src/events/bus.js';
@@ -44,6 +47,7 @@ import type { AgentCapabilities, AgentHandle, AgentState } from '../src/runtime/
 import { PRESERVED_REF_PREFIX, WorktreeManager, type TreeProcess } from '../src/worktrees/manager.js';
 import { isValidSnapshot } from '../web/src/lib/board-protocol.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+import { nativeSeams } from './helpers/silas-native-seams.js';
 import { installGitShim, ticking } from './helpers/slow-git.js';
 
 /**
@@ -68,6 +72,9 @@ import { installGitShim, ticking } from './helpers/slow-git.js';
  *   Silas digest is held back 30 minutes only where that cleanup runs;
  * - with the budget and the floor at 0, automatic mode checks no limit and
  *   still releases finished lanes; proposed mode checks nothing;
+ * - with both defaults (cleanup automatic, the Silas autopilot enforcing),
+ *   cleanup goes first and the autopilot gets only what it left, after 30
+ *   minutes;
  * - no lane is released while a Perkins review owns its job, on a listing
  *   that could not read working directories (nothing is copied for it), or
  *   once a ledger guard turns true while it is sized; a live-process skip is
@@ -1500,6 +1507,78 @@ describe('lane housekeeping: finished lanes are released with no pressure (#427;
     expect(reviewEntries(h, round)).toEqual(['consolidated.json', 'pass-1']);
     expect(existsSync(join(idle, 'node_modules'))).toBe(true);
     expect(steps(h).map((step) => step.step)).toEqual(['release', 'release']);
+  });
+
+  it('with both defaults (cleanup "automatic", the autopilot enforcing) cleanup goes first: the autopilot pass leaves a lane finished two minutes ago, cleanup releases it after the ten-minute settle, and the autopilot gets only what cleanup left, after 30 minutes', async () => {
+    const home = tempDir('gru-disk-defaults-');
+    writeFileSync(join(home, 'config.toml'), '');
+    const config = loadConfig({ GRU_COMMAND_HOME: home }, home);
+    expect(config.worktrees.reclaimMode).toBe('automatic');
+    expect(config.silas.autopilot).toMatchObject({ enabled: true, defaultMode: 'enforce', rules: {} });
+    const h = harness();
+    const finishedAt = h.clock - 2 * MINUTE;
+    const done = await laneOf(h, 'job-done', 'done', finishedAt);
+    const left = await laneOf(h, 'job-left', 'done', finishedAt);
+    // Only cleanup's listing sees a process in job-left: cleanup leaves it, nothing stops the autopilot.
+    h.processes.set(left, [{ pid: 4242, command: 'node watcher.js', evidence: 'cwd' }]);
+    const { disk } = service(h, { budgetGb: config.worktrees.diskBudgetGb, floorGb: config.worktrees.minFreeDiskGb, mode: config.worktrees.reclaimMode });
+    const unused = async (): Promise<never> => { throw new Error('not used by a release'); };
+    // The autopilot as main.ts builds it: the production release, over a digest given cleanup's bound.
+    const autopilot = createSilasAutopilotHook({
+      ledger: h.ledger,
+      config: config.silas.autopilot,
+      ops: createSilasAutopilotOps({
+        ...nativeSeams,
+        ledger: h.ledger,
+        wave: { assertWriterAdmissible: () => {}, clearLaneForWriter: async () => undefined, requestReview: unused },
+        registry: {} as never,
+        worktrees: h.manager,
+        dispatch: { recordPr: () => ({ prUrl: null }) },
+        gh: { listPullsForHead: async () => [] },
+        resolveRemote: () => null,
+      }),
+      digest: (trigger) => computeSilasDigest({
+        ledger: h.ledger,
+        worktrees: h.manager,
+        blockersForRound: async () => ({ blockers: [], note: null }),
+        config: config.silas,
+        ...silasReleaseBound(config.worktrees),
+        trigger,
+        now: () => h.clock,
+      }),
+      now: () => h.clock,
+    });
+    /** One Silas pass, then one disk check, at a time after the jobs ended. */
+    const both = async (minutesAfter: number): Promise<void> => {
+      h.clock = finishedAt + minutesAfter * MINUTE;
+      expect(await autopilot({ trigger: 'sweep', wakeInFlight: false })).toMatchObject({ ok: true });
+      await disk.check('reconcile');
+    };
+    const byAutopilot = (): readonly (string | null)[] => events(h, 'silas.lane-released').map((event) => event.jobId);
+
+    await both(2);
+    expect(h.releases).toBe(0);
+    expect(existsSync(done)).toBe(true);
+
+    await both(10);
+    // Cleanup released it; the autopilot never asked.
+    expect(existsSync(done)).toBe(false);
+    expect(h.releases).toBe(1);
+    expect(byAutopilot()).toEqual([]);
+    expect(existsSync(left)).toBe(true);
+
+    await both(30);
+    expect(h.releases).toBe(1);
+    expect(existsSync(left)).toBe(true);
+
+    await both(31);
+    // Past the bound, what cleanup left is the autopilot's.
+    expect(byAutopilot()).toEqual(['job-left']);
+    expect(existsSync(left)).toBe(false);
+    expect(h.releases).toBe(2);
+    // main.ts gives the autopilot's own digest the same bound.
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toMatch(/createSilasAutopilotHook\(\{[^]*?digest: \(trigger\) =>\s*computeSilasDigest\(\{(?:(?!\}\),)[^])*?\.\.\.silasRelease,/u);
   });
 
   it('Silas is held back only where cleanup releases finished lanes itself ("automatic", whatever the disk limits), for 30 minutes, and main.ts gives every digest that bound', () => {

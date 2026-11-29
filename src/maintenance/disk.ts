@@ -64,13 +64,13 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   lane goes about {@link RELEASE_MIN_TERMINAL_MS} after the job ends: the
  *   same release and checks, the longest finished first, at most
  *   {@link MAX_RELEASES_PER_PASS} a pass (the rest follow soon), and no
- *   other step, card, row or floor state. The Silas digest offers such a
- *   lane only once its job has been finished
- *   {@link SILAS_RELEASE_OFFER_AFTER_MS}: what cleanup could not release
- *   ({@link silasReleaseBound}). It runs with the budget and the floor both
- *   off too (owner ruling 2026-11-29: `proposed` is its one off switch);
- *   those checks then do nothing else, with no usage walk and no free-space
- *   read.
+ *   other step, card, row or floor state. Cleanup goes first: every Silas
+ *   digest, the autopilot's too, offers such a lane only once its job has
+ *   been finished {@link SILAS_RELEASE_OFFER_AFTER_MS}, so the autopilot and
+ *   Silas get what cleanup could not release ({@link silasReleaseBound}). It
+ *   runs with the budget and the floor both off too (owner ruling
+ *   2026-11-29: `proposed` is its one off switch); those checks then do
+ *   nothing else, with no usage walk and no free-space read.
  * - **`proposed` mode** does none of that: one typed FOR YOU card
  *   ({@link DISK_RECLAIM_KIND}) lists each step and the space it frees,
  *   recorded first (`disk.reclaim-proposed`). Accept runs exactly those
@@ -2269,11 +2269,13 @@ export function diskServiceFor(config: DiskConfig, deps: Omit<DiskServiceOptions
   });
 }
 
-/** What main.ts gives every Silas digest, so GC's cleanup gets the first go
- * at a finished lane: where cleanup releases finished lanes itself
- * (`automatic`, whatever the disk limits), Silas is offered one only once
- * its job has been finished {@link SILAS_RELEASE_OFFER_AFTER_MS}.
- * `proposed` releases nothing unasked, so nothing is held back. */
+/** What main.ts gives every Silas digest, the autopilot's too, so GC's
+ * cleanup gets the first go at a finished lane: where cleanup releases
+ * finished lanes itself (`automatic`, whatever the disk limits), a digest
+ * offers one only once its job has been finished
+ * {@link SILAS_RELEASE_OFFER_AFTER_MS}. In `proposed` mode cleanup releases
+ * nothing, so nothing is held back: the autopilot and Silas are offered a
+ * finished lane at once. */
 export function silasReleaseBound(worktrees: Pick<WorktreesConfig, 'reclaimMode'>): { readonly releaseEligibleAfterMs?: number } {
   return worktrees.reclaimMode === 'automatic' ? { releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS } : {};
 }
