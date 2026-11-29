@@ -1039,7 +1039,18 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       readShutdownRecord: () => read,
       markShutdownRecordReported: () => { throw new Error('sessions dir is read-only'); },
       ownBootId: 'next-boot-identity',
-    } as unknown as Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported' | 'ownBootId'>;
+      readDeferredShutdownRecord: () => ({ state: 'missing' as const }),
+      deferShutdownRecord: () => {},
+      clearDeferredShutdownRecord: () => {},
+    } as unknown as Pick<
+      SessionStore,
+      | 'readShutdownRecord'
+      | 'markShutdownRecordReported'
+      | 'ownBootId'
+      | 'readDeferredShutdownRecord'
+      | 'deferShutdownRecord'
+      | 'clearDeferredShutdownRecord'
+    >;
     try {
       const logger = recordingLogger();
       const events: { kind: string }[] = [];

@@ -901,11 +901,8 @@ export class SessionStore {
       return { state: 'corrupt', detail: `${this.deferredRecordFile}: not a deferred shutdown record` };
     }
     const validated = this.validateShutdownRecord(wrapper.record, `${this.deferredRecordFile} (record)`);
-    return validated.state === 'ok'
-      ? { state: 'ok', record: validated.record }
-      : validated.state === 'legacy'
-        ? { state: 'legacy', detail: validated.detail }
-        : { state: 'corrupt', detail: validated.detail };
+    if (validated.state === 'ok' || validated.state === 'legacy' || validated.state === 'corrupt') return validated;
+    return { state: 'corrupt', detail: `${this.deferredRecordFile} (record): record is missing` };
   }
 
   /** Remove the carried-forward record (it was reported, or it is settled). */
