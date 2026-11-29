@@ -1504,7 +1504,7 @@ describe('chat server (real sockets, stub Gru)', () => {
   it('the warmup retry timer is disposed in every end state: success, refusal, and service shutdown (amendment #5)', async () => {
     // No sockets: the timer itself is the subject. Only setTimeout is faked,
     // so the server's real disposal path (nextTick/setImmediate) still runs.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const dir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-timers-'));
     cleanupDirs.push(dir);
     mkdirSync(join(dir, 'chat'), { recursive: true });

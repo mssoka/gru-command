@@ -1092,13 +1092,16 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     store.finishShutdownRecord('fatal', 'uncaught exception: boom');
     // The next boot runs after this process died: the record's pid (this test
     // process) is provably absent to it.
+    // The next boot is a FRESH store instance: its own boot identity differs
+    // from the writer's, so the record is a predecessor whatever its pid.
+    const nextBoot = new SessionStore(dataDir, { log: () => {} });
     const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
     });
     try {
       const logger = recordingLogger();
       const events: { kind: string; payload?: unknown }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
       expect(logger.lines).toHaveLength(1);
       expect(logger.lines[0]?.level).toBe('warn');
       expect(logger.lines[0]?.msg).toContain('ended in a fatal error');
@@ -1142,13 +1145,14 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     store.recordShutdownStage('wave');
     store.finishShutdownRecord('forced');
     // The next boot runs after the forced process exited.
+    const nextBoot = new SessionStore(dataDir, { log: () => {} });
     const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
     });
     try {
       const logger = recordingLogger();
       const events: { kind: string; payload?: unknown }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
       expect(logger.lines).toHaveLength(1);
       expect(logger.lines[0]?.msg).toContain('was forced out');
       expect(logger.lines[0]?.msg).toContain('stage wave');
@@ -1288,14 +1292,16 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     const onDisk = readShutdownRecord(dataDir);
     expect(onDisk.stage).toBe('shutdown-begin');
     expect(onDisk.terminal).toBeNull();
-    // The next boot runs after this process died: its pid is provably absent.
+    // The next boot runs after this process died: a fresh store (its own boot
+    // identity differs) and a provably absent pid.
+    const nextBoot = new SessionStore(dataDir, { log: () => {} });
     const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
     });
     try {
       const logger = recordingLogger();
       const events: { kind: string }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
       expect(logger.lines).toHaveLength(1);
       expect(logger.lines[0]?.fields).toMatchObject({
         predecessor_pid: process.pid,

@@ -161,7 +161,7 @@ export const UNFINISHED_SHUTDOWN_EVENT = 'service.shutdown-unfinished';
 export const FATAL_SHUTDOWN_EVENT = 'service.shutdown-fatal';
 
 export interface PredecessorShutdownReportOptions {
-  readonly store: Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported'>;
+  readonly store: Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported' | 'ownBootId'>;
   /** The boot's logger; the report is a warning-level line by contract. */
   readonly logger: ServiceShutdownLogger & {
     debug(msg: string, fields?: Record<string, unknown>): void;
