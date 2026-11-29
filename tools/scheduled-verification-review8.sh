@@ -15,7 +15,7 @@ if [ "${1:-all}" = version ]; then
 fi
 set +e
 if [ "${1:-all}" = focused ]; then
-  # Same files/phases as scheduled-verification-focused, without a title filter.
+  # Same files/phases as the job's scheduled-verification-focused scope, without a title filter.
   npx vitest run test/classify-scheduled-verification-red.test.ts test/worker-verification-policy.test.ts test/workflow-session.test.ts test/pi-adapter.test.ts test/verification-capture.test.ts test/verification-scheduler.test.ts test/verification-evidence.test.ts test/suite-shape.test.ts --reporter=json --outputFile="$d/fast-results.json"
   a=$?
   npx vitest run --config vitest.heavy.config.ts test/claude-adapter.test.ts test/verification-server.test.ts --reporter=json --outputFile="$d/heavy-results.json"

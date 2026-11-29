@@ -1516,15 +1516,16 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   {
     // #665: a job's own verify scopes live with the job, not in the shared
-    // `.gru-command/worktree.toml`. One row per (job, scope) holds the
-    // current declaration; each declaration is also a
-    // `verification.scope-declared` event (the history). The verify path
-    // reads one row by its key, or the names alone, which the primary-key
-    // index covers, so it never reads a command it does not run. `command`
-    // is the last column: a long one spills to overflow pages that only a
-    // read of it walks (docs/EVENT-LOOP-STALLS.md). A build without this
-    // migration refuses the migrated ledger at boot (the unknown-version
-    // guard in `migrate`).
+    // `.gru-command/worktree.toml`. One row per (job, scope, revision): the
+    // highest revision of a name is its current declaration, and the earlier
+    // ones stay for the job's reviewers. Each declaration is also a
+    // `verification.scope-declared` event carrying the command's SHA-256 and
+    // length, never its text. The verify path reads the current row of one
+    // name through the primary-key index, or the names alone, which that
+    // index covers. `command` is the last column: a long one spills to
+    // overflow pages that only a read of it walks
+    // (docs/EVENT-LOOP-STALLS.md). A build without this migration refuses
+    // the migrated ledger at boot (the unknown-version guard in `migrate`).
     // LANDING COLLISION (same convention as migrations 10-42): id 43 is a
     // branch-local next-contiguous number for an UNSHIPPED feature; if
     // owner-merged main lands first, re-number ONLY this never-applied
@@ -1533,13 +1534,15 @@ export const MIGRATIONS: readonly Migration[] = [
     name: 'job-verify-scopes',
     sql: `
       CREATE TABLE job_verify_scopes (
-        job_id      TEXT NOT NULL REFERENCES jobs(id),
-        scope       TEXT NOT NULL,
-        revision    INTEGER NOT NULL CHECK (revision >= 1),
-        declared_at TEXT NOT NULL,
-        lint        TEXT NOT NULL,
-        command     TEXT NOT NULL,
-        PRIMARY KEY (job_id, scope)
+        job_id         TEXT NOT NULL REFERENCES jobs(id),
+        scope          TEXT NOT NULL,
+        revision       INTEGER NOT NULL CHECK (revision >= 1),
+        declared_at    TEXT NOT NULL,
+        command_sha256 TEXT NOT NULL,
+        command_bytes  INTEGER NOT NULL,
+        lint           TEXT NOT NULL,
+        command        TEXT NOT NULL,
+        PRIMARY KEY (job_id, scope, revision)
       );
     `,
   },

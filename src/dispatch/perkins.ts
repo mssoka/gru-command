@@ -5535,6 +5535,11 @@ export class WaveRunner {
         `Submit findings as ONE JSON array using gc_submit_fallback_findings({ findings: [...] }). The host alone writes ${input.reportFile}; you have no filesystem write tool.`,
         'Each element: { "title": string, "category": string, "location": string, "evidence": string, "detail": string }. Use a release-safety category (correctness, security, data-loss, broken-build, build-failure, crash, regression, vulnerability, injection, secret-leak) only for real release-safety defects; use any other short tag for everything else. An empty array [] is valid.',
         'Then reply DONE.',
+        // #665: the job's registered verify scopes are not in the diff.
+        ...((): string[] => {
+          const block = renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(input.jobId, input.headRef));
+          return block === null ? [] : ['', block];
+        })(),
         '',
         '--- WORKING DIFF (base → working tree) ---',
         input.diff,
@@ -5790,7 +5795,7 @@ export class WaveRunner {
         // block out of the bound; a job without any freezes as before.
         spec = appendJobVerifyScopes({
           spec,
-          block: renderJobVerifyScopes(job.id, this.opts.ledger.listJobVerifyScopes(job.id)),
+          block: renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(job.id, targetSha)),
           maxBytes: FROZEN_SPEC_MAX_BYTES,
           log: (level, msg, fields) => this.log(level, msg, { job: job.id, ...fields }),
         });

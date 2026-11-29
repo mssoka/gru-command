@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { pathToFileURL } from 'node:url';
 import { parse, TomlError } from 'smol-toml';
 import { pidAlive } from './scheduler.js';
+import { lintVerifyScope, scopeTestFiles, sourceSpawnsBuild } from './scope-lint.js';
+import { LANE_TOKEN_ENV } from '../worktrees/lane-provenance.js';
 import {
   CAPTURE_OWNER_VERSION,
   CAPTURE_RECEIPT_VERSION,
@@ -64,12 +67,18 @@ import {
  * every job uses), and then run with `run --scope <name>`:
  *
  *   node dist/verify/capture-cli.js register-scope --job <id> --scope <name> \
- *     (--command <text> | --command-file <path>) --url <base> --config <c>
+ *     (--command <text> | --command-file <path>) [--heavy-list <file>] --url <base> --config <c>
  *   node dist/verify/capture-cli.js list-scopes --job <id> --url <base> --config <c>
  *
- * `register-scope` prints the service's answer (the scope, its revision and
- * the scope lint's findings, which never refuse it) and repeats each finding
- * on stderr; a refusal exits 4 with the service's reason.
+ * `register-scope` runs in the job's own lane session: it sends the lane's
+ * token from `GRU_LANE_TOKEN` (the service refuses a declaration without it,
+ * or with another lane's). Before sending it runs, in the lane, the scope
+ * lint checks that need the repository's facts (`dist-needs-build` with the
+ * npm scripts and the named test files; `heavy-config` given `--heavy-list`),
+ * which the service does not run, and prints their findings. It then prints
+ * the service's answer (the scope, its revision and the service's lint
+ * findings, which never refuse it) and repeats each finding on stderr; a
+ * refusal exits 4 with the service's reason.
  *
  * `withdraw` validates pid + start time + command/cwd before signalling;
  * malformed records, dead owners and recycled pids never touch an
@@ -366,6 +375,8 @@ export interface CaptureCliDeps {
   readonly stderr?: (text: string) => void;
   readonly cwd?: () => string;
   readonly argv?: readonly string[];
+  /** Test seam for the environment `register-scope` reads its lane token from. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 class UsageError extends Error {
@@ -385,7 +396,8 @@ function printUsage(stream: (text: string) => void): void {
       '  capture status --request-id <id> [--url <base>] [--config <path> | --token <token>] [--out <path>]',
       '  capture withdraw --owner <owner.json> [--kill-grace-ms <n>]',
       '  capture register-scope --job <id> --scope <name> (--command <text> | --command-file <path>)',
-      '              [--url <base>] [--config <path> | --token <token>]',
+      '              [--heavy-list <file>] [--url <base>] [--config <path> | --token <token>]',
+      '              (run in the job\'s lane session: it sends GRU_LANE_TOKEN)',
       '  capture list-scopes --job <id> [--url <base>] [--config <path> | --token <token>]',
       '',
     ].join('\n'),
@@ -865,6 +877,65 @@ async function commandWithdraw(
   return CAPTURE_EXIT.ok;
 }
 
+/** The header a declaration carries its lane token in (the server's
+ * `LANE_TOKEN_HEADER`; this helper does not load the server). */
+const LANE_TOKEN_HEADER_NAME = 'x-gru-lane-token';
+
+/** Largest file the local lint reads for its facts. */
+const LOCAL_FACT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+
+/** A regular file inside `root` (by its real path), at most the bound, or
+ * null: a FIFO, a device, a symlink out of the lane or a huge file gives no
+ * fact. */
+function readLocalFact(root: string, file: string): string | null {
+  try {
+    const realRoot = realpathSync(root);
+    const real = realpathSync(resolve(root, file));
+    const rel = relative(realRoot, real);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return null;
+    const stat = statSync(real);
+    if (!stat.isFile() || stat.size > LOCAL_FACT_FILE_MAX_BYTES) return null;
+    return readFileSync(real, 'utf-8');
+  } catch {
+    return null;
+  }
+}
+
+/** The scope lint checks that need repository facts (#665), run in the lane:
+ * `dist-needs-build` with the npm scripts and the named test files that
+ * spawn `dist/`, and `heavy-config` when a heavy list is given. */
+function localScopeLint(scope: string, command: string, root: string, heavyList: string | undefined): readonly string[] {
+  let packageScripts: Record<string, string> | null = null;
+  const manifest = readLocalFact(root, 'package.json');
+  if (manifest !== null) {
+    try {
+      const parsed = JSON.parse(manifest) as { scripts?: unknown };
+      if (typeof parsed.scripts === 'object' && parsed.scripts !== null && !Array.isArray(parsed.scripts)) {
+        packageScripts = Object.fromEntries(Object.entries(parsed.scripts as Record<string, unknown>)
+          .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+      }
+    } catch {
+      packageScripts = null;
+    }
+  }
+  const buildConsumers = scopeTestFiles(command).slice(0, 64).filter((file) => {
+    const source = readLocalFact(root, file);
+    return source !== null && sourceSpawnsBuild(source);
+  });
+  let heavyPaths: string[] | null = null;
+  if (heavyList !== undefined) {
+    const text = readLocalFact(root, heavyList);
+    if (text === null) throw new UsageError(`--heavy-list ${heavyList} is not a readable file inside the lane`);
+    heavyPaths = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('#'));
+  }
+  const findings = lintVerifyScope(scope, command, { heavyPaths, packageScripts, buildConsumers })
+    .filter((finding) => finding.check === 'dist-needs-build' || finding.check === 'heavy-config');
+  return [
+    ...findings.map((finding) => `local scope lint [${finding.check}] ${finding.detail}`),
+    ...(heavyPaths === null ? ['local scope lint not checked [heavy-config] no --heavy-list given'] : []),
+  ];
+}
+
 /** The job-scope route a subcommand calls (#665). */
 function jobScopesUrl(baseUrl: string, jobId: string, scope?: string): string {
   return `${baseUrl}/api/verify/jobs/${encodeURIComponent(jobId)}/scopes${scope === undefined ? '' : `/${encodeURIComponent(scope)}`}`;
@@ -894,13 +965,21 @@ async function commandRegisterScope(
   } else {
     command = inline as string;
   }
+  const laneToken = (deps.env ?? process.env)[LANE_TOKEN_ENV];
+  if (laneToken === undefined || laneToken === '') {
+    throw new UsageError(`${LANE_TOKEN_ENV} is not set: register-scope runs inside the job's own lane session, where GC sets it, ` +
+      'because the service takes a job scope only from that job\'s lane');
+  }
   const { baseUrl, token } = resolveOps(flags);
+  // The checks that need the repository's facts run here, in the worker's
+  // own lane, never in the service (#665).
+  for (const line of localScopeLint(scope, command.trim(), deps.cwd?.() ?? process.cwd(), flags.get('heavy-list'))) stderr(`capture: ${line}\n`);
   const fetchImpl = transportFor(deps);
   let response: Response;
   try {
     response = await fetchImpl(jobScopesUrl(baseUrl, jobId, scope), {
       method: 'PUT',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', [LANE_TOKEN_HEADER_NAME]: laneToken },
       body: JSON.stringify({ command }),
     });
   } catch (error) {

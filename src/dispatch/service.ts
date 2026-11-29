@@ -1,4 +1,5 @@
 import { capturePortLaneHandoff } from '../worktrees/handoff.js';
+import { reviewJobScopesBlock } from '../verify/job-scopes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { requireArtifactJobId } from '../artifacts/context.js';
 import type { LogLevel } from '../logger.js';
@@ -314,6 +315,9 @@ export function renderMinionBriefing(input: {
   reviewSource?: ReviewSourceBinding;
   /** #636: a round after the first — the delta and the findings to re-check. */
   reviewDelta?: ReviewDeltaBinding;
+  /** #665: the reviewed job's registered verify scopes, as the host renders
+   * them (they are not in the diff). */
+  jobScopes?: string;
   /** #360 R5-B3: an admitted blind reviewer's package — its input. */
   blindPackage?: BlindInputPackage;
   /** Nefario lens jobs (GH-505): a read-only planning review. The standing
@@ -333,6 +337,7 @@ export function renderMinionBriefing(input: {
     input.briefing,
     ...(input.reviewSource === undefined ? [] : ['', ...renderReviewSourceBlock(input.reviewSource)]),
     ...(input.reviewDelta === undefined ? [] : ['', ...renderReviewDeltaBlock(input.reviewDelta, { blind: input.reviewRole === 'blind' })]),
+    ...(input.jobScopes === undefined ? [] : ['', input.jobScopes]),
     ...(input.blindPackage === undefined ? [] : ['', ...renderBlindPackageBlock(input.blindPackage)]),
     ...(lessonsSection === '' ? [] : ['', lessonsSection]),
     ...WORKER_RULE_BLOCKS.flatMap((block) => ['', block]),
@@ -1435,6 +1440,10 @@ export class DispatchService {
         ...(input.readOnly === true ? { readOnly: true } : {}),
         ...(reviewSource !== null ? { reviewSource } : {}),
         ...(reviewDeltaBinding !== null ? { reviewDelta: reviewDeltaBinding } : {}),
+        ...((): { jobScopes?: string } => {
+          const block = reviewJobScopesBlock(this.opts.ledger, job, reviewSource?.targetSha ?? job.targetSha, reviewRole === 'blind');
+          return block === null ? {} : { jobScopes: block };
+        })(),
         ...(blindAdmission?.payload.role === 'blind' && input.inputPackage !== undefined ? { blindPackage: input.inputPackage } : {}),
         agentId: handle.id,
         ...(this.opts.parentTools !== undefined && this.opts.parentTools(handle.id).length > 0

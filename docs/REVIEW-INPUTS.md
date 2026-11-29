@@ -259,19 +259,44 @@ block, and no `github.*` event is ever synthesized for a merge request.
 
 A job's own verify scopes live in the ledger, not in
 `.gru-command/worktree.toml`, so they are not in the diff a reviewer reads
-([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). At freeze the host
-renders the job's registered scopes into the frozen spec context as a
-`HOST-RECORDED JOB VERIFY SCOPES` block, after every other evidence block:
-each scope's name, revision, the time it was declared, its command (one
-line-safe JSON literal, cut past 8,000 characters) and the scope lint as it
-ran at registration (findings, and the checks not run). The scopes are
-listed by name up to a 64 KiB bound and the rest are counted. A spec that
-cannot hold the block carries a short omission notice instead, and one that
-cannot hold even that freezes without it (logged): the scopes are context,
-not a verification result, so they never refuse a freeze. A job that
-registered no scope freezes no block, exactly as before. The run a round binds
-is still the host-recorded verification block above, which names the command
-that run executed.
+([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). The host hands them to
+the job's reviewers as a `HOST-RECORDED JOB VERIFY SCOPES` block. For each
+registered scope it shows:
+
+- the current revision: its name, the time it was declared, its command and
+  the scope lint as the service ran it (findings, and the checks not run);
+- every run of that scope on the head under review, with its result and the
+  revision whose command it ran;
+- each earlier revision such a run used, with its command;
+- a `RE-DECLARED AFTER A FAILING RUN ON THIS HEAD` line when a revision failed
+  on that head and a later revision replaced its command, so a passing run of a
+  weaker command cannot pass unnoticed. The gate rule is unchanged.
+
+Every command is one line-safe JSON literal with its length and SHA-256. A
+command past 6,000 characters shows its first 4,000 and its last 2,000, so its
+end (an `|| true`, say) is never what is cut. The block lists scopes by name up
+to 64 KiB and counts the rest. A job that registered no scope gets no block, so
+it reviews exactly as before.
+
+Where it goes:
+
+- **A review round with a supplied spec:** in the frozen spec context, after
+  every other evidence block. A no-spec round has no slot for it yet: its spec
+  context must be exactly the no-spec marker, and its blind lens reads only the
+  diff and the changed-file list. A spec that cannot hold the block carries a short
+  omission notice instead, and one that cannot hold even that freezes without
+  it (logged): the scopes are context, not a verification result, so they never
+  refuse a freeze.
+- **The fallback review gate:** in its prompt, before the working diff.
+- **A review job the minion commissions** (`deliverable: "review"` with a
+  `parent_job_id`): in its briefing, and again for a fresh session of that
+  reviewer. It shows the parent job's scopes and runs on the reviewed head. A
+  blind reviewer gets none: its input is its admitted package (#316).
+
+The host-recorded verification block above names the command each bound run
+executed. A command that could break a line (a multi-line script) is shown
+there as one line-safe JSON literal too, so it cannot forge a line of that
+block or a block of its own.
 
 ### PR-body evidence at admission (#635)
 

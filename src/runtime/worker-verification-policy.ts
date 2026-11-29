@@ -455,33 +455,77 @@ function localBinPrefixes(tool: string, args: readonly string[], laneRoot: strin
   return dirs.map((dir) => [`${dir}${tool}`, ...args]);
 }
 
+/** The producer prefixes one simple command declares: an npm script, an npx
+ * tool and its bare/local-bin equivalents; none for anything else. */
+function groupProducerPrefixes(group: readonly string[], laneRoot: string): readonly (readonly string[])[] {
+  const words = normalizedVerificationWords(group);
+  if (words[0] === 'npm' && words[1] === 'test') return [['npm', 'test']];
+  if (words[0] === 'npm' && words[1] === 'run' && (words[2]?.length ?? 0) > 0) return [words.slice(0, 3)];
+  if (words[0] !== 'npx' || (words[1]?.length ?? 0) === 0) return [];
+  const tool = words[1] as string;
+  const verb = words[2];
+  if (DEV_SUBCOMMAND_TOOLS.has(tool)) {
+    // A declared verb keeps the producer precise; a bare declaration
+    // would block the tool's development/install subcommands.
+    const tail = verb !== undefined && !verb.startsWith('-') ? [verb] : [];
+    return [['npx', tool, ...tail], ...(tail.length > 0 ? [[tool, ...tail], ...localBinPrefixes(tool, tail, laneRoot)] : [])];
+  }
+  // The word after a plain tool is an operand, not a verb: the tool
+  // itself is the producer, so every spelling of it is covered.
+  return [['npx', tool], [tool], ...localBinPrefixes(tool, [], laneRoot)];
+}
+
 /** Declared-scope commands also register the npm scripts, npx tools and their
  * bare/local-bin equivalents that the lane's own contract names. */
 function declaredProducerPrefixes(commands: readonly string[], laneRoot: string): readonly (readonly string[])[] {
-  const prefixes: (readonly string[])[] = [];
-  for (const command of commands) {
-    for (const group of verificationCommandGroups(command)) {
-      const words = normalizedVerificationWords(group);
-      if (words[0] === 'npm' && words[1] === 'test') prefixes.push(['npm', 'test']);
-      else if (words[0] === 'npm' && words[1] === 'run' && (words[2]?.length ?? 0) > 0) prefixes.push(words.slice(0, 3));
-      else if (words[0] === 'npx' && (words[1]?.length ?? 0) > 0) {
-        const tool = words[1] as string;
-        const verb = words[2];
-        if (DEV_SUBCOMMAND_TOOLS.has(tool)) {
-          // A declared verb keeps the producer precise; a bare declaration
-          // would block the tool's development/install subcommands.
-          const tail = verb !== undefined && !verb.startsWith('-') ? [verb] : [];
-          prefixes.push(['npx', tool, ...tail]);
-          if (tail.length > 0) prefixes.push([tool, ...tail], ...localBinPrefixes(tool, tail, laneRoot));
-        } else {
-          // The word after a plain tool is an operand, not a verb: the tool
-          // itself is the producer, so every spelling of it is covered.
-          prefixes.push(['npx', tool], [tool], ...localBinPrefixes(tool, [], laneRoot));
-        }
-      }
+  return commands.flatMap((command) => verificationCommandGroups(command).flatMap((group) => groupProducerPrefixes(group, laneRoot)));
+}
+
+/** The most distinct producers (an npm script, an npx tool) one job scope's
+ * command may declare (#665). Each npx tool adds nine prefixes to the policy
+ * the worker's hook reads on every Bash call. */
+export const JOB_SCOPE_PRODUCERS_MAX = 8;
+
+/** Commands a minion needs whatever its scopes say: Git, the capture helper's
+ * interpreter, a shell, and the everyday read tools. A job scope whose
+ * prefixes would refuse one of them would lock the minion out of its own
+ * lane, the helper included. `HELPER` stands for the capture helper's path. */
+const ESSENTIAL_COMMANDS: readonly string[] = [
+  'git status', 'git add -A', 'git commit -m x', 'git diff', 'git log',
+  'node HELPER run', 'EXECPATH HELPER run',
+  'bash -c true', 'sh -c true', 'zsh -c true',
+  'cat x', 'ls', 'grep x y', 'sed -n 1p x', 'printf x', 'echo x', 'test -f x', 'true',
+];
+
+/**
+ * Why a job scope's command must not be registered, from the producer
+ * prefixes it would add to its worker's verification policy, or null (#665):
+ * more than {@link JOB_SCOPE_PRODUCERS_MAX} distinct producers, or a prefix
+ * that would refuse one of {@link ESSENTIAL_COMMANDS}. Only job scopes are
+ * checked; a manifest's scopes keep their behaviour.
+ */
+export function jobScopeProducerProblem(command: string): string | null {
+  const laneRoot = '/lane';
+  const producers = new Map<string, readonly (readonly string[])[]>();
+  for (const group of verificationCommandGroups(command)) {
+    const prefixes = groupProducerPrefixes(group, laneRoot);
+    if (prefixes.length > 0) producers.set((prefixes[0] as readonly string[]).join(' '), prefixes);
+  }
+  if (producers.size > JOB_SCOPE_PRODUCERS_MAX) {
+    return `the command names ${String(producers.size)} producer commands (npm scripts, npx tools); a job scope may name at most ` +
+      `${String(JOB_SCOPE_PRODUCERS_MAX)}, because each one is added to the worker's verification guard. Split it into several scopes`;
+  }
+  const trial = { producerPrefixes: [...producers.values()].flat() } as unknown as WorkerVerificationPolicy;
+  const helper = join(PACKAGE_ROOT, 'dist/verify/capture-cli.js');
+  for (const essential of ESSENTIAL_COMMANDS) {
+    const probe = essential.replace('EXECPATH', verificationShellQuote(process.execPath)).replace('HELPER', verificationShellQuote(helper));
+    if (isVerificationProducer(probe, trial)) {
+      return `the command declares a producer (through npx) that would make the worker's verification guard refuse ` +
+        `\`${essential.replace('EXECPATH', 'node').replace(' HELPER', ' <capture helper>')}\`, which would lock the minion out of ` +
+        'its lane and of the capture helper itself. Run that tool directly instead of through npx, or put it in a script the scope runs';
     }
   }
-  return prefixes;
+  return null;
 }
 
 /** A job's own registered scope, as the policy reads it (#665). */

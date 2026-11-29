@@ -706,7 +706,9 @@ verification budget.
   command no scope declares, so the supported path and the timeout-reconcile
   step are always one message away. The guard never rewrites the command string, never submits a run
   itself and never infers coverage; ordinary reads, Git operations and the
-  capture helper run normally. It is a bounded refusal for the known
+  capture helper run normally, unless a declared scope names one of them as a
+  producer through `npx`. A job scope that would do so is refused when it is
+  registered (#665); a manifest's own scopes are not checked for it. It is a bounded refusal for the known
   conventional producer forms, NOT a general-purpose shell sandbox — opaque
   scripts, interpreters and adversarial evasion are out of scope.
 
@@ -755,21 +757,23 @@ verification budget.
   runs, the next round reviews whole (whatever the candidate, policy or
   lineage), so a moving base can never defer approval forever.
 
-- **Fail-before baselines are declared scopes, not hand runs (#394).** A
-  repair's fail-before claim is proved by a declared `[verify]` scope (for
-  this repository, the `perkins-int*-baseline*` scopes in
-  `.gru-command/worktree.toml`) that checks out the uncorrected base, runs
-  only the named regressions with `--reporter=json`, and hands the report to
-  a classifier (`tools/assert-perkins-integration-review-baseline.mjs`); the
-  `gc-570-*` scopes and
-  `tools/assert-for-you-plain-language-baseline.mjs` are another such leg
-  (#570).
+- **Fail-before baselines are scheduled scopes, not hand runs (#394).** A
+  repair's fail-before claim is proved by a scope the scheduler runs, which
+  checks out the uncorrected base, runs only the named regressions with
+  `--reporter=json`, and hands the report to a classifier. A new fail-before
+  leg is a scope the job registers for itself (#665,
+  [WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). The classifier legs
+  this repository already ships stay manifest scopes, because they are its
+  standing fixtures: the `perkins-int*-baseline*` scopes in
+  `.gru-command/worktree.toml` with
+  `tools/assert-perkins-integration-review-baseline.mjs`, and the `gc-570-*`
+  scopes with `tools/assert-for-you-plain-language-baseline.mjs` (#570).
   The classifier accepts a RED only when every named regression failed by
   its OWN assertion — the failure's first line is the matcher failure or
   rejects/resolves report, raised in a test file — and anything else
   (setup/import/collection errors, a helper-raised assertion, an unlisted
   failure, a green baseline) exits 2 as `FAILS-BEFORE CLAIM BROKEN`. A test
-  pins that every classifier leg is wired to such a scope.
+  pins that every shipped classifier leg is wired to such a manifest scope.
 
 Managed repos still own their CI: this endpoint coordinates LOCAL
 verification runs inside lane worktrees — the orchestrator never hosts a

@@ -192,6 +192,7 @@ describe('worker admission through directive deliveries', () => {
         disposeHandle: async () => {},
       },
       ledger: {
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listImplementerMinions: () => [
           { id: 'minion-1', jobId: 'job-1', role: 'minion' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number],
         ],
@@ -235,6 +236,7 @@ describe('worker admission through directive deliveries', () => {
         disposeHandle: async () => {},
       },
       ledger: {
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listImplementerMinions: () => [
           { id: 'minion-1', jobId: 'job-1', role: 'minion' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number],
         ],
@@ -284,6 +286,7 @@ describe('worker admission through directive deliveries', () => {
         disposeHandle: async () => {},
       },
       ledger: {
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listImplementerMinions: () => [
           { id: 'minion-1', jobId: 'job-1', role: 'minion', sessionFile: '/tmp/minion-1.jsonl' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number],
         ],
@@ -333,6 +336,7 @@ describe('worker admission through directive deliveries', () => {
         disposeHandle: async () => {},
       },
       ledger: {
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listImplementerMinions: () => [
           { id: 'minion-1', jobId: 'job-1', role: 'minion', sessionFile: '/tmp/minion-1.jsonl' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number],
         ],
@@ -382,6 +386,7 @@ describe('worker admission through directive deliveries', () => {
       },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (() => undefined) as unknown as LedgerApi['registerAgent'],
         getJob: (() => ({ status: 'working' })) as unknown as LedgerApi['getJob'],

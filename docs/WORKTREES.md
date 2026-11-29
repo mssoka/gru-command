@@ -77,53 +77,79 @@ registered with the service for that job (#665), and no tracked file changes:
 
 ```
 PUT /api/verify/jobs/<job>/scopes/<name>      {"command": "<shell command>"}
+    X-Gru-Lane-Token: <the lane's GRU_LANE_TOKEN>
 GET /api/verify/jobs/<job>/scopes
 ```
 
-or, from a lane, the capture helper (`node dist/verify/capture-cli.js
+From a lane, use the capture helper: `node dist/verify/capture-cli.js
 register-scope --job <job> --scope <name> --command-file <file> --url <ops-url>
---config <config>`, and `list-scopes`). Both need the ops token. The job then
-requests it like any scope: `POST /api/verify {job_id, scope}` resolves the
-manifest first, then the job's scopes, and everything after resolution
-(queueing, the dedupe key, the events and the command they record, receipts,
-the evidence a review reads) is the same.
+--config <config>`, and `list-scopes`. Both routes need the ops token. The job
+then requests the scope like any other: `POST /api/verify {job_id, scope}`
+resolves the manifest first, then the job's scopes, and everything after
+resolution is the same (queueing, the dedupe key, the events and the command
+they record, receipts, the evidence a review reads).
 
-- **Names** follow the manifest rule, and the reserved names stay reserved. A
-  name the lane's manifest declares is refused (`409
-  scope_declared_by_manifest`): request the standing scope, or pick another
-  name. If the manifest gains the name later (a merged base) with a different
-  command, a request for it answers `409 scope_shadowed` instead of running
-  either.
-- **Commands** are trimmed, non-empty, at most 32 KiB, with no NUL. A command
-  that reads as a credential is refused (`credential_in_command`): the ledger
-  holds no credential in a command line (#534). Read a secret from the
-  environment or a file at run time. A job holds at most 64 names.
-- **Who may register:** an open job with an active lane. A finished job
-  (`merged`, `done`, `binned`) answers `409 job_finished`, a parked one `409
-  job_held`, a job with no lane `409 no_active_lane`. Every job's scopes stay
-  readable through the GET.
+- **Who may declare:** only the job's own lane. The `PUT` carries that lane's
+  token, the `GRU_LANE_TOKEN` every session GC spawns in a lane carries (#486),
+  and the helper sends it from its environment. A request without it is
+  refused `403 lane_token_required`, and one with another lane's token `403
+  lane_token_mismatch`, so one job's session cannot declare or replace another
+  job's scopes. The token is provenance, not a secret: a process that could
+  forge it already runs as the same user. On top of that the job must be open
+  and have an active lane. A finished job (`merged`, `done`, `binned`) is refused
+  `409 job_finished`, a parked one `409 job_held`, and one with no lane `409
+  no_active_lane`. The `GET` needs no lane token and answers for any job.
+- **Names** follow the manifest rule, and the reserved names stay reserved.
+  `full` is the manifest's too: it is the scope a request without a scope runs,
+  and its runs are read as the repository's full check. A name the lane's
+  manifest declares is refused `409 scope_declared_by_manifest`: request the
+  standing scope, or pick another name. If the manifest gains the name later (a
+  merged base) with a different command, a request for it answers `409
+  scope_shadowed` instead of running either.
+- **Commands** are trimmed, non-empty, at most 32 KiB, with no NUL, and nested
+  no deeper than 16 `$(…)`. A command that reads as a credential is refused
+  `credential_in_command`, because the ledger holds no credential in a command
+  line (#534): read a secret from the environment or a file at run time.
+  A command is refused `command_blocks_worker` when it would hurt its own
+  worker's verification guard: more than 8 producers (npm scripts, npx tools),
+  or a producer through npx that would make the guard refuse Git, the capture
+  helper's interpreter, a shell or an everyday read tool (`npx git`, `npx
+  node`, `npx bash`). The manifest's scopes are not checked this way.
+- **Limits:** 64 names per job, 16 revisions per name, 128 declarations per job,
+  each refused by name past the limit (`too_many_scopes`, `too_many_revisions`,
+  `too_many_declarations`).
 - **Declaring a name again** with the same command changes nothing (`200`,
-  `changed: false`); a new command is the next `revision` (`200`, `changed:
-  true`, the `previous` one named) and is recorded. A run of that scope already
-  queued or running keeps the command it was admitted with (the answer names it
-  under `in_flight`), and a reconnect of that run's `request_id` still attaches
-  to it; the next request runs the new command as its own run. Replaying a
-  finished request id after the change is a different submission and is
-  refused as `request_id_conflict`, as when a manifest line changes.
-- **The scope lint runs at registration**, with the npm scripts and the named
-  test files read from the lane, and its findings come back and are recorded
-  with the declaration; it never refuses one. `heavy-config` is reported as not
-  checked: it needs the repository's list of heavy test files, which only this
-  repository's own test of its manifest supplies.
-- **Reviewers see them.** A review round's frozen spec carries a `HOST-RECORDED
-  JOB VERIFY SCOPES` block (name, revision, time, command, lint) after its
-  other evidence blocks ([REVIEW-INPUTS.md](REVIEW-INPUTS.md)).
+  `changed: false`). A new command is the next `revision` (`200`, `changed:
+  true`, the `previous` revision named by its digest). Every revision stays in
+  the ledger for the job's reviewers. A run of that scope already queued or
+  running keeps the command it was admitted with (the answer names it under
+  `in_flight`), and a reconnect of that run's `request_id` still attaches to it.
+  The next request runs the new command as its own run. Replaying a finished
+  request id after the change is a different submission and is refused as
+  `request_id_conflict`, as when a manifest line changes. A run's duration is
+  remembered under the job, not the repository: two jobs' `focused` are
+  different work.
+- **The scope lint.** The service runs, on the command text alone, the checks
+  that need nothing else (`posix-grep-class`, `report-path-cleared`,
+  `producer-exit-asserted`). Their findings come back and are recorded with the
+  declaration, and they never refuse it. `dist-needs-build` and `heavy-config`
+  are reported as not checked: they need the repository's npm scripts, test
+  sources and heavy-test list. The helper's `register-scope` runs those two in
+  the worker's own lane before it sends, and prints their findings
+  (`heavy-config` when given `--heavy-list <file>`). It reads only regular files
+  inside the lane. The service reads no lane file.
+- **Reviewers see them.** Every revision, with the runs on the head under
+  review, reaches the job's reviewers from the host, as a `HOST-RECORDED JOB
+  VERIFY SCOPES` block: the review round's frozen spec, the fallback review's
+  prompt, and the briefing of each review job the minion commissions
+  ([REVIEW-INPUTS.md](REVIEW-INPUTS.md#a-jobs-registered-verify-scopes-665)).
 - **The worker's verification policy** includes the job's scopes and the
   producer commands they name. It is built when the session is spawned, so a
   scope registered during a session joins it at the next spawn, the same as a
   line added to the manifest.
-- Storage is the ledger ([LEDGER.md](LEDGER.md), migration 43); the read on the
-  verify path costs that one row.
+- **Storage** is the ledger ([LEDGER.md](LEDGER.md), migration 43). The verify
+  path reads the current row of the scope a request names, and the names alone
+  when that misses.
 
 A lane whose manifest still declares per-job scopes keeps working: manifest
 scopes resolve first, as before.

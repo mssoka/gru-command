@@ -14,13 +14,18 @@ import {
   checkJobMayDeclare,
   checkJobVerifyScopeCommand,
   checkJobVerifyScopeName,
+  commandSha256,
+  JOB_VERIFY_SCOPE_DECLARATIONS_MAX,
   JOB_VERIFY_SCOPE_EVENT,
+  JOB_VERIFY_SCOPE_REVISIONS_MAX,
   JOB_VERIFY_SCOPES_MAX,
   JobVerifyScopeRefusal,
   jobVerifyScopeLintJson,
   parseJobVerifyScopeLint,
+  type JobScopeRun,
   type JobVerifyScope,
   type JobVerifyScopeLint,
+  type JobVerifyScopesView,
 } from '../verify/job-scopes.js';
 import { redactCredentials } from '../redaction.js';
 import { FROZEN_MANIFEST_MAX_BYTES, readReviewCheckpointBytes, type FrozenReviewInputs } from '../dispatch/perkins-review/artifacts.js';
@@ -1377,12 +1382,16 @@ function nstr(value: unknown): string | null {
   return value === null || value === undefined ? null : str(value);
 }
 
+/** The columns a `job_verify_scopes` read selects (#665), the command last. */
+const JOB_VERIFY_SCOPE_COLUMNS = 'job_id, scope, revision, declared_at, command_sha256, lint, command';
+
 /** One `job_verify_scopes` row (#665). */
 function jobVerifyScopeFromRow(row: Row): JobVerifyScope {
   return {
     jobId: str(row.job_id),
     scope: str(row.scope),
     command: str(row.command),
+    commandSha256: str(row.command_sha256),
     revision: Number(row.revision),
     declaredAt: str(row.declared_at),
     lint: parseJobVerifyScopeLint(str(row.lint)),
@@ -1794,11 +1803,12 @@ export class LedgerApi {
       .all(jobId, ...(kinds ?? []), limit) as Row[]).map((row) => this.eventFromRow(row));
   }
 
-  /** #665: one registered verify scope of a job (its current declaration),
-   * read by its primary key; null when the job registered no such name. */
+  /** #665: the current (highest) revision of one registered verify scope of
+   * a job, read through the primary-key index; null when the job registered
+   * no such name. */
   getJobVerifyScope(jobId: string, scope: string): JobVerifyScope | null {
     const row = this.db
-      .prepare('SELECT job_id, scope, revision, declared_at, lint, command FROM job_verify_scopes WHERE job_id = ? AND scope = ?')
+      .prepare(`SELECT ${JOB_VERIFY_SCOPE_COLUMNS} FROM job_verify_scopes WHERE job_id = ? AND scope = ? ORDER BY revision DESC LIMIT 1`)
       .get(jobId, scope) as Row | undefined;
     return row === undefined ? null : jobVerifyScopeFromRow(row);
   }
@@ -1806,26 +1816,81 @@ export class LedgerApi {
   /** #665: the names of a job's registered verify scopes, sorted. The
    * primary-key index covers the read: no command is loaded. */
   jobVerifyScopeNames(jobId: string): readonly string[] {
-    return (this.db.prepare('SELECT scope FROM job_verify_scopes WHERE job_id = ? ORDER BY scope').all(jobId) as Row[])
+    return (this.db.prepare('SELECT DISTINCT scope FROM job_verify_scopes WHERE job_id = ? ORDER BY scope').all(jobId) as Row[])
       .map((row) => str(row.scope));
   }
 
-  /** #665: every registered verify scope of one job, sorted by name: that
-   * job's rows only, never its event history. */
+  /** #665: the current revision of every registered verify scope of one job,
+   * sorted by name: that job's rows only, never its event history. */
   listJobVerifyScopes(jobId: string): readonly JobVerifyScope[] {
     return (this.db
-      .prepare('SELECT job_id, scope, revision, declared_at, lint, command FROM job_verify_scopes WHERE job_id = ? ORDER BY scope')
+      .prepare(`SELECT ${JOB_VERIFY_SCOPE_COLUMNS} FROM job_verify_scopes s WHERE s.job_id = ?
+                AND s.revision = (SELECT MAX(r.revision) FROM job_verify_scopes r WHERE r.job_id = s.job_id AND r.scope = s.scope)
+                ORDER BY s.scope`)
       .all(jobId) as Row[]).map(jobVerifyScopeFromRow);
+  }
+
+  /** #665: the revisions of a job's scopes whose command has one of these
+   * SHA-256 digests (the ones a review's runs used), oldest first. */
+  jobVerifyScopeRevisionsBySha(jobId: string, digests: readonly string[]): readonly JobVerifyScope[] {
+    const wanted = [...new Set(digests)].slice(0, 256);
+    if (wanted.length === 0) return [];
+    return (this.db
+      .prepare(`SELECT ${JOB_VERIFY_SCOPE_COLUMNS} FROM job_verify_scopes WHERE job_id = ? AND command_sha256 IN (${wanted.map(() => '?').join(', ')})
+                ORDER BY scope, revision`)
+      .all(jobId, ...wanted) as Row[]).map(jobVerifyScopeFromRow);
+  }
+
+  /** #665: the completed verification runs of the named scopes of one job on
+   * one head, oldest first, as a review block reads them: SQLite picks the
+   * few fields out of each event, so no payload (output tail included) is
+   * copied into the process. At most 200. */
+  jobScopeRunsAt(jobId: string, sha: string, scopes: readonly string[]): readonly JobScopeRun[] {
+    const names = [...new Set(scopes)];
+    if (names.length === 0) return [];
+    const rows = this.db
+      .prepare(`SELECT ts, json_extract(payload, '$.run_id') AS run_id, json_extract(payload, '$.scope') AS scope,
+                  json_extract(payload, '$.command') AS command, json_extract(payload, '$.ok') AS ok,
+                  json_extract(payload, '$.exit_code') AS exit_code, json_extract(payload, '$.timed_out') AS timed_out,
+                  json_extract(payload, '$.signal') AS signal
+                FROM events WHERE job_id = ? AND kind = ? AND json_extract(payload, '$.sha') = ?
+                  AND json_extract(payload, '$.scope') IN (${names.map(() => '?').join(', ')})
+                ORDER BY seq LIMIT 200`)
+      .all(jobId, VERIFICATION_KIND, sha, ...names) as Row[];
+    return rows.flatMap((row) => typeof row.command !== 'string' || typeof row.scope !== 'string' ? [] : [{
+      runId: typeof row.run_id === 'string' ? row.run_id : 'unknown',
+      at: str(row.ts),
+      scope: row.scope,
+      commandSha256: commandSha256(row.command),
+      ok: Number(row.ok) === 1,
+      exitCode: typeof row.exit_code === 'number' ? row.exit_code : row.exit_code === null ? null : Number(row.exit_code),
+      timedOut: Number(row.timed_out) === 1,
+      signal: typeof row.signal === 'string' ? row.signal : null,
+    }]);
+  }
+
+  /** #665: what a review block of one job reads (current scopes, the
+   * revisions the runs on `headSha` used, and those runs). */
+  jobVerifyScopesView(jobId: string, headSha: string | null): JobVerifyScopesView {
+    const current = this.listJobVerifyScopes(jobId);
+    if (current.length === 0 || headSha === null) return { jobId, headSha, current, revisions: [], runs: [] };
+    const runs = this.jobScopeRunsAt(jobId, headSha, current.map(({ scope }) => scope));
+    const revisions = this.jobVerifyScopeRevisionsBySha(jobId, runs.map((run) => run.commandSha256))
+      .filter((revision) => current.find((scope) => scope.scope === revision.scope)?.revision !== revision.revision);
+    return { jobId, headSha, current, revisions, runs };
   }
 
   /**
    * #665: declare (or re-declare) one of a job's own verify scopes. The name
    * and command rules hold here for every caller; the route adds the
-   * lane-dependent ones (an active lane, no clash with its manifest). A job
-   * that is finished or parked registers nothing. Declaring the same command
-   * again changes nothing and records nothing; a new command is the next
-   * revision and a `verification.scope-declared` event, in one transaction.
-   * A run already queued or running keeps the command it was admitted with.
+   * lane-dependent ones (the caller's lane token, an active lane, no clash
+   * with its manifest). A job that is finished or parked registers nothing.
+   * Declaring the current command again changes nothing and records nothing;
+   * a new command is the next revision (a new row) and a
+   * `verification.scope-declared` event carrying its digest and length, in
+   * one transaction. A run already queued or running keeps the command it
+   * was admitted with. Names, revisions per name and declarations per job are
+   * capped.
    */
   declareJobVerifyScope(input: {
     readonly jobId: string;
@@ -1843,35 +1908,48 @@ export class LedgerApi {
       if (previous !== null && previous.command === command) return { declared: previous, previous, changed: false };
       if (previous === null && this.jobVerifyScopeNames(input.jobId).length >= JOB_VERIFY_SCOPES_MAX) {
         throw new JobVerifyScopeRefusal(409, 'too_many_scopes',
-          `job "${input.jobId}" already registered ${String(JOB_VERIFY_SCOPES_MAX)} verify scopes, the most one job may hold; ` +
+          `job "${input.jobId}" already registered ${String(JOB_VERIFY_SCOPES_MAX)} verify scope names, the most one job may hold; ` +
           're-declare one of them with the new command instead of adding a name');
+      }
+      if (previous !== null && previous.revision >= JOB_VERIFY_SCOPE_REVISIONS_MAX) {
+        throw new JobVerifyScopeRefusal(409, 'too_many_revisions',
+          `verify scope "${input.scope}" of job "${input.jobId}" already has ${String(JOB_VERIFY_SCOPE_REVISIONS_MAX)} revisions, the most one ` +
+          'name may have; register the new command under another name');
+      }
+      const declarations = Number((this.db.prepare('SELECT COUNT(*) AS n FROM job_verify_scopes WHERE job_id = ?').get(input.jobId) as Row).n);
+      if (declarations >= JOB_VERIFY_SCOPE_DECLARATIONS_MAX) {
+        throw new JobVerifyScopeRefusal(409, 'too_many_declarations',
+          `job "${input.jobId}" already made ${String(JOB_VERIFY_SCOPE_DECLARATIONS_MAX)} verify scope declarations, the most one job may ` +
+          'make; request the scopes it has');
       }
       const declaredAt = nowIso();
       const revision = (previous?.revision ?? 0) + 1;
+      const digest = commandSha256(command);
+      const bytes = Buffer.byteLength(command, 'utf8');
       const lint = JSON.stringify(jobVerifyScopeLintJson(input.lint));
       this.db
-        .prepare(`INSERT INTO job_verify_scopes (job_id, scope, revision, declared_at, lint, command) VALUES (?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(job_id, scope) DO UPDATE SET revision = excluded.revision, declared_at = excluded.declared_at,
-                    lint = excluded.lint, command = excluded.command`)
-        .run(input.jobId, input.scope, revision, declaredAt, lint, command);
-      // The history: each declaration, with the command it replaced. Masked
-      // like every verification event (#534); the command was refused above
-      // if masking would change it, so the record is the command as run.
+        .prepare(`INSERT INTO job_verify_scopes (job_id, scope, revision, declared_at, command_sha256, command_bytes, lint, command)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(input.jobId, input.scope, revision, declaredAt, digest, bytes, lint, command);
+      // The history, small: the digest and length of the command and of the
+      // one it replaced, never their text (the rows hold that), so a job's
+      // newest events stay its real work.
       this.appendEvent({
         kind: JOB_VERIFY_SCOPE_EVENT,
         jobId: input.jobId,
         payload: {
           scope: input.scope,
           revision,
-          command: redactCredentials(command),
+          command_sha256: digest,
+          command_bytes: bytes,
           previous_revision: previous?.revision ?? null,
-          previous_command: previous === null ? null : redactCredentials(previous.command),
+          previous_command_sha256: previous?.commandSha256 ?? null,
           declared_at: declaredAt,
           lint: jobVerifyScopeLintJson(input.lint),
         },
       });
       return {
-        declared: { jobId: input.jobId, scope: input.scope, command, revision, declaredAt, lint: parseJobVerifyScopeLint(lint) },
+        declared: { jobId: input.jobId, scope: input.scope, command, commandSha256: digest, revision, declaredAt, lint: parseJobVerifyScopeLint(lint) },
         previous,
         changed: true,
       };
