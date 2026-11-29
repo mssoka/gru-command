@@ -115,9 +115,11 @@ try {
   console.log(`fixture: ${JOBS} jobs, a ${BRIEFING_CHARS}-character briefing each, every later column set (the first job has no parent)`);
   report(`before: schema ${sideTableAt}`, ledgerPath);
 
+  // The migration alone: the copy taken before it is measured by
+  // tools/measure-migration-copy.mjs.
   const started = performance.now();
-  new LedgerDb(work, { log: () => {} }).close();
-  console.log(`\nopening with every migration took ${(performance.now() - started).toFixed(0)} ms`);
+  new LedgerDb(work, { log: () => {}, copyBeforeMigration: false }).close();
+  console.log(`\nopening with every migration took ${(performance.now() - started).toFixed(0)} ms (no copy before it)`);
   report(`after migration ${sideTableAt + 1}, no VACUUM`, ledgerPath);
 
   const vacuumed = join(work, 'vacuumed.db');

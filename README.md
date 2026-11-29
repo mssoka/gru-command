@@ -318,6 +318,10 @@ gru roll [--detach]     # the self-roll; inside the service use --detach (gru up
 `gru-service` is the same command under its older name. A `gru` already in
 `~/.local/bin` that the installer did not write is left alone.
 
+An update that migrates the ledger copies it first, beside it, because the
+previous build refuses a migrated ledger; that copy is the way back
+([docs/LEDGER.md](docs/LEDGER.md#going-back-to-the-previous-build)).
+
 `gru reset` is the clean fresh start. Stop the service first (`gru stop`); reset
 lists what it will do and asks (or pass `--yes`). It removes every GC lane
 from the repository that registers it (`git worktree remove --force
