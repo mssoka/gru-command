@@ -101,6 +101,7 @@ describe('config-generate CLI', () => {
       'pr_media',
       'onboarding',
       'roll',
+      'ledger',
       'concurrency',
       'review',
       'verify',

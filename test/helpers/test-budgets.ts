@@ -119,6 +119,7 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
   { file: 'install.test.ts', workload: 'install.sh CLI contracts through real subprocesses' },
   { file: 'lan-phone-raw-client.test.ts', workload: 'real service over sockets with the raw client' },
   { file: 'lane-lifecycle.test.ts', workload: 'real git lanes swept with tracked-edit snapshots, slimmed and restored by running manifest setup, plus real verification runs' },
+  { file: 'ledger-migration-copy-service.test.ts', workload: 'real compiled service boots on a ledger one version behind: one copies and migrates, one is refused before it listens' },
   { file: 'listener-probe.test.ts', workload: 'real child listeners and service port-guard probes' },
   { file: 'loop-stall-watchdog.test.ts', workload: 'blocks its own main thread for seconds under a real watchdog thread and inspector, with real child processes; its millisecond thresholds need an unstarved host' },
   { file: 'thread-capture-real.test.ts', workload: 'parks every libuv pool thread of its own process on a FIFO and samples that process with the real macOS sample tool (Linux: its real /proc)' },
