@@ -36,9 +36,15 @@ export interface DirectiveProgressDeps {
    * route. A throw refuses BEFORE any prompt/durable effect. */
   readonly beforeWriterSideEffect?: () => void;
 }
-function check(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity): void {
+/** `absorbAmendments` (#632) is for the admitted turn's own boundaries — its
+ * tool fence, its end and its completion bookkeeping: additive amendments
+ * accepted while it runs do not refuse it. The ledger decides whether it
+ * applies: only once the request has its native admission and while this
+ * process still holds its own `directive <request>` admission, which a crash
+ * continuation (`directive recovery <request>`) never does. */
+function check(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, absorbAmendments = false): void {
   if (deps.signal.aborted) throw new DirectiveCheckpointError('service stopping — directive recovery cancelled');
-  deps.ledger.assertDirectiveAuthority(identity);
+  deps.ledger.assertDirectiveAuthority(identity, { absorbAmendments });
 }
 export { DirectivePromptRefusedError };
 
@@ -316,7 +322,7 @@ function retryCleanup(deps: DirectiveProgressDeps, owner: CleanupOwner): Promise
  * (#542). It exempts nothing before the request has its native admission, and
  * no other caller sets it. */
 function checkAdmissionFences(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, handle?: AgentHandle, producerStartSeq?: number, producer?: DirectiveProducer, historicalReceipt = false, exemptOwnRuns = false): void {
-  if (!historicalReceipt) check(deps, identity);
+  if (!historicalReceipt) check(deps, identity, true);
   const lane = deps.worktrees.listWorktrees({ jobId: identity.jobId }).find((lane) => lane.kind === 'job' && lane.status !== 'swept');
   const target = deps.ledger.getDirective(identity.requestId)?.nativeTarget;
   const ownSpawningAgentId = handle?.health().state === 'idle' && (target == null || (target.agentId === handle.id && target.sessionFile === handle.sessionFile)) ? handle.id : undefined;
@@ -425,7 +431,7 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
       }
       if (preparedHandle.cessationEvidence?.() !== 'ceased') throw new DirectiveCheckpointError(`cleanup retains explicit producer ownership for minion ${preparedHandle.id}`);
     }
-    check(deps, identity);
+    check(deps, identity, true);
     if (!result.delivered) {
       if (result.admission === 'none') deps.ledger.failDirective({ requestId, reason: result.note ?? 'proven no effect before native admission' });
       else throw new DirectiveCheckpointError(result.note ?? 'directive admission remains unknown');
@@ -581,19 +587,25 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
   if (proof.state !== 'terminal' || !proof.ok) return false;
   assertCompletedNativeOwnership(row.nativeTarget.sessionFile, identity, proof);
   const completion = readDirectiveCompletion(row.nativeTarget.sessionFile, identity, proof.checkpointId);
+  // Amendments accepted while this process runs the turn do not make its
+  // completion history (#632): it is a current delivery of the revision it
+  // was accepted at, and a material amendment it did not carry stays pending.
+  // A restart's reconcile of an earlier completion stays historical.
   const current = deps.ledger.directiveCurrentAuthority(identity.jobId);
-  if (deps.ledger.getJob(identity.jobId)?.status === 'parked' || current.workRevision !== identity.workRevision || current.contractSha256 !== identity.contractSha256 || current.authorityEpoch !== identity.authorityEpoch) {
+  const authorityChanged = current.workRevision !== identity.workRevision || current.contractSha256 !== identity.contractSha256 ||
+    current.authorityEpoch !== identity.authorityEpoch;
+  if (deps.ledger.getJob(identity.jobId)?.status === 'parked' || (authorityChanged && !deps.ledger.directiveAuthorityAbsorbed(identity))) {
     if (deps.signal.aborted) throw new DirectiveCheckpointError('service stopping — historical bookkeeping cancelled');
     checkAdmissionFences(deps, identity, undefined, undefined, undefined, true);
     const lane = deps.worktrees.listWorktrees({ jobId: identity.jobId }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
     deps.ledger.recordHistoricalNativeDirectiveCompletion(identity, lane?.id ?? '');
     return true;
   }
-  check(deps, identity);
+  check(deps, identity, true);
   checkAdmissionFences(deps, identity);
   // Preserve the exact accepted revision; completion proves no newer input.
   flipJobToWorking(deps.ledger, identity.jobId);
-  check(deps, identity);
+  check(deps, identity, true);
   const phase = deps.ledger.findPhaseHandoffByRequest({ jobId: row.jobId, requestId: row.requestId });
   if (row.requestKind === 'rebrief' && deps.ledger.latestJobEventByRequestId(row.jobId, 'silas.rebrief', row.requestId) === null) {
     deps.ledger.appendCustomEventIfCurrentDirective({ kind: 'silas.rebrief', jobId: row.jobId, payload: {
