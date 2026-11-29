@@ -960,7 +960,8 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     const store = {
       readShutdownRecord: () => read,
       markShutdownRecordReported: () => { throw new Error('sessions dir is read-only'); },
-    } as unknown as Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported'>;
+      ownBootId: 'next-boot-identity',
+    } as unknown as Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported' | 'ownBootId'>;
     try {
       const logger = recordingLogger();
       const events: { kind: string }[] = [];
