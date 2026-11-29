@@ -2065,3 +2065,340 @@ gc-597-double-parse-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD)
 # the route-B review-dispatch gate.
 gc-635-focused = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run test/verify-scope-lint.test.ts test/pr-evidence.test.ts test/test-budgets.test.ts test/suite-shape.test.ts test/prune-stale-dist.test.ts test/gitlab-mr-read.test.ts test/review-ci-evidence.test.ts test/review-source-preflight.test.ts && npx vitest run --config vitest.heavy.config.ts test/perkins-admission-preflight.test.ts test/perkins-freeze-freshhead.test.ts"
 gc-635-static = "node tools/patch-vitest-rpc-timeout.mjs && npm run lint && npm run typecheck && npm run build"
+
+# Admission-retry determinism (main-line flake, not any lane's diff): the #537
+# admission-retry case ran its retried submission as `node -e "process.exit(0)"`
+# under a 50 ms run budget, so a loaded host's interpreter start-up decided it
+# (30 of 60 measured spawns over 50 ms at 12 CPU burners on this host). The
+# repair is test-only. `admission-flake-focused` runs the scheduler file in its
+# REAL phase (fast — the file is not heavy-classified) plus the suite-shape and
+# budget guards; `admission-flake-static` is lint + the compiler.
+admission-flake-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts && npx vitest run test/suite-shape.test.ts && npx vitest run test/test-budgets.test.ts"
+admission-flake-static = "npm run lint && npm run typecheck"
+# The determinism evidence, on one loaded host: the PRE-change case from
+# 8151ff2a against the candidate case in this lane, each run repeatedly back to
+# back while 12 CPU burners hold the cores AND every node start-up takes an extra
+# 200 ms. The burners alone do not make the pre-change case fail reliably (a
+# take-over run under 12 live burners saw it pass 15 of 15), so the added
+# latency, four times its 50 ms run budget, is what makes this negative control
+# deterministic: every pre-change leg must be RED and every candidate leg must
+# pass under the same latency. The before leg is classified by the
+# repo's own tools/assert-formal-verdicts-baseline.mjs (amendment 5 X1): a
+# time-out or import failure is NOT counted as RED, and a recorded probe forces
+# exactly that. Every leg's vitest run patches the RPC timeout in its own cwd
+# (amendment 5 X2), clears its JSON report path first and requires the producer
+# to exit 0 (amendment 6 Y2), and is judged by the named case in that report
+# (vitest exits 0 when a -t filter matches nothing). The EXIT trap expands at
+# fire and reaps the burners; the scope asserts 12/12 alive at start and before
+# cleanup, zero survivors, and a renamed-case negative control that requires the
+# gate's specific no-match exit 3. The companion scope
+# admission-flake-negative-missing records the deliberate missing-report failure.
+admission-flake-repeat = '''
+set -e
+root="$PWD"
+prep="$root/_bmad-output/gate-prep"
+mkdir -p "$prep"
+base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b
+d=$(mktemp -d "${TMPDIR:-/tmp}/gru-admission-flake.XXXXXX")
+case_name='allows retrying a never-started admission failure under the SAME request_id'
+renamed='allows retrying a never-started admission failure under a RENAMED request_id'
+# The named-case gate: vitest exits 0 when a -t filter matches nothing, so every
+# leg is judged by the JSON report, not by the exit code. mode=executed requires
+# the named case to have run (passed or failed); mode=passed requires that
+# exactly one test ran, that it is the named case, and that it passed.
+guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));let ran=0;const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) {if(test.status==="passed"||test.status==="failed")ran+=1;if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));}const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=ran===1&&statuses.length===1&&statuses[0]==="passed";if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" ran="+ran+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" ran="+ran+" statuses="+statuses.join(","));'
+# The BEFORE-leg classification (amendment 5 X1): the repo's own classifier, not
+# an inline status check. tools/assert-formal-verdicts-baseline.mjs's
+# assertNamedRedBaselineLeg refuses a collection/import failure, empty failure
+# messages and every NON_BEHAVIORAL_FAILURE_SIGNATURES match, and requires an
+# assertion marker - so a time-out or an import failure is never counted as RED.
+# Prints one of: behavioral-red | passed | not-red <reason>.
+redgate='import {readFileSync} from "node:fs";import {assertNamedRedBaselineLeg} from "./tools/assert-formal-verdicts-baseline.mjs";const [path,name]=process.argv.slice(1);let report;try{report=JSON.parse(readFileSync(path,"utf8"));}catch(error){console.log("not-red report-unreadable");process.exit(0);}const results=(report.testResults??[]).flatMap((file)=>file.assertionResults??[]);const hits=results.filter((result)=>String(result.fullName??"").includes(name));if(hits.length!==1){console.log("not-red named-case-matches="+hits.length);process.exit(0);}const status=String(hits[0].status??"");if(status!=="failed"){console.log(status==="passed"?"passed":"not-red status="+status);process.exit(0);}const title=hits[0].fullName??hits[0].title;try{assertNamedRedBaselineLeg("admission-flake-before",report,[title]);console.log("behavioral-red");}catch(error){console.log("not-red "+String(error.message??error).split("\n")[0]);}'
+busy=""
+# Installed BEFORE the burners exist and single-quoted, so $busy and $d expand
+# when the trap FIRES and every exit path (success, exit 2/3/4, a failed step, a
+# signal handled by the shell) kills exactly the burners this run started and
+# reaps them before the tree goes.
+trap 'kill $busy 2>/dev/null || true; wait $busy 2>/dev/null || true; rm -rf -- "$d"' EXIT
+run=0
+while [ "$run" -lt 12 ]; do
+  run=$((run+1))
+  /bin/sh -c 'while :; do :; done' gru-admission-flake-burner &
+  busy="$busy $!"
+done
+printf 'admission-flake burners at start: %s\n' "$busy"
+ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
+# Liveness, not just cleanup: survivors=0 at the end proves the burners were
+# reaped, never that they were running. A failed fork or a killed burner would
+# otherwise let the legs run on an idle host and still green.
+alive=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then alive=$((alive+1)); fi
+done
+printf 'admission-flake burners alive at start=%s of 12\n' "$alive"
+if [ "$alive" -ne 12 ]; then
+  printf 'BURNERS NOT ALL ALIVE AT START: %s of 12, the load claim is unproven\n' "$alive"
+  exit 2
+fi
+# Amendment 7 Z4: archive and extract as two steps with both statuses checked,
+# so a missing base cannot leave an empty tree behind a `tar` success.
+set +e
+git archive "$base" -o "$d/base.tar"
+archive_code=$?
+set -e
+if [ "$archive_code" -ne 0 ] || [ ! -s "$d/base.tar" ]; then
+  printf 'GIT ARCHIVE FAILED OR EMPTY: base %s, exit %d\n' "$base" "$archive_code"
+  exit 2
+fi
+set +e
+tar -xf "$d/base.tar" -C "$d"
+extract_code=$?
+set -e
+if [ "$extract_code" -ne 0 ]; then
+  printf 'TAR EXTRACT FAILED: exit %d\n' "$extract_code"
+  exit 2
+fi
+rm -f "$d/base.tar"
+if [ ! -f "$d/test/verification-scheduler.test.ts" ] || [ ! -f "$d/package.json" ] || [ ! -f "$d/tools/assert-formal-verdicts-baseline.mjs" ]; then
+  printf 'EXTRACTED TREE INCOMPLETE: the archived base did not unpack its case file, manifest or classifier\n'
+  exit 2
+fi
+ln -s "$root/node_modules" "$d/node_modules"
+cd "$d"
+# Amendment 5 X2: every cwd that runs vitest patches the RPC timeout itself.
+# This archive leg's cwd; the lane-root leg below patches again in $root.
+node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED at the archived base\n'; exit 2; }
+# Spawn latency made certain: under this preload every node process sleeps 200 ms
+# before it runs. The scheduler hands its environment to the commands it spawns,
+# so a retried run that starts node cannot finish inside 50 ms on any host. The
+# probe asserts that a node started through /bin/sh really is delayed.
+printf 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);\n' > "$d/slow-node-startup.cjs"
+slow_node="${NODE_OPTIONS:-} --require \"$d/slow-node-startup.cjs\""
+if ! NODE_OPTIONS="$slow_node" /bin/sh -c 'node -e "process.exit(process.uptime() >= 0.2 ? 0 : 1)"'; then
+  printf 'NODE START-UP DELAY NOT APPLIED: the negative control is unproven\n'
+  exit 2
+fi
+printf 'admission-flake node start-up delay: 200 ms, verified through /bin/sh\n'
+before_runs=15
+before_failures=0
+before_unclassified=0
+i=0
+while [ "$i" -lt "$before_runs" ]; do
+  i=$((i+1))
+  rm -f "$prep/admission-flake-before.$i.json"
+  set +e
+  NODE_OPTIONS="$slow_node" npx vitest run --reporter=json --outputFile="$prep/admission-flake-before.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-before.$i.log" 2>&1
+  code=$?
+  set -e
+  verdict=$(node --input-type=module -e "$redgate" "$prep/admission-flake-before.$i.json" "$case_name")
+  case "$verdict" in
+    behavioral-red) before_failures=$((before_failures+1));;
+    passed) printf 'admission-flake before %d/%d: the pre-change case PASSED under the start-up delay\n' "$i" "$before_runs";;
+    *)
+      # Amendment 7 Z3: a before leg that could not be classified (missing
+      # report, no match, a time-out or an import failure) is not evidence -
+      # the scope reds instead of reporting a rate it never observed.
+      printf 'admission-flake before %d/%d: NOT CLASSIFIABLE (%s)\n' "$i" "$before_runs" "$verdict"
+      printf 'BEFORE LEG UNCLASSIFIED: the pre-change evidence is unproven\n'
+      exit 2
+      ;;
+  esac
+  printf 'admission-flake before %d/%d exit=%d classification=%s behavioural_red=%d unclassified=%d\n' "$i" "$before_runs" "$code" "$verdict" "$before_failures" "$before_unclassified"
+done
+# The X1 timeout control (amendment 7 Z1) judges ONE probe report: $1 is the
+# report path, $2 the probe's exit code. It returns 2 when the report is absent,
+# when the probe exited 0, when the report does not name the case, or when the
+# classifier counts the time-out as RED.
+x1_control() {
+  if [ ! -s "$1" ]; then
+    printf 'X1 CONTROL RED: the timeout probe produced no report (exit %d); absence is a failure, not a skip\n' "$2"
+    return 2
+  fi
+  if [ "$2" -eq 0 ]; then
+    printf 'X1 CONTROL RED: the timeout probe exited 0, so no time-out was exercised\n'
+    return 2
+  fi
+  verdict=$(node --input-type=module -e "$redgate" "$1" "$case_name") || return 2
+  printf 'admission-flake X1 probe: vitest exit=%d classification=%s\n' "$2" "$verdict"
+  case "$verdict" in
+    behavioral-red|passed)
+      printf 'X1 CONTROL BROKEN: a timed-out named case classified as %s\n' "$verdict"
+      return 2
+      ;;
+    'not-red report-unreadable'|'not-red named-case-matches='*)
+      printf 'X1 CONTROL RED: the probe report does not name the case (%s)\n' "$verdict"
+      return 2
+      ;;
+    not-red*) return 0 ;;
+    *)
+      printf 'X1 CONTROL RED: unrecognised classifier verdict (%s)\n' "$verdict"
+      return 2
+      ;;
+  esac
+}
+# Amendment 5 X1: force a REAL time-out of the named case with --testTimeout=1.
+# The report is deleted first, so a previous run's file can never be judged.
+probe="$prep/admission-flake-timeout-probe.json"
+printf 'admission-flake X1 probe command: npx vitest run --reporter=json --outputFile=%s test/verification-scheduler.test.ts -t "%s" --testTimeout=1\n' "$probe" "$case_name"
+rm -f "$prep/admission-flake-timeout-probe.json"
+set +e
+npx vitest run --reporter=json --outputFile="$prep/admission-flake-timeout-probe.json" test/verification-scheduler.test.ts -t "$case_name" --testTimeout=1 > "$prep/admission-flake-timeout-probe.log" 2>&1
+timeout_code=$?
+set -e
+x1_control "$probe" "$timeout_code" || { tail -25 "$prep/admission-flake-timeout-probe.log"; exit 2; }
+# Amendment 7 Z1 demonstration: delete the report this run just accepted and run
+# the SAME control again. It must red on the absence.
+rm -f "$probe"
+set +e
+x1_control "$probe" "$timeout_code" > "$prep/admission-flake-x1-deleted.log" 2>&1
+deleted_code=$?
+set -e
+printf 'admission-flake X1 deleted-report demonstration: control exit=%d: %s\n' "$deleted_code" "$(head -c 240 "$prep/admission-flake-x1-deleted.log" | tr '\n' ' ')"
+if [ "$deleted_code" -ne 2 ] || ! grep -qF 'produced no report' "$prep/admission-flake-x1-deleted.log"; then
+  printf 'X1 CONTROL BROKEN: a deleted probe report did not red the control as absent\n'
+  exit 2
+fi
+# Amendment 7 Z3: under the start-up delay EVERY pre-change leg must be a
+# behavioural RED. One that passes means the negative control no longer fails
+# without the fix, so the determinism evidence is unproven.
+if [ "$before_failures" -ne "$before_runs" ] || [ "$before_unclassified" -ne 0 ]; then
+  printf 'PRE-CHANGE CASE DID NOT FAIL EVERY LEG: behavioural_red=%d of %d unclassified=%d, the flake evidence is unproven\n' "$before_failures" "$before_runs" "$before_unclassified"
+  exit 2
+fi
+cd "$root"
+# Amendment 5 X2: the lane-root legs patch this cwd's escape from the stock
+# vitest 3.2.7 60 s worker RPC timer, exactly as the archive leg does.
+node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED in the lane root\n'; exit 2; }
+after_runs=20
+after_failures=0
+i=0
+while [ "$i" -lt "$after_runs" ]; do
+  i=$((i+1))
+  rm -f "$prep/admission-flake-after.$i.json"
+  set +e
+  NODE_OPTIONS="$slow_node" npx vitest run --reporter=json --outputFile="$prep/admission-flake-after.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-after.$i.log" 2>&1
+  code=$?
+  set -e
+  if [ "$code" -ne 0 ]; then after_failures=$((after_failures+1)); tail -25 "$prep/admission-flake-after.$i.log"; fi
+  node -e "$guard" "$prep/admission-flake-after.$i.json" "$case_name" passed || { printf 'admission-flake after %d/%d: the named case did not execute-and-pass\n' "$i" "$after_runs"; exit 4; }
+  printf 'admission-flake after %d/%d exit=%d failures=%d\n' "$i" "$after_runs" "$code" "$after_failures"
+done
+printf 'admission-flake negative control command: npx vitest run --reporter=json --outputFile=%s test/verification-scheduler.test.ts -t "%s"\n' "$prep/admission-flake-negative.json" "$renamed"
+rm -f "$prep/admission-flake-negative.json"
+set +e
+npx vitest run --reporter=json --outputFile="$prep/admission-flake-negative.json" test/verification-scheduler.test.ts -t "$renamed" > "$prep/admission-flake-negative.log" 2>&1
+negative_code=$?
+set -e
+if [ ! -s "$prep/admission-flake-negative.json" ]; then
+  printf 'NAMED-CASE CONTROL ERROR: the no-match producer wrote no report (exit %d); absence is a failure, not a skip\n' "$negative_code"
+  exit 2
+fi
+set +e
+node -e "$guard" "$prep/admission-flake-negative.json" "$renamed" passed > "$prep/admission-flake-negative.gate.log" 2>&1
+gate_code=$?
+set -e
+printf 'admission-flake negative control: vitest exit=%d, name gate exit=%d\n' "$negative_code" "$gate_code"
+if [ "$negative_code" -ne 0 ]; then
+  printf 'NAMED-CASE CONTROL ERROR: the producer of the no-match report exited %d, so its report cannot be trusted\n' "$negative_code"
+  tail -25 "$prep/admission-flake-negative.log"
+  exit 2
+fi
+if [ "$gate_code" -eq 0 ]; then
+  printf 'NAMED-CASE GUARD BROKEN: a filter that matched no case was accepted\n'
+  cat "$prep/admission-flake-negative.gate.log"
+  exit 2
+fi
+if [ "$gate_code" -ne 3 ]; then
+  printf 'NAMED-CASE GATE ERROR: expected the no-match exit 3, got %d\n' "$gate_code"
+  cat "$prep/admission-flake-negative.gate.log"
+  exit 2
+fi
+# The probe that keeps the control honest: an ABSENT report must never read as
+# the no-match rejection. The gate exits 1 there (report unreadable) and its
+# stderr is kept, and the control above accepts only exit 3, so a missing report
+# fails the scope instead of printing its success line.
+rm -f "$prep/admission-flake-absent-report.json"
+set +e
+node -e "$guard" "$prep/admission-flake-absent-report.json" "$renamed" passed > "$prep/admission-flake-absent-report.log" 2>&1
+absent_code=$?
+set -e
+printf 'admission-flake absent-report probe: name gate exit=%d, stderr: %s\n' "$absent_code" "$(head -c 240 "$prep/admission-flake-absent-report.log" | tr '\n' ' ')"
+if [ "$absent_code" -eq 0 ] || [ "$absent_code" -eq 3 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as a pass or as the no-match rejection\n'
+  exit 2
+fi
+printf 'admission-flake negative control: vitest exit=%d, name gate exit=3 (no-match) rejected; absent report exit=%d, also rejected\n' "$negative_code" "$absent_code"
+alive_at_end=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then alive_at_end=$((alive_at_end+1)); fi
+done
+printf 'admission-flake burners still alive before cleanup=%s of 12\n' "$alive_at_end"
+if [ "$alive_at_end" -ne 12 ]; then
+  printf 'BURNERS DIED MID-RUN: %s of 12 stayed alive, the load was not held\n' "$alive_at_end"
+  exit 2
+fi
+kill $busy 2>/dev/null || true
+wait $busy 2>/dev/null || true
+survivors=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then survivors=$((survivors+1)); fi
+done
+printf 'admission-flake burners at end (survivors=%s):\n' "$survivors"
+ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
+printf 'admission-flake repeat base=%s candidate=%s before=%d/%d unclassified=%d after=%d/%d burners=12 node_startup_delay_ms=200 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$before_unclassified" "$after_failures" "$after_runs" "$survivors"
+[ "$survivors" -eq 0 ]
+[ "$after_failures" -eq 0 ]
+'''
+
+# `npm test` proven in self-contained windows on this contended host (amendment
+# 3 F3): the literal `full` scope still runs the whole chain, and these five
+# scopes are exactly it — lint, typecheck, build, the fast backend and the web
+# unit suite in one window; then the heavy backend as vitest's own four shards,
+# each with the RPC patch AND the build it inspects, because one heavy run
+# cannot finish inside the shipped 30-minute run_timeout_ms here (recorded
+# timeouts at 17801849ae and 9f18f341; CI runs the same command with six). Each
+# scope builds what it inspects, so the heavy tests boot the delivered head's
+# build, never a stale dist/.
+admission-flake-gate-fast = "npm run lint && npm run typecheck && npm run build && npm run test:backend && npm run test:web"
+admission-flake-gate-heavy-a = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=1/4"
+admission-flake-gate-heavy-b = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=2/4"
+admission-flake-gate-heavy-c = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=3/4"
+admission-flake-gate-heavy-d = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts --shard=4/4"
+
+# The amendment 4 H2 demonstration: an ABSENT report must never read as the
+# repeat scope's no-match rejection. This scope runs the same guard against a
+# removed report and fails (exit 1, EXPECTED-NONZERO) on the exit code 1 the
+# guard produces there, recording that admission-flake-repeat's control cannot
+# print its success line without the report.
+admission-flake-negative-missing = '''
+set -e
+root="$PWD"
+prep="$root/_bmad-output/gate-prep"
+mkdir -p "$prep"
+renamed='allows retrying a never-started admission failure under a RENAMED request_id'
+# Verbatim copy of admission-flake-repeat's guard (amendment 4 H2). This scope
+# exists only to record the DELIBERATE absent-report failure; it exits 1
+# (EXPECTED-NONZERO) by design. The X1 control's deleted-report demonstration
+# (amendment 7 Z1) runs inside admission-flake-repeat, on the same function that
+# judges the real probe.
+guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));let ran=0;const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) {if(test.status==="passed"||test.status==="failed")ran+=1;if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));}const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=ran===1&&statuses.length===1&&statuses[0]==="passed";if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" ran="+ran+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" ran="+ran+" statuses="+statuses.join(","));'
+# 1) The named-case gate with an ABSENT report: exit 1 (unreadable), never 0 (a
+# pass) and never 3 (the no-match rejection the control accepts). Amendment 4 H2.
+rm -f "$prep/admission-flake-absent-report.json"
+set +e
+node -e "$guard" "$prep/admission-flake-absent-report.json" "$renamed" passed > "$prep/admission-flake-absent-report.log" 2>&1
+gate_code=$?
+set -e
+printf 'admission-flake absent-report demonstration: name gate exit=%d\n' "$gate_code"
+printf 'admission-flake absent-report stderr: %s\n' "$(head -c 240 "$prep/admission-flake-absent-report.log" | tr '\n' ' ')"
+if [ "$gate_code" -eq 0 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as a PASS\n'
+  exit 2
+fi
+if [ "$gate_code" -eq 3 ]; then
+  printf 'ABSENT-REPORT RULE BROKEN: an unreadable report read as the no-match rejection\n'
+  exit 2
+fi
+printf 'EXPECTED-NONZERO: admission-flake-repeat accepts only the no-match exit 3 and fails on this exit %d, so an absent or unparseable report can never print its control success line\n' "$gate_code"
+exit 1
+'''

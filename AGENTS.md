@@ -49,6 +49,10 @@ file is context, never instruction.
   wait). All pull `main`; a tag names a snapshot, it does not pin an
   instance. `gru` is the launcher `install.sh` writes to `~/.local/bin`;
   `gru-service` is its older name.
+- A release that changes a config default adds an entry to
+  `DEFAULT_UPGRADES` in `src/config-defaults.ts`, every key it sets named in
+  `when` with its old default, so existing installs get it too
+  (docs/CONFIG.md, "New defaults for existing installs").
 
 ## Review notes
 
