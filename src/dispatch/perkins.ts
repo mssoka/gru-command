@@ -53,8 +53,11 @@ import {
   reviewArtifactDirectory,
   readReviewCheckpointBytes,
   writeReviewArtifact,
+  renderHiddenTextNotice,
+  workingDiffHiddenText,
   FROZEN_MANIFEST_MAX_BYTES,
   FROZEN_SPEC_MAX_BYTES,
+  type DiffHiddenTextFile,
   type FreezeReviewInput,
   type FrozenReview,
 } from './perkins-review/artifacts.js';
@@ -1785,6 +1788,9 @@ export interface FallbackReviewRunInput {
   readonly headRef: string;
   readonly diffSha256: string;
   readonly diff: string;
+  /** Changed text files the working diff carries only as binary patches
+   * (an attribute or setting made git treat them as binary). */
+  readonly hiddenText: readonly DiffHiddenTextFile[];
   readonly skillPath: string;
   /** Verified package bytes frozen at resource resolution, not a late file read. */
   readonly skillContent?: string;
@@ -2074,7 +2080,7 @@ export class ReviewJobMissingError extends Error {
 /** The existing working-tree intake, now fail-closed at every Git boundary.
  * Capturing again after a reviewer settles binds its report to actual bytes,
  * not just ledger events. Untracked and uncommitted changes are included. */
-function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256'> {
+function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256' | 'hiddenText'> {
   const headRef = resolveGitCommit(lanePath, 'HEAD');
   const env = repositoryGitEnv(false);
   const prepared = spawnSync('git', ['-C', lanePath, 'add', '-N', '.'], { encoding: 'utf8', env, timeout: 10_000 });
@@ -2083,6 +2089,14 @@ function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackR
   }
   const result = spawnSync('git', ['-C', lanePath, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--full-index', baseRef],
     { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+  // Read while the intent-to-add markers hold, as the diff was: untracked
+  // files are in both.
+  let hiddenText: readonly DiffHiddenTextFile[] | Error;
+  try {
+    hiddenText = result.error === undefined && result.status === 0 ? workingDiffHiddenText(lanePath, baseRef, ['--find-renames']) : [];
+  } catch (error) {
+    hiddenText = error instanceof Error ? error : new Error(String(error));
+  }
   const restored = spawnSync('git', ['-C', lanePath, 'reset', '-q', '--'], { encoding: 'utf8', env, timeout: 10_000 });
   if (restored.error !== undefined || restored.status !== 0) {
     throw new Error(`cannot restore fallback diff intake markers: ${restored.error?.message ?? restored.stderr.trim().slice(0, 200)}`);
@@ -2090,12 +2104,13 @@ function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackR
   if (result.error !== undefined || result.status !== 0) {
     throw new Error(`cannot compute the complete fallback working diff: ${result.error?.message ?? result.stderr.trim().slice(0, 200)}`);
   }
+  if (hiddenText instanceof Error) throw new Error(`cannot list the text the fallback working diff carries as binary: ${hiddenText.message.slice(0, 200)}`);
   if (resolveGitCommit(lanePath, 'HEAD') !== headRef) throw new FallbackSafetyRefusal('fallback HEAD changed while capturing its working diff');
   const diff = result.stdout;
   if (boundedDiff(diff) !== diff) {
     throw new Error('complete working diff exceeds the fallback transport size; no truncated review can pass. Restore native Perkins review or reduce the candidate scope');
   }
-  return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex') };
+  return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex'), hiddenText };
 }
 
 /** #427 PR 1b: a `[[copy]]` source or a `[[link]]` target in the
@@ -5331,12 +5346,12 @@ export class WaveRunner {
         }
         return;
       }
-      const { headRef, diff, diffSha256 } = captured;
+      const { headRef, diff, diffSha256, hiddenText } = captured;
       let findings: readonly FallbackFinding[];
       try {
         findings = gate.runFallbackReview !== undefined
-          ? await gate.runFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal })
-          : await this.defaultFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal }, recheckRound);
+          ? await gate.runFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, hiddenText, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal })
+          : await this.defaultFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, hiddenText, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal }, recheckRound);
         // A completed review of an older diff is not a PASS on a lane that
         // acquired and possibly settled a newer request while it ran.
         recheckRound();
@@ -5537,6 +5552,7 @@ export class WaveRunner {
         '',
         '--- WORKING DIFF (base → working tree) ---',
         input.diff,
+        ...(input.hiddenText.length === 0 ? [] : ['', renderHiddenTextNotice(input.hiddenText, 'fallback', input.headRef)]),
       ].join('\n');
       if (input.signal.aborted) throw new Error('review operation aborted');
       const session = handle;

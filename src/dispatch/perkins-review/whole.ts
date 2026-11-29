@@ -6,7 +6,7 @@ import type { AgentSpawner } from '../service.js';
 import type { AgentHandle, NativeAgentTool, PromptOptions } from '../../runtime/types.js';
 import type { PacingGate, PacingLease, PacingEventRecorder, RateLimitBackoffPolicy } from '../../runtime/pacing.js';
 import { withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
-import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
+import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, renderHiddenTextNotice, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
 import { applyConvergenceDeferral, classifyPriorFindings, convergedVerdict, deltaSince, integrationSince, parsePriorConvergenceMeta, probeIntegrationLineage, type DeltaSince, type PriorCarryClassification } from './convergence.js';
 import { MAX_PROPERTY_PROPOSALS_PER_ROUND, MAX_PROPERTY_PROPOSALS_PER_SUBMISSION, parsePropertyContractsSubmission, PROPERTY_CONTRACTS_INPUT_SCHEMA, PROPERTY_CONTRACTS_TOOL_NAME, recordPropertyProposals, renderPropertyContractsGuidance } from './property-contracts.js';
 import { propertyCampaignRunningForReview, propertyEvidenceForReview, renderPropertyCampaignEvidence } from '../../property/pipeline.js';
@@ -945,6 +945,9 @@ function renderSpecialistPrompt(
   // Non-blind paths receive the promised frozen evidence as untrusted text
   // beside the attachment images the host attaches to the same prompt.
   const evidenceSection = lens === 'blind' ? '' : renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
+  // Every lens, blind included, is told which changed text the diff does not
+  // show: the host derives the list from the frozen diff and its blobs.
+  const hiddenTextSection = renderHiddenTextNotice(review.manifest.diffHiddenText?.files ?? [], lens === 'blind' ? 'blind' : 'tree', review.manifest.targetSha);
   const prompt = (lens === 'blind'
     ? renderTemplateOnce(rendered, {
       // The blind child's only grounding: the exact paths its location
@@ -960,6 +963,7 @@ function renderSpecialistPrompt(
       '{{LENS_BRIEF}}': policy.portableContract.lenses[lens],
       '{{LENS}}': lens,
     })) + (evidenceSection === '' ? '' : `\n\n${evidenceSection}`)
+    + (hiddenTextSection === '' ? '' : `\n\n${hiddenTextSection}`)
     + (deltaSection === undefined || deltaSection === '' ? '' : `\n\n${deltaSection}`);
   // A retry is corrective, not a blind repeat: the host delivers the previous
   // attempt's exact failure class and reason in the child's own contract.
@@ -3242,6 +3246,7 @@ export class PerkinsWholeReview {
     },
   ): string {
     const evidenceSection = renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
+    const hiddenTextSection = renderHiddenTextNotice(review.manifest.diffHiddenText?.files ?? [], 'tree', review.manifest.targetSha);
     const deltaRound = plan.reviewScope === 'delta' && priorTargetSha !== null;
     const integrationRound = plan.reviewScope === 'integration' && priorTargetSha !== null;
     // The EFFECTIVE whole-candidate coverage of this integration round: the
@@ -3335,6 +3340,7 @@ export class PerkinsWholeReview {
       '',
       '--- COMPLETE FROZEN DIFF (the whole change under review) ---',
       review.diff,
+      ...(hiddenTextSection === '' ? [] : ['', hiddenTextSection]),
       ...(incrementalSection === '' ? [] : ['', incrementalSection]),
       '',
       ...(carriedList === '' ? [] : [carriedList]),
