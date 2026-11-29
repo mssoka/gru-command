@@ -648,16 +648,9 @@ export class SessionStore {
    */
   private reclaimUnreadableLock(lockFile: string, detail: string): void {
     const seen = statSync(lockFile);
-    const bytes = readFileSync(lockFile);
-    let parses = true;
-    try {
-      JSON.parse(bytes.toString('utf8'));
-    } catch {
-      parses = false;
-    }
-    if (parses) throw new LockUnreadableError(lockFile, 'it changed while it was being judged');
     const age = Date.now() - seen.mtimeMs;
     if (!(age > UNREADABLE_LOCK_RECLAIM_AGE_MS)) throw new LockUnreadableError(lockFile, detail);
+    const bytes = readFileSync(lockFile);
     const current = statSync(lockFile);
     if (current.ino !== seen.ino || current.dev !== seen.dev || current.mtimeMs !== seen.mtimeMs ||
         !readFileSync(lockFile).equals(bytes)) {

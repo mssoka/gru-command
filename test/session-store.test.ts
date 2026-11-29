@@ -600,6 +600,13 @@ describe('SessionStore', () => {
       writtenAgo('[]', 61_000);
       expect(() => store.acquireLock(file)).toThrow(LockUnreadableError);
       expect(readFileSync(lockFile, 'utf-8')).toBe('[]');
+      // So does one that cannot be read at all, however old.
+      rmSync(lockFile);
+      mkdirSync(lockFile);
+      const old = new Date(Date.now() - 61_000);
+      utimesSync(lockFile, old, old);
+      expect(() => store.acquireLock(file)).toThrow(LockUnreadableError);
+      expect(statSync(lockFile).isDirectory()).toBe(true);
     } finally {
       store.dispose();
     }
