@@ -44,8 +44,8 @@ export const AMENDMENT_CONTRACT_MAX_BYTES = 192 * 1024;
  * (#633): the change corrects only the record — the PR body, docs, a
  * diagnosis, a cited test name or count — never code or behaviour: it updates
  * the contract reviewers judge against, raises no work revision, supersedes
- * no review, and reaches the lane in the effective contract the next
- * continuation carries. `administrative`: a clarification, typo or
+ * no review and wakes no continuation; a directive or re-brief carries it in
+ * the effective contract it is composed with. `administrative`: a clarification, typo or
  * bookkeeping update — it never restarts work and never blocks review. Rows
  * accepted before the field existed are `null` (unclassified) and never gate
  * anything: history is not re-decided.

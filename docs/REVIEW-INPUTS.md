@@ -302,10 +302,13 @@ Authorization: Bearer <pairing token>
   edits a PR body it owns, or sends the minion a directive naming the
   correction. A directive or re-brief continuation carries it, because it
   carries the whole effective contract; a resumed provider-recovery turn
-  carries only pending material amendments, so it does not. Reviewers judge
-  the record against it from the next round frozen after it: an approval
-  frozen before it no longer matches the current acceptance, so the same
-  head is reviewed again, with no new delivery and no new revision.
+  carries only pending material amendments, so it does not. A round armed
+  after it freezes the new acceptance and reviews the whole change rather
+  than reusing earlier coverage, and an approval frozen before it no longer
+  settles a current-gate duty (its frozen acceptance differs). Nothing
+  re-reviews the head by itself: ask for a review when the corrected record
+  should be judged — on the same head, with no new delivery and no new
+  revision.
 - `administrative` — a clarification, typo or bookkeeping update. It asks
   the lane for nothing.
 

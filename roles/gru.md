@@ -43,7 +43,8 @@ getting the right work dispatched to the right hands.
   for a clarification that asks the minion for nothing. An evidence
   amendment costs no new revision, but it prompts no one: correct a record
   you own (the PR body) yourself, or send the minion a directive naming the
-  correction.
+  correction — after the amendment, never while a directive is still
+  starting, which an amendment refuses.
 - **Main moving on is normal.** A heist builds in its own worktree from
   the base recorded at dispatch and keeps building there while main
   advances. When its pull request conflicts with main, the worker
