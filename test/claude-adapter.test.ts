@@ -6376,6 +6376,124 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   });
 
+  /** A scripted ordinary turn: init, one listed background task and a reply,
+   * then (unless the test writes its own) a result. `after` runs in the same
+   * tick as the frames, so a test can schedule its exit or a late frame against
+   * the adapter's own timers. The first spawn is this child; later prompts use
+   * the real double, so the next prompt's notice can be read. */
+  function scriptedTurn(options: { readonly withResult?: boolean; readonly after?: (turn: { readonly child: ChildProcess; readonly write: (frame: Record<string, unknown>) => void; readonly raw: (text: string) => void; readonly sessionId: string }) => void } = {}): typeof spawn {
+    const { withResult = true, after } = options;
+    let first = true;
+    return ((binary: string, args: readonly string[], spawnOptions: object) => {
+      if (!first) return spawn(binary, args, spawnOptions);
+      first = false;
+      const stdout = new PassThrough();
+      const child = Object.assign(new EventEmitter(), {
+        pid: 5151, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+        stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: () => true,
+      }) as unknown as ChildProcess;
+      const sessionId = args[args.indexOf('--session-id') + 1]!;
+      const raw = (text: string): void => { stdout.write(text); };
+      const write = (frame: Record<string, unknown>): void => raw(`${JSON.stringify(frame)}\n`);
+      setImmediate(() => {
+        write({ type: 'system', subtype: 'init', session_id: sessionId });
+        write({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId, tasks: [{ task_id: 't1', run_id: 'r1', task_type: 'local_bash', description: 'npm run dev' }] });
+        write({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'started it' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+        if (withResult) write({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'started it', usage: { input_tokens: 1, output_tokens: 1 } });
+        after?.({ child, write, raw, sessionId });
+      });
+      return child;
+    }) as unknown as typeof spawn;
+  }
+
+  it('a CLI that exited before the background limit gets no stop notice (#597 amendment 5)', async () => {
+    // The CLI exits right after its reply while a descendant holds the pipes:
+    // the turn is still settling when the 200 ms limit fires, and the limit
+    // must see the exit rather than attribute a stop GC never made.
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 200\n' });
+    const release = join(fx.home, 'release-notice-pipes');
+    process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = 'stdout';
+    process.env['CLAUDE_DOUBLE_HOLD_FILE'] = release;
+    process.env['CLAUDE_DOUBLE_BACKGROUND_DIE_AFTER_REPLY'] = '1';
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      expect(await settledWithin(handle.prompt('background:60000 start the server'), 10_000)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(fx.logs.some((line) => line.msg === 'stopping a claude turn that has replied and only waits on background work')).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe('answer plainly');
+    } finally {
+      writeFileSync(release, '');
+      await handle.dispose();
+    }
+  });
+
+  it('the SIGKILL escalation skips a child whose exit already landed (#597 amendment 6 G1)', async () => {
+    // Both timers are armed in the same loop phase: the child arms its exit
+    // inside its SIGTERM handler, before the adapter arms the escalation timer
+    // after kill() returns. Its timer is first, so the exit lands before the
+    // escalation's deferred re-check. Without that re-check the ordinary notice
+    // is overwritten by the forced-kill wording.
+    const graceMs = 200;
+    const signals: string[] = [];
+    const spawnProcess = scriptedTurn({
+      after: ({ child }) => {
+        child.kill = (signal: string) => {
+          signals.push(signal);
+          if (signal === 'SIGTERM') {
+            setTimeout(() => {
+              setImmediate(() => {
+                Object.assign(child, { exitCode: 143, signalCode: null });
+                child.emit('exit', 143, null);
+              });
+            }, graceMs);
+          }
+          return true;
+        };
+      },
+    });
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 50\n', killGraceMs: 20, backgroundStopGraceMs: graceMs, spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      expect(await settledWithin(handle.prompt('start the server'), 10_000)).toBe(true);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 50)}\n\nanswer plainly`);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('a result frame still arriving after the grace re-arms the settle (#597 amendment 6 G2)', async () => {
+    // The result is split: the first half arrives before the 1 s grace and the
+    // rest after it. Without the post-exit re-arm the first timer tears the
+    // stream down on a half frame and the turn fails as "without a result".
+    const spawnProcess = scriptedTurn({
+      withResult: false,
+      after: ({ child, raw, sessionId }) => {
+        Object.assign(child, { exitCode: 0, signalCode: null });
+        child.emit('exit', 0, null);
+        const result = JSON.stringify({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
+          session_id: sessionId, total_cost_usd: 0, result: 'late reply', usage: { input_tokens: 1, output_tokens: 1 } });
+        const half = Math.floor(result.length / 2);
+        setTimeout(() => raw(result.slice(0, half)), 900);
+        setTimeout(() => raw(`${result.slice(half)}\n`), 1_500);
+      },
+    });
+    const fx = fixture({ spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      expect(await settledWithin(handle.prompt('answer plainly'), 15_000)).toBe(true);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
   it('drains a result still buffered at the exit grace before it destroys the streams (#597 amendment M1)', async () => {
     // The CLI's own result sits in a paused pipe when the grace expires: only a
     // drain before the teardown can deliver it. Without the drain this turn

@@ -2292,34 +2292,41 @@ export class ClaudeCodeHandle implements AgentHandle {
         stopping = true;
         // A CLI that already ended by itself was stopped by nothing.
         if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
-        if (tasks.length > 0) this.backgroundNotice = backgroundStopNotice(tasks, reason, waitMs);
-        this.log('info', 'stopping a claude turn that has replied and only waits on background work', {
-          session_id: params.sessionId, reason, tasks,
-        });
-        try { child.stdin?.end(); } catch { /* already closed */ }
-        try { child.kill('SIGTERM'); } catch { /* already gone */ }
-        // A CLI that ignores SIGTERM is killed after the grace period. A killed
-        // CLI cannot stop its tasks, so the minion is told they may run on.
-        const target = child;
-        const stoppedTasks = tasks;
-        backgroundEscalation = setTimeout(() => {
-          backgroundEscalation = null;
-          // Timers run before the poll phase, so a CLI that exited just before
-          // the deadline may not have had its 'exit' (and the clear above)
-          // handled yet. Let that event land, then never word a stop GC did
-          // not make.
-          setImmediate(() => {
-            if (settled || target.exitCode !== null || target.signalCode !== null) return;
-            this.log('warn', 'a claude CLI waiting on background work ignored SIGTERM and was killed; that work may still be running', {
-              session_id: params.sessionId, reason, tasks: stoppedTasks,
-            });
-            if (stoppedTasks.length > 0) this.backgroundNotice = backgroundStopNotice(stoppedTasks, reason, waitMs, true);
-            try { target.kill('SIGKILL'); } catch { /* already gone */ }
+        // Timers run before the poll phase, so a CLI that exited just before
+        // the limit may not have had its 'exit' handled yet. Let that land,
+        // then only a child GC actually signalled gets a notice (and a signal).
+        setImmediate(() => {
+          if (settled || ended) return;
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          if (tasks.length > 0) this.backgroundNotice = backgroundStopNotice(tasks, reason, waitMs);
+          this.log('info', 'stopping a claude turn that has replied and only waits on background work', {
+            session_id: params.sessionId, reason, tasks,
           });
-        }, stopGraceMs);
-        backgroundEscalation.unref();
-        target.once('close', () => {
-          if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
+          try { child.stdin?.end(); } catch { /* already closed */ }
+          try { child.kill('SIGTERM'); } catch { /* already gone */ }
+          // A CLI that ignores SIGTERM is killed after the grace period. A killed
+          // CLI cannot stop its tasks, so the minion is told they may run on.
+          const target = child;
+          const stoppedTasks = tasks;
+          backgroundEscalation = setTimeout(() => {
+            backgroundEscalation = null;
+            // Timers run before the poll phase, so a CLI that exited just before
+            // the deadline may not have had its 'exit' (and the clear above)
+            // handled yet. Let that event land, then never word a stop GC did
+            // not make.
+            setImmediate(() => {
+              if (settled || target.exitCode !== null || target.signalCode !== null) return;
+              this.log('warn', 'a claude CLI waiting on background work ignored SIGTERM and was killed; that work may still be running', {
+                session_id: params.sessionId, reason, tasks: stoppedTasks,
+              });
+              if (stoppedTasks.length > 0) this.backgroundNotice = backgroundStopNotice(stoppedTasks, reason, waitMs, true);
+              try { target.kill('SIGKILL'); } catch { /* already gone */ }
+            });
+          }, stopGraceMs);
+          backgroundEscalation.unref();
+          target.once('close', () => {
+            if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
+          });
         });
       };
       // The clock runs only while the replied turn is idle. A waiting message,
