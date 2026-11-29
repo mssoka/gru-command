@@ -627,11 +627,11 @@ export interface VerifyConfig {
   readonly lockWaitTimeoutMs: number;
   /** Wall-clock cap per run; the process group is terminated on expiry. */
   readonly runTimeoutMs: number;
-  /** Scope names whose runs are long (a full suite, `typecheck`, …). While
-   * any is configured and the effective concurrency is at least 2, one slot
-   * is reserved for runs of every other scope: a long scope's runs cap at
-   * `max_concurrent - 1` and a queued short scope is admitted past them
-   * (issue #537). Empty (the default) reserves nothing. */
+  /** Scope names to treat as long before any run has shown it (a full suite,
+   * `typecheck`, …). The scheduler also finds long scopes itself from what
+   * their recent runs took (#645), so the default, empty, suits most
+   * instances. Long runs cap at `max_concurrent - 1` while a short one is
+   * queued (issue #537). */
   readonly longScopes: readonly string[];
 }
 

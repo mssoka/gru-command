@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -2426,4 +2426,463 @@ it('records a credential-bearing no-start refusal with its command masked (#534 
     expect(noStart[0]!.payload).toMatchObject({ request_ids: ['no-start-request'], cwd, command: 'node verify.mjs pass --token [REDACTED]', started: false, reason: 'spawn_failed' });
     expect(JSON.stringify(records)).not.toContain(secret);
   } finally { await scheduler.dispose(); }
+});
+
+// Issue #645: a scope is long by how long it ran, not only by a configured
+// name. A run's recorded duration comes from the injected clock: the test
+// moves it while the real child runs, so no case waits real minutes.
+describe('verification scheduler — long by recorded duration (#645)', () => {
+  const MINUTE = 60_000;
+  type Spec = Parameters<VerificationScheduler['submit']>[0];
+
+  interface Timed {
+    readonly scheduler: VerificationScheduler;
+    readonly records: VerificationRecord[];
+    readonly logs: { readonly level: string; readonly msg: string }[];
+    readonly storageDir: string;
+    /** Move the scheduler's clock forward. */
+    advance(ms: number): void;
+  }
+
+  function timedScheduler(opts: {
+    storageDir?: string;
+    maxConcurrent?: number;
+    workerBudget?: number;
+    longScopes?: readonly string[];
+    runTimeoutMs?: number;
+  } = {}): Timed {
+    let offset = 0;
+    const records: VerificationRecord[] = [];
+    const logs: { level: string; msg: string }[] = [];
+    const storageDir = opts.storageDir ?? join(tempDir(), 'verify');
+    const scheduler = new VerificationScheduler({
+      storageDir,
+      limits: {
+        maxConcurrent: opts.maxConcurrent ?? 2,
+        workerBudget: opts.workerBudget ?? 8,
+        // Far past every clock jump below, so no queued wait expires in a case.
+        lockWaitTimeoutMs: 3_600_000,
+        runTimeoutMs: opts.runTimeoutMs ?? 3_600_000,
+        ...(opts.longScopes === undefined ? {} : { longScopes: opts.longScopes }),
+      },
+      record: (record) => records.push(record),
+      log: (level, msg) => { logs.push({ level, msg }); },
+      sweepIntervalMs: 2_000_000,
+      killGraceMs: 100,
+      disposeGraceMs: 500,
+      now: () => Date.now() + offset,
+    });
+    return { scheduler, records, logs, storageDir, advance: (ms) => { offset += ms; } };
+  }
+
+  let submissions = 0;
+  /** A submission of `scope` in `repo` (`null` = no repository identity) that
+   * binds no head, so the runner never compares one. */
+  function request(scope: string, repo: string | null = 'app', overrides: Partial<Spec> = {}): Spec {
+    submissions += 1;
+    return {
+      jobId: `job-645-${submissions}`,
+      scope,
+      command: 'true',
+      cwd: process.cwd(),
+      head: null,
+      ...(repo === null ? {} : { repo }),
+      ...overrides,
+    };
+  }
+
+  /** Complete one real run that the injected clock says took `ms`. */
+  async function completeRun(timed: Timed, scope: string, ms: number, repo: string | null = 'app'): Promise<void> {
+    const outcome = await timed.scheduler.submit(request(scope, repo), (frame) => {
+      if (frame.type === 'started') timed.advance(ms);
+    });
+    expect(outcome).toMatchObject({ ok: true, timedOut: false });
+    expect(outcome.durationMs).toBeGreaterThanOrEqual(ms);
+  }
+
+  /** One real run that fails, which the injected clock says took `ms`. */
+  async function failRun(timed: Timed, scope: string, ms: number): Promise<void> {
+    const outcome = await timed.scheduler.submit(request(scope, 'app', { command: 'false' }), (frame) => {
+      if (frame.type === 'started') timed.advance(ms);
+    });
+    expect(outcome).toMatchObject({ ok: false, exitCode: 1, timedOut: false });
+    expect(outcome.durationMs).toBeGreaterThanOrEqual(ms);
+  }
+
+  /** The class an idle scheduler admits `scope` as, read from its `queued`
+   * frame; the slot is handed straight back. */
+  async function admittedClass(timed: Timed, scope: string, repo: string | null = 'app'): Promise<unknown> {
+    const frames: VerificationProgress[] = [];
+    const lease = await timed.scheduler.acquire(request(scope, repo), (frame) => { frames.push(frame); });
+    timed.scheduler.release(lease);
+    return (frames[0] as { readonly class?: unknown } | undefined)?.class;
+  }
+
+  /** A queued or granted lease request, observable without awaiting it. */
+  function pending(timed: Timed, spec: Spec): { lease: VerificationLease | null; readonly frames: VerificationProgress[] } {
+    const state: { lease: VerificationLease | null; readonly frames: VerificationProgress[] } = { lease: null, frames: [] };
+    timed.scheduler.acquire(spec, (frame) => { state.frames.push(frame); }).then(
+      (lease) => { state.lease = lease; },
+      () => {},
+    );
+    return state;
+  }
+
+  /** Whether the two-slot scheduler, idle on entry and on return, treats the
+   * request as long, judged by admission alone: both slots are held, the
+   * request queues ahead of a short one, and the first freed slot passes it by
+   * for the short only when it is long. */
+  async function treatedAsLong(timed: Timed, scope: string, repo: string | null = 'app'): Promise<boolean> {
+    const first = await timed.scheduler.acquire(request('probe-holder', null));
+    const second = await timed.scheduler.acquire(request('probe-holder', null));
+    const candidate = pending(timed, request(scope, repo));
+    const short = pending(timed, request('probe-short', null));
+    await flush();
+    timed.scheduler.release(first);
+    await flush();
+    const long = candidate.lease === null;
+    // The freed slot went to exactly one of the two.
+    expect(short.lease === null).toBe(!long);
+    timed.scheduler.release(second);
+    await flush();
+    timed.scheduler.release(candidate.lease!);
+    timed.scheduler.release(short.lease!);
+    expect(timed.scheduler.activeCount()).toBe(0);
+    return long;
+  }
+
+  /** A command that runs until the returned `finish` is called. */
+  function gate(): { readonly command: string; finish(): void } {
+    const marker = join(tempDir(), 'finish');
+    return {
+      command: `while [ ! -f '${marker}' ]; do sleep 0.02; done`,
+      finish: () => writeFileSync(marker, ''),
+    };
+  }
+
+  function recordedScopes(storageDir: string): { repo: string; scope: string; runs: unknown[] }[] {
+    const file = join(storageDir, 'scope-durations.json');
+    if (!existsSync(file)) return [];
+    return (JSON.parse(readFileSync(file, 'utf8')) as { scopes: { repo: string; scope: string; runs: unknown[] }[] }).scopes;
+  }
+
+  it('an unlisted scope whose last run took six minutes is long: a second one is not admitted past a queued short, which takes the freed slot at once', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'gate-tail', 6 * MINUTE);
+      const first = await timed.scheduler.acquire(request('gate-tail'));
+      const other = await timed.scheduler.acquire(request('focused'));
+      const second = pending(timed, request('gate-tail'));
+      const short = pending(timed, request('static'));
+      await flush();
+      expect(timed.scheduler.queuedCount()).toBe(2);
+      // One long run holds a slot; the other frees. The short behind the second long takes it.
+      timed.scheduler.release(other);
+      await flush();
+      expect(short.lease).not.toBeNull();
+      expect(second.lease).toBeNull();
+      expect(timed.scheduler.queuedCount()).toBe(1);
+      // Each `queued` frame names the class the request was judged as.
+      expect(second.frames[0]).toMatchObject({ type: 'queued', position: 1, class: 'long' });
+      expect(short.frames[0]).toMatchObject({ type: 'queued', position: 2, class: 'short' });
+      timed.scheduler.release(first);
+      await flush();
+      expect(second.lease).not.toBeNull();
+      timed.scheduler.release(short.lease!);
+      timed.scheduler.release(second.lease!);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('is short again after three successful runs under five minutes', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'gate', 5 * MINUTE);
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      await completeRun(timed, 'gate', 4 * MINUTE);
+      await completeRun(timed, 'gate', 4 * MINUTE);
+      // The long run is still one of the last three.
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      await completeRun(timed, 'gate', 4 * MINUTE);
+      expect(await treatedAsLong(timed, 'gate')).toBe(false);
+      // One long run among the last three is enough again.
+      await completeRun(timed, 'gate', 6 * MINUTE);
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('keeps a scope long through quick failed runs, and drops it after quick successful ones', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'gate', 25 * MINUTE);
+      // Runs that fail in seconds (a lint error, say) say nothing about how long the scope takes.
+      for (let run = 0; run < 3; run += 1) await failRun(timed, 'gate', 40_000);
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      for (let run = 0; run < 3; run += 1) await completeRun(timed, 'gate', 40_000);
+      expect(await treatedAsLong(timed, 'gate')).toBe(false);
+      // A run that failed only after five minutes did take that long.
+      await failRun(timed, 'slow-failure', 6 * MINUTE);
+      expect(await treatedAsLong(timed, 'slow-failure')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('counts a recorded run of exactly five minutes as long, and one a millisecond shorter as short', async () => {
+    const storageDir = join(tempDir(), 'verify');
+    mkdirSync(storageDir, { recursive: true });
+    writeFileSync(join(storageDir, 'scope-durations.json'), JSON.stringify({
+      version: 1,
+      scopes: [300_000, 299_999].map((durationMs) => ({
+        repo: 'app', scope: `took-${durationMs}`, runs: [{ duration_ms: durationMs, timed_out: false }],
+      })),
+    }));
+    const timed = timedScheduler({ storageDir });
+    try {
+      expect(await treatedAsLong(timed, 'took-300000')).toBe(true);
+      expect(await treatedAsLong(timed, 'took-299999')).toBe(false);
+      // The rule was read from the record alone: nothing ran.
+      expect(timed.records).toEqual([]);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('classes a scope long when the run timeout cut its run, however short that timeout is', async () => {
+    const timed = timedScheduler({ runTimeoutMs: 300 });
+    try {
+      const outcome = await timed.scheduler.submit(request('stuck', 'app', { command: 'sleep 30' }));
+      expect(outcome).toMatchObject({ ok: false, timedOut: true });
+      expect(outcome.durationMs).toBeLessThan(5 * MINUTE);
+      expect(await treatedAsLong(timed, 'stuck')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('classes the same scope name in two repositories independently, and a request with no repository by name only', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'full', 30 * MINUTE, 'service');
+      await completeRun(timed, 'full', 30_000, 'website');
+      expect(await treatedAsLong(timed, 'full', 'service')).toBe(true);
+      expect(await treatedAsLong(timed, 'full', 'website')).toBe(false);
+      expect(await treatedAsLong(timed, 'full', null)).toBe(false);
+      // A run that names no repository teaches nothing.
+      await completeRun(timed, 'nameless', 30 * MINUTE, null);
+      expect(await treatedAsLong(timed, 'nameless', null)).toBe(false);
+      expect(recordedScopes(timed.storageDir).map((entry) => `${entry.repo}/${entry.scope}`))
+        .toEqual(['service/full', 'website/full']);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('with no history a scope is short, and a name listed in long_scopes is long', async () => {
+    const timed = timedScheduler({ longScopes: ['full'] });
+    try {
+      expect(await admittedClass(timed, 'focused')).toBe('short');
+      expect(await admittedClass(timed, 'full')).toBe('long');
+      expect(await admittedClass(timed, 'full', null)).toBe('long');
+      // The listed name stays long however fast it ran.
+      for (let run = 0; run < 3; run += 1) await completeRun(timed, 'full', 1_000);
+      expect(await admittedClass(timed, 'full')).toBe('long');
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('with long_scopes empty, a long-by-evidence run shares both slots with a short one, and a second long takes the kept slot only when no short is queued', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'slow', 20 * MINUTE);
+      const long = await timed.scheduler.acquire(request('slow'));
+      const short = await timed.scheduler.acquire(request('focused'));
+      expect(timed.scheduler.activeCount()).toBe(2);
+      const secondLong = pending(timed, request('slow'));
+      const secondShort = pending(timed, request('static'));
+      await flush();
+      expect(timed.scheduler.queuedCount()).toBe(2);
+      timed.scheduler.release(long);
+      await flush();
+      // The queued short gets the freed slot, ahead of the long that queued first.
+      expect(secondShort.lease).not.toBeNull();
+      expect(secondLong.lease).toBeNull();
+      // No short is queued any more: the long takes the next slot beside a short (#651).
+      timed.scheduler.release(short);
+      await flush();
+      expect(secondLong.lease).not.toBeNull();
+      expect(timed.scheduler.activeCount()).toBe(2);
+      timed.scheduler.release(secondShort.lease!);
+      // And the same on an arrival: one long holds, nothing is queued, the next long runs at once.
+      const arrival = await timed.scheduler.acquire(request('slow'));
+      expect(timed.scheduler.activeCount()).toBe(2);
+      expect(timed.scheduler.queuedCount()).toBe(0);
+      timed.scheduler.release(arrival);
+      timed.scheduler.release(secondLong.lease!);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('keeps no slot at an effective concurrency of 1: a long-by-evidence run takes the only slot', async () => {
+    for (const limits of [{ maxConcurrent: 1 }, { maxConcurrent: 4, workerBudget: 1 }]) {
+      const timed = timedScheduler(limits);
+      try {
+        expect(timed.scheduler.concurrencyLimit).toBe(1);
+        await completeRun(timed, 'slow', 20 * MINUTE);
+        const frames: VerificationProgress[] = [];
+        const long = await timed.scheduler.acquire(request('slow'), (frame) => { frames.push(frame); });
+        expect(frames[0]).toMatchObject({ type: 'queued', position: 0, class: 'long', limit: 1 });
+        const short = pending(timed, request('focused'));
+        await flush();
+        expect(short.lease).toBeNull();
+        timed.scheduler.release(long);
+        await flush();
+        expect(short.lease).not.toBeNull();
+        timed.scheduler.release(short.lease!);
+        expect(await admittedClass(timed, 'slow')).toBe('long');
+      } finally { await timed.scheduler.dispose(); }
+    }
+  });
+
+  it('reads a waiter\'s class when capacity is decided: a run that finishes long changes how its queued sibling is treated', async () => {
+    const timed = timedScheduler();
+    try {
+      const holder = await timed.scheduler.acquire(request('focused'));
+      const running = gate();
+      const first = timed.scheduler.submit(request('gate', 'app', { command: running.command }));
+      await waitFor(() => timed.records.some((record) => record.kind === 'verification.started'));
+      const siblingFrames: VerificationProgress[] = [];
+      const sibling = timed.scheduler.submit(request('gate'), (frame) => { siblingFrames.push(frame); });
+      const short = pending(timed, request('static'));
+      await flush();
+      expect(timed.scheduler.queuedCount()).toBe(2);
+      timed.advance(6 * MINUTE);
+      running.finish();
+      expect((await first).durationMs).toBeGreaterThanOrEqual(6 * MINUTE);
+      await waitFor(() => short.lease !== null);
+      // The freed slot went to the short behind the sibling, which is long now.
+      expect(timed.scheduler.queuedCount()).toBe(1);
+      expect(siblingFrames.some((frame) => frame.type === 'started')).toBe(false);
+      // Nothing was recorded when the sibling queued, so its `queued` frame said short.
+      expect(siblingFrames[0]).toMatchObject({ type: 'queued', position: 1, class: 'short' });
+      timed.scheduler.release(holder);
+      expect((await sibling).ok).toBe(true);
+      expect(siblingFrames.find((frame) => frame.type === 'started')).toMatchObject({ class: 'long' });
+      timed.scheduler.release(short.lease!);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('remembers a long run across a restart, with no new run', async () => {
+    const before = timedScheduler();
+    try {
+      await completeRun(before, 'gate-tail', 6 * MINUTE);
+    } finally { await before.scheduler.dispose(); }
+    const after = timedScheduler({ storageDir: before.storageDir });
+    try {
+      expect(await treatedAsLong(after, 'gate-tail')).toBe(true);
+      expect(after.records).toEqual([]);
+    } finally { await after.scheduler.dispose(); }
+  });
+
+  it('keeps at most 500 scopes, dropping the least recently updated, on load and on write', async () => {
+    const storageDir = join(tempDir(), 'verify');
+    mkdirSync(storageDir, { recursive: true });
+    writeFileSync(join(storageDir, 'scope-durations.json'), JSON.stringify({
+      version: 1,
+      scopes: Array.from({ length: 501 }, (_, index) => ({
+        repo: 'app', scope: `scope-${index}`, runs: [{ duration_ms: 6 * MINUTE, timed_out: false }],
+      })),
+    }));
+    const timed = timedScheduler({ storageDir });
+    try {
+      // 501 were on disk: the stalest (the first) is not loaded.
+      expect(await treatedAsLong(timed, 'scope-1')).toBe(true);
+      expect(await treatedAsLong(timed, 'scope-0')).toBe(false);
+      // A new run of an old scope makes it the most recently updated ...
+      await completeRun(timed, 'scope-1', 1_000);
+      // ... so one more scope drops the next stalest one instead.
+      await completeRun(timed, 'scope-new', 6 * MINUTE);
+      const kept = recordedScopes(storageDir).map((entry) => entry.scope);
+      expect(kept).toHaveLength(500);
+      expect(kept).not.toContain('scope-2');
+      expect(kept.slice(-2)).toEqual(['scope-1', 'scope-new']);
+      expect(await treatedAsLong(timed, 'scope-2')).toBe(false);
+      expect(await treatedAsLong(timed, 'scope-1')).toBe(true);
+      expect(await treatedAsLong(timed, 'scope-3')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('starts empty and says so when the durations file is missing, unreadable or the wrong shape, and never throws', async () => {
+    const missing = timedScheduler();
+    await missing.scheduler.dispose();
+    expect(missing.logs.filter((entry) => /run durations/u.test(entry.msg)).map((entry) => entry.level)).toEqual(['info']);
+    const damaged: readonly ((file: string) => void)[] = [
+      (file) => writeFileSync(file, '{"version": 1, "scopes": [{'),
+      (file) => writeFileSync(file, JSON.stringify({ version: 2, scopes: [] })),
+      (file) => writeFileSync(file, JSON.stringify({ version: 1, scopes: [{ repo: 'app', scope: 'gate', runs: 'long' }] })),
+      (file) => writeFileSync(file, 'null'),
+      // Present but not a file at all: the read fails, and so does every rename onto it.
+      (file) => mkdirSync(file),
+    ];
+    for (const [index, damage] of damaged.entries()) {
+      const storageDir = join(tempDir(), 'verify');
+      mkdirSync(storageDir, { recursive: true });
+      damage(join(storageDir, 'scope-durations.json'));
+      const timed = timedScheduler({ storageDir });
+      try {
+        expect(timed.logs.filter((entry) => /run durations/u.test(entry.msg)).map((entry) => entry.level)).toEqual(['warn']);
+        expect(await treatedAsLong(timed, 'gate')).toBe(false);
+        // It still learns from the next run.
+        await completeRun(timed, 'gate', 6 * MINUTE);
+        expect(await treatedAsLong(timed, 'gate')).toBe(true);
+        await completeRun(timed, 'gate', 6 * MINUTE);
+        // Only the last target cannot be replaced; its two failed writes are logged and leave nothing behind.
+        const unwritable = index === damaged.length - 1;
+        expect(timed.logs.filter((entry) => entry.level === 'error' && /run durations write failed/u.test(entry.msg)))
+          .toHaveLength(unwritable ? 2 : 0);
+        expect(readdirSync(storageDir).filter((name) => name.startsWith('scope-durations.json.tmp-'))).toEqual([]);
+      } finally { await timed.scheduler.dispose(); }
+    }
+  });
+
+  it('records nothing for a cancelled run, a run that never started, a duplicate attachment or a run a shutdown cut short', async () => {
+    const timed = timedScheduler();
+    const repo = makeRepo();
+    try {
+      // One submission, two callers: one run, one remembered duration.
+      const shared = gate();
+      const submission = request('gate', 'app', { command: shared.command });
+      const original = timed.scheduler.submit(submission);
+      await waitFor(() => timed.records.some((record) => record.kind === 'verification.started'));
+      const duplicate = timed.scheduler.submit(submission);
+      await waitFor(() => timed.records.some((record) => record.kind === 'verification.attached'));
+      timed.advance(6 * MINUTE);
+      shared.finish();
+      await Promise.all([original, duplicate]);
+      expect(recordedScopes(timed.storageDir)).toMatchObject([{ repo: 'app', scope: 'gate' }]);
+      expect(recordedScopes(timed.storageDir)[0]!.runs).toHaveLength(1);
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      // Runs that never started (the lane head moved) leave the long record as
+      // it was.
+      for (let run = 0; run < 3; run += 1) {
+        const moved = await timed.scheduler.submit(request('gate', 'app', { cwd: repo.path, head: 'a'.repeat(40) }));
+        expect(moved.error).toContain('head_changed');
+      }
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      // A running run that is cancelled after six minutes says nothing about its scope.
+      const cancelled = request('cancelled', 'app', { command: 'sleep 30' });
+      const ended = timed.scheduler.submit(cancelled);
+      await waitFor(() => timed.records.some((record) => record.kind === 'verification.started' && record.jobId === cancelled.jobId));
+      timed.advance(6 * MINUTE);
+      await timed.scheduler.cancelJob(cancelled.jobId, { by: 'owner', reason: 'stop' });
+      await ended;
+      expect(await treatedAsLong(timed, 'cancelled')).toBe(false);
+      // Nor does a queued run cancelled before it spawns.
+      const holders = [await timed.scheduler.acquire(request('focused')), await timed.scheduler.acquire(request('focused'))];
+      const waiting = request('queued-only');
+      const refused = timed.scheduler.submit(waiting).catch((error: unknown) => error);
+      await flush();
+      await timed.scheduler.cancelJob(waiting.jobId, { by: 'owner', reason: 'stop' });
+      expect(await refused).toBeInstanceOf(VerificationCancelledError);
+      for (const holder of holders) timed.scheduler.release(holder);
+      // Nor does a run the shutdown ends.
+      const cut = request('cut-short', 'app', { command: 'sleep 30' });
+      const interrupted = timed.scheduler.submit(cut).catch((error: unknown) => error);
+      await waitFor(() => timed.records.some((record) => record.kind === 'verification.started' && record.jobId === cut.jobId));
+      timed.advance(6 * MINUTE);
+      await timed.scheduler.dispose();
+      await interrupted;
+      expect(recordedScopes(timed.storageDir).map((entry) => entry.scope)).toEqual(['gate']);
+      expect(recordedScopes(timed.storageDir)[0]!.runs).toHaveLength(1);
+    } finally { await timed.scheduler.dispose(); }
+  });
 });

@@ -2251,3 +2251,29 @@ describe('POST /api/verify/cancel (issue #559)', () => {
     await harness.close();
   });
 });
+
+// Issue #645: run durations are remembered per repository and scope name, so
+// the surface hands the scheduler the job's repository with every request.
+describe('POST /api/verify — the job\'s repository reaches the scheduler (#645)', () => {
+  it('hands the scheduler the repository the ledger names for the job, never one read out of the lane path', async () => {
+    const run = vi.spyOn(VerificationScheduler.prototype, 'run');
+    try {
+      const harness = await boot();
+      // This lane's folders are named after the checkout (`verify-app`); the ledger names the repository otherwise.
+      const jobId = 'job-ledger-repo';
+      harness.ledger.addJob({ id: jobId, repo: 'ledger-repo', title: 'verify the lane', baseBranch: 'main', briefing: 'verify' });
+      harness.ledger.setJobStatus(jobId, 'working');
+      const lane = await harness.worktrees.createJobWorktree({ repoPath: harness.repo.path, jobId });
+      const { frames } = await call(harness.port, { job_id: jobId, scope: 'full' });
+      expect(outcomeOf(completedFrame(frames))['ok']).toBe(true);
+      expect(run.mock.calls[0]?.[0]).toMatchObject({ jobId, repo: 'ledger-repo', scope: 'full', cwd: lane.path });
+      // The run's duration is remembered under that repository and scope ...
+      const remembered = JSON.parse(readFileSync(join(harness.config.dataDir, 'verify', 'scope-durations.json'), 'utf-8')) as { scopes: unknown[] };
+      expect(remembered.scopes).toMatchObject([{ repo: 'ledger-repo', scope: 'full' }]);
+      // ... and the stream says which class the request was admitted as.
+      expect(frames.filter((frame) => frame.type === 'queued' || frame.type === 'started').map((frame) => [frame.type, frame['class']]))
+        .toEqual([['queued', 'short'], ['started', 'short']]);
+      await harness.close();
+    } finally { run.mockRestore(); }
+  });
+});
