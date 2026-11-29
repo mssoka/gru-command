@@ -113,11 +113,14 @@ describe('prune-stale-dist', () => {
     // director,web-adapter}.js).
     // The thread capture a jammed libuv pool triggers
     // (dist/supervision/thread-capture.js), then #618's resume-transcript
-    // guard (dist/runtime/session-tree.js), then the new-defaults step for
+    // guard (dist/runtime/session-tree.js).
+    // #635's deterministic review checks: the verify-scope lint
+    // (dist/verify/scope-lint.js) and the PR-body evidence checks
+    // (dist/review-inputs/pr-evidence.js), then the new-defaults step for
     // existing configs (dist/config-defaults.js).
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5321);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5323);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('282c1a380d2ad1fd76a12c9c92bc7c48e5ee38850f06331944024bb43d84e07d');
+      .toBe('98c0c38fc55d16a828946219aa6be5c39e5dd95a951d2387aab64a252b31734a');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));

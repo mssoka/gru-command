@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parse } from 'smol-toml';
 import { loadConfig, ROLES, RUNTIME_IDS } from '../src/config.js';
+import { autopilotRuleMode } from '../src/dispatch/silas-autopilot.js';
+import { SILAS_AUTOPILOT_RULE_IDS } from '../src/dispatch/silas-rules.js';
 import { parseAnswers } from '../src/wizard/answers.js';
 import { generateConfigToml } from '../src/wizard/steps.js';
 import {
@@ -584,17 +586,20 @@ describe('config-generate CLI', () => {
     expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0);
     const raw = parse(readFileSync(join(instance, 'config.toml'), 'utf-8')) as Record<string, unknown>;
     const silas = raw.silas as { autopilot: { enabled: boolean; default_mode: string; rules: Record<string, string> } };
-    expect(silas.autopilot).toEqual({
-      enabled: true,
-      default_mode: 'enforce',
-      rules: { 'sweep-ack': 'off', 'verdict-rung-directive': 'enforce' },
-    });
+    // The file had no verification-repair entry: the one written for it is
+    // the mode it already had.
+    const kept = { 'sweep-ack': 'off', 'verdict-rung-directive': 'enforce', 'verification-repair': 'off' };
+    expect(silas.autopilot).toEqual({ enabled: true, default_mode: 'enforce', rules: kept });
     const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, root);
-    expect(loaded.silas.autopilot).toEqual({
-      enabled: true,
-      defaultMode: 'enforce',
-      rules: { 'sweep-ack': 'off', 'verdict-rung-directive': 'enforce' },
-    });
+    expect(loaded.silas.autopilot).toEqual({ enabled: true, defaultMode: 'enforce', rules: kept });
+    // An owner who turned it on keeps it on.
+    const written = readFileSync(join(instance, 'config.toml'), 'utf-8');
+    expect(written).toContain('verification-repair = "off"');
+    writeFileSync(join(instance, 'config.toml'), written.replace('verification-repair = "off"', 'verification-repair = "enforce"'));
+    const again = run(instance, ['--force']);
+    expect(again.status, `${again.stdout}\n${again.stderr}`).toBe(0);
+    expect(loadConfig({ GRU_COMMAND_HOME: instance }, root).silas.autopilot.rules)
+      .toEqual({ ...kept, 'verification-repair': 'enforce' });
   });
 
   it('data_dir is emitted ~-anchored for home-under instances (restore-on-new-machine portability)', () => {
@@ -641,6 +646,35 @@ describe('config-generate CLI', () => {
     expect(doc).toContain('<!-- END GENERATED CONFIG REFERENCE -->');
     expect(doc).toContain(renderConfigDocBlock());
     expect(renderConfigDocBlock()).toContain('# stage = "auto"');
+  });
+
+  it('a fresh config turns the autopilot on and enforcing with verification repair off, and says how to change both', () => {
+    const root = tempDir('gru-command-config-autopilot-default-');
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, 'alpha', '.git'), { recursive: true });
+    const answers = parseAnswers(JSON.stringify({ workspace_root: workspace, repos: ['alpha'] }));
+    const instance = join(root, 'instance');
+    const generated = generateConfigToml({ answers, instanceDir: instance });
+    const raw = parse(generated) as { silas: { autopilot: Record<string, unknown> } };
+    expect(raw.silas.autopilot).toEqual({ enabled: true, default_mode: 'enforce', rules: { 'verification-repair': 'off' } });
+    mkdirSync(instance, { recursive: true });
+    writeFileSync(join(instance, 'config.toml'), generated);
+    const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, root).silas.autopilot;
+    expect(loaded.rules).toEqual({ 'verification-repair': 'off' });
+    expect(SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => autopilotRuleMode(loaded, ruleId) === 'enforce')).toHaveLength(7);
+    const block = renderConfigDocBlock();
+    const section = block.slice(block.indexOf('\n[silas.autopilot]\n'), block.indexOf('\n[provider_recovery]\n'));
+    expect(section).toMatch(/^enabled = true$/mu);
+    expect(section).toMatch(/^default_mode = "enforce"$/mu);
+    expect(section).toContain('cost no model turn');
+    expect(section).toContain('`enabled = false` turns all of it off');
+    expect(section).toContain('"off" or "dry-run" under [silas.autopilot.rules]');
+    expect(section).toMatch(/^verification-repair = "off"$/mu);
+    // In plain words: why it ships off, and that default_mode does not reach it.
+    const words = section.replace(/\n# /gu, ' ');
+    expect(words).toContain('including runs that fail on purpose, so it stays off until it can tell them apart');
+    expect(words).toContain('verification-repair stays off, whatever this says, until its own entry turns it on');
+    expect(words).not.toContain('verification repairs');
   });
 
   it('the rendered config reference describes the conflict cascade as the fyi mechanical tier', () => {

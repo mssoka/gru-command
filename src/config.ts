@@ -8,7 +8,7 @@ import { DEFAULT_INPUT_PRICE_PER_MTOK, validateProviderProfile } from './decisio
 import { DECISION_SURFACES } from './decisions/questions.js';
 import { displayManagedRepoName, managedRepoNameError } from './repos/managed-names.js';
 import type { SurfaceMode } from './decisions/types.js';
-import { SILAS_AUTOPILOT_RULE_IDS } from './dispatch/silas-rules.js';
+import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
 
 /** Roles are product-native and runtime-agnostic (SPEC ruling 15). */
@@ -446,12 +446,16 @@ export interface SilasConfig {
 export type SilasAutopilotRuleMode = 'off' | 'dry-run' | 'enforce';
 
 /**
- * Silas autopilot policy (issue #243, issue #443). `enabled` is the global
- * kill switch — default OFF, so no autopilot decision is recorded or acted
- * on until an owner turns it on. `defaultMode` is the fallback every family
- * without an explicit entry follows; it defaults to `dry-run`, so enabling
- * the autopilot never enforces a family by itself. `rules` overlays
- * per-family modes on that default.
+ * Silas autopilot policy (issue #243, issue #443). It ships ON and
+ * enforcing, as an opt-out (owner ruling 2026-11-29, which replaces #243's
+ * dry-run-first rollout). `enabled` is the master switch: false runs no
+ * family. `rules` holds the owner's per-family modes. A family without an
+ * entry takes its built-in mode when it has one
+ * ({@link SILAS_AUTOPILOT_BUILT_IN_MODES}), and otherwise `defaultMode`,
+ * which defaults to `enforce`. An explicit value always wins, and an absent
+ * table or key takes the default. An existing config file is never rewritten,
+ * so one that says `enabled = false` or `default_mode = "dry-run"` keeps
+ * saying so.
  */
 export interface SilasAutopilotConfig {
   readonly enabled: boolean;
@@ -460,9 +464,19 @@ export interface SilasAutopilotConfig {
 }
 
 export const DEFAULT_SILAS_AUTOPILOT_CONFIG: SilasAutopilotConfig = {
-  enabled: false,
-  defaultMode: 'dry-run',
+  enabled: true,
+  defaultMode: 'enforce',
   rules: {},
+};
+
+/** Families that ship in a mode of their own, which `default_mode` does not
+ * reach: only the family's entry under `[silas.autopilot.rules]` changes it.
+ * It is built in so that a config with no entry has it too.
+ * `verification-repair` ships off: the digest raises a row for every failed
+ * verification run, runs that fail on purpose included, and nothing on the
+ * row says whether a failure was expected or blocks the job. */
+export const SILAS_AUTOPILOT_BUILT_IN_MODES: Readonly<Partial<Record<SilasAutopilotRuleId, SilasAutopilotRuleMode>>> = {
+  'verification-repair': 'off',
 };
 
 export const DEFAULT_SILAS_CONFIG: SilasConfig = {
@@ -2226,8 +2240,8 @@ const PACING_KEYS = [
 
 /** Parse the `[silas.autopilot]` table (issue #243): the global kill
  * switch plus per-family modes. Both levels fail loud — an unknown rule id
- * or an unknown mode must never silently fall back to the dry-run default,
- * which is exactly the mistake a rollout relies on this parser to catch. */
+ * or an unknown mode must never silently fall back to the default mode,
+ * which would run a family the owner meant to restrain. */
 function readSilasAutopilotConfig(value: unknown, file: string): SilasAutopilotConfig {
   const table = requireTable(value, file, 'silas.autopilot');
   const VALID = ['enabled', 'default_mode', 'rules'];

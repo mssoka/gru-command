@@ -41,6 +41,7 @@ import {
   sweepAckHold,
   type AutopilotPull,
   type DecisionHoldTriple,
+  type ReviewTriggerOutcome,
   type SilasAutopilotOps,
 } from './silas-autopilot.js';
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
@@ -334,7 +335,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     readonly targetRef?: string;
     readonly boundDeliveredSha?: string;
     readonly hold?: DecisionHoldTriple;
-  }): Promise<void> => {
+  }): Promise<ReviewTriggerOutcome | void> => {
     requireNotStopping('review request');
     // Issue #243 F-H2: an owner hold that arrived after planning must refuse
     // the review admission, not just the planner's initial read.
@@ -440,7 +441,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
             ...autopilotReceiptFields(input.ruleId),
           },
         });
-        return;
+        return 'deferred';
       }
       throw error;
     }
@@ -461,6 +462,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     // The long review turn stays backgrounded exactly as the endpoint's
     // tracked run does: the pass is bounded after admission.
     background('review turn', input.jobId, outcome.run);
+    if (!armed) return 'deferred';
   };
 
   /** The native executor's deps for one accepted autopilot request. The

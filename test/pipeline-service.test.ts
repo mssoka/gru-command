@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BriefingReviewService } from '../src/briefing-review/service.js';
 import { BRIEFING_REVIEW_DISPATCHED } from '../src/briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../src/briefing-review/gate.js';
-import { lensJobId, type BriefingReviewLens, type BriefingReviewStage, type BriefingReviewTier } from '../src/briefing-review/types.js';
+import { BRIEFING_REVIEW_CAP_ROUTE, lensJobId, type BriefingReviewLens, type BriefingReviewStage, type BriefingReviewTier } from '../src/briefing-review/types.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -1435,6 +1435,89 @@ describe('pipeline admission — the briefing-review gate (#551)', () => {
     });
     service.dispose();
     db.close();
+  });
+});
+
+describe('pipeline admission — a correction at the briefing-review cap (#640)', () => {
+  it('at the cap an entry with no hold takes its correction BEFORE the push-back; a push-back first admits it without one', async () => {
+    const correction = { body: 'Read the refunds back newest first.', approval: { by: 'gru', reference: 'journal j-1200' } };
+    for (const order of ['attach-first', 'push-back-first'] as const) {
+      const repo = makeFixtureRepo('refunds-api');
+      fixtures.push(repo);
+      const dataDir = mkdtempSync(join(tmpdir(), 'gru-pipeline-cap-'));
+      cleanupDirs.push(dataDir);
+      const db = new LedgerDb(dataDir);
+      const bus = new EventBus({});
+      const ledger = new LedgerApi(db.handle, { bus });
+      const notifications = new NotificationCenter({ ledger, bus });
+      const prompts: string[] = [];
+      const dispatch = new DispatchService({
+        ledger,
+        worktrees: new InMemoryWorktreePort(join(dataDir, 'lanes'), ledger),
+        bus,
+        spawner: async () => ({
+          id: 'cap-minion',
+          role: 'minion',
+          sessionFile: null,
+          prompt: async (text: string) => { prompts.push(text); },
+          health: () => ({ state: 'idle', lastActivity: null, sessionFile: null }),
+        }) as unknown as AgentHandle,
+      });
+      const review = reviewFixture({ ledger, repo, notifications });
+      // Three trailing CHANGES-NEEDED rounds of one heist: the cap.
+      let last: ArmedForTest | undefined;
+      let briefing = REVIEW_BRIEFING;
+      for (const round of [1, 2, 3]) {
+        briefing = `${REVIEW_BRIEFING}\n- Revision ${String(round)}.`;
+        last = await armReview(review, repo, { briefing, tier: 'medium' });
+        submitLens(review, repo, last, 'stranger', 'CHANGES-NEEDED', [blockFinding()]);
+      }
+      const service = new PipelineService({
+        ledger,
+        dispatch,
+        briefingReview: review,
+        capacity: () => ({ capacity: 4, occupied: 0, queued: 0, available: 4 }),
+        bus,
+        notifications,
+      });
+      liveServices.push(service);
+      service.enqueue({ id: 'pipe-capped', repoPath: repo.path, title: REVIEW_TITLE, briefing });
+      await service.whenIdle();
+      const deferred = service.entry('pipe-capped')!;
+      expect(deferred).toMatchObject({ state: 'waiting', holdReason: null });
+      // The deferral Gru reads states the order, and is stored whole.
+      expect(deferred.deferReason).toContain('at the briefing-review round cap');
+      expect(deferred.deferReason!.endsWith(BRIEFING_REVIEW_CAP_ROUTE)).toBe(true);
+      expect(deferred.deferReason).toContain(
+        'Pipeline entry, held or not: attach it FIRST (POST /api/pipeline/entries/<id>/correction), then push back',
+      );
+      const pushBack = () => review.pushback({
+        repoPath: repo.path, briefingSha256: last!.briefingSha256, reason: 'shipping with a correction', by: 'gru',
+      });
+      if (order === 'attach-first') {
+        service.attachCorrection('pipe-capped', correction);
+        expect(ledger.getJob('pipe-capped')).toBeNull(); // still deferred
+        pushBack();
+        await vi.waitFor(() => expect(ledger.latestJobEvent('pipe-capped', 'job.delivered')).not.toBeNull());
+        await service.whenIdle();
+        expect(ledger.listJobAmendments('pipe-capped')).toMatchObject([{ version: 1, effect: 'material', body: correction.body }]);
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain(correction.body);
+        expect(ledger.latestJobEvent('pipe-capped', 'job.delivered')!.payload).toMatchObject({ work_revision: 1 });
+      } else {
+        // Why the order matters: the push-back claims the entry in the same call.
+        pushBack();
+        expect(() => service.attachCorrection('pipe-capped', correction))
+          .toThrow(expect.objectContaining({ code: 'pipeline_correction_too_late' }));
+        await vi.waitFor(() => expect(ledger.latestJobEvent('pipe-capped', 'job.delivered')).not.toBeNull());
+        await service.whenIdle();
+        expect(ledger.listJobAmendments('pipe-capped')).toEqual([]);
+        expect(prompts[0]).not.toContain(correction.body);
+      }
+      expect(service.entry('pipe-capped')!.state).toBe('admitted');
+      service.dispose();
+      db.close();
+    }
   });
 });
 

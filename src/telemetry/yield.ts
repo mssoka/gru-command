@@ -36,7 +36,7 @@ export const SERVICE_WAKE_MARKER = 'This turn was started by the service wake po
 export const SESSION_ROLES = ['gru', 'silas', 'bob', 'perkins', 'minion'] as const;
 export type SessionRole = (typeof SESSION_ROLES)[number];
 
-import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE } from '../dispatch/silas-autopilot.js';
+import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE } from '../dispatch/silas-rules.js';
 
 /** Which budget a trigger spends: machine attention, delivery work, owner chat. */
 export const TURN_CLASSES = ['machine', 'delivery', 'owner'] as const;

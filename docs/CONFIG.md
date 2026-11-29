@@ -561,18 +561,35 @@ rebrief_at = 3
 escalate_at = 4
 
 [silas.autopilot]
-# Issue #243: the unambiguous rule families executed in code, BEFORE any
-# LLM wake. `enabled` is the global kill switch (default off). Issue #443:
-# `default_mode` applies to EVERY family without an explicit entry below —
-# including families added by later releases — and defaults to `dry-run`,
-# so enabling the autopilot never enforces a family by itself.
-enabled = false
-default_mode = "dry-run"
+# Routine ops steps run in code before Silas is woken, so they cost no model turn
+# (issue #243): arming and re-arming reviews, fix directives and re-briefs,
+# PR conflict integration, registering a delivered PR, and releasing a finished
+# lane (at most three a pass). It is on by default.
+# `enabled = false` turns all of it off.
+# A rule can be set to "off" or "dry-run" under [silas.autopilot.rules].
+# A step that did not finish is not repeated on every pass: a paused release
+# waits for its FOR YOU card; a call that failed, a deferred review and a
+# failed directive wait for news from the job, or an hour.
+# An update never rewrites an existing config file. If yours says
+# `enabled = false` or `default_mode = "dry-run"`, set `enabled = true` and
+# `default_mode = "enforce"` to turn it on.
+enabled = true
+# Issue #443: the mode of every rule without its own entry below, including
+# rules added by later releases. One rule is the exception: verification-repair
+# stays off, whatever this says, until its own entry turns it on.
+default_mode = "enforce"
 
 [silas.autopilot.rules]
-# Per-family mode: "off" (records nothing, calls nothing), "dry-run"
-# (records the would-call), or "enforce" (performs exactly one call).
-# A family listed here always overrides `default_mode`.
+# Per-rule mode: "off" (records nothing, calls nothing), "dry-run" (records
+# the call it would make) or "enforce" (makes it). A rule listed here
+# overrides `default_mode`; `enabled = false` still turns it off.
+# Rules: clean-abort-service-restart, verdict-rung-directive,
+# verdict-rung-rebrief, verification-repair, pr-conflict-rebase, sweep-ack,
+# delivered-pr-register, pr-review-trigger.
+# verification-repair is off unless you turn it on: it sends a repair directive
+# for every failed verification run, including runs that fail on purpose, so
+# it stays off until it can tell them apart.
+verification-repair = "off"
 
 [provider_recovery]
 # Provider-recovery sensor (owner-approved 2026-09-28): watches EXPLICIT
@@ -1083,6 +1100,50 @@ When GC is over the budget or under the floor and nothing it can free remains
 largest lanes and how much of the disk is not GC's. The row closes itself once
 the condition clears. `0` turns the budget or the floor off; the board's disk
 row and `GET /api/disk` still show the numbers.
+
+### Silas autopilot: on by default
+
+`[silas.autopilot]` runs Silas's routine ops steps in code before the Silas
+model is woken, so they cost no model turn
+([FLOW.md](./FLOW.md#ops-follow-through-silas-hosted-owner-ruling-2026-09-21)
+lists them). Say a heist's pull request turns green: the next pass starts its
+review, and Silas gets no turn for it.
+
+It is on and enforcing by default, with one rule off (below). To turn it down:
+
+- **All of it:** `enabled = false`.
+- **One rule:** set it to `"off"` (does nothing) or `"dry-run"` (only records
+  what it would do) under `[silas.autopilot.rules]`, for example
+  `sweep-ack = "off"`.
+- **Every rule without its own entry:** `default_mode = "dry-run"` or `"off"`.
+
+**One rule ships off.** `verification-repair` would send a repair directive for
+every failed verification run, including runs that fail on purpose, so it
+stays off until it can tell them apart. Meanwhile Silas judges each failed
+run. `default_mode` does not turn it on. To turn it on anyway, give it its own
+entry, `"enforce"` or `"dry-run"`:
+
+```toml
+[silas.autopilot.rules]
+verification-repair = "enforce"
+```
+
+**After an update.** `gru update` (`install.sh --update`) never rewrites your
+`config.toml`, and a generated file states `enabled = false` and
+`default_mode = "dry-run"`, so your instance keeps those until you change
+them. To opt in, set these two lines under `[silas.autopilot]` and restart:
+
+```toml
+[silas.autopilot]
+enabled = true
+default_mode = "enforce"
+```
+
+A file with no `[silas.autopilot]` table, or without one of those two keys,
+takes the new default for what it leaves out. That includes a file that says
+`enabled = true` and has no `default_mode`: its unlisted rules now enforce,
+all but `verification-repair`, which is off unless its own entry says
+otherwise.
 
 ### Nefario's briefing review: stage auto, 1, 2 or 3
 

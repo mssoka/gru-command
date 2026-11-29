@@ -11,6 +11,17 @@
  * added here, and the skill MUST NOT name a rule that is absent here.
  */
 
+/** The event the autopilot records for each decision (dry-run and enforce
+ * alike, so #214 can compare every decision with what LLM Silas did).
+ * These two live here, in a module that imports nothing, because the yield
+ * report reads them and the decisions CLI reaches the report: importing the
+ * autopilot itself would load SQLite into that CLI. */
+export const AUTOPILOT_DECISION_EVENT = 'silas.autopilot-decision';
+
+/** The provenance suffix every autopilot receipt carries, so #214 can tell
+ * machine actions from LLM Silas's own. */
+export const AUTOPILOT_SOURCE = 'silas-autopilot';
+
 /** Action rules: a digest-marked state Silas answers through the ops
  * surface; the action's receipt carries `rule_id` (and `source_round_id`
  * when the rule consumes a specific round). */
