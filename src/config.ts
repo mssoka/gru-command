@@ -230,7 +230,11 @@ export interface ChatConfig {
 
 /** How GC frees disk space over `[worktrees] disk_budget_gb` or under
  * `min_free_disk_gb` (#427 PR 3): `automatic` frees it losslessly on its
- * own; `proposed` posts one FOR YOU card listing what it would free. */
+ * own, and releases finished jobs' lanes about ten minutes after their jobs
+ * end whether or not the disk asks for room; `proposed`, the opt-out, frees
+ * nothing unasked and posts one FOR YOU card listing what it would free. It
+ * governs that cleanup only: the Silas autopilot's `sweep-ack` has its own
+ * switch. */
 export const RECLAIM_MODES = ['automatic', 'proposed'] as const;
 export type ReclaimMode = (typeof RECLAIM_MODES)[number];
 

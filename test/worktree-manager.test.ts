@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
-import { commandReferencesTree, LaneLiveProcessError, processTableAsync, psEnumerator, WorktreeManager, type PausedProcess, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { commandReferencesTree, LaneLiveProcessError, LaneRemoteTimeoutError, processTableAsync, psEnumerator, WorktreeManager, type PausedProcess, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
 import { createHash } from 'node:crypto';
 import { laneProvenanceFromLedger } from '../src/worktrees/lane-provenance.js';
@@ -15,6 +15,7 @@ import { RuntimeRegistry } from '../src/runtime/registry.js';
 import type { AgentRuntime, AgentState, SpawnOptions } from '../src/runtime/types.js';
 import type { SessionStore } from '../src/sessions/store.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+import { installGitShim, ticking } from './helpers/slow-git.js';
 import { runWorktreePortContract } from './helpers/worktree-port-contract.js';
 
 /**
@@ -2598,6 +2599,148 @@ describe('issue #243 F-H1 automatic release proofs', () => {
     expect(result.status).toBe('swept');
     // Lossless since #427: the operator's sweep keeps the edit on a ref.
     expect(result.status === 'swept' ? result.snapshot?.files : null).toBe(1);
+  });
+});
+
+// ------------------------------------------------------------------
+// #427: a disk budget release disposes of the lane's branch
+// ------------------------------------------------------------------
+
+describe('a disk budget release disposes of the lane\'s branch under the same containment rule, its calls to origin off the event loop (#427)', () => {
+  const budgetRelease = (h: Harness, worktreeId: string) =>
+    h.manager.release({ worktreeId, requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true });
+  const eventsOf = (h: Harness, kind: string) => h.ledger.listEvents({ limit: 500 }).filter((event) => event.kind === kind);
+  const recorded = (h: Harness, kind: 'worktree.swept' | 'worktree.reconciled') =>
+    eventsOf(h, kind).map((event) => event.payload as { readonly id: string; readonly branch: string }).map(({ id, branch }) => ({ id, branch }));
+  const branchList = (repo: FixtureRepo, branch: string) => repo.git(['branch', '--list', branch]);
+
+  async function lane(h: Harness, repo: FixtureRepo, jobId: string) {
+    ledgerJob(h, jobId, repo);
+    return h.manager.createJobWorktree({ repoPath: repo.path, jobId });
+  }
+  /** A job lane with one commit of its own. */
+  async function committedLane(h: Harness, repo: FixtureRepo, jobId: string) {
+    const row = await lane(h, repo, jobId);
+    writeFileSync(join(row.path, `${jobId}.txt`), 'lane work\n');
+    repo.git(['add', `${jobId}.txt`], row.path);
+    repo.git([...GIT_IDENTITY, 'commit', '-m', 'lane work'], row.path);
+    return { row, tip: repo.git(['rev-parse', 'HEAD'], row.path) };
+  }
+  /** Three lanes whose branches local main holds, one for each path a
+   * release takes: the lane is there, its tree is gone under a live row (a
+   * crash between removal and record), and its row is swept with the branch
+   * left. */
+  async function onEveryPath(h: Harness, repo: FixtureRepo) {
+    const live = await lane(h, repo, 'job-live');
+    const gone = await lane(h, repo, 'job-gone');
+    const healed = await lane(h, repo, 'job-healed');
+    repo.git(['worktree', 'remove', '--force', gone.path]);
+    repo.git(['worktree', 'remove', '--force', healed.path]);
+    h.ledger.setWorktreeStatus('job-healed', 'swept');
+    return { live, gone, healed };
+  }
+  /** Make every call to origin take `seconds`. */
+  function slowOrigin(seconds: number) {
+    const shim = installGitShim(`case "$1" in ls-remote|fetch) sleep ${String(seconds)} ;; esac`);
+    onTestFinished(shim.restore);
+    return () => shim.calls().filter((call) => /^(?:ls-remote|fetch) /u.test(call));
+  }
+
+  it('deletes a branch contained in freshly fetched origin state (no ref the host already had holds it), recording "deleted" on worktree.swept', async () => {
+    const h = harness();
+    const { repo, origin } = originBacked(h, 'fixture-budget-merged');
+    const { row, tip } = await committedLane(h, repo, 'job-merged');
+    repo.git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], row.path);
+    // Merged into origin's main from another clone: the host has not fetched it.
+    const clone = mkdtempSync(join(tmpdir(), 'gru-wt-origin-clone-'));
+    onTestFinished(() => rmSync(clone, { recursive: true, force: true }));
+    execFileSync('git', ['clone', '--quiet', '--branch', 'main', origin, clone], { stdio: 'ignore' });
+    execFileSync('git', ['-C', clone, ...GIT_IDENTITY, 'merge', '--no-ff', '-m', 'merge side', 'origin/side'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', clone, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main'], { stdio: 'ignore' });
+    expect(() => repo.git(['merge-base', '--is-ancestor', tip, 'refs/remotes/origin/main'])).toThrow();
+
+    expect(await budgetRelease(h, 'job-merged')).toMatchObject({ status: 'swept', branch: 'deleted' });
+
+    expect(branchList(repo, row.branch!)).toBe('');
+    expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-merged', branch: 'deleted' }]);
+  });
+
+  it('retains a branch with commits origin does not have, even while the host\'s stale origin/main still names them: retained-budget, with the reason on the record', async () => {
+    const h = harness();
+    const { repo, origin } = originBacked(h, 'fixture-budget-unmerged');
+    const base = repo.head();
+    const { row, tip } = await committedLane(h, repo, 'job-unmerged');
+    // Pushed to origin's main, then forced away again: only the host's tracking ref still names it.
+    repo.git(['push', '--quiet', 'origin', 'HEAD:refs/heads/main'], row.path);
+    execFileSync('git', ['-C', origin, 'update-ref', 'refs/heads/main', base], { stdio: 'ignore' });
+    expect(repo.git(['rev-parse', 'refs/remotes/origin/main'])).toBe(tip);
+
+    expect(await budgetRelease(h, 'job-unmerged')).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    expect(existsSync(row.path)).toBe(false);
+    expect(repo.git(['rev-parse', `refs/heads/${row.branch!}`])).toBe(tip);
+    expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-unmerged', branch: 'retained-budget' }]);
+    expect(eventsOf(h, 'worktree.branch-retained').map((event) => (event.payload as { readonly id: string }).id)).toEqual(['job-unmerged']);
+  });
+
+  it('retains the branch when origin does not answer within the fetch bound, even one local main holds, and the lane is swept either way; a release whose proof gets no answer removes nothing', async () => {
+    const bound = 2_000;
+    const h = harness(false, { fetchTimeoutMs: bound });
+    const { repo } = originBacked(h, 'fixture-budget-silent');
+    const { live, gone, healed } = await onEveryPath(h, repo);
+    const asked = slowOrigin(8);
+
+    const reconciled = await ticking(async () => {
+      expect(await budgetRelease(h, 'job-gone')).toMatchObject({ status: 'swept', branch: 'retained' });
+      expect(await budgetRelease(h, 'job-healed')).toMatchObject({ status: 'swept', branch: 'retained' });
+      await expect(budgetRelease(h, 'job-live')).rejects.toThrow(LaneRemoteTimeoutError);
+    });
+
+    // Each asked origin once, gave up at the bound, and held no timer.
+    expect(asked()).toEqual(Array.from({ length: 3 }, () => 'ls-remote --symref origin HEAD'));
+    expect(reconciled.took).toBeGreaterThanOrEqual(3 * bound - 150);
+    expect(reconciled.longest).toBeLessThan(bound);
+    for (const row of [live, gone, healed]) expect(branchList(repo, row.branch!), row.id).toContain(row.branch!);
+    expect(h.ledger.getWorktree('job-gone')?.status).toBe('swept');
+    expect(recorded(h, 'worktree.reconciled')).toEqual([{ id: 'job-gone', branch: 'retained-budget' }]);
+    expect(h.ledger.getWorktree('job-live')?.status).toBe('active');
+    expect(existsSync(live.path)).toBe(true);
+    expect(recorded(h, 'worktree.swept')).toEqual([]);
+  });
+
+  it('makes no synchronous origin call on any of its paths: with each call to origin taking 4 s, timers keep firing while the release, the missing-tree reconcile and the swept-row heal each delete a contained branch', async () => {
+    const h = harness();
+    const { repo } = originBacked(h, 'fixture-budget-slow');
+    const rows = await onEveryPath(h, repo);
+    const asked = slowOrigin(4);
+
+    for (const row of [rows.live, rows.gone, rows.healed]) {
+      const { took, longest } = await ticking(async () => {
+        expect(await budgetRelease(h, row.id)).toMatchObject({ status: 'swept', branch: 'deleted' });
+      });
+      // ls-remote and fetch, 4 s each: a call on the event loop would hold the timer that long.
+      expect(took, row.id).toBeGreaterThanOrEqual(7_900);
+      expect(longest, row.id).toBeLessThan(3_000);
+      expect(branchList(repo, row.branch!), row.id).toBe('');
+    }
+    expect(asked()).toHaveLength(6);
+    expect(recorded(h, 'worktree.reconciled')).toEqual([{ id: 'job-gone', branch: 'deleted' }]);
+    expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-live', branch: 'deleted' }]);
+  });
+
+  it('a branch git refuses to delete never fails the release: the lane is swept, the branch kept and recorded retained-budget, with the failure on the record', async () => {
+    const h = harness();
+    const { repo } = originBacked(h, 'fixture-budget-locked');
+    const row = await lane(h, repo, 'job-locked');
+    // A stale ref lock: `branch -D` genuinely refuses.
+    writeFileSync(join(repo.path, '.git', 'refs', 'heads', 'gru', 'job-locked.lock'), '');
+
+    expect(await budgetRelease(h, 'job-locked')).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    expect(h.ledger.getWorktree('job-locked')?.status).toBe('swept');
+    expect(branchList(repo, row.branch!)).toContain(row.branch!);
+    expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-locked', branch: 'retained-budget' }]);
+    expect(eventsOf(h, 'worktree.sweep-tail-failed')).toHaveLength(1);
   });
 });
 

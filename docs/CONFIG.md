@@ -434,8 +434,18 @@ disk_budget_gb = 30
 # lanes wait in a queue while GC frees space (review lanes never wait).
 # 0 disables the floor.
 min_free_disk_gb = 10
-# "automatic": GC frees space on its own. "proposed": GC posts one FOR YOU
-# card listing each step and the space it frees; Accept runs them.
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a
+# lane cleanup has not released after 30 minutes. "proposed" opts cleanup
+# out: it frees nothing unasked (over the budget or under the floor it posts
+# one FOR YOU card listing each step and the space it frees; Accept runs
+# them), and the autopilot and Silas are offered a finished lane at once
+# (set sweep-ack = "off" under [silas.autopilot.rules] to keep the
+# autopilot from releasing it).
+# With [silas] sweep_interval_ms = 0, a lane cleanup could not release
+# reaches them at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]
@@ -1034,18 +1044,32 @@ key.
   once, and once the disk has 10 GB free the lanes are created one at a time.
   Review lanes never wait. A floor at or above the disk's size could never be
   met: GC treats it as off and tells Gru.
-- **`reclaim_mode = "automatic"`** (default) frees the space on its own. With
-  **`"proposed"`**, GC posts one FOR YOU card listing each step and the space
-  it frees, and does nothing until you Accept. Decline changes nothing, and GC
-  asks again once its usage grows by another 10% of the budget past its usage
-  when you declined. Switching back to `"automatic"` withdraws an open card at
-  the next start.
+- **`reclaim_mode = "automatic"`** (default) frees the space on its own, and
+  releases a finished job's lane itself, about ten minutes after the job ends,
+  whether or not the disk is over its budget. Say job 12 is merged at 10:00 and
+  GC uses 8 GB of its 30: at a check from 10:10 on, GC saves what the lane
+  holds, removes it, and deletes its branch if the branch's commits are kept
+  elsewhere. It never kills a process or asks about one: a lane with a process
+  in it, a paused release, a hold or a review still running is left. Cleanup
+  goes first: the autopilot (`sweep-ack`) or Silas releases only a lane
+  cleanup has not released after 30 minutes. With
+  `[silas] sweep_interval_ms = 0`, such a lane reaches them at the next wake,
+  which may be later than that. With **`"proposed"`**, cleanup's opt-out, it
+  frees nothing unasked, and the autopilot and Silas are offered a finished
+  lane at once; to keep the autopilot from releasing it, set
+  `sweep-ack = "off"` under `[silas.autopilot.rules]`. Over the budget or
+  under the floor, GC posts one FOR YOU card listing each step and the space
+  it frees, and does nothing until you Accept. Decline changes nothing, and GC asks again once its usage
+  grows by another 10% of the budget past its usage when you declined.
+  Switching back to `"automatic"` withdraws an open card at the next start.
 
 When GC is over the budget or under the floor and nothing it can free remains
 (every lane in use, say), Gru gets one row naming GC's usage by category, the
 largest lanes and how much of the disk is not GC's. The row closes itself once
 the condition clears. `0` turns the budget or the floor off; the board's disk
-row and `GET /api/disk` still show the numbers.
+row and `GET /api/disk` still show the numbers. With both at `0` there is no
+disk limit to hold, but `"automatic"` still releases finished jobs' lanes;
+`"proposed"` is what turns that off.
 
 ### Silas autopilot: on by default
 
