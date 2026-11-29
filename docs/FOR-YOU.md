@@ -80,8 +80,9 @@ own `gru.owner-escalation` cards**.
   refused as `not_withdrawable` (409); its producer keeps its own path. That
   includes the owner-approval cards: the owner-approval service still
   withdraws an undecided approval card when its subject itself ended, and
-  records that as a withdrawal of the question, never a decision — no route
-  settles a stop.
+  records that as a withdrawal of the question, never a decision — this route
+  settles no stop; `/disposition` and the owner-approval paths own their own
+  stops.
 - **`by` is audited attribution only.** The board's shared bearer proves a
   paired caller, not an actor, so the route records `by` on its own request
   log and never as the withdrawal's author; the kind is the boundary.

@@ -24,6 +24,7 @@ describe('FOR YOU withdrawal standard', () => {
     expect(doc).toContain('producer-withdrawn');
     expect(doc).toContain('shared bearer proves a paired caller, not an actor');
     expect(doc).toContain('the same language boundary as the question');
+    expect(doc).toContain('this route settles no stop');
     for (const code of ['not_withdrawable', 'decision_recorded', 'not_open']) {
       expect(doc, code).toContain(code);
     }

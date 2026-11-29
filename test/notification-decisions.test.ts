@@ -1218,6 +1218,18 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
         code: 'not_withdrawable',
       });
     }
+    // A legacy Gru escalation the boot re-triaged off the owner surface is
+    // not withdrawable through the owner route, and the pre-check says so.
+    const legacy = rig.api.recordNotification({
+      id: 'legacy-gru-escalation', kind: 'gru.owner-escalation', routing: 'needs-owner',
+      severity: 'error', title: 'Legacy coordination note', detail: 'old',
+    });
+    reconcileLegacyOwnerAttention({ ledger: rig.api });
+    expect(rig.api.getNotification(legacy.id)?.routing).toBe('action-required');
+    expect(withdrawalVerdict(legacy.id, rig.api.getNotification(legacy.id)!)).toMatchObject({
+      kind: 'refused',
+      code: 'not_withdrawable',
+    });
     const disk = rig.center.post({
       kind: 'disk.reclaim-proposal',
       routing: 'needs-owner',

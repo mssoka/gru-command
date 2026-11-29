@@ -28,6 +28,7 @@ export const WITHDRAWAL_ROUTE_KIND = 'gru.owner-escalation';
  * module never imports the ledger and cannot cycle with it). */
 export interface WithdrawableCard {
   readonly kind: string;
+  readonly routing: 'fyi' | 'action-required' | 'needs-owner';
   readonly decidedAt: string | null;
   readonly decidedOption: string | null;
   readonly resolvedAt: string | null;
@@ -59,6 +60,12 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
       `notification "${id}" (${card.kind}) is not a Gru owner escalation; only a gru.owner-escalation card can be withdrawn by this route`,
     );
   }
+  if (card.routing !== 'needs-owner') {
+    return refused(
+      'not_withdrawable',
+      `notification "${id}" is ${card.routing}; only a needs-owner card is on the owner surface this route can withdraw`,
+    );
+  }
   if (card.decidedAt !== null) {
     return refused(
       'decision_recorded',
@@ -72,13 +79,17 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
   return { kind: 'allowed' };
 }
 
-/** Reject every C0 control (newlines and tabs included) and DEL: the reason
- * is the card's single-line `Result:` text, so it must not carry raw control
- * bytes that could forge structure on the owner's face. */
+/** Reject every control character the owner's card must not carry: all C0
+ * (newlines and tabs included), DEL and C1, the line/paragraph separators
+ * (U+2028/U+2029) and the bidi embedding/override/isolate controls
+ * (U+202A-U+202E, U+2066-U+2069), which could reorder the single-line
+ * `Result:` text. Mirrors the reason class in `src/dispatch/owner-approvals.ts`,
+ * with newlines/tabs refused as well. */
 export function hasForbiddenControlChars(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
+      (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
   }
   return false;
 }
