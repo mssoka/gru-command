@@ -1954,10 +1954,83 @@ export class ClaudeCodeHandle implements AgentHandle {
       }
       this.trackVerificationChild(child);
       this.live = child;
-      child.stdout?.on('data', (chunk: Buffer) => parser.push(chunk));
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
+      const proc = child;
+      // The compaction settles from its exit as a turn does (#638): a
+      // descendant holding a pipe must not keep the session busy forever.
+      // One consumer per pipe: the drain below reads each buffered chunk
+      // itself while these handlers stand aside, so nothing is parsed twice.
+      let draining = false;
+      let finished = false;
+      let exitedAt: number | null = null;
+      let exitedCode: number | null = null;
+      let exitedSignal: NodeJS.Signals | null = null;
+      let lastDataAt = 0;
+      let exitTimer: ReturnType<typeof setTimeout> | null = null;
+      const takeStdout = (chunk: Buffer | string): void => { parser.push(chunk); };
+      const takeStderr = (chunk: Buffer | string): void => {
+        stderrTail = (stderrTail + chunk.toString()).slice(-STDERR_TAIL_BYTES);
+      };
+      const noteExitData = (): void => {
+        if (exitedAt === null || finished) return;
+        lastDataAt = performance.now();
+        scheduleExitSettle();
+      };
+      proc.stdout?.on('data', (chunk: Buffer) => {
+        if (draining) return;
+        takeStdout(chunk);
+        noteExitData();
       });
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        if (draining) return;
+        takeStderr(chunk);
+        noteExitData();
+      });
+      const drainStdio = (): void => {
+        const drain = (stream: Readable | null, take: (chunk: Buffer | string) => void): void => {
+          if (stream === null) return;
+          draining = true;
+          try {
+            stream.pause();
+            for (;;) {
+              // read() also emits the chunk to the standing-aside handler;
+              // take() is the single consumer of its bytes.
+              const chunk = stream.read() as Buffer | string | null;
+              if (chunk === null) break;
+              take(chunk);
+              lastDataAt = performance.now();
+            }
+            stream.resume();
+          } finally {
+            draining = false;
+          }
+        };
+        drain(proc.stdout, takeStdout);
+        drain(proc.stderr, takeStderr);
+      };
+      const scheduleExitSettle = (): void => {
+        if (exitedAt === null || finished) return;
+        const exited = exitedAt;
+        const delay = Math.max(0, Math.min(CLAUDE_EXIT_SETTLE_GRACE_MS, exited + CLAUDE_EXIT_DRAIN_CAP_MS - performance.now()));
+        if (exitTimer !== null) clearTimeout(exitTimer);
+        exitTimer = setTimeout(() => {
+          exitTimer = null;
+          if (finished) return;
+          const firedAt = performance.now();
+          setImmediate(() => {
+            if (finished) return;
+            drainStdio();
+            if (lastDataAt > firedAt && performance.now() < exited + CLAUDE_EXIT_DRAIN_CAP_MS) {
+              scheduleExitSettle();
+              return;
+            }
+            for (const stream of [proc.stdin, proc.stdout, proc.stderr]) {
+              try { stream?.destroy(); } catch { /* already closed */ }
+            }
+            finishCompaction(exitedCode, exitedSignal);
+          });
+        }, delay);
+        exitTimer.unref();
+      };
       // A CLI that died before it could read its prompt closes stdin under the
       // frame write (EPIPE). That is the child's failure, reported below by its
       // own 'error'/'close'; an unhandled stream 'error' would instead take the
@@ -1971,7 +2044,11 @@ export class ClaudeCodeHandle implements AgentHandle {
         parser.end();
         transcript.end(() => settle(new Error(failure)));
       });
-      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      // The one finish path, shared by the child's close and by its exit-settle.
+      const finishCompaction = (code: number | null, signal: NodeJS.Signals | null): void => {
+        if (finished) return;
+        finished = true;
+        if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
         parser.end();
         transcript.end(() => {
           if (this.disposed) {
@@ -2008,6 +2085,17 @@ export class ClaudeCodeHandle implements AgentHandle {
           }
           settle(failed ? new Error(failure) : null);
         });
+      };
+      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+        finishCompaction(code, signal);
+      });
+      child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+        if (finished || exitedAt !== null) return;
+        exitedAt = performance.now();
+        exitedCode = code;
+        exitedSignal = signal;
+        lastDataAt = exitedAt;
+        scheduleExitSettle();
       });
 
       const send = (): void => {
@@ -2742,11 +2830,13 @@ export class ClaudeCodeHandle implements AgentHandle {
         finishFromProcessEnd(code, signal);
       });
       child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
-        // A directive turn keeps its documented settle-on-close (#597 covers
-        // ordinary turns only). The CLI is gone, so a background stop's
-        // SIGKILL escalation can no longer be GC's stop: clear it before it
-        // can word the stop notice as a forced kill.
-        if (turn !== null) return;
+        // Every turn settles from its exit, a directive turn too (#638): a
+        // descendant that holds a pipe open would otherwise keep the
+        // directive's prompt unanswered and the session busy forever. Its
+        // admission and completion still gate success (finishFromProcessEnd
+        // waits for both). The CLI is gone, so a background stop's SIGKILL
+        // escalation can no longer be GC's stop: clear it before it can word
+        // the stop notice as a forced kill.
         if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }
         if (settled || exitedAt !== null || completing) return;
         exitedAt = performance.now();

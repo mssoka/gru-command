@@ -4124,33 +4124,113 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       await handle.dispose();
     });
 
-    it('a directive turn keeps settle-on-close: an exit with a descendant holding its pipe does not finish it (#597 boundary)', async () => {
+    /** #638: the directive CLI writes its result and exits while a detached
+     * descendant holds one of its pipes open, so its `close` never comes. */
+    function heldDirectivePipe(held: 'stdout' | 'stderr') {
       const fx = fixture();
       const releaseFile = join(fx.home, 'release-directive-pipe');
       const exitMarker = join(fx.home, 'directive-exit-marker');
-      process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = 'stdout';
+      process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = held;
       process.env['CLAUDE_DOUBLE_HOLD_FILE'] = releaseFile;
       process.env['CLAUDE_DOUBLE_EXIT_MARKER'] = exitMarker;
       process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] = '1';
-      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
-      const identity = identityFor('claude-directive-held-pipe');
-      let state: 'pending' | 'settled' | 'failed' = 'pending';
-      const turn = handle.prompt('follow it', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } })
-        .then(() => { state = 'settled'; }, () => { state = 'failed'; });
-      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      const exitedAt = (): number => Number(readFileSync(exitMarker, 'utf-8').trim().split('\n').at(-1));
+      return { fx, release: () => writeFileSync(releaseFile, ''), exitMarker, exitedAt };
+    }
+    /** Whether `promise` settles within `ms` (a false outcome fails as an assertion). */
+    async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+      let timer: ReturnType<typeof setTimeout> | null = null;
       try {
-        await waitFor(() => existsSync(exitMarker));
-        // The ordinary-turn exit grace is 1 s. A directive turn is not ordinary:
-        // its owner reads admission/completion, so only its close may finish it.
-        await new Promise((resolve) => setTimeout(resolve, 1_800));
-        expect(state).toBe('pending');
-        writeFileSync(releaseFile, '');
-        await turn;
-        expect(state).toBe('settled');
+        return await Promise.race([promise.then(() => true, () => true),
+          new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); timer.unref(); })]);
+      } finally { if (timer !== null) clearTimeout(timer); }
+    }
+    async function directiveSettlesWithHeldPipe(held: 'stdout' | 'stderr'): Promise<void> {
+      const { fx, release, exitMarker, exitedAt } = heldDirectivePipe(held);
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const identity = identityFor(`claude-directive-held-${held}`);
+      const events = collect(handle);
+      let admitted = 0;
+      let completionAtTurnEnd: boolean | null = null;
+      handle.subscribe((event) => {
+        if (event.type !== 'turn_end') return;
+        const result = frames(handle.sessionFile!).find((frame) => frame['type'] === 'result');
+        completionAtTurnEnd = result !== undefined && readDirectiveCompletion(handle.sessionFile!, identity, result['uuid'] as string) !== null;
+      });
+      try {
+        const turn = handle.prompt('follow it', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => { admitted += 1; } } });
+        void turn.catch(() => { /* settled by dispose if the bound failed */ });
+        expect(await settlesWithin(turn, 15_000)).toBe(true);
+        await turn; // a success, not a refusal
+        // Settled from the exit, well inside the drain cap — not by the held pipe's release.
+        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        expect(existsSync(exitMarker)).toBe(true);
+        // Admission and completion ran before the one terminal event.
+        expect(admitted).toBe(1);
+        expect(completionAtTurnEnd).toBe(true);
+        expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+        expect(events.some((event) => event.type === 'error')).toBe(false);
         const result = frames(handle.sessionFile!).find((frame) => frame['type'] === 'result')!;
         expect(handle.inspectDirective!(identity)).toMatchObject({ state: 'terminal', ok: true, checkpointId: result['uuid'] });
+        // Each frame was parsed once: one copy of the reply, one result line.
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('"type":"result"'))).toHaveLength(1);
+        expect(deltas(events, 'text_delta').join('')).toBe('echo: follow it');
+        // The session is usable again: a later prompt is accepted and answered.
+        delete process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'];
+        expect(await settlesWithin(handle.prompt('and after'), 15_000)).toBe(true);
+        expect(deltas(events, 'text_delta').join('')).toBe('echo: follow itecho: and after');
       } finally {
-        writeFileSync(releaseFile, '');
+        release();
+        await handle.dispose();
+      }
+    }
+
+    it('a directive turn settles a grace after its CLI exits while a descendant holds stdout, admission and completion first, exactly once (#638)', () => directiveSettlesWithHeldPipe('stdout'));
+    it('a directive turn settles a grace after its CLI exits while a descendant holds stderr, admission and completion first, exactly once (#638)', () => directiveSettlesWithHeldPipe('stderr'));
+
+    it('a directive CLI that exits with no result while a descendant holds stdout settles as a failure at the bound (#638)', async () => {
+      const { fx, release, exitedAt } = heldDirectivePipe('stdout');
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const identity = identityFor('claude-directive-held-no-result');
+      const events = collect(handle);
+      try {
+        let failure: unknown = null;
+        const turn = handle.prompt('crash', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } }).catch((error: unknown) => { failure = error; });
+        expect(await settlesWithin(turn, 15_000)).toBe(true);
+        expect(String(failure)).toMatch(/without a result frame|admission/u);
+        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        expect(events.some((event) => event.type === 'turn_end')).toBe(false);
+        expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+      } finally {
+        release();
+        await handle.dispose();
+      }
+    });
+
+    it('a /compact whose CLI exits while a descendant holds its pipe settles successfully, and the session works after it (#638)', async () => {
+      const { fx, release, exitedAt } = heldDirectivePipe('stdout');
+      delete process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'];
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const events = collect(handle);
+      try {
+        expect(await settlesWithin(handle.prompt('first'), 15_000)).toBe(true);
+        const compaction = handle.compact!();
+        void compaction.catch(() => { /* settled by dispose if the bound failed */ });
+        expect(await settlesWithin(compaction, 15_000)).toBe(true);
+        await compaction;
+        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        expect(events).toContainEqual(expect.objectContaining({ type: 'compaction_end', success: true }));
+        // Its result frame was parsed once.
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('compact_result') || line.includes('"subtype":"compact_boundary"')).length).toBeGreaterThan(0);
+        // A later prompt and a later compact both work.
+        expect(await settlesWithin(handle.prompt('after compact'), 15_000)).toBe(true);
+        expect(deltas(events, 'text_delta').join('')).toContain('echo: after compact');
+        expect(await settlesWithin(handle.compact!(), 15_000)).toBe(true);
+        expect(events.filter((event) => event.type === 'compaction_end' && event.success)).toHaveLength(2);
+      } finally {
+        release();
         await handle.dispose();
       }
     });
