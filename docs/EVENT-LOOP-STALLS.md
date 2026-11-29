@@ -322,7 +322,10 @@ on the fixture alone.
 The rule the change enforces is *no briefing a caller does not use*, not "no
 briefing at all". Each read below asks for it by name, for one job on one
 request or step, or in the one-shot backfill CLI. None is part of a board,
-mailbox, poll or digest pass. Line numbers are those of this commit.
+mailbox, poll or digest pass. The Silas deterministic pass also acts on pending
+work (review handoffs, directive and re-brief requests, open closeouts), and
+acting on one can reach some of these reads, for that one job. Line numbers are
+those of this commit.
 
 | read | line that uses the text |
 |---|---|
@@ -360,7 +363,7 @@ Row payloads are the live-ledger table above.
 | `decisionFromRow` (1) — `listDecisions()` | 0.89 MiB over 1 285 rows, 726 B each | **left**: the board asks for at most 50 active decisions and renders them |
 | `notificationFromRow` (1) — `findNotificationByKind` | 1.43 MiB over 2 810 rows, 535 B each | **left**: one row per call, found through an index |
 | `eventFromRow` (1) — `latestJobEvent` / `currentPhaseStart` | 155.89 MiB over 109 633 rows, 1 491 B per row | **left**: the table is large, but each read walks one job's events through `idx_events_job` |
-| `SilasDriver.trigger` → the deterministic pass | `listJobs()` (now the shared row) + the per-job reads below | **changed by the narrowing only** (its job reads carry no briefing); the statement count is unchanged |
+| `SilasDriver.trigger` → the deterministic pass | `listJobs()` (now the shared row) + the per-job reads below | **changed by the narrowing only**: its reads over every job carry no briefing, and the narrowing changes which columns they select, not how many statements run. Acting on one pending request, handoff or closeout can still read that job's full row (above) |
 
 ## What this fixes, and what it does not
 
