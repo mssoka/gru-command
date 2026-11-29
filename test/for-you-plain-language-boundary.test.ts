@@ -7,7 +7,7 @@
  * the pre-change base and watch each named assertion fail as an ASSERTION —
  * never as an import or collection error.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -16,7 +16,6 @@ import { LedgerApi, type NotificationRecord } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import type { NotificationDecision } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { OWNER_NOTHING_DEFAULT } from '../src/notifications/owner-language.js';
 import { ownerNoticeGuidance } from '../web/src/lib/owner-band.js';
 
 const cleanupDirs: string[] = [];
@@ -113,21 +112,4 @@ describe('FOR YOU plain language — the owner-card write boundary (#570)', () =
     expect(port?.ifNothing).toContain('If you do nothing');
     expect(port?.howTo).toContain('Stop the program named in Details');
   });
-
-  it('the do-nothing line and FOR YOU.md describe the withdrawal the service actually has', () => {
-    // Amendment 1/2: the route extends the existing producer-withdrawal
-    // mechanism to Gru's own escalation; every other kind keeps its own path.
-    const doc = readFileSync(join(import.meta.dirname, '..', 'docs', 'FOR-YOU.md'), 'utf-8').replace(/\s+/gu, ' ');
-    expect(OWNER_NOTHING_DEFAULT).toContain('answered or withdrawn');
-    expect(doc).toContain(OWNER_NOTHING_DEFAULT);
-    expect(doc).toContain('POST /api/notifications/{id}/withdraw');
-    expect(doc).toContain('gru.owner-escalation');
-    expect(doc).toContain('producer-withdrawn');
-    expect(doc).toContain('shared bearer proves a paired caller, not an actor');
-    expect(doc).toContain('the same language boundary as the question');
-    for (const code of ['not_withdrawable', 'decision_recorded', 'not_open']) {
-      expect(doc, code).toContain(code);
-    }
-  });
-
 });

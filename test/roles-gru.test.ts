@@ -77,6 +77,8 @@ describe('gru role definition', () => {
     expect(gru).toContain('never by itself justifies replacing a worktree, branch or PR');
     expect(gru).toContain('Ask the question, not your workaround');
     expect(gru).toContain('holds only the step it gates');
+    // Amendment 5 E1: the do-nothing guidance for Gru's own kind is honest.
+    expect(gru).toContain('your kind can be withdrawn while undecided');
     // Owner ruling j-1200: a round cap records a push-back, dispatches the
     // last reviewed text and appends one material corrective amendment; it is
     // never an owner escalation. Briefings are written to settle in one round.

@@ -67,7 +67,7 @@ claim that the underlying condition was resolved, and **never** a deletion.
 The card keeps its question, its evidence, its decision and its ack history;
 it only leaves the tray.
 
-Withdrawal already existed for producer proposals — Vector's raids and fixes,
+Withdrawal already existed for producer proposals — Vector's raids,
 onboarding, GC's reclaims and discards, worktree sweep pauses and owner
 approvals — through their in-process producer path. This standard adds the
 one door they did not need and Gru did: an authenticated route for **Gru's

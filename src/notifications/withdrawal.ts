@@ -71,3 +71,15 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
   }
   return { kind: 'allowed' };
 }
+
+/** Reject C0 controls (tab/LF allowed, as the decision boundary does) and
+ * DEL: the reason is the card's `Result:` line, so it must not carry raw
+ * control bytes. */
+export function hasForbiddenControlChars(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code === 0x7f) return true;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a) return true;
+  }
+  return false;
+}

@@ -636,6 +636,7 @@ describe('board server — HTTP API', () => {
       // Unknown id is 404, and a non-`gru.owner-escalation` kind is outside
       // the route even when it reached needs-owner another way.
       expect((await postJson(isolated.port, '/api/notifications/does-not-exist/withdraw', 'withdraw-token', { by: 'gru', reason: 'job-123 healed' })).status).toBe(404);
+      expect((await postJson(isolated.port, '/api/notifications/does-not-exist/withdraw', 'withdraw-token', { by: 'gru', reason: 'healed\u0007' })).status).toBe(404);
       const other = isolated.api.recordNotification({
         id: 'other-owner-card', kind: 'supervision.loop-stall', routing: 'needs-owner', severity: 'error',
         title: 'A machine stop reached the owner surface',
@@ -645,8 +646,11 @@ describe('board server — HTTP API', () => {
       const machine = isolated.api.recordNotification({ id: 'machine-row', kind: 'supervision.breaker', routing: 'action-required', severity: 'error', title: 'Breaker' });
       expect(await postJson(isolated.port, `/api/notifications/${machine.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_withdrawable' } });
-      // A reason with machine vocabulary is refused before the card closes.
+      // A reason with machine vocabulary or raw control bytes is refused
+      // before the card closes.
       expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
+        .toMatchObject({ status: 400, body: { error: 'bad_request' } });
+      expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed\u0007' }))
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       // The route's `by` is attribution only: any declared name is accepted,
       // and the durable row keeps the existing producer-withdrawn shape.
@@ -668,13 +672,27 @@ describe('board server — HTTP API', () => {
       });
       expect(events).toMatchObject([{ payload: { by: 'producer-withdrawn', detail: reason, withdrawn: true } }]);
       expect((events[0]!.payload as Record<string, unknown>)['by']).not.toBe('observer');
-      // A repeat is an idempotent replay with no second event.
-      expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'observer', reason }))
-        .toMatchObject({ status: 200, body: { id, resolvedBy: 'producer-withdrawn' } });
-      expect(isolated.api.listEventsAfter(0, { kinds: ['notification.resolved'] }).filter((event) => {
-        const payload = event.payload as { id?: string; withdrawn?: boolean };
-        return payload.id === id && payload.withdrawn === true;
-      })).toHaveLength(1);
+      // A replay with a DIFFERENT reason answers the same row and writes
+      // nothing: the full resolved stream for the id is unchanged.
+      const streamOf = (notificationId: string) => isolated.api.listEventsAfter(0, { kinds: ['notification.resolved'] })
+        .filter((event) => (event.payload as { id?: string }).id === notificationId);
+      const beforeReplay = streamOf(id);
+      const replay = await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', {
+        by: 'observer', reason: 'A different reason that must not overwrite.',
+      });
+      expect(replay.status).toBe(200);
+      expect(replay.body).toEqual(withdrawn.body);
+      expect(streamOf(id)).toEqual(beforeReplay);
+      // A card the pre-existing producer path already withdrew replays too.
+      const legacy = await postJson(isolated.port, path, 'withdraw-token', { title: 'A legacy retraction?', detail: 'evidence', decision });
+      const legacyId = (legacy.body as { id: string }).id;
+      isolated.api.withdrawOwnerProposal(legacyId, 'The condition healed before the route was used.');
+      const legacyBefore = streamOf(legacyId);
+      const legacyReplay = await postJson(isolated.port, `/api/notifications/${legacyId}/withdraw`, 'withdraw-token', {
+        by: 'gru', reason: 'A different reason that must not overwrite.',
+      });
+      expect(legacyReplay).toMatchObject({ status: 200, body: { id: legacyId, resolvedBy: 'producer-withdrawn', resolutionDetail: 'The condition healed before the route was used.' } });
+      expect(streamOf(legacyId)).toEqual(legacyBefore);
       // A decided card is refused, open or already resolved through /disposition.
       const openDecided = await postJson(isolated.port, path, 'withdraw-token', { title: 'Another merge question?', detail: 'evidence', decision });
       const openDecidedId = (openDecided.body as { id: string }).id;

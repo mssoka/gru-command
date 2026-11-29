@@ -318,6 +318,7 @@ describe('planning and picks (#351 §2)', () => {
     expect(service.pick({ picks: [pickRefunds('again')], digest: null, requestedBy: 'gru' }).raids).toEqual([raid]);
     const [card] = h.rows(RAID_PROPOSAL_KIND);
     expect(card).toMatchObject({ routing: 'needs-owner', decision: { reservedClass: 'authority-cost', recommendedOption: 'accept', options: [{ id: 'accept' }, { id: 'decline' }] } });
+    expect(card?.decision?.ifNothing).toContain('sender withdraws it');
     expect(h.rows(RAID_PROPOSAL_KIND)).toHaveLength(1);
     h.notifications.decide(card!.id, 'accept', 'web', card!.decision!);
     expect(service.raids()[0]).toMatchObject({ state: 'queued', launchedBy: 'owner-accept' });

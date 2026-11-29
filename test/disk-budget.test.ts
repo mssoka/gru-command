@@ -1400,6 +1400,7 @@ describe('disk budget, proposed (#427 PR 3)', () => {
     await disk.check('reconcile');
     const [second] = open(h, DISK_RECLAIM_KIND);
     expect(second?.id).toBe('disk-reclaim:2');
+    expect(second?.decision?.ifNothing).toContain('sender withdraws it');
     expect(second?.detail).toContain('GC uses 40.0 GB');
 
     // Under budget before anyone answered: the card is withdrawn and the hold ends.

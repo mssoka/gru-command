@@ -768,6 +768,7 @@ describe('a moved repository\'s lanes are repaired by identity (#427 PR 2b)', ()
     // The face names the repository, not the workspace (#570); the card's id
     // still carries the lane it is about.
     const cardOf = (laneId: string): NotificationRecord => cards.find((card) => card.id.startsWith(`worktree-repo-mismatch:${laneId}:`))!;
+    expect(cardOf('job-kept').decision?.ifNothing).toContain('sender withdraws it');
     expect(cardOf('job-kept').detail).toContain('shares no root commit');
     expect(h.ledger.getWorktree('job-kept')?.repoPath).toBe(app);
 

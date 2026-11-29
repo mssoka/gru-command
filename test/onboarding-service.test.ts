@@ -487,6 +487,7 @@ describe('failure rows, stale cards and follow-through (#427)', () => {
     expect(h.ledger.getNotification(cardTitled(h, 'Set up docs for Gru Command').id)?.resolvedAt).not.toBeNull();
     await started(h.service({ managed: [] }));
     expect(h.ledger.getNotification(cardTitled(h, 'Set up web for Gru Command').id)).toMatchObject({ resolvedBy: 'producer-withdrawn', decidedOption: null });
+    expect(cardTitled(h, 'Set up web for Gru Command').decision?.ifNothing).toContain('sender withdraws it');
     expect(h.ledger.getNotification(cardTitled(h, 'Set up api for Gru Command').id)).toMatchObject({ decidedOption: 'accept' });
     expect(h.ledger.getNotification(cardTitled(h, 'Set up api for Gru Command').id)?.resolvedAt).not.toBeNull();
     expect(h.dispatched).toEqual([]);

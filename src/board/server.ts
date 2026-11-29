@@ -13,7 +13,7 @@ import { isJobStatus, isRoundStatus, isRoundVerdict } from '../ledger/states.js'
 import { isAgentState } from '../runtime/types.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { assertOwnerFacingText } from '../notifications/owner-language.js';
-import { withdrawalVerdict } from '../notifications/withdrawal.js';
+import { hasForbiddenControlChars, withdrawalVerdict } from '../notifications/withdrawal.js';
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
@@ -819,11 +819,26 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               json(res, 200, target);
               return;
             }
+            if (hasForbiddenControlChars(reason)) {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal reason must not contain control characters' });
+              return;
+            }
             assertOwnerFacingText('withdrawal reason', reason);
             const row = ledger.withdrawOwnerProposal(id, reason);
             if (row === null) {
               json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
               return;
+            }
+            // `withdrawOwnerProposal` returns an already-resolved row as-is.
+            // If another writer closed it between the pre-check and the write,
+            // answer the typed outcome instead of a silent 200.
+            if (row.resolvedBy !== 'producer-withdrawn') {
+              const after = ledger.getNotification(id);
+              const recheck = after === null ? null : withdrawalVerdict(id, after);
+              if (recheck !== null && recheck.kind === 'refused') {
+                throw new NotificationDecisionRefusal(recheck.code, recheck.message);
+              }
+              throw new NotificationDecisionRefusal('not_open', `notification "${id}" was resolved before the withdrawal could be recorded`);
             }
             json(res, 200, row);
             return;

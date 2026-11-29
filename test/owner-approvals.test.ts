@@ -1738,6 +1738,7 @@ describe('owner approval — re-brief marker abandonment', () => {
       fences: { state: null, payload_hash: payloadHash, debt_generation: null } });
     const card = approvalCard(h, field<string>(approval, 'notification_id'));
     expect(card.kind).toBe(OWNER_APPROVAL_CARD_KIND['rebrief-abandon']);
+    expect(card.decision?.ifNothing).toContain('sender withdraws it');
     await decide(h, card.id, 'approve', 'owner');
 
     // The marker generation first: the owner's Approve closed exactly it.
@@ -1937,6 +1938,7 @@ describe('owner approval — the recovery kinds never chain and execute nothing'
     expect(field<string>(approval, 'resolution_id')).toBe(resolutionId);
     const card = approvalCard(h, field<string>(approval, 'notification_id'));
     expect(card.kind).toBe(OWNER_APPROVAL_CARD_KIND['recovery-owner-resolution']);
+    expect(card.decision?.ifNothing).toContain('sender withdraws it');
     // The card shows every fence the ruling is bound to, one per line.
     for (const line of [`transfer_event_seq: ${String(action['expected_transfer_event_seq'])}`,
       `subject_sha256: ${String(action['expected_subject_sha256'])}`,
@@ -2090,6 +2092,7 @@ describe('owner approval — the recovery kinds never chain and execute nothing'
     expect(field<string>(stopApproval, 'expected_resolution_fingerprint')).toBe(ruling.fingerprint);
     const stopCard = approvalCard(h, field<string>(stopApproval, 'notification_id'));
     expect(stopCard.kind).toBe(OWNER_APPROVAL_CARD_KIND['recovery-owner-stop']);
+    expect(stopCard.decision?.ifNothing).toContain('sender withdraws it');
     expect(stopCard.detail).toContain(`resolution_fingerprint: ${ruling.fingerprint}`);
     await decide(h, stopCard.id, 'approve', 'owner');
 

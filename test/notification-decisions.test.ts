@@ -1159,8 +1159,9 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     const reason = 'The condition healed.';
     const first = rig.api.withdrawOwnerProposal(row.id, reason);
     expect(first).toMatchObject({ resolvedBy: 'producer-withdrawn' });
-    const replay = rig.api.withdrawOwnerProposal(row.id, reason);
-    // The replay returns the SAME row: no timestamp, reason or closure rewrite.
+    // A replay with a DIFFERENT reason still returns the SAME row: no
+    // timestamp, reason or closure rewrite.
+    const replay = rig.api.withdrawOwnerProposal(row.id, 'A different reason that must not overwrite.');
     expect(replay).toEqual(first);
     expect(withdrawalEvents(rig.api, row.id)).toHaveLength(1);
   });
