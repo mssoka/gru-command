@@ -30,6 +30,7 @@ import {
   bindReviewDelta,
   blobText,
   carryReviewCoverage,
+  CoverageCarryMemory,
   changedPaths,
   checkReviewDelta,
   isAncestorCommit,
@@ -288,6 +289,9 @@ export interface DispatchServiceOptions {
    * session file (default: the session jsonl on disk). null = unobservable. */
   readonly sessionToolResults?: (sessionFile: string | null) => readonly ObservedToolResult[] | null;
   readonly log?: Log;
+  /** #644: what the review coverage carry remembers between questions (a
+   * fresh one when absent). */
+  readonly coverageCarryMemory?: CoverageCarryMemory;
 }
 
 /** Render the prompt handed to a dispatched minion (contract-shaped). */
@@ -394,10 +398,12 @@ export class DispatchService {
   private readonly opts: DispatchServiceOptions;
   private readonly log: Log;
   private readonly activeCreationContinuations = new Set<string>();
+  private readonly coverageMemory: CoverageCarryMemory;
 
   constructor(opts: DispatchServiceOptions) {
     this.opts = opts;
     this.log = opts.log ?? (() => {});
+    this.coverageMemory = opts.coverageCarryMemory ?? new CoverageCarryMemory();
   }
 
   private continuationKey(jobId: string, requestId: string): string {
@@ -1660,7 +1666,7 @@ export class DispatchService {
    * change stand for a new one? Proven from the job lane's repository and
    * recorded either way. */
   coverageCarry(jobId: string, request: CoverageCarryRequest): CoverageCarryAnswer {
-    return carryReviewCoverage(this.opts.ledger, this.worktreesFor(jobId), jobId, request);
+    return carryReviewCoverage(this.opts.ledger, this.worktreesFor(jobId), jobId, request, { memory: this.coverageMemory });
   }
 
   /** Capture the minion's opt-in lessons block (a bonus, never the

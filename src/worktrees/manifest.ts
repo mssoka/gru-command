@@ -41,11 +41,12 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   enabled = false          #   false removes this repository from raid candidates
  *
  *   [review]                 # coverage carry (#644, docs/WORKTREES.md): when a
- *   docs = ["handbook/**"]   #   head moved but nothing reviewable did, the last
+ *   docs = ["handbook/*.md"] #   head moved but nothing reviewable did, the last
  *   carry = false            #   review stands. docs: what is documentation (default
  *                            #   REVIEW_DOCS_DEFAULT; [] turns that class off;
- *                            #   at most REVIEW_DOCS_MAX globs); carry = false:
- *                            #   every head move is reviewed again
+ *                            #   at most REVIEW_DOCS_MAX globs; name file types,
+ *                            #   a folder glob counts its scripts too); carry =
+ *                            #   false: every head move is reviewed again
  *
  *   [capture]                # PR media (docs/PR-MEDIA.md): what owes media and
  *   paths = ["web/src/**"]   #   how GC's camera starts the app; serve/ready
@@ -131,14 +132,19 @@ export interface ManifestReview {
 }
 
 /** Prose and pictures, in the conventional places only: under `docs/`, and
- * the root's own files by their exact names. A folder alone is not enough
- * (`docs/` holds builds, scripts and requirement lists too), nor is every
- * Markdown file: elsewhere Markdown is often behaviour (prompts, role
- * files). `CONTRIBUTING.md` is left out: native review reads it as the
- * project's conventions. */
+ * the root's README and CHANGELOG by their exact names. A folder alone is not
+ * enough (`docs/` holds builds, scripts and requirement lists too), nor is
+ * every Markdown file: elsewhere Markdown is often behaviour (prompts, role
+ * files). Not MDX (its imports and exports run in the docs build), and not a
+ * licence or notice (a legal change). Whatever the globs, `AGENTS.md`,
+ * `CLAUDE.md` and `CONTRIBUTING.md` are never documentation
+ * (`REVIEW_INSTRUCTION_FILE_NAMES`). The default assumes files under `docs/`
+ * and the README are not built, published or executed; a repository whose
+ * docs run (an executing docs site, doctests over the README, install
+ * commands) narrows `docs` or sets `docs = []`. */
 export const REVIEW_DOCS_DEFAULT: readonly string[] = [
-  ...['md', 'mdx', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
-  'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
+  ...['md', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+  'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md',
 ];
 /** How many `[review] docs` globs a manifest may list: every changed path is
  * matched against each, on the service's event loop. */

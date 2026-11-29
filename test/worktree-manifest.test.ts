@@ -173,8 +173,8 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
 
   it('parses [review] docs and carry over their defaults, and refuses anything else naming what is valid (#644)', () => {
     const defaults = { carry: true, docs: [
-      ...['md', 'mdx', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
-      'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
+      ...['md', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+      'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md',
     ] };
     // On by default: without the table, without a key, and with an empty table.
     for (const text of ['', '[verify]\nfull = "make check"\n', '[review]\n']) {
@@ -187,9 +187,10 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
       .toEqual({ carry: true, docs: ['handbook/**', '*.adoc', '!handbook/prompts/**'] });
     // The defaults are prose and pictures in the conventional places, matched as [capture] paths are.
     const matched = (path: string): boolean => touchedCapturePaths(defaults.docs.map(compileCaptureGlob), [path]).length === 1;
-    for (const path of ['docs/a.md', 'docs/a/b/c.png', 'docs/x.markdown', 'README', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE']) expect(matched(path), path).toBe(true);
+    for (const path of ['docs/a.md', 'docs/a/b/c.png', 'docs/x.markdown', 'README', 'README.md', 'CHANGELOG.md']) expect(matched(path), path).toBe(true);
+    // Not MDX (its imports and exports run in the docs build), and not a licence or notice (a legal change).
     for (const path of [
-      'docs/conf.py', 'docs/package.json', 'docs/requirements.txt', 'docs/logo.svg', 'docs/a.MD', 'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
+      'docs/intro.mdx', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE', 'docs/conf.py', 'docs/package.json', 'docs/requirements.txt', 'docs/logo.svg', 'docs/a.MD', 'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
       'LICENSE-MIT', 'CONTRIBUTING.md', 'roles/lead.md', 'src/README.md', 'a/docs/x.md', 'docs', 'AGENTS.md', 'src/main.ts', 'readme.md',
     ]) expect(matched(path), path).toBe(false);
     // The list and each glob are bounded: every changed path is matched against each, on the service's event loop.

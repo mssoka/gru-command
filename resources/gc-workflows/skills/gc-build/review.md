@@ -102,8 +102,9 @@ review jobs delivered on, to the current head of the lane's branch. A carry is
 for independent review only, and each class shows no more than this:
 
 - `documentation`: commits with no merge among them changed only documentation
-  files, by default prose and pictures under `docs/` and the root's README,
-  CHANGELOG, LICENSE and NOTICE files.
+  files, by default prose and pictures under `docs/` and the root's README and
+  CHANGELOG files, and never a file named `AGENTS.md`, `CLAUDE.md` or
+  `CONTRIBUTING.md`.
 - `base-integration`: after a merge of the base branch, the change's own diff is
   the one reviewed, on the same paths with the same contents, and the base edited
   none of those paths. What the base brought in elsewhere did move, and was not
@@ -290,9 +291,11 @@ exactly what it was compared with. Any other fixed group — one with a
 `behaviour` or `process` member, or any fix that commits (a docs commit moves the
 head) — is re-reviewed on the new head by every lens its route requires, as a
 round after the first, so final-head coverage and blind coverage of the exact
-head still hold. The one exception is a group whose members are all `evidence`
-(none reclassified in this triage) whose commits the coverage carry above
-answers carried for.
+head hold. The one other way they hold is for a group whose members are all
+`evidence` (none reclassified in this triage) whose commits the coverage carry
+above answers carried for: the carried receipt stands for that coverage at the
+new head, for the lenses counted at the head it was asked from, and no round is
+run for them.
 
 Use [[gc-resource:skills/gc-build/references/claims-check.md]] to check evidence
 honesty and [[gc-resource:skills/gc-build/references/deletion-check.md]] for

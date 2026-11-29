@@ -1007,11 +1007,20 @@ carried".
 **What it is for, and what it is not.** The carry spares an honest worker from
 judging "did anything reviewable move?". It is not a defence against a worker
 that rewrites the repository's git directory: such a worker could as easily skip
-its review round. **Not covered:** a forged `refs/remotes/origin/<branch>`
-tracking ref (it is a local ref, and the service does not ask the remote), a
-patched commit-graph (git's cache of parents, which the service reads as git
-does), and a base branch force-moved on the remote. CI and the native Perkins
-review still judge the exact final head.
+its review round. **Not covered**, for example: a forged
+`refs/remotes/origin/<branch>` tracking ref (it is a local ref, and the service
+does not ask the remote), the shared `config` (say `remote.origin.url` pointed
+elsewhere), forged objects written into the object store, a patched
+commit-graph (git's cache of parents, which the service reads as git does), and
+a base branch force-moved on the remote. CI and the native Perkins review still
+judge the exact final head.
+
+**A range is judged by its two trees**, not by the commits between them. A code
+commit followed by its revert and a documentation commit carries as
+documentation; a base merge that also merged a foreign branch whose changes net
+to nothing carries as a base integration. When the pull request is merged
+without squashing, those intermediate commits enter the base branch's history
+unreviewed, though the tree they leave is the reviewed one.
 
 `POST /api/dispatch/jobs/<job_id>/coverage-carry` (board bearer):
 
@@ -1034,7 +1043,19 @@ see the commits as they are (`git --no-replace-objects`, no grafts,
 `--ignore-submodules=none`, repository-routing variables removed), fetch nothing
 (`GIT_NO_LAZY_FETCH`, every transport closed: a partial clone's missing object
 fails the read), and share one deadline of 5 seconds (`deadline_exceeded`), each
-call cut off at what is left of it. They run on the service's event loop.
+call cut off at what is left of it and its output at 4 MiB. The loops over the
+changed paths (reading the diff, matching the globs) check the same deadline:
+the whole judgement runs on the service's event loop.
+
+**Repeated questions.** A question identical to one refused in the last 3
+minutes (same job, lane and ids as sent) is refused again from memory, with no
+git call and no ledger read beyond the job and lane lookup every request makes,
+while the lane branch's loose ref still names the commit it named then (a
+packed ref is never remembered). `last_not_reviewed` is not remembered, since a
+review delivered later lifts it. A carried answer is never remembered. A
+question that ran longer than one second refuses its job's next questions for
+60 seconds, before any git call (`cooling_down`). A remembered refusal can only
+be stale towards "review it again".
 
 **Both classes need all of these** (reason code when one fails):
 
@@ -1045,19 +1066,26 @@ call cut off at what is left of it. They run on the service's event loop.
   `target_unknown`; a branch spelled like an id does not count) and they differ
   (`same_head`);
 - **`last_reviewed_sha` is the `target_sha` of a review job this job
-  commissioned** that delivered (status `delivered`, or `done` with a
-  `job.delivered` receipt; `last_not_reviewed`). So a carry never starts from a
-  head that was itself only carried, and an unreviewed commit cannot lend
-  coverage;
+  commissioned** (read by `parent_job_id`) that delivered (status `delivered`,
+  or `done` with a `job.delivered` receipt) and, if it was admitted as a blind
+  review, whose blind coverage still qualifies: not released by the
+  commissioner, not invalidated by observed access, attested and observed
+  (`last_not_reviewed`). So a carry never starts from a head that was itself
+  only carried, nor from a commit no such review delivered on. The service
+  does not know which lenses counted at that head: the workflow rule below
+  does;
 - **`target_sha` is the current head of the lane's branch**
   (`target_not_lane_head`), so another job's commits cannot be carried onto
-  this one;
+  this one. These two ties are checked on every question: a stored receipt is
+  re-issued only while they hold;
 - `last_reviewed_sha` is an ancestor of `target_sha` (`not_ancestor`: a rebase
   never carries);
 - the files `last_reviewed_sha..target_sha` changes can be read
   (`delta_unreadable`, `delta_record_unreadable`) and number at most 500
-  (`delta_too_large`). A rename is read as a deletion and an addition, each
-  judged by its own path;
+  (`delta_too_large`, also for a diff past the 4 MiB read). A rename is read as
+  a deletion and an addition, each judged by its own path;
+- no changed path is longer than 4096 bytes (`path_too_long`), refused before
+  any glob sees it;
 - none is under `.gru-command/`, in any letter case (`gru_command_changed`);
 - the job lane recorded its base at creation (`lane_base_unrecorded`): the
   event `worktree.base-branch-recorded`, written only when the base was a
@@ -1073,16 +1101,26 @@ call cut off at what is left of it. They run on the service's event loop.
 
 **Class `documentation`** (tried first):
 
+- no changed file is named `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, at
+  any depth and in any letter case, whatever `[review] docs` says
+  (`instruction_file`): agents read them as instructions, and native review
+  hands every `<dir>/AGENTS.md` above a changed file, and the root's
+  `CONTRIBUTING.md`, to its reviewers as the project's conventions;
 - every changed path matches the repository's documentation paths
   (`not_documentation`). Without `[review] docs` they are prose and pictures in
-  the conventional places: under `docs/`, files ending `.md`, `.mdx`,
-  `.markdown`, `.rst`, `.adoc`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`; and
-  at the root exactly `README`, `README.md`, `README.rst`, `README.txt`,
-  `CHANGELOG`, `CHANGELOG.md`, `LICENSE`, `LICENSE.md`, `LICENSE.txt` and
-  `NOTICE`. Not the whole folder (`docs/` holds builds, scripts and requirement
-  lists), not SVG, not other Markdown (often prompts or role files), and not
-  `CONTRIBUTING.md`, which native review reads as the project's conventions.
-  `docs = []` turns the class off (`documentation_off`);
+  the conventional places: under `docs/`, files ending `.md`, `.markdown`,
+  `.rst`, `.adoc`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`; and at the root
+  exactly `README`, `README.md`, `README.rst`, `README.txt`, `CHANGELOG` and
+  `CHANGELOG.md`. Not the whole folder (`docs/` holds builds, scripts and
+  requirement lists), not SVG, not MDX (its imports and exports run in the docs
+  build), not other Markdown (often prompts or role files), and not a licence
+  or notice (a legal change keeps its review). **The default assumes files
+  under `docs/` and the README are not built, published or executed.** A
+  repository with a docs site that executes Markdown, with doctests that
+  include the README, or with install commands in its docs narrows `docs` or
+  sets `docs = []`, which turns the class off (`documentation_off`). The globs
+  are the whole of the rule: the file-type checks below are a backstop and
+  never make a folder glob such as `docs/**` safe;
 - every changed entry is a regular, non-executable file on both sides
   (`not_a_plain_file`: a symlink, a submodule, an executable bit or a change of
   type);
@@ -1124,10 +1162,17 @@ and can interact with it.
 heads, the class, the changed paths (counted, up to 50 listed), `base_sha` and
 `base_branch` when used, and the blob of the manifest that was read (`null` when
 there was none). Asking again for the same two heads returns the same receipt
-and writes nothing, even after the lane has moved on; it covers only that pair.
-Every other answer appends `job.review-coverage-not-carried` with both heads and
-the reason, once per pair and reason: a caller retrying in a loop does not grow
-the ledger ([LEDGER.md](LEDGER.md)).
+and writes nothing, while the job's ties still hold (a qualifying review at
+the last head; the target is still the lane's head); otherwise the answer is
+not carried with that tie's reason, and the old record stands. A refusal is
+recorded as `job.review-coverage-not-carried` with both heads and the reason,
+once per pair and reason, and only once both heads resolved to commits of the
+lane's repository. A refusal before that (no job lane, an unreadable or
+shallow repository, an unknown head, `cooling_down`, a deadline reached before
+both resolved) is answered and not recorded. So a caller retrying the same
+question, or sending ids that name no commit, does not grow the ledger; a new
+record needs a new pair of real commits or a new reason
+([LEDGER.md](LEDGER.md)).
 
 **What it does not do.** The service records the proof; no service step
 enforces review coverage. The shipped gc-build guidance

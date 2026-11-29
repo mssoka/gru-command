@@ -33,8 +33,8 @@ quick = "npm run lint"
 full = "local"           #   require the local full run even where CI runs
 
 [review]                 # optional; without it the coverage carry is on
-docs = ["handbook/**"]   #   what counts as documentation ([] = nothing)
-carry = false            #   review every head move again
+docs = ["handbook/**/*.md", "handbook/**/*.png"]  # what counts as documentation
+carry = false            #   review every head move again ([] docs = nothing)
 
 [capture]                # PR media (PR-MEDIA.md): what owes media, and how
 paths = ["web/src/**"]   #   GC's camera starts the app to film the shot list
@@ -102,11 +102,19 @@ by default; most repositories leave the table out.
 - `carry` (`true` by default): `false` reviews every head move again.
 - `docs`: globs for what counts as documentation, matched like
   `[capture] paths`. The default is prose and pictures in the conventional
-  places only: under `docs/`, Markdown-family text and raster images, and the
-  root's `README`, `CHANGELOG`, `LICENSE` and `NOTICE` files by exact name
+  places only: under `docs/`, Markdown-family text (not MDX) and raster images,
+  and the root's `README` and `CHANGELOG` files by exact name
   ([REVIEW-INPUTS.md](./REVIEW-INPUTS.md#9-coverage-carry-issue-644) lists
-  them). Setting `docs` replaces that list; `[]` turns the documentation class
-  off (a base merge may still carry). Whatever the globs, only regular,
+  them). It assumes files under `docs/` and the README are not built,
+  published or executed: a repository with a docs site that executes Markdown,
+  with doctests that include the README, or with install commands in its docs
+  narrows `docs` or sets `docs = []`. Setting `docs` replaces that list; `[]`
+  turns the documentation class off (a base merge may still carry). **The globs
+  are the whole of the rule**: name file types, as in the example above, since
+  a folder glob such as `docs/**` also counts a `conf.py` or a `package.json`
+  with an install script there. Two backstops apply whatever the globs say,
+  and neither makes a folder glob safe: a file named `AGENTS.md`, `CLAUDE.md` or
+  `CONTRIBUTING.md`, at any depth, is never documentation, and only regular,
   non-executable files count. No absolute path, `..`, `[ ]` or `{ }` set, or
   list of exclusions only; at most 64 globs of 200 characters.
 - `docs` and `carry` are the only keys; anything else fails loud.

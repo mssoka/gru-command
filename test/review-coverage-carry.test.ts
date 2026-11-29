@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,12 +12,19 @@ import {
   carryReviewCoverage,
   COVERAGE_CARRIED_EVENT,
   COVERAGE_CARRIED_PATHS_MAX,
+  COVERAGE_COOL_DOWN_MS,
+  COVERAGE_GIT_OUTPUT_MAX_BYTES,
   COVERAGE_MANIFEST_MAX_BYTES,
+  COVERAGE_MEMO_TTL_MS,
   COVERAGE_NOT_CARRIED_EVENT,
+  COVERAGE_PATH_MAX_BYTES,
+  COVERAGE_SLOW_ASK_MS,
+  CoverageCarryMemory,
   parseCoverageDiff,
   REVIEW_DELTA_MAX_PATHS,
   type CoverageCarryAnswer,
 } from '../src/dispatch/review-source.js';
+import { BLIND_ACCESS_EVENT, BLIND_ADMITTED_EVENT, BLIND_RELEASED_EVENT } from '../src/dispatch/blind-review.js';
 import { createDispatchServer } from '../src/dispatch/server.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { LANE_BASE_BRANCH_EVENT, type WorktreeLane } from '../src/dispatch/worktree-port.js';
@@ -138,6 +146,25 @@ function advanceBase(repo: FixtureRepo, files: Readonly<Record<string, string | 
   return sha;
 }
 
+/** A commit on `parent` that adds `paths`, built in a scratch index and never
+ * checked out: a path may be longer than the filesystem allows. */
+function commitPaths(repo: FixtureRepo, parent: string, paths: readonly string[], message = 'index-only paths'): string {
+  const env = { ...process.env, GIT_INDEX_FILE: join(temp('gru-644-index-'), 'index') };
+  const run = (args: readonly string[], input?: string): string =>
+    execFileSync('git', [...args], { cwd: repo.path, env, input, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 }).trim();
+  run(['read-tree', parent]);
+  const blob = run(['hash-object', '-w', '--stdin'], 'prose\n');
+  run(['update-index', '--index-info'], paths.map((path) => `100644 ${blob}\t${path}\n`).join(''));
+  return run([...IDENTITY, 'commit-tree', '-p', parent, '-m', message, run(['write-tree'])]);
+}
+
+/** A base manifest whose `[review] docs` globs are slow to match: 63 that
+ * never match a long segment without a `b`, then one that does. */
+const SLOW_GLOBS_MANIFEST = `[review]\ndocs = [${[
+  ...Array.from({ length: 63 }, (_unused, index) => `"docs/**/${'*a'.repeat(94)}*b${index}"`),
+  '"docs/**/*.md"',
+].join(', ')}]\n`;
+
 /** Point a path at a submodule commit without any submodule checkout. */
 function gitlink(repo: FixtureRepo, path: string, target: string, message = 'submodule pointer'): string {
   repo.git(['update-index', '--add', '--cacheinfo', `160000,${target},${path}`]);
@@ -180,6 +207,8 @@ function rig(): Rig {
   const service = new DispatchService({
     ledger, worktrees,
     spawner: async () => { throw new Error('the coverage carry spawns nothing'); },
+    // A loaded runner can take a second over a question; the cool-down has its own test.
+    coverageCarryMemory: new CoverageCarryMemory({ slowMs: Number.POSITIVE_INFINITY }),
   });
   return { service, ledger, worktrees, home };
 }
@@ -189,23 +218,39 @@ let lenses = 0;
 /** A review job `parent` commissioned on `head`, in the state named. */
 function reviewJob(
   r: Rig, parent: string, head: string,
-  options: { readonly state?: 'delivered' | 'working' | 'binned' | 'finished' | 'finished-undelivered'; readonly deliverable?: 'review' | 'investigation' } = {},
-): void {
+  options: {
+    readonly state?: 'delivered' | 'working' | 'binned' | 'finished' | 'finished-undelivered';
+    readonly deliverable?: 'review' | 'investigation';
+    /** Admitted as a blind review, with its coverage as `GET .../blind-coverage` would read it. */
+    readonly blind?: 'qualifying' | 'released' | 'invalidated';
+  } = {},
+): string {
   lenses += 1;
   const id = `lens-${lenses}`;
   r.ledger.addJob({ id, repo: 'carry-app', title: id, briefing: 'review', deliverable: options.deliverable ?? 'review', parentJobId: parent, targetSha: head });
+  if (options.blind !== undefined) {
+    r.ledger.appendCustomEvent({ kind: BLIND_ADMITTED_EVENT, jobId: id, payload: { role: 'blind', attested: true, target_sha: head } });
+    if (options.blind === 'released') r.ledger.appendCustomEvent({ kind: BLIND_RELEASED_EVENT, jobId: id, payload: { by: 'gru', reason: 'the report cannot serve as a completed review' } });
+    if (options.blind === 'invalidated') {
+      r.ledger.appendCustomEvent({
+        kind: BLIND_ACCESS_EVENT, jobId: id,
+        payload: { source: 'operator', session: null, scanned: 1, rule_sha256: 'r', prohibited: [{ index: 0, toolName: 'read', code: 'excluded', path: 'x', excerptSha256: 'e' }] },
+      });
+    }
+  }
   r.ledger.setJobStatus(id, 'working');
   const state = options.state ?? 'delivered';
-  if (state === 'working') return;
+  if (state === 'working') return id;
   if (state === 'binned' || state === 'finished-undelivered') {
     r.ledger.setJobStatus(id, state === 'binned' ? 'binned' : 'done');
-    return;
+    return id;
   }
   r.ledger.setJobStatus(id, 'delivered');
   if (state === 'finished') {
     r.ledger.appendCustomEvent({ kind: 'job.delivered', jobId: id, payload: {} });
     r.ledger.setJobStatus(id, 'done');
   }
+  return id;
 }
 
 /** An implementation job with its lane, the base record the worktree manager
@@ -277,11 +322,14 @@ describe('coverage carry: documentation', () => {
 
     // Asked again, by full ids and with a base_sha: the same answer, nothing new.
     expect(ask(r, w, reviewed, target, reviewed)).toEqual(answer);
-    // The receipt stands for its pair after the lane moves on, and covers only that pair.
+    // The receipt is re-issued only while its pair is tied to the job: with the lane moved on it is not,
+    // and its record stands; back at the target, the same receipt.
     laneHead(repo, 'job-1', commit(repo, { 'src/feature.ts': 'export const feature = 2;\n' }, 'more'));
+    expect(r.service.coverageCarry('job-1', { lastReviewedSha: reviewed, targetSha: target })).toEqual(notCarried('target_not_lane_head'));
+    laneHead(repo, 'job-1', target);
     expect(r.service.coverageCarry('job-1', { lastReviewedSha: reviewed, targetSha: target })).toEqual(answer);
     expect(records(r, COVERAGE_CARRIED_EVENT)).toHaveLength(1);
-    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(0);
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(1);
 
     // The record counts every path and lists at most COVERAGE_CARRIED_PATHS_MAX of them.
     branch(repo, 'many', reviewed);
@@ -302,9 +350,11 @@ describe('coverage carry: documentation', () => {
     const mixed = commit(repo, { 'docs/guide.md': 'corrected\n', 'src/feature.ts': 'export const feature = 2;\n' }, 'docs and source');
     expect(ask(r, w, reviewed, mixed)).toEqual(notCarried('not_documentation'));
     for (const [index, path] of [
-      'roles/lead.md', 'src/README.md', 'prompts/system.md', 'packages/a/docs/guide.md', 'CONTRIBUTING.md',
+      'roles/lead.md', 'src/README.md', 'prompts/system.md', 'packages/a/docs/guide.md',
       'docs/package.json', 'docs/conf.py', 'docs/scripts/build.sh', 'docs/.github/workflows/x.yml', 'docs/requirements.txt', 'docs/logo.svg',
       'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
+      // MDX runs in the docs build; a licence or notice is a legal change.
+      'docs/intro.mdx', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
     ].entries()) {
       await breathe();
       branch(repo, `other-${index}`, reviewed);
@@ -312,8 +362,8 @@ describe('coverage carry: documentation', () => {
     }
     // Every default place carries. README.md exists already, so README and its variants are added beside it.
     branch(repo, 'defaults', reviewed);
-    const prose = ['md', 'mdx', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/deep/a/file.${extension}`);
-    const roots = ['README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE'];
+    const prose = ['md', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/deep/a/file.${extension}`);
+    const roots = ['README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md'];
     const defaults = commit(repo, Object.fromEntries([...prose, ...roots].map((path) => [path, `${path}\n`])));
     expect(ask(r, w, reviewed, defaults)).toMatchObject({ carried: true, class: 'documentation' });
     // A rename is a deletion and an addition, each judged by its own path.
@@ -323,6 +373,30 @@ describe('coverage carry: documentation', () => {
     branch(repo, 'moved-source', reviewed);
     repo.git(['mv', 'src/feature.ts', 'docs/feature.md']);
     expect(ask(r, w, reviewed, commit(repo, {}, 'source renamed into docs'))).toEqual(notCarried('not_documentation'));
+  });
+
+  it('a file named AGENTS.md, CLAUDE.md or CONTRIBUTING.md is never documentation, at any depth and whatever the globs say', async () => {
+    for (const manifest of [undefined, '[review]\ndocs = ["**"]\n']) {
+      const label = manifest === undefined ? 'default' : 'widened';
+      const w = world(manifest === undefined ? {} : { [MANIFEST]: manifest });
+      const { repo, reviewed } = w;
+      const r = rig();
+      await job(r, w);
+      const paths = [
+        'docs/AGENTS.md', 'docs/CLAUDE.md', 'docs/CONTRIBUTING.md', 'docs/deep/agents.md', 'CONTRIBUTING.md',
+        ...(manifest === undefined ? [] : ['AGENTS.md', 'CLAUDE.md', 'src/CLAUDE.md', 'web/Contributing.md']),
+      ];
+      for (const [index, path] of paths.entries()) {
+        await breathe();
+        branch(repo, `instructions-${index}`, reviewed);
+        expect(ask(r, w, reviewed, commit(repo, { [path]: 'instructions\n', 'docs/guide.md': `prose ${index}\n` })), `${label}: ${path}`)
+          .toEqual(notCarried('instruction_file'));
+      }
+      // Beside them, what the globs name still carries (with "**", source too).
+      branch(repo, 'prose', reviewed);
+      const prose = commit(repo, { 'docs/deep/guide.md': 'prose\n', ...(manifest === undefined ? {} : { 'src/notes.ts': 'export {};\n' }) });
+      expect(ask(r, w, reviewed, prose), label).toMatchObject({ carried: true, class: 'documentation' });
+    }
   });
 
   it('only regular, non-executable files are documentation, whatever the globs', async () => {
@@ -670,13 +744,17 @@ describe('coverage carry: tied to the job', () => {
     // `first` was only carried: no lens reviewed it.
     expect(ask(r, w, first, commit(repo, { 'docs/guide.md': 'two\n' }))).toEqual(notCarried('last_not_reviewed'));
 
-    // Each case is its own head with one review job; only the last two count.
+    // Each case is its own head with one review job; only the last three count.
     const cases: readonly (readonly [string, (head: string) => void, boolean])[] = [
       ['still working', (head) => reviewJob(r, 'job-1', head, { state: 'working' }), false],
       ['binned', (head) => reviewJob(r, 'job-1', head, { state: 'binned' }), false],
       ['finished without delivering', (head) => reviewJob(r, 'job-1', head, { state: 'finished-undelivered' }), false],
       ['an investigation, not a review', (head) => reviewJob(r, 'job-1', head, { deliverable: 'investigation' }), false],
       ['another job\'s review', (head) => reviewJob(r, 'other-job', head), false],
+      // A blind review lends coverage only while its blind coverage qualifies.
+      ['a blind review whose coverage was released', (head) => reviewJob(r, 'job-1', head, { blind: 'released' }), false],
+      ['a blind review invalidated by observed access', (head) => reviewJob(r, 'job-1', head, { blind: 'invalidated' }), false],
+      ['a blind review whose coverage qualifies', (head) => reviewJob(r, 'job-1', head, { blind: 'qualifying' }), true],
       ['delivered, then finished', (head) => reviewJob(r, 'job-1', head, { state: 'finished' }), true],
       ['recorded by a short id', (head) => reviewJob(r, 'job-1', head.slice(0, 12)), true],
     ];
@@ -693,6 +771,27 @@ describe('coverage carry: tied to the job', () => {
     const stranger = commit(repo, { 'src/stranger.ts': 'stranger\n' }, 'unrelated');
     const strangerDocs = commit(repo, { 'docs/stranger.md': 'docs\n' }, 'unrelated docs');
     expect(ask(r, w, stranger, strangerDocs)).toEqual(notCarried('last_not_reviewed'));
+  });
+
+  it('a stored receipt is re-issued only while its review still lends coverage and its target is still the lane head', async () => {
+    const w = world();
+    const { repo } = w;
+    const r = rig();
+    await job(r, w, 'job-1', { reviews: [] });
+    const lens = reviewJob(r, 'job-1', w.reviewed);
+    const target = commit(repo, { 'docs/guide.md': 'corrected\n' });
+    const carried = ask(r, w, w.reviewed, target);
+    expect(carried).toMatchObject({ carried: true });
+    const again = (): CoverageCarryAnswer => r.service.coverageCarry('job-1', { lastReviewedSha: w.reviewed, targetSha: target });
+    // The lane moved on to a code head: not carried; back at the target, the same receipt.
+    laneHead(repo, 'job-1', commit(repo, { 'src/feature.ts': 'export const feature = 2;\n' }));
+    expect(again()).toEqual(notCarried('target_not_lane_head'));
+    laneHead(repo, 'job-1', target);
+    expect(again()).toEqual(carried);
+    // Every review of the job binned: the receipt is not re-issued, and its record stands.
+    r.ledger.setJobStatus(lens, 'binned');
+    expect(again()).toEqual(notCarried('last_not_reviewed'));
+    expect(records(r, COVERAGE_CARRIED_EVENT)).toHaveLength(1);
   });
 
   it('only the current head of the lane\'s branch can be carried to', async () => {
@@ -744,8 +843,29 @@ describe('coverage carry: the object store as it is', () => {
     r.ledger.addJob({ id: 'no-repo', repo: 'gone', title: 'gone', briefing: 'x' });
     await r.worktrees.createJobWorktree({ repoPath: temp('gru-644-not-a-repo-'), jobId: 'no-repo' });
     expect(r.service.coverageCarry('no-repo', { lastReviewedSha: reviewed, targetSha: docs })).toEqual(notCarried('repository_unavailable'));
-    expect(records(r, COVERAGE_NOT_CARRIED_EVENT, 'no-repo').map((event) => event.payload)).toEqual([
-      { last_reviewed_sha: reviewed, target_sha: docs, reason: 'repository_unavailable', refusal: `${reviewed}..${docs} repository_unavailable` },
+  });
+
+  it('records a refusal only once both heads resolve: ids that name no commit, or a job with no lane, append nothing', async () => {
+    const w = world();
+    const { repo, reviewed } = w;
+    const r = rig();
+    await job(r, w);
+    await job(r, w, 'no-lane', { lane: false });
+    r.ledger.addJob({ id: 'no-repo', repo: 'gone', title: 'gone', briefing: 'x' });
+    await r.worktrees.createJobWorktree({ repoPath: temp('gru-644-not-a-repo-'), jobId: 'no-repo' });
+    const docs = commit(repo, { 'docs/guide.md': 'corrected\n' });
+    const id = (index: number): string => createHash('sha1').update(`unknown ${index}`).digest('hex');
+    for (let index = 0; index < 25; index += 1) {
+      expect(ask(r, w, id(index), docs)).toEqual(notCarried('last_reviewed_unknown'));
+      expect(ask(r, w, reviewed, id(index + 100))).toEqual(notCarried('target_unknown'));
+      expect(ask(r, w, id(index + 200), docs, undefined, 'no-lane')).toEqual(notCarried('lane_unavailable'));
+      expect(r.service.coverageCarry('no-repo', { lastReviewedSha: id(index + 300), targetSha: docs })).toEqual(notCarried('repository_unavailable'));
+    }
+    for (const jobId of ['job-1', 'no-lane', 'no-repo']) expect(records(r, COVERAGE_NOT_CARRIED_EVENT, jobId), jobId).toHaveLength(0);
+    // Once both resolve, a refusal is recorded.
+    expect(ask(r, w, reviewed, reviewed)).toEqual(notCarried('same_head'));
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT).map((event) => event.payload)).toEqual([
+      { last_reviewed_sha: reviewed, target_sha: reviewed, reason: 'same_head', refusal: `${reviewed}..${reviewed} same_head` },
     ]);
   });
 
@@ -755,15 +875,109 @@ describe('coverage carry: the object store as it is', () => {
     const r = rig();
     await job(r, w);
     const source = commit(repo, { 'src/feature.ts': 'export const feature = 2;\n' });
-    for (let attempt = 0; attempt < 3; attempt += 1) expect(ask(r, w, reviewed.slice(0, 12), source)).toEqual(notCarried('not_documentation'));
+    // Spelled differently each time, so that none is answered from memory.
+    for (const length of [12, 20, 40]) expect(ask(r, w, reviewed.slice(0, length), source)).toEqual(notCarried('not_documentation'));
     expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(1);
     // Another reason for the same pair is news; both again, in any order, are not.
     expect(ask(r, w, reviewed, source, reviewed)).toEqual(notCarried('base_not_on_base_branch'));
-    expect(ask(r, w, reviewed, source)).toEqual(notCarried('not_documentation'));
-    expect(ask(r, w, reviewed, source, reviewed)).toEqual(notCarried('base_not_on_base_branch'));
+    expect(ask(r, w, reviewed.slice(0, 16), source)).toEqual(notCarried('not_documentation'));
+    expect(ask(r, w, reviewed.slice(0, 16), source, reviewed)).toEqual(notCarried('base_not_on_base_branch'));
     expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(2);
     expect(ask(r, w, reviewed, commit(repo, { 'src/feature.ts': 'export const feature = 3;\n' }))).toEqual(notCarried('not_documentation'));
     expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(3);
+  });
+
+  it('an identical refused question is refused again from memory, with no git call and no ledger read, until the lane branch moves or the memory expires', async () => {
+    const w = world();
+    const { repo, reviewed } = w;
+    const r = rig();
+    await job(r, w);
+    const source = commit(repo, { 'src/feature.ts': 'export const feature = 2;\n' });
+    laneHead(repo, 'job-1', source);
+    let clock = 0;
+    const memory = new CoverageCarryMemory({ now: () => clock });
+    const reads: string[] = [];
+    const ledger = new Proxy(r.ledger, {
+      get(target, property, receiver) {
+        const value: unknown = Reflect.get(target, property, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]): unknown => {
+          reads.push(String(property));
+          return (value as (...parameters: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    });
+    const lanes = r.worktrees.listWorktrees({ jobId: 'job-1' });
+    const question = (last = reviewed, target = source): CoverageCarryAnswer =>
+      carryReviewCoverage(ledger, lanes, 'job-1', { lastReviewedSha: last, targetSha: target }, { memory });
+    const counted = (run: () => CoverageCarryAnswer): { readonly answer: CoverageCarryAnswer; readonly git: number; readonly ledger: readonly string[] } => {
+      const shim = installGitShim('');
+      reads.length = 0;
+      try {
+        const answer = run();
+        return { answer, git: shim.calls().length, ledger: [...reads] };
+      } finally {
+        shim.restore();
+      }
+    };
+    const first = counted(() => question());
+    expect(first.answer).toEqual(notCarried('not_documentation'));
+    expect(first.git).toBeGreaterThan(0);
+    // Only the job lookup every request makes.
+    expect(counted(() => question())).toEqual({ answer: notCarried('not_documentation'), git: 0, ledger: ['getJob'] });
+    // The lane branch moved and came back: asked in full once, then remembered again.
+    laneHead(repo, 'job-1', reviewed);
+    expect(counted(() => question()).answer).toEqual(notCarried('target_not_lane_head'));
+    laneHead(repo, 'job-1', source);
+    expect(counted(() => question()).git).toBeGreaterThan(0);
+    expect(counted(() => question()).git).toBe(0);
+    // Past its time, asked in full.
+    clock += COVERAGE_MEMO_TTL_MS + 1;
+    expect(counted(() => question()).git).toBeGreaterThan(0);
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(2);
+    // A head no review delivered on is asked again, since a delivery lifts that refusal; a carried answer is never remembered.
+    const docs = commit(repo, { 'docs/guide.md': 'corrected\n' });
+    const later = commit(repo, { 'docs/guide.md': 'corrected again\n' });
+    laneHead(repo, 'job-1', later);
+    expect(question(docs, later)).toEqual(notCarried('last_not_reviewed'));
+    reviewJob(r, 'job-1', docs);
+    expect(question(docs, later)).toMatchObject({ carried: true });
+    expect(counted(() => question(docs, later)).git).toBeGreaterThan(0);
+  });
+
+  it('after a question that ran longer than a second, the job\'s next questions for a minute are refused before any git call', async () => {
+    expect([COVERAGE_SLOW_ASK_MS, COVERAGE_COOL_DOWN_MS]).toEqual([1_000, 60_000]);
+    const w = world();
+    const { repo, reviewed } = w;
+    const r = rig();
+    await job(r, w);
+    await job(r, w, 'job-2');
+    const target = commit(repo, { 'docs/guide.md': 'corrected\n' });
+    laneHead(repo, 'job-1', target);
+    laneHead(repo, 'job-2', target);
+    // Each reading of the clock moves it on by `step`. A carried question reads it 15 to 60 times (each git
+    // call, each record and each glob match checks the deadline): longer than a second, within the 5 s deadline.
+    let clock = 0;
+    let step = 80;
+    const memory = new CoverageCarryMemory({ now: () => (clock += step) });
+    const question = (jobId = 'job-1'): CoverageCarryAnswer =>
+      carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId }), jobId, { lastReviewedSha: reviewed, targetSha: target }, { memory });
+    const carried = question();
+    expect(carried).toMatchObject({ carried: true });
+    step = 0;
+    clock += 10_000;
+    const shim = installGitShim('');
+    try {
+      expect(question()).toEqual(notCarried('cooling_down'));
+      expect(shim.calls()).toEqual([]);
+    } finally {
+      shim.restore();
+    }
+    // Another job is not held back, and nothing was recorded for the refusal.
+    expect(question('job-2')).toMatchObject({ carried: true });
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(0);
+    clock += COVERAGE_COOL_DOWN_MS;
+    expect(question()).toEqual(carried);
   });
 
   it('reads the commits as they are: git replace refs and grafts change nothing', async () => {
@@ -805,7 +1019,8 @@ describe('coverage carry: the object store as it is', () => {
     // A shallow file cuts the side commit's parents: the newer base is no longer in the target's history.
     writeFileSync(join(repo.path, '.git', 'shallow'), `${side}\n`);
     expect(repo.git(['merge-base', target, 'refs/remotes/origin/main'])).toBe(older);
-    expect(ask(r, w, reviewed, target, older)).toEqual(notCarried('shallow_repository'));
+    // Spelled differently, so that the refusal above is not answered from memory.
+    expect(ask(r, w, reviewed, target, older.slice(0, 12))).toEqual(notCarried('shallow_repository'));
   });
 
   it('the service\'s repository-routing variables never reach its git reads', async () => {
@@ -877,6 +1092,49 @@ describe('coverage carry: the object store as it is', () => {
     expect(asked(30_000)).toMatchObject({ carried: true });
   });
 
+  it('the deadline also cuts off the matching of paths against the globs', async () => {
+    const w = world({ [MANIFEST]: SLOW_GLOBS_MANIFEST });
+    const r = rig();
+    await job(r, w);
+    // 200 paths that only the last of 64 globs matches, each with a long segment the other 63 crawl over.
+    const paths = Array.from({ length: 200 }, (_unused, index) => `docs/${String(index).padStart(4, '0')}${'a'.repeat(3_900)}.md`);
+    const target = commitPaths(w.repo, w.reviewed, paths);
+    laneHead(w.repo, 'job-1', target);
+    const started = Date.now();
+    expect(carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId: 'job-1' }), 'job-1', { lastReviewedSha: w.reviewed, targetSha: target }, { deadlineMs: 1_500 }))
+      .toEqual(notCarried('deadline_exceeded'));
+    expect(Date.now() - started).toBeLessThan(6_000);
+  });
+
+  it('refuses a changed path longer than 4096 bytes before any glob sees it', async () => {
+    const w = world({ [MANIFEST]: SLOW_GLOBS_MANIFEST });
+    const r = rig();
+    await job(r, w);
+    // One path whose matching alone would run past the deadline.
+    const long = commitPaths(w.repo, w.reviewed, [`docs/${'a'.repeat(100_000)}.md`]);
+    const started = Date.now();
+    expect(ask(r, w, w.reviewed, long)).toEqual(notCarried('path_too_long'));
+    expect(Date.now() - started).toBeLessThan(2_000);
+    // Exactly at the bound, and under the default globs, a path is matched and carries.
+    const plain = world();
+    const r2 = rig();
+    await job(r2, plain);
+    const atBound = `docs/${'a'.repeat(COVERAGE_PATH_MAX_BYTES - 'docs/'.length - '.md'.length)}.md`;
+    expect(Buffer.byteLength(atBound)).toBe(COVERAGE_PATH_MAX_BYTES);
+    expect(ask(r2, plain, plain.reviewed, commitPaths(plain.repo, plain.reviewed, [atBound]))).toMatchObject({ carried: true, class: 'documentation' });
+    expect(ask(r2, plain, plain.reviewed, commitPaths(plain.repo, plain.reviewed, [`${atBound.slice(0, -3)}a.md`]))).toEqual(notCarried('path_too_long'));
+  });
+
+  it('a diff larger than its read, even of fewer than 500 paths, is too large and never parsed', async () => {
+    const w = world();
+    const r = rig();
+    await job(r, w);
+    // 450 paths of 10,000 bytes: about 4.5 MB of records, more than one read holds.
+    const paths = Array.from({ length: 450 }, (_unused, index) => `docs/${String(index).padStart(4, '0')}${'a'.repeat(9_990)}.md`);
+    expect(paths.reduce((total, path) => total + Buffer.byteLength(path), 0)).toBeGreaterThan(COVERAGE_GIT_OUTPUT_MAX_BYTES);
+    expect(ask(r, w, w.reviewed, commitPaths(w.repo, w.reviewed, paths))).toEqual(notCarried('delta_too_large'));
+  });
+
   it('a repository\'s submodule ignore settings never hide a moved submodule', async () => {
     const w = world();
     const { repo, base } = w;
@@ -913,6 +1171,14 @@ describe('coverage carry: the object store as it is', () => {
     ] as const) {
       expect(parseCoverageDiff(bytes), label).toBeNull();
     }
+    // The question's deadline is checked before each record.
+    let checks = 0;
+    const deadline = (): void => {
+      checks += 1;
+      if (checks === 2) throw new Error('past the deadline');
+    };
+    expect(() => parseCoverageDiff(raw(entry('M', 'a') + entry('M', 'b') + entry('M', 'c')), deadline)).toThrow('past the deadline');
+    expect(checks).toBe(2);
   });
 });
 
