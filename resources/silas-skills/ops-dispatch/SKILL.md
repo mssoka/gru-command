@@ -106,10 +106,12 @@ re-mark historical work; a changed decision needs a NEW request id.
 **The autopilot executes the unambiguous families in code** (issue #243):
 before you are woken, Silas's deterministic pass reads the same digest and
 runs `verdict-rung-directive`, `verdict-rung-rebrief`,
-`verification-repair`, `pr-conflict-rebase`, `clean-abort-service-restart`,
-`sweep-ack`, `delivered-pr-register` and `pr-review-trigger` directly. You
-are woken for the rows it could not resolve — every refusal listed below
-leaves its row to you, and `verdict-rung-escalate` is yours by design.
+`pr-conflict-rebase`, `clean-abort-service-restart`, `sweep-ack`,
+`delivered-pr-register` and `pr-review-trigger` directly. You are woken for
+the rows it could not resolve — every refusal listed below leaves its row to
+you, and `verdict-rung-escalate` is yours by design. `verification-repair`
+ships off: unless the owner turned it on, the pass makes no call for a
+`verificationFailures` row, and the row is yours.
 A family the owner set to `dry-run` makes no call: it records a
 `silas.autopilot-decision` event naming the action it would take, and the
 row is still yours to act on. Act normally on a family in `dry-run`.

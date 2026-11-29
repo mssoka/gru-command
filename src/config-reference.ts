@@ -13,9 +13,11 @@ import {
   PI_THINKING_LEVELS,
   ROLES,
   RUNTIME_IDS,
+  SILAS_AUTOPILOT_BUILT_IN_MODES,
   tomlString,
   type GruCommandConfig,
   type Role,
+  type SilasAutopilotRuleMode,
   type RuntimeId,
 } from './config.js';
 
@@ -627,8 +629,8 @@ export function renderReferenceConfig(
     '[silas.autopilot]',
     '# Routine ops steps run in code before Silas is woken, so they cost no model turn',
     '# (issue #243): arming and re-arming reviews, fix directives and re-briefs,',
-    '# verification repairs, PR conflict integration, registering a delivered PR,',
-    '# and releasing a finished lane (at most three a pass). It is on by default.',
+    '# PR conflict integration, registering a delivered PR, and releasing a finished',
+    '# lane (at most three a pass). It is on by default.',
     '# `enabled = false` turns all of it off.',
     '# A rule can be set to "off" or "dry-run" under [silas.autopilot.rules].',
     '# A step that did not finish is not repeated on every pass: a paused release',
@@ -639,7 +641,8 @@ export function renderReferenceConfig(
     '# `default_mode = "enforce"` to turn it on.',
     `enabled = ${preserved?.silas.autopilot.enabled ?? true}`,
     '# Issue #443: the mode of every rule without its own entry below, including',
-    '# rules added by later releases.',
+    '# rules added by later releases. One rule is the exception: verification-repair',
+    '# stays off, whatever this says, until its own entry turns it on.',
     `default_mode = ${tomlString(preserved?.silas.autopilot.defaultMode ?? 'enforce')}`,
     '',
     '[silas.autopilot.rules]',
@@ -649,7 +652,13 @@ export function renderReferenceConfig(
     '# Rules: clean-abort-service-restart, verdict-rung-directive,',
     '# verdict-rung-rebrief, verification-repair, pr-conflict-rebase, sweep-ack,',
     '# delivered-pr-register, pr-review-trigger.',
-    ...Object.entries(preserved?.silas.autopilot.rules ?? {})
+    '# verification-repair is off unless you turn it on: it sends a repair directive',
+    '# for every failed verification run, including runs that fail on purpose, so',
+    '# it stays off until it can tell them apart.',
+    ...Object.entries<SilasAutopilotRuleMode>({
+      ...(SILAS_AUTOPILOT_BUILT_IN_MODES as Record<string, SilasAutopilotRuleMode>),
+      ...preserved?.silas.autopilot.rules,
+    })
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([ruleId, mode]) => `${ruleId} = ${tomlString(mode)}`),
     '',

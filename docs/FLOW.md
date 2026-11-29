@@ -986,18 +986,22 @@ the judgment; the dispatch surface is the mechanical hand.
   already handled the rows the event raised, and LLM Silas wakes only when
   rows remain that need judgment.
 - **The autopilot runs first, on by default** (issue #243; owner ruling
-  2026-11-29). The pass at the top of every trigger runs eight rule families
-  in code (`src/dispatch/silas-autopilot.ts`) over the same digest: the fix
-  directive and re-brief rungs, verification repair, PR conflict
-  integration, delivered-PR registration, the review trigger, the
-  clean-abort re-arm and the release of finished lanes (`sweep-ack`).
-  Escalation stays Silas's. The wake digest is computed after the pass, so a
-  row the code handled costs no model turn. It ships ON and enforcing, as an
-  opt-out: `[silas.autopilot] enabled = false` turns all of it off, and a
-  family can be set to `"off"` or `"dry-run"` under
-  `[silas.autopilot.rules]` (an explicit value always wins, and a
-  per-family entry beats `default_mode`). It runs in Silas's pass, so
-  `[silas] enabled = false` stops it too. **Existing installs:**
+  2026-11-29). The pass at the top of every trigger runs rule families in
+  code (`src/dispatch/silas-autopilot.ts`) over the same digest. Seven ship
+  on: the fix directive and re-brief rungs, PR conflict integration,
+  delivered-PR registration, the review trigger, the clean-abort re-arm and
+  the release of finished lanes (`sweep-ack`). Escalation stays Silas's. The
+  wake digest is computed after the pass, so a row the code handled costs no
+  model turn. It ships ON and enforcing, as an opt-out: `[silas.autopilot]
+  enabled = false` turns all of it off, and a family can be set to `"off"` or
+  `"dry-run"` under `[silas.autopilot.rules]` (an explicit value always
+  wins, and a per-family entry beats `default_mode`). The eighth family,
+  `verification-repair`, **ships off**: the digest raises a row for every
+  failed verification run, runs that fail on purpose included, and nothing on
+  the row says which is which, so each `verificationFailures` row stays with
+  Silas. Only its own entry changes that, not `default_mode`. The autopilot
+  runs in Silas's pass, so `[silas] enabled = false` stops it too.
+  **Existing installs:**
   `install.sh --update` never rewrites `config.toml`, and generated configs
   carry `enabled = false` and `default_mode = "dry-run"` explicitly; to opt
   in after an update, set `enabled = true` and `default_mode = "enforce"` in

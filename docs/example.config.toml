@@ -183,8 +183,13 @@ escalate_at = 4                   # …before escalation to the chief (always be
 # enabled = false or default_mode = "dry-run", set the two lines below to opt in.
 enabled = true                    # false turns all of it off
 default_mode = "enforce"          # every rule without its own entry; "dry-run" records only, "off" nothing
-# [silas.autopilot.rules]         # per rule, e.g. one opt-out:
-# sweep-ack = "off"
+
+[silas.autopilot.rules]           # per rule: "off", "dry-run" or "enforce"
+# Off unless you turn it on, whatever default_mode says: it sends a repair
+# directive for every failed verification run, including runs that fail on
+# purpose, so it stays off until it can tell them apart.
+verification-repair = "off"
+# sweep-ack = "off"               # e.g. one opt-out
 
 [concurrency]
 max_workers = 4                 # service-wide resident workers, including idle sessions (<= 128)

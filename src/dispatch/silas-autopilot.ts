@@ -20,7 +20,8 @@
  *  - `enabled` is the master switch, true unless the config says false. When
  *    it is false nothing is recorded and nothing is called.
  *  - every family's mode is its own `[silas.autopilot.rules]` entry, else
- *    the owner-wide `default_mode` (default `enforce`, issue #443). `dry-run`
+ *    its built-in mode (only `verification-repair` has one: `off`), else the
+ *    owner-wide `default_mode` (default `enforce`, issue #443). `dry-run`
  *    records a `silas.autopilot-decision` event naming the call it WOULD
  *    make, and no call is made. `enforce` performs exactly one call. `off`
  *    does neither.
@@ -42,7 +43,7 @@
  *  - `verdict-rung-escalate` is not an autopilot family at all.
  */
 import { createHash } from 'node:crypto';
-import type { SilasAutopilotConfig, SilasAutopilotRuleMode } from '../config.js';
+import { SILAS_AUTOPILOT_BUILT_IN_MODES, type SilasAutopilotConfig, type SilasAutopilotRuleMode } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import { BRANCH_STATE_EVENT } from './github-poll.js';
@@ -175,14 +176,15 @@ export type AutopilotLedger = Pick<
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
 /** One family's resolved setting for this pass: an explicit per-family
- * entry wins, then the owner-wide `default_mode`, which is `enforce` unless
- * the config says otherwise (issue #443). The kill switch is enforced by the
- * caller, not here. */
+ * entry wins, then the family's built-in mode if it has one
+ * ({@link SILAS_AUTOPILOT_BUILT_IN_MODES}), then the owner-wide
+ * `default_mode`, which is `enforce` unless the config says otherwise (issue
+ * #443). The kill switch is enforced by the caller, not here. */
 export function autopilotRuleMode(
   config: SilasAutopilotConfig,
   ruleId: SilasAutopilotRuleId,
 ): SilasAutopilotRuleMode {
-  return config.rules[ruleId] ?? config.defaultMode;
+  return config.rules[ruleId] ?? SILAS_AUTOPILOT_BUILT_IN_MODES[ruleId] ?? config.defaultMode;
 }
 
 /** True while the job's lane is paused and the owner has not answered the
@@ -204,12 +206,23 @@ function jobNewsMark(ledger: AutopilotLedger, jobId: string): number {
   return ledger.listJobEventsByKinds(jobId, ANSWER_KINDS, { limit: 1 })[0]?.seq ?? 0;
 }
 
+/** The digest row a call answers. A family has one row a job, except
+ * verification repair, which has one for each failed scope. */
+export interface AutopilotRowKey {
+  readonly ruleId: SilasAutopilotRuleId;
+  readonly jobId: string;
+  readonly scope?: string;
+}
+
+const rowId = (row: AutopilotRowKey): string => JSON.stringify([row.ruleId, row.jobId, row.scope ?? '']);
+
 /** Calls that did not finish their work (one that threw, or a review that
  * was deferred), so the same call is not made again on every pass: the disk
  * budget's rule (#427). It is made again once the job has news
  * ({@link ANSWER_KINDS}) or {@link RELEASE_RETRY_MS} later. A different call
- * for the same family and job is not held. Kept in memory, so a restart
- * tries once more. */
+ * for the same row is not held. A row's entry is dropped when a call for it
+ * finishes without being deferred, or when its wait is found to be over. Kept
+ * in memory, so a restart tries once more. */
 export class RefusedCalls {
   private readonly refused = new Map<string, { readonly call: string; readonly mark: number; readonly at: number }>();
   readonly now: () => number;
@@ -218,15 +231,22 @@ export class RefusedCalls {
     this.now = now;
   }
 
-  remember(ledger: AutopilotLedger, ruleId: SilasAutopilotRuleId, jobId: string, call: string): void {
-    this.refused.set(`${ruleId} ${jobId}`, { call, mark: jobNewsMark(ledger, jobId), at: this.now() });
+  remember(ledger: AutopilotLedger, row: AutopilotRowKey, call: string): void {
+    this.refused.set(rowId(row), { call, mark: jobNewsMark(ledger, row.jobId), at: this.now() });
+  }
+
+  finished(row: AutopilotRowKey): void {
+    this.refused.delete(rowId(row));
   }
 
   /** Why this call still waits, or null when it may be made. */
-  waiting(ledger: AutopilotLedger, ruleId: SilasAutopilotRuleId, jobId: string, call: string): string | null {
-    const refusal = this.refused.get(`${ruleId} ${jobId}`);
+  waiting(ledger: AutopilotLedger, row: AutopilotRowKey, call: string): string | null {
+    const refusal = this.refused.get(rowId(row));
     if (refusal === undefined || refusal.call !== call) return null;
-    if (jobNewsMark(ledger, jobId) !== refusal.mark || this.now() - refusal.at >= RELEASE_RETRY_MS) return null;
+    if (jobNewsMark(ledger, row.jobId) !== refusal.mark || this.now() - refusal.at >= RELEASE_RETRY_MS) {
+      this.finished(row);
+      return null;
+    }
     return `this call did not finish at ${new Date(refusal.at).toISOString()} — made again once the job has news, or after an hour`;
   }
 }
@@ -989,7 +1009,8 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
    * A, A, B, A records A, B, A. The pass's `decisions` count still counts
    * every decision this pass made, recorded or not, and an enforce-mode
    * call still runs each pass (calls carry their own idempotent receipts). */
-  const decide = async (ruleId: SilasAutopilotRuleId, jobId: string, call: AutopilotCall): Promise<void> => {
+  const decide = async (row: AutopilotRowKey, call: AutopilotCall): Promise<void> => {
+    const { ruleId, jobId } = row;
     const rule = counts[ruleId]!;
     rule.decisions += 1;
     const fingerprint = callFingerprint(ruleId, call);
@@ -1014,12 +1035,13 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     try {
       const outcome = await performCall(ruleId, jobId, call, input.ops);
       rule.enforced += 1;
-      if (outcome === 'deferred') refusedCalls.remember(input.ledger, ruleId, jobId, fingerprint);
+      if (outcome === 'deferred') refusedCalls.remember(input.ledger, row, fingerprint);
+      else refusedCalls.finished(row);
     } catch (error) {
       // A refused or failed call is not a receipt: the row stays for LLM
       // Silas, and the pass reports the failure honestly.
       rule.failures += 1;
-      refusedCalls.remember(input.ledger, ruleId, jobId, fingerprint);
+      refusedCalls.remember(input.ledger, row, fingerprint);
       log('warn', 'silas autopilot action failed — the row stays for LLM Silas', {
         rule: ruleId,
         job: jobId,
@@ -1032,7 +1054,9 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     ruleId: SilasAutopilotRuleId,
     jobId: string,
     settle: () => Verdict | Promise<Verdict>,
+    scope?: string,
   ): Promise<void> => {
+    const row: AutopilotRowKey = { ruleId, jobId, ...(scope === undefined ? {} : { scope }) };
     const rule = counts[ruleId]!;
     // `off` means the family does not run at all: no decision, no refusal
     // count, no log, and NO planner side effect (the delivered-pr-register
@@ -1054,14 +1078,14 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     if (rule.mode === 'enforce') {
       // A wait is a refusal: nothing is recorded or called, and the pass is
       // not failed by it.
-      const waiting = refusedCalls.waiting(input.ledger, ruleId, jobId, callFingerprint(ruleId, resolved.call)) ??
+      const waiting = refusedCalls.waiting(input.ledger, row, callFingerprint(ruleId, resolved.call)) ??
         waitAfterFailedRequest(input.ledger, ruleId, jobId, resolved.call, refusedCalls.now());
       if (waiting !== null) {
         decline(ruleId, jobId, waiting);
         return;
       }
     }
-    await decide(ruleId, jobId, resolved.call);
+    await decide(row, resolved.call);
   };
 
   const digest = input.digest;
@@ -1082,7 +1106,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }
   }
   for (const row of digest.verificationFailures) {
-    await plan('verification-repair', row.jobId, () => planVerificationRepair(row, input.ledger));
+    await plan('verification-repair', row.jobId, () => planVerificationRepair(row, input.ledger), row.scope ?? '');
   }
   for (const row of digest.conflictingPrs) {
     await plan('pr-conflict-rebase', row.jobId, () => planConflictRebase(row, input.ledger));

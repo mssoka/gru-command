@@ -381,11 +381,14 @@ describe('autopilot mode resolution (kill switch + per-family modes)', () => {
     expect(autopilotRuleMode(enabled({ 'sweep-ack': 'off' }, 'enforce'), 'sweep-ack')).toBe('off');
   });
 
-  it('applies default_mode to every family when no rules are configured', () => {
-    for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
+  it('applies default_mode to the seven families without a built-in mode when no rules are configured', () => {
+    const followers = SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => ruleId !== 'verification-repair');
+    expect(followers).toHaveLength(7);
+    for (const ruleId of followers) {
       expect(autopilotRuleMode(enabled({}, 'enforce'), ruleId)).toBe('enforce');
       expect(autopilotRuleMode(enabled({}, 'off'), ruleId)).toBe('off');
     }
+    expect(autopilotRuleMode(enabled({}, 'enforce'), 'verification-repair')).toBe('off');
   });
 
   it('a disabled autopilot records nothing and calls nothing', async () => {
@@ -3758,46 +3761,87 @@ describe('sweep-ack leaves a release it cannot finish alone (#643)', () => {
 
 describe('the autopilot ships on and enforcing, as an opt-out (#643)', () => {
   const passOnce = (hook: ReturnType<typeof createSilasAutopilotHook>) => hook({ trigger: 'sweep', wakeInFlight: false });
-  const enforceAll = enabled({}, 'enforce');
+  /** All eight enforcing: verification repair ships off, so it needs its entry. */
+  const enforceAll = enabled({ 'verification-repair': 'enforce' }, 'enforce');
   const count = (ledger: LedgerApi, kind: string): number =>
     ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === kind).length;
 
-  /** What a config file with this text loads, then one pass over a finished
-   * lane and a failed verification under it. */
-  const passUnder = async (toml: string) => {
+  /** What a config file with this text loads. */
+  const autopilotUnder = (toml: string): SilasAutopilotConfig => {
     const home = mkdtempSync(join(tmpdir(), 'autopilot-defaults-'));
     dirs.push(home);
     writeFileSync(join(home, 'config.toml'), toml, 'utf-8');
-    const ledger = new FakeLedger().job('job-release', 'done').job('job-verify', 'delivered');
+    return loadConfig({ GRU_COMMAND_HOME: home }, home).silas.autopilot;
+  };
+  /** One pass, under the config this text loads, over a finished lane, a
+   * conflicting PR and a failed verification. */
+  const passUnder = async (toml: string) => {
+    const ledger = new FakeLedger()
+      .job('job-release', 'done').job('job-conflict', 'delivered').job('job-verify', 'delivered');
     const { ops, calls } = fakeOps();
     await passOnce(createSilasAutopilotHook({
-      ledger: ledger.port, config: loadConfig({ GRU_COMMAND_HOME: home }, home).silas.autopilot, ops,
-      digest: async () => digest({ releaseEligible: [releaseRow()], verificationFailures: [verificationRow()] }),
+      ledger: ledger.port, config: autopilotUnder(toml), ops,
+      digest: async () => digest({
+        releaseEligible: [releaseRow()], conflictingPrs: [conflictRow()], verificationFailures: [verificationRow()],
+      }),
     }));
     return {
       called: calls.map((call) => call.method).sort(),
       recorded: ledger.decisions().map((event) => `${String(event.payload['rule_id'])}:${String(event.payload['mode'])}`).sort(),
     };
   };
-  const bothEnforced = {
+  /** What the three rows get when no entry names a family: the failed
+   * verification is neither recorded nor called. */
+  const byDefault = {
     called: ['releaseLane', 'sendDirective'],
-    recorded: ['sweep-ack:enforce', 'verification-repair:enforce'],
+    recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce'],
   };
 
-  it('an explicit enabled = false runs nothing, where an empty table runs every family', async () => {
-    expect(await passUnder('[silas.autopilot]\n')).toEqual(bothEnforced);
+  it('an explicit enabled = false runs nothing, where an empty table enforces what ships on', async () => {
+    expect(await passUnder('[silas.autopilot]\n')).toEqual(byDefault);
     expect(await passUnder('[silas.autopilot]\nenabled = false\n')).toEqual({ called: [], recorded: [] });
   });
 
   it('an explicit default_mode = "dry-run" records each decision and performs nothing', async () => {
     expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n')).toEqual({
-      called: [], recorded: ['sweep-ack:dry-run', 'verification-repair:dry-run'],
+      called: [], recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run'],
     });
   });
 
-  it('a per-family "off" beats the default mode and leaves every other family enforcing', async () => {
+  it('a per-family "off" beats the default mode and leaves every other family as it was', async () => {
     expect(await passUnder('[silas.autopilot.rules]\nsweep-ack = "off"\n')).toEqual({
-      called: ['sendDirective'], recorded: ['verification-repair:enforce'],
+      called: ['sendDirective'], recorded: ['pr-conflict-rebase:enforce'],
+    });
+  });
+
+  it('with no table seven families enforce and verification repair neither records nor calls, even under an explicit default_mode = "enforce"', async () => {
+    const seven = Object.fromEntries(SILAS_AUTOPILOT_RULE_IDS.map(
+      (ruleId) => [ruleId, ruleId === 'verification-repair' ? 'off' : 'enforce'],
+    ));
+    expect(Object.values(seven).filter((mode) => mode === 'enforce')).toHaveLength(7);
+    for (const toml of ['', '[silas.autopilot]\ndefault_mode = "enforce"\n']) {
+      const config = autopilotUnder(toml);
+      expect(Object.fromEntries(SILAS_AUTOPILOT_RULE_IDS.map((ruleId) => [ruleId, autopilotRuleMode(config, ruleId)])))
+        .toEqual(seven);
+      expect(await passUnder(toml)).toEqual(byDefault);
+    }
+  });
+
+  it('verification repair runs only as its own entry says: "enforce" calls it, "dry-run" records it and calls nothing', async () => {
+    expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n')).toEqual({
+      called: [], recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run'],
+    });
+    expect(await passUnder('[silas.autopilot.rules]\nverification-repair = "enforce"\n')).toEqual({
+      called: ['releaseLane', 'sendDirective', 'sendDirective'],
+      recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce', 'verification-repair:enforce'],
+    });
+    expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n[silas.autopilot.rules]\nverification-repair = "enforce"\n')).toEqual({
+      called: ['sendDirective'],
+      recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run', 'verification-repair:enforce'],
+    });
+    expect(await passUnder('[silas.autopilot.rules]\nverification-repair = "dry-run"\n')).toEqual({
+      called: ['releaseLane', 'sendDirective'],
+      recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce', 'verification-repair:dry-run'],
     });
   });
 
@@ -3924,6 +3968,47 @@ describe('the autopilot ships on and enforcing, as an opt-out (#643)', () => {
       expect({ family: family.ruleId, ...await threePasses(family.stuck) })
         .toEqual({ family: family.ruleId, decisions: 1, ...family.stuckOwes });
     }
+  });
+
+  it('two failed scopes of one job wait separately: neither is sent again on the next passes', async () => {
+    const ledger = new FakeLedger().job('job-verify', 'delivered');
+    const { ops, calls } = fakeOps({
+      sendDirective: async () => {
+        throw new Error('a live review owns this lane');
+      },
+    });
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enabled({ 'verification-repair': 'enforce' }), ops,
+      digest: async () => digest({
+        verificationFailures: [verificationRow({ scope: 'unit', runId: 'run-1' }), verificationRow({ scope: 'lint', runId: 'run-2' })],
+      }),
+    });
+    for (let pass = 0; pass < 3; pass += 1) await passOnce(hook);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a call that finishes leaves nothing waiting for its row', async () => {
+    const ledger = new FakeLedger().job('job-verify', 'delivered');
+    let fails = true;
+    const { ops, calls } = fakeOps({
+      sendDirective: async () => {
+        if (fails) throw new Error('a live review owns this lane');
+      },
+    });
+    let runId = 'run-9';
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enabled({ 'verification-repair': 'enforce' }), ops,
+      digest: async () => digest({ verificationFailures: [verificationRow({ runId })] }),
+    });
+    await passOnce(hook);
+    runId = 'run-10';
+    fails = false;
+    await passOnce(hook);
+    expect(calls).toHaveLength(2);
+    // The earlier call is not remembered once its row's call has finished.
+    runId = 'run-9';
+    await passOnce(hook);
+    expect(calls).toHaveLength(3);
   });
 
   it('a call that threw does not hold back a different call for the same job', async () => {

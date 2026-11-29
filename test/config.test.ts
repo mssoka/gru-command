@@ -15,6 +15,8 @@ import {
 
 import { GruAwareness } from '../src/chat/awareness.js';
 import { ADMISSION_REMOTE_PROBE_TIMEOUT_MS } from '../src/dispatch/perkins-review/admission.js';
+import { autopilotRuleMode } from '../src/dispatch/silas-autopilot.js';
+import { SILAS_AUTOPILOT_RULE_IDS } from '../src/dispatch/silas-rules.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 
@@ -1077,13 +1079,16 @@ describe('dispatch config (E8)', () => {
     }
   });
 
-  it('with no [silas.autopilot] table the autopilot is on and every family enforces', () => {
+  it('with no [silas.autopilot] table the autopilot is on: seven families enforce and verification repair is off', () => {
     const home = tmpHome();
-    expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').silas.autopilot).toEqual({
+    const loaded = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').silas.autopilot;
+    expect(loaded).toEqual({
       enabled: true,
       defaultMode: 'enforce',
       rules: {},
     });
+    expect(SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => autopilotRuleMode(loaded, ruleId) === 'enforce')).toHaveLength(7);
+    expect(autopilotRuleMode(loaded, 'verification-repair')).toBe('off');
   });
 
   it('a [silas.autopilot] table with neither key loads the same, and each explicit value wins', () => {
