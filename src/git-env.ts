@@ -19,3 +19,63 @@ export function repositoryGitEnv(cLocale: boolean): NodeJS.ProcessEnv {
   for (const name of GIT_ROUTING_ENV) delete env[name];
   return cLocale ? { ...env, LC_ALL: 'C' } : env;
 }
+
+/** Configuration a reviewer-facing `git diff` reads that can hide or rewrite
+ * an entry, pinned to git's own default. A `-c` value outranks every config
+ * file (system, global, repository, worktree) and GIT_CONFIG_* parameters:
+ * - core.bigFileThreshold: above it git prints "Binary files differ";
+ * - core.quotePath, core.abbrev: how header paths and `index` ids are written;
+ * - diff.suppressBlankEmpty: whether a blank context line keeps its space. */
+const REVIEW_DIFF_CONFIG = [
+  '-c', 'core.bigFileThreshold=512m',
+  '-c', 'core.quotePath=true',
+  '-c', 'core.abbrev=auto',
+  '-c', 'diff.suppressBlankEmpty=false',
+] as const;
+
+/** `git diff` options that override, with git's default value, a setting from
+ * configuration, `.gitattributes` or `.gitmodules`:
+ * - --ignore-submodules=none: `diff.ignoreSubmodules`, `submodule.<name>.ignore`
+ *   in config or in a tracked `.gitmodules`; either drops a moved pointer;
+ * - --submodule=short: `diff.submodule` (a log or inline diff in its place);
+ * - --no-ext-diff, --no-textconv: an external diff or a text conversion
+ *   (`diff.external`, GIT_EXTERNAL_DIFF, `diff.<driver>.command|textconv`
+ *   selected by an attribute) in place of the committed bytes;
+ * - -O/dev/null: `diff.orderFile` (git's documented way to cancel it);
+ * - -l1000: `diff.renameLimit` (git's current default), which decides which
+ *   pairs are reported as renames;
+ * - --diff-algorithm=myers, --indent-heuristic, --inter-hunk-context=0:
+ *   `diff.algorithm`, `diff.<driver>.algorithm`, `diff.indentHeuristic`,
+ *   `diff.interHunkContext`, which move or merge hunks;
+ * - --src-prefix=a/ --dst-prefix=b/: `diff.noprefix`, `diff.mnemonicPrefix`,
+ *   `diff.srcPrefix`, `diff.dstPrefix`;
+ * - --no-color: `color.diff`, `color.ui`. */
+const REVIEW_DIFF_OPTIONS = [
+  '--ignore-submodules=none',
+  '--submodule=short',
+  '--no-ext-diff',
+  '--no-textconv',
+  '-O/dev/null',
+  '-l1000',
+  '--diff-algorithm=myers',
+  '--indent-heuristic',
+  '--inter-hunk-context=0',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+  '--no-color',
+] as const;
+
+/** The argv (after `git` and any `-C`) of a `git diff` whose output a reviewer
+ * is given: a changed-path list or a patch. Every setting that could hide,
+ * drop, reorder or rewrite an entry is pinned to git's default, so the output
+ * is what default git prints for the same `options`, on any machine. */
+export function reviewDiffArgv(options: readonly string[]): readonly string[] {
+  return [...REVIEW_DIFF_CONFIG, 'diff', ...REVIEW_DIFF_OPTIONS, ...options];
+}
+
+/** The environment of a reviewer-facing `git diff`: `base` without
+ * GIT_DIFF_OPTS, which outranks `--unified` on the command line. */
+export function reviewDiffEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { GIT_DIFF_OPTS: _ignored, ...env } = base;
+  return env;
+}
