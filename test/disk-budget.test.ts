@@ -33,6 +33,8 @@ import {
   GIB,
   MAX_RELEASES_PER_PASS,
   RELEASE_RETRY_MS,
+  SILAS_RELEASE_OFFER_AFTER_MS,
+  silasReleaseBound,
 } from '../src/maintenance/disk.js';
 import { ExpiryService, REVIEW_KEPT_FILES } from '../src/maintenance/expiry.js';
 import { ownerAttentionFor, requiresTypedDecision } from '../src/notifications/attention.js';
@@ -42,6 +44,7 @@ import type { AgentCapabilities, AgentHandle, AgentState } from '../src/runtime/
 import { PRESERVED_REF_PREFIX, WorktreeManager, type TreeProcess } from '../src/worktrees/manager.js';
 import { isValidSnapshot } from '../web/src/lib/board-protocol.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+import { installGitShim, ticking } from './helpers/slow-git.js';
 
 /**
  * The disk view, budget and floor (#427 PR 3), over real git lanes (real
@@ -56,9 +59,13 @@ import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/f
  *   listing a pass, a refused release not asked again until news, a remote
  *   that hangs refusing the release without stalling the event loop, a slow
  *   remote waited for off the event loop and never asked after the removal
- *   (the branch kept), a slow removal off the event loop, a partial process
- *   listing refusing the release, and no review folder of a job a Perkins
- *   review owns deleted;
+ *   (the branch judged on the proof's fetch), a slow removal off the event
+ *   loop, a partial process listing refusing the release, and no review
+ *   folder of a job a Perkins review owns deleted;
+ * - with no pressure, automatic mode releases the lanes of settled finished
+ *   jobs, the longest finished first, three a pass, and nothing else (no
+ *   expiry, slim, card, row or floor state); proposed mode does not; the
+ *   Silas digest is held back 30 minutes only where that cleanup runs;
  * - in proposed mode one FOR YOU card lists the steps and nothing is done
  *   until Accept, which runs exactly the listed steps (a slim only the
  *   entries listed); Decline holds from the usage when the owner declined; a
@@ -137,6 +144,10 @@ interface Harness {
   listings: number;
   releases: number;
   reviewListings: number;
+  /** The lanes whose pause card the manager asked for (main.ts posts it). */
+  readonly pauseCards: string[];
+  /** Every path the usage seam walked, in order. */
+  readonly walked: string[];
 }
 
 interface HarnessOptions {
@@ -163,12 +174,14 @@ function harness(opts: HarnessOptions = {}): Harness {
   const lanesRoot = tempDir('gru-disk-lanes-');
   const logs: LogCall[] = [];
   const managerProcesses = new Map<string, readonly TreeProcess[]>();
+  const pauseCards: string[] = [];
   const manager = new WorktreeManager({
     ledger,
     root: lanesRoot,
     preserveRoot,
     setupTimeoutMs: 30_000,
     killGraceMs: 25,
+    onSweepPaused: ({ worktree }) => { pauseCards.push(worktree.id); },
     ...(opts.fetchTimeoutMs !== undefined ? { fetchTimeoutMs: opts.fetchTimeoutMs } : {}),
     ...(opts.listProcessCwds !== undefined ? { listProcessCwds: opts.listProcessCwds } : { enumerateProcesses: (path: string) => managerProcesses.get(path) ?? [] }),
     log: (level, msg, fields) => { logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) }); },
@@ -193,6 +206,8 @@ function harness(opts: HarnessOptions = {}): Harness {
     listings: 0,
     releases: 0,
     reviewListings: 0,
+    pauseCards,
+    walked: [],
   };
   cleanups.push(() => { h.openSlow(); });
   const release = manager.release.bind(manager);
@@ -230,6 +245,7 @@ function usageOf(h: Harness): (path: string) => Promise<{ bytes: number; sharedB
   };
   return async (path) => {
     h.walks += 1;
+    h.walked.push(path);
     if (h.slowPaths.has(path)) await h.slowGate;
     return { bytes: bytesOf(path), sharedBytes: h.shared.get(path) ?? 0 };
   };
@@ -342,49 +358,23 @@ function git(cwd: string, args: readonly string[]): string {
   return execFileSync('git', [...IDENTITY, ...args], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-/** The git every shim runs, found before any shim is on PATH. */
-const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
 /** What a slow origin takes to answer a call (the stubs below). */
 const SLOW_ORIGIN_MS = 8_000;
 /** What a slow `git worktree remove` takes (the stub below). */
 const SLOW_REMOVAL_MS = 3_000;
 
-/** Put a `git` first on PATH, until the test's end, that logs each call's
- * arguments and runs `script` (shell, `$1`… the arguments) before the real
- * git. Answers the calls logged so far. */
+/** A git shim ({@link installGitShim}) until the test's end. Answers the
+ * calls logged so far. */
 function gitShim(script: string): () => readonly string[] {
-  const dir = tempDir('gru-disk-git-shim-');
-  const log = join(dir, 'calls.log');
-  writeFileSync(join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n${script}\nexec '${REAL_GIT}' "$@"\n`, { mode: 0o755 });
-  const path = process.env['PATH'] ?? '';
-  process.env['PATH'] = `${dir}:${path}`;
-  cleanups.push(() => { process.env['PATH'] = path; });
-  return () => (existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter((line) => line !== '') : []);
+  const shim = installGitShim(script);
+  cleanups.push(shim.restore);
+  return shim.calls;
 }
 
 /** A bare `origin` holding the fixture's main (no network). */
 function originOf(h: Harness): void {
   attachBareOrigin(h.repo);
   h.repo.git(['push', '--quiet', 'origin', 'main']);
-}
-
-/** Run `run` with a 20 ms timer ticking: how long it took, and the longest
- * the timer waited between ticks (what the event loop was blocked for). */
-async function ticking(run: () => Promise<unknown>): Promise<{ readonly took: number; readonly longest: number }> {
-  const started = Date.now();
-  let last = started;
-  let longest = 0;
-  const ticker = setInterval(() => {
-    const now = Date.now();
-    longest = Math.max(longest, now - last);
-    last = now;
-  }, 20);
-  try {
-    await run();
-  } finally {
-    clearInterval(ticker);
-  }
-  return { took: Date.now() - started, longest: Math.max(longest, Date.now() - last) };
 }
 
 /** Run `run` with the ledger's clock (Date only) at `at`. */
@@ -899,7 +889,7 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     expect(payloadOf(events(h, 'worktree.swept')[0])).toMatchObject({ id: 'job-done', freshHead: h.repo.head() });
   });
 
-  it('after its removal a budget release asks origin nothing: origin taking 8 s a call once the lane is gone costs it nothing, timers keep firing, and the lane\'s branch is retained (retained-budget on worktree.swept)', async () => {
+  it('after its removal a budget release asks origin nothing: origin taking 8 s a call once the lane is gone costs it nothing, timers keep firing, and the lane\'s branch is judged on what the proof fetched (deleted: main holds it)', async () => {
     const h = harness();
     originOf(h);
     const path = await laneOf(h, 'job-done', 'done');
@@ -922,13 +912,14 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     expect(Math.max(...remote)).toBeLessThan(removal);
     expect(took).toBeLessThan(SLOW_ORIGIN_MS);
     expect(longest).toBeLessThan(SLOW_ORIGIN_MS / 2);
-    // Lossless: the branch stays for a later release to dispose of.
-    expect(git(h.repo.path, ['rev-parse', '--verify', '--quiet', 'refs/heads/gru/job-done'])).toBe(h.repo.head());
-    expect(payloadOf(events(h, 'worktree.swept')[0])).toMatchObject({ id: 'job-done', branch: 'retained-budget', freshHead: h.repo.head() });
+    // Lossless: the branch held nothing the proof's fetch of origin's main did not.
+    expect(h.repo.git(['branch', '--list', 'gru/job-done'])).toBe('');
+    expect(payloadOf(events(h, 'worktree.swept')[0])).toMatchObject({ id: 'job-done', branch: 'deleted', freshHead: h.repo.head() });
   });
 
-  it('a budget release of a lane whose folder is already gone reconciles it without asking origin anything, however slow origin is: the branch is retained (retained-budget on worktree.reconciled)', async () => {
-    const h = harness();
+  it('a budget release of a lane whose folder is already gone asks origin only about the branch, off the event loop: an origin that does not answer within the fetch bound costs the branch nothing (retained-budget on worktree.reconciled), the lane is swept and timers keep firing', async () => {
+    const bound = 2_000;
+    const h = harness({ fetchTimeoutMs: bound });
     originOf(h);
     const path = await laneOf(h, 'job-done', 'done');
     // A kill between the removal and the registry write left the row active.
@@ -942,9 +933,10 @@ describe('disk budget, automatic (#427 PR 3)', () => {
 
     expect(steps(h).filter((step) => step.step === 'release')).toMatchObject([{ lane: 'job-done', outcome: 'done', reason: null }]);
     expect(h.ledger.getWorktree('job-done')?.status).toBe('swept');
-    expect(calls().filter((call) => /^(?:ls-remote|fetch) /u.test(call))).toEqual([]);
+    expect(calls().filter((call) => /^(?:ls-remote|fetch) /u.test(call))).toEqual(['ls-remote --symref origin HEAD']);
+    expect(took).toBeGreaterThanOrEqual(bound - 50);
     expect(took).toBeLessThan(SLOW_ORIGIN_MS);
-    expect(longest).toBeLessThan(SLOW_ORIGIN_MS / 2);
+    expect(longest).toBeLessThan(bound / 2);
     expect(git(h.repo.path, ['rev-parse', '--verify', '--quiet', 'refs/heads/gru/job-done'])).toBe(h.repo.head());
     expect(payloadOf(events(h, 'worktree.reconciled')[0])).toMatchObject({ id: 'job-done', branch: 'retained-budget' });
   });
@@ -1201,6 +1193,212 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     expect(h.releases).toBe(1);
     expect(steps(h).map((step) => [step.lane, step.outcome])).toEqual([['job-a', 'done']]);
     expect(h.ledger.getWorktree('job-b')?.status).toBe('active');
+  });
+});
+
+describe('lane housekeeping: finished lanes are released with no pressure (#427; owner ruling 2026-11-29)', () => {
+  const passes = (h: Harness): readonly Record<string, unknown>[] => events(h, DISK_EVENTS.pass).map(payloadOf);
+  const MINUTE = 60_000;
+
+  it('under the budget, automatic: a finished job\'s lane is released by a pass with no pressure once the job has been finished 10 minutes, and not before; its work is saved and its contained branch deleted', async () => {
+    const h = harness();
+    const path = await laneOf(h, 'job-done', 'done', h.clock - 9 * MINUTE);
+    writeFileSync(join(path, 'notes.txt'), 'minion notes\n');
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
+
+    await disk.check('reconcile');
+
+    expect(h.releases).toBe(0);
+    expect(existsSync(path)).toBe(true);
+    expect(steps(h)).toEqual([{ step: 'release', lane: 'job-done', job_id: 'job-done', outcome: 'skipped', freed_bytes: 0, reason: 'the job ended less than 10 minutes ago' }]);
+
+    // Ten minutes after the job ended.
+    h.clock += MINUTE;
+    await disk.check('reconcile');
+
+    expect(existsSync(path)).toBe(false);
+    expect(h.ledger.getWorktree('job-done')?.status).toBe('swept');
+    const [stamp] = readdirSync(join(h.preserveRoot, 'job-done'));
+    expect(readFileSync(join(h.preserveRoot, 'job-done', stamp!, 'notes.txt'), 'utf-8')).toBe('minion notes\n');
+    // The branch holds nothing the repository's main does not: it goes too.
+    expect(h.repo.git(['branch', '--list', 'gru/job-done'])).toBe('');
+    expect(payloadOf(events(h, 'worktree.swept')[0])).toMatchObject({ id: 'job-done', branch: 'deleted' });
+    expect(steps(h).slice(1)).toMatchObject([{ step: 'release', lane: 'job-done', outcome: 'done', reason: null }]);
+    expect(events(h, DISK_EVENTS.step).map((event) => payloadOf(event)['trigger'])).toEqual(['housekeeping:reconcile', 'housekeeping:reconcile']);
+    expect(passes(h)).toMatchObject([
+      { trigger: 'housekeeping:reconcile', mode: 'automatic', steps: 1, skipped: 1, deferred: 0, freed_bytes: 0, satisfied: true },
+      { trigger: 'housekeeping:reconcile', mode: 'automatic', steps: 1, skipped: 0, deferred: 0, freed_bytes: 3 * GIB, satisfied: true },
+    ]);
+    // A release that freed space dropped the cached walk.
+    expect((await disk.refreshView()).usage?.lanes).toEqual([]);
+  });
+
+  it('a paused lane is skipped: three passes make no new pause, no new preserve copy and no new card, record the skip once, and still release the other finished lane', async () => {
+    const h = harness();
+    const paused = await laneOf(h, 'job-paused', 'done');
+    writeFileSync(join(paused, 'notes.txt'), 'minion notes\n');
+    h.managerProcesses.set(paused, [{ pid: 4242, command: 'node watcher.js', evidence: 'cwd' }]);
+    // A release that paused to ask (an operator's): one pause, one copy, one card.
+    expect(await h.manager.release({ worktreeId: 'job-paused' })).toMatchObject({ status: 'paused' });
+    const asked = (): Record<string, unknown> => ({
+      pauses: events(h, 'worktree.paused').length,
+      preserved: events(h, 'worktree.preserved').length,
+      copies: readdirSync(join(h.preserveRoot, 'job-paused')).length,
+      cards: [...h.pauseCards],
+      releases: h.releases,
+    });
+    const before = { pauses: 1, preserved: 1, copies: 1, cards: ['job-paused'], releases: 1 };
+    expect(asked()).toEqual(before);
+    await laneOf(h, 'job-done', 'done');
+    const { disk, timers } = service(h, { budgetGb: 30, floorGb: 10 });
+
+    for (let pass = 0; pass < 3; pass += 1) {
+      h.clock += DISK_VIEW_MAX_AGE_MS;
+      await disk.check('reconcile');
+    }
+
+    // The other lane's release is the only one asked for.
+    expect(h.ledger.getWorktree('job-done')?.status).toBe('swept');
+    expect(asked()).toEqual({ ...before, releases: 2 });
+    expect(h.ledger.getWorktree('job-paused')?.status).toBe('paused');
+    expect(steps(h).filter((step) => step.lane === 'job-paused')).toEqual([
+      { step: 'release', lane: 'job-paused', job_id: 'job-paused', outcome: 'skipped', freed_bytes: 0, reason: 'its release is paused on live processes, waiting for an answer' },
+    ]);
+    expect(passes(h)).toHaveLength(1);
+    expect(timers.timeouts.filter((timer) => timer.ms === DISK_FOLLOW_UP_MS)).toEqual([]);
+  });
+
+  it('a release that refuses is not asked again until its job has news or an hour passes, and nothing is posted', async () => {
+    const h = harness();
+    const path = await laneOf(h, 'job-r', 'done');
+    // A process the pass's listing missed: the release itself refuses.
+    h.managerProcesses.set(path, [{ pid: 9, command: 'node watch.js', evidence: 'cwd' }]);
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
+    const later = async (ms = DISK_VIEW_MAX_AGE_MS): Promise<number> => {
+      h.clock += ms;
+      await disk.check('reconcile');
+      return h.releases;
+    };
+
+    expect(await later()).toBe(1);
+    expect(await later()).toBe(1);
+    expect(await later()).toBe(1);
+    h.ledger.appendCustomEvent({ kind: 'worktree.rehydrated', jobId: 'job-r', payload: { id: 'job-r', ms: 1 } });
+    expect(await later()).toBe(2);
+    expect(await later()).toBe(2);
+    expect(await later(RELEASE_RETRY_MS)).toBe(3);
+
+    expect(steps(h)).toEqual([{ step: 'release', lane: 'job-r', job_id: 'job-r', outcome: 'skipped', freed_bytes: 0, reason: expect.stringMatching(/^the release refused: sweep refused: 1 live process\(es\) rooted in /u) }]);
+    expect(existsSync(path)).toBe(true);
+    expect(events(h, 'worktree.paused')).toEqual([]);
+    expect(h.pauseCards).toEqual([]);
+    expect(open(h, DISK_FULL_KIND)).toEqual([]);
+  });
+
+  it('releases at most three lanes a pass, the longest finished first, schedules a follow-up while more can be released, and sizes only the lanes it releases', async () => {
+    const h = harness();
+    const { disk, timers } = service(h, { budgetGb: 30, floorGb: 10 });
+    // A walk made before the lanes exist stays cached, so a lane is walked only when the pass asks for its size.
+    await disk.refreshView();
+    const lanes: Record<string, string> = {};
+    for (const [id, minutesAgo] of [['job-a', 20], ['job-b', 50], ['job-c', 30], ['job-d', 60], ['job-e', 40], ['job-fresh', 2]] as const) {
+      lanes[id] = await laneOf(h, id, 'done', h.clock - minutesAgo * MINUTE);
+      h.laneModules.set(lanes[id]!, 0);
+    }
+    // The largest is the newest finished: size does not choose.
+    h.laneBase.set(lanes['job-a']!, 5 * GIB);
+    h.walked.length = 0;
+
+    await disk.check('reconcile');
+
+    expect(MAX_RELEASES_PER_PASS).toBe(3);
+    expect(h.releases).toBe(3);
+    expect(steps(h).map((step) => [step.lane, step.outcome])).toEqual([['job-d', 'done'], ['job-b', 'done'], ['job-e', 'done']]);
+    expect(Object.keys(lanes).filter((id) => h.walked.includes(lanes[id]!)).sort()).toEqual(['job-b', 'job-d', 'job-e']);
+    // job-c and job-a are left for the follow-up; job-fresh is not yet due.
+    expect(passes(h)).toMatchObject([{ trigger: 'housekeeping:reconcile', steps: 3, skipped: 0, deferred: 2 }]);
+
+    h.clock += DISK_FOLLOW_UP_MS;
+    pending(timers.timeouts, DISK_FOLLOW_UP_MS).run();
+    await disk.idle();
+
+    expect(h.releases).toBe(5);
+    expect(steps(h).map((step) => [step.lane, step.outcome])).toEqual([['job-d', 'done'], ['job-b', 'done'], ['job-e', 'done'], ['job-c', 'done'], ['job-a', 'done'], ['job-fresh', 'skipped']]);
+    expect(passes(h)[1]).toMatchObject({ trigger: 'housekeeping:more-releases', steps: 3, skipped: 1, deferred: 0 });
+    expect(h.ledger.getWorktree('job-fresh')?.status).toBe('active');
+    // What is left cannot be released yet: no second follow-up.
+    expect(timers.timeouts.filter((timer) => timer.ms === DISK_FOLLOW_UP_MS)).toHaveLength(1);
+  });
+
+  it('"proposed" releases nothing without an Accept, however long a job has been finished; "automatic" releases it', async () => {
+    const h = harness();
+    const path = await laneOf(h, 'job-done', 'done');
+    const proposed = service(h, { budgetGb: 30, floorGb: 10, mode: 'proposed' });
+    proposed.disk.start();
+    await proposed.disk.idle();
+    for (let pass = 0; pass < 3; pass += 1) {
+      h.clock += RELEASE_RETRY_MS;
+      await proposed.disk.check('reconcile');
+    }
+    expect(h.releases).toBe(0);
+    expect(existsSync(path)).toBe(true);
+    expect(steps(h)).toEqual([]);
+    expect(open(h, DISK_RECLAIM_KIND)).toEqual([]);
+    await proposed.disk.stop();
+
+    const automatic = service(h, { budgetGb: 30, floorGb: 10 });
+    await automatic.disk.check('reconcile');
+    expect(h.releases).toBe(1);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('only releases, and leaves the budget and floor state untouched: no floor state but the cleared one, no nothing-to-free row though a pass can release nothing, no card, no review folder deleted and no idle lane slimmed; a cleared condition still closes its row', async () => {
+    const h = harness();
+    await laneOf(h, 'job-done', 'working');
+    const round = reviewFolder(h, 'job-done');
+    h.ledger.setJobStatus('job-done', 'done');
+    const refusing = await laneOf(h, 'job-refuses', 'done');
+    h.managerProcesses.set(refusing, [{ pid: 9, command: 'node watch.js', evidence: 'cwd' }]);
+    const idle = await laneOf(h, 'job-idle', 'delivered', Date.now() - 3 * HOUR);
+    const row = h.notifications.post({ kind: DISK_FULL_KIND, routing: 'action-required', severity: 'error', title: 'GC over its disk budget, and nothing it can free', detail: 'x' });
+    const { disk, floor } = service(h, { budgetGb: 30, floorGb: 10 });
+    const states: string[] = [];
+    const setReclaimState = floor.setReclaimState.bind(floor);
+    floor.setReclaimState = (state) => {
+      states.push(state);
+      setReclaimState(state);
+    };
+
+    await disk.check('reconcile');
+    // The second pass has only the refusing lane, already refused: nothing to release.
+    h.clock += DISK_VIEW_MAX_AGE_MS;
+    await disk.check('reconcile');
+
+    expect(h.ledger.getWorktree('job-done')?.status).toBe('swept');
+    expect(h.ledger.getWorktree('job-refuses')?.status).toBe('active');
+    expect(states).toEqual(['checking', 'checking']);
+    expect(h.ledger.getNotification(row.id)?.resolvedBy).toBe('disk-condition-cleared');
+    expect(open(h, DISK_FULL_KIND)).toEqual([]);
+    expect(open(h, DISK_RECLAIM_KIND)).toEqual([]);
+    expect(reviewEntries(h, round)).toEqual(['consolidated.json', 'pass-1']);
+    expect(existsSync(join(idle, 'node_modules'))).toBe(true);
+    expect(steps(h).map((step) => step.step)).toEqual(['release', 'release']);
+  });
+
+  it('Silas is held back only where cleanup releases finished lanes itself ("automatic" with a disk check on), for 30 minutes, and main.ts gives every digest that bound', () => {
+    const worktrees = { reclaimMode: 'automatic', diskBudgetGb: 30, minFreeDiskGb: 10 } as const;
+    expect(SILAS_RELEASE_OFFER_AFTER_MS).toBe(30 * MINUTE);
+    for (const config of [worktrees, { ...worktrees, diskBudgetGb: 0 }, { ...worktrees, minFreeDiskGb: 0 }]) {
+      expect(silasReleaseBound(config)).toEqual({ releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS });
+    }
+    // With both checks off no pass runs, and "proposed" releases nothing by itself: Silas is offered at once.
+    expect(silasReleaseBound({ ...worktrees, diskBudgetGb: 0, minFreeDiskGb: 0 })).toEqual({});
+    expect(silasReleaseBound({ ...worktrees, reclaimMode: 'proposed' })).toEqual({});
+    // Assembly alarm: the wake digest, the digest API and model tool, and the autopilot's digest read the same bound.
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toMatch(/const silasRelease = silasReleaseBound\(config\.worktrees\);/u);
+    expect(main.match(/computeSilasDigest\(\{/gu)).toHaveLength(2);
+    expect(main.match(/\.\.\.silasRelease,/gu)).toHaveLength(3);
   });
 });
 

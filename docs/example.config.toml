@@ -140,7 +140,13 @@ disk_budget_gb = 30
 # Below this many GB free on the disk, new job and writer-child lanes wait
 # while GC frees space. 0 disables it.
 min_free_disk_gb = 10
-# "automatic" frees space on its own; "proposed" posts one FOR YOU card.
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget; Silas is offered a finished lane only when cleanup
+# has not released it after 30 minutes. "proposed" is the opt-out: GC frees
+# nothing unasked (it posts one FOR YOU card), and Silas is offered a finished
+# lane at once. With the budget and the floor both 0, GC runs no disk check:
+# it releases nothing, and Silas is offered a finished lane at once.
 reclaim_mode = "automatic"
 
 [dispatch]                        # dispatch flow (E8) — all optional

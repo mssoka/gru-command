@@ -3414,6 +3414,10 @@ function makeDriver(opts: {
   readyForSurface?: (surface: string) => boolean;
   modeForSurface?: (surface: string) => 'off' | 'shadow' | 'enforce' | null;
   blockersForRound?: BlockersForRound;
+  /** The lanes the digest reads, and the bound main.ts gives it where GC's
+   * cleanup releases finished lanes itself (#427). */
+  worktrees?: InMemoryWorktreePort;
+  releaseEligibleAfterMs?: number;
   /** Reuse an existing ledger+harness (restart tests construct a second
    * driver over the SAME durable state, issue #217). */
   harness?: Harness;
@@ -3477,6 +3481,8 @@ function makeDriver(opts: {
     ...(opts.readyForSurface !== undefined ? { readyForSurface: opts.readyForSurface } : {}),
     ...(opts.modeForSurface !== undefined ? { modeForSurface: opts.modeForSurface } : {}),
     ...(opts.blockersForRound !== undefined ? { blockersForRound: opts.blockersForRound } : {}),
+    ...(opts.worktrees !== undefined ? { worktrees: opts.worktrees } : {}),
+    ...(opts.releaseEligibleAfterMs !== undefined ? { releaseEligibleAfterMs: opts.releaseEligibleAfterMs } : {}),
     log: (level, msg) => {
       opts.logs?.push(`${level} ${msg}`);
     },
@@ -6263,6 +6269,77 @@ describe('silas digest releaseEligible rows (issue #117/g21)', () => {
       expect(back.resolved.map((entry) => entry.category)).toEqual(['releaseEligible']);
     } finally {
       h.cleanup();
+    }
+  });
+});
+
+describe('silas digest: GC\'s cleanup gets the first go at a finished lane (#427; owner ruling 2026-11-29)', () => {
+  const BOUND = 30 * 60_000;
+  const lanes = (h: Harness) => new InMemoryWorktreePort(mkdtempSync(join(tmpdir(), 'gru-command-silas-release-wt-')), h.ledger);
+  const finishedLane = async (h: Harness, worktrees: InMemoryWorktreePort, jobId: string): Promise<number> => {
+    h.ledger.addJob({ id: jobId, repo: 'fixture-app', title: `t-${jobId}`, briefing: 'b' });
+    h.ledger.setJobStatus(jobId, 'working');
+    h.ledger.setJobStatus(jobId, 'done');
+    await worktrees.createJobWorktree({ repoPath: mkdtempSync(join(tmpdir(), 'gru-command-silas-release-repo-')), jobId });
+    return Date.parse(h.ledger.listJobEventsByKinds(jobId, ['job.status'], { limit: 1 })[0]!.ts);
+  };
+
+  it('with the bound set, a finished job\'s lane is offered only once the job has been finished longer than it, and at once when that time cannot be read; unset, at once as before', async () => {
+    const h = makeLedger();
+    const worktrees = lanes(h);
+    try {
+      const finishedAt = await finishedLane(h, worktrees, 'job-timed');
+      await finishedLane(h, worktrees, 'job-untimed');
+      // job-untimed's finish time cannot be read.
+      const read = h.ledger.listJobEventsByKinds.bind(h.ledger);
+      vi.spyOn(h.ledger, 'listJobEventsByKinds').mockImplementation((jobId, kinds, opts) => {
+        const found = read(jobId, kinds, opts);
+        return jobId === 'job-untimed' && kinds.includes('job.status') ? found.map((event) => ({ ...event, ts: 'not a time' })) : found;
+      });
+      const offered = async (now: number, bound?: number): Promise<readonly string[]> => (await computeSilasDigest({
+        ledger: h.ledger,
+        worktrees,
+        blockersForRound: async () => ({ blockers: [], note: null }),
+        config: DEFAULT_SILAS_CONFIG,
+        trigger: 'sweep',
+        now: () => now,
+        ...(bound === undefined ? {} : { releaseEligibleAfterMs: bound }),
+      })).releaseEligible.map((row) => row.jobId).sort();
+
+      expect(await offered(finishedAt, BOUND)).toEqual(['job-untimed']);
+      expect(await offered(finishedAt + BOUND, BOUND)).toEqual(['job-untimed']);
+      expect(await offered(finishedAt + BOUND + 1, BOUND)).toEqual(['job-timed', 'job-untimed']);
+      expect(await offered(finishedAt)).toEqual(['job-timed', 'job-untimed']);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('through the driver: after cleanup has released the lane, a sweep finds no row and delivers no wake for it; a lane cleanup left is offered once the bound has passed', async () => {
+    const h = makeLedger();
+    const worktrees = lanes(h);
+    let now = 0;
+    const d = makeDriver({ harness: h, worktrees, releaseEligibleAfterMs: BOUND, now: () => now });
+    try {
+      const finishedAt = await finishedLane(h, worktrees, 'job-cleaned');
+      // A sweep before cleanup's turn buys no wake.
+      now = finishedAt + 5 * 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(0);
+      // GC's cleanup releases it; past the bound there is still nothing to wake for.
+      await worktrees.release({ worktreeId: 'job-cleaned' });
+      now = finishedAt + BOUND + 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(0);
+      // A lane cleanup could not release still reaches Silas, after the bound.
+      const leftAt = await finishedLane(h, worktrees, 'job-left');
+      now = leftAt + BOUND + 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(1);
+      expect(d.prompts[0]!.text).toContain('job-left');
+      expect(d.prompts[0]!.text).not.toContain('job-cleaned');
+    } finally {
+      d.cleanup();
     }
   });
 });

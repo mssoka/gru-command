@@ -883,6 +883,19 @@ as a runtime guarantee.
 
 ## 5. Release (the sweep)
 
+**Who releases a finished job's lane.** With `[worktrees] reclaim_mode =
+"automatic"` (the default) GC releases a finished job's lane itself, about ten
+minutes after the job ends (merged, done or binned), whether or not the disk is
+over its budget ([WORKTREES.md §8](./WORKTREES.md#8-disk-view-budget-and-floor-427)).
+That release never pauses to ask and kills nothing: a lane with a process in
+it, a paused release or a `sweep-ack` hold is left, and a release that refuses
+is asked again only after news of the job or an hour. Silas is offered a
+finished lane only when cleanup has not released it after 30 minutes.
+`"proposed"` is the opt-out: GC releases nothing unasked, and Silas is offered
+a finished lane at once. With `disk_budget_gb` and `min_free_disk_gb` both 0,
+GC runs no disk check, so it releases nothing and Silas is offered the lane at
+once.
+
 `POST /api/dispatch/release` `{job_id, confirm_kill?, base_branch?}` —
 the ordered, preserve-first sweep (ruling 18c):
 
@@ -1105,7 +1118,11 @@ the judgment; the dispatch surface is the mechanical hand.
   verification owns the lane, and never a Gru wake. NEEDS CHANGES
   verdicts awaiting follow-through, with per-blocker recurrence analysis;
   working lanes whose minion has been silent past `stall_threshold_ms`;
-  plus recent minion errors for context. Since issue #217 a wake prompt
+  finished jobs still holding their lane (`releaseEligible`, the
+  `sweep-ack` rule), but where GC's cleanup releases such lanes itself
+  ([§5](#5-release-the-sweep)) only once the job has been finished 30
+  minutes, so Silas is offered what cleanup left (a job whose end time cannot
+  be read is offered at once); plus recent minion errors for context. Since issue #217 a wake prompt
   carries the digest DELTA — added, changed and resolved rows keyed by
   category + identity since the last delivered wake — plus the
   authenticated pointer `GET /api/silas/digest` (read-only, computes the

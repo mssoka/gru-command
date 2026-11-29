@@ -780,7 +780,24 @@ carries it, and so does everything that session starts
    never witness deletion; otherwise the branch is retained and noted.
    Swept-row retries and missing-tree reconciliation refresh before
    disposal too.
-6. **Return the fresh head** — follow-on work starts from now.
+
+   GC's own cleanup release ([§8](#8-disk-view-budget-and-floor-427),
+   `diskBudget`) applies the same rule with every call to origin off the event
+   loop and within the 30 s fetch bound. Its proof, before anything is
+   touched, asks origin for its default branch live and fetches it; no answer
+   in time refuses the release. After the removal it asks origin nothing: it
+   judges the branch on the default that proof fetched, in the same attempt
+   and under the same repository lock (a later fetch only brings that tracking
+   ref up to what origin holds), with a local branch or tag the only witness
+   when the proof verified no default. Where there is no proof (the lane's
+   folder already gone, or its row already swept), it first asks origin about
+   a branch that is still there; no answer in time keeps the branch, and the
+   lane is swept all the same. `worktree.swept` and `worktree.reconciled`
+   record `branch: "deleted"`, or `"retained-budget"` for a branch it kept. A
+   delete git refuses keeps the branch (`worktree.sweep-tail-failed`) and never
+   fails the release.
+6. **Return the fresh head** — follow-on work starts from now (a cleanup
+   release returns the head its proof resolved).
 
 ## 3a. Lane provenance (#486)
 
@@ -1470,6 +1487,23 @@ once a minute and is cached; a reclaim that freed space drops the cache, so
 the next numbers are walked afresh. A lane root or preserve root configured
 outside `data_dir` still counts as GC's.
 
+**Finished lanes (housekeeping).** With `reclaim_mode = "automatic"` (the
+default) GC releases a finished job's lane itself, about ten minutes after the
+job ends, whether or not the disk is over its budget. A check (at start, every
+five minutes and after each lane is created) that finds GC under its budget and
+every watched disk at or above the floor runs step 1 below and nothing else:
+the same release, under the same conditions, but the longest finished first. At
+most three releases run a pass, and while more could be released the next pass
+comes 15 seconds later. Only the lanes it releases are sized. It posts no card
+and no row, and changes nothing of the budget's or the floor's. Its steps and
+pass are recorded with the trigger `housekeeping:<what asked for the check>`
+(`housekeeping:reconcile`, say). The Silas digest offers a finished job's lane
+(`releaseEligible`) only once the job has been finished 30 minutes, so Silas
+sees what cleanup could not release; a job whose end time cannot be read is
+offered at once. `"proposed"` is the opt-out: no housekeeping, and the digest
+offers a finished lane at once. So it does with the budget and the floor both
+off, when no check runs.
+
 **The budget** (`disk_budget_gb`, default 30) is checked at start, every five
 minutes and after each lane is created. Over it, with `reclaim_mode =
 "automatic"` (the default), GC frees space losslessly, in this order. It stops
@@ -1524,7 +1558,9 @@ touched: a released lane's bytes less its preserve copy, the review folders
 before and after, a slimmed lane before and after. The service's shutdown waits up to
 five seconds for a step in flight.
 
-**`reclaim_mode = "proposed"`** does none of that. GC posts one FOR YOU card
+**`reclaim_mode = "proposed"`** does none of that, housekeeping included: GC
+frees nothing until the owner accepts. Over the budget or under the floor, it
+posts one FOR YOU card
 (kind `disk.reclaim-proposal`, a typed owner decision) listing exactly the steps
 it would take, each with the space it would free, stopping the list once the
 estimates reach 90% of the budget and the floor. The card lists at most three
@@ -1588,8 +1624,9 @@ are not GC's. It closes itself once GC is under its budget and the disk at or
 above the floor, or when a new reclaim card shows something can be freed again.
 
 `0` turns the budget or the floor off; with both off nothing is checked (the
-next start closes GC's open disk rows and cards), and the view is still shown.
-The budget never stops or refuses a heist.
+next start closes GC's open disk rows and cards; GC releases no finished lane
+itself), and the view is still shown. The budget never stops or refuses a
+heist.
 
 ## Endpoints
 
@@ -1630,5 +1667,5 @@ rules); the row stays active. The handler's log line names `worktree_id`, `check
 # setup_timeout_ms = 120000
 # disk_budget_gb = 30              # 0 disables the budget (§8)
 # min_free_disk_gb = 10            # 0 disables the floor (§8)
-# reclaim_mode = "automatic"       # or "proposed": one FOR YOU card (§8)
+# reclaim_mode = "automatic"       # GC releases finished lanes itself; "proposed" is the opt-out (§8)
 ```
