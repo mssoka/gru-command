@@ -1,4 +1,4 @@
-import type { EventRecord, JobRecord, WorktreeRecord } from '../ledger/api.js';
+import type { EventRecord, JobSummary, WorktreeRecord } from '../ledger/api.js';
 import type { LogLevel } from '../logger.js';
 import {
   GITLAB_MR_OBSERVED_EVENT,
@@ -90,11 +90,11 @@ const TRACKABLE_STATUSES: ReadonlySet<string> = new Set([
 export const GITLAB_MR_MERGED_EVENT = 'gitlab.mr-merged';
 
 export interface GitLabPollLedger {
-  listJobs(): readonly JobRecord[];
-  getJob(id: string): JobRecord | null;
+  listJobs(): readonly JobSummary[];
+  getJob(id: string): JobSummary | null;
   listWorktrees(opts?: { jobId?: string }): readonly WorktreeRecord[];
   latestJobEvent(jobId: string, kind: string): EventRecord | null;
-  setJobStatus(id: string, status: string): JobRecord;
+  setJobStatus(id: string, status: string): JobSummary;
   /** Wider than the merge map's: an observation is appended with an explicit
    * `round_id` (null for every poll record). */
   appendCustomEvent(fields: {

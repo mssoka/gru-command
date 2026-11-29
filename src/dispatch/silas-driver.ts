@@ -9,8 +9,8 @@ import type {
   DecisionRecord,
   DirectiveRequestRecord,
   EventRecord,
-  JobRecord,
   JobStatus,
+  JobSummary,
   LedgerApi,
   OnboardingProofDebt,
   PendingRebriefRecord,
@@ -277,8 +277,8 @@ export function sameBlockerPairs(
 
 /** Ledger surface the digest reads (the real LedgerApi satisfies it). */
 export interface DigestLedger {
-  listJobs(): readonly JobRecord[];
-  getJob(id: string): JobRecord | null;
+  listJobs(): readonly JobSummary[];
+  getJob(id: string): JobSummary | null;
   listRounds(jobId: string): readonly RoundRecord[];
   listJobEvents(jobId: string, opts?: { limit?: number }): readonly EventRecord[];
   /** Job events restricted to an explicit kind set (newest first) — the
@@ -1023,7 +1023,7 @@ export interface ComputeDigestInput {
 /** Whether a finished job's lane is still cleanup's: the bound is set and the
  * job finished no longer ago than it. A finish time that cannot be read is
  * nobody's wait: Silas sees the lane. */
-function stillCleanupsTurn(ledger: DigestLedger, job: JobRecord, boundMs: number | undefined, now: number): boolean {
+function stillCleanupsTurn(ledger: DigestLedger, job: JobSummary, boundMs: number | undefined, now: number): boolean {
   if (boundMs === undefined) return false;
   const since = jobTerminalSince(ledger, job);
   return since !== null && now - since <= boundMs;

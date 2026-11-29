@@ -44,6 +44,14 @@ export function mailboxBasis(value: unknown): string {
 export function projectMailbox(ledger: LedgerApi, now = Date.now(), onNextRecheck?: (at: number) => void): readonly MailboxItem[] {
   const jobs = ledger.listJobs();
   const agents = ledger.listAgents();
+  // One read of every round and its lens states (two statements), instead of
+  // a `listRounds` per job the loop below keeps (one statement, plus two per
+  // round). It also reads finished jobs' rounds, which the loop skips, so
+  // unlike the per-job reads it grows with the ledger's whole round history.
+  // Accepted: these rows are small (46 rounds of about 258 B and 414 lens
+  // states of about 110 B on the live ledger when measured), and the board
+  // snapshot reads the same two tables in full (docs/EVENT-LOOP-STALLS.md).
+  const roundsByJob = ledger.listRoundsByJob();
   const surfaced = new Map(ledger.listMailboxItems().map((item) => [item.id, item]));
   const jobById = new Map(jobs.map((job) => [job.id, job]));
   const stops = ledger.durableSupervisionStops();
@@ -133,7 +141,7 @@ export function projectMailbox(ledger: LedgerApi, now = Date.now(), onNextRechec
       restrictions.push(`owner stop on ${agent.id}: ${stop.reason ?? 'supervision stopped'}; fresh owner authorization required, recheck grants no restart authority`);
       stopEvidence.push([agent.id, event?.seq, stop.reason, stop.restarts]);
     }
-    const round = ledger.listRounds(job.id).at(-1);
+    const round = (roundsByJob.get(job.id) ?? []).at(-1);
     if (round !== undefined) {
       if (round.status === 'aborted') add('round-aborted', 'round aborted', [round.id, round.targetRef, round.status]);
       else if (round.status !== 'verdict-posted' && round.lenses.some((lens) => lens.state === 'error')) {

@@ -2,7 +2,7 @@ import { capturePortLaneHandoff } from '../worktrees/handoff.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { requireArtifactJobId } from '../artifacts/context.js';
 import type { LogLevel } from '../logger.js';
-import type { CreationContinuationState, CreationContinuationTimeline, JobDeliverable, LedgerApi, JobRecord } from '../ledger/api.js';
+import type { CreationContinuationState, CreationContinuationTimeline, JobDeliverable, JobRecord, JobSummary, LedgerApi } from '../ledger/api.js';
 import { LaneWriterConflictError, RecordNotFound, creationContinuationJobRefusal, creationContinuationRepoMismatch, requireSafeRecordId } from '../ledger/api.js';
 import type { CompletionHandoffIntent } from '../ledger/obligations.js';
 import { isJobStatus, isJobTerminal } from '../ledger/states.js';
@@ -227,7 +227,7 @@ export type AgentSpawner = (
 ) => Promise<AgentHandle>;
 
 export interface DispatchOutcome {
-  readonly job: JobRecord;
+  readonly job: JobSummary;
   readonly worktree: WorktreeLane;
   readonly agentId: string;
   /** Resolves when the minion's briefing turn settles (ok | error).
@@ -417,7 +417,7 @@ export class DispatchService {
     const existing = this.opts.ledger.getCreationContinuation(input.jobId, input.requestId);
     if (existing !== null) return { created: false, readback: this.creationContinuationReadback(existing) };
 
-    const job = this.opts.ledger.getJob(input.jobId);
+    const job = this.opts.ledger.getJobWithBriefing(input.jobId);
     if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
     const handoffs = this.opts.ledger.listJobEventsByKinds(input.jobId, ['job.handoff'], { limit: 2 });
     const handoff = handoffs.length === 1 ? handoffs[0]! : null;
@@ -1680,7 +1680,7 @@ export class DispatchService {
    * link never resurrects a lane. Merge DETECTION is not here: nothing in this
    * service writes 'merged'; that stays the external sweep's (Silas's)
    * call — the remaining external caller of the job machine. */
-  recordPr(jobId: string, url: string): JobRecord {
+  recordPr(jobId: string, url: string): JobSummary {
     const job = this.opts.ledger.setJobPr(jobId, url);
     this.opts.ledger.appendCustomEvent({
       kind: 'job.pr-linked',

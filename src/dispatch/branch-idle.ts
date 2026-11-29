@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import type { DirectiveRequestRecord, EventRecord, JobRecord, OnboardingProofDebt, PendingRebriefRecord } from '../ledger/api.js';
+import type { DirectiveRequestRecord, EventRecord, JobRecord, JobSummary, OnboardingProofDebt, PendingRebriefRecord } from '../ledger/api.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import { LIVE_DIRECTIVE_STATES, type DirectiveState } from '../ledger/directives.js';
 import type { WorkRevisionState } from '../review-inputs/amendments.js';
@@ -204,7 +204,7 @@ export class BranchBusyError extends Error {
 export interface BranchIdleLedger {
   /** Process-local property ownership is never imported from audit JSON. */
   listJobAdmissions?(jobId: string): readonly string[];
-  listJobs(): readonly JobRecord[];
+  listJobs(): readonly JobSummary[];
   latestJobEvent(jobId: string, kind: string): EventRecord | null;
   latestCandidateDelivery(jobId: string): EventRecord | null;
   /** Newest-first bounded history; the guard pages back to the `working`
@@ -386,7 +386,7 @@ export function latestRepairStartSeq(ledger: Pick<BranchIdleLedger, 'latestJobEv
 
 /** The busy predicate: the attempt is open and has not delivered yet, or a
  * newer re-brief request is still unresolved. */
-export function laneIsBusy(ledger: BranchIdleLedger, job: JobRecord): boolean {
+export function laneIsBusy(ledger: BranchIdleLedger, job: JobSummary): boolean {
   // Terminal lanes are never busy: the marker retirement lane owns stale
   // terminal markers, and they must not block anything in the meantime.
   if (isJobTerminal(job.status)) return false;

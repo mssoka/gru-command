@@ -103,7 +103,7 @@ describe('retained-creation continuation custody', () => {
     await vi.waitFor(() => { expect(settlements(h, jobId)).toHaveLength(1); });
     const inspection = await h.worktrees.inspectRetainedJobCreation({ repoPath: h.repo.path, jobId });
     expect(inspection.producerSettlementSeq).toBe(settlements(h, jobId)[0]!.seq);
-    const api = await httpHarness({ ...h, job: h.ledger.getJob(jobId)!, inspection });
+    const api = await httpHarness({ ...h, job: h.ledger.getJobWithBriefing(jobId)!, inspection });
     expect((await request(api.base, 'POST', { job_id: jobId, request_id: 'late-close' })).status).toBe(202);
     await waitForState(api.base, jobId, 'late-close', 'delivered');
     expect(settlements(h, jobId)).toHaveLength(1);
@@ -858,7 +858,7 @@ describe('retained-creation continuation custody', () => {
     const restore = committedStall();
     await expect(original.dispatch({ jobId, repoPath: alias, title: 'alias', briefing: 'Original briefing alias' })).rejects.toThrow(/did not close within 1000ms/u);
     vi.stubEnv('PATH', restore);
-    const job = h.ledger.getJob(jobId)!;
+    const job = h.ledger.getJobWithBriefing(jobId)!;
     expect(job).toMatchObject({ status: 'blocked', repo: 'linked-checkout' });
     const inspection = await h.worktrees.inspectRetainedJobCreation({ repoPath: alias, jobId });
     const canonical = realpathSync(h.repo.path);
@@ -894,7 +894,7 @@ describe('retained-creation continuation custody', () => {
       const retained = syntheticRetained(h, jobId);
       // A legacy row may carry what the route never writes.
       h.db.handle.prepare(change).run(jobId);
-      const job = h.ledger.getJob(jobId)!;
+      const job = h.ledger.getJobWithBriefing(jobId)!;
       const accepted = h.ledger.acceptCreationContinuation({
         jobId, requestId: guard, payloadSha256: sha256(guard), handoffSeq: h.ledger.listJobEventsByKinds(jobId, ['job.handoff'])[0]!.seq,
         briefingSha256: sha256(job.briefing!), handoffRepoPath: h.repo.path, repoPath: realpathSync(h.repo.path), branch: retained.branch,
@@ -934,7 +934,7 @@ describe('retained-creation continuation custody', () => {
     const restore = committedStall();
     await expect(original.dispatch({ jobId, repoPath: alias, title: 'alias', briefing: 'Original briefing alias' })).rejects.toThrow(/did not close within 1000ms/u);
     vi.stubEnv('PATH', restore);
-    const job = h.ledger.getJob(jobId)!;
+    const job = h.ledger.getJobWithBriefing(jobId)!;
     const inspection = await h.worktrees.inspectRetainedJobCreation({ repoPath: alias, jobId });
     const held = heldFloor();
     const api = await httpHarness({ ...h, job, inspection }, { service: { diskFloor: held.floor } });
