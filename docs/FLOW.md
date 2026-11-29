@@ -531,12 +531,15 @@ verification budget.
   pinned head while the worker keeps editing) is recorded, never refused —
   only a moved head is refused.
 - **A scope is long when it ran long** (#645). A scope whose recent runs
-  took five minutes or more is treated as long automatically: any of its
-  last three completed runs in that repository lasted five minutes or more,
-  or was cut by `run_timeout_ms`. A scope with no recorded run is short
-  until its first run ends, and `[verify] long_scopes` is for naming one in
-  advance: a name listed there is long whatever its runs took (a name no
-  repo declares simply never matches). The same scope name is different work
+  took five minutes or more is treated as long automatically: any of the
+  last three runs remembered for it in that repository lasted five minutes or
+  more, or was cut by `run_timeout_ms`. A run is remembered when it
+  succeeded, lasted five minutes or more, or was cut by the timeout: one that
+  failed quickly says nothing about how long the scope takes, so it cannot
+  push a long run out of the three. A scope with no remembered run is short,
+  and `[verify] long_scopes` is for naming one in advance: a name listed
+  there is long whatever its runs took (a name no repo declares simply never
+  matches). The same scope name is different work
   in different repositories, so durations are remembered per repository (as
   the job names it) and scope name, in
   `<data_dir>/verify/scope-durations.json`: the 500 most recently updated,

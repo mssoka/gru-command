@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -2479,6 +2479,15 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
     expect(outcome.durationMs).toBeGreaterThanOrEqual(ms);
   }
 
+  /** One real run that fails, which the injected clock says took `ms`. */
+  async function failRun(timed: Timed, scope: string, ms: number): Promise<void> {
+    const outcome = await timed.scheduler.submit(request(scope, 'app', { command: 'false' }), (frame) => {
+      if (frame.type === 'started') timed.advance(ms);
+    });
+    expect(outcome).toMatchObject({ ok: false, exitCode: 1, timedOut: false });
+    expect(outcome.durationMs).toBeGreaterThanOrEqual(ms);
+  }
+
   /** The class an idle scheduler admits `scope` as, read from its `queued`
    * frame; the slot is handed straight back. */
   async function admittedClass(timed: Timed, scope: string, repo: string | null = 'app'): Promise<unknown> {
@@ -2563,7 +2572,7 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
     } finally { await timed.scheduler.dispose(); }
   });
 
-  it('is short again after three runs under five minutes, and five minutes exactly counts as long', async () => {
+  it('is short again after three successful runs under five minutes', async () => {
     const timed = timedScheduler();
     try {
       await completeRun(timed, 'gate', 5 * MINUTE);
@@ -2577,6 +2586,39 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
       // One long run among the last three is enough again.
       await completeRun(timed, 'gate', 6 * MINUTE);
       expect(await treatedAsLong(timed, 'gate')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('keeps a scope long through quick failed runs, and drops it after quick successful ones', async () => {
+    const timed = timedScheduler();
+    try {
+      await completeRun(timed, 'gate', 25 * MINUTE);
+      // Runs that fail in seconds (a lint error, say) say nothing about how long the scope takes.
+      for (let run = 0; run < 3; run += 1) await failRun(timed, 'gate', 40_000);
+      expect(await treatedAsLong(timed, 'gate')).toBe(true);
+      for (let run = 0; run < 3; run += 1) await completeRun(timed, 'gate', 40_000);
+      expect(await treatedAsLong(timed, 'gate')).toBe(false);
+      // A run that failed only after five minutes did take that long.
+      await failRun(timed, 'slow-failure', 6 * MINUTE);
+      expect(await treatedAsLong(timed, 'slow-failure')).toBe(true);
+    } finally { await timed.scheduler.dispose(); }
+  });
+
+  it('counts a recorded run of exactly five minutes as long, and one a millisecond shorter as short', async () => {
+    const storageDir = join(tempDir(), 'verify');
+    mkdirSync(storageDir, { recursive: true });
+    writeFileSync(join(storageDir, 'scope-durations.json'), JSON.stringify({
+      version: 1,
+      scopes: [300_000, 299_999].map((durationMs) => ({
+        repo: 'app', scope: `took-${durationMs}`, runs: [{ duration_ms: durationMs, timed_out: false }],
+      })),
+    }));
+    const timed = timedScheduler({ storageDir });
+    try {
+      expect(await treatedAsLong(timed, 'took-300000')).toBe(true);
+      expect(await treatedAsLong(timed, 'took-299999')).toBe(false);
+      // The rule was read from the record alone: nothing ran.
+      expect(timed.records).toEqual([]);
     } finally { await timed.scheduler.dispose(); }
   });
 
@@ -2747,10 +2789,10 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
       (file) => writeFileSync(file, JSON.stringify({ version: 2, scopes: [] })),
       (file) => writeFileSync(file, JSON.stringify({ version: 1, scopes: [{ repo: 'app', scope: 'gate', runs: 'long' }] })),
       (file) => writeFileSync(file, 'null'),
-      // Present but not a file at all: the read itself fails.
+      // Present but not a file at all: the read fails, and so does every rename onto it.
       (file) => mkdirSync(file),
     ];
-    for (const damage of damaged) {
+    for (const [index, damage] of damaged.entries()) {
       const storageDir = join(tempDir(), 'verify');
       mkdirSync(storageDir, { recursive: true });
       damage(join(storageDir, 'scope-durations.json'));
@@ -2761,6 +2803,12 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
         // It still learns from the next run.
         await completeRun(timed, 'gate', 6 * MINUTE);
         expect(await treatedAsLong(timed, 'gate')).toBe(true);
+        await completeRun(timed, 'gate', 6 * MINUTE);
+        // Only the last target cannot be replaced; its two failed writes are logged and leave nothing behind.
+        const unwritable = index === damaged.length - 1;
+        expect(timed.logs.filter((entry) => entry.level === 'error' && /run durations write failed/u.test(entry.msg)))
+          .toHaveLength(unwritable ? 2 : 0);
+        expect(readdirSync(storageDir).filter((name) => name.startsWith('scope-durations.json.tmp-'))).toEqual([]);
       } finally { await timed.scheduler.dispose(); }
     }
   });
@@ -2782,8 +2830,8 @@ describe('verification scheduler — long by recorded duration (#645)', () => {
       expect(recordedScopes(timed.storageDir)).toMatchObject([{ repo: 'app', scope: 'gate' }]);
       expect(recordedScopes(timed.storageDir)[0]!.runs).toHaveLength(1);
       expect(await treatedAsLong(timed, 'gate')).toBe(true);
-      // Three runs that never started (the lane head moved) would push the long
-      // run out of the last three if each counted as a quick one.
+      // Runs that never started (the lane head moved) leave the long record as
+      // it was.
       for (let run = 0; run < 3; run += 1) {
         const moved = await timed.scheduler.submit(request('gate', 'app', { cwd: repo.path, head: 'a'.repeat(40) }));
         expect(moved.error).toContain('head_changed');

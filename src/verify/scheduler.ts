@@ -1,6 +1,6 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -68,7 +68,7 @@ export interface VerificationLimits {
 
 /** A completed run that lasted this long, five minutes, or more classes its scope long (#645). */
 export const LONG_RUN_THRESHOLD_MS = 5 * 60_000;
-/** How many of a scope's latest completed runs are judged: one long run among these three is enough (#645). */
+/** How many of a scope's latest remembered runs are judged: one long run among these three is enough (#645). */
 export const LONG_RUN_WINDOW = 3;
 /** How many (repository, scope) records are kept, the least recently updated dropped first (#645). */
 export const MAX_SCOPE_HISTORY_KEYS = 500;
@@ -909,17 +909,22 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boo
   }
 }
 
-/** What one completed run took, as `scope-durations.json` stores it. */
+/** What one remembered run took, as `scope-durations.json` stores it. */
 interface RunDuration {
   readonly duration_ms: number;
   readonly timed_out: boolean;
 }
 
-/** One scope of one repository: its latest completed runs, oldest first. */
+/** One scope of one repository: its latest remembered runs, oldest first. */
 interface ScopeHistory {
   readonly repo: string;
   readonly scope: string;
   readonly runs: readonly RunDuration[];
+}
+
+/** A run that shows its scope is long: it lasted the threshold, or the run timeout cut it. */
+function wasLongRun(run: RunDuration): boolean {
+  return run.timed_out || run.duration_ms >= LONG_RUN_THRESHOLD_MS;
 }
 
 function scopeHistoryKey(repo: string, scope: string): string {
@@ -960,12 +965,10 @@ class ScopeRunHistory {
 
   /** True when one of the remembered runs lasted long or was cut by the run timeout. */
   ranLong(repo: string, scope: string): boolean {
-    return this.entries.get(scopeHistoryKey(repo, scope))?.runs.some(
-      (run) => run.timed_out || run.duration_ms >= LONG_RUN_THRESHOLD_MS,
-    ) ?? false;
+    return this.entries.get(scopeHistoryKey(repo, scope))?.runs.some(wasLongRun) ?? false;
   }
 
-  /** Remember one completed run and persist the record. */
+  /** Remember one run and persist the record. */
   add(repo: string, scope: string, run: RunDuration): void {
     const runs = this.entries.get(scopeHistoryKey(repo, scope))?.runs ?? [];
     this.put({ repo, scope, runs: [...runs, run] });
@@ -1005,8 +1008,8 @@ class ScopeRunHistory {
 
   /** Atomic persist: the file is replaced whole, never half-written. */
   private persist(): void {
+    const temporary = `${this.file}.tmp-${process.pid}-${this.now()}`;
     try {
-      const temporary = `${this.file}.tmp-${process.pid}-${this.now()}`;
       writeFileSync(temporary, `${JSON.stringify({ version: 1, scopes: [...this.entries.values()] })}\n`, { mode: 0o600 });
       renameSync(temporary, this.file);
     } catch (error) {
@@ -1014,6 +1017,12 @@ class ScopeRunHistory {
         path: this.file,
         error: String(error),
       });
+      // Left in place, every later failed write would add another one.
+      try {
+        rmSync(temporary, { force: true });
+      } catch (cleanupError) {
+        this.log('warn', 'the temporary run durations file could not be removed', { path: temporary, error: String(cleanupError) });
+      }
     }
   }
 }
@@ -1130,7 +1139,7 @@ export class VerificationScheduler {
   }
 
   /** The one class test (#645): the scope name is listed in `longScopes`, or
-   * one of the last {@link LONG_RUN_WINDOW} completed runs of this scope in
+   * one of the last {@link LONG_RUN_WINDOW} remembered runs of this scope in
    * this repository was long. A request that names no repository is judged by
    * its name alone. It is read each time capacity is decided, never frozen when
    * a request queues, so a run that ends long changes how its queued siblings
@@ -3122,10 +3131,14 @@ export class VerificationScheduler {
     // #645: what this run took decides how its scope is admitted next. Only a
     // run that spawned and ran to its own end says that: a cancelled one
     // returned above, one that never spawned took no time of its own, and one
-    // this shutdown ended was cut short. Remembered BEFORE the record and the
-    // release, so whatever follows them already sees it.
+    // this shutdown ended was cut short. A run that failed fast (a lint error,
+    // say) says nothing about how long the scope takes and would push a long
+    // run out of the window, so a failed run counts only when it was long.
+    // Remembered BEFORE the record and the release, so whatever follows them
+    // already sees it.
     if (repo !== undefined && startedEmitted && !this.disposed) {
-      this.history.add(repo, lease.scope, { duration_ms: durationMs, timed_out: timedOut });
+      const took: RunDuration = { duration_ms: durationMs, timed_out: timedOut };
+      if (ok || wasLongRun(took)) this.history.add(repo, lease.scope, took);
     }
     this.safeRecord({
       kind: 'verification.completed',

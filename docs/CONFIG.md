@@ -712,8 +712,9 @@ max_concurrent = 1
 # ["full", "typecheck"]: names from a repo's .gru-command/worktree.toml
 # [verify] table (lowercase identifiers). You usually need none: a scope
 # whose recent runs took five minutes or more is treated as long
-# automatically (any of its last three completed runs in that repository,
-# or one the run timeout cut). Use this to name one in advance.
+# automatically (any of its last three counted runs in that repository,
+# or one the run timeout cut; a quick failure is not counted). Use this
+# to name one in advance.
 # Whenever two or more runs may run at once (the effective concurrency, see
 # worker_budget, is at least 2), ONE slot is kept for runs of every other
 # scope, the short ones, while one of them is queued: a queued short scope is
