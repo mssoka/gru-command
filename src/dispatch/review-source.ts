@@ -1,8 +1,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { repositoryGitEnv } from '../git-env.js';
+import { isGitHubRemote } from './review-path.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { hasLineUnsafe, lineSafeLiteral } from './line-safe.js';
+import { CI_BRANCH_STATE_EVENT, CI_FAILED_EVENT, CI_GREEN_EVENT, renderRecordedCiEvidence } from '../review-inputs/ci-evidence.js';
+import { checkPrEvidence, PR_EVIDENCE_OPT_OUT, prBodyCountExceedsRollup, prBodyOptsOut, rollupFromCiRecord, type PrEvidenceFinding } from '../review-inputs/pr-evidence.js';
 
 /**
  * Review-source preflight (issue #317). A report-review job is admitted
@@ -672,4 +677,222 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { rea
       ? 'Your scope is the delta: every listed file in full, together with the callers, consumers and tests of anything it changes.'
       : 'Callers, consumers and tests of anything the delta changes stay in scope at the new head; only code unrelated to the delta may rely on the last review.',
   ];
+}
+
+// ------------------------------------------------------------------
+// PR-body evidence at review-lens dispatch (issue #635)
+// ------------------------------------------------------------------
+
+const EVIDENCE_GIT_TIMEOUT_MS = 10_000;
+const EVIDENCE_GIT_MAX_BYTES = 64 * 1024 * 1024;
+/** One code-host read (a body, a status count): short, and never fatal. */
+const CODE_HOST_READ_TIMEOUT_MS = 10_000;
+/** Total synchronous git time one evidence check may spend. */
+export const EVIDENCE_GIT_BUDGET_MS = 5_000;
+const execFileAsync = promisify(execFile);
+
+/** C-locale git, so a missing path is recognized by git's own words. */
+function cGitEnv(): NodeJS.ProcessEnv {
+  return { ...repositoryGitEnv(true), LANGUAGE: 'C' };
+}
+
+/** One file's text at a commit; null when the path is not a file there
+ * (missing, or outside the repository). Any other failure throws: the PR
+ * evidence check then leaves that citation unchecked, never refused. */
+export function fileAtCommit(repoPath: string, sha: string, path: string, timeoutMs = EVIDENCE_GIT_TIMEOUT_MS): string | null {
+  const result = spawnSync('git', ['-C', repoPath, 'cat-file', 'blob', `${sha}:${path}`], {
+    encoding: 'utf8', timeout: timeoutMs, maxBuffer: EVIDENCE_GIT_MAX_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe'], env: cGitEnv(),
+  });
+  if (result.error !== undefined) throw result.error;
+  if (result.status === 0) return result.stdout;
+  const stderr = result.stderr ?? '';
+  if (/does not exist in|exists on disk, but not in|Not a valid object name|outside repository|is not a blob/u.test(stderr)) return null;
+  throw new Error(`git cat-file ${sha}:${path} exited ${String(result.status)}: ${stderr.trim().slice(0, 200)}`);
+}
+
+/** Every tracked path at a commit; null when the tree cannot be listed. */
+export function treeAtCommit(repoPath: string, sha: string, timeoutMs = EVIDENCE_GIT_TIMEOUT_MS): readonly string[] | null {
+  const result = spawnSync('git', ['-C', repoPath, 'ls-tree', '-r', '-z', '--name-only', sha], {
+    encoding: 'utf8', timeout: timeoutMs, maxBuffer: EVIDENCE_GIT_MAX_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe'], env: cGitEnv(),
+  });
+  if (result.error !== undefined || result.status !== 0) return null;
+  return result.stdout.split('\0').filter((path) => path !== '');
+}
+
+/** The readers one evidence check uses at one commit, sharing a total git
+ * time budget: past it, a read throws (the citation is noted "not fully
+ * checked", never refused) and the tree is unlistable (bare names are not
+ * checked). The tree is listed at most once. */
+export function evidenceReaders(repoPath: string, sha: string, budgetMs = EVIDENCE_GIT_BUDGET_MS, now: () => number = Date.now): {
+  readonly readFile: (path: string) => string | null;
+  readonly findFiles: (basename: string) => readonly string[] | null;
+} {
+  let spent = 0;
+  const timed = <T>(read: (timeoutMs: number) => T): T => {
+    const left = budgetMs - spent;
+    if (left <= 0) throw new Error(`the ${String(budgetMs)} ms git budget for this check is spent: not fully checked`);
+    const started = now();
+    try {
+      return read(Math.min(EVIDENCE_GIT_TIMEOUT_MS, left));
+    } finally {
+      spent += Math.max(0, now() - started);
+    }
+  };
+  let tree: readonly string[] | null | undefined;
+  return {
+    readFile: (path) => timed((timeoutMs) => fileAtCommit(repoPath, sha, path, timeoutMs)),
+    findFiles: (basename) => {
+      if (tree === undefined) {
+        try {
+          tree = timed((timeoutMs) => treeAtCommit(repoPath, sha, timeoutMs));
+        } catch {
+          tree = null;
+        }
+      }
+      return tree === null ? null : tree.filter((path) => path === basename || path.endsWith(`/${basename}`));
+    },
+  };
+}
+
+const GITHUB_PULL = /^https:\/\/([^/\s]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/u;
+
+/** A GitHub pull request URL on a host the Perkins head probe accepts. */
+function githubPull(prUrl: string): { readonly host: string; readonly owner: string; readonly repo: string; readonly number: number } | null {
+  const match = GITHUB_PULL.exec(prUrl.trim());
+  if (match === null || !isGitHubRemote(match[1] as string)) return null;
+  return { host: match[1] as string, owner: match[2] as string, repo: match[3] as string, number: Number(match[4]) };
+}
+
+/** Read a GitHub pull request's description off the event loop (`gh api`).
+ * Null for anything else, or on any failure: the gate fails open. */
+export async function readGitHubPrBody(prUrl: string): Promise<string | null> {
+  const pull = githubPull(prUrl);
+  if (pull === null) return null;
+  try {
+    const { stdout } = await execFileAsync('gh', ['api', '--hostname', pull.host, `repos/${pull.owner}/${pull.repo}/pulls/${String(pull.number)}`, '--jq', '.body // ""'], {
+      encoding: 'utf8', timeout: CODE_HOST_READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
+    });
+    return stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout;
+  } catch {
+    return null;
+  }
+}
+
+/** The number of legacy commit statuses (Vercel, codecov, …) on a GitHub
+ * head: GitHub's "All N checks" counts them beside check runs, the recorded
+ * rollup does not. Null on any failure (a count claim then fails open). */
+export async function readGitHubCommitStatusCount(prUrl: string, sha: string): Promise<number | null> {
+  const pull = githubPull(prUrl);
+  if (pull === null || !/^[0-9a-f]{40}$/iu.test(sha)) return null;
+  try {
+    const { stdout } = await execFileAsync('gh', ['api', '--hostname', pull.host, `repos/${pull.owner}/${pull.repo}/commits/${sha}/status`, '--jq', '.total_count'], {
+      encoding: 'utf8', timeout: CODE_HOST_READ_TIMEOUT_MS, maxBuffer: 1024 * 1024,
+    });
+    const count = Number(stdout.trim());
+    return Number.isSafeInteger(count) && count >= 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ReviewEvidenceGateInput {
+  readonly jobId: string;
+  /** The review target the dispatch names (a PR url for review jobs). */
+  readonly targetRef?: string;
+  readonly parentJobId?: string;
+  readonly source: ReviewSourceBinding;
+}
+
+export interface ReviewEvidenceGateOutcome {
+  readonly findings: readonly PrEvidenceFinding[];
+  /** Why the gate checked less than everything (fail-open), or null. */
+  readonly note: string | null;
+}
+
+/** Runs before a review-lens job row exists; resolves the findings that
+ * refuse the dispatch. Never rejects: any failure admits with a note. */
+export type ReviewEvidenceGate = (input: ReviewEvidenceGateInput) => Promise<ReviewEvidenceGateOutcome>;
+
+/** A pull-request reference a review dispatch can name. */
+const PR_URL = /^https:\/\/\S+\/(?:pull|-\/merge_requests)\/\d+\/?$/u;
+const GATE_CACHE_TTL_MS = 10 * 60 * 1000;
+const GATE_CACHE_MAX = 64;
+
+/**
+ * The route-B gate: the PR named by the dispatch's `target_ref` (or, when
+ * that is not a PR url, the parent job's registered PR) has its body read
+ * and checked with the same rules as Perkins admission — cited tests at the
+ * proven review target, count claims against the parent job's recorded
+ * green GitHub rollup at that target (plus the head's commit statuses,
+ * read only when a claim exceeds the check runs). Fail-open throughout: no
+ * PR, an unreadable body, the opt-out marker, an unreadable status count or
+ * any unexpected error admits the dispatch with a note. An outcome is
+ * reused for the same PR, target and body for ten minutes, so the lenses of
+ * one round pay for one check; git reads share a time budget.
+ */
+export function prEvidenceReviewGate(options: {
+  readonly ledger: Pick<LedgerApi, 'getJob' | 'latestJobEvent'>;
+  readonly readPrBody: (prUrl: string) => Promise<string | null>;
+  readonly readStatusCount?: (prUrl: string, sha: string) => Promise<number | null>;
+  readonly gitBudgetMs?: number;
+  readonly now?: () => number;
+}): ReviewEvidenceGate {
+  const now = options.now ?? Date.now;
+  const cache = new Map<string, { readonly at: number; readonly outcome: ReviewEvidenceGateOutcome }>();
+  const judge = async (input: ReviewEvidenceGateInput): Promise<ReviewEvidenceGateOutcome> => {
+    const named = input.targetRef?.trim();
+    const parent = input.parentJobId === undefined ? null : options.ledger.getJob(input.parentJobId);
+    const prUrl = named !== undefined && PR_URL.test(named) ? named : parent?.prUrl ?? null;
+    if (prUrl === null) return { findings: [], note: 'no pull request is named or registered: PR-body evidence not checked' };
+    let body: string | null;
+    try {
+      body = await options.readPrBody(prUrl);
+    } catch {
+      body = null;
+    }
+    if (body === null) return { findings: [], note: `the body of ${prUrl} could not be read: PR-body evidence not checked` };
+    if (prBodyOptsOut(body)) return { findings: [], note: `${prUrl} carries ${PR_EVIDENCE_OPT_OUT}: PR-body evidence not checked` };
+    const { targetSha, repoPath } = input.source;
+    const key = `${prUrl}\0${targetSha}\0${createHash('sha256').update(body, 'utf8').digest('hex')}`;
+    const cached = cache.get(key);
+    if (cached !== undefined && now() - cached.at < GATE_CACHE_TTL_MS) return cached.outcome;
+    const pull = GITHUB_PULL.exec(prUrl);
+    const rollup = parent !== null && pull !== null
+      ? rollupFromCiRecord(renderRecordedCiEvidence({
+          events: {
+            branchState: options.ledger.latestJobEvent(parent.id, CI_BRANCH_STATE_EVENT),
+            ciGreen: options.ledger.latestJobEvent(parent.id, CI_GREEN_EVENT),
+            ciFailed: options.ledger.latestJobEvent(parent.id, CI_FAILED_EVENT),
+          },
+          targetSha,
+          expectedRepo: `${pull[2] as string}/${pull[3] as string}`,
+          expectedPr: Number(pull[4]),
+        }).record, targetSha)
+      : null;
+    let statuses: number | null = null;
+    if (prBodyCountExceedsRollup(body, rollup) && options.readStatusCount !== undefined) {
+      try {
+        statuses = await options.readStatusCount(prUrl, targetSha);
+      } catch {
+        statuses = null;
+      }
+    }
+    const readers = evidenceReaders(repoPath, targetSha, options.gitBudgetMs ?? EVIDENCE_GIT_BUDGET_MS, now);
+    const result = checkPrEvidence({ body, rollup, statuses, readFile: readers.readFile, findFiles: readers.findFiles, head: targetSha });
+    const outcome = { findings: result.findings, note: result.notes.length === 0 ? null : result.notes.join('; ') };
+    // Only an admit is reused: a refusal is judged again, so a commit status
+    // or a CI record that lands after it is seen at once.
+    if (outcome.findings.length === 0) cache.set(key, { at: now(), outcome });
+    while (cache.size > GATE_CACHE_MAX) cache.delete(cache.keys().next().value as string);
+    return outcome;
+  };
+  return async (input) => {
+    try {
+      return await judge(input);
+    } catch (error) {
+      return { findings: [], note: `the PR-body evidence check failed unexpectedly (${error instanceof Error ? error.message : String(error)}): not checked` };
+    }
+  };
 }

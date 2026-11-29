@@ -35,6 +35,10 @@ export interface PrHeadIdentity {
   readonly headRefName: string;
   /** The live head commit of that source branch. */
   readonly headSha: string;
+  /** The pull/merge-request description, read by the same identity call
+   * (issue #635: its evidence claims are checked at admission). Absent when
+   * the probe does not read it; an empty description is `''`. */
+  readonly body?: string;
 }
 
 /** Reads the live head identity of the pull/merge request a round is about
@@ -122,18 +126,33 @@ function fetchOriginBranchTip(input: { repoPath: string; branch: string; gitBina
   return tip.stdout.trim().toLowerCase();
 }
 
-function checkedPrHead(headRefName: string, headSha: string, url: string): PrHeadIdentity {
+function checkedPrHead(headRefName: string, headSha: string, url: string, body: string): PrHeadIdentity {
   if (!COMMIT_SHA.test(headSha.trim())) {
     throw new PrHeadVerificationError('probe-failed', `the code host did not report a commit head for ${url}`);
   }
   if (headRefName.trim() === '') {
     throw new PrHeadVerificationError('probe-failed', `the code host did not report the head branch for ${url}`);
   }
-  return { headRefName: headRefName.trim(), headSha: headSha.trim().toLowerCase() };
+  return { headRefName: headRefName.trim(), headSha: headSha.trim().toLowerCase(), body };
+}
+
+/** The `gh api` jq program of the GitHub head probe: the identity as one
+ * TSV line, then the raw description (a jq string prints verbatim). */
+export const GITHUB_PR_IDENTITY_JQ = '([.head.ref,.head.sha] | @tsv), (.body // "")';
+
+/** Parse the GitHub probe's output: line one is `ref<TAB>sha`, the rest is
+ * the description gh printed with one trailing newline. */
+export function parseGitHubPrIdentity(stdout: string, url: string): PrHeadIdentity {
+  const newline = stdout.indexOf('\n');
+  const first = newline < 0 ? stdout : stdout.slice(0, newline);
+  const rest = newline < 0 ? '' : stdout.slice(newline + 1);
+  const [headRefName = '', headSha = ''] = first.trim().split('\t');
+  return checkedPrHead(headRefName, headSha, url, rest.endsWith('\n') ? rest.slice(0, -1) : rest);
 }
 
 /** GitHub head probe: the same `gh api` identity read the SHA-bound poster
- * performs at delivery (`--hostname` keeps GitHub Enterprise honest). */
+ * performs at delivery (`--hostname` keeps GitHub Enterprise honest). The
+ * same call carries the description, so the body costs no second request. */
 function githubPrHead(url: URL): PrHeadIdentity {
   const match = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/u.exec(url.pathname);
   if (match === null) {
@@ -144,8 +163,8 @@ function githubPrHead(url: URL): PrHeadIdentity {
   const number = match[3]!;
   const result = spawnSync(
     'gh',
-    ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', '[.head.ref,.head.sha] | @tsv'],
-    { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
+    ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', GITHUB_PR_IDENTITY_JQ],
+    { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 },
   );
   if (result.error !== undefined) {
     throw new PrHeadVerificationError('probe-failed', `gh is unavailable (${String(result.error)}) — cannot verify the pull request head`);
@@ -156,8 +175,7 @@ function githubPrHead(url: URL): PrHeadIdentity {
       `gh api pull identity exited ${result.status}: ${(result.stderr ?? '').trim().slice(0, 300)}`,
     );
   }
-  const [headRefName = '', headSha = ''] = (result.stdout ?? '').trim().split('\t');
-  return checkedPrHead(headRefName, headSha, url.href);
+  return parseGitHubPrIdentity(result.stdout ?? '', url.href);
 }
 
 /** GitLab merge-request head probe: the same REST identity the GitLab
@@ -187,7 +205,7 @@ async function gitlabPrHead(url: URL): Promise<PrHeadIdentity> {
   if (!response.ok) {
     throw new PrHeadVerificationError('probe-failed', `GitLab merge request head probe exited HTTP ${response.status}`);
   }
-  let payload: { source_branch?: unknown; sha?: unknown };
+  let payload: { source_branch?: unknown; sha?: unknown; description?: unknown };
   try {
     payload = JSON.parse((await response.text()).slice(0, 4 * 1024 * 1024)) as typeof payload;
   } catch {
@@ -197,6 +215,7 @@ async function gitlabPrHead(url: URL): Promise<PrHeadIdentity> {
     typeof payload.source_branch === 'string' ? payload.source_branch : '',
     typeof payload.sha === 'string' ? payload.sha : '',
     url.href,
+    typeof payload.description === 'string' ? payload.description : '',
   );
 }
 
@@ -231,6 +250,8 @@ export interface FreshPrHead {
   /** The live code-host head the fetched tip was validated against. */
   readonly prHeadSha: string;
   readonly prHeadRefName: string;
+  /** The description the probe read with the head (null: not read). */
+  readonly prBody: string | null;
 }
 
 export interface FreshPrHeadInput {
@@ -284,5 +305,5 @@ export async function resolveFreshPrHead(input: FreshPrHeadInput): Promise<Fresh
         'The round was not started; request the review again to freeze the current head.',
     );
   }
-  return { targetSha, movementRef: `refs/remotes/origin/${prHeadRefName}`, prHeadSha, prHeadRefName };
+  return { targetSha, movementRef: `refs/remotes/origin/${prHeadRefName}`, prHeadSha, prHeadRefName, prBody: identity.body ?? null };
 }

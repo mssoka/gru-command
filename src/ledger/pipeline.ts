@@ -25,6 +25,7 @@
  *   lifecycle; `failed`/`cancelled` are terminal history.
  */
 
+import { amendmentBodySha256, type DispatchCorrection, type JobAmendmentApproval } from '../review-inputs/amendments.js';
 import { isJobTerminal, type JobStatus } from './states.js';
 
 // ------------------------------------------------------------------
@@ -61,6 +62,21 @@ export interface PipelineClaim {
   readonly since: string;
 }
 
+/** A dispatch correction attached to a held or waiting entry (#640): set
+ * once, handed to the dispatch that admits it. The briefing stays the exact
+ * accepted (and reviewed) text. */
+export interface PipelineCorrection extends DispatchCorrection {
+  readonly supersedes: readonly string[];
+  readonly attachedAt: string;
+}
+
+/** What a list projection says about an attached correction: never its body. */
+export interface PipelineCorrectionSummary {
+  readonly bodySha256: string;
+  readonly bodyBytes: number;
+  readonly approval: JobAmendmentApproval;
+}
+
 /** One durable queue entry (current state; history is the events table). */
 export interface PipelineEntryRecord {
   readonly id: string;
@@ -79,6 +95,8 @@ export interface PipelineEntryRecord {
   readonly prerequisites: readonly PipelinePrerequisite[];
   /** Exclusive resource/scope names; entries sharing one serialize. */
   readonly exclusiveScopes: readonly string[];
+  /** The correction that travels with this entry's dispatch (#640), or null. */
+  readonly correction: PipelineCorrection | null;
   /** Idempotency identity of the accepted request (defaults to the id). */
   readonly requestId: string;
   /** sha256 of the canonical accepted payload; a changed replay conflicts. */
@@ -109,6 +127,8 @@ export interface PipelineEntryBoardView {
   readonly enqueueSeq: number;
   readonly state: 'waiting' | 'ready' | 'admitting' | 'failed';
   readonly reason: string | null;
+  /** The attached dispatch correction (#640): hash, size and approval only. */
+  readonly correction: PipelineCorrectionSummary | null;
   readonly queuedAt: string;
 }
 
@@ -224,6 +244,45 @@ export function parsePipelineClaim(raw: string | null): PipelineClaim | null {
   if (raw === null || raw === '') return null;
   const record = asRecord(JSON.parse(raw), 'pipeline claim');
   return { holder: reqStr(record, 'holder', 'pipeline claim'), since: reqStr(record, 'since', 'pipeline claim') };
+}
+
+/** The stored correction JSON: `{ body, supersedes, approval: { by,
+ * reference }, attached_at }`. A damaged row fails loud, never reads as
+ * "no correction". */
+export function parsePipelineCorrection(raw: string | null): PipelineCorrection | null {
+  if (raw === null) return null;
+  const what = 'pipeline correction';
+  const record = asRecord(JSON.parse(raw), what);
+  const approval = asRecord(record['approval'], `${what}.approval`);
+  const supersedes: unknown = record['supersedes'];
+  if (!Array.isArray(supersedes) || !supersedes.every((entry) => typeof entry === 'string')) {
+    throw new Error(`${what}.supersedes must be an array of strings`);
+  }
+  return {
+    body: reqStr(record, 'body', what),
+    supersedes: supersedes as string[],
+    approval: { by: reqStr(approval, 'by', `${what}.approval`), reference: reqStr(approval, 'reference', `${what}.approval`) },
+    attachedAt: reqStr(record, 'attached_at', what),
+  };
+}
+
+export function summarizePipelineCorrection(correction: PipelineCorrection): PipelineCorrectionSummary {
+  return {
+    bodySha256: amendmentBodySha256(correction.body),
+    bodyBytes: Buffer.byteLength(correction.body, 'utf8'),
+    approval: correction.approval,
+  };
+}
+
+/** Whether two corrections are the same request (an identical replay): body,
+ * supersession list in order, and approval. */
+export function samePipelineCorrection(attached: PipelineCorrection, offered: DispatchCorrection): boolean {
+  const supersedes = offered.supersedes ?? [];
+  return attached.body === offered.body &&
+    attached.supersedes.length === supersedes.length &&
+    attached.supersedes.every((entry, index) => entry === supersedes[index]) &&
+    attached.approval.by === offered.approval.by &&
+    attached.approval.reference === offered.approval.reference;
 }
 
 // ------------------------------------------------------------------

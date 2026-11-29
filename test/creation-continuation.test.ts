@@ -9,6 +9,7 @@ import { BriefingReviewError } from '../src/briefing-review/types.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 import type { DiskFloorGate, FloorAdmission } from '../src/maintenance/disk.js';
 import { writeCreationIntent } from '../src/worktrees/creation-intent.js';
+import { renderFreshRevisionNote } from '../src/dispatch/work-revision.js';
 import type { LogLevel } from '../src/logger.js';
 import {
   admitDirectly, cleanupContinuationFixtures, directory, git, httpHarness, managerFixture, receiptFiles, request, requestPayloadSha256,
@@ -610,6 +611,32 @@ describe('same-job retained initial-creation continuation', () => {
       if (guard === 'moved-ref') expect(git(h.repo, ['rev-parse', branch])).not.toBe(h.inspection.sha);
       if (guard === 'foreign-holder') expect(git(h.repo, ['worktree', 'list', '--porcelain'])).toContain('foreign-holder');
     }
+  });
+
+  it('continues a corrected dispatch with the same first prompt and revision; an amendment accepted after dispatch still refuses it (#640)', async () => {
+    const h = managerFixture('continuation-corrected');
+    const correction = { body: 'Corrected acceptance: cover the empty case.', approval: { by: 'gru', reference: 'journal j-1200' } };
+    const { job } = syntheticRetained(h, 'continuation-corrected', { correction });
+    const api = await httpHarness({ ...h, job });
+    const accepted = await request(api.base, 'POST', { job_id: job.id, request_id: 'corrected-request' });
+    expect(accepted.status).toBe(202);
+    await waitForState(api.base, job.id, 'corrected-request', 'delivered');
+    const contract = h.ledger.effectiveContract(job.id)!;
+    expect(contract.text).toContain(correction.body);
+    expect(api.prompts).toHaveLength(1);
+    expect(api.prompts[0]).toContain(`BRIEFING:\n${contract.text}\n\n${renderFreshRevisionNote(1)}\n`);
+    expect(h.ledger.latestJobEvent(job.id, 'job.delivered')!.payload).toMatchObject({ source: 'dispatch', work_revision: 1 });
+    expect(h.ledger.listJobAmendments(job.id)).toHaveLength(1);
+
+    const { job: amended } = syntheticRetained(h, 'continuation-corrected-later', { correction });
+    expect(h.ledger.addJobAmendment({
+      jobId: amended.id, body: 'A change approved after the dispatch', approval: correction.approval, effect: 'administrative',
+      expectedContractSha256: h.ledger.effectiveContract(amended.id)!.contractSha256,
+    }).status).toBe('accepted');
+    const refused = await request(api.base, 'POST', { job_id: amended.id, request_id: 'corrected-later-request' });
+    expect(refused.status).toBe(409);
+    expect(refused.body['readback']).toMatchObject({ state: 'refused', reason: expect.stringMatching(/amended contract/u) });
+    expect(api.prompts).toHaveLength(1);
   });
 
   it('refuses changed retained fences while preserving the foreign ref and original receipt', async () => {

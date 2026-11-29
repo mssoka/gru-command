@@ -3862,6 +3862,50 @@ describe('silas driver report-type deliveries (issue #643)', () => {
   });
 });
 
+describe('silas driver: a correction carried by the dispatch (#640)', () => {
+  it('the creation-time event of a corrected dispatch buys no tick, pass or wake; the same event unflagged buys all three', async () => {
+    const passes: string[] = [];
+    const h = makeDriver({ onDeterministicPass: (context) => { passes.push(context.trigger); } });
+    const eventsOf = (kind: string): readonly EventRecord[] =>
+      h.ledger.listEvents({ limit: 200 }).filter((event) => event.kind === kind);
+    const trigger = vi.spyOn(h.driver, 'trigger');
+    try {
+      // Another lane keeps the digest actionable: only the flag may decide.
+      addJobWithDelivery(h.ledger, 'job-actionable');
+      // The event the ledger appends when a corrected dispatch creates its job.
+      h.ledger.addJob({
+        id: 'job-corrected', repo: 'fixture-app', title: 't', briefing: 'b',
+        correction: { body: 'Cover the empty case too.', approval: { by: 'gru', reference: 'journal j-1200' } },
+      });
+      const carried = h.ledger.latestJobEvent('job-corrected', 'job.amendment-accepted')!;
+      expect(carried.payload).toMatchObject({ effect: 'material', carried_by_dispatch: true });
+
+      h.bus.publish(carried);
+      expect(trigger).not.toHaveBeenCalled();
+      expect(eventsOf('silas.tick')).toEqual([]);
+      expect(passes).toEqual([]);
+      expect(eventsOf('silas.wake')).toEqual([]);
+      expect(h.prompts).toEqual([]);
+
+      // Without the flag it is an amendment accepted after dispatch.
+      const { carried_by_dispatch: _carried, ...unflagged } = carried.payload as Record<string, unknown>;
+      h.bus.publish({ ...carried, payload: unflagged });
+      expect(trigger).toHaveBeenCalledTimes(1);
+      await trigger.mock.results[0]?.value;
+      expect(eventsOf('silas.tick').map((event) => (event.payload as { trigger?: unknown }).trigger))
+        .toEqual(['job.amendment-accepted']);
+      expect(passes).toEqual(['job.amendment-accepted']);
+      expect(eventsOf('silas.wake')).toHaveLength(1);
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]?.text).toContain('trigger: job.amendment-accepted (job job-corrected)');
+      expect(h.prompts[0]?.text).toContain('job-actionable');
+    } finally {
+      trigger.mockRestore();
+      h.cleanup();
+    }
+  });
+});
+
 // ------------------------------------------------------------------
 // Sweep timer + bus subscription surface (injected seams)
 // ------------------------------------------------------------------

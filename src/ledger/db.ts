@@ -1465,4 +1465,17 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE idempotency_key IS NOT NULL;
     `,
   },
+  {
+    // #640: a pipeline entry may carry one dispatch correction, attached
+    // while it waits and handed to the dispatch that admits it. The column
+    // holds JSON `{ body, supersedes, approval: { by, reference },
+    // attached_at }`; the accepted briefing is never edited. Nullable: every
+    // row written before this migration carries none.
+    // LANDING COLLISION (same convention as migrations 10-40): renumbered
+    // from 40 after main landed `amendment-evidence-effect` there; renumber
+    // ONLY this never-applied migration if main lands id 41 first.
+    id: 41,
+    name: 'pipeline-correction',
+    sql: 'ALTER TABLE pipeline_entries ADD COLUMN correction TEXT;',
+  },
 ];

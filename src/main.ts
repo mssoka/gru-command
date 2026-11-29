@@ -25,7 +25,7 @@ import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
 import { TranscriptService } from './transcripts/service.js';
-import { gitReviewSourcePreflight } from './dispatch/review-source.js';
+import { gitReviewSourcePreflight, prEvidenceReviewGate, readGitHubCommitStatusCount, readGitHubPrBody } from './dispatch/review-source.js';
 import { DispatchService } from './dispatch/service.js';
 import { WorktreeManager } from './worktrees/manager.js';
 import { postSweepPausedCard, settleSweptLaneCards, SweepDecisionFollower } from './worktrees/sweep-decisions.js';
@@ -1363,6 +1363,8 @@ async function main(): Promise<number> {
     bus,
     parentTools: parentToolsFor,
     reviewSource: gitReviewSourcePreflight,
+    // Issue #635: a review lens's PR body is checked before its job row.
+    reviewEvidence: prEvidenceReviewGate({ ledger, readPrBody: readGitHubPrBody, readStatusCount: readGitHubCommitStatusCount }),
     preBootstrapPatchRoot,
     ...(config.lessons.enabled ? { lessons: lessonReferences, lessonsCapture } : {}),
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -2226,8 +2228,10 @@ async function main(): Promise<number> {
     // in code, before any LLM wake. It reaches the service through the SAME
     // functions the HTTP endpoints compose (never HTTP), and it is bound to
     // the SAME seams the driver's own digest uses, so the rows it acts on
-    // are the rows Silas was about to read. `enabled` is the owner's kill
-    // switch (default off); every family defaults to dry-run.
+    // are the rows Silas was about to read. It ships on and enforcing as an
+    // opt-out (owner ruling 2026-11-29), except verification repair, which
+    // ships off: `enabled = false` turns every family off, and each family's
+    // own entry sets its mode.
     const autopilotGh = new GhCliApi();
     const autopilotOps = createSilasAutopilotOps({
       ledger,

@@ -425,10 +425,17 @@ lens method; it never sees the consult conversation or your reasoning.
   briefing that keeps drawing findings, is not that case. A push-back is your
   judgment on the record, never a way to hide a finding from the owner.
 - **Round cap.** At the cap (three consecutive CHANGES-NEEDED rounds) record a
-  push-back on the last reviewed text, dispatch that exact text, then
-  immediately append one material amendment (`POST /api/dispatch/amendment`)
-  that fixes that round's blocking findings; its `approval.reference` names
-  owner ruling journal j-1200. Never post an owner escalation for a round
+  push-back on the last reviewed text, then dispatch that exact text WITH one
+  correction that fixes that round's blocking findings: the `correction` field of
+  `POST /api/dispatch`,
+  `{ "body", "supersedes", "approval": { "by", "reference" } }` (`supersedes` is
+  optional). Its `approval.reference` names owner ruling journal j-1200. The
+  service records it as the job's first material amendment, so the minion's first
+  prompt carries it. For a pipeline entry, held or not, the order differs: attach
+  the same correction first and record the push-back only after it (see the
+  pipeline's On CHANGES-NEEDED). Only when the entry was already admitted does the
+  correction go as an ordinary material amendment after admission
+  (`POST /api/dispatch/amendment`). Never post an owner escalation for a round
   cap; this is the product's rule on every install, not a per-install choice.
 - **Writing briefings.** First, read the code the change touches before
   drafting. State the outcome, constraints, acceptance and verification, and
@@ -488,8 +495,9 @@ the branch `gru/<id>`, so make it lowercase and a valid branch name (no `..`,
 no trailing `.`, no `.lock`). That covers a follow-up issue, a continuation
 waiting on a release, and work blocked on another heist. When you start a
 session or wake, read `GET /api/pipeline` to see what is owed. An entry
-dispatches with only its `id`, repo, title and briefing: no other
-`POST /api/dispatch` field rides in it.
+dispatches with its `id`, repo, title and briefing, and the one other thing it
+can also carry is a `correction` attached while it waits (On CHANGES-NEEDED): no
+other `POST /api/dispatch` field rides in it.
 Fields, states and the read routes are in docs/PIPELINE.md.
 
 - **Dependencies.** `prerequisites` is a list of
@@ -511,7 +519,8 @@ Fields, states and the read routes are in docs/PIPELINE.md.
   admission is a cancel and re-enqueue under a new `id` (and a new
   `request_id` if you set one), and the entries that depended on the old one
   are re-enqueued against it. After admission it is an ordinary dispatch
-  amendment.
+  amendment. A briefing review's correction is not a change to the briefing (see
+  On CHANGES-NEEDED).
 - **Enqueue held.** Enqueue every entry with a `hold_reason` that names its
   release condition as a heist plus a milestone — for example "release after
   the migration heist is merged".
@@ -523,13 +532,19 @@ Fields, states and the read routes are in docs/PIPELINE.md.
 - **On READY,** clear the hold when the review was its only condition. When the
   hold also names an outside heist, keep it until that heist lands (see
   Dependencies).
-- **On CHANGES-NEEDED,** record a push-back, clear the hold, and append one
-  corrective dispatch amendment as soon as the entry is admitted. That is the
-  same practice as a direct dispatch at the review cap. Do not cancel and
-  re-enqueue to correct a briefing a review flagged: a cancelled entry keeps
-  its id (a re-enqueue needs a fresh id and request id), and dependents'
-  prerequisites are immutable. If the review disagrees with the owner's intent,
-  escalate it as `scope-design` and never release it.
+- **On CHANGES-NEEDED,** first attach the correction to the entry with
+  `POST /api/pipeline/entries/<id>/correction`
+  `{ "body", "supersedes", "approval": { "by", "reference" }, "by": "gru" }`
+  (`supersedes` is optional), then record the push-back, and only then clear the
+  hold. Keep that order for every entry, held or not: a push-back can admit an
+  entry that is not held at once, and an admitted entry refuses the attach. The
+  admission carries the correction, so the minion's first prompt includes it. That
+  is the same practice as a direct dispatch at the review cap. Only when the entry
+  was already admitted does the correction go as an ordinary amendment after
+  admission. Do not cancel and re-enqueue to correct a briefing a review flagged:
+  a cancelled entry keeps its id (a re-enqueue needs a fresh id and request id),
+  and dependents' prerequisites are immutable. If the review disagrees with the
+  owner's intent, escalate it as `scope-design` and never release it.
 - **`/cancel` is only for an entry that is no longer owed.** A dependent of a
   cancelled entry stays waiting, so cancel or re-enqueue that dependent
   explicitly.

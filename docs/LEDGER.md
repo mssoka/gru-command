@@ -167,8 +167,8 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `branch-idle.refused` / `branch-idle.forced` | phase (`arm`/`freeze`), targetBranch, blockers — the review-arm branch-idle guard (forced rounds also carry the tag in their frozen manifest). The fallback route's two RECORD-EMITTING arm checks are the intake guard and the post-pre-flight re-entry, so a forced fallback admission records TWO `arm`-phase override records where the native route records `arm` + `freeze`. The running gate's boundary re-proofs (round intake, default-reviewer worker admission) emit NO branch-idle rows — a stop there is a `job.fallback-review` phase `aborted` |
 | `silas.review-deferred` | target_branch, phase, blockers — Silas defers a refused arm to its next sweep; `reason: fallback_unavailable` + `note` when Perkins pre-flight failed and the fallback gate could not engage, or `reason: fallback_failed` when the gate engaged and already terminated (`blocked`/`aborted`) before the receipt (the clean-abort provenance travels here, non-consuming) |
 | `silas.review-triggered` | route, and `round_id` + `rule_id`/`source_round_id` ONLY when a Perkins round is actually armed — the consuming clean-abort receipt; fallback/queued routes record the route without the provenance |
-| `job.amendment-accepted` / `job.amendment-rejected` | amendment id, version, body sha256+bytes, supersedes, approval by/reference, `effect` (`material`/`evidence`/`administrative`), `required_work_revision`, previous/effective contract hashes, idempotency key / refusal code+reason + current hash/version |
-| `job.delivered` `work_revision` | the required work revision the answered request was composed with (dispatch 0; directive intent; re-brief marker) — the service-bound acknowledgement of that revision; review admission requires `work_revision` ≥ the job's highest material amendment version (owner rule 2, 2026-10-08) |
+| `job.amendment-accepted` / `job.amendment-rejected` | amendment id, version, body sha256+bytes, supersedes, approval by/reference, `effect` (`material`/`evidence`/`administrative`), `required_work_revision`, previous/effective contract hashes, idempotency key / refusal code+reason + current hash/version. A correction a dispatch carried (#640) is accepted in the job's creating transaction and adds `carried_by_dispatch: true` |
+| `job.delivered` `work_revision` | the required work revision the answered request was composed with (dispatch: 0, or the revision its first prompt carried when the dispatch carried a correction, #640; directive intent; re-brief marker) — the service-bound acknowledgement of that revision; review admission requires `work_revision` ≥ the job's highest material amendment version (owner rule 2, 2026-10-08) |
 | `round.superseded` | reason, by, the round's status/target at supersession, `settled_specialists` (lens, attempt, checkpoint sha256) and `artifact_directory` — written BEFORE the abort; partial findings stay on disk |
 | `round.supersession-confirmed` / `round.supersession-unconfirmed` | by (+ `detail` naming what was not proven stopped: unsettled operations, non-terminal rounds, live review sessions) — an unconfirmed stop also escalates action-required and refuses the writer |
 | `job.review-superseded` / `job.review-supersession-confirmed` / `job.review-supersession-unconfirmed` | the same supersession for a review operation that owns no round (the bmad-review fallback gate) |
@@ -186,6 +186,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `briefing.review-refused` | a readiness refusal at an enforced stage, recorded BEFORE any job row: `repo_path`, `title`, `briefing_sha_256`, `job_id`, `tier` (the review's tier; for `missing`, the chain's newest enforced review), `reason` (`missing` \| `pending` \| `changes-needed`) |
 | `briefing.review-pushback` | Gru's recorded override of a non-READY review: `review_id`, `briefing_sha_256`, `generation`, `reason`, `by`. Idempotent by reason; it admits the exact sha at an enforced stage and never changes the review's findings |
 | `briefing.review-dispatched` | the provenance a dispatched lane carries: `job_id`, `review_id`, `briefing_sha_256`, `round`, `generation`, `verdict` (`READY` \| `CHANGES-NEEDED` \| `PUSHED-BACK`), `tier`, and `pushback_reason` when pushed back |
+| `pipeline.correction-attached` | a pipeline entry took its one dispatch correction (#640, docs/PIPELINE.md): `entry_id`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never the body |
 
 Events are appended for **state changes**; idempotent enrichment writes
 (re-registering an agent, same-state activity refreshes) update rows
@@ -214,7 +215,12 @@ row, appends the event, and (with a bus attached) publishes it:
   `effectiveContract` · `workRevisionState` (required vs delivered work
   revision) · `correctiveVerificationDebt` (the corrective delivery's
   unpaid exact-head verification, option A) — append-only,
-  expected-contract-hash concurrency, per-refusal audit. Migration 24 adds `job_amendments.effect` (NULL = unclassified
+  expected-contract-hash concurrency, per-refusal audit. A dispatch's
+  correction (#640) is `addJob({ correction })`: amendment #1 in the job's own
+  transaction, under the same content rules (`assertDispatchCorrection` checks
+  them before any effect, `dispatchCarriedAmendmentIds` reads which amendments
+  a dispatch carried, and `attachPipelineCorrection` holds one on a waiting
+  pipeline entry). Migration 24 adds `job_amendments.effect` (NULL = unclassified
   history) and `pending_directives.work_revision`. Migration 40 (`amendment-evidence-effect`) rebuilds
   `job_amendments` to admit the `evidence` effect (#633), every row and index unchanged.
 - reads: `getJob` · `listJobs(repo?)` · `getRound` · `listRounds` ·
@@ -850,6 +856,14 @@ gate (#551). It is a WAIT, not a failed attempt — `failure_count` and
 `failure_reason` stay untouched — and `pipelineBlockingReason` reports it after
 the owner hold and before prerequisites and scopes. A row written before the
 migration, or an admitted entry, reads null.
+
+Migration 41 (`pipeline-correction`) adds the nullable
+`pipeline_entries.correction`: the one dispatch correction an entry carries to
+its admission (#640), as JSON `{ body, supersedes, approval: { by, reference },
+attached_at }`. It is set once, only while the entry is `waiting` or `ready`,
+and the accepted briefing is never edited. A row written before the migration
+reads null; a damaged value fails the read by name. See
+[PIPELINE.md](./PIPELINE.md#correction).
 
 ### Process identity is the raw command's digest (#534)
 
