@@ -1487,11 +1487,19 @@ describe('chat server (real sockets, stub Gru)', () => {
       );
       expect(harness.spawnCalls).toHaveLength(3);
       expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
-      // Spacing comes from the spawn gate and never exceeds its cap.
+      // Load-proof property only: every logged wait is positive and inside the
+      // configured cap. The exact gate-derived spacing is asserted with fake
+      // timers below — a millisecond-resolution wall-clock value would red
+      // under load for reasons unrelated to the code (amendment #14 / S1).
       const spacing = harness.logs
         .filter((line) => line.msg === 'gru warmup failed — the service retries on its own')
         .map((line) => line.fields?.['next_attempt_in_ms']);
-      expect(spacing).toEqual([2, 3]);
+      expect(spacing).toHaveLength(2);
+      for (const wait of spacing) {
+        expect(typeof wait).toBe('number');
+        expect(wait).toBeGreaterThan(0);
+        expect(wait).toBeLessThanOrEqual(3);
+      }
       // A quiet window: the episode is over, not an endless retry loop.
       await new Promise((resolveTick) => setTimeout(resolveTick, 150));
       expect(harness.spawnCalls).toHaveLength(3);
@@ -1562,6 +1570,35 @@ describe('chat server (real sockets, stub Gru)', () => {
       expect(retryCalls).toBe(2);
       expect(vi.getTimerCount()).toBe(0); // the episode ended with no timer
       await retried.dispose();
+
+      // End state 2c: the APPLIED spacing follows the gate and its cap
+      // deterministically (fake clock): base 2 ms doubles to 4, capped at 3.
+      let spacingCalls = 0;
+      const spaced = createChatServer({
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: () => {
+          spacingCalls += 1;
+          return Promise.reject(new Error('model unavailable'));
+        },
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 2,
+        spawnBackoffMaxMs: 3,
+      });
+      spaced.warmup();
+      await settle();
+      expect(spacingCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(1); // the first applied wait is the 2 ms base
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(spacingCalls).toBe(2); // the second applied wait is the 3 ms cap
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(3);
+      await spaced.dispose();
 
       // End state 2b: the applied timer is CLAMPED to the gate's cap.
       let clampCalls = 0;

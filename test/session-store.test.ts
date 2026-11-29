@@ -495,9 +495,17 @@ describe('SessionStore', () => {
     const liveRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${livePid}`);
     const liveDeferredStaging = join(store.sessionsDir, `store-shutdown-deferred.json.tmp-${livePid}`);
     const deadRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${deadPid}`);
+    // S5 (amendment #14): the backup-dir half of the live-writer guard — a
+    // still-draining predecessor's in-flight copy must not be swept either.
+    const backupsDir = join(store.sessionsDir, 'backups');
+    mkdirSync(backupsDir, { recursive: true });
+    const liveBackupStaging = join(backupsDir, `gru__a.jsonl.2026-11-29T08.bak.tmp-${livePid}`);
+    const deadBackupStaging = join(backupsDir, `gru__b.jsonl.2026-11-29T08.bak.tmp-${deadPid}`);
     writeFileSync(liveRecordStaging, '{"in_flight":true}\n', 'utf-8');
     writeFileSync(liveDeferredStaging, '{"in_flight":true}\n', 'utf-8');
     writeFileSync(deadRecordStaging, '{"stale":true}\n', 'utf-8');
+    writeFileSync(liveBackupStaging, 'partial-copy\n', 'utf-8');
+    writeFileSync(deadBackupStaging, 'partial-copy\n', 'utf-8');
     const probe = vi.spyOn(process, 'kill').mockImplementation((pid) => {
       if (pid === livePid) return true;
       throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
@@ -507,8 +515,10 @@ describe('SessionStore', () => {
       // The live writer's staging files are state in flight: kept untouched.
       expect(readFileSync(liveRecordStaging, 'utf-8')).toBe('{"in_flight":true}\n');
       expect(readFileSync(liveDeferredStaging, 'utf-8')).toBe('{"in_flight":true}\n');
+      expect(readFileSync(liveBackupStaging, 'utf-8')).toBe('partial-copy\n');
       // A dead writer's staging file is ordinary sweep fodder.
       expect(existsSync(deadRecordStaging)).toBe(false);
+      expect(existsSync(deadBackupStaging)).toBe(false);
     } finally {
       probe.mockRestore();
       store.dispose();

@@ -1969,14 +1969,16 @@ gc-release-path-red-r7 = 'set -e; root="$PWD"; base=064412fe8610b9fcd6c3623a4c1d
 gc-shutdown-focused = "npm run build && node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/service-shutdown.test.ts test/session-store.test.ts test/chat-server.test.ts test/pi-adapter.test.ts test/silas-h4-checkpoint.test.ts test/suite-shape.test.ts test/test-budgets.test.ts test/docs-contracts.test.ts"
 gc-shutdown-heavy = "npm run build && node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts"
 gc-shutdown-static = "npm run lint && npm run typecheck && npm run build"
-gc-shutdown-full = "npm test"
 gc-shutdown-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b; prep=_bmad-output/gate-prep; mkdir -p "$prep"; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc-shutdown-red.XXXXXX"); git archive "$base" -o "$d/base.tar"; tar -xf "$d/base.tar" -C "$d"; rm -f "$d/base.tar"; git show HEAD:test/session-store.test.ts > "$d/test/session-store.test.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-shutdown-red base=%s head=%s dir=%s\n" "$base" "$(git rev-parse HEAD)" "$d" > "$prep/gc-shutdown-red.last-snapshot.txt"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; set +e; npx vitest run --reporter=json --outputFile="$d/results.json" test/session-store.test.ts -t "reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent"; a=$?; set -e; echo "gc-shutdown-red vitest exit=$a EXPECTED-NONZERO: the base refuses a fresh-heartbeat lock with an absent owner"; if [ "$a" -eq 0 ]; then echo "FAILS-BEFORE CLAIM BROKEN: the fresh-heartbeat reclaim passed against the base"; exit 2; fi; node "$root/tools/assert-named-red-baseline.mjs" gc-shutdown-red "$d/results.json" "SessionStore reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent, on the first attempt" || exit 2; echo "EXPECTED-NONZERO: the named case REDs by assertion against the base"; exit 1'
 
 # The same phases `npm test` runs, sharded exactly as .github/workflows/ci.yml
 # does: the monolithic `npm test` exceeds the verify scheduler's 30-minute
 # per-run deadline on this host, so the evidence for "npm test is green" is
 # its parts — the static chain above, the fast phase in 3 shards, the heavy
-# phase in 6, and the web unit suite. Every backend scope DECLARES its build
+# phase in 6, and the web unit suite. There is deliberately NO `gc-shutdown-full`
+# scope: a scope whose declared command cannot finish inside the scheduler's
+# per-run deadline is a trap for the next verification pass (amendment #14 /
+# S2), so the parts ARE the declared full-suite evidence. Every backend scope DECLARES its build
 # (owner amendment #9's verification-scope lesson): a suite that spawns
 # `dist/main.js`, or reads the compiled output, must never run against a stale
 # or absent build, and build reuse then has a declared step to reuse. Run the

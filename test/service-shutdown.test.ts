@@ -724,6 +724,26 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       } finally {
         absent.mockRestore();
       }
+      // S4: EPERM means the process EXISTS and is not ours — alive. The boot
+      // must neither report it nor mark it; the record is carried forward so
+      // this process's checkpoint cannot destroy it.
+      writeRecord({ pid: 999_999_994 });
+      const denied = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toEqual([]);
+        expect(events).toEqual([]);
+        expect(readShutdownRecord(dataDir).reported).toBeNull();
+        const carried = store.readDeferredShutdownRecords();
+        if (carried.state !== 'ok') throw new Error(`expected a carried entry, got ${carried.state}`);
+        expect(carried.entries.some((entry) => entry.record.pid === 999_999_994)).toBe(true);
+      } finally {
+        denied.mockRestore();
+      }
       // A record from ANOTHER host cannot be a live local predecessor: it is
       // reported, and both hosts are named so the pid is never mistaken for a
       // local one.
@@ -1062,6 +1082,79 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
+  it('a predecessor that advances after the deferral is carried forward as its CURRENT stage through this process\'s shutdown (amendment #14 / S3)', async () => {
+    const dataDir = tempDataDir();
+    const writer = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    const drainingPid = 999_999_989;
+    const writeMain = (stage: string, stages: { name: string; at: string }[]): void => {
+      writeFileSync(recordPath, `${JSON.stringify({
+        version: 1,
+        phase: 'shutdown-checkpoint',
+        pid: drainingPid,
+        host: hostname(),
+        bootId: 'refreshed-predecessor',
+        printedAt: startedAt,
+        startedAt,
+        stage,
+        stages,
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+    };
+    const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      // Boot 1 defers the predecessor while it is at 'chat'.
+      writeMain('chat', [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }]);
+      reportUnfinishedPredecessorShutdown({ store: writer, logger: recordingLogger(), ledger: recordingLedger([]) });
+      expect(existsSync(deferredPath)).toBe(true);
+      // The predecessor ADVANCES (still draining) before this process shuts
+      // down: the shutdown-time re-report must refresh the carried copy with
+      // the current state, or the next boot would name the stale stage.
+      writeMain('wave', [
+        { name: 'shutdown-begin', at: startedAt },
+        { name: 'chat', at: startedAt },
+        { name: 'wave', at: '2026-11-28T19:55:27.000Z' },
+      ]);
+      const shutdownLogger = recordingLogger();
+      const state: ServiceShutdownState = {
+        store: writer,
+        predecessorReport: () => {
+          reportUnfinishedPredecessorShutdown({ store: writer, logger: shutdownLogger, ledger: recordingLedger([]) });
+        },
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      await run.exited;
+      expect(run.exits).toEqual([0]);
+    } finally {
+      alive.mockRestore();
+    }
+    // The next boot proves the predecessor gone and names the ADVANCED stage.
+    const nextBoot = new SessionStore(dataDir, { log: () => {} });
+    const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(1);
+      expect(logger.lines[0]?.fields).toMatchObject({ predecessor_pid: drainingPid, stage: 'wave' });
+      expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+      expect(existsSync(deferredPath)).toBe(false);
+    } finally {
+      gone.mockRestore();
+      writer.dispose();
+      nextBoot.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('a boot says nothing for a terminal record, and logs absent or unparseable evidence only at debug', () => {
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1220,6 +1313,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       readDeferredShutdownRecords: () => ({ state: 'missing' as const }),
       deferShutdownRecord: () => {},
       clearDeferredShutdownRecord: () => {},
+      markDeferredShutdownRecordReported: () => {},
     } as unknown as Pick<
       SessionStore,
       | 'readShutdownRecord'
@@ -1228,6 +1322,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       | 'readDeferredShutdownRecords'
       | 'deferShutdownRecord'
       | 'clearDeferredShutdownRecord'
+      | 'markDeferredShutdownRecordReported'
     >;
     try {
       const logger = recordingLogger();
