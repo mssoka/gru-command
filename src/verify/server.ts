@@ -612,6 +612,8 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       await scheduler.run(
         {
           jobId,
+          // #645: run durations are remembered per repository and scope name.
+          repo: job.repo,
           scope,
           command,
           cwd: lane.path,

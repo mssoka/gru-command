@@ -31,9 +31,12 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  * cross-lane coordinator:
  *
  *  - at most `maxConcurrent` runs in flight, FIFO beyond that, except that a
- *    configured `longScopes` class caps at `maxConcurrent - 1` and the
- *    reserved slot admits a short scope past a queued long one (issue #537),
- *    and is lent to a long run when no short scope is queued (#637);
+ *    LONG request caps at `maxConcurrent - 1` and the reserved slot admits a
+ *    short one past a queued long one (issue #537), and is lent to a long run
+ *    when no short one is queued (#637). A request is long when its scope name
+ *    is in `longScopes`, or when its recent runs in that repository took
+ *    {@link LONG_RUN_THRESHOLD_MS} or hit the run timeout (#645), which the
+ *    scheduler remembers in `<storageDir>/scope-durations.json`;
  *  - a queued run whose lane moved past the head it was requested for is
  *    cancelled before it spawns, on the sweep (#637);
  *  - total test workers across runs ≤ `workerBudget` (auto: cores - 2),
@@ -57,14 +60,31 @@ export interface VerificationLimits {
   readonly workerBudget: number;
   readonly lockWaitTimeoutMs: number;
   readonly runTimeoutMs: number;
-  /** Scope names whose runs are LONG: while any is configured and the
-   * effective concurrency is at least 2, one slot is reserved for runs of
-   * every other scope (issue #537). Empty reserves nothing. */
+  /** Scope names that are LONG whatever their recorded runs say, so a name
+   * can be long before it has ever run. A scope not named here is long when
+   * its recent runs were (#645, {@link LONG_RUN_THRESHOLD_MS}). */
   readonly longScopes?: readonly string[];
 }
 
+/** A completed run that lasted this long, five minutes, or more classes its scope long (#645). */
+export const LONG_RUN_THRESHOLD_MS = 5 * 60_000;
+/** How many of a scope's latest completed runs are judged: one long run among these three is enough (#645). */
+export const LONG_RUN_WINDOW = 3;
+/** How many (repository, scope) records are kept, the least recently updated dropped first (#645). */
+export const MAX_SCOPE_HISTORY_KEYS = 500;
+
+/** How a request is admitted: a long one leaves the kept slot to queued short ones (#537). */
+export type VerificationClass = 'long' | 'short';
+
 export interface VerificationRunSpec {
   readonly jobId: string;
+  /**
+   * The job's repository, as the ledger names it (#645). Run durations are
+   * remembered per repository AND scope name, because one scope name is
+   * different work in different repositories. Omitted = classed by scope name
+   * alone, and nothing is remembered about the run.
+   */
+  readonly repo?: string;
   readonly scope: string;
   readonly command: string;
   readonly cwd: string;
@@ -146,6 +166,10 @@ export type VerificationProgress =
       readonly position: number;
       readonly active: number;
       readonly limit: number;
+      /** The request's class when this frame was written. A waiting request
+       * is judged again each time capacity is decided; `started` carries the
+       * class it was admitted as. */
+      readonly class: VerificationClass;
     }
   | {
       readonly type: 'attached';
@@ -164,6 +188,8 @@ export type VerificationProgress =
       readonly workers: number;
       readonly sha: string | null;
       readonly queuedMs: number;
+      /** The class the run was admitted as (#645). */
+      readonly class: VerificationClass;
     }
   | {
       readonly type: 'output';
@@ -514,6 +540,8 @@ interface RequestHistoryEntry {
 
 interface ActiveSlot {
   readonly lease: VerificationLease;
+  /** The class this holder was admitted as; the `started` frame reports it. */
+  readonly admittedAs: VerificationClass;
   /** True when THIS process minted the slot. Loaded holders from an earlier
    * process are never owned — they are judged by pid/age alone. */
   readonly owned: boolean;
@@ -613,6 +641,8 @@ export interface VerificationSchedulerOptions {
 }
 
 const STATE_FILE = 'scheduler.json';
+/** What recent runs took, per repository and scope name (#645). */
+const SCOPE_HISTORY_FILE = 'scope-durations.json';
 /** Append-only terminal request identities (outlives bounded outcome history). */
 const REQUEST_LOG_FILE = 'requests.ndjson';
 /** Bound on the per-run output tail carried in the outcome/ledger. */
@@ -879,14 +909,125 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boo
   }
 }
 
+/** What one completed run took, as `scope-durations.json` stores it. */
+interface RunDuration {
+  readonly duration_ms: number;
+  readonly timed_out: boolean;
+}
+
+/** One scope of one repository: its latest completed runs, oldest first. */
+interface ScopeHistory {
+  readonly repo: string;
+  readonly scope: string;
+  readonly runs: readonly RunDuration[];
+}
+
+function scopeHistoryKey(repo: string, scope: string): string {
+  return [repo, scope].join('\u0000');
+}
+
+function isRunDuration(value: unknown): value is RunDuration {
+  const run = value as Partial<RunDuration> | null;
+  return typeof run === 'object' && run !== null &&
+    typeof run.duration_ms === 'number' && Number.isFinite(run.duration_ms) && typeof run.timed_out === 'boolean';
+}
+
+function isScopeHistory(value: unknown): value is ScopeHistory {
+  const entry = value as Partial<ScopeHistory> | null;
+  return typeof entry === 'object' && entry !== null &&
+    typeof entry.repo === 'string' && typeof entry.scope === 'string' &&
+    Array.isArray(entry.runs) && entry.runs.every(isRunDuration);
+}
+
+/**
+ * What each scope of each repository took the last times it ran (#645), kept in
+ * `<storageDir>/scope-durations.json` so a restart still knows which scopes are
+ * long. It only decides admission order and is never evidence about a run, so a
+ * missing or unreadable file starts empty (said in the log) instead of
+ * stopping the service.
+ */
+class ScopeRunHistory {
+  /** Insertion order is update order: the first entry is the stalest. */
+  private readonly entries = new Map<string, ScopeHistory>();
+
+  constructor(
+    private readonly file: string,
+    private readonly now: () => number,
+    private readonly log: Log,
+  ) {
+    this.load();
+  }
+
+  /** True when one of the remembered runs lasted long or was cut by the run timeout. */
+  ranLong(repo: string, scope: string): boolean {
+    return this.entries.get(scopeHistoryKey(repo, scope))?.runs.some(
+      (run) => run.timed_out || run.duration_ms >= LONG_RUN_THRESHOLD_MS,
+    ) ?? false;
+  }
+
+  /** Remember one completed run and persist the record. */
+  add(repo: string, scope: string, run: RunDuration): void {
+    const runs = this.entries.get(scopeHistoryKey(repo, scope))?.runs ?? [];
+    this.put({ repo, scope, runs: [...runs, run] });
+    this.persist();
+  }
+
+  private put(entry: ScopeHistory): void {
+    const key = scopeHistoryKey(entry.repo, entry.scope);
+    this.entries.delete(key);
+    this.entries.set(key, { ...entry, runs: entry.runs.slice(-LONG_RUN_WINDOW) });
+    for (const stalest of this.entries.keys()) {
+      if (this.entries.size <= MAX_SCOPE_HISTORY_KEYS) break;
+      this.entries.delete(stalest);
+    }
+  }
+
+  private load(): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(this.file, 'utf-8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.log('info', 'no verification run durations recorded yet; a scope is short until its first run ends unless long_scopes names it', { path: this.file });
+      } else {
+        this.log('warn', 'verification run durations are unreadable; starting empty', { path: this.file, error: String(error) });
+      }
+      return;
+    }
+    const file = parsed as { readonly version?: unknown; readonly scopes?: unknown } | null;
+    const scopes = file?.version === 1 ? file.scopes : undefined;
+    if (!Array.isArray(scopes) || !scopes.every(isScopeHistory)) {
+      this.log('warn', 'verification run durations have an unsupported shape; starting empty', { path: this.file });
+      return;
+    }
+    for (const entry of scopes) this.put(entry);
+  }
+
+  /** Atomic persist: the file is replaced whole, never half-written. */
+  private persist(): void {
+    try {
+      const temporary = `${this.file}.tmp-${process.pid}-${this.now()}`;
+      writeFileSync(temporary, `${JSON.stringify({ version: 1, scopes: [...this.entries.values()] })}\n`, { mode: 0o600 });
+      renameSync(temporary, this.file);
+    } catch (error) {
+      this.log('error', 'verification run durations write failed; they are remembered only until a restart', {
+        path: this.file,
+        error: String(error),
+      });
+    }
+  }
+}
+
 export class VerificationScheduler {
   private readonly opts: VerificationSchedulerOptions;
   private readonly log: Log;
   private readonly recordEvent: VerificationRecorder;
   private readonly now: () => number;
   private readonly workerBudget: number;
-  /** The LONG scopes: their runs never take the reserved slot. */
+  /** The configured LONG scope names; read only by {@link isLong}. */
   private readonly longScopes: ReadonlySet<string>;
+  /** What recent runs took, per repository and scope name (#645). */
+  private readonly history: ScopeRunHistory;
   private readonly staleMaxAgeMs: number;
   private readonly killGraceMs: number;
   private readonly disposeGraceMs: number;
@@ -954,6 +1095,7 @@ export class VerificationScheduler {
     this.sweepIntervalMs = opts.sweepIntervalMs ?? 15_000;
     this.stateFile = join(opts.storageDir, STATE_FILE);
     this.requestLogFile = join(opts.storageDir, REQUEST_LOG_FILE);
+    this.history = new ScopeRunHistory(join(opts.storageDir, SCOPE_HISTORY_FILE), this.now, this.log);
     this.outputRetention = new OutputRetention({ now: this.now });
     this.buildReuseRoots =
       opts.buildReuse === false ? null : (opts.buildReuse?.roots ?? DEFAULT_BUILD_OUTPUT_ROOTS);
@@ -977,34 +1119,50 @@ export class VerificationScheduler {
     return Math.max(1, Math.floor(this.workerBudget / this.concurrencyLimit));
   }
 
-  /** Slots withheld from long scopes (issue #537): ONE while a long scope is
-   * configured and the effective concurrency can spare it. Nothing is
-   * reserved otherwise: at an effective concurrency of 1 the reservation is
-   * inert, because the only slot cannot be withheld from a whole class
-   * without deadlocking it. */
+  /** Slots withheld from long requests (issue #537): ONE whenever the
+   * effective concurrency can spare it, listed names or not, because a scope
+   * becomes long by running long (#645). With nothing long it withholds
+   * nothing: every short request may use every slot. At an effective
+   * concurrency of 1 the reservation is inert, because the only slot cannot be
+   * withheld from a whole class without deadlocking it. */
   private get reservedSlots(): number {
-    return this.longScopes.size > 0 && this.concurrencyLimit >= 2 ? 1 : 0;
+    return this.concurrencyLimit >= 2 ? 1 : 0;
   }
 
-  /** The slot cap that governs one request (issue #537): every scope keeps
-   * the whole effective concurrency, a long scope caps at
+  /** The one class test (#645): the scope name is listed in `longScopes`, or
+   * one of the last {@link LONG_RUN_WINDOW} completed runs of this scope in
+   * this repository was long. A request that names no repository is judged by
+   * its name alone. It is read each time capacity is decided, never frozen when
+   * a request queues, so a run that ends long changes how its queued siblings
+   * are treated. */
+  private isLong(request: VerificationRunSpec): boolean {
+    return this.longScopes.has(request.scope) ||
+      (request.repo !== undefined && this.history.ranLong(request.repo, request.scope));
+  }
+
+  private classOf(request: VerificationRunSpec): VerificationClass {
+    return this.isLong(request) ? 'long' : 'short';
+  }
+
+  /** The slot cap that governs one request (issue #537): a short request keeps
+   * the whole effective concurrency, a long one caps at
    * `concurrencyLimit - reservedSlots`. The `max(1, …)` clamp keeps a long
-   * scope admittable when nothing is reserved. */
-  private effectiveLimit(scope: string): number {
-    return this.longScopes.has(scope)
+   * request admittable when nothing is reserved. */
+  private effectiveLimit(request: VerificationRunSpec): number {
+    return this.isLong(request)
       ? Math.max(1, this.concurrencyLimit - this.reservedSlots)
       : this.concurrencyLimit;
   }
 
-  /** True when one more run of `scope` may hold a slot right now. A long
-   * scope's cap leaves the reserved slot to short scopes only while a short
-   * scope is queued for it (owner ruling 2026-11-29, #637): an idle reserved
-   * slot is lent to a long run, so it never sits empty while long runs wait.
-   * A short scope that arrives later waits for the next slot to free. */
-  private hasCapacityFor(scope: string): boolean {
-    if (this.slots.size < this.effectiveLimit(scope)) return true;
-    return this.longScopes.has(scope) && this.slots.size < this.concurrencyLimit &&
-      !this.waiters.some((waiter) => !waiter.settled && !this.longScopes.has(waiter.spec.scope));
+  /** True when one more run of `request` may hold a slot right now. A long
+   * request's cap leaves the reserved slot to short ones only while a short one
+   * is queued for it (owner ruling 2026-11-29, #637): an idle reserved slot is
+   * lent to a long run, so it never sits empty while long runs wait. A short
+   * request that arrives later waits for the next slot to free. */
+  private hasCapacityFor(request: VerificationRunSpec): boolean {
+    if (this.slots.size < this.effectiveLimit(request)) return true;
+    return this.isLong(request) && this.slots.size < this.concurrencyLimit &&
+      !this.waiters.some((waiter) => !waiter.settled && !this.isLong(waiter.spec));
   }
 
   /** How long after its grant a held slot is released as stale (`max-age`). */
@@ -1219,6 +1377,9 @@ export class VerificationScheduler {
       // A persisted slot never has an in-process child (this is a fresh
       // scheduler): it is an orphan candidate until proven dead or aged out.
       this.slots.set(slot.run_id, {
+        // An earlier process admitted it and its holder file names no
+        // repository, so the name alone judges it.
+        admittedAs: this.classOf({ jobId: slot.job_id, scope: slot.scope, command: slot.command, cwd: slot.cwd }),
         lease: {
           runId: slot.run_id,
           jobId: slot.job_id,
@@ -1336,12 +1497,14 @@ export class VerificationScheduler {
     if (!this.started) this.start();
     this.reconcileStale();
     const queuedAt = this.now();
-    if (this.hasCapacityFor(spec.scope)) {
+    if (this.hasCapacityFor(spec)) {
       // Claim BEFORE the frame: the check and the insert must not be
       // separated by an await, or two racing callers could both pass.
       const lease = this.mintLease(runId, spec, queuedAt);
       const active = this.slots.size;
+      const admittedAs = this.classOf(spec);
       this.slots.set(runId, {
+        admittedAs,
         lease,
         owned: true,
         pid: null,
@@ -1358,7 +1521,7 @@ export class VerificationScheduler {
       // derived deadlines must include the holder just admitted (issue #537).
       this.rearmWaiters();
       try {
-        await sink({ type: 'queued', runId, position: 0, active, limit: this.concurrencyLimit });
+        await sink({ type: 'queued', runId, position: 0, active, limit: this.concurrencyLimit, class: admittedAs });
       } catch (error) {
         this.release(lease); // the caller never received the lease — do not leak the slot
         throw error;
@@ -1394,6 +1557,7 @@ export class VerificationScheduler {
         position: this.waiters.indexOf(waiter) + 1,
         active: this.slots.size,
         limit: this.concurrencyLimit,
+        class: this.classOf(spec),
       });
     } catch (error) {
       this.dropWaiter(waiter);
@@ -2043,7 +2207,7 @@ export class VerificationScheduler {
           ? new VerificationDisposedError()
           : new VerificationCancelledError(cancellation.by, cancellation.reason);
       }
-      const outcome = await this.execute(lease, (frame) => {
+      const outcome = await this.execute(lease, attempt.spec.repo, (frame) => {
         if (frame.type === 'started') attempt.started = true;
         return this.broadcast(attempt, frame);
       });
@@ -2516,13 +2680,14 @@ export class VerificationScheduler {
    * stay FIFO within a class, and the scan stops as soon as nothing fits. */
   private pump(): void {
     while (!this.disposed && this.waiters.length > 0) {
-      const index = this.waiters.findIndex((waiter) => this.hasCapacityFor(waiter.spec.scope));
+      const index = this.waiters.findIndex((waiter) => this.hasCapacityFor(waiter.spec));
       if (index < 0) return;
       const waiter = this.waiters.splice(index, 1)[0] as Waiter;
       waiter.settled = true;
       if (waiter.timer !== null) clearTimeout(waiter.timer);
       const lease = this.mintLease(waiter.runId, waiter.spec, waiter.queuedAt);
       this.slots.set(waiter.runId, {
+        admittedAs: this.classOf(waiter.spec),
         lease,
         owned: true,
         pid: null,
@@ -2543,6 +2708,7 @@ export class VerificationScheduler {
 
   private async execute(
     lease: VerificationLease,
+    repo: string | undefined,
     sink: VerificationProgressSink,
   ): Promise<VerificationOutcome> {
     const workers = this.workersPerRun;
@@ -2667,6 +2833,7 @@ export class VerificationScheduler {
         workers,
         sha: git.sha,
         queuedMs,
+        class: slot.admittedAs,
       });
     };
 
@@ -2951,6 +3118,14 @@ export class VerificationScheduler {
         },
       });
       return outcome;
+    }
+    // #645: what this run took decides how its scope is admitted next. Only a
+    // run that spawned and ran to its own end says that: a cancelled one
+    // returned above, one that never spawned took no time of its own, and one
+    // this shutdown ended was cut short. Remembered BEFORE the record and the
+    // release, so whatever follows them already sees it.
+    if (repo !== undefined && startedEmitted && !this.disposed) {
+      this.history.add(repo, lease.scope, { duration_ms: durationMs, timed_out: timedOut });
     }
     this.safeRecord({
       kind: 'verification.completed',

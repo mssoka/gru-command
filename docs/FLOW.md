@@ -511,26 +511,42 @@ verification budget.
   Outlasting both fails LOUD: the lane receives a typed `error` frame and
   the ledger a `verification.lock-timeout` record — nothing hangs
   silently, and the holder is never killed. A **reserved slot keeps short
-  scopes beside a long one** (issue #537): when `[verify] long_scopes`
-  names any scope and the effective concurrency (`max_concurrent` clamped
-  by `worker_budget`) is at least 2, one slot is reserved for runs of every
-  other scope — a long scope runs at most `max_concurrent - 1` at a time,
+  runs beside a long one** (issue #537). Whenever two or more runs may run
+  at once (the effective concurrency, `max_concurrent` clamped by
+  `worker_budget`, is at least 2), one slot is kept for short runs: a long
+  run is admitted while fewer than `max_concurrent - 1` slots are in use,
   and the queue grants the first request that FITS rather than its head, so
-  a queued short scope is admitted past a waiting long one. At an effective
-  concurrency of 1 nothing is reserved (the one slot cannot be withheld
-  from a whole class without starving it), so the setting is inert at the
-  shipped `max_concurrent` default of 1; a scope name no repo declares
-  simply never matches. Long scopes are deliberately deprioritized: a long
-  scope is admitted only while fewer than `max_concurrent - 1` slots are in
-  use (at effective concurrency 2, one free slot in an otherwise idle
-  machine), so with a persistent backlog of short runs a queued long waits
-  until that backlog drains. That is a deferral, never a permanent block:
-  once the short work drains the long is granted, and its derived deadline
-  follows the holders instead of failing it early. The worker-side
-  capture-helper wrapper's own ~590 s bound lives outside this service.
-  Either way the same-head dirty-at-spawn window (a run queues at a pinned
-  head while the worker keeps editing) is recorded, never refused — only a
-  moved head is refused.
+  a queued short run is admitted past a waiting long one. The kept slot does
+  not sit idle while a long run waits: with no short run queued it is lent to
+  it, and a short run that arrives later waits for the next slot to free
+  (#637). At an effective concurrency of 1 nothing is kept (the one slot
+  cannot be withheld from a whole class without starving it), which is the
+  case at the shipped `max_concurrent` default of 1. Long runs are
+  deliberately deprioritized: with a persistent backlog of short runs a
+  queued long one waits until that backlog drains. That is a deferral, never
+  a permanent block: once no short run is queued the long one is granted, and
+  its derived deadline follows the holders instead of failing it early. The
+  worker-side capture-helper wrapper's own ~590 s bound lives outside this
+  service. Either way the same-head dirty-at-spawn window (a run queues at a
+  pinned head while the worker keeps editing) is recorded, never refused —
+  only a moved head is refused.
+- **A scope is long when it ran long** (#645). A scope whose recent runs
+  took five minutes or more is treated as long automatically: any of its
+  last three completed runs in that repository lasted five minutes or more,
+  or was cut by `run_timeout_ms`. A scope with no recorded run is short
+  until its first run ends, and `[verify] long_scopes` is for naming one in
+  advance: a name listed there is long whatever its runs took (a name no
+  repo declares simply never matches). The same scope name is different work
+  in different repositories, so durations are remembered per repository (as
+  the job names it) and scope name, in
+  `<data_dir>/verify/scope-durations.json`: the 500 most recently updated,
+  and a missing or unreadable file starts empty, which the log says. A
+  cancelled run, a run that never started, an attached duplicate and a run
+  that a service shutdown cut short are not remembered. The class is read
+  each time a slot is decided, so a run that ends long changes how its
+  queued siblings are treated. The `queued` and `started` frames carry it as
+  `class` (`long` or `short`); `started` names the class the run was
+  admitted as.
 - **Identical submissions are single-flight, never duplicate producers**
   (issue #159). Same job + lane + scope + head + command shares ONE run:
   the duplicate stream gets an `attached` frame naming the run and then
@@ -1556,7 +1572,7 @@ or an outside shell to avoid waiting out the drain bound.
 # Verification scheduler (see §4c); lanes request runs, the service owns
 # the machine's one global test budget.
 # max_concurrent = 1               # concurrent runs; further requests queue FIFO (except a long scope whose own cap is full)
-# long_scopes = []                 # scope names that are LONG: at max_concurrent >= 2 one slot stays reserved for every other scope
+# long_scopes = []                 # scopes to treat as long in advance; a scope that ran long is found automatically (§4c)
 # worker_budget = 0                # total test workers across runs; 0 = auto (cores - 2)
 # lock_wait_timeout_ms = 900000    # queued request: FLOOR of its wait (a longer run ahead waits longer)
 # run_timeout_ms = 1800000         # per-run wall clock; expiry kills the process group
