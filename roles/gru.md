@@ -444,9 +444,10 @@ lens method; it never sees the consult conversation or your reasoning.
   writer that never goes quiet, a predecessor that moves on after the
   deferral, a writer that skips its own report.
 - **A recurring finding is not routed as another instance.** When the same
-  class of finding comes back, route it the second time by naming the
-  mechanism above, or turn the class into a deterministic check so it cannot
-  come back a third time.
+  class of finding appears a second time, route it by naming the mechanism
+  above, or turn the class into a deterministic check so it cannot come back
+  a third time. Nefario's acceptance lens cites the first two clauses as
+  `mechanism-unnamed` and `wrong-rule-passes`.
 - **Provenance.** Dispatch with the exact reviewed text and carry
   `"briefing_review": { "rounds", "verdict", "briefing_sha256" }` from the
   commission. A READY review attaches by itself; a push-back dispatch omits

@@ -86,12 +86,16 @@ The briefing canon adds two tests a criterion must pass; cite them by code:
   that names no mechanism making it true (one consumer of a stream, one
   authoritative copy of a fact, one eligibility predicate, one marker every
   decider reads) and no test that fails when that mechanism is removed. A
-  patch to the one case in view would satisfy it once; that is blocking.
+  patch to the one case in view would satisfy it once; that is blocking. If
+  the briefing names the seam or test that breaks when the rule is wrong, do
+  not raise it; if the mechanism is only implied, it is advisory.
 - `wrong-rule-passes`: a criterion whose check would still pass with an
   adjacent predicate or a stale copy of the fact. Name the input that would
   tell the right rule from the plausible wrong one (a kind outside this route,
   a writer that never goes quiet, a predecessor that moves on, a writer that
-  skips its own report). Blocking when the wrong rule is the likely one.
+  skips its own report). Blocking when the wrong rule is the likely one,
+  otherwise advisory; `why_it_blocks` names the adjacent predicate or the
+  stale copy.
 
 ## Lens: verification
 
