@@ -73,8 +73,8 @@ approvals — through their in-process producer path. This standard adds the
 one door they did not need and Gru did: an authenticated route for **Gru's
 own `gru.owner-escalation` cards**.
 
-`POST /api/notifications/{id}/withdraw` with `{ "by": "<actor>",
-"reason": "<non-blank>" }` answers the updated row. The rules:
+`POST /api/notifications/{id}/withdraw` with
+`{ "by": "gru", "reason": "<non-blank>" }` answers the updated row. The rules:
 
 - **The route covers `gru.owner-escalation` only.** Every other kind is
   refused as `not_withdrawable` (409); its producer keeps its own path. That
@@ -83,16 +83,24 @@ own `gru.owner-escalation` cards**.
   records that as a withdrawal of the question, never a decision — this route
   settles no stop; `/disposition` and the owner-approval paths own their own
   stops.
-- **`by` is audited attribution only.** The board's shared bearer proves a
-  paired caller, not an actor, so the route records `by` on its own request
-  log and never as the withdrawal's author; the kind is the boundary.
+- **Only `"gru"` may be declared.** This route withdraws Gru's own
+  escalations and nothing else, so any other `by` is `400`. The declaration
+  is not proof: the board's shared bearer proves a paired caller, not an
+  actor, so the route records `by` on its own log line, with the outcome
+  (`withdrawn` or `replayed`), once the card has passed its checks, and never
+  as the withdrawal's author; the kind is the boundary.
 - **Only an open, undecided `gru.owner-escalation`.** A card with a recorded
   decision is follow-through debt: refused `decision_recorded` whether it is
   still open or already resolved through `/disposition`. An already withdrawn
   card replays idempotently with no second event; another resolved card is
   `not_open`.
-- **Nothing is deleted.** The row keeps its question, evidence, decision and
-  ack history, and closes in the same durable shape every existing producer
+- **An acknowledged card stays as it is.** A card the owner already
+  acknowledged is refused as `acknowledged` and its row is not touched: that
+  acknowledgement is the record that closed it for the owner. Only an
+  escalation written before typed decisions were required can be one, because
+  a typed decision cannot be acknowledged.
+- **Nothing is deleted.** The row keeps its question, evidence and decision,
+  and closes in the same durable shape every existing producer
   withdrawal uses: `resolvedBy` reads `producer-withdrawn`, `resolvedAt`
   records the time, the reason sits in `resolutionDetail`, and exactly one
   `notification.resolved` event carries `by: "producer-withdrawn"` and
@@ -102,10 +110,13 @@ own `gru.owner-escalation` cards**.
   claiming the condition itself was resolved. The reason is owner-facing text
   — it is the card's `Result:` line — so the route checks it with the same
   language boundary as the question; evidence such as ids, paths and logs
-  belongs in `detail`.
-- **Malformed input is loud.** A blank `by` or `reason` is `400`; an unknown
-  id is `404`; a decided card, another kind or an already resolved
-  non-withdrawn card is a typed `409 decision_refused`.
+  belongs in `detail`. It is also one line of plain text: no tab or line
+  break, no control character, no line or paragraph separator and no
+  invisible formatting character.
+- **Malformed input is loud.** A blank `by` or `reason`, or a `by` other than
+  `"gru"`, is `400`; an unknown id is `404`; a decided card, another kind, an
+  acknowledged card or an already resolved non-withdrawn card is a typed
+  `409 decision_refused`.
 
 The default do-nothing line remains true: a card that can be withdrawn stays
 open until answered or withdrawn, and a kind that cannot be withdrawn writes

@@ -25,7 +25,7 @@ import {
 } from '../src/notifications/attention.js';
 import { PRODUCER_WITHDRAWABLE_KINDS, PRODUCER_WITHDRAWABLE_PREFIXES, producerWithdrawable } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { WITHDRAWAL_ROUTE_KIND, withdrawalVerdict } from '../src/notifications/withdrawal.js';
+import { hasForbiddenControlChars, WITHDRAWAL_ROUTE_KIND, withdrawalVerdict } from '../src/notifications/withdrawal.js';
 import { assertOwnerFacingText, isRefusedReasonCharacter, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
 import { reconcileLegacyOwnerAttention } from '../src/notifications/legacy-owner.js';
 
@@ -1202,15 +1202,29 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     expect(withdrawalEvents(rig.api, row.id).filter((event) => (event.payload as { withdrawn?: boolean }).withdrawn === true)).toEqual([]);
   });
 
-  it('refuses every Unicode format character in an owner-facing reason', () => {
-    // The explicit marks the media caption guard names, plus the whole Cf class.
-    for (const code of [0x00ad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff, 0x061c, 0x180e]) {
-      expect(isRefusedReasonCharacter(code), code.toString(16)).toBe(true);
+  it('refuses every Unicode format character in a withdrawal reason, on top of a shared owner-reason class it leaves alone', () => {
+    // The explicit marks the media caption guard names, plus peers of the Cf class.
+    const formatMarks = [0x00ad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff, 0x061c, 0x180e];
+    for (const code of formatMarks) {
+      expect(hasForbiddenControlChars(`healed${String.fromCodePoint(code)}now`), code.toString(16)).toBe(true);
     }
-    // Tab and LF are the caller's concern (the withdrawal route rejects them);
-    // the shared owner-reason class allows them.
-    expect(isRefusedReasonCharacter(0x09)).toBe(false);
-    expect(isRefusedReasonCharacter(0x0a)).toBe(false);
+    // The reason is one line.
+    expect(hasForbiddenControlChars('healed\tnow')).toBe(true);
+    expect(hasForbiddenControlChars('healed\nnow')).toBe(true);
+    expect(hasForbiddenControlChars('Healed after 12 minutes: caf\u00e9 \u2014 ok')).toBe(false);
+    // The shared class, which the owner-approval proposal uses, still takes tab,
+    // line feed, the zero-width marks (emoji sequences use the joiner) and the
+    // soft hyphen, as it always has.
+    for (const code of [0x09, 0x0a, ...formatMarks]) expect(isRefusedReasonCharacter(code), code.toString(16)).toBe(false);
+    // Whatever the shared class refuses, a withdrawal refuses too: one base
+    // list, not two that can drift.
+    let shared = 0;
+    for (let code = 0; code <= 0xffff; code += 1) {
+      if (!isRefusedReasonCharacter(code)) continue;
+      shared += 1;
+      expect(hasForbiddenControlChars(String.fromCharCode(code)), code.toString(16)).toBe(true);
+    }
+    expect(shared).toBeGreaterThan(60);
   });
 
   it('treats either recorded field alone as an owner decision, never a withdrawal', () => {
@@ -1341,7 +1355,7 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     ]);
     expect(PRODUCER_WITHDRAWABLE_PREFIXES).toEqual(['worktree-sweep-paused:']);
     // The route's door is narrower than the registry: one kind.
-    const open = { routing: 'needs-owner', decidedAt: null, decidedOption: null, resolvedAt: null, resolvedBy: null } as const;
+    const open = { routing: 'needs-owner', ackedAt: null, decidedAt: null, decidedOption: null, resolvedAt: null, resolvedBy: null } as const;
     const everyKind = [...PRODUCER_WITHDRAWABLE_KINDS, 'worktree-sweep-paused:lane:1', 'vector.fix-proposal', 'worktree.preserve-expiry', 'lessons.proposal'];
     expect(everyKind.filter((kind) => withdrawalVerdict('card', { ...open, kind }).kind === 'allowed')).toEqual([WITHDRAWAL_ROUTE_KIND]);
     expect(producerWithdrawable(WITHDRAWAL_ROUTE_KIND)).toBe(true);

@@ -21,6 +21,7 @@ describe('FOR YOU withdrawal standard', () => {
     expect(OWNER_NOTHING_DEFAULT).toContain('answered or withdrawn');
     expect(doc).toContain(OWNER_NOTHING_DEFAULT);
     expect(doc).toContain('POST /api/notifications/{id}/withdraw');
+    expect(doc).toContain('{ "by": "gru", "reason": "<non-blank>" }');
     expect(doc).toContain('gru.owner-escalation');
     expect(doc).toContain('producer-withdrawn');
     expect(doc).toContain('shared bearer proves a paired caller, not an actor');
@@ -33,8 +34,10 @@ describe('FOR YOU withdrawal standard', () => {
     for (const text of [board, role]) {
       expect(text).toContain('code: "withdrawn"');
       expect(text).toContain('new key');
+      expect(text).toContain('already acknowledged');
     }
-    for (const code of ['not_withdrawable', 'decision_recorded', 'not_open']) {
+    expect(board).toContain('`by` must be `"gru"`');
+    for (const code of ['not_withdrawable', 'decision_recorded', 'not_open', 'acknowledged']) {
       expect(doc, code).toContain(code);
     }
     // The named producer families must be the ones the code actually grants:

@@ -13,11 +13,16 @@
  *   - a recorded decision is follow-through debt, open or already resolved
  *     (409 `decision_recorded`; `/disposition` owns it);
  *   - an already withdrawn card replays idempotently (200, no second event);
- *     any other resolved card is 409 `not_open`.
+ *     any other resolved card is 409 `not_open`;
+ *   - a card the owner already acknowledged is closed as far as the owner is
+ *     concerned, so its record is not rewritten (409 `acknowledged`). Only an
+ *     escalation written before typed decisions were required can be one.
  *
- * The route's `by` is audited attribution only: the board's shared bearer
- * proves a paired caller, never an actor, so the route logs it and the
- * durable row keeps the existing `producer-withdrawn` shape.
+ * The caller may declare only `by: "gru"` (the route refuses anything else):
+ * this route withdraws Gru's own escalations. The declaration is not proof,
+ * because the board's shared bearer proves a paired caller, never an actor,
+ * so the route logs it and the durable row keeps the existing
+ * `producer-withdrawn` shape.
  *
  * See docs/FOR-YOU.md for the written standard.
  */
@@ -32,6 +37,7 @@ export const WITHDRAWAL_ROUTE_KIND = 'gru.owner-escalation';
 export interface WithdrawableCard {
   readonly kind: string;
   readonly routing: 'fyi' | 'action-required' | 'needs-owner';
+  readonly ackedAt: string | null;
   readonly decidedAt: string | null;
   readonly decidedOption: string | null;
   readonly resolvedAt: string | null;
@@ -39,9 +45,9 @@ export interface WithdrawableCard {
 }
 
 /** Why the route refuses a withdrawal. The HTTP surface maps these to
- * `409 decision_refused`; a blank `by`/`reason` is a 400 before this module
- * and an unknown id is a 404. */
-export type WithdrawalRefusalCode = 'not_withdrawable' | 'decision_recorded' | 'not_open';
+ * `409 decision_refused`; a blank `by`/`reason` or a `by` other than "gru" is
+ * a 400 before this module, and an unknown id is a 404. */
+export type WithdrawalRefusalCode = 'not_withdrawable' | 'decision_recorded' | 'not_open' | 'acknowledged';
 
 export type WithdrawalVerdict =
   | { readonly kind: 'allowed' }
@@ -79,17 +85,22 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
     if (card.resolvedBy === 'producer-withdrawn') return { kind: 'replay' };
     return refused('not_open', `notification "${id}" is already resolved`);
   }
+  if (card.ackedAt !== null) {
+    return refused('acknowledged', `notification "${id}" was already acknowledged by the owner; its record is left as it is`);
+  }
   return { kind: 'allowed' };
 }
 
-/** Reject every character the shared owner-reason class refuses, plus tab and
- * newline: a withdrawal reason is the card's single-line `Result:` text, so
- * it must not carry raw control bytes or line breaks. */
+/** True when a withdrawal reason carries a character it may not. The reason is
+ * the card's single-line `Result:` text, so on top of everything the shared
+ * owner-reason class refuses it takes no tab, no line feed and no Unicode
+ * format character (`\p{Cf}`: zero-width marks, soft hyphen, bidi controls,
+ * U+FEFF and their peers), which can hide or reorder what the owner reads.
+ * Built on the shared class, so the two cannot drift apart. */
 export function hasForbiddenControlChars(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code === 0x09 || code === 0x0a) return true;
-    if (isRefusedReasonCharacter(code)) return true;
+    if (code === 0x09 || code === 0x0a || isRefusedReasonCharacter(code) || /\p{Cf}/u.test(char)) return true;
   }
   return false;
 }

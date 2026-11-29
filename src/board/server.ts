@@ -800,25 +800,28 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             // Gru takes back its own open, undecided escalation because the
             // question no longer needs an answer. Only `gru.owner-escalation`
             // is in this route's scope; every other kind keeps its producer's
-            // own path. `by` is AUDITED ATTRIBUTION ONLY: the board's shared
-            // bearer proves a paired caller, never an actor, so it is written
-            // to this route's request log, never onto the durable withdrawal
-            // (which is the same `producer-withdrawn` shape the existing
-            // proposals use). The reason is owner-facing (the card's Result
-            // line), so it is checked here before the row is closed.
+            // own path. As on `/disposition`, the only actor a caller may
+            // declare is "gru". It is a declaration, not proof: the board's
+            // shared bearer proves a paired caller, never an actor, so `by`
+            // goes on this route's log line, written once the card has passed
+            // its checks, and never onto the durable withdrawal (which is the
+            // same `producer-withdrawn` shape the existing proposals use).
+            // The reason is owner-facing (the card's Result line), so it is
+            // checked here before the row is closed.
             const by = strField(body, 'by').trim();
             const reason = strField(body, 'reason').trim();
             if (by === '' || reason === '') {
               json(res, 400, { error: 'bad_request', detail: 'withdrawal by and reason must be non-empty' });
               return;
             }
-            if (by.length > 200 || reason.length > 4_000) {
-              json(res, 400, { error: 'bad_request', detail: 'withdrawal by is at most 200 and reason at most 4000 characters' });
+            if (by !== 'gru') {
+              json(res, 400, { error: 'bad_request', detail: `by "${by}" cannot withdraw a Gru escalation; declare "gru"` });
               return;
             }
-            // `by` is attribution on the route's own request log, never the
-            // withdrawal's author: the durable row keeps producer-withdrawn.
-            log('info', 'notification withdrawal requested', { id, by });
+            if (reason.length > 4_000) {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal reason is at most 4000 characters' });
+              return;
+            }
             const target = ledger.getNotification(id);
             if (target === null) {
               json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
@@ -827,11 +830,15 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             const verdict = withdrawalVerdict(id, target);
             if (verdict.kind === 'refused') throw new NotificationDecisionRefusal(verdict.code, verdict.message);
             if (verdict.kind === 'replay') {
+              log('info', 'notification withdrawal', { id, by, outcome: 'replayed' });
               json(res, 200, target);
               return;
             }
             if (hasForbiddenControlChars(reason)) {
-              json(res, 400, { error: 'bad_request', detail: 'withdrawal reason must not contain control characters' });
+              json(res, 400, {
+                error: 'bad_request',
+                detail: 'withdrawal reason must be one line of plain text: no tab or line break, no other control character, no line or paragraph separator, and no invisible formatting character such as a zero-width mark, soft hyphen or bidi control',
+              });
               return;
             }
             assertOwnerFacingText('withdrawal reason', reason);
@@ -851,6 +858,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               }
               throw new NotificationDecisionRefusal('not_open', `notification "${id}" was resolved before the withdrawal could be recorded`);
             }
+            log('info', 'notification withdrawal', { id, by, outcome: 'withdrawn' });
             json(res, 200, row);
             return;
           }

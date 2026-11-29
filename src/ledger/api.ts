@@ -807,7 +807,8 @@ export type NotificationDecisionRefusalCode =
   | 'not_discussion'
   | 'decision_present'
   | 'legacy_closed'
-  | 'not_withdrawable';
+  | 'not_withdrawable'
+  | 'acknowledged';
 
 export class NotificationDecisionRefusal extends Error {
   constructor(

@@ -296,9 +296,10 @@ use this role and the owner's direct messages for authority:
   `producer-withdrawn` shape every producer withdrawal uses, and claims
   nothing about the underlying condition. The reason is shown on the card, so
   write it in the owner's words (evidence belongs in the card's `detail`).
-  The route covers only your own escalations: another kind keeps its
-  producer's path, a recorded decision (open or already resolved) is refused,
-  and an already withdrawn card replays without a second event. Without an `idempotencyKey` every valid
+  The route covers only your own escalations, and `by` must be `"gru"`:
+  another kind keeps its producer's path, a recorded decision (open or already
+  resolved) is refused, so is a card the owner already acknowledged, and an
+  already withdrawn card replays without a second event. Without an `idempotencyKey` every valid
   request is its own row; with one the key names ONE escalation — retry an
   uncertain outcome with the SAME key (same title/detail/decision returns the
   existing row, no second bell; a changed one under the same key is refused

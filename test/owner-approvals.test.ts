@@ -1334,7 +1334,6 @@ describe('owner approval — proposal answers and readback', () => {
       ['bad key', { idempotency_key: 'has spaces' }],
       ['empty key', { idempotency_key: '' }],
       ['owner attribution', { by: 'owner' }],
-      ['format character in reason', { reason: 'custody\u200bunknown' }],
       ['missing by', { by: undefined }],
       ['unknown kind', { kind: 'rebrief-abandon' }],
     ];
@@ -1346,7 +1345,7 @@ describe('owner approval — proposal answers and readback', () => {
     expect(approvalCards(h)).toEqual([]);
     expect(h.ledger.listActiveOwnerApprovalIds()).toEqual([]);
     // Tab and LF are allowed reason characters, and so is ordinary non-ASCII text.
-    const allowed = await propose(h, 'req-i1', { reason: 'custody\tunknown\nrestart: caf\u00e9 \u2014 ok' });
+    const allowed = await propose(h, 'req-i1', { reason: 'custody\tunknown\nrestart: caf\u00e9 \u2014 \u200bok' });
     expect(allowed.status).toBe(201);
   });
 
