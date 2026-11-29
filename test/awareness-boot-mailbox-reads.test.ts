@@ -13,7 +13,7 @@ import { NotificationCenter } from '../src/notifications/center.js';
 
 /**
  * Boot resolves every key a historical `gru.wake` receipt names against ONE
- * mailbox read (#641 follow-up). Before, each mailbox key took a whole
+ * mailbox read (#671). Before, each mailbox key took a whole
  * `reconcileMailbox` transaction, so boot time grew with every wake and
  * every mailbox row the ledger ever held. The count is deterministic: the
  * test counts reconciles, it never reads a clock.
@@ -103,7 +103,7 @@ function historyLedger(wakes: number): Fixture {
   return f;
 }
 
-describe('boot wake reconciliation reads the mailbox once (#641 follow-up)', () => {
+describe('boot wake reconciliation reads the mailbox once (#671)', () => {
   it('the number of mailbox reconciles during boot does not grow with the wake history', () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
