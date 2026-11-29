@@ -267,7 +267,7 @@ They are different measurements and are never added together.
 1 157 jobs, every row `working` with a GitHub PR, an 11 200-character briefing,
 and one round and one lane unless the row says five. `node
 tools/measure-board-snapshot.mjs --fixture [--rounds 5 --lanes 5]` prints each
-line. Base is `8151ff2a`; `main` at `e1a0d9d5`, which this change merges, prints
+line. Base is `8151ff2a`; `main` at `99cab981`, merged into this change, prints
 the same base counts.
 
 | pass | base statements | this change | briefing-selecting, base → this change |
@@ -331,15 +331,15 @@ mailbox, poll or digest pass. Line numbers are those of this commit.
 | `src/ledger/api.ts` `addJobAmendment` (3227) | 3236 — no briefing, no amendment; 3239 — the accepted text renders from the original bytes |
 | `src/ledger/api.ts` pipeline commitment (12839) | 12841 — the committed job must carry the accepted entry's exact briefing |
 | `src/ledger/api.ts` writes (`addJob`, `setJobBriefing`, `applyReportBackfill`) | the written row is returned with its briefing |
-| `src/dispatch/blind-review.ts` (223) | 228 — `deriveBlindIsolationRule({ briefing: parent.briefing, … })` |
-| `src/dispatch/fix-directive.ts` (562) | 563 — `input.contract ?? job?.briefing` when a resumed session has no contract |
+| `src/dispatch/blind-review.ts` (227) | 232 — `deriveBlindIsolationRule({ briefing: parent.briefing, … })` |
+| `src/dispatch/fix-directive.ts` (575) | 576 — `input.contract ?? job?.briefing` when a resumed session has no contract |
 | `src/dispatch/perkins.ts` (5658) | 5669 — a complete review refuses without a briefing/spec; 5707 — the frozen review inputs render it |
 | `src/dispatch/pipeline.ts` (378, 630) | 320 — adoption only when the committed row carries the accepted briefing |
-| `src/dispatch/service.ts` (404) | 412 — the continuation identity hashes it; 494 — the continuation re-dispatches that text |
+| `src/dispatch/service.ts` (417) | 425 — the continuation identity hashes it; 507 — the continuation re-dispatches that text |
 | `src/provider-recovery/resume.ts` (185) | 379-380 — the interrupted session's re-brief |
 | `src/briefing-review/service.ts` (477) | 485 — the lens job's briefing must carry the review markers |
 | `src/ledger/report-backfill.ts` (161 `listJobsWithBriefings`, 196 `listLegacyDeliveredJobs`) | 139, 207 — classify a legacy lane by its text (CLI only) |
-| HTTP job writes: `src/board/server.ts` (549, 611), `src/dispatch/server.ts` (1044), `src/dispatch/canceled-request-closeout.ts` (262, 268, 337) | the response is the whole job record, as before this change (`requireJobWithBriefing`) |
+| HTTP job writes: `src/board/server.ts` (549, 611), `src/dispatch/server.ts` (1061), `src/dispatch/canceled-request-closeout.ts` (262, 268, 337) | the response is the whole job record, as before this change (`requireJobWithBriefing`) |
 
 `listLegacyDeliveredJobs` is the one *candidate* scan that still selects the
 text. The other candidate scans, `listInterruptedDispatchCandidates` and
