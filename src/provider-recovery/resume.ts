@@ -182,7 +182,7 @@ async function claimJobMinion(
   // UNLESS the ledger attributes the block to this wait's own failing turn
   // (the dispatch settle raced the wait — r4 directive): that block IS this
   // provider blocker's settlement and must not strand the recovery.
-  const job = wait.jobId !== null ? deps.ledger.getJob(wait.jobId) : null;
+  const job = wait.jobId !== null ? deps.ledger.getJobWithBriefing(wait.jobId) : null;
   // Terminal housekeeping is not a continuation or a hold releaser.
   if (job === null || isJobTerminal(job.status)) {
     // Truthful reason per terminal state: a discarded (`binned`) lane is

@@ -375,7 +375,7 @@ export class PipelineService {
    * An unadvanced recovery returns 'failed' so the caller can arm the
    * bounded retry (Perkins r2 blocker 4). */
   private reconcileClaim(entry: PipelineEntryRecord): 'adopted' | 'requeued' | 'failed' {
-    const job = this.opts.ledger.getJob(entry.id);
+    const job = this.opts.ledger.getJobWithBriefing(entry.id);
     if (job !== null && this.adoptionMatches(entry, job)) {
       // The interrupted-startup obligation must be DURABLE before the
       // entry leaves recovery; a failed write keeps the claim for a retry
@@ -627,7 +627,7 @@ export class PipelineService {
           .finally(() => this.schedule());
       } catch (error) {
         const detail = `admission failed: ${String(error).slice(0, 300)}`;
-        const job = this.opts.ledger.getJob(entry.id);
+        const job = this.opts.ledger.getJobWithBriefing(entry.id);
         if (job !== null && this.adoptionMatches(entry, job)) {
           // Dispatch committed the job row before failing; its lifecycle
           // owns the failure (blocked + note). Adopt — never re-dispatch.

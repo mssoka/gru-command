@@ -5655,7 +5655,7 @@ export class WaveRunner {
     // delivery that lands during the probe never becomes a retry's baseline.
     const reviewedDeliverySeq = this.opts.ledger.latestCandidateDelivery(input.jobId)?.seq ?? 0;
     const policy = (this.opts.reviewPolicyLoader ?? loadPerkinsPolicy)();
-    const job = this.opts.ledger.getJob(input.jobId);
+    const job = this.opts.ledger.getJobWithBriefing(input.jobId);
     if (job === null) throw new Error(`job "${input.jobId}" not found — nothing to review`);
     if (isJobTerminal(job.status)) {
       throw new Error(`job "${input.jobId}" is ${job.status} — terminal lanes do not go back under review`);

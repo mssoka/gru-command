@@ -29,8 +29,9 @@ import {
   type DecisionActor,
   type DecisionKind,
   type DecisionRecord,
-  type JobRecord,
+  type JobSummary,
   type RoundRecord,
+  type WorktreeRecord,
 } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
@@ -455,7 +456,7 @@ interface MutableChildCounts {
   lifetimeCreations: number;
 }
 
-function prStateOf(job: Pick<JobRecord, 'status' | 'prUrl'>): JobView['prState'] {
+function prStateOf(job: Pick<JobSummary, 'status' | 'prUrl'>): JobView['prState'] {
   if (job.status === 'merged') return 'merged';
   // A terminal non-merge lane — `done` (including a closed-without-merge
   // administrative closeout) or `binned` (discarded, never resuming) — is
@@ -815,6 +816,13 @@ export class BoardEngine {
     // a charged start whose spawn crashed still counts as a started
     // attempt even though no agent row exists for it (gh-169 counter
     // truth), and a pre-event legacy round keeps its label-derived count.
+    // ONE read per relation for the whole snapshot: the board renders every
+    // job, so per-job round and lane statements only re-derived the same rows
+    // one synchronous `node:sqlite` call at a time. See
+    // docs/EVENT-LOOP-STALLS.md.
+    const roundsByJob = this.ledger.listRoundsByJob();
+    const lanesByJob = this.ledger.listWorktreesByJob();
+    const startsByRound = this.ledger.specialistStartsByRound();
     const activityByJob = new Map<string, string>();
     const attemptsByRound = new Map<string, Map<string, number>>();
     const agentAttemptsByRound = new Map<string, Map<string, number>>();
@@ -840,8 +848,8 @@ export class BoardEngine {
       if (agent.roundId !== null && lens !== null) countInto(agentAttemptsByRound, agent.roundId, lens);
     }
     for (const job of jobs) {
-      for (const round of this.ledger.listRounds(job.id)) {
-        for (const start of this.ledger.listRoundSpecialistStarts(round.id)) {
+      for (const round of roundsByJob.get(job.id) ?? []) {
+        for (const start of startsByRound.get(round.id) ?? []) {
           const lens = typeof start.payload === 'object' && start.payload !== null
             ? (start.payload as { readonly lens?: unknown }).lens : null;
           if (typeof lens === 'string' && lens !== '') countInto(attemptsByRound, round.id, lens);
@@ -869,7 +877,7 @@ export class BoardEngine {
       const jobId = agentJob.get(agentId);
       return jobId !== undefined && concludedJobs.has(jobId);
     };
-    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound).entries()]
+    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound, roundsByJob, lanesByJob).entries()]
       .map(([name, group]) => ({ name, jobs: group }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const agents = agentRows
@@ -1188,13 +1196,15 @@ export class BoardEngine {
 
   /** Repo-grouped job views (the group map preserves ledger job order). */
   private jobViews(
-    jobs: readonly JobRecord[],
+    jobs: readonly JobSummary[],
     activityByJob: ReadonlyMap<string, string>,
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
+    roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
+    lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
   ): Map<string, JobView[]> {
     const byRepo = new Map<string, JobView[]>();
     for (const job of jobs) {
-      const view = this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound);
+      const view = this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob);
       const group = byRepo.get(job.repo) ?? [];
       group.push(view);
       byRepo.set(job.repo, group);
@@ -1203,13 +1213,15 @@ export class BoardEngine {
   }
 
   private jobView(
-    job: JobRecord,
+    job: JobSummary,
     lastAgentActivity: string | null,
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
+    roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
+    lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
   ): JobView {
     // Lane strip data (E8 registry): the active lane wins; a swept/paused
     // lane still renders the last known position for the record.
-    const lanes = this.ledger.listWorktrees({ jobId: job.id }).filter((lane) => lane.kind === 'job');
+    const lanes = (lanesByJob.get(job.id) ?? []).filter((lane) => lane.kind === 'job');
     const lane = lanes.find((candidate) => candidate.status === 'active') ?? lanes.at(-1) ?? null;
     return {
       id: job.id,
@@ -1222,8 +1234,7 @@ export class BoardEngine {
       prState: prStateOf(job),
       baseBranch: job.baseBranch,
       note: job.note,
-      rounds: this.ledger
-        .listRounds(job.id)
+      rounds: (roundsByJob.get(job.id) ?? [])
         .map((round) => this.roundView(round, attemptsByRound.get(round.id) ?? new Map<string, number>())),
       lane:
         lane === null

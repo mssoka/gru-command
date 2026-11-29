@@ -86,7 +86,7 @@ describe('canonical job amendments', () => {
     expect(events).toHaveLength(1);
     expect((events[0]!.payload as { contract_sha256: string }).contract_sha256).toBe(added.contract.contractSha256);
     // The original job briefing row is untouched.
-    expect(api.getJob('job-1')!.briefing).toBe(BRIEFING);
+    expect(api.getJobWithBriefing('job-1')!.briefing).toBe(BRIEFING);
   });
 
   it('marks a superseded amendment NOT EFFECTIVE without deleting history', () => {
@@ -136,7 +136,7 @@ describe('canonical job amendments', () => {
     api.addJob({ id: 'job-1', repo: 'repo', title: 't', briefing: BRIEFING });
     accepted(amendment(api, sha256(BRIEFING), 'First.'));
     expect(() => api.setJobBriefing('job-1', 'A rewritten briefing.')).toThrow(/accepted canonical amendments/u);
-    expect(api.getJob('job-1')!.briefing).toBe(BRIEFING);
+    expect(api.getJobWithBriefing('job-1')!.briefing).toBe(BRIEFING);
   });
 
   it('audits a job-not-found refusal instead of dropping it (events carry no job FK)', () => {
