@@ -1988,3 +1988,7 @@ gc-stall-job-read-web = "npm run test -w web"
 # Repair leg: the heavy files whose type-erased ledger fakes needed the explicit
 # full read (they are only reached in the heavy phase).
 gc-stall-job-read-heavy-repair = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/review-supersession.test.ts test/fix-directive.test.ts"
+# Contention check: the verification-scheduler timing file on its own (its
+# 50 ms run-timeout case is sensitive to a loaded host, not to any product code
+# this job touches).
+gc-stall-job-read-scheduler = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts"
