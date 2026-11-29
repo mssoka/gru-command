@@ -1524,7 +1524,8 @@ pass are recorded with the trigger `housekeeping:<what asked for the check>`
 (`housekeeping:reconcile`, say). The Silas digest offers a finished job's lane
 (`releaseEligible`) only once the job has been finished 30 minutes, so Silas
 sees what cleanup could not release; a job whose end time cannot be read is
-offered at once. `"proposed"` is the opt-out: no housekeeping, and the digest
+offered at once. With `[silas] sweep_interval_ms = 0`, a lane cleanup could not
+release reaches Silas at the next wake, which may be later than 30 minutes. `"proposed"` is the opt-out: no housekeeping, and the digest
 offers a finished lane at once. Housekeeping runs with the budget and the floor
 both off too, so `reclaim_mode` is its one off switch; those checks then do
 nothing else, with no usage walk and no free-space read.
@@ -1550,7 +1551,12 @@ again, so a lane made right after a reclaim does not start another.
      child's lane);
    - the lane's release is not paused;
    - no active `sweep-ack` decision holds it;
-   - no process is rooted in it (one listing per pass).
+   - no process is rooted in it (one listing per pass). A listing that could not
+     read the processes' working directories releases nothing: the lane waits
+     for a later pass, with nothing copied and no refusal held against it.
+
+   The conditions the ledger answers are asked again right before the release,
+   since sizing the lane takes time.
 
    A process that appears while the release copies the lane's untracked files
    makes it refuse rather than pause: no owner card, nothing killed, and no
@@ -1578,9 +1584,10 @@ again, so a lane made right after a reclaim does not start another.
 Each step is recorded as `disk.reclaim-step { step, lane? | rounds and
 fallback_gates, job_id, outcome, freed_bytes, reason, trigger }`, and each pass
 that ran a step as `disk.reclaim-pass` (with how many releases it left for the
-next). A skip is recorded once per kind of reason: its numbers (a pid, a count)
-are left out, so a watcher that respawns under a new pid is not recorded
-again, and a different reason is. What a step freed is the walk of what it
+next). A skip is recorded once per kind of reason: the pids a live-process skip
+names, however many, and every other number are left out, so a watcher that
+respawns under a new pid, or a lane whose processes come and go, is not
+recorded again, and a different reason is. What a step freed is the walk of what it
 touched: a released lane's bytes less its preserve copy, the review folders
 before and after, a slimmed lane before and after. The service's shutdown waits up to
 five seconds for a step in flight.

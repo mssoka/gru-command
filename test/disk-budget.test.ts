@@ -68,7 +68,10 @@ import { installGitShim, ticking } from './helpers/slow-git.js';
  *   Silas digest is held back 30 minutes only where that cleanup runs;
  * - with the budget and the floor at 0, automatic mode checks no limit and
  *   still releases finished lanes; proposed mode checks nothing;
- * - no lane is released while a Perkins review owns its job;
+ * - no lane is released while a Perkins review owns its job, on a listing
+ *   that could not read working directories (nothing is copied for it), or
+ *   once a ledger guard turns true while it is sized; a live-process skip is
+ *   recorded once whatever the pids;
  * - in proposed mode one FOR YOU card lists the steps and nothing is done
  *   until Accept, which runs exactly the listed steps (a slim only the
  *   entries listed); Decline holds from the usage when the owner declined; a
@@ -146,6 +149,8 @@ interface Harness {
   listings: number;
   releases: number;
   reviewListings: number;
+  /** Whether the disk service's listing reads working directories. */
+  cwdsListed: boolean;
   /** The lanes whose pause card the manager asked for (main.ts posts it). */
   readonly pauseCards: string[];
   /** Every path the usage seam walked, in order. */
@@ -208,6 +213,7 @@ function harness(opts: HarnessOptions = {}): Harness {
     listings: 0,
     releases: 0,
     reviewListings: 0,
+    cwdsListed: true,
     pauseCards,
     walked: [],
   };
@@ -340,7 +346,7 @@ function service(h: Harness, opts: ServiceOptions): Service {
     usage: usageOf(h),
     listProcesses: async () => {
       h.listings += 1;
-      return (path) => h.processes.get(path) ?? [];
+      return { rootedIn: (path) => h.processes.get(path) ?? [], cwdsListed: h.cwdsListed };
     },
     now: () => h.clock,
     log,
@@ -1330,6 +1336,80 @@ describe('lane housekeeping: finished lanes are released with no pressure (#427;
     expect(h.releases).toBe(1);
     expect(existsSync(path)).toBe(false);
     expect(h.ledger.getWorktree('job-gate')?.status).toBe('swept');
+  });
+
+  it('records a live-process skip once, however the lane\'s process set changes: the pass\'s own listing across three passes, and the refusal of the release across three tries', async () => {
+    const h = harness();
+    const listed = await laneOf(h, 'job-listed', 'done');
+    // A process the pass's listing misses: this lane's release refuses.
+    const refusing = await laneOf(h, 'job-refusing', 'done');
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
+    const rooted = (...pids: readonly number[]): readonly TreeProcess[] => pids.map((pid) => ({ pid, command: 'node watcher.js', evidence: 'cwd' }));
+
+    for (const pids of [[12], [12, 13], [14, 15, 16]]) {
+      h.processes.set(listed, rooted(...pids));
+      h.managerProcesses.set(refusing, rooted(...pids));
+      // News of the job, so the refused release is asked again at this pass.
+      h.ledger.appendCustomEvent({ kind: 'worktree.rehydrated', jobId: 'job-refusing', payload: { id: 'job-refusing', ms: 1 } });
+      h.clock += DISK_VIEW_MAX_AGE_MS;
+      await disk.check('reconcile');
+    }
+
+    expect(h.releases).toBe(3);
+    expect(steps(h).map((step) => [step.lane, step.reason])).toEqual([
+      ['job-listed', '1 process(es) rooted in the lane (pids 12)'],
+      ['job-refusing', expect.stringMatching(/^the release refused: sweep refused: 1 live process\(es\) rooted in .+ \(pids 12\), /u)],
+    ]);
+    expect(passes(h)).toHaveLength(1);
+  });
+
+  it('a process listing that could not read working directories starts no release, so nothing is copied for one; it is not held against the lane, and the next pass with a full listing releases it', async () => {
+    // The manager lists for itself, as in production, and cannot read them either.
+    let readable = false;
+    const h = harness({ listProcessCwds: async () => (readable ? new Map<number, string>() : null) });
+    const path = await laneOf(h, 'job-done', 'done');
+    writeFileSync(join(path, 'notes.txt'), 'minion notes\n');
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
+    h.cwdsListed = false;
+
+    await disk.check('reconcile');
+
+    expect(h.releases).toBe(0);
+    expect(events(h, 'worktree.preserved')).toEqual([]);
+    expect(existsSync(join(h.preserveRoot, 'job-done'))).toBe(false);
+    expect(steps(h)).toEqual([{ step: 'release', lane: 'job-done', job_id: 'job-done', outcome: 'skipped', freed_bytes: 0, reason: 'the processes\' working directories could not be read; trying again on a later pass' }]);
+
+    // No news and no hour: the next pass simply tries again.
+    readable = true;
+    h.cwdsListed = true;
+    h.clock += DISK_VIEW_MAX_AGE_MS;
+    await disk.check('reconcile');
+
+    expect(h.releases).toBe(1);
+    expect(existsSync(path)).toBe(false);
+    expect(events(h, 'worktree.preserved')).toHaveLength(1);
+  });
+
+  it('asks the ledger guards again right before the release: one that turns true while the lane is sized skips it, with nothing copied', async () => {
+    const h = harness();
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
+    // Walked before the lane exists, so the pass sizes the lane itself, after its first check.
+    await disk.refreshView();
+    const path = await laneOf(h, 'job-done', 'done');
+    writeFileSync(join(path, 'notes.txt'), 'minion notes\n');
+    h.slowPaths.add(path);
+
+    const checked = disk.check('reconcile');
+    await until(() => h.walked.includes(path), 'the lane to be sized');
+    h.ledger.appendCustomEvent({ kind: 'verification.requested', jobId: 'job-done', payload: { run_id: 'run-late' } });
+    h.openSlow();
+    await checked;
+
+    expect(h.releases).toBe(0);
+    expect(events(h, 'worktree.preserved')).toEqual([]);
+    expect(existsSync(path)).toBe(true);
+    expect(h.ledger.getWorktree('job-done')?.status).toBe('active');
+    expect(steps(h)).toEqual([{ step: 'release', lane: 'job-done', job_id: 'job-done', outcome: 'skipped', freed_bytes: 0, reason: 'a verification run of the job has not settled' }]);
   });
 
   it('releases at most three lanes a pass, the longest finished first, schedules a follow-up while more can be released, and sizes only the lanes it releases', async () => {

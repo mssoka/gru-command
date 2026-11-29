@@ -894,8 +894,10 @@ That release never pauses to ask and kills nothing: a lane with a process in
 it, a paused release, a `sweep-ack` hold or a job a review still owns is left,
 and a release that refuses is asked again only after news of the job or an
 hour. Silas is offered a finished lane only when cleanup has not released it
-after 30 minutes. `"proposed"` is the opt-out: GC releases nothing unasked, and
-Silas is offered a finished lane at once. The disk limits do not turn this off:
+after 30 minutes. With `[silas] sweep_interval_ms = 0`, a lane cleanup could
+not release reaches Silas at the next wake, which may be later than 30
+minutes. `"proposed"` is the opt-out: GC releases nothing unasked, and Silas is
+offered a finished lane at once. The disk limits do not turn this off:
 it runs with `disk_budget_gb` and `min_free_disk_gb` both 0 too.
 
 `POST /api/dispatch/release` `{job_id, confirm_kill?, base_branch?}` —

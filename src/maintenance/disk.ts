@@ -14,7 +14,7 @@ import type { NotificationCenter } from '../notifications/center.js';
 import { onboardingProbesDir } from '../onboarding/proof.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import type { JobWorkerTurns } from '../runtime/pacing.js';
-import { normalizedManifestPath, processListingAsync, type TreeProcess, type WorktreeManager } from '../worktrees/manager.js';
+import { normalizedManifestPath, processTableAsync, type ProcessTable, type TreeProcess, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
@@ -839,9 +839,10 @@ export interface DiskServiceOptions {
   readonly paths: DiskPaths;
   /** Seam: what a walk of a path finds (default {@link treeUsage}). */
   readonly usage?: (path: string) => Promise<WalkUsage>;
-  /** Seam: one process listing, answering for any lane (default `ps` and
-   * the working directories, off the event loop); read once per pass. */
-  readonly listProcesses?: () => Promise<(path: string) => readonly TreeProcess[]>;
+  /** Seam: one process listing, answering for any lane, and whether it read
+   * the processes' working directories (default `ps` and the working
+   * directories, off the event loop); read once per pass. */
+  readonly listProcesses?: () => Promise<ProcessListing>;
   readonly now?: () => number;
   readonly log?: Log;
   readonly setInterval?: typeof setInterval;
@@ -856,12 +857,19 @@ interface Proposal {
   readonly steps: readonly ReclaimStep[];
 }
 
+/** What a pass reads of one process listing. */
+type ProcessListing = Pick<ProcessTable, 'rootedIn' | 'cwdsListed'>;
+
+/** Why a lane is left for a later pass when the listing could not read the
+ * processes' working directories. */
+const CWDS_UNREAD = 'the processes\' working directories could not be read; trying again on a later pass';
+
 /** What one pass reads once and shares across its steps. */
 interface PassContext {
   /** The live lanes (active and paused), listed once. */
   readonly lanes: readonly WorktreeRecord[];
   /** The process listing, read at its first use. */
-  listing: Promise<{ readonly rootedIn: ((path: string) => readonly TreeProcess[]) | null; readonly error: string | null }> | null;
+  listing: Promise<{ readonly table: ProcessListing | null; readonly error: string | null }> | null;
   /** The finished jobs' review folders, listed at their first use. */
   reviews: readonly ExpirableReviews[] | null;
   /** Releases this pass ran (calls to `release`). */
@@ -874,10 +882,12 @@ interface PassContext {
  * open card does not cover the floor lanes wait at). */
 type NothingCause = 'exhausted' | 'accepted' | 'declined' | 'proposed-open';
 
-/** A skip's reason with its volatile details (pids, counts, sizes) left
- * out: a skip is recorded again only when this changes. */
+/** A skip's reason with its volatile details left out: the pids a
+ * live-process skip names, however many (with all that follows them, so a
+ * list cut short reads the same), and every other number (counts, sizes). A
+ * skip is recorded again only when this changes. */
 export function skipReasonKind(reason: string): string {
-  return reason.replace(/\d+(?:\.\d+)?/gu, '#');
+  return reason.replace(/\(pids [\s\S]*$/u, '(pids)').replace(/\d+(?:\.\d+)?/gu, '#');
 }
 
 export class DiskService {
@@ -1577,6 +1587,12 @@ export class DiskService {
         if (why !== null) return skip(why);
         const before = await this.laneBytes(lane);
         if (this.stopped) return skip('the service is stopping');
+        // Sizing the lane takes time: the ledger guards are asked again, of a
+        // fresh row, right before the release.
+        const sized = this.opts.ledger.getWorktree(step.lane);
+        if (sized === null || sized.status === 'swept') return skip('the lane is gone');
+        const since = this.whyNotReleasable(sized);
+        if (since !== null) return skip(since);
         ctx.releases += 1;
         // Unattended, as the autopilot's release: fresh containment proven
         // first, off the event loop (origin not answering within the fetch
@@ -1751,18 +1767,23 @@ export class DiskService {
     return this.opts.expiry.reviewsInUse(jobId);
   }
 
-  /** Processes rooted in the lane, by the pass's one listing (nothing is
-   * ever killed), or null. */
+  /** Why the lane's processes keep GC from it, by the pass's one listing
+   * (nothing is ever killed), or null: one is rooted in it, or the listing
+   * could not tell. A listing without working directories misses a process
+   * tied to the lane by its own alone, and the release refuses one only after
+   * copying the lane's untracked files: GC does not ask it, and holds nothing
+   * against the lane. */
   private async whyProcesses(lane: WorktreeRecord, ctx: PassContext): Promise<string | null> {
-    ctx.listing ??= (this.opts.listProcesses ?? (() => processListingAsync({
-      onCwdError: (error) => this.log('warn', 'process working directories could not be listed; argv matches still count', { error: oneLine(error) }),
+    ctx.listing ??= (this.opts.listProcesses ?? (() => processTableAsync({
+      onCwdError: (error) => this.log('warn', 'process working directories could not be listed', { error: oneLine(error) }),
     })))().then(
-      (rootedIn) => ({ rootedIn, error: null }),
-      (error: unknown) => ({ rootedIn: null, error: oneLine(error) }),
+      (table) => ({ table, error: null }),
+      (error: unknown) => ({ table: null, error: oneLine(error) }),
     );
     const listing = await ctx.listing;
-    if (listing.rootedIn === null) return `the processes rooted in the lane could not be listed: ${listing.error ?? 'unknown'}`;
-    const rooted = listing.rootedIn(lane.path);
+    if (listing.table === null) return `the processes rooted in the lane could not be listed: ${listing.error ?? 'unknown'}`;
+    if (!listing.table.cwdsListed) return CWDS_UNREAD;
+    const rooted = listing.table.rootedIn(lane.path);
     return rooted.length === 0 ? null : `${String(rooted.length)} process(es) rooted in the lane (pids ${rooted.map((proc) => proc.pid).join(', ')})`;
   }
 

@@ -559,6 +559,8 @@ export function renderReferenceConfig(
     '# budget or under the floor it posts one FOR YOU card listing each step and',
     '# the space it frees; Accept runs them), and Silas is offered a finished',
     '# lane at once.',
+    '# With [silas] sweep_interval_ms = 0, a lane cleanup could not release',
+    '# reaches Silas at the next wake, which may be later than 30 minutes.',
     `reclaim_mode = ${tomlString(worktrees?.reclaimMode ?? 'automatic')}`,
     '',
     '[dispatch]',

@@ -442,6 +442,8 @@ min_free_disk_gb = 10
 # budget or under the floor it posts one FOR YOU card listing each step and
 # the space it frees; Accept runs them), and Silas is offered a finished
 # lane at once.
+# With [silas] sweep_interval_ms = 0, a lane cleanup could not release
+# reaches Silas at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]
@@ -1031,7 +1033,8 @@ key.
   elsewhere. It never kills a process or asks about one: a lane with a process
   in it, a paused release, a hold or a review still running is left, and Silas
   is offered a finished lane only when cleanup has not released it after 30
-  minutes. With
+  minutes. With `[silas] sweep_interval_ms = 0`, a lane cleanup could not
+  release reaches Silas at the next wake, which may be later than that. With
   **`"proposed"`**, the opt-out, GC frees nothing unasked, and Silas is
   offered a finished lane at once; over the budget or under the floor, GC posts
   one FOR YOU card listing each step and the space it frees, and does nothing
