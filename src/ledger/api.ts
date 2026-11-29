@@ -344,11 +344,11 @@ export interface JobRecord {
 /** A job row read WITHOUT its briefing — the shape every shared read returns.
  *
  * `briefing` is the largest column in `jobs` by orders of magnitude (about 97%
- * of the live table's bytes when measured), and SQLite stores it in overflow
- * pages, so selecting it makes the read fetch that payload from disk. Every on-loop read of the job table — the board snapshot,
- * the mailbox reconcile, the pollers, the silas digest, lane slimming — uses no
- * column of it, and a synchronous `node:sqlite` statement cannot be interrupted
- * while it reads those pages: the event loop is silent for the whole read (see
+ * of the live table's bytes when measured), in overflow pages SQLite must
+ * fetch from disk whenever it is selected. No on-loop job read (board,
+ * mailbox, pollers, silas digest, lane slimming) uses it, and a synchronous
+ * `node:sqlite` statement cannot be interrupted while it reads those pages:
+ * the event loop is silent for the whole read (see
  * `docs/EVENT-LOOP-STALLS.md`). A caller that needs the briefing asks for it
  * with the explicit full read ({@link LedgerApi.getJobWithBriefing} /
  * {@link LedgerApi.listJobsWithBriefings} / {@link
