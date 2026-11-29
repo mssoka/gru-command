@@ -11,6 +11,7 @@ import {
 import type { SourceMovement } from './artifacts.js';
 import {
   FROZEN_CHANGED_FILES_MAX_BYTES,
+  FROZEN_HIDDEN_TEXT_FILE,
   FROZEN_CONVENTIONS_MAX_BYTES,
   FROZEN_DIFF_MAX_BYTES,
   FROZEN_MANIFEST_MAX_BYTES,
@@ -345,6 +346,36 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
         } else pass('frozen-packet:changed-files.json');
       } catch (error) {
         fail('frozen-packet:changed-files.json', `the frozen changed-file list is not valid UTF-8 JSON: ${sanitizeDetail(error)}`);
+      }
+    }
+  }
+  // The hidden-text list is checked only when the manifest names one: a
+  // round with no hidden text (every round frozen before the record
+  // existed) has neither the file nor the check.
+  const hiddenText = review.manifest.diffHiddenText;
+  if (hiddenText !== undefined) {
+    const bytes = readFrozen(FROZEN_HIDDEN_TEXT_FILE, FROZEN_CHANGED_FILES_MAX_BYTES);
+    const name = `frozen-packet:${FROZEN_HIDDEN_TEXT_FILE}`;
+    if (bytes instanceof Error) {
+      fail(name, `cannot be read from the frozen packet: ${sanitizeDetail(bytes)}`);
+    } else if (sha256(bytes) !== hiddenText.sha256) {
+      fail(name, 'bytes no longer match the digest declared in the frozen manifest');
+    } else {
+      try {
+        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as Partial<Record<'files' | 'unlisted' | 'unchecked', unknown>> | null;
+        const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+        const files = parsed !== null && Array.isArray(parsed.files) ? parsed.files as readonly unknown[] : null;
+        const shapeOk = files !== null && count(parsed!.unlisted) && count(parsed!.unchecked) && files.every((file) => {
+          const entry = file as Partial<Record<'path' | 'from' | 'change', unknown>> | null;
+          return entry !== null && typeof entry === 'object' && typeof entry.path === 'string' && entry.path !== '' &&
+            (entry.from === null || typeof entry.from === 'string') &&
+            ['added', 'deleted', 'modified', 'renamed', 'copied'].includes(entry.change as string);
+        });
+        if (!shapeOk || files.length !== hiddenText.listed || parsed!.unlisted !== hiddenText.unlisted || parsed!.unchecked !== hiddenText.unchecked) {
+          fail(name, 'the frozen hidden-text list is malformed or does not match the counts in the manifest');
+        } else pass(name);
+      } catch (error) {
+        fail(name, `the frozen hidden-text list is not valid UTF-8 JSON: ${sanitizeDetail(error)}`);
       }
     }
   }

@@ -53,11 +53,15 @@ import {
   reviewArtifactDirectory,
   readReviewCheckpointBytes,
   writeReviewArtifact,
+  renderHiddenTextNotice,
+  workingDiffHiddenText,
   FROZEN_MANIFEST_MAX_BYTES,
   FROZEN_SPEC_MAX_BYTES,
+  type DiffHiddenText,
   type FreezeReviewInput,
   type FrozenReview,
 } from './perkins-review/artifacts.js';
+import { reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
 import { renderEffectiveContract } from '../review-inputs/amendments.js';
 import {
   PUBLICATION_ABSENT_EVENT,
@@ -1785,6 +1789,9 @@ export interface FallbackReviewRunInput {
   readonly headRef: string;
   readonly diffSha256: string;
   readonly diff: string;
+  /** Changed text files the working diff carries only as binary patches
+   * (an attribute or setting made git treat them as binary). */
+  readonly hiddenText: DiffHiddenText;
   readonly skillPath: string;
   /** Verified package bytes frozen at resource resolution, not a late file read. */
   readonly skillContent?: string;
@@ -2073,16 +2080,22 @@ export class ReviewJobMissingError extends Error {
 
 /** The existing working-tree intake, now fail-closed at every Git boundary.
  * Capturing again after a reviewer settles binds its report to actual bytes,
- * not just ledger events. Untracked and uncommitted changes are included. */
-function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256'> {
+ * not just ledger events. Untracked and uncommitted changes are included.
+ * Exported for the real-git settings pins in the guard tests. */
+export function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256' | 'hiddenText'> {
   const headRef = resolveGitCommit(lanePath, 'HEAD');
   const env = repositoryGitEnv(false);
   const prepared = spawnSync('git', ['-C', lanePath, 'add', '-N', '.'], { encoding: 'utf8', env, timeout: 10_000 });
   if (prepared.error !== undefined || prepared.status !== 0) {
     throw new Error(`cannot prepare the complete fallback working diff: ${prepared.error?.message ?? prepared.stderr.trim().slice(0, 200)}`);
   }
-  const result = spawnSync('git', ['-C', lanePath, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--full-index', baseRef],
-    { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+  const result = spawnSync('git', ['-C', lanePath, ...reviewDiffArgv(['--find-renames', '--unified=3', '--binary', '--full-index', baseRef])],
+    { encoding: 'utf8', env: reviewDiffEnv(env), maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+  // Read while the intent-to-add markers hold, as the diff was: untracked
+  // files are in both. Detection is bounded and never fails the capture.
+  const hiddenText = result.error === undefined && result.status === 0
+    ? workingDiffHiddenText(lanePath, baseRef, ['--find-renames'], result.stdout)
+    : { files: [], unlisted: 0, unchecked: 0 };
   const restored = spawnSync('git', ['-C', lanePath, 'reset', '-q', '--'], { encoding: 'utf8', env, timeout: 10_000 });
   if (restored.error !== undefined || restored.status !== 0) {
     throw new Error(`cannot restore fallback diff intake markers: ${restored.error?.message ?? restored.stderr.trim().slice(0, 200)}`);
@@ -2095,7 +2108,7 @@ function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackR
   if (boundedDiff(diff) !== diff) {
     throw new Error('complete working diff exceeds the fallback transport size; no truncated review can pass. Restore native Perkins review or reduce the candidate scope');
   }
-  return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex') };
+  return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex'), hiddenText };
 }
 
 /** #427 PR 1b: a `[[copy]]` source or a `[[link]]` target in the
@@ -5331,12 +5344,12 @@ export class WaveRunner {
         }
         return;
       }
-      const { headRef, diff, diffSha256 } = captured;
+      const { headRef, diff, diffSha256, hiddenText } = captured;
       let findings: readonly FallbackFinding[];
       try {
         findings = gate.runFallbackReview !== undefined
-          ? await gate.runFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal })
-          : await this.defaultFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal }, recheckRound);
+          ? await gate.runFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, hiddenText, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal })
+          : await this.defaultFallbackReview({ jobId: job.id, lanePath, baseRef, headRef, diffSha256, diff, hiddenText, skillPath: gate.skillPath, ...(gate.skillContent !== undefined ? { skillContent: gate.skillContent } : {}), reportFile, iteration, signal }, recheckRound);
         // A completed review of an older diff is not a PASS on a lane that
         // acquired and possibly settled a newer request while it ran.
         recheckRound();
@@ -5526,6 +5539,7 @@ export class WaveRunner {
         sessionFile: handle.sessionFile,
         jobId: input.jobId,
       });
+      const hiddenTextNotice = renderHiddenTextNotice(input.hiddenText, 'fallback', input.headRef);
       const prompt = [
         `Apply the verified GC-owned review helper ${input.skillPath}, supplied completely in your system instructions, to this complete host-captured CURRENT working diff.`,
         `Host-verified canonical base: ${input.baseRef}; checkout HEAD: ${input.headRef}; complete working diff SHA-256: ${input.diffSha256}. Uncommitted bytes are included, so HEAD alone is not the candidate.`,
@@ -5537,6 +5551,7 @@ export class WaveRunner {
         '',
         '--- WORKING DIFF (base → working tree) ---',
         input.diff,
+        ...(hiddenTextNotice === '' ? [] : ['', hiddenTextNotice]),
       ].join('\n');
       if (input.signal.aborted) throw new Error('review operation aborted');
       const session = handle;

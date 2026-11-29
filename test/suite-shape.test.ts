@@ -320,7 +320,7 @@ const PINS: Record<string, number> = {
   'patch-vitest-rpc-timeout.test.ts': 11,
   'perkins-admission-preflight.test.ts': 91,
   'perkins-admission-sysctl.test.ts': 5,
-  'perkins-builtin-wave.test.ts': 305,
+  'perkins-builtin-wave.test.ts': 306,
   'perkins-checkpoint-enumeration.test.ts': 1,
   'perkins-crash-child.test.ts': 1, // skipped unless PERKINS_CRASH_CHILD is set; the parent crash test spawns it
   'perkins-findings-dedupe.test.ts': 11,
@@ -381,7 +381,8 @@ const PINS: Record<string, number> = {
   'review-source-preflight.test.ts': 17,
   'review-delta.test.ts': 10,
   'review-coverage-carry.test.ts': 38,
-  'review-diff-git-settings.test.ts': 18,
+  'review-diff-git-settings.test.ts': 26,
+  'review-hidden-text.test.ts': 20,
   'review-supersession.test.ts': 72,
   'review-owner-cessation.test.ts': 27,
   'review-path.test.ts': 26,

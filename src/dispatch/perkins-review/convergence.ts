@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { repositoryGitEnv } from './artifacts.js';
+import { reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import type { CanonicalReviewVerdict, VerifiedFinding } from './types.js';
 
 /**
@@ -319,8 +320,8 @@ export function parseDeltaHunks(diff: string): readonly DeltaHunk[] {
 function boundedDelta(repoPath: string, fromSha: string, toSha: string, label: string): DeltaSince {
   let diff: string;
   try {
-    diff = execFileSync('git', ['-C', repoPath, 'diff', '--no-ext-diff', '--no-color', '--unified=3', fromSha, toSha, '--'], {
-      encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 128 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
+    diff = execFileSync('git', ['-C', repoPath, ...reviewDiffArgv(['--find-renames', '--unified=3', fromSha, toSha, '--'])], {
+      encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 128 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch (error) {
     throw new Error(`${label} could not be read: ${String(error)}`);
@@ -388,8 +389,8 @@ export interface RawChange {
 export function rawChanges(repoPath: string, fromSha: string, toSha: string): Map<string, RawChange> {
   let bytes: Buffer;
   try {
-    bytes = execFileSync('git', ['-C', repoPath, 'diff', '--raw', '-z', '--no-ext-diff', '--no-renames', '--abbrev=40', fromSha, toSha, '--'], {
-      env: repositoryGitEnv(false), maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
+    bytes = execFileSync('git', ['-C', repoPath, ...reviewDiffArgv(['--raw', '-z', '--no-renames', '--abbrev=40', fromSha, toSha, '--'])], {
+      env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 16 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'],
     }) as Buffer;
   } catch (error) {
     throw new Error(`change set ${fromSha.slice(0, 12)}..${toSha.slice(0, 12)} could not be read: ${String(error)}`);
@@ -480,10 +481,10 @@ function diffForPaths(repoPath: string, fromSha: string, toSha: string, paths: r
   if (paths.length === 0) return '';
   let diff: string;
   try {
-    diff = execFileSync('git', [
-      '-C', repoPath, 'diff', '--no-ext-diff', '--no-color', '--find-renames', '--find-copies', '--unified=3',
+    diff = execFileSync('git', ['-C', repoPath, ...reviewDiffArgv([
+      '--find-renames', '--find-copies', '--unified=3',
       fromSha, toSha, '--', ...paths.map((path) => `:(literal)${path}`),
-    ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 128 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+    ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 128 * 1024 * 1024, timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch (error) {
     throw new Error(`integration unit for ${toSha.slice(0, 12)} could not be read: ${String(error)}`);
   }

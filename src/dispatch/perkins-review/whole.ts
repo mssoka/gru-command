@@ -6,7 +6,8 @@ import type { AgentSpawner } from '../service.js';
 import type { AgentHandle, NativeAgentTool, PromptOptions } from '../../runtime/types.js';
 import type { PacingGate, PacingLease, PacingEventRecorder, RateLimitBackoffPolicy } from '../../runtime/pacing.js';
 import { withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
-import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
+import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, renderHiddenTextNotice, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
+import { reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { applyConvergenceDeferral, classifyPriorFindings, convergedVerdict, deltaSince, integrationSince, parsePriorConvergenceMeta, probeIntegrationLineage, type DeltaSince, type PriorCarryClassification } from './convergence.js';
 import { MAX_PROPERTY_PROPOSALS_PER_ROUND, MAX_PROPERTY_PROPOSALS_PER_SUBMISSION, parsePropertyContractsSubmission, PROPERTY_CONTRACTS_INPUT_SCHEMA, PROPERTY_CONTRACTS_TOOL_NAME, recordPropertyProposals, renderPropertyContractsGuidance } from './property-contracts.js';
 import { propertyCampaignRunningForReview, propertyEvidenceForReview, renderPropertyCampaignEvidence } from '../../property/pipeline.js';
@@ -650,7 +651,9 @@ function frozenBlobContains(review: FrozenReview, path: string, evidence: string
 /** Frozen path diffs memoized per review (same immutability argument). */
 const pathDiffCache = new WeakMap<FrozenReview, Map<string, string>>();
 
-function frozenPathDiff(review: FrozenReview, path: string): string {
+/** The frozen diff of one path, in which a specialist finding's evidence is
+ * grounded. Exported for the real-git settings pins in the guard tests. */
+export function frozenPathDiff(review: FrozenReview, path: string): string {
   let cache = pathDiffCache.get(review);
   if (cache === undefined) {
     cache = new Map();
@@ -660,15 +663,26 @@ function frozenPathDiff(review: FrozenReview, path: string): string {
   if (cached !== undefined) return cached;
   let diff = '';
   try {
-    diff = execFileSync('git', [
-      '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--unified=3',
+    diff = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+      '--find-renames', '--unified=3',
       review.manifest.diffBaseSha, review.manifest.targetSha, '--', `:(literal)${path}`,
-    ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+    ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     diff = '';
   }
   cache.set(path, diff);
   return diff;
+}
+
+/** The changed paths a literal pathspec selects between two revisions: the
+ * prior-revision reader's exactness check. Exported for the real-git
+ * settings pins in the guard tests. */
+export function priorRevisionSelectedPaths(repoPath: string, priorTargetSha: string, targetSha: string, path: string): readonly string[] {
+  return execFileSync('git', ['-C', repoPath, ...reviewDiffArgv([
+    '--find-renames', '--name-only', '-z', priorTargetSha, targetSha, '--', `:(literal)${path}`,
+  ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
+    .split('\0')
+    .filter((entry) => entry !== '');
 }
 
 /** Child grounding: a finding that cites a real file must quote that file
@@ -945,6 +959,9 @@ function renderSpecialistPrompt(
   // Non-blind paths receive the promised frozen evidence as untrusted text
   // beside the attachment images the host attaches to the same prompt.
   const evidenceSection = lens === 'blind' ? '' : renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
+  // A non-blind lens is told which changed text the diff does not show. The
+  // blind lens is not: its inputs and output contract stay as they are.
+  const hiddenTextSection = lens === 'blind' ? '' : renderHiddenTextNotice(review.hiddenText, 'tree', review.manifest.targetSha);
   const prompt = (lens === 'blind'
     ? renderTemplateOnce(rendered, {
       // The blind child's only grounding: the exact paths its location
@@ -960,6 +977,7 @@ function renderSpecialistPrompt(
       '{{LENS_BRIEF}}': policy.portableContract.lenses[lens],
       '{{LENS}}': lens,
     })) + (evidenceSection === '' ? '' : `\n\n${evidenceSection}`)
+    + (hiddenTextSection === '' ? '' : `\n\n${hiddenTextSection}`)
     + (deltaSection === undefined || deltaSection === '' ? '' : `\n\n${deltaSection}`);
   // A retry is corrective, not a blind repeat: the host delivers the previous
   // attempt's exact failure class and reason in the child's own contract.
@@ -2293,10 +2311,9 @@ export class PerkinsWholeReview {
         const priorTargetSha = priorReview.targetSha!;
         let payload: string;
         if (value.path === undefined) {
-          const listing = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--find-renames',
-            '--name-status', '-z', priorTargetSha, review.manifest.targetSha, '--',
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+          const listing = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+            '--find-renames', '--name-status', '-z', priorTargetSha, review.manifest.targetSha, '--',
+          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
           // Truthful per-status parsing covers every name-status letter
           // git emits for two committed trees (R33): A/D/M/T are
           // single-path entries (T is a type change at the SAME path,
@@ -2359,12 +2376,7 @@ export class PerkinsWholeReview {
           // pathspec that selected a directory's descendants, a
           // masquerading replacement, or a path that is a file in neither
           // revision is refused — zero matches no longer bypass the check.
-          const selectedPaths = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--name-only', '-z', '--no-ext-diff', '--no-color',
-            priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
-            .split('\0')
-            .filter((entry) => entry !== '');
+          const selectedPaths = priorRevisionSelectedPaths(review.manifest.repoPath, priorTargetSha, review.manifest.targetSha, value.path);
           const blobIn = (revision: string): boolean => {
             try {
               return execFileSync('git', [
@@ -2385,10 +2397,9 @@ export class PerkinsWholeReview {
           } else {
             throw new Error(`prior revision path ${value.path} is ambiguous (${selectedPaths.length} paths selected — a directory may have replaced it); select an exact file`);
           }
-          const diff = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--no-textconv', '--text',
-            '--unified=3', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+          const diff = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+            '--find-renames', '--text', '--unified=3', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
+          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
           payload = JSON.stringify({ priorTargetSha, targetSha: review.manifest.targetSha, path: value.path, diff });
           if (Buffer.byteLength(payload, 'utf8') > REVIEW_TOOL_TEXT_MAX_BYTES) {
             throw new Error(`the diff of ${value.path} between the revisions exceeds the ${REVIEW_TOOL_TEXT_MAX_BYTES}-byte tool result the lead can read and cannot be delivered; review that file in the current tree`);
@@ -3242,6 +3253,7 @@ export class PerkinsWholeReview {
     },
   ): string {
     const evidenceSection = renderEvidencePromptSection(review.evidence.attachments, review.manifest.targetSha);
+    const hiddenTextSection = renderHiddenTextNotice(review.hiddenText, 'tree', review.manifest.targetSha);
     const deltaRound = plan.reviewScope === 'delta' && priorTargetSha !== null;
     const integrationRound = plan.reviewScope === 'integration' && priorTargetSha !== null;
     // The EFFECTIVE whole-candidate coverage of this integration round: the
@@ -3335,6 +3347,7 @@ export class PerkinsWholeReview {
       '',
       '--- COMPLETE FROZEN DIFF (the whole change under review) ---',
       review.diff,
+      ...(hiddenTextSection === '' ? [] : ['', hiddenTextSection]),
       ...(incrementalSection === '' ? [] : ['', incrementalSection]),
       '',
       ...(carriedList === '' ? [] : [carriedList]),

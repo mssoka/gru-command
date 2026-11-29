@@ -3,8 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { freezeReviewInputs } from '../src/dispatch/perkins-review/artifacts.js';
+import { freezeReviewInputs, type FrozenReview } from '../src/dispatch/perkins-review/artifacts.js';
+import { deltaSince, integrationSince, parseRawChanges, rawChanges } from '../src/dispatch/perkins-review/convergence.js';
+import { loadPerkinsPolicy } from '../src/dispatch/perkins-review/policy.js';
+import { frozenPathDiff, PerkinsWholeReview, priorRevisionSelectedPaths } from '../src/dispatch/perkins-review/whole.js';
+import { captureFallbackInput } from '../src/dispatch/perkins.js';
 import { bindReviewDelta, gitReviewSourcePreflight } from '../src/dispatch/review-source.js';
+import { fakeWholeSpawner, groundedFinding } from './helpers/perkins-whole-double.js';
 
 /**
  * What a reviewer is shown of a change is computed by `git diff`, and git
@@ -377,5 +382,205 @@ describe('with default git settings nothing a reviewer is given changes', () => 
     expect(oldDiff).toContain('Binary files a/image.bin and b/image.bin differ\n');
     expect(oldDiff).toContain('"a/caf\\303\\251.txt"');
     expect(oldDiff).toContain(' x\n \n-y\n+Y\n \n z\n');
+  });
+});
+
+/** The two settings that drop a moved pointer: repository config, and a
+ * `.gitmodules` `ignore = all` the change itself sets (checked out). */
+const POINTER_HIDERS: readonly { readonly name: string; readonly targetModules: string; readonly configure: (r: Repo) => void }[] = [
+  { name: 'diff.ignoreSubmodules=all', targetModules: GITMODULES, configure: (r) => r.git(['config', 'diff.ignoreSubmodules', 'all']) },
+  { name: '.gitmodules ignore = all', targetModules: GITMODULES_IGNORED, configure: () => undefined },
+];
+
+/** A later round of a pointer move: the frozen target is checked out on the
+ * review branch, as a native round freezes it. */
+function laterRound(targetModules: string): { readonly r: Repo; readonly base: string; readonly prior: string; readonly target: string } {
+  const r = repo();
+  r.write('a.txt', 'one\n');
+  r.write('.gitmodules', GITMODULES);
+  const base = r.commit('base', POINTER_ONE);
+  r.git(['checkout', '-q', '-b', 'feature/later']);
+  r.write('a.txt', 'two\n');
+  const prior = r.commit('reviewed head', POINTER_ONE);
+  r.write('.gitmodules', targetModules);
+  const target = r.commit('move the pointer', POINTER_TWO);
+  return { r, base, prior, target };
+}
+
+/** Run a second-round native review whose lead reads the prior revision of
+ * `path` and may submit `finding`. */
+async function secondRound(r: Repo, base: string, prior: string, target: string, path: string, finding?: ReturnType<typeof groundedFinding>) {
+  rounds += 1;
+  const root = temp('gru-diff-settings-prior-');
+  const priorFile = join(root, 'prior.json');
+  writeFileSync(priorFile, JSON.stringify({
+    schemaVersion: 3, architecture: 'perkins-whole-pr', canonicalVerdict: 'READY TO MERGE', complete: true, headMoved: false,
+    findings: [], frozen: { targetSha: prior, diffBaseSha: base },
+  }));
+  const frozen: FrozenReview = freezeReviewInputs({
+    roundId: `diff-settings-${String(rounds)}`, repoPath: r.path, artifactRoot: root,
+    baseRef: base, targetRef: target, movementRef: 'feature/later', spec: 'move the pointer',
+  });
+  const seen: {
+    list: { readonly changes: readonly { readonly newPath: string | null }[] } | null;
+    selected: { readonly diff: string } | null;
+  } = { list: null, selected: null };
+  const fake = fakeWholeSpawner(temp('gru-diff-settings-sessions-'), {
+    childAnswer: () => '[]', specialists: [], preflight: { calls: 1 }, priorDisposition: () => [],
+    onPriorRevision: (listed, read) => { seen.list = listed as typeof seen.list; seen.selected = read as typeof seen.selected; },
+    priorRevisionPath: path,
+    ...(finding === undefined ? {} : { leadFinding: finding }),
+  });
+  const engine = new PerkinsWholeReview({ spawner: fake.spawner, policy: loadPerkinsPolicy() });
+  const result = await engine.run({
+    roundId: frozen.manifest.roundId, roundNumber: 2, frozenReview: frozen, movementRef: 'feature/later', noSpec: false, priorConsolidatedFile: priorFile,
+  });
+  return { result, toolErrors: fake.toolErrors, list: seen.list, selected: seen.selected };
+}
+
+describe('later rounds and the fallback show a moved submodule pointer too', () => {
+  it('a later round\'s delta and change set keep a moved pointer under diff.ignoreSubmodules=all or a .gitmodules ignore = all', () => {
+    for (const hider of POINTER_HIDERS) {
+      const { r, prior, target } = laterRound(hider.targetModules);
+      hider.configure(r);
+      const delta = deltaSince(r.path, prior, target);
+      expect([...delta.touchedPaths].sort(), hider.name).toContain('lib');
+      expect(delta.diff, hider.name).toContain(POINTER_HUNK);
+      expect([...rawChanges(r.path, prior, target).keys()], hider.name).toContain('lib');
+    }
+  });
+
+  it('an integration unit and its carry set keep a moved pointer under both settings', () => {
+    for (const hider of POINTER_HIDERS) {
+      const { r, base, prior, target } = laterRound(hider.targetModules);
+      hider.configure(r);
+      const unit = integrationSince(r.path, prior, base, base, target);
+      expect(unit.integrationPaths, hider.name).toContain('lib');
+      expect([...unit.carryPaths], hider.name).toContain('lib');
+      expect(unit.diff, hider.name).toContain(POINTER_HUNK);
+    }
+  });
+
+  it('the lead\'s prior-revision reader lists and reads a moved pointer under both settings', async () => {
+    for (const hider of POINTER_HIDERS) {
+      const { r, base, prior, target } = laterRound(hider.targetModules);
+      hider.configure(r);
+      const round = await secondRound(r, base, prior, target, 'lib');
+      expect(round.toolErrors, hider.name).toEqual([]);
+      expect(round.list?.changes.map((change) => change.newPath), hider.name).toContain('lib');
+      expect(round.selected?.diff, hider.name).toContain(`-Subproject commit ${POINTER_ONE}\n+Subproject commit ${POINTER_TWO}\n`);
+    }
+  });
+
+  it('a specialist finding that quotes a moved pointer is grounded in the frozen path diff under both settings', async () => {
+    for (const hider of POINTER_HIDERS) {
+      const { r, base, target } = laterRound(hider.targetModules);
+      hider.configure(r);
+      rounds += 1;
+      const frozen = freezeReviewInputs({
+        roundId: `diff-settings-${String(rounds)}`, repoPath: r.path, artifactRoot: temp('gru-diff-settings-round-'),
+        baseRef: base, targetRef: target, movementRef: 'feature/later', spec: 'move the pointer',
+      });
+      const finding = groundedFinding('edge', 'warning', {
+        title: 'The pointer moves to an unreviewed commit', location: 'lib:1', evidence: `+Subproject commit ${POINTER_TWO}`,
+      });
+      const fake = fakeWholeSpawner(temp('gru-diff-settings-sessions-'), {
+        childAnswer: (prompt) => (prompt.includes('"source": "edge"') ? JSON.stringify([finding]) : '[]'), specialists: ['edge'],
+      });
+      const result = await new PerkinsWholeReview({ spawner: fake.spawner, policy: loadPerkinsPolicy() }).run({
+        roundId: frozen.manifest.roundId, roundNumber: 1, frozenReview: frozen, movementRef: 'feature/later', noSpec: false,
+      });
+      expect(result.specialistRuns.filter((run) => run.lens === 'edge').map((run) => run.status), hider.name).toEqual(['valid']);
+    }
+  });
+
+  it('the fallback working diff keeps a moved pointer under both settings', () => {
+    for (const hider of POINTER_HIDERS) {
+      const { r, base } = laterRound(hider.targetModules);
+      hider.configure(r);
+      const captured = captureFallbackInput(r.path, base);
+      expect(captured.diff, hider.name).toContain(`-Subproject commit ${POINTER_ONE}\n+Subproject commit ${POINTER_TWO}\n`);
+    }
+  });
+
+  it('the fallback working diff keeps three lines of context whatever diff.context says', () => {
+    const r = repo();
+    const lines = (changed: string): string => Array.from({ length: 30 }, (_, n) => (n === 14 ? changed : `line ${String(n + 1)}`)).join('\n') + '\n';
+    r.write('long.txt', lines('line 15'));
+    const base = r.commit('base');
+    r.write('long.txt', lines('LINE 15'));
+    r.commit('change');
+    const plain = captureFallbackInput(r.path, base).diff;
+    expect(plain).toContain('@@ -12,7 +12,7 @@');
+    r.git(['config', 'diff.context', '10']);
+    expect(captureFallbackInput(r.path, base).diff).toBe(plain);
+  });
+
+  it('diff.noprefix no longer breaks the delta parse: a path under a/ and a mode-only change keep their names', () => {
+    const r = repo();
+    r.write('a/inner.txt', 'one\n');
+    r.write('tool.sh', '#!/bin/sh\n');
+    const base = r.commit('base');
+    r.write('a/inner.txt', 'two\n');
+    chmodSync(join(r.path, 'tool.sh'), 0o755);
+    const target = r.commit('change');
+    const plain = deltaSince(r.path, base, target);
+    expect([...plain.touchedPaths].sort()).toEqual(['a/inner.txt', 'tool.sh']);
+    for (const [key, value] of [['diff.noprefix', 'true'], ['diff.srcPrefix', 'x/']] as const) {
+      r.git(['config', key, value]);
+      const configured = deltaSince(r.path, base, target);
+      expect([...configured.touchedPaths].sort(), key).toEqual(['a/inner.txt', 'tool.sh']);
+      expect(configured.hunks, key).toEqual(plain.hunks);
+      r.git(['config', '--unset', key]);
+    }
+  });
+
+  it('with default settings the later-round and fallback calls print what they printed before', async () => {
+    const r = repo();
+    r.write('.gitmodules', GITMODULES);
+    r.write('keep.txt', Array.from({ length: 20 }, (_, n) => `keep ${String(n)}`).join('\n') + '\n');
+    r.write('move-me.txt', Array.from({ length: 20 }, (_, n) => `moved ${String(n)}`).join('\n') + '\n');
+    r.write('café.txt', 'old\n');
+    const base = r.commit('base', POINTER_ONE);
+    r.git(['checkout', '-q', '-b', 'feature/later']);
+    r.write('keep.txt', Array.from({ length: 20 }, (_, n) => (n === 3 ? 'KEEP 3' : `keep ${String(n)}`)).join('\n') + '\n');
+    const prior = r.commit('reviewed head', POINTER_ONE);
+    r.write('keep.txt', Array.from({ length: 20 }, (_, n) => (n === 3 ? 'KEEP 3' : n === 15 ? 'KEEP 15' : `keep ${String(n)}`)).join('\n') + '\n');
+    r.git(['mv', 'move-me.txt', 'moved.txt']);
+    r.write('café.txt', 'new\n');
+    const target = r.commit('change', POINTER_TWO);
+    const before = (args: readonly string[]): string =>
+      execFileSync('git', ['-C', r.path, ...args], { encoding: 'utf8', env: { ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+
+    // The argv each call used before this change, run directly.
+    expect(deltaSince(r.path, prior, target).diff).toBe(before(['diff', '--no-ext-diff', '--no-color', '--unified=3', prior, target, '--']));
+    const oldRaw = execFileSync('git', ['-C', r.path, 'diff', '--raw', '-z', '--no-ext-diff', '--no-renames', '--abbrev=40', prior, target, '--'], { env: { ...process.env } });
+    expect([...rawChanges(r.path, prior, target)]).toEqual([...parseRawChanges(oldRaw)]);
+    const unit = integrationSince(r.path, prior, base, base, target);
+    expect(unit.integrationPaths).toEqual(['café.txt', 'keep.txt', 'lib', 'move-me.txt', 'moved.txt']);
+    expect(unit.diff).toBe(before(['diff', '--no-ext-diff', '--no-color', '--find-renames', '--find-copies', '--unified=3', base, target, '--',
+      ...unit.integrationPaths.map((path) => `:(literal)${path}`)]));
+    expect(priorRevisionSelectedPaths(r.path, prior, target, 'keep.txt')).toEqual(
+      before(['diff', '--name-only', '-z', '--no-ext-diff', '--no-color', prior, target, '--', ':(literal)keep.txt']).split('\0').filter(Boolean));
+    expect(priorRevisionSelectedPaths(r.path, prior, target, 'lib')).toEqual(['lib']);
+    const round = await secondRound(r, base, prior, target, 'keep.txt');
+    expect(round.toolErrors).toEqual([]);
+    const frozen = freezeReviewInputs({
+      roundId: `diff-settings-grounding-${String(rounds)}`, repoPath: r.path, artifactRoot: temp('gru-diff-settings-round-'),
+      baseRef: base, targetRef: target, movementRef: 'feature/later', spec: 'move the pointer',
+    });
+    for (const path of ['keep.txt', 'lib', 'moved.txt', 'café.txt']) {
+      expect(frozenPathDiff(frozen, path), path).toBe(before(['diff', '--no-ext-diff', '--no-color', '--unified=3', base, target, '--', `:(literal)${path}`]));
+    }
+    expect(round.selected?.diff).toBe(before(['diff', '--no-ext-diff', '--no-color', '--no-textconv', '--text', '--unified=3', prior, target, '--', ':(literal)keep.txt']));
+    expect(round.list?.changes.map((change) => change.newPath).sort()).toEqual(['café.txt', 'keep.txt', 'lib', 'moved.txt']);
+    r.write('uncommitted.txt', 'not yet added\n');
+    const captured = captureFallbackInput(r.path, base);
+    r.git(['add', '-N', '.']);
+    const oldFallback = before(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--full-index', base]);
+    r.git(['reset', '-q', '--']);
+    expect(captured.diff).toBe(oldFallback);
+    expect(oldFallback).toContain('rename from move-me.txt\n');
+    expect(oldFallback).toContain('+not yet added\n');
   });
 });
