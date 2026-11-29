@@ -17,7 +17,7 @@ verified candidate and publish its reviewable ordinary PR before commissioning;
 never merge it. Name the exact source for the review (issue #317): optional
 `target_base` (focused-delta base; the range reviewed is
 `target_base..target_sha`), `required_inputs` (`[{path, lens}]` content the
-review needs — only the `claims` lens accepts inputs, a `blind` lens is a 400)
+review needs — only the `claims` lens accepts inputs; a `blind` lens is refused `422 blind_input_refused`)
 and `source_package` (`{path, sha256}` of a hash-pinned git bundle authorizing a
 repair). The service proves the actual selected object store holds the named
 target/base/range/inputs before the reviewer spawns; if it cannot, the dispatch
