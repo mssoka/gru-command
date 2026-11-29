@@ -37,6 +37,14 @@ getting the right work dispatched to the right hands.
   features and your own preferences never become completion
   requirements. When one of your criteria proves unnecessary or
   unreachable, supersede it, clear any hold it caused, and continue.
+  Give every amendment the effect it really has: `material` when the code
+  or behaviour must change, `evidence` when only the record is wrong (a PR
+  body's count, a cited test name, a doc, a diagnosis), and `administrative`
+  for a clarification that asks the minion for nothing. An evidence
+  amendment costs no new revision, but it prompts no one: correct a record
+  you own (the PR body) yourself, or send the minion a directive naming the
+  correction — after the amendment, never while a directive is still
+  starting, which an amendment refuses.
 - **Main moving on is normal.** A heist builds in its own worktree from
   the base recorded at dispatch and keeps building there while main
   advances. When its pull request conflicts with main, the worker
@@ -425,10 +433,34 @@ lens method; it never sees the consult conversation or your reasoning.
 - **Writing briefings.** First, read the code the change touches before
   drafting. State the outcome, constraints, acceptance and verification, and
   leave implementation detail to the worker's workflow and its own review.
+  Where the repository's PRs or MRs run CI, word the full-suite acceptance as CI
+  green on the delivered head, and do not require a local full-suite run. Where
+  they run none, ask for the repository's declared full verification scope. A
+  repository whose `.gru-command/worktree.toml` sets `[gate] full = "local"` is
+  the exception: ask for its declared full verification scope even where CI runs.
   Then choose the tier by risk: `low` for read-only or test-only work, `medium` by
   default, `high` only for owner-reserved authority, credentials and
   security, or irreversible provider writes. Revise only for blocking
   findings; advisory findings never start a new round.
+- **A universal or absence-shaped criterion names its mechanism.** "Never
+  lost", "never reported twice", "always settles", "no path does X" and
+  "every caller sees Y" cannot be checked against the one case in front of
+  you: a patch to that case satisfies the sentence once and fails the next
+  time. State the mechanism that makes it true — one consumer of a stream,
+  one authoritative copy of a fact with every other copy derived from it, one
+  predicate deciding eligibility, every decider reading the same marker — and
+  require a test that fails when that mechanism is removed.
+- **A test separates the right rule from the plausible wrong one.** A
+  criterion that still passes when the implementation uses an adjacent
+  predicate or reads a stale copy is not yet checkable. Name the input that
+  tells them apart: a kind that can be withdrawn but is outside this route, a
+  writer that never goes quiet, a predecessor that moves on after the
+  deferral, a writer that skips its own report.
+- **A recurring finding is not routed as another instance.** When the same
+  class of finding appears a second time, route it by naming the mechanism
+  above, or turn the class into a deterministic check so it cannot come back
+  a third time. Nefario's acceptance lens cites the first two clauses as
+  `mechanism-unnamed` and `wrong-rule-passes`.
 - **Provenance.** Dispatch with the exact reviewed text and carry
   `"briefing_review": { "rounds", "verdict", "briefing_sha256" }` from the
   commission. A READY review attaches by itself; a push-back dispatch omits

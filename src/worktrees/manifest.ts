@@ -32,6 +32,11 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   full = "npm test"        #   POST /api/verify runs these under the global
  *   quick = "npm run lint"   #   test budget (see docs/FLOW.md)
  *
+ *   [gate]                   # what counts as the full check (#641, docs/WORKTREES.md)
+ *   full = "ci"              #   "ci" (default, also without the table): CI on the
+ *                            #   exact final head; "local": the declared full
+ *                            #   verify scope is a required local check too
+ *
  *   [vector]                 # Vector's raids (#351, docs/VECTOR.md)
  *   enabled = false          #   false removes this repository from raid candidates
  *
@@ -95,6 +100,16 @@ export interface ManifestSetup {
  * scheduler runs them on request, under the global machine budget.
  */
 export type ManifestVerify = Readonly<Record<string, string>>;
+
+/**
+ * `[gate]` (#641): what counts as the repository's full check. `ci` — CI on the
+ * exact final head, where the code host runs it; `local` — the declared full
+ * verify scope is required as a local run too. The shipped gc-build and Gru
+ * guidance read it from the file; no service step enforces it.
+ */
+export interface ManifestGate {
+  readonly full: 'ci' | 'local';
+}
 
 /** How the capture readiness is judged: a loopback URL answering below 400,
  * or a line of the serve command's output containing the text. */
@@ -244,6 +259,8 @@ export interface WorktreeManifest {
   readonly copies: readonly ManifestCopy[];
   readonly setup: readonly ManifestSetup[];
   readonly verify: ManifestVerify;
+  /** The full check this repository requires (#641); `ci` when it declares no `[gate]`. */
+  readonly gate: ManifestGate;
   /** Per-repository raid opt-out (#351); absent means the instance setting decides. */
   readonly vector?: { readonly enabled: boolean };
   /** PR media capture (docs/PR-MEDIA.md); absent = nothing owes media and GC films nothing. */
@@ -286,8 +303,8 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     throw new Error(`worktree manifest ${source} is not valid TOML: ${String(error)}`);
   }
   for (const key of Object.keys(raw)) {
-    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture'].includes(key)) {
-      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture)`);
+    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture', 'gate'].includes(key)) {
+      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture, gate)`);
     }
   }
 
@@ -345,6 +362,22 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     }
   }
 
+  let gate: ManifestGate = { full: 'ci' };
+  const rawGate = raw['gate'];
+  if (rawGate !== undefined) {
+    if (typeof rawGate !== 'object' || rawGate === null || Array.isArray(rawGate)) {
+      throw new Error(`worktree manifest ${source}: [gate] must be a table with one key, full = "ci" or "local"`);
+    }
+    for (const key of Object.keys(rawGate)) {
+      if (key !== 'full') throw new Error(`worktree manifest ${source} [gate] has unknown key "${key}" (valid: full, which is "ci" or "local")`);
+    }
+    const full = (rawGate as Record<string, unknown>)['full'];
+    if (full !== 'ci' && full !== 'local') {
+      throw new Error(`worktree manifest ${source} [gate].full must be "ci" or "local", got: ${JSON.stringify(full)}`);
+    }
+    gate = { full };
+  }
+
   let vector: { readonly enabled: boolean } | undefined;
   const rawVector = raw['vector'];
   if (rawVector !== undefined) {
@@ -395,6 +428,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     copies,
     setup,
     verify: verifyEntries,
+    gate,
     ...(vector === undefined ? {} : { vector }),
     ...(reclaim === undefined ? {} : { reclaim }),
     ...(capture === undefined ? {} : { capture }),

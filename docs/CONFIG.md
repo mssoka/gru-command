@@ -477,7 +477,10 @@ sweep_interval_ms = 300000
 # re-wake on an unchanged digest; a changed digest, an event whose
 # digest is non-empty, or a passed decision recheck always wakes (an
 # empty digest never wakes on its own; a due decision recheck still
-# does). The wake prompt carries
+# does). One event is excepted: the delivery of a report-type job
+# (deliverable review, investigation or artifact) never wakes Silas,
+# because the report is for whoever commissioned it. The next sweep, or
+# a wake with another cause, reads the digest. The wake prompt carries
 # digest DELTA rows plus a pointer to GET /api/silas/digest, and the
 # static operating brief (orders, ops surface, skills) is injected
 # once per session — re-injected only when the brief hash changes,
@@ -681,10 +684,12 @@ max_concurrent = 1
 # Scope names whose runs are LONG, e.g. ["full", "typecheck"]: names from
 # a repo's .gru-command/worktree.toml [verify] table (lowercase
 # identifiers). While any is set AND the effective concurrency (see
-# worker_budget) is at least 2, ONE slot is reserved for runs of every
-# other scope: a long scope runs at most max_concurrent - 1 at a time,
-# and a queued short scope is admitted ahead of a waiting long one. A
-# name no repo declares simply never matches. Empty = []; at an
+# worker_budget) is at least 2, ONE slot is kept for runs of every other
+# scope while one of them is queued: a queued short scope is
+# admitted ahead of a waiting long one. With no short scope queued the
+# kept slot is lent to a long scope instead of sitting idle, so a short
+# scope that arrives later waits for the next slot to free. A name no
+# repo declares simply never matches. Empty = []; at an
 # effective concurrency of 1 nothing is reserved (the one slot cannot be
 # withheld from a whole class without starving it), so the setting is
 # inert there.

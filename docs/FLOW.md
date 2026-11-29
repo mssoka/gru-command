@@ -98,7 +98,10 @@ endpoints (`POST /api/dispatch/amendment`,
 **material** amendment (owner rules 2026-10-08) makes the delivered candidate
 outdated: review stays fenced until a continuation carrying that revision
 delivers, and a review already owning the lane is superseded — proven stopped
-before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). See
+before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). An
+**evidence** amendment corrects only the record (a PR body's count, a cited
+test name, a doc): it raises no revision and supersedes no review, and a round
+armed after it judges the record against it. See
 [REVIEW-INPUTS.md](./REVIEW-INPUTS.md); a private-evidence arm is refused on
 the bmad-review fallback route rather than silently reviewed without it. The arm
 first passes the **branch-idle guard**: while any lane is actively
@@ -948,9 +951,19 @@ the judgment; the dispatch surface is the mechanical hand.
 
 - **Wakes** fire on the events that matter (`job.delivered`,
   `job.minion-error`, `round.verdict`) plus a periodic sweep
-  (`[silas] sweep_interval_ms`, default 5 min). A trigger arriving while a
-  silas turn is open queues ONE latest trigger (the decisions runtime's
-  one-slot replay) — never dropped, never stacked. A sweep wakes only
+  (`[silas] sweep_interval_ms`, default 5 min). One exception (issue
+  #643): when a report-type job (`deliverable` `review`, `investigation`
+  or `artifact`, review and briefing-review lenses among them) delivers,
+  Silas gets no turn. The report is for whoever commissioned it. The
+  delivery still records its `silas.tick` and runs the deterministic
+  pass, then stops: no `silas.wake`, no prompt, nothing queued. The next
+  sweep, or a wake with another cause, reads the digest as it then
+  stands (with the sweep off, only another wake does). An implementation
+  job's delivery wakes, as does a report job's `job.minion-error`; if
+  the delivered job cannot be read, the driver wakes and logs it. Any
+  other trigger arriving while a silas turn is open queues ONE latest
+  trigger (the decisions runtime's one-slot replay) — never dropped,
+  never stacked. A sweep wakes only
   when the digest's decision-relevant fingerprint CHANGED (issue #217):
   rows projected to identity + actionable fields (volatile timestamps,
   ages and session/lane paths excluded) so an identical operational

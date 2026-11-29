@@ -165,6 +165,10 @@ max_references = 3                # pointer lines injected into one briefing/dir
 # Silas closes the delivered→PR→review loop without a human ping and breaks
 # recurring blocker loops (directive → re-brief fresh minion → escalate).
 # No review-round cap: while blockers evolve, the loop continues.
+# Events wake him as they happen, with one exception: the delivery of a
+# report-type job (deliverable review, investigation or artifact) never does,
+# because the report is for whoever commissioned it. The next sweep, or a wake
+# with another cause, reads the digest.
 enabled = true                    # false hosts no silas slot and fires no wakes
 sweep_interval_ms = 300000        # periodic ops sweep; 0 disables (event wakes stay live)
 poll_interval_ms = 60000          # GitHub signal poll (POLL-ONLY): merged PRs, conflicts, CI
@@ -246,7 +250,7 @@ enabled = true
 # {job_id, scope}; the scheduler owns ONE global test budget across lanes.
 # Declared commands live in the repo at .gru-command/worktree.toml ([verify]).
 max_concurrent = 1                # concurrent runs; further requests queue FIFO (except a long scope whose own cap is full)
-long_scopes = []                  # scope names that are LONG (e.g. ["full"]): at max_concurrent >= 2 one slot stays reserved for every other scope
+long_scopes = []                  # scope names that are LONG (e.g. ["full"]): at max_concurrent >= 2 one slot is kept for every other scope while one is queued, and lent to a long run when none is
 worker_budget = 0                 # total test workers across runs; 0 = auto (cores - 2)
 lock_wait_timeout_ms = 900000     # queued request: FLOOR of its wait (a longer run ahead waits longer)
 run_timeout_ms = 1800000          # per-run wall clock; expiry kills the process group

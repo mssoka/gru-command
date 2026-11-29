@@ -29,6 +29,29 @@ describe('gru role definition', () => {
     expect(ROLE_DEFINITIONS.gru.systemPrompt).toBe(onDisk);
   });
 
+  it('the briefing canon makes universal criteria name their mechanism, and the acceptance lens can cite it (#639)', async () => {
+    const flat = (text: string): string => text.replace(/\s+/g, ' ');
+    const prompt = readFileSync(GRU_MD, 'utf-8');
+    const canon = flat(prompt.slice(prompt.indexOf('- **Writing briefings.**')));
+    expect(canon).toContain('- **A universal or absence-shaped criterion names its mechanism.**');
+    expect(canon).toContain('"every caller sees Y" cannot be checked against the one case in front of you');
+    expect(canon).toContain('one consumer of a stream, one authoritative copy of a fact with every other copy derived from it, one predicate deciding eligibility, every decider reading the same marker');
+    expect(canon).toContain('require a test that fails when that mechanism is removed.');
+    expect(canon).toContain('- **A test separates the right rule from the plausible wrong one.**');
+    expect(canon).toContain('Name the input that tells them apart');
+    expect(canon).toContain('- **A recurring finding is not routed as another instance.** When the same class of finding appears a second time');
+    expect(canon).toContain('turn the class into a deterministic check so it cannot come back a third time.');
+    expect(canon).toContain('cites the first two clauses as `mechanism-unnamed` and `wrong-rule-passes`');
+    // The clauses sit in the briefing-writing guidance, before the provenance rule.
+    expect(canon.indexOf('names its mechanism')).toBeLessThan(canon.indexOf('- **Provenance.**'));
+    const { loadBriefingReviewHelper } = await import('../src/briefing-review/helper.js');
+    const acceptance = flat(loadBriefingReviewHelper().lensSection('acceptance'));
+    expect(acceptance).toContain('`mechanism-unnamed`: a universal or absence-shaped criterion');
+    expect(acceptance).toContain('If the briefing names the seam or test that breaks when the rule is wrong, do not raise it');
+    expect(acceptance).toContain('`wrong-rule-passes`: a criterion whose check would still pass with an adjacent predicate or a stale copy of the fact.');
+    expect(acceptance).toContain('otherwise advisory; `why_it_blocks` names the adjacent predicate or the stale copy.');
+  });
+
   it('the persona carries the CEO-interface + plan-before-heist standing orders', () => {
     const prompt = ROLE_DEFINITIONS.gru.systemPrompt;
     expect(prompt).toContain('single chief agent');
@@ -106,6 +129,18 @@ describe('gru role definition', () => {
     expect(routing).toContain('Lenses disagreeing with the briefing, or a briefing that keeps drawing findings, is not that case');
     const provenance = bullet('**Provenance.**', '## Onboarding heists');
     expect(provenance).toContain('a push-back dispatch omits the block');
+    // #641: where PRs run CI, the full-suite acceptance is CI on the delivered head, with no local full run on top.
+    const writing = bullet('**Writing briefings.**', '**Provenance.**');
+    expect(writing).toContain(
+      "Where the repository's PRs or MRs run CI, word the full-suite acceptance as CI green on the delivered head, " +
+        'and do not require a local full-suite run.',
+    );
+    expect(writing).toContain("Where they run none, ask for the repository's declared full verification scope.");
+    // The repository's opt-out: its declared full scope stays in the acceptance even where CI runs.
+    expect(writing).toContain(
+      'A repository whose `.gru-command/worktree.toml` sets `[gate] full = "local"` is the exception: ' +
+        'ask for its declared full verification scope even where CI runs.',
+    );
   });
 
   it('the chief owns a red default branch: fix heist from the current head, the repository hold is a restriction (#446)', () => {
