@@ -41,6 +41,7 @@ import {
   type ReviewRequiredInput,
   type ReviewSourcePackage,
 } from './review-source.js';
+import { PR_EVIDENCE_OPT_OUT, PrEvidenceRefusedError } from '../review-inputs/pr-evidence.js';
 import type { PacingGate, RetrySettlement } from '../runtime/pacing.js';
 import { childRefusalStatus, type ChildWorkerService } from './child-workers.js';
 import { REVIEW_EVIDENCE_MAX_FILES, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
@@ -868,6 +869,21 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             error: 'prebootstrap_patch_refused',
             code: error.code,
             detail: error.message,
+            retry_authorized: false,
+          });
+          return true;
+        }
+        // Issue #635: the reviewed PR's body claims evidence the target
+        // lacks. Named, before any job row; the commissioner corrects the
+        // body (or opts out with the marker) and dispatches again.
+        if (error instanceof PrEvidenceRefusedError) {
+          log('warn', 'PR-body evidence refused review dispatch', { checks: error.checks });
+          json(res, 422, {
+            error: 'review_evidence_refused',
+            detail: error.message,
+            checks: error.checks,
+            findings: error.findings,
+            opt_out: PR_EVIDENCE_OPT_OUT,
             retry_authorized: false,
           });
           return true;

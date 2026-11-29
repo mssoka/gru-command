@@ -15,9 +15,12 @@
  *
  * - `posix-grep-class`: a `grep`/`egrep` pattern that uses `\s`, `\S`, `\d`,
  *   `\D`, `\w` or `\W` without `-P`/`--perl-regexp`. None of these is a POSIX
- *   class; BSD/macOS grep reads `\s` as a literal `s`, so a guard built on it
- *   is vacuous there. Use `[[:space:]]`, `[[:digit:]]`, `[[:alnum:]_]`.
- *   (`-F` fixed-string searches and patterns held in variables are not judged.)
+ *   class: GNU grep and macOS grep accept `\s`/`\w` as extensions, but
+ *   busybox, other BSD and strictly POSIX greps do not (and `\d` is not even
+ *   a GNU extension), so a guard built on one can be vacuous on another host.
+ *   Use `[[:space:]]`, `[[:digit:]]`, `[[:alnum:]_]` — `-P` is no fix for
+ *   portability, since stock BSD/macOS grep rejects it. (`-F` fixed-string
+ *   searches and patterns held in variables are not judged.)
  *
  * - `report-path-cleared`: a producer that writes a report to a file
  *   (`--outputFile[=.<reporter>]`, `--test-reporter-destination`) must not be
@@ -32,17 +35,20 @@
  *   `-t`/`--testNamePattern`, or a producer that writes a report — must not
  *   mask its own exit status. Flagged forms:
  *     1. piped into another command (`producer | tail`) while
- *        `set -o pipefail` is not in effect (the pipeline's status is the
- *        last command's);
+ *        `set -o pipefail` is not in effect and no later command reads
+ *        `PIPESTATUS` (the pipeline's status is the last command's);
  *     2. `|| true`, `|| :`, `|| echo …`, `|| printf …` directly after the
- *        producer (the failure is replaced by a success);
+ *        producer, with nothing later asserting a status (the failure is
+ *        replaced by a success);
  *     3. at the top level of the scope, its failure ends its and-or list
  *        and the next list runs anyway: the list is not the scope's last,
- *        is not an `if`/`while` condition, the next command does not read
- *        `$?`, and either `set -e` is off or the producer is not the last
- *        command of an `&&` list (POSIX `set -e` ignores a failure that is
- *        not the last command of an and-or list, so `set -e; producer && x;
- *        next` still continues).
+ *        is not an `if`/`while` condition, nothing later asserts a status,
+ *        and either `set -e` is off or the producer is not the last command
+ *        of an `&&` list (POSIX `set -e` ignores a failure that is not the
+ *        last command of an and-or list, so `set -e; producer && x; next`
+ *        still continues).
+ *   "Asserts a status" means a later `exit`, `return`, `false`, `[`, `[[`,
+ *   `test`, or any read of `$?`.
  *   A `|| status=$?` capture, `|| exit …`, `|| { …; }` handler, an `if`
  *   condition, a backgrounded `producer &` and anything nested inside a
  *   subshell, group or loop body (other than forms 1 and 2) are not judged.
@@ -50,9 +56,14 @@
  *   report read afterwards proves the named case ran.
  *
  * - `dist-needs-build`: a scope that spawns something under `dist/` must
- *   declare a literal `npm run build` step before it. Build reuse
- *   (`src/verify/build-reuse.ts`) only ever substitutes a DECLARED build
- *   step, so without one a green run can certify a stale or absent build.
+ *   declare a literal `npm run build` step before it, one whose failure
+ *   stops the spawn: earlier in the same `&&` chain, or (under `set -e`) as
+ *   the last command of an earlier list. `npm run build || true`, a piped
+ *   build without pipefail, or `npm run build;` with set -e off is no
+ *   declaration. Build reuse (`src/verify/build-reuse.ts`) only ever
+ *   substitutes a DECLARED build step, so without one a green run can
+ *   certify a stale or absent build. An npm script whose own body ends on
+ *   its build failing (`npm run e2e` = `npm run build && …`) counts too.
  *   Spawning means: an executable path under `dist/`, `node` running (or
  *   `--import`/`--require`-ing) a file under `dist/`, an `npm run <script>`
  *   whose script does either before its own `npm run build` (when the
@@ -63,7 +74,18 @@
  *   must use `--config vitest.heavy.config.ts` (the default config excludes
  *   it, so the run selects nothing and exits quietly), and a heavy-config run
  *   must name only heavy files (the heavy config includes exactly the heavy
- *   list). Skipped when the caller supplies no heavy list.
+ *   list). Runs are recognized through npx/pnpm/yarn/bun/`npm exec`,
+ *   `node …/vitest.mjs`, and an `npm run <script> -- <files>` whose script
+ *   is one vitest command; a shell glob argument is matched against the
+ *   heavy list. A heavy path named inside a command the reader cannot
+ *   resolve (`bash -c '…'`, `eval`, a `$variable` runner, another npm
+ *   script, any other command mentioning vitest) is flagged unless that
+ *   command names the heavy config too — the coarse rule of the test this
+ *   lint replaced. Skipped when the caller supplies no heavy list.
+ *
+ * Scope: GC's own npm/vitest conventions (`dist/`, `npm run build`, the
+ * vitest heavy config). A repository on another toolchain gets the grep,
+ * report-path and producer-exit checks; the other two find nothing to flag.
  */
 
 import { REUSABLE_BUILD_STEP } from './build-reuse.js';
@@ -462,11 +484,19 @@ function vitestArgs(argv: readonly string[]): readonly string[] | null {
   if (argv.length === 0) return null;
   const head = argv[0] as string;
   if (head === 'vitest' || /(^|\/)node_modules\/\.bin\/vitest$/u.test(head)) return argv.slice(1);
-  if (head === 'npx') {
+  if (head === 'npx' || head === 'bunx' || head === 'pnpx') {
     let index = 1;
     while (index < argv.length && (argv[index] as string).startsWith('-')) {
       index += NPX_VALUE_OPTIONS.has(argv[index] as string) ? 2 : 1;
     }
+    return argv[index] === 'vitest' ? argv.slice(index + 1) : null;
+  }
+  // `pnpm vitest …`, `pnpm exec vitest …`, `yarn vitest …`, `npm exec -- vitest …`.
+  if (head === 'pnpm' || head === 'yarn' || head === 'npm' || head === 'bun') {
+    let index = 1;
+    if (argv[index] === 'exec' || argv[index] === 'x' || (head === 'pnpm' && argv[index] === 'dlx')) index += 1;
+    else if (head === 'npm') return null;
+    while (index < argv.length && (argv[index] as string).startsWith('-')) index += 1;
     return argv[index] === 'vitest' ? argv.slice(index + 1) : null;
   }
   if (head === 'node') {
@@ -510,6 +540,8 @@ const VITEST_VALUE_OPTIONS = new Set([
 interface VitestRun {
   readonly config: string | null;
   readonly files: readonly string[];
+  /** Positional arguments the shell expands as globs (`test/*.test.ts`). */
+  readonly globs: readonly string[];
   /** `--root`/`--dir`/`-r` moved file resolution elsewhere. */
   readonly rerooted: boolean;
   readonly named: boolean;
@@ -523,6 +555,7 @@ function parseVitestRun(args: readonly string[]): VitestRun | null {
   let rerooted = false;
   let named = false;
   const files: string[] = [];
+  const globs: string[] = [];
   for (let index = 0; index < rest.length; index += 1) {
     const arg = rest[index] as string;
     const option = /^(--[A-Za-z][\w.-]*|-[A-Za-z])(?:=(.*))?$/u.exec(arg);
@@ -538,8 +571,9 @@ function parseVitestRun(args: readonly string[]): VitestRun | null {
     }
     const file = TEST_FILE.exec(arg);
     if (file !== null) files.push(file[1] as string);
+    else if (/[*?[]/u.test(arg)) globs.push(arg.replace(/^\.\//u, ''));
   }
-  return { config, files, rerooted, named };
+  return { config, files, globs, rerooted, named };
 }
 
 /** Report files a command writes through an option (never a redirection). */
@@ -621,7 +655,7 @@ function grepFindings(command: Command, out: VerifyScopeLintFinding[], scope: st
       if (NON_POSIX_ESCAPE.test(next)) {
         out.push({
           check: 'posix-grep-class',
-          detail: `scope "${scope}" greps for ${JSON.stringify(pattern)}: \\${next} is not a POSIX class (BSD/macOS grep reads it as a literal "${next}", so the guard is vacuous there) — use ${posixFor(next)} or grep -P`,
+          detail: `scope "${scope}" greps for ${JSON.stringify(pattern)}: \\${next} is not a POSIX class (GNU and macOS grep accept it as an extension; busybox, other BSD and POSIX greps need a bracket class, so the guard can be vacuous there) — use ${posixFor(next)} (grep -P is no portable fix: stock BSD/macOS grep rejects -P)`,
         });
         break;
       }
@@ -744,38 +778,33 @@ function isNamedGate(command: Command): boolean {
 
 const READS_STATUS = /\$\?|\$\{\?\}/u;
 
+/** A command that asserts a status: an explicit exit, `false`, a test
+ * (`[`, `[[`, `test`), or anything reading `$?`. */
+function asserts(command: Command): boolean {
+  const head = effectiveArgv(command)[0];
+  return head === 'exit' || head === 'return' || head === 'false' || head === '[' || head === '[[' || head === 'test' ||
+    command.rawWords.some((raw) => READS_STATUS.test(raw));
+}
+
 function exitFindings(commands: readonly Command[], out: VerifyScopeLintFinding[], scope: string): void {
   // Substitution bodies run inside their parent word; the and-or structure
   // is read over the commands the scope itself sequences.
   const main = commands.filter((entry) => !entry.substitution);
-  let errexit = false;
-  let pipefail = false;
+  const states = shellOptions(main);
   const label = (command: Command): string => effectiveArgv(command).slice(0, 4).join(' ');
+  /** A later command asserts a status, so the scope may still fail. */
+  const assertedLater = (from: number): boolean => main.slice(from + 1).some(asserts);
   for (const [index, command] of main.entries()) {
-    const argv = effectiveArgv(command);
-    if (argv[0] === 'set') {
-      for (let at = 1; at < argv.length; at += 1) {
-        const arg = argv[at] as string;
-        if ((arg === '-o' || arg === '+o') && argv[at + 1] !== undefined) {
-          const on = arg === '-o';
-          if (argv[at + 1] === 'errexit') errexit = on;
-          if (argv[at + 1] === 'pipefail') pipefail = on;
-          at += 1;
-          continue;
-        }
-        if (!/^[-+][A-Za-z]+$/u.test(arg)) continue;
-        if (arg.includes('e')) errexit = arg.startsWith('-');
-        if (arg.endsWith('o') && argv[at + 1] === 'pipefail') { pipefail = arg.startsWith('-'); at += 1; }
-      }
-      continue;
-    }
     if (!isNamedGate(command)) continue;
+    const { errexit, pipefail } = states[index] as ShellOptions;
     const name = label(command);
     if (command.next === '|' && !pipefail) {
+      // A later read of PIPESTATUS recovers the gate's own status.
+      if (main.slice(index + 1).some((later) => later.rawWords.some((raw) => /PIPESTATUS/u.test(raw)))) continue;
       const into = main[index + 1];
       out.push({
         check: 'producer-exit-asserted',
-        detail: `scope "${scope}" pipes the named-case gate \`${name} …\` into \`${into === undefined ? '…' : label(into)}\` without set -o pipefail: the pipeline's status is the last command's, so the gate's own failure is lost`,
+        detail: `scope "${scope}" pipes the named-case gate \`${name} …\` into \`${into === undefined ? '…' : label(into)}\` without set -o pipefail (or a later PIPESTATUS read): the pipeline's status is the last command's, so the gate's own failure is lost`,
       });
       continue;
     }
@@ -783,7 +812,7 @@ function exitFindings(commands: readonly Command[], out: VerifyScopeLintFinding[
     // Walk the gate's and-or list: on failure `&&` skips the next pipeline,
     // and the first `||` hands the failure to its right-hand side.
     let at = index;
-    let handler: Command | null = null;
+    let handler: number | null = null;
     let lastOfList = true;
     let judged = true;
     for (;;) {
@@ -794,35 +823,37 @@ function exitFindings(commands: readonly Command[], out: VerifyScopeLintFinding[
       if (following === undefined) break;
       // A compound (group, subshell, if, loop) in the list is not judged.
       if (following.depth !== command.depth) { judged = false; break; }
-      if (op === '||') { handler = following; break; }
+      if (op === '||') { handler = at + 1; break; }
       if (op === '&&') lastOfList = false;
       at += 1;
     }
     if (handler !== null) {
-      const handled = effectiveArgv(handler);
-      const swallows = handler.assignments.length === 0 &&
+      const handlerCommand = main[handler] as Command;
+      const handled = effectiveArgv(handlerCommand);
+      const swallows = handlerCommand.assignments.length === 0 &&
         (handled[0] === 'true' || handled[0] === ':' || handled[0] === 'echo' || handled[0] === 'printf');
-      if (swallows) {
+      // `gate || echo …; exit 1`: a later explicit exit, false, test or $?
+      // read still decides the scope's status.
+      if (swallows && !assertedLater(handler)) {
         out.push({
           check: 'producer-exit-asserted',
-          detail: `scope "${scope}" follows the named-case gate \`${name} …\` with \`|| ${handled.slice(0, 2).join(' ')}\`: the gate's failure is replaced by a success — capture it (|| status=$?) and assert it`,
+          detail: `scope "${scope}" follows the named-case gate \`${name} …\` with \`|| ${handled.slice(0, 2).join(' ')}\` and nothing later asserts a status: the gate's failure is replaced by a success — capture it (|| status=$?) and assert it`,
         });
       }
       continue;
     }
     if (!judged || command.depth > 0) continue;
     // The failure is the list's status. The scope's last list returns it;
-    // otherwise the next command must read $? or set -e must stop here.
+    // otherwise set -e must stop here, or a later command must assert.
     const listEnd = main[at] as Command;
-    const after = main[at + 1];
-    if (listEnd.next === 'end' || after === undefined) continue;
-    if (after.rawWords.some((raw) => READS_STATUS.test(raw))) continue;
+    if (listEnd.next === 'end' || main[at + 1] === undefined) continue;
+    if (assertedLater(at)) continue;
     if (errexit && lastOfList) continue;
     out.push({
       check: 'producer-exit-asserted',
       detail: errexit
-        ? `scope "${scope}" runs the named-case gate \`${name} …\` inside an && list that more commands follow: set -e ignores a failure that is not the last command of an && list, so the scope continues past the gate's failure — end the list at the gate, or capture status=$? and assert it`
-        : `scope "${scope}" sequences the named-case gate \`${name} …\` with ";" while set -e is off and the next command does not read $?: the gate's failure is discarded — use &&, set -e, or capture status=$? and assert it`,
+        ? `scope "${scope}" runs the named-case gate \`${name} …\` inside an && list that more commands follow, and nothing later asserts a status: set -e ignores a failure that is not the last command of an && list — end the list at the gate, or capture status=$? and assert it`
+        : `scope "${scope}" sequences the named-case gate \`${name} …\` with ";" while set -e is off, and nothing later reads $? or asserts a status: the gate's failure is discarded — use &&, set -e, or capture status=$? and assert it`,
     });
   }
 }
@@ -846,32 +877,106 @@ function isBuildStep(argv: readonly string[]): boolean {
   return argv.join(' ') === BUILD_STEP;
 }
 
-interface DistState {
-  built: boolean;
+interface ShellOptions {
+  readonly errexit: boolean;
+  readonly pipefail: boolean;
 }
 
-/** Report the first dist spawn before a declared build, walking npm scripts. */
+/** The `set -e` / `set -o pipefail` state in effect at each command (a
+ * linear reading: a `set` inside a subshell is not scoped). */
+function shellOptions(commands: readonly Command[]): ShellOptions[] {
+  let errexit = false;
+  let pipefail = false;
+  return commands.map((command) => {
+    const state = { errexit, pipefail };
+    const argv = effectiveArgv(command);
+    if (argv[0] === 'set' && !command.substitution) {
+      for (let at = 1; at < argv.length; at += 1) {
+        const arg = argv[at] as string;
+        if ((arg === '-o' || arg === '+o') && argv[at + 1] !== undefined) {
+          if (argv[at + 1] === 'errexit') errexit = arg === '-o';
+          if (argv[at + 1] === 'pipefail') pipefail = arg === '-o';
+          at += 1;
+          continue;
+        }
+        if (!/^[-+][A-Za-z]+$/u.test(arg)) continue;
+        if (arg.includes('e')) errexit = arg.startsWith('-');
+        if (arg.endsWith('o') && argv[at + 1] === 'pipefail') { pipefail = arg.startsWith('-'); at += 1; }
+      }
+    }
+    return state;
+  });
+}
+
+/** The index of the last command a failure of `commands[index]` still
+ * skips: the rest of its `&&`/`|` chain, compounds inside that chain
+ * included, up to (not past) an `||` handler or the end of the list. */
+function chainEnd(commands: readonly Command[], index: number): number {
+  const depth = (commands[index] as Command).depth;
+  let at = index;
+  for (;;) {
+    const current = commands[at] as Command;
+    let next = at + 1;
+    while (next < commands.length && (commands[next] as Command).substitution) next += 1;
+    if (next >= commands.length) return commands.length - 1;
+    const following = commands[next] as Command;
+    if (current.next === '&&' || current.next === '|') { at = next; continue; }
+    if (current.next !== '||' && current.depth > depth && following.depth > depth) { at = next; continue; }
+    return next - 1;
+  }
+}
+
+/** True when an npm script's body ends in failure whenever its own build
+ * fails, so running the script is itself a declared build. */
+function scriptBuilds(body: string): boolean {
+  const commands = readCommands(body);
+  return commands.some((command, index) => {
+    if (!isBuildStep(effectiveArgv(command)) || command.condition || command.substitution) return false;
+    if (command.next === '||' || command.next === '&') return false;
+    return command.next === 'end' || chainEnd(commands, index) === commands.length - 1;
+  });
+}
+
+/** Report the first dist spawn that a declared build does not guard,
+ * walking npm scripts. A build guards what follows only when its failure
+ * stops it: the rest of its `&&` chain, or — under `set -e`, as the last
+ * command of its list — the rest of the scope. `npm run build || true`, a
+ * piped build without pipefail, or `npm run build;` with set -e off guards
+ * nothing. */
 function distFindings(
   commands: readonly Command[],
-  state: DistState,
   options: VerifyScopeLintOptions,
   out: VerifyScopeLintFinding[],
   scope: string,
   via: readonly string[],
-): void {
+): boolean {
   const consumers = new Set((options.buildConsumers ?? []).map((path) => path.replace(/^\.\//u, '')));
-  for (const command of commands) {
-    if (state.built) return;
+  const states = shellOptions(commands);
+  let guardedScope = false;
+  let guardedUntil = -1;
+  for (const [index, command] of commands.entries()) {
+    if (guardedScope) return false;
+    const guarded = index <= guardedUntil;
     const argv = effectiveArgv(command);
     if (argv.length === 0) continue;
-    if (isBuildStep(argv)) { state.built = true; return; }
+    const script = npmScript(argv);
+    const body = script === null ? undefined : options.packageScripts?.[script];
+    const builds = isBuildStep(argv) || (body !== undefined && script !== null && !via.includes(script) && via.length < 4 && scriptBuilds(body));
+    if (builds) {
+      const state = states[index] as ShellOptions;
+      const stops = !command.condition && command.next !== '||' && command.next !== '&' && (command.next !== '|' || state.pipefail);
+      if (stops && (command.next === '&&' || command.next === '|')) guardedUntil = Math.max(guardedUntil, chainEnd(commands, index));
+      else if (stops && state.errexit) guardedScope = true;
+      continue;
+    }
+    if (guarded) continue;
     const where = via.length === 0 ? '' : ` (through npm script ${via.map((name) => `"${name}"`).join(' → ')})`;
     let spawned: string | null = null;
     const head = argv[0] as string;
     if (UNDER_DIST.test(head)) spawned = head;
     if (spawned === null && head === 'node') {
-      const script = nodeScript(argv);
-      if (script !== null) spawned = [script.path, ...script.preloads].find((path) => UNDER_DIST.test(path)) ?? null;
+      const node = nodeScript(argv);
+      if (node !== null) spawned = [node.path, ...node.preloads].find((path) => UNDER_DIST.test(path)) ?? null;
     }
     if (spawned === null) {
       const args = vitestArgs(argv);
@@ -881,45 +986,97 @@ function distFindings(
     if (spawned !== null) {
       out.push({
         check: 'dist-needs-build',
-        detail: `scope "${scope}" spawns ${spawned}${where} before any literal "${BUILD_STEP}" step: build reuse only substitutes a declared build, so this run can certify a stale or absent build — add "${BUILD_STEP} &&" before it`,
+        detail: `scope "${scope}" spawns ${spawned}${where} with no declared "${BUILD_STEP}" that stops the scope when it fails: build reuse only substitutes a declared build, so this run can certify a stale or absent build — add "${BUILD_STEP} &&" before it`,
       });
-      state.built = true; // one finding per scope is enough
-      return;
+      return true; // one finding per scope is enough
     }
-    const script = npmScript(argv);
-    const body = script === null ? undefined : options.packageScripts?.[script];
     if (script !== null && body !== undefined && !via.includes(script) && via.length < 4) {
-      distFindings(readCommands(body), state, options, out, scope, [...via, script]);
+      if (distFindings(readCommands(body), options, out, scope, [...via, script])) return true;
     }
   }
+  return false;
+}
+
+/** A shell glob as a whole-path pattern (`*` and `?` stay in one segment). */
+function globPattern(glob: string): RegExp {
+  let source = '';
+  for (let at = 0; at < glob.length; at += 1) {
+    const char = glob[at] as string;
+    if (char === '*') {
+      if (glob[at + 1] === '*') { source += '.*'; at += 1; } else source += '[^/]*';
+    } else if (char === '?') source += '[^/]';
+    else if (char === '[') {
+      const close = glob.indexOf(']', at + 1);
+      if (close < 0) source += '\\[';
+      else { source += `[${glob.slice(at + 1, close).replace(/^!/u, '^').replace(/\\/gu, '\\\\')}]`; at = close; }
+    } else source += char.replace(/[.+^${}()|\\]/gu, '\\$&');
+  }
+  return new RegExp(`^${source}$`, 'u');
+}
+
+/** Runners whose arguments the lint cannot resolve into a vitest run. */
+const OPAQUE_RUNNERS: ReadonlySet<string> = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'eval', 'xargs', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'pnpx']);
+
+/** The vitest run an `npm run <script> -- <args>` amounts to, when the
+ * script is one plain vitest command; null otherwise. */
+function scriptVitestRun(argv: readonly string[], options: VerifyScopeLintOptions): VitestRun | null {
+  const script = npmScript(argv);
+  const body = script === null ? undefined : options.packageScripts?.[script];
+  if (body === undefined) return null;
+  const inner = readCommands(body);
+  if (inner.length !== 1) return null;
+  const args = vitestArgs(effectiveArgv(inner[0] as Command));
+  if (args === null) return null;
+  const dashes = argv.indexOf('--');
+  return parseVitestRun([...args, ...(dashes < 0 ? [] : argv.slice(dashes + 1))]);
 }
 
 function heavyFindings(commands: readonly Command[], options: VerifyScopeLintOptions, out: VerifyScopeLintFinding[], scope: string): void {
   if (options.heavyPaths === undefined || options.heavyPaths === null) return;
-  const heavy = new Set(options.heavyPaths.map((path) => path.replace(/^\.\//u, '')));
+  const heavyList = options.heavyPaths.map((path) => path.replace(/^\.\//u, ''));
+  const heavy = new Set(heavyList);
   const heavyConfig = (options.heavyConfig ?? DEFAULT_HEAVY_CONFIG).replace(/^\.\//u, '');
+  const unheavy = (file: string, how: string): void => {
+    out.push({
+      check: 'heavy-config',
+      detail: `scope "${scope}" names the heavy file ${file}${how} without --config ${heavyConfig}: the default config excludes it, so the run selects nothing for it — run it with --config ${heavyConfig}`,
+    });
+  };
   for (const command of commands) {
-    const args = vitestArgs(effectiveArgv(command));
-    const run = args === null ? null : parseVitestRun(args);
-    if (run === null || run.rerooted) continue;
-    if (run.config === heavyConfig) {
-      for (const file of run.files) {
-        if (!file.startsWith('test/') || heavy.has(file)) continue;
-        out.push({
-          check: 'heavy-config',
-          detail: `scope "${scope}" names the fast file ${file} in a --config ${heavyConfig} run: the heavy config includes only the heavy list, so ${file} never runs there — run it without the heavy config`,
-        });
+    const argv = effectiveArgv(command);
+    const args = vitestArgs(argv);
+    const run = args === null ? scriptVitestRun(argv, options) : parseVitestRun(args);
+    if (run !== null) {
+      if (run.rerooted) continue;
+      if (run.config === heavyConfig) {
+        for (const file of run.files) {
+          if (!file.startsWith('test/') || heavy.has(file)) continue;
+          out.push({
+            check: 'heavy-config',
+            detail: `scope "${scope}" names the fast file ${file} in a --config ${heavyConfig} run: the heavy config includes only the heavy list, so ${file} never runs there — run it without the heavy config`,
+          });
+        }
+        continue;
+      }
+      if (run.config !== null && run.config !== 'vitest.config.ts') continue;
+      for (const file of run.files) if (heavy.has(file)) unheavy(file, '');
+      for (const glob of run.globs) {
+        const pattern = globPattern(glob);
+        const matched = heavyList.find((path) => pattern.test(path));
+        if (matched !== undefined) unheavy(matched, ` (through the glob ${glob})`);
       }
       continue;
     }
-    if (run.config !== null && run.config !== 'vitest.config.ts') continue;
-    for (const file of run.files) {
-      if (!heavy.has(file)) continue;
-      out.push({
-        check: 'heavy-config',
-        detail: `scope "${scope}" names the heavy file ${file} without --config ${heavyConfig}: the default config excludes it, so the run selects nothing for it — run it with --config ${heavyConfig}`,
-      });
-    }
+    // A command the reader cannot resolve into a vitest run (a shell -c
+    // string, eval, a $variable runner, an npm script with extra args, …):
+    // the coarse rule of the test this lint replaced — a heavy path named
+    // there needs the heavy config named there too.
+    const head = argv[0] ?? '';
+    const raw = command.rawWords.join(' ');
+    const opaque = OPAQUE_RUNNERS.has(head) || head.startsWith('$') || /vitest/u.test(raw);
+    if (!opaque || raw.includes(heavyConfig) || /test:backend:heavy/u.test(raw)) continue;
+    const named = heavyList.find((path) => raw.includes(path));
+    if (named !== undefined) unheavy(named, ` inside a command the lint cannot read (${head} …)`);
   }
 }
 
@@ -933,7 +1090,7 @@ export function lintVerifyScope(scope: string, command: string, options: VerifyS
   for (const entry of commands) grepFindings(entry, findings, scope);
   reportFindings(commands, findings, scope);
   exitFindings(commands, findings, scope);
-  distFindings(commands, { built: false }, options, findings, scope, []);
+  distFindings(commands, options, findings, scope, []);
   heavyFindings(commands, options, findings, scope);
   return findings;
 }

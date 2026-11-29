@@ -1,7 +1,13 @@
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { repositoryGitEnv } from '../../git-env.js';
-import { checkPrBodyCiCount, checkPrBodyCitedTests, rollupFromCiRecord } from '../../review-inputs/pr-evidence.js';
+import { fileAtCommit, treeFinder } from '../review-source.js';
+import {
+  checkPrBodyCiCount,
+  checkPrBodyCitedTests,
+  PR_EVIDENCE_CHECKS,
+  PR_EVIDENCE_OPT_OUT,
+  prBodyOptsOut,
+  rollupFromCiRecord,
+} from '../../review-inputs/pr-evidence.js';
 import type { SourceMovement } from './artifacts.js';
 import {
   FROZEN_CHANGED_FILES_MAX_BYTES,
@@ -46,34 +52,6 @@ export interface AdmissionPreflightOptions {
    * retryable: the body must be corrected. Absent: no PR body to check (a
    * local pin, or a round with no pull request). */
   readonly prBody?: string;
-}
-
-const GIT_READ_TIMEOUT_MS = 10_000;
-const GIT_READ_MAX_BYTES = 8 * 1024 * 1024;
-
-/** One file's text at a commit; null when the path does not exist there.
- * Any other git failure throws (it is not the body's fault). */
-function fileAtCommit(repoPath: string, sha: string, path: string): string | null {
-  const result = spawnSync('git', ['-C', repoPath, 'cat-file', 'blob', `${sha}:${path}`], {
-    encoding: 'utf8', timeout: GIT_READ_TIMEOUT_MS, maxBuffer: GIT_READ_MAX_BYTES,
-    stdio: ['ignore', 'pipe', 'pipe'], env: repositoryGitEnv(true),
-  });
-  if (result.error !== undefined) throw result.error;
-  if (result.status === 0) return result.stdout;
-  const stderr = result.stderr ?? '';
-  if (/does not exist in|exists on disk, but not in|Not a valid object name/u.test(stderr)) return null;
-  throw new Error(`git cat-file ${sha}:${path} exited ${String(result.status)}: ${stderr.trim().slice(0, 200)}`);
-}
-
-/** Every tracked path at a commit (for bare test-file names). */
-function treeAtCommit(repoPath: string, sha: string): readonly string[] {
-  const result = spawnSync('git', ['-C', repoPath, 'ls-tree', '-r', '-z', '--name-only', sha], {
-    encoding: 'utf8', timeout: GIT_READ_TIMEOUT_MS, maxBuffer: GIT_READ_MAX_BYTES,
-    stdio: ['ignore', 'pipe', 'pipe'], env: repositoryGitEnv(true),
-  });
-  if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) throw new Error(`git ls-tree ${sha} exited ${String(result.status)}: ${(result.stderr ?? '').trim().slice(0, 200)}`);
-  return result.stdout.split('\0').filter((path) => path !== '');
 }
 
 /**
@@ -464,31 +442,36 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
   // 7. PR-body evidence (issue #635): the description's claims that have a
   //    recorded source of truth — the CI check count (the frozen green
   //    rollup) and the cited tests (the frozen head's tree). Read-only and
-  //    bounded; never retryable, because only an edited body changes it.
+  //    bounded. A finding is never retryable (only an edited body changes
+  //    it) and its detail leads with the opt-out marker and the body line;
+  //    an operational git failure or the opt-out marker passes the check
+  //    with a "not checked" detail, never a refusal.
   if (options?.prBody !== undefined) {
     const { repoPath, targetSha } = review.manifest;
-    const count = checkPrBodyCiCount({
-      body: options.prBody,
-      rollup: rollupFromCiRecord(review.manifest.reviewEvidence?.ci ?? null, targetSha),
-      head: targetSha,
-    });
-    if (count.findings.length === 0) pass('pr-body-ci-count');
-    else fail('pr-body-ci-count', count.findings.map((finding) => finding.detail).join('; '));
-    let tree: readonly string[] | null = null;
-    try {
+    const note = (name: string, detail: string): void => {
+      checks.push({ name, ok: true, detail: sanitizeDetail(`not checked: ${detail}`) });
+    };
+    if (prBodyOptsOut(options.prBody)) {
+      for (const name of PR_EVIDENCE_CHECKS) note(name, `the PR body carries ${PR_EVIDENCE_OPT_OUT}`);
+    } else {
+      const refusal = (found: readonly { readonly detail: string }[]): string =>
+        `a false positive? add ${PR_EVIDENCE_OPT_OUT} to the PR body — ${found.map((finding) => finding.detail).join('; ')}`;
+      const count = checkPrBodyCiCount({
+        body: options.prBody,
+        rollup: rollupFromCiRecord(review.manifest.reviewEvidence?.ci ?? null, targetSha),
+        head: targetSha,
+      });
+      if (count.findings.length === 0) pass('pr-body-ci-count');
+      else fail('pr-body-ci-count', refusal(count.findings));
       const cited = checkPrBodyCitedTests({
         body: options.prBody,
         readFile: (path) => fileAtCommit(repoPath, targetSha, path),
-        findFiles: (basename) => {
-          tree ??= treeAtCommit(repoPath, targetSha);
-          return tree.filter((path) => path === basename || path.endsWith(`/${basename}`));
-        },
+        findFiles: treeFinder(repoPath, targetSha),
         head: targetSha,
       });
-      if (cited.findings.length === 0) pass('pr-body-cited-test');
-      else fail('pr-body-cited-test', cited.findings.map((finding) => finding.detail).join('; '));
-    } catch (error) {
-      fail('pr-body-cited-test', `the cited tests could not be read at the frozen head: ${sanitizeDetail(error)}; request the review again`);
+      if (cited.findings.length > 0) fail('pr-body-cited-test', refusal(cited.findings));
+      else if (cited.notes.length > 0) note('pr-body-cited-test', cited.notes.join('; '));
+      else pass('pr-body-cited-test');
     }
   }
 

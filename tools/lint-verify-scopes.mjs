@@ -17,6 +17,13 @@
  *   --heavy-list  a file listing heavy-phase test files, one per line
  *   Without --heavy/--heavy-list the heavy-config check is skipped.
  *
+ * The rules follow GC's own npm/vitest conventions (`dist/`, `npm run build`,
+ * the vitest heavy config); on another toolchain only the grep, report-path
+ * and producer-exit checks have anything to find. This CLI does NOT know the
+ * grandfather list in test/test-budgets.test.ts: on this repository it
+ * reports the grandfathered scopes too — lint the scopes you add with
+ * --scope.
+ *
  * Exit 0 = every linted scope is clean; 1 = findings; 2 = usage error or an
  * unreadable manifest. Needs the build (it runs dist/verify/scope-lint.js).
  */
@@ -44,7 +51,9 @@ for (let index = 0; index < args.length; index += 1) {
   if (arg === '-h' || arg === '--help') {
     process.stdout.write(
       'usage: node tools/lint-verify-scopes.mjs [--root <dir>] [--manifest <path>] [--scope <name>]... [--heavy <path>]... [--heavy-list <file>]\n' +
-        '  Lints verify scopes: posix-grep-class, report-path-cleared, producer-exit-asserted, dist-needs-build, heavy-config.\n',
+        '  Lints verify scopes: posix-grep-class, report-path-cleared, producer-exit-asserted, dist-needs-build, heavy-config.\n' +
+        '  For npm/vitest repositories (GC\'s own conventions). It does not know the grandfather list in\n' +
+        '  test/test-budgets.test.ts, so on this repository it also reports the grandfathered scopes: use --scope.\n',
     );
     process.exit(0);
   }

@@ -332,6 +332,22 @@ describe('Perkins admission preflight (gh-169)', () => {
     expect(refused.missing[1]!.detail).toContain('"returns forty-two for the fixture input" in test/answer.test.ts');
     const error = new ReviewAdmissionError(refused.missing);
     expect(error.message).toContain('[pr-body-ci-count] [pr-body-cited-test]');
+    // The refusal names the opt-out marker and the offending body line.
+    expect(error.message).toContain('<!-- gru-command: evidence-checks off -->');
+    expect(refused.missing[0]!.detail).toContain('line 1:');
+    expect(refused.missing[1]!.detail).toContain('line 3:');
+    // An undercount may be the successful count: not refused.
+    expect(admissionPreflight(review, 'feature/pr-body', { prBody: 'CI: 2 checks passed (1 skipped).' }).missing).toEqual([]);
+    // The opt-out marker records both checks as not checked, never refused.
+    const optedOut = admissionPreflight(review, 'feature/pr-body', { prBody: `${wrong}\n<!-- gru-command: evidence-checks off -->\n` });
+    expect(optedOut.missing).toEqual([]);
+    expect(optedOut.checks.filter((check) => check.name.startsWith('pr-body-')).map((check) => [check.name, check.ok, check.detail?.startsWith('not checked:')]))
+      .toEqual([['pr-body-ci-count', true, true], ['pr-body-cited-test', true, true]]);
+    // A git failure (an unreadable object store) is a note, never a refusal.
+    const unreadable = admissionPreflight({ ...review, manifest: { ...review.manifest, repoPath: join(review.directory, 'not-a-repository') } },
+      'feature/pr-body', { prBody: wrong.replace('CI: all 4 checks passed.', '') });
+    expect(unreadable.missing.map((entry) => entry.input)).not.toContain('pr-body-cited-test');
+    expect(unreadable.checks.find((check) => check.name === 'pr-body-cited-test')).toMatchObject({ ok: true });
 
     // The cited file must exist at the FROZEN head, not in the checkout.
     writeFileSync(join(repo.path, 'test', 'later.test.ts'), "test('exists only in the working tree now', () => {});\n");

@@ -10,7 +10,8 @@ import { loadConfig } from '../src/config.js';
 import { createDispatchServer } from '../src/dispatch/server.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
-import { gitReviewSourcePreflight, ReviewSourceUnavailableError } from '../src/dispatch/review-source.js';
+import { gitReviewSourcePreflight, prEvidenceReviewGate, ReviewSourceUnavailableError, type ReviewEvidenceGate } from '../src/dispatch/review-source.js';
+import { PR_EVIDENCE_OPT_OUT, PrEvidenceRefusedError } from '../src/review-inputs/pr-evidence.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -79,7 +80,11 @@ interface Rig {
   close(): void;
 }
 
-function rig(opts: { wired?: boolean; worktrees?: (root: string, ledger: LedgerApi) => InMemoryWorktreePort } = {}): Rig {
+function rig(opts: {
+  wired?: boolean;
+  worktrees?: (root: string, ledger: LedgerApi) => InMemoryWorktreePort;
+  reviewEvidence?: (ledger: LedgerApi) => ReviewEvidenceGate;
+} = {}): Rig {
   const home = mkdtempSync(join(tmpdir(), 'gru-317-home-'));
   dirs.push(home);
   writeFileSync(join(home, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
@@ -92,6 +97,7 @@ function rig(opts: { wired?: boolean; worktrees?: (root: string, ledger: LedgerA
     ledger,
     worktrees,
     ...(opts.wired === false ? {} : { reviewSource: gitReviewSourcePreflight }),
+    ...(opts.reviewEvidence !== undefined ? { reviewEvidence: opts.reviewEvidence(ledger) } : {}),
     spawner: async (role): Promise<AgentHandle> => {
       spawns.count += 1;
       return {
@@ -330,6 +336,35 @@ describe('review source preflight (service)', () => {
     }
   });
 
+  it('refuses a review lens whose PR body cites a test the target lacks, before any job, and fails open on an unreadable body (#635)', async () => {
+    const f = sharedOriginFixture();
+    let body: string | null = null;
+    const reads: string[] = [];
+    const r = rig({ reviewEvidence: (ledger) => prEvidenceReviewGate({ ledger, readPrBody: async (prUrl) => { reads.push(prUrl); return body; } }) });
+    try {
+      body = 'Tests:\n\n- `test/missing.test.ts` › **the cited case that the target never had**\n';
+      const error = await r.service.dispatch(review(f.full.path, f.target)).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(PrEvidenceRefusedError);
+      expect((error as PrEvidenceRefusedError).checks).toEqual(['pr-body-cited-test']);
+      expect((error as PrEvidenceRefusedError).message).toContain('line 3: the PR body cites test/missing.test.ts');
+      expect((error as PrEvidenceRefusedError).message).toContain(PR_EVIDENCE_OPT_OUT);
+      expect(reads).toEqual([PR]);
+      expect(r.spawns.count).toBe(0);
+      expect(r.ledger.getJob('rev-1')).toBeNull();
+      expect(r.worktrees.listWorktrees()).toHaveLength(0);
+      // The opt-out marker, an unreadable body (fail-open) and a body that
+      // holds at the target all admit the lens.
+      body = `${body}\n${PR_EVIDENCE_OPT_OUT}\n`;
+      expect((await (await r.service.dispatch(review(f.full.path, f.target, { jobId: 'rev-optout' }))).settled).ok).toBe(true);
+      body = null;
+      expect((await (await r.service.dispatch(review(f.full.path, f.target, { jobId: 'rev-unread' }))).settled).ok).toBe(true);
+      body = 'Claims live in `docs/claims.md`; no test is cited.';
+      expect((await (await r.service.dispatch(review(f.full.path, f.target, { jobId: 'rev-clean' }))).settled).ok).toBe(true);
+    } finally {
+      r.close();
+    }
+  });
+
   it('leaves non-review dispatches and the PR lane untouched by the preflight', async () => {
     const f = sharedOriginFixture();
     const r = rig();
@@ -344,8 +379,8 @@ describe('review source preflight (service)', () => {
 });
 
 describe('review source preflight (POST /api/dispatch)', () => {
-  async function boot(f: Fixture) {
-    const r = rig();
+  async function boot(f: Fixture, prBody?: string) {
+    const r = rig(prBody === undefined ? {} : { reviewEvidence: (ledger) => prEvidenceReviewGate({ ledger, readPrBody: async () => prBody }) });
     const cfg = loadConfig({ GRU_COMMAND_HOME: r.home }, '/home/tester');
     const wave = {
       requestReview: async () => ({ route: 'queued' }), resumeQueuedHandoffs: () => {}, shutdown: async () => {},
@@ -387,6 +422,24 @@ describe('review source preflight (POST /api/dispatch)', () => {
       const admitted = await h.post(h.body(f.full, { required_inputs: [{ path: 'docs/claims.md', lens: 'claims' }] }));
       expect(admitted.status).toBe(202);
       expect(h.r.spawns.count).toBe(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('answers a named 422 review_evidence_refused, naming the check, the line and the opt-out, before any job (#635)', async () => {
+    const f = sharedOriginFixture();
+    const h = await boot(f, 'CI: green.\n\n- `test/missing.test.ts` › **the cited case that the target never had**\n');
+    try {
+      const refused = await h.post(h.body(f.full));
+      expect(refused.status).toBe(422);
+      expect(refused.json['error']).toBe('review_evidence_refused');
+      expect(refused.json['checks']).toEqual(['pr-body-cited-test']);
+      expect(refused.json['findings']).toEqual([expect.objectContaining({ check: 'pr-body-cited-test', line: 3 })]);
+      expect(refused.json['opt_out']).toBe(PR_EVIDENCE_OPT_OUT);
+      expect(refused.json['retry_authorized']).toBe(false);
+      expect(h.r.spawns.count).toBe(0);
+      expect(h.r.ledger.getJob('rev-http')).toBeNull();
     } finally {
       await h.close();
     }

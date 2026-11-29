@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { repositoryGitEnv } from '../git-env.js';
+import { isGitHubRemote } from './review-path.js';
 import type { LedgerApi } from '../ledger/api.js';
+import { CI_BRANCH_STATE_EVENT, CI_FAILED_EVENT, CI_GREEN_EVENT, renderRecordedCiEvidence } from '../review-inputs/ci-evidence.js';
+import { checkPrEvidence, PR_EVIDENCE_OPT_OUT, prBodyOptsOut, rollupFromCiRecord, type PrEvidenceFinding } from '../review-inputs/pr-evidence.js';
 
 /**
  * Review-source preflight (issue #317). A report-review job is admitted
@@ -341,4 +346,144 @@ export function renderReviewSourceBlock(binding: ReviewSourceBlock): readonly st
     ),
     'Read these exact objects (git show / git diff by sha); do not substitute the worktree checkout.',
   ];
+}
+
+// ------------------------------------------------------------------
+// PR-body evidence at review-lens dispatch (issue #635)
+// ------------------------------------------------------------------
+
+const EVIDENCE_GIT_TIMEOUT_MS = 10_000;
+const EVIDENCE_GIT_MAX_BYTES = 64 * 1024 * 1024;
+const PR_BODY_TIMEOUT_MS = 30_000;
+const execFileAsync = promisify(execFile);
+
+/** C-locale git, so a missing path is recognized by git's own words. */
+function cGitEnv(): NodeJS.ProcessEnv {
+  return { ...repositoryGitEnv(true), LANGUAGE: 'C' };
+}
+
+/** One file's text at a commit; null when the path is not a file there
+ * (missing, or outside the repository). Any other failure throws: the PR
+ * evidence check then leaves that citation unchecked, never refused. */
+export function fileAtCommit(repoPath: string, sha: string, path: string): string | null {
+  const result = spawnSync('git', ['-C', repoPath, 'cat-file', 'blob', `${sha}:${path}`], {
+    encoding: 'utf8', timeout: EVIDENCE_GIT_TIMEOUT_MS, maxBuffer: EVIDENCE_GIT_MAX_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe'], env: cGitEnv(),
+  });
+  if (result.error !== undefined) throw result.error;
+  if (result.status === 0) return result.stdout;
+  const stderr = result.stderr ?? '';
+  if (/does not exist in|exists on disk, but not in|Not a valid object name|outside repository|is not a blob/u.test(stderr)) return null;
+  throw new Error(`git cat-file ${sha}:${path} exited ${String(result.status)}: ${stderr.trim().slice(0, 200)}`);
+}
+
+/** Every tracked path at a commit; null when the tree cannot be listed. */
+export function treeAtCommit(repoPath: string, sha: string): readonly string[] | null {
+  const result = spawnSync('git', ['-C', repoPath, 'ls-tree', '-r', '-z', '--name-only', sha], {
+    encoding: 'utf8', timeout: EVIDENCE_GIT_TIMEOUT_MS, maxBuffer: EVIDENCE_GIT_MAX_BYTES,
+    stdio: ['ignore', 'pipe', 'pipe'], env: cGitEnv(),
+  });
+  if (result.error !== undefined || result.status !== 0) return null;
+  return result.stdout.split('\0').filter((path) => path !== '');
+}
+
+/** The bare-name lookup over one commit's tree, listed at most once; null
+ * when the tree cannot be listed (bare names are then not checked). */
+export function treeFinder(repoPath: string, sha: string): (basename: string) => readonly string[] | null {
+  let tree: readonly string[] | null | undefined;
+  return (basename) => {
+    if (tree === undefined) tree = treeAtCommit(repoPath, sha);
+    return tree === null ? null : tree.filter((path) => path === basename || path.endsWith(`/${basename}`));
+  };
+}
+
+const GITHUB_PULL = /^https:\/\/([^/\s]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/u;
+
+/** Read a GitHub pull request's description off the event loop (`gh api`,
+ * the hosts the Perkins head probe accepts). Null for anything else, or on
+ * any failure: the gate fails open. */
+export async function readGitHubPrBody(prUrl: string): Promise<string | null> {
+  const match = GITHUB_PULL.exec(prUrl.trim());
+  if (match === null) return null;
+  const [, host, owner, repo, number] = match as unknown as [string, string, string, string, string];
+  if (!isGitHubRemote(host)) return null;
+  try {
+    const { stdout } = await execFileAsync('gh', ['api', '--hostname', host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', '.body // ""'], {
+      encoding: 'utf8', timeout: PR_BODY_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
+    });
+    return stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout;
+  } catch {
+    return null;
+  }
+}
+
+export interface ReviewEvidenceGateInput {
+  readonly jobId: string;
+  /** The review target the dispatch names (a PR url for review jobs). */
+  readonly targetRef?: string;
+  readonly parentJobId?: string;
+  readonly source: ReviewSourceBinding;
+}
+
+export interface ReviewEvidenceGateOutcome {
+  readonly findings: readonly PrEvidenceFinding[];
+  /** Why the gate checked less than everything (fail-open), or null. */
+  readonly note: string | null;
+}
+
+/** Runs before a review-lens job row exists; resolves the findings that
+ * refuse the dispatch. Never throws for a missing PR or an unreadable body. */
+export type ReviewEvidenceGate = (input: ReviewEvidenceGateInput) => Promise<ReviewEvidenceGateOutcome>;
+
+/** A pull-request reference a review dispatch can name. */
+const PR_URL = /^https:\/\/\S+\/(?:pull|-\/merge_requests)\/\d+\/?$/u;
+
+/**
+ * The route-B gate: the PR named by the dispatch's `target_ref` (or, when
+ * that is not a PR url, the parent job's registered PR) has its body read
+ * and checked with the same rules as Perkins admission — cited tests at the
+ * proven review target, count claims against the parent job's recorded
+ * green GitHub rollup at that target. Fail-open: no PR, an unreadable body
+ * or the opt-out marker admits the dispatch with a note.
+ */
+export function prEvidenceReviewGate(options: {
+  readonly ledger: Pick<LedgerApi, 'getJob' | 'latestJobEvent'>;
+  readonly readPrBody: (prUrl: string) => Promise<string | null>;
+}): ReviewEvidenceGate {
+  return async (input) => {
+    const named = input.targetRef?.trim();
+    const parent = input.parentJobId === undefined ? null : options.ledger.getJob(input.parentJobId);
+    const prUrl = named !== undefined && PR_URL.test(named) ? named : parent?.prUrl ?? null;
+    if (prUrl === null) return { findings: [], note: 'no pull request is named or registered: PR-body evidence not checked' };
+    let body: string | null;
+    try {
+      body = await options.readPrBody(prUrl);
+    } catch {
+      body = null;
+    }
+    if (body === null) return { findings: [], note: `the body of ${prUrl} could not be read: PR-body evidence not checked` };
+    if (prBodyOptsOut(body)) return { findings: [], note: `${prUrl} carries ${PR_EVIDENCE_OPT_OUT}: PR-body evidence not checked` };
+    const { targetSha, repoPath } = input.source;
+    const pull = GITHUB_PULL.exec(prUrl);
+    const rollup = parent !== null && pull !== null
+      ? rollupFromCiRecord(renderRecordedCiEvidence({
+          events: {
+            branchState: options.ledger.latestJobEvent(parent.id, CI_BRANCH_STATE_EVENT),
+            ciGreen: options.ledger.latestJobEvent(parent.id, CI_GREEN_EVENT),
+            ciFailed: options.ledger.latestJobEvent(parent.id, CI_FAILED_EVENT),
+          },
+          targetSha,
+          expectedRepo: `${pull[2] as string}/${pull[3] as string}`,
+          expectedPr: Number(pull[4]),
+        }).record, targetSha)
+      : null;
+    const result = checkPrEvidence({
+      body,
+      rollup,
+      readFile: (path) => fileAtCommit(repoPath, targetSha, path),
+      findFiles: treeFinder(repoPath, targetSha),
+      head: targetSha,
+    });
+    return { findings: result.findings, note: result.notes.length === 0 ? null : result.notes.join('; ') };
+  };
 }

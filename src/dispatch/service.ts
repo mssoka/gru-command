@@ -35,7 +35,9 @@ import {
   type ReviewSourceBinding,
   type ReviewSourcePackage,
   type ReviewSourcePreflight,
+  type ReviewEvidenceGate,
 } from './review-source.js';
+import { PrEvidenceRefusedError } from '../review-inputs/pr-evidence.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -257,6 +259,11 @@ export interface DispatchServiceOptions {
    * selected object store). Absent = report reviews carry no source proof
    * and may not name a base, required inputs or a source package. */
   readonly reviewSource?: ReviewSourcePreflight;
+  /** Issue #635: the PR-body evidence gate for review-lens dispatch. Runs
+   * after the review source is proven and before any job row exists; a
+   * finding refuses the dispatch (`PrEvidenceRefusedError`). Fail-open by
+   * contract: no PR or an unreadable body admits it with a note. */
+  readonly reviewEvidence?: ReviewEvidenceGate;
   /** #360 R5-B2: admit a blind input package with no preflight to bind it
    * against. Test harnesses only; production always wires the preflight. */
   readonly allowUnboundBlindPackages?: boolean;
@@ -746,6 +753,19 @@ export class DispatchService {
             ...(input.sourcePackage !== undefined ? { sourcePackage: input.sourcePackage } : {}),
           })
         : null;
+
+    // Issue #635: the reviewed PR's body must not claim evidence the
+    // target lacks — refused before any job row, worktree or reviewer turn.
+    if (reviewSource !== null && input.creationContinuation === undefined && this.opts.reviewEvidence !== undefined) {
+      const gate = await this.opts.reviewEvidence({
+        jobId: input.jobId,
+        source: reviewSource,
+        ...(targetRef !== undefined ? { targetRef } : {}),
+        ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
+      });
+      if (gate.note !== null) this.opts.log?.('info', 'review dispatch PR-body evidence partly unchecked', { job: input.jobId, note: gate.note });
+      if (gate.findings.length > 0) throw new PrEvidenceRefusedError(input.jobId, gate.findings);
+    }
 
     // The durable record binds the RESOLVED commit the preflight proved,
     // never the caller's possibly-abbreviated spelling: durable-reconcile

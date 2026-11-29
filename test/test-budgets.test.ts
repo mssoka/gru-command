@@ -242,8 +242,17 @@ describe('workload-aware test budgets', () => {
       expect(scopes[scope], `grandfathered scope ${scope} no longer exists: drop it from the list`).toBeDefined();
       expect([...(findings.get(scope) ?? [])].sort(), `grandfathered scope ${scope} fails exactly its listed checks`).toEqual([...checks].sort());
     }
-    // The grandfathered baseline stays tied to its archived, pre-split base
-    // (the PR #179 isolation tie): pinned base SHA, archive, isolated dir.
+    // The archived expected-RED baselines stay tied to their pinned
+    // pre-policy bases (the PR #179 isolation tie): pinned base SHA, the
+    // archive, the isolated directory and — where the script ends
+    // unconditionally RED — exit 1. perkins-stage1-baseline lints clean now
+    // (the lint reads its segments exactly), but it ran outside the heavy
+    // config before and keeps its tie.
+    const stage1 = scopes['perkins-stage1-baseline']!;
+    expect(stage1).toContain('git archive "$base"');
+    expect(stage1).toContain('base=9bb51b05af5d8f0a0cd389788d1d3f19607d5361');
+    expect(stage1).toContain('cd "$d"');
+    expect(stage1).toContain('exit 1');
     const baseline = scopes['wizard-bmad-retry-baseline']!;
     expect(baseline).toContain('git archive "$base"');
     expect(baseline).toContain('base=cee0ecbe53229d05c13f909dd11d4b31e886db72');

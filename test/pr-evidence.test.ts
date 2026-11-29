@@ -1,22 +1,25 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity } from '../src/dispatch/perkins-review/fresh-head.js';
+import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity } from '../src/dispatch/perkins-review/fresh-head.js';
+import { readGitHubPrBody } from '../src/dispatch/review-source.js';
 import type { CiEvidenceRecord } from '../src/review-inputs/ci-evidence.js';
 import {
   checkPrEvidence,
   PR_EVIDENCE_CHECKS,
+  PR_EVIDENCE_OPT_OUT,
   rollupFromCiRecord,
   type PrEvidenceInput,
 } from '../src/review-inputs/pr-evidence.js';
 
 /**
- * PR-body evidence (issue #635): a body's CI check count must equal the
- * recorded rollup, and every test it cites next to a name must exist at the
- * head under that name. The cited files here are this repository's real
- * test files, read from the checkout the suite runs in.
+ * PR-body evidence (issue #635): a body's CI check count must not exceed
+ * the recorded rollup, and every test it cites next to a name must exist at
+ * the head under that name. Every rule leans toward NOT refusing when it
+ * cannot be sure. The cited files here are this repository's real test
+ * files, read from the checkout the suite runs in.
  */
 
 const ROOT = process.cwd();
@@ -27,6 +30,12 @@ const dirs: string[] = [];
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
+
+function temp(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
 
 function readHead(path: string): string | null {
   const full = join(ROOT, path);
@@ -45,9 +54,9 @@ function found(body: string, extra: Partial<PrEvidenceInput> = {}): string[] {
   return run(body, extra).findings.map((finding) => finding.check);
 }
 
-function greenRecord(checks: number, sha = SHA): CiEvidenceRecord {
+function greenRecord(checks: number, sha = SHA, sourceKind = 'github.ci-green'): CiEvidenceRecord {
   return {
-    state: 'green', repo: 'acme/app', pr: 7, sha, observedAt: '2026-11-29T00:00:00Z', sourceKind: 'github.ci-green', sourceSeq: 1,
+    state: 'green', repo: 'acme/app', pr: 7, sha, observedAt: '2026-11-29T00:00:00Z', sourceKind, sourceSeq: 1,
     checks: Array.from({ length: checks }, (_, index) => ({ name: `job ${index + 1}`, url: null })), failures: [], reason: null,
   };
 }
@@ -67,27 +76,77 @@ const REAL_BODY = [
   '',
 ].join('\n');
 
+/** A fake `gh` that answers the pull-request read with the real output
+ * shape: what `gh api … --jq <program>` prints for `program`. */
+function fakeGh(body: string): string {
+  const dir = temp('gru-fake-gh-');
+  const bodyFile = join(dir, 'body.txt');
+  writeFileSync(bodyFile, body);
+  writeFileSync(join(dir, 'gh'), [
+    '#!/bin/sh',
+    'for arg in "$@"; do jq="$arg"; done',
+    `if [ "$jq" = '${GITHUB_PR_IDENTITY_JQ}' ]; then printf 'feature/x\\t%s\\n' '${'c'.repeat(40)}'; cat '${bodyFile}'; printf '\\n'; exit 0; fi`,
+    `if [ "$jq" = '.body // ""' ]; then cat '${bodyFile}'; printf '\\n'; exit 0; fi`,
+    'echo "unexpected jq: $jq" >&2; exit 3',
+    '',
+  ].join('\n'));
+  chmodSync(join(dir, 'gh'), 0o755);
+  return dir;
+}
+
+async function withPath<T>(dir: string, action: () => Promise<T>): Promise<T> {
+  const previous = process.env['PATH'];
+  process.env['PATH'] = `${dir}${delimiter}${previous ?? ''}`;
+  try {
+    return await action();
+  } finally {
+    process.env['PATH'] = previous;
+  }
+}
+
 describe('PR-body evidence (#635)', () => {
-  it('pr-body-ci-count: a claimed count must equal the recorded green rollup, in every explicit claim form', () => {
+  it('pr-body-ci-count: an overcount tied to CI is refused with its line, in every explicit claim form', () => {
     expect(PR_EVIDENCE_CHECKS).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
-    for (const claim of ['all 16 checks are green', '16/16 checks', '16 of 16 checks passed', '16 checks passed', 'CI: **16** check runs, all success', 'all 16 CI checks']) {
-      const result = run(`CI is green: ${claim}.`);
+    for (const claim of ['CI is green: all 16 checks are green.', 'CI: 16/16 checks.', 'GitHub reports 16 of 16 checks passed.', 'At the head 16 checks passed.', 'CI: **16** check runs, all success.']) {
+      const result = run(`Summary line.\n\n${claim}`);
       expect(result.findings.map((finding) => finding.check), claim).toEqual(['pr-body-ci-count']);
-      expect(result.findings[0]?.detail).toContain('claims 16 CI checks');
+      expect(result.findings[0]?.line, claim).toBe(3);
+      expect(result.findings[0]?.detail).toContain('line 3: the PR body claims 16 CI checks');
       expect(result.findings[0]?.detail).toContain(`recorded green rollup at ${SHA} holds 15 check runs`);
     }
+    // The total, or fewer (the successful count when some runs were skipped or neutral).
     expect(found('CI is green: all 15 checks passed, 15/15 checks.')).toEqual([]);
+    expect(found('CI: 14 checks passed (+1 skipped).')).toEqual([]);
     // No rollup recorded: nothing to compare with.
-    expect(found('all 16 checks passed', { rollup: null })).toEqual([]);
-    // Quotations, code, blockquotes and fenced blocks are not claims.
-    expect(found('The old body said "all 16 checks" and `16/16 checks`.')).toEqual([]);
-    expect(found('> all 16 checks passed\n\n```\n16/16 checks\n```\n<!-- all 16 checks -->')).toEqual([]);
-    // Neither a test count nor a partial count is a CI-total claim.
-    expect(found('302 tests passed; 3 check runs failed earlier; 73 of 73 classified files.')).toEqual([]);
+    expect(found('CI: all 16 checks passed.', { rollup: null })).toEqual([]);
   });
 
-  it('rollupFromCiRecord binds only a green, head-bound, uncut record', () => {
+  it('pr-body-ci-count: only a claim tied to CI counts, history is not a claim, and only the last claim is judged', () => {
+    expect(found([
+      'I ran all 3 checks locally.',
+      'The validator runs all 5 checks on every manifest.',
+      'CI: all 3 required checks passed.',
+      'Round 3: CI was green on all 14 checks passed.',
+      'CI at the earlier head was green on all 17 checks.',
+      'The old body said "CI: all 16 checks" and `CI: 16/16 checks`.',
+      '',
+      '> CI: all 16 checks passed',
+      '',
+      '```',
+      'CI: 16/16 checks',
+      '```',
+      '<!-- CI: all 16 checks -->',
+    ].join('\n'))).toEqual([]);
+    expect(found('CI: all 17 checks passed.\n\nCI at the head: all 15 checks passed.')).toEqual([]);
+    expect(found('CI at the head: all 15 checks passed.\n\nCI: all 17 checks passed.')).toEqual(['pr-body-ci-count']);
+    expect(found('302 tests passed in CI; 73 of 73 classified files.')).toEqual([]);
+  });
+
+  it('rollupFromCiRecord binds only a green, head-bound, uncut GitHub check-run record', () => {
     expect(rollupFromCiRecord(greenRecord(15), SHA)).toEqual({ checkCount: 15, sha: SHA });
+    expect(rollupFromCiRecord(greenRecord(15, SHA, 'github.branch-state'), SHA)).toEqual({ checkCount: 15, sha: SHA });
+    // A GitLab record holds one synthetic `pipeline #id` entry: never a rollup.
+    expect(rollupFromCiRecord(greenRecord(1, SHA, 'gitlab.mr-observed'), SHA)).toBeNull();
     expect(rollupFromCiRecord(greenRecord(15), 'b'.repeat(40))).toBeNull();
     expect(rollupFromCiRecord({ ...greenRecord(15), state: 'pending' }, SHA)).toBeNull();
     expect(rollupFromCiRecord(greenRecord(0), SHA)).toBeNull();
@@ -100,13 +159,15 @@ describe('PR-body evidence (#635)', () => {
     const result = run(REAL_BODY);
     expect(result.findings).toEqual([]);
     expect(result.citations).toBe(3);
-    expect(result.ciClaims).toBe(2);
+    expect(result.ciClaims).toBe(1);
+    expect(result.notes).toEqual([]);
   });
 
-  it('pr-body-cited-test: a wrong name, a missing file or a line past the end is refused with the check named', () => {
-    const wrongName = run('- `test/release-version.test.ts` › **passes when the tag matches the version somehow**');
+  it('pr-body-cited-test: a wrong name, a missing file or a line past the end is refused with its body line', () => {
+    const wrongName = run('Intro.\n\n- `test/release-version.test.ts` › **passes when the tag matches the version somehow**');
     expect(wrongName.findings.map((finding) => finding.check)).toEqual(['pr-body-cited-test']);
-    expect(wrongName.findings[0]?.detail).toContain('"passes when the tag matches the version somehow" in test/release-version.test.ts');
+    expect(wrongName.findings[0]?.line).toBe(3);
+    expect(wrongName.findings[0]?.detail).toContain('line 3: the PR body cites the test "passes when the tag matches the version somehow" in test/release-version.test.ts');
     expect(found('- `release-version.test.ts` › **another kind is outside the route while its own withdrawal works** and **fails loudly on a mismatch and says how to fix it**'))
       .toEqual(['pr-body-cited-test']);
     const missing = run('- `test/no-such-file.test.ts` › **passes when the tag names the packaged version**');
@@ -116,6 +177,26 @@ describe('PR-body evidence (#635)', () => {
     expect(pastEnd.findings.map((finding) => finding.check)).toEqual(['pr-body-cited-test']);
     expect(pastEnd.findings[0]?.detail).toMatch(/cites test\/release-version\.test\.ts:9999, but that file has \d+ lines/u);
     expect(found('`test/release-version.test.ts > release tag ↔ package.json passes when nothing matches at all`')).toEqual(['pr-body-cited-test']);
+  });
+
+  it('pr-body-cited-test: curly quotes, placeholders, dynamic titles and a moved directory never refuse a real name', () => {
+    const files: Record<string, string> = {
+      'test/quotes.test.ts': "test('doesn\\'t refuse a \"quoted\" name at all', () => {});\n",
+      'test/placeholder.test.ts': "test('accepts %s for every %d case', () => {});\ntest('names $kind in the title of a case', () => {});\n",
+      'test/dynamic.test.ts': 'for (const name of names) test(name, () => {});\n',
+      'web/src/ui/board.test.ts': "test('renders the board with every lane shown', () => {});\n",
+    };
+    const readFile = (path: string): string | null => files[path] ?? null;
+    const findFiles = (basename: string): readonly string[] => Object.keys(files).filter((path) => path.endsWith(`/${basename}`));
+    const check = (body: string) => checkPrEvidence({ body, rollup: null, readFile, findFiles }).findings.map((finding) => finding.check);
+    expect(check('- `test/quotes.test.ts` › **doesn’t refuse a “quoted” name at all**')).toEqual([]);
+    expect(check('- `test/placeholder.test.ts` › **accepts a lane for every 3 case** and **names gitlab in the title of a case**')).toEqual([]);
+    expect(check('- `test/placeholder.test.ts` › **accepts nothing that the file declares**')).toEqual(['pr-body-cited-test']);
+    // A file that builds its titles at run time proves nothing by omission.
+    expect(check('- `test/dynamic.test.ts` › **a name built from the case table**')).toEqual([]);
+    // A directory the body spells differently is found by suffix first.
+    expect(check('- `src/ui/board.test.ts` › **renders the board with every lane shown**')).toEqual([]);
+    expect(check('- `app/web/src/ui/board.test.ts` › **renders the board with every lane shown**')).toEqual([]);
   });
 
   it('pr-body-cited-test: text that is not a citation is never judged', () => {
@@ -129,8 +210,14 @@ describe('PR-body evidence (#635)', () => {
       // Emphasis right after a path needs an arrow to be a name.
       '`test/release-version.test.ts` **is now covered by the new release gate**.',
       '',
-      // A paragraph about removing tests is not judged.
+      // Paragraphs about removing, moving, replacing, splitting or later work are not judged.
       '- Removed `test/old-gone.test.ts` › **the obsolete case that used to run**.',
+      '- Moved `test/release-version.test.ts` › **a case that lives elsewhere now**.',
+      '- Replaces `test/release-version.test.ts` › **a case that the old suite had**.',
+      '- Superseded: `test/release-version.test.ts` › **a case from the earlier design**.',
+      '- Split `test/release-version.test.ts` › **a case that went to two files**.',
+      '- Follow-up: `test/release-version.test.ts` › **a case the next change will add**.',
+      '- Upcoming `test/release-version.test.ts` › **a case that is planned next**.',
       '',
       // Code, an error message and short spans are not names.
       '- `test/release-version.test.ts` › `spawnSync(process.execPath, [SCRIPT])` and `job-1 healed`.',
@@ -138,43 +225,94 @@ describe('PR-body evidence (#635)', () => {
       '```',
       'test/release-version.test.ts › "a fenced output line that names nothing"',
       '```',
+      '1. A list item with a fence:',
+      '',
+      '       ```text',
+      '       `test/release-version.test.ts` › **an indented fenced line names nothing**',
+      '       ```',
       '> `test/release-version.test.ts` › **a quoted reviewer comment names nothing**',
     ].join('\n'))).toEqual([]);
     // A bare file name the caller cannot resolve is skipped, not refused.
     expect(found('`release-version.test.ts` › **a name that cannot be resolved here**', { findFiles: undefined })).toEqual([]);
   });
 
-  it('the GitHub head probe reads the description with the identity in one call', () => {
+  it('an operational read failure or an unlistable tree leaves citations unchecked with a note, never a finding', () => {
+    const unreadable = run('- `test/release-version.test.ts` › **a name nobody declared anywhere**', {
+      readFile: () => { throw new Error('git cat-file timed out'); },
+    });
+    expect(unreadable.findings).toEqual([]);
+    expect(unreadable.notes.join('\n')).toContain('git cat-file timed out');
+    const unlisted = run('- `no-such-file.test.ts` › **a name nobody declared anywhere**', { findFiles: () => null });
+    expect(unlisted.findings).toEqual([]);
+    const thrown = run('- `src/elsewhere/no-such.test.ts` › **a name nobody declared anywhere**', {
+      findFiles: () => { throw Object.assign(new Error('spawnSync git ENOBUFS'), { code: 'ENOBUFS' }); },
+    });
+    expect(thrown.findings).toEqual([]);
+    expect(thrown.notes.join('\n')).toContain('ENOBUFS');
+  });
+
+  it('the opt-out marker skips both checks, and every finding sits on a real body line', () => {
+    const body = `CI: all 99 checks passed.\n\n- \`test/no-such.test.ts\` › **a name nobody declared anywhere**\n\n${PR_EVIDENCE_OPT_OUT}\n`;
+    const skipped = run(body);
+    expect(skipped.optedOut).toBe(true);
+    expect(skipped.findings).toEqual([]);
+    expect(run(body.replace(PR_EVIDENCE_OPT_OUT, '<!--gru-command:  evidence-checks   OFF-->')).optedOut).toBe(true);
+    const refused = run(body.replace(PR_EVIDENCE_OPT_OUT, ''));
+    expect(refused.findings.map((finding) => [finding.check, finding.line])).toEqual([['pr-body-ci-count', 1], ['pr-body-cited-test', 3]]);
+  });
+
+  it('the GitHub probes read the description through gh end to end: tabs, blank lines and CRLF survive', async () => {
     expect(GITHUB_PR_IDENTITY_JQ).toBe('([.head.ref,.head.sha] | @tsv), (.body // "")');
     const url = 'https://github.com/acme/app/pull/7';
     expect(parseGitHubPrIdentity(`feature/x\t${'B'.repeat(40)}\nline one\n\nline\tthree\n`, url))
       .toEqual({ headRefName: 'feature/x', headSha: 'b'.repeat(40), body: 'line one\n\nline\tthree' });
-    expect(parseGitHubPrIdentity(`feature/x\t${'b'.repeat(40)}\n\n`, url).body).toBe('');
     expect(() => parseGitHubPrIdentity('feature/x\tnot-a-sha\nbody\n', url)).toThrow(/did not report a commit head/u);
+    const body = 'Tests:\r\n- `test/a.test.ts` › **a\tname**\r\n\r\nCI: all 3 checks passed.';
+    const gh = fakeGh(body);
+    const identity = await withPath(gh, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }));
+    expect(identity).toEqual({ headRefName: 'feature/x', headSha: 'c'.repeat(40), body });
+    expect(await withPath(gh, () => readGitHubPrBody(url))).toBe(body);
+    expect(await withPath(fakeGh(''), () => readGitHubPrBody(url))).toBe('');
+    // Not a GitHub pull request, or gh failing: no body (the gate fails open).
+    expect(await readGitHubPrBody('https://gitlab.example.test/o/r/-/merge_requests/3')).toBeNull();
+    const broken = temp('gru-broken-gh-');
+    writeFileSync(join(broken, 'gh'), '#!/bin/sh\nexit 4\n');
+    chmodSync(join(broken, 'gh'), 0o755);
+    expect(await withPath(broken, () => readGitHubPrBody(url))).toBeNull();
   });
 
   it('the CLI checks a body file against a checkout and a rollup, exiting 1 on findings, 0 when clean and 2 on usage', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gru-pr-evidence-'));
-    dirs.push(dir);
+    const dir = temp('gru-pr-evidence-');
     const good = join(dir, 'good.md');
     const bad = join(dir, 'bad.md');
     const rollup = join(dir, 'rollup.json');
+    const gitlab = join(dir, 'gitlab.json');
     writeFileSync(good, REAL_BODY);
-    writeFileSync(bad, `${REAL_BODY}\nAlso \`test/release-version.test.ts\` › **a test that was never written**; all 16 checks.\n`);
+    writeFileSync(bad, `${REAL_BODY}\nAlso \`test/release-version.test.ts\` › **a test that was never written**.\n\nCI: all 16 checks passed.\n`);
     writeFileSync(rollup, JSON.stringify(greenRecord(15)));
+    writeFileSync(gitlab, JSON.stringify(greenRecord(1, SHA, 'gitlab.mr-observed')));
     const cli = (args: readonly string[]) => spawnSync(process.execPath, [SCRIPT, '--repo', ROOT, ...args], { encoding: 'utf-8' });
 
     const clean = cli(['--body', good, '--rollup', rollup]);
     expect(clean.status, clean.stderr).toBe(0);
-    expect(clean.stdout).toContain('2 CI count claim(s) and 3 test citation(s) checked: no findings');
+    expect(clean.stdout).toContain('1 CI count claim(s) and 3 test citation(s) checked: no findings');
     const refused = cli(['--body', bad, '--rollup', rollup]);
     expect(refused.status, refused.stderr).toBe(1);
-    expect(refused.stdout).toContain('[pr-body-ci-count] the PR body claims 16 CI checks');
-    expect(refused.stdout).toContain('[pr-body-cited-test] the PR body cites the test "a test that was never written"');
+    expect(refused.stdout).toContain('[pr-body-ci-count] line 14: the PR body claims 16 CI checks');
+    expect(refused.stdout).toContain('[pr-body-cited-test] line 12: the PR body cites the test "a test that was never written"');
+    expect(refused.stdout).toContain(PR_EVIDENCE_OPT_OUT);
     const noRollup = cli(['--body', bad]);
     expect(noRollup.status).toBe(1);
     expect(noRollup.stdout).not.toContain('[pr-body-ci-count]');
     expect(noRollup.stderr).toContain('no green rollup given');
+    const gitlabRollup = cli(['--body', bad, '--rollup', gitlab]);
+    expect(gitlabRollup.stdout).not.toContain('[pr-body-ci-count]');
+    expect(gitlabRollup.stderr).toContain('not a green GitHub check-run record');
+    const optedOut = join(dir, 'opted-out.md');
+    writeFileSync(optedOut, `${readFileSync(bad, 'utf-8')}\n${PR_EVIDENCE_OPT_OUT}\n`);
+    const skipped = cli(['--body', optedOut, '--rollup', rollup]);
+    expect(skipped.status, skipped.stderr).toBe(0);
+    expect(skipped.stdout).toContain('nothing checked');
     const usage = cli([]);
     expect(usage.status).toBe(2);
     expect(usage.stderr).toContain('missing --body');

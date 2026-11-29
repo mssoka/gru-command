@@ -35,6 +35,7 @@ const OPTIONS: VerifyScopeLintOptions = {
     wizard: 'node dist/wizard/main.js',
     e2e: 'npm run build && npm run e2e -w web',
     'test:heavy': 'vitest run --config vitest.heavy.config.ts',
+    'test:fast': 'vitest run',
   },
   buildConsumers: ['test/shutdown.test.ts'],
 };
@@ -67,6 +68,10 @@ describe('verify-scope lint (#635)', () => {
     const [finding] = lintVerifyScope('mutation-guard', String.raw`grep -q '^\s*expect' test/a.test.ts`);
     expect(finding?.detail).toContain('scope "mutation-guard"');
     expect(finding?.detail).toContain('[[:space:]]');
+    // GNU and macOS grep accept \s; the finding says what is true of each.
+    expect(finding?.detail).toContain('GNU and macOS grep accept it as an extension');
+    expect(finding?.detail).toContain('stock BSD/macOS grep rejects -P');
+    expect(finding?.detail).not.toContain('literal');
   });
 
   it('requires a report path to be fresh or removed before its producer, per loop iteration and between producers', () => {
@@ -97,6 +102,12 @@ describe('verify-scope lint (#635)', () => {
       ['set -e; d=$(mktemp -d); npx vitest run --outputFile="$d/r.json" test/a.test.ts | tee "$d/log"', ['producer-exit-asserted']],
       ['set -o pipefail; npx vitest run test/a.test.ts -t "names the case" | tail -5', []],
       ['set -e; npx vitest run test/a.test.ts -t "names the case"; echo done', []],
+      // A later PIPESTATUS read, or a later explicit exit/false/test/$? read, still asserts.
+      ['npx vitest run test/a.test.ts -t "names the case" | tee run.log; status=${PIPESTATUS[0]}; exit "$status"', []],
+      ['npx vitest run test/a.test.ts -t "names the case" || echo "gate failed"; exit 1', []],
+      ['npx vitest run test/a.test.ts -t "names the case" || echo "gate failed"; false', []],
+      ['npx vitest run test/a.test.ts -t "names the case"; echo done; [ -s out/report.json ]', []],
+      ['npx vitest run test/a.test.ts -t "names the case" || echo "gate failed"; echo summary', ['producer-exit-asserted']],
       ['set -eu; npx vitest run test/a.test.ts -t "names the case" && npx vitest run test/b.test.ts', []],
       ['npx vitest run test/a.test.ts -t "names the case"; a=$?; echo "exit=$a"; [ "$a" -ne 0 ]', []],
       ['status=0; { npx vitest run test/a.test.ts -t "names the case" || status=$?; } && exit "$status"', []],
@@ -118,6 +129,14 @@ describe('verify-scope lint (#635)', () => {
       ['npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts', ['dist-needs-build']],
       ['npx tsc && npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts', ['dist-needs-build']],
       ['npm run build && node dist/main.js --help', []],
+      // A build whose failure does not stop the spawn declares nothing.
+      ['npm run build || true; node dist/main.js --help', ['dist-needs-build']],
+      ['npm run build; node dist/main.js --help', ['dist-needs-build']],
+      ['npm run build | tee build.log && node dist/main.js --help', ['dist-needs-build']],
+      ['npm run build && echo built; node dist/main.js --help', ['dist-needs-build']],
+      ['set -e; npm run build; node dist/main.js --help', []],
+      ['set -o pipefail; npm run build | tee build.log && node dist/main.js --help', []],
+      ['npm run build && { node dist/main.js --help; }', []],
       ['node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts', []],
       ['npm run e2e', []],
       ['node -e "require(\'./dist/x.js\')"', []],
@@ -140,6 +159,20 @@ describe('verify-scope lint (#635)', () => {
       ['npx vitest run test/a.test.ts && npx vitest run --config vitest.heavy.config.ts test/wizard.test.ts', []],
       ['cd web && ../node_modules/.bin/vitest run src/ui/board.test.ts', []],
       ['npx vitest run --root web test/wizard.test.ts', []],
+      // Runners and script arguments the reader resolves exactly.
+      ['pnpm vitest run test/wizard.test.ts', ['heavy-config']],
+      ['pnpm exec vitest run --config vitest.heavy.config.ts test/wizard.test.ts', []],
+      ['npm run test:fast -- test/wizard.test.ts', ['heavy-config']],
+      ['npm run test:heavy -- test/wizard.test.ts', []],
+      ['npx vitest run test/wiz*.test.ts', ['heavy-config']],
+      // Commands it cannot resolve: the coarse rule of the test it replaced.
+      [`bash -c 'npx vitest run test/wizard.test.ts'`, ['heavy-config']],
+      [`sh -c 'npx vitest run --config vitest.heavy.config.ts test/wizard.test.ts'`, []],
+      ['eval "npx vitest run test/wizard.test.ts"', ['heavy-config']],
+      ['$VITEST run test/wizard.test.ts', ['heavy-config']],
+      ['npm test -- test/wizard.test.ts', ['heavy-config']],
+      // Data operations on a heavy file run nothing.
+      ['cp test/wizard.test.ts "$d/test/" && git show "HEAD:test/wizard.test.ts" > /dev/null', []],
     ]);
     expect(checks('npx vitest run test/wizard.test.ts', { heavyPaths: null })).toEqual([]);
     expect(VERIFY_SCOPE_LINT_CHECKS).toEqual(['posix-grep-class', 'report-path-cleared', 'producer-exit-asserted', 'dist-needs-build', 'heavy-config']);
