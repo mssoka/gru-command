@@ -43,6 +43,9 @@ import type { LedgerApi } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import { BRANCH_STATE_EVENT } from './github-poll.js';
 import type { LogLevel } from '../logger.js';
+import { RELEASE_RETRY_MS } from '../maintenance/disk.js';
+import { ANSWER_KINDS } from '../worktrees/slimming.js';
+import { sweepPausedKind } from '../worktrees/sweep-card.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
 import type { PreservationReference } from './silas-preservation-reference.js';
 import {
@@ -163,6 +166,8 @@ export type AutopilotLedger = Pick<
   | 'hasOpenDirectiveRecoveryHold'
   | 'hasUnsettledVerificationRun'
   | 'coveringDecision'
+  | 'listWorktrees'
+  | 'getNotification'
 >;
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -176,6 +181,53 @@ export function autopilotRuleMode(
   ruleId: SilasAutopilotRuleId,
 ): SilasAutopilotRuleMode {
   return config.rules[ruleId] ?? config.defaultMode;
+}
+
+/** True while the job's lane is paused and the owner has not answered the
+ * card of that pause (#486: one card per pause). A paused lane with no pause
+ * or card on record counts as unanswered. */
+function pauseAwaitsAnswer(ledger: AutopilotLedger, jobId: string): boolean {
+  const lane = ledger.listWorktrees({ jobId })
+    .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+  if (lane?.status !== 'paused') return false;
+  const pause = ledger.latestJobEventByPayloadField(jobId, 'worktree.paused', 'id', lane.id);
+  const pauseId = (pause?.payload as { readonly pause_id?: unknown } | undefined)?.pause_id;
+  if (typeof pauseId !== 'string') return true;
+  const card = ledger.getNotification(sweepPausedKind(lane.id, pauseId));
+  return card === null || card.decidedOption === null;
+}
+
+/** The seq of the job's newest event that could change a failed release. */
+function jobNewsMark(ledger: AutopilotLedger, jobId: string): number {
+  return ledger.listJobEventsByKinds(jobId, ANSWER_KINDS, { limit: 1 })[0]?.seq ?? 0;
+}
+
+/** Releases that threw, so a lane that cannot be released is not asked again
+ * on every pass: the disk budget's rule (#427). It is asked again once its
+ * job has news ({@link ANSWER_KINDS}) or {@link RELEASE_RETRY_MS} later.
+ * Held in memory, so a restart asks once more. */
+export class RefusedReleases {
+  private readonly refused = new Map<string, { readonly mark: number; readonly at: number }>();
+  private readonly now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  remember(ledger: AutopilotLedger, jobId: string): void {
+    this.refused.set(jobId, { mark: jobNewsMark(ledger, jobId), at: this.now() });
+  }
+
+  /** Why the job's lane still waits, or null when it may be asked. */
+  waiting(ledger: AutopilotLedger, jobId: string): string | null {
+    const refusal = this.refused.get(jobId);
+    if (refusal === undefined) return null;
+    if (jobNewsMark(ledger, jobId) !== refusal.mark || this.now() - refusal.at >= RELEASE_RETRY_MS) {
+      this.refused.delete(jobId);
+      return null;
+    }
+    return `its release failed at ${new Date(refusal.at).toISOString()} — asked again once the job has news, or after an hour`;
+  }
 }
 
 /** A call the family would make (recorded verbatim in the decision event,
@@ -630,8 +682,9 @@ function planReviewTrigger(row: PrWithoutReviewRow, ledger: AutopilotLedger): Ve
 }
 
 /** `sweep-ack`: release a terminal job's own lane. The release surface
- * re-proves terminality and child-worker state itself. */
-function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict {
+ * re-proves terminality and child-worker state itself. A lane whose release
+ * is paused is left to its card, and one whose release threw waits. */
+function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger, refusedReleases: RefusedReleases): Verdict {
   const job = ledger.getJob(row.jobId);
   if (job === null) return refuse('job not found');
   if (job.status !== 'merged' && job.status !== 'done' && job.status !== 'binned') {
@@ -643,6 +696,11 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict
   // terminal status); it queries coverage directly.
   const covered = decisionHold(ledger, row.jobId, sweepAckHold(job));
   if (covered !== null) return refuse(covered);
+  // Releasing a paused lane again would copy its untracked files again and
+  // replace the card that asks about it.
+  if (pauseAwaitsAnswer(ledger, row.jobId)) return refuse('its release is paused, and its card already asks the owner');
+  const waiting = refusedReleases.waiting(ledger, row.jobId);
+  if (waiting !== null) return refuse(waiting);
   return act('release-lane', {
     endpoint: 'POST /api/dispatch/release',
     job_id: row.jobId,
@@ -740,6 +798,9 @@ export interface SilasAutopilotInput {
   readonly config: SilasAutopilotConfig;
   readonly ledger: AutopilotLedger;
   readonly ops: SilasAutopilotOps;
+  /** Releases that threw and still wait. The hook keeps one for the
+   * service's life; absent, nothing carries over from an earlier pass. */
+  readonly refusedReleases?: RefusedReleases;
   readonly log?: Log;
 }
 
@@ -846,6 +907,7 @@ function recordedFingerprint(payload: unknown): string | null {
  */
 export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<SilasAutopilotPassResult> {
   const log = input.log ?? ((): void => {});
+  const refusedReleases = input.refusedReleases ?? new RefusedReleases();
   const counts: Record<string, MutableRuleCounts> = {};
   for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
     counts[ruleId] = {
@@ -902,6 +964,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
       // A refused or failed call is not a receipt: the row stays for LLM
       // Silas, and the pass reports the failure honestly.
       rule.failures += 1;
+      if (ruleId === 'sweep-ack') refusedReleases.remember(input.ledger, jobId);
       log('warn', 'silas autopilot action failed — the row stays for LLM Silas', {
         rule: ruleId,
         job: jobId,
@@ -964,7 +1027,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }
   }
   for (const row of digest.releaseEligible) {
-    await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger));
+    await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger, refusedReleases));
   }
   for (const row of digest.deliveredWithoutPr) {
     await plan('delivered-pr-register', row.jobId, () =>

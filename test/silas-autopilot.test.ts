@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,13 @@ import {
   type AutopilotLedger,
   type SilasAutopilotOps,
 } from '../src/dispatch/silas-autopilot.js';
+import { DEFAULT_SILAS_CONFIG } from '../src/config.js';
+import { EventBus } from '../src/events/bus.js';
+import { RELEASE_RETRY_MS } from '../src/maintenance/disk.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { WorktreeManager, type TreeProcess } from '../src/worktrees/manager.js';
+import { STOP_AND_SWEEP_OPTION, SWEEP_PAUSED_KIND_PREFIX } from '../src/worktrees/sweep-card.js';
+import { postSweepPausedCard } from '../src/worktrees/sweep-decisions.js';
 import { BranchBusyError } from '../src/dispatch/branch-idle.js';
 import { createSilasAutopilotOps, type SilasAutopilotOpsDeps } from '../src/dispatch/silas-autopilot-ops.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
@@ -28,7 +35,7 @@ import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
 import { nativeSeams } from './helpers/silas-native-seams.js';
-import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import type { SilasAutopilotConfig } from '../src/config.js';
 import {
   computeSilasDigest,
@@ -195,6 +202,11 @@ class FakeLedger {
 
   hasUnsettledVerificationRun(jobId: string): boolean {
     return this.state.unsettledVerificationJobs.includes(jobId);
+  }
+
+  /** No lane rows: a paused lane is driven on the real ledger. */
+  listWorktrees(): readonly never[] {
+    return [];
   }
 
   coveringDecision(opts: { subject: string; signal: string; basis: string }): { id: string } | null {
@@ -3585,5 +3597,155 @@ describe('enforce-mode writer admission gaps (PR349 independent review)', () => 
     await opsFor(ledger, wave).sendDirective({ jobId: job.id, directive: 'x', ruleId: 'verdict-rung-directive', sourceRoundId: 'r' });
     await vi.waitFor(() => expect(ledger.listPendingDirectives({ jobId: job.id })[0]?.state).toBe('failed'));
     expect(ledger.listPendingDirectives({ jobId: job.id })[0]?.failReason).toMatch(/refused before any prompt.*verification/);
+  });
+});
+
+// ------------------------------------------------------------------
+// sweep-ack never repeats a release it cannot finish (#643)
+// ------------------------------------------------------------------
+
+describe('sweep-ack leaves a release it cannot finish alone (#643)', () => {
+  /** An owner's own opt-in: the only way sweep-ack is enforced. */
+  const enforced = enabled({ 'sweep-ack': 'enforce' });
+  const passOnce = (hook: ReturnType<typeof createSilasAutopilotHook>) => hook({ trigger: 'sweep', wakeInFlight: false });
+  const leftAlone = { ok: true, autopilot: { decisions: 0, enforced: 0, refusals: 1, failures: 0 } };
+
+  /** A finished job's real lane with one untracked file and, while
+   * `live.on`, one process rooted in it that is not the lane's own; the
+   * paused-sweep card is wired as main.ts wires it. */
+  const pausableLane = async () => {
+    const repo = makeFixtureRepo('autopilot-paused');
+    repos.push(repo);
+    attachBareOrigin(repo);
+    repo.git(['push', '--quiet', 'origin', 'main']);
+    const root = mkdtempSync(join(tmpdir(), 'autopilot-paused-'));
+    dirs.push(root);
+    const bus = new EventBus({});
+    const ledger = new LedgerApi(new LedgerDb(join(root, 'data')).handle, { bus });
+    const notifications = new NotificationCenter({ ledger, bus });
+    const preserveRoot = join(root, 'preserves');
+    const live = { on: true };
+    const worktrees = new WorktreeManager({
+      ledger, root: join(root, 'lanes'), preserveRoot, setupTimeoutMs: 30_000, killGraceMs: 25,
+      enumerateProcesses: (lanePath): readonly TreeProcess[] =>
+        live.on ? [{ pid: 999_999, command: `node ${lanePath}/dev-server.js`, evidence: 'argv' }] : [],
+      onSweepPaused: ({ worktree, pauseId, details }) => {
+        postSweepPausedCard({ ledger, notifications }, { worktree, pauseId, details });
+      },
+    });
+    ledger.addJob({ id: 'job-paused', repo: 'autopilot-paused', title: 't', briefing: 'b', deliverable: 'review' });
+    ledger.setJobStatus('job-paused', 'working');
+    const lane = await worktrees.createJobWorktree({ repoPath: repo.path, jobId: 'job-paused' });
+    writeFileSync(join(lane.path, 'notes.md'), 'an untracked deliverable\n');
+    ledger.setJobStatus('job-paused', 'done');
+    const real = createSilasAutopilotOps({
+      ...nativeSeams, ledger, worktrees, wave: waveStub(), registry: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
+    });
+    const asked: string[] = [];
+    const ops: SilasAutopilotOps = {
+      ...real,
+      releaseLane: async (input) => {
+        asked.push(input.jobId);
+        await real.releaseLane(input);
+      },
+    };
+    const clock = { now: 1_750_000_000_000 };
+    /** One service lifetime's hook: a second one is a restart. */
+    const service = () => createSilasAutopilotHook({
+      ledger, config: enforced, ops, now: () => clock.now,
+      digest: (trigger) => computeSilasDigest({
+        ledger, worktrees, blockersForRound: consolidatedBlockersFor(ledger), config: DEFAULT_SILAS_CONFIG, trigger,
+      }),
+    });
+    const count = (kind: string) => ledger.listEvents({ limit: 500 }).filter((event) => event.kind === kind).length;
+    const cards = () => ledger.listNotifications({ limit: 100 }).filter((row) => row.kind.startsWith(SWEEP_PAUSED_KIND_PREFIX));
+    return { ledger, worktrees, lane, preserveRoot, live, asked, clock, service, count, cards };
+  };
+
+  it('a paused release is asked once: one pause, one preserve copy and one card across three passes', async () => {
+    const rig = await pausableLane();
+    const hook = rig.service();
+    expect(await passOnce(hook)).toMatchObject({ ok: false, autopilot: { failures: 1 } });
+    expect(rig.worktrees.getWorktree(rig.lane.id)?.status).toBe('paused');
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    const once = (): void => {
+      expect(rig.count('worktree.paused')).toBe(1);
+      expect(rig.count('worktree.preserved')).toBe(1);
+      expect(existsSync(join(rig.preserveRoot, rig.lane.id))).toBe(true);
+      expect(readdirSync(join(rig.preserveRoot, rig.lane.id))).toHaveLength(1);
+      expect(rig.cards()).toHaveLength(1);
+    };
+    once();
+    // Past the failed-release wait, and in a restarted service: the pause
+    // itself still holds the lane.
+    rig.clock.now += 2 * RELEASE_RETRY_MS;
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    expect(await passOnce(rig.service())).toMatchObject(leftAlone);
+    once();
+    expect(rig.asked).toHaveLength(1);
+  });
+
+  it('a release that threw is not asked again until its job has news or an hour passes, and fails one pass only', async () => {
+    const ledger = new FakeLedger().job('job-release', 'done');
+    let fails = true;
+    const { ops, calls } = fakeOps({
+      releaseLane: async () => {
+        if (fails) throw new Error('the lane has an unfinished merge');
+      },
+    });
+    let clock = 1_750_000_000_000;
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enforced, ops, now: () => clock,
+      digest: async () => digest({ releaseEligible: [releaseRow()] }),
+    });
+    /** One pass: whether it was reported failed, and the calls so far. */
+    const pass = async (): Promise<readonly [boolean, number]> => {
+      const result = await passOnce(hook) as { ok: boolean };
+      return [!result.ok, calls.length];
+    };
+    expect(await pass()).toEqual([true, 1]);
+    expect(await pass()).toEqual([false, 1]);
+    expect(await pass()).toEqual([false, 1]);
+    ledger.record('job-release', 'job.note', {});
+    expect(await pass()).toEqual([false, 1]);
+    ledger.record('job-release', 'job.delivered', {});
+    expect(await pass()).toEqual([true, 2]);
+    expect(await pass()).toEqual([false, 2]);
+    clock += RELEASE_RETRY_MS - 1;
+    expect(await pass()).toEqual([false, 2]);
+    clock += 1;
+    fails = false;
+    expect(await pass()).toEqual([false, 3]);
+    // A release that worked leaves nothing waiting.
+    expect(await pass()).toEqual([false, 4]);
+  });
+
+  it('a paused lane is planned again once the owner has answered its card, or once it is no longer paused', async () => {
+    const rig = await pausableLane();
+    const hook = rig.service();
+    const passAfterTheWait = async (): Promise<number> => {
+      rig.clock.now += RELEASE_RETRY_MS;
+      await passOnce(hook);
+      return rig.asked.length;
+    };
+    await passOnce(hook);
+    expect(rig.asked).toHaveLength(1);
+    // Unanswered, the card holds the lane however long it waits.
+    expect(await passAfterTheWait()).toBe(1);
+    const [card] = rig.cards();
+    expect(rig.ledger.recordNotificationDecision(card!.id, STOP_AND_SWEEP_OPTION, 'owner')?.decidedOption).toBe(STOP_AND_SWEEP_OPTION);
+    // No follower runs here, so the answer waits and the lane stays paused:
+    // it is asked again, pauses again, and the new card holds it.
+    expect(await passAfterTheWait()).toBe(2);
+    expect(rig.count('worktree.paused')).toBe(2);
+    expect(await passAfterTheWait()).toBe(2);
+    // A lane no longer paused is planned like any other.
+    rig.live.on = false;
+    rig.ledger.setWorktreeStatus(rig.lane.id, 'active');
+    expect(await passAfterTheWait()).toBe(3);
+    expect(rig.worktrees.getWorktree(rig.lane.id)?.status).toBe('swept');
+    expect(rig.ledger.latestJobEvent('job-paused', 'silas.lane-released')).not.toBeNull();
   });
 });
