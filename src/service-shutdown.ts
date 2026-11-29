@@ -92,6 +92,11 @@ export interface ServiceShutdownState {
   deployDrift?: DeployDriftTracker;
   directiveProgress?: DirectiveProgressService;
   repoOverview?: ManagedRepoOverviewTracker;
+  /** Owner amendment #6 / E1: re-report an unmarked predecessor shutdown
+   * record BEFORE this process's checkpoint replaces it (the boot report's
+   * durable event may have failed). `main.ts` wires the boot report function
+   * (store + ledger + logger); a failure is logged and never blocks. */
+  predecessorReport?: () => void;
 }
 
 /** Run a stage's stop and wait for it at most `boundMs` (#427): a failure
@@ -197,37 +202,55 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   }
   const record = read.record;
   if (record.reported !== null) return;
-  // A fatal end is terminal AND named (amendment #2): it is reported with its
-  // reason. A seam terminal (complete/failed/forced) is reported by its own
-  // log line and stays silent here.
+  // Terminal outcomes with an owner-visible report: a fatal end (amendment
+  // #2, with its reason) and a forced exit (amendment #6 / E3 — the one
+  // terminal that means the shutdown did not finish its stages). A `complete`
+  // or seam-`failed` end is reported by its own log line and stays silent.
   const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
-  if (record.terminal !== null && fatal === null) return;
+  const forced = record.terminal !== null && record.terminal.outcome === 'forced' ? record.terminal : null;
+  if (record.terminal !== null && fatal === null && forced === null) return;
   const localHost = hostname();
-  // A record naming THIS process's pid cannot be a concurrently draining
-  // predecessor: this process has not begun a shutdown at boot, so the record
-  // was written by an earlier process whose pid was reused (a reboot or an
-  // in-place re-exec). Absence is proven by identity, not by a probe that
-  // would see our own live pid.
+  // This process's OWN record (same pid AND the store's own boot identity) is
+  // not a predecessor. A record naming our pid with a DIFFERENT boot id was
+  // written by an earlier process whose pid was reused (a reboot or in-place
+  // re-exec): absence is proven by identity, not by a probe that would see our
+  // own live pid.
+  if (record.host === localHost && record.pid === process.pid && record.bootId === store.ownBootId) return;
   if (record.host === localHost && record.pid !== process.pid) {
     try {
       process.kill(record.pid, 0);
       // Alive (or EPERM): a shutdown still in progress, not a predecessor.
       return;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM') return;
+      if (code !== 'ESRCH') {
+        // A probe that cannot answer (an absurd pid, an invalid argument) is
+        // no predecessor evidence: debug, never silence (amendment #6 / E4).
+        logger.debug('shutdown record cannot be probed for a predecessor', {
+          state: 'unprobeable',
+          detail: String(error),
+          predecessor_pid: record.pid,
+        });
+        return;
+      }
     }
   }
   const stage = record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage;
-  const detail = fatal === null
-    ? `predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`
-    : `predecessor shutdown ended in a fatal error — pid ${String(record.pid)} on ${record.host}, ` +
-      `stage ${stage}: ${fatal.reason ?? 'no reason recorded'}`;
+  const detail = fatal !== null
+    ? `predecessor shutdown ended in a fatal error — pid ${String(record.pid)} on ${record.host}, ` +
+      `stage ${stage}: ${fatal.reason ?? 'no reason recorded'}`
+    : forced !== null
+      ? `predecessor shutdown was forced out — pid ${String(record.pid)} on ${record.host}, ` +
+        `stage ${stage} (the force guard interrupted its teardown)`
+      : `predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`;
   logger.warn(detail, {
     predecessor_pid: record.pid,
     predecessor_host: record.host,
     local_host: localHost,
     stage,
-    ...(fatal === null ? {} : { terminal: fatal.outcome, reason: fatal.reason ?? null }),
+    ...(fatal === null && forced === null ? {} : { terminal: (fatal ?? forced)?.outcome }),
+    ...(fatal === null ? {} : { reason: fatal.reason ?? null }),
     started_at: record.startedAt,
     predecessor_boot_id: record.bootId,
   });
@@ -238,7 +261,8 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
         pid: record.pid,
         host: record.host,
         stage,
-        ...(fatal === null ? {} : { terminal: fatal.outcome, reason: fatal.reason ?? null }),
+        ...(fatal === null && forced === null ? {} : { terminal: (fatal ?? forced)?.outcome }),
+        ...(fatal === null ? {} : { reason: fatal.reason ?? null }),
         started_at: record.startedAt,
         boot_id: record.bootId,
       },
@@ -370,6 +394,15 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
     return;
   }
   const handle = state.handle;
+  // Owner amendment #6 / E1: the checkpoint below REPLACES the durable record.
+  // An unmarked predecessor record (its boot report's durable event failed, or
+  // its pid was alive at boot and has since died) would be lost with it, so it
+  // is re-reported first. A failure is loud and never blocks the checkpoint.
+  try {
+    state.predecessorReport?.();
+  } catch (error) {
+    logger.error('predecessor shutdown re-report failed', { error: String(error) });
+  }
   // Issue #243 F-H4: a DURABLE checkpoint BEFORE the first potentially-
   // unbounded await below (the chat/board/wave/child/verify/registry and
   // producer joins). It records the still-owned pending autopilot producers

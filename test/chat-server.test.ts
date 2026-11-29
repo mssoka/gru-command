@@ -1501,36 +1501,75 @@ describe('chat server (real sockets, stub Gru)', () => {
     }
   });
 
-  it('dispose clears a pending warmup retry timer, so no spawn follows teardown', async () => {
+  it('the warmup retry timer is disposed in every end state: success, refusal, and service shutdown (amendment #5)', async () => {
     // No sockets: the timer itself is the subject. Only setTimeout is faked,
     // so the server's real disposal path (nextTick/setImmediate) still runs.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const dir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-dispose-'));
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-timers-'));
     cleanupDirs.push(dir);
     mkdirSync(join(dir, 'chat'), { recursive: true });
-    const spawnCalls: (string | null)[] = [];
-    const chat = createChatServer({
-      config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
-      frameLog: ChatFrameLog.load(join(dir, 'chat')),
-      pointer: new GruSessionPointer(join(dir, 'chat'), () => {}),
-      spawnGru: (resumeFile) => {
-        spawnCalls.push(resumeFile);
-        return Promise.reject(new Error('model unavailable'));
-      },
-      spawnFreshGru: async () => { throw new Error('unused'); },
-      spawnBackoffBaseMs: 60_000,
-      spawnBackoffMaxMs: 60_000,
-    });
-    try {
-      chat.warmup();
-      // Let the first failure settle: one spawn, one retry timer pending.
+    const chatDir = join(dir, 'chat');
+    const makeServer = (spawn: (resumeFile: string | null) => Promise<StubGruHandle>): ChatServer => {
+      return createChatServer({
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: spawn,
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 60_000,
+        spawnBackoffMaxMs: 60_000,
+      });
+    };
+    const settle = async (): Promise<void> => {
       await new Promise((resolveTick) => { setImmediate(resolveTick); });
-      expect(spawnCalls).toHaveLength(1);
+    };
+    try {
+      // End state 1: the episode is refused (a stopped Gru) — no timer stays.
+      let refusedCalls = 0;
+      const refused = makeServer(() => {
+        refusedCalls += 1;
+        return Promise.reject(new SupervisedSlotStoppedError({
+          slotId: 'gru-main', agentId: 'gru-stopped', stopReason: 'authentication_wall', notificationId: 'alert-1', by: 'autonomous ensure',
+        }));
+      });
+      refused.warmup();
+      await settle();
+      expect(refusedCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await refused.dispose();
+
+      // End state 2: the retry succeeds — the timer it consumed leaves none.
+      const sessionFile = join(chatDir, 'retried-session.jsonl');
+      writeFileSync(sessionFile, '', { flag: 'a' });
+      let retryCalls = 0;
+      const retried = makeServer(() => {
+        retryCalls += 1;
+        if (retryCalls === 1) return Promise.reject(new Error('model unavailable'));
+        return Promise.resolve(new StubGruHandle(sessionFile, 'stub-retried'));
+      });
+      retried.warmup();
+      await settle();
+      expect(retryCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1); // the pending retry
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(retryCalls).toBe(2);
+      expect(vi.getTimerCount()).toBe(0); // the episode ended with no timer
+      await retried.dispose();
+
+      // End state 3: service shutdown clears a still-pending retry.
+      let shutdownCalls = 0;
+      const shutdown = makeServer(() => {
+        shutdownCalls += 1;
+        return Promise.reject(new Error('model unavailable'));
+      });
+      shutdown.warmup();
+      await settle();
+      expect(shutdownCalls).toBe(1);
       expect(vi.getTimerCount()).toBe(1);
-      await chat.dispose();
+      await shutdown.dispose();
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(spawnCalls).toHaveLength(1);
+      expect(shutdownCalls).toBe(1);
     } finally {
       vi.useRealTimers();
     }

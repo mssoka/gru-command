@@ -474,6 +474,10 @@ async function main(): Promise<number> {
   // predecessor's pid and the last stage it reached — so the next silence is
   // diagnosable. The report never fails the boot.
   reportUnfinishedPredecessorShutdown({ store, logger, ledger });
+  // Amendment #6 / E1: the same report runs again just before this process's
+  // own shutdown checkpoint replaces the record, so an unmarked predecessor
+  // record is never destroyed by a graceful stop.
+  state.predecessorReport = () => reportUnfinishedPredecessorShutdown({ store, logger, ledger });
   // Book of Lessons (owner design 2026-09-23): the journal is deliberate
   // capture; the bible is the distilled, pointer-referenceable memory. The
   // store is created here so the HTTP surface and the dispatch injection

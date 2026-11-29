@@ -777,6 +777,29 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(logger.lines).toHaveLength(1);
       expect(logger.lines[0]?.fields).toMatchObject({ predecessor_pid: process.pid, stage: 'wave' });
       expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+      // A record carrying THIS store's own boot identity is this process's own
+      // record, not a predecessor (defensive: the boot has not begun one).
+      writeFileSync(recordPath, `${JSON.stringify({
+        version: 1,
+        phase: 'shutdown-checkpoint',
+        pid: process.pid,
+        host: hostname(),
+        bootId: store.ownBootId,
+        printedAt: startedAt,
+        startedAt,
+        stage: 'wave',
+        stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'wave', at: startedAt }],
+        terminal: null,
+        reported: null,
+        sessions: {},
+        pendingWork: [],
+      })}\n`, 'utf-8');
+      const ownLogger = recordingLogger();
+      const ownEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger: ownLogger, ledger: recordingLedger(ownEvents) });
+      expect(ownLogger.lines).toEqual([]);
+      expect(ownEvents).toEqual([]);
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
     } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
@@ -1107,6 +1130,150 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       expect(secondEvents).toEqual([]);
     } finally {
       probe.mockRestore();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a boot reports a predecessor that a force guard interrupted, naming its stage (amendment #6)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    store.writeShutdownCheckpoint({ pending: [] });
+    store.recordShutdownStage('wave');
+    store.finishShutdownRecord('forced');
+    // The next boot runs after the forced process exited.
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string; payload?: unknown }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(1);
+      expect(logger.lines[0]?.msg).toContain('was forced out');
+      expect(logger.lines[0]?.msg).toContain('stage wave');
+      expect(logger.lines[0]?.fields).toMatchObject({ stage: 'wave', terminal: 'forced' });
+      expect(events).toEqual([{
+        kind: UNFINISHED_SHUTDOWN_EVENT,
+        payload: expect.objectContaining({ stage: 'wave', terminal: 'forced' }),
+      }]);
+      expect(readShutdownRecord(dataDir).reported).not.toBeNull();
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a probe that cannot answer is no predecessor evidence at debug, never silence (amendment #6)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 999_999_995,
+      host: hostname(),
+      bootId: 'unprobeable-predecessor',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('invalid pid argument'), { code: 'ERR_INVALID_ARG_TYPE' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toEqual([expect.objectContaining({ level: 'debug' })]);
+      expect(logger.lines[0]?.fields).toMatchObject({ state: 'unprobeable', predecessor_pid: 999_999_995 });
+      expect(events).toEqual([]);
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a shutdown re-reports an unmarked predecessor record before its checkpoint replaces it, and a report failure never blocks (amendment #6)', async () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: 2_000_000_000,
+      host: hostname(),
+      bootId: 'unreported-predecessor',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      const state: ServiceShutdownState = {
+        store,
+        predecessorReport: () => {
+          reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+        },
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      await run.exited;
+      expect(run.exits).toEqual([0]);
+      // The predecessor's durable event reached the ledger before this
+      // process's checkpoint replaced the record.
+      expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+      expect(logger.lines.filter((line) => line.msg.includes('predecessor shutdown did not finish'))).toHaveLength(1);
+      const finished = readShutdownRecord(dataDir);
+      expect(finished.pid).toBe(process.pid);
+      expect(finished.terminal).toMatchObject({ outcome: 'complete' });
+      // A throwing re-report is logged and never blocks the checkpoint/exit.
+      const failingLogger = recordingLogger();
+      const failingState: ServiceShutdownState = {
+        store: {
+          writeShutdownCheckpoint: () => {},
+          recordShutdownStage: () => {},
+          finishShutdownRecord: () => {},
+          dispose: () => {},
+          persistSnapshot: () => {},
+        } as unknown as SessionStore,
+        predecessorReport: () => { throw new Error('report seam broke'); },
+        handle: fakeHandle([]),
+      };
+      const failingRun = (() => {
+        const exits: number[] = [];
+        let resolveExit!: (code: number) => void;
+        const exited = new Promise<number>((resolve) => { resolveExit = resolve; });
+        startServiceShutdown({
+          signal: 'SIGTERM',
+          exitCode: 0,
+          logger: failingLogger,
+          state: failingState,
+          serviceStop: new AbortController(),
+          exit: (code) => { exits.push(code); resolveExit(code); },
+        });
+        return { exits, exited };
+      })();
+      await failingRun.exited;
+      expect(failingRun.exits).toEqual([0]);
+      expect(failingLogger.lines.some((line) => line.msg === 'predecessor shutdown re-report failed')).toBe(true);
+    } finally {
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }

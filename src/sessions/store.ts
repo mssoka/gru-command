@@ -241,6 +241,12 @@ export class SessionStore {
   readonly sessionsDir: string;
   /** Identifies locks created by THIS store instance (release safety). */
   private readonly bootId = `${process.pid}-${Date.now()}`;
+  /** This store instance's process-identity (pid + creation instant): the
+   * `bootId` its locks carry and its shutdown record is written with, so a
+   * boot can tell this process's own record from a predecessor's. */
+  get ownBootId(): string {
+    return this.bootId;
+  }
   private readonly backupDir: string;
   private readonly stateFile: string;
   private readonly baselineFile: string;
