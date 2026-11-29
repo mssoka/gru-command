@@ -1299,7 +1299,14 @@ Successor decisions additionally require **separate current-authority**
 `expected_work_revision` and `expected_contract_sha256` expectations,
 read from `current_approved_authority`. These are not the predecessor's
 accepted revision/hash. Owner amendment acceptance advances the control
-epoch and refuses old queued/in-flight continuation. An exact old request
+epoch and refuses an old queued request and a crash continuation. A turn
+this service is running right now (natively admitted, still held by its
+own `directive <request>` admission) absorbs amendments instead (#632):
+its tool fence and its completion pass when only accepted amendments
+advanced the epoch, its delivery carries the revision it was accepted at,
+and a material amendment it did not carry stays pending for the one
+revision continuation. A restart's reconcile of an earlier completion
+keeps the historical rule. An exact old request
 may nevertheless be retired with a distinctly named fresh successor on
 its still-approved live lane when **only approved amendments** account
 for its epoch mismatch, producer cessation is proven, and the new current

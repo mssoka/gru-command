@@ -9463,18 +9463,52 @@ export class LedgerApi {
     return { requestId, jobId: row.jobId, payloadHash: row.payloadHash, workRevision: row.workRevision, contractSha256: row.contractSha256, authorityEpoch: row.authorityEpoch };
   }
 
-  assertDirectiveAuthority(identity: DirectiveTurnIdentity): void {
+  /** What changed the job's directive authority after `identity` was
+   * accepted (#632): `none`; `amendments-only` when every control event
+   * after its epoch is an accepted amendment (no retirement, hold, status
+   * stop, owner decision or ruling); otherwise `changed`. */
+  directiveAuthorityDrift(identity: DirectiveTurnIdentity): 'none' | 'amendments-only' | 'changed' {
+    if (this.directiveRecoveryEpoch(identity.jobId) === identity.authorityEpoch) return 'none';
+    const changes = this.db.prepare(`SELECT kind FROM events WHERE job_id = ? AND seq > ? AND (${DIRECTIVE_CONTROL_SQL})`)
+      .all(identity.jobId, identity.authorityEpoch) as Row[];
+    return changes.length > 0 && changes.every((event) => event.kind === 'job.amendment-accepted') ? 'amendments-only' : 'changed';
+  }
+
+  /** True when `identity`'s turn absorbs the amendments accepted since its
+   * epoch (#632): the change is amendments only, and the turn is running now —
+   * natively admitted and still held by this process's own `directive
+   * <request>` admission, so no other writer can have delivered since. A turn
+   * that has not started, a crash continuation and a restart's reconcile of
+   * an earlier completion never absorb: those keep the strict rule. */
+  directiveAuthorityAbsorbed(identity: DirectiveTurnIdentity): boolean {
+    if (this.directiveAuthorityDrift(identity) !== 'amendments-only') return false;
+    const row = this.getDirective(identity.requestId);
+    return row !== null && row.state === 'admitted' && row.nativeBinding !== null &&
+      this.listJobAdmissions(identity.jobId).includes(`directive ${identity.requestId}`);
+  }
+
+  /** `absorbAmendments` (#632): a running, natively admitted turn keeps its
+   * authority across accepted amendments (see directiveAuthorityAbsorbed), so
+   * an additional requirement never errors a healthy turn. It finishes the
+   * revision it was accepted at and its delivery carries that revision, so a
+   * material amendment stays pending and reaches the lane by the one revision
+   * continuation. Every other case, and every caller that does not opt in, keeps
+   * the strict rule: an amendment refuses a turn that would deliver a
+   * superseded revision. */
+  assertDirectiveAuthority(identity: DirectiveTurnIdentity, options: { readonly absorbAmendments?: boolean } = {}): void {
     validateDirectiveIdentity(identity);
     this.assertNoPendingCloseout(identity.requestId);
     const row = this.getDirective(identity.requestId);
     const job = this.getJob(identity.jobId);
+    const drift = this.directiveAuthorityDrift(identity);
+    const absorbed = options.absorbAmendments === true && this.directiveAuthorityAbsorbed(identity);
     if (row === null || !isDeepStrictEqual(this.directiveTurnIdentity(row.requestId), identity) || isDirectiveTerminal(row.state) ||
         job === null || isJobTerminal(job.status) || job.status === 'parked' ||
-        this.hasOpenDirectiveRecoveryHold(identity.jobId) || this.directiveRecoveryEpoch(identity.jobId) !== identity.authorityEpoch) {
+        this.hasOpenDirectiveRecoveryHold(identity.jobId) || (drift !== 'none' && !absorbed)) {
       throw new DirectiveCheckpointError('directive authority is terminal, held or superseded — no work may proceed');
     }
-    if (requiredWorkRevision(this.listJobAmendments(identity.jobId)) !== identity.workRevision ||
-        (this.effectiveContract(identity.jobId)?.contractSha256 ?? createHash('sha256').update('').digest('hex')) !== identity.contractSha256) {
+    if (!absorbed && (requiredWorkRevision(this.listJobAmendments(identity.jobId)) !== identity.workRevision ||
+        (this.effectiveContract(identity.jobId)?.contractSha256 ?? createHash('sha256').update('').digest('hex')) !== identity.contractSha256)) {
       throw new DirectiveCheckpointError('accepted directive revision/contract is superseded — original continuation is forbidden');
     }
     if (row.nativeTarget !== null && !this.listImplementerMinions(identity.jobId).some((agent) =>
@@ -9589,8 +9623,10 @@ export class LedgerApi {
     });
   }
 
+  /** Completion bookkeeping of an admitted turn: amendments accepted during
+   * the turn do not refuse it (#632; see assertDirectiveAuthority). */
   appendCustomEventIfCurrentDirective(fields: { readonly kind: string; readonly jobId: string; readonly payload: unknown }, identity: DirectiveTurnIdentity): EventRecord {
-    return this.transaction(() => { this.assertDirectiveAuthority(identity); return this.appendEvent(fields); });
+    return this.transaction(() => { this.assertDirectiveAuthority(identity, { absorbAmendments: true }); return this.appendEvent(fields); });
   }
 
   startDirectiveProducer(identity: DirectiveTurnIdentity, producer: DirectiveProducer): number {
@@ -10614,7 +10650,9 @@ export class LedgerApi {
    * is established here, never by the publisher's positive flag. */
   private nativeCandidateRefusal(row: DirectiveRequestRecord, payload: Record<string, unknown>): string | null {
     try {
-      this.assertDirectiveAuthority(this.directiveTurnIdentity(row.requestId));
+      // An admitted turn's own completion: amendments it absorbed (#632) do
+      // not refuse its candidacy; its delivery carries the revision it ran.
+      this.assertDirectiveAuthority(this.directiveTurnIdentity(row.requestId), { absorbAmendments: true });
       if (payload['historical_bookkeeping_only'] === true) return 'publisher retained historical-only bookkeeping';
       const binding = row.nativeBinding!;
       const header = readDirectiveSessionHeader(binding.sessionFile);

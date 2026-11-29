@@ -34,7 +34,7 @@ import { renderRevisionContinuation } from '../src/dispatch/work-revision.js';
 import { liveReviewSessionIds } from '../src/dispatch/service-review-wave.js';
 import { readFileSync } from 'node:fs';
 import type { ResidentReviewRound } from '../src/runtime/registry.js';
-import type { AgentCapabilities, AgentHandle, AgentState, SpawnOptions } from '../src/runtime/types.js';
+import type { AgentCapabilities, AgentHandle, AgentState, PromptOptions, SpawnOptions } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
 import { bindOriginalRebriefSdkOwner, withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
@@ -511,13 +511,16 @@ class CapturingMinions implements DirectiveRegistry {
   readonly disposals: string[] = [];
   private readonly handles = new Map<string, AgentHandle>();
   private readonly sessionDir = temp('supersession-native-');
+  /** Runs inside the admitted native turn, before it completes (#632). */
+  duringTurn: ((options: PromptOptions | undefined) => Promise<void>) | null = null;
   constructor(private readonly ledger?: LedgerApi, private readonly completionCwd?: string) {}
   register(id: string, file = join(this.sessionDir, `${id}.jsonl`), cwd = this.completionCwd): void {
     const prompts = this.prompts;
+    const owner = this;
     let state: AgentState = 'idle';
     const handle = withNativeDirectiveFixture({
       role: 'minion', id, sessionFile: file, capabilities: CAPABILITIES,
-      async prompt(text: string) { prompts.push(text); state = 'idle'; },
+      async prompt(text: string, options?: PromptOptions) { prompts.push(text); await owner.duringTurn?.(options); state = 'idle'; },
       async steer() {},
       async followUp() {},
       subscribe: () => () => {},
@@ -866,6 +869,64 @@ describe('the Silas digest owes ONE continuation while a revision is pending', (
     expect((await digest()).prWithoutReview[0]?.cleanAbort?.roundId).toBe(round.id);
     ledger.appendCustomEvent({ kind: 'round.superseded', jobId: 'job-e', roundId: round.id, payload: { reason: 'material amendment' } });
     expect((await digest()).prWithoutReview.some((row) => row.cleanAbort !== undefined)).toBe(false);
+  });
+});
+
+describe('#632 — an amendment accepted while a directive turn runs never errors that turn', () => {
+  it('the admitted turn absorbs it at its tool boundary, delivers the revision it ran, and the amendment stays owed to the one continuation', async () => {
+    const h = await plainLane('job-absorb');
+    deliver(h.ledger, h.jobId);
+    const { port, registry } = await serve(h);
+    const boundaries: string[] = [];
+    registry.duringTurn = async (options) => {
+      const directive = options?.directive;
+      if (directive === undefined) throw new Error('the turn must carry its directive authority');
+      expect(h.ledger.getDirective('absorb-1')).toMatchObject({ state: 'admitted', workRevision: 0 });
+      const material = await post(port, '/api/dispatch/amendment', {
+        job_id: h.jobId, body: 'ADDED: also pin the stderr half.', effect: 'material',
+        approval: { by: 'gru', reference: 'j-632 material' }, expected_contract_sha256: h.ledger.effectiveContract(h.jobId)!.contractSha256,
+      });
+      expect(material.status).toBe(200);
+      amend(h.ledger, h.jobId, 'administrative', 'Clarified wording.');
+      // The runtime's tool fence runs this before every tool effect.
+      directive.beforeAdmission();
+      boundaries.push('tool boundary passed');
+    };
+    const sent = await post(port, '/api/silas/directive', { job_id: h.jobId, directive: 'Implement.', request_id: 'absorb-1' });
+    expect(sent.status).toBe(202);
+    expect(await settledDirective(h.ledger, 'absorb-1')).toBe('settled');
+    expect(boundaries).toEqual(['tool boundary passed']);
+    expect(h.ledger.getDirective('absorb-1')?.failReason ?? null).toBeNull();
+    expect(h.ledger.listJobEventsByKinds(h.jobId, ['job.minion-error'])).toEqual([]);
+    expect(h.ledger.listJobEventsByKinds(h.jobId, ['silas.directive-current-gates-owed'])).toEqual([]);
+    expect(h.ledger.latestJobEvent(h.jobId, 'silas.directive-settled')?.payload).toMatchObject({ request_id: 'absorb-1', candidate_delivery_proven: true });
+    // The delivery names the revision the turn ran, never the one it did not carry.
+    expect(h.ledger.latestJobEvent(h.jobId, 'job.delivered')?.payload).toMatchObject({ request_id: 'absorb-1', work_revision: 0, candidate_delivery_proven: true });
+    expect(h.ledger.workRevisionState(h.jobId)).toEqual({ required: 1, delivered: 0 });
+    h.ledger.setJobPr(h.jobId, 'https://github.com/acme/fixture/pull/632');
+    h.ledger.setJobStatus(h.jobId, 'in-review');
+    const digest = await computeSilasDigest({
+      ledger: h.ledger, blockersForRound: async () => ({ blockers: [], note: null }), config: DEFAULT_SILAS_CONFIG, trigger: 'sweep',
+    });
+    expect(digest.revisionContinuations).toEqual([
+      { jobId: h.jobId, repo: 'fixture', requiredRevision: 1, deliveredRevision: 0, pendingVersions: [1] },
+    ]);
+  });
+
+  it('a change that is not an amendment still refuses the admitted turn at its tool boundary', async () => {
+    const h = await plainLane('job-absorb-stop');
+    deliver(h.ledger, h.jobId);
+    const { port, registry } = await serve(h);
+    const refusals: string[] = [];
+    registry.duringTurn = async (options) => {
+      amend(h.ledger, h.jobId, 'material', 'ADDED: one more requirement.');
+      h.ledger.setJobStatus(h.jobId, 'blocked');
+      try { options!.directive!.beforeAdmission(); } catch (error) { refusals.push(String(error)); }
+    };
+    const sent = await post(port, '/api/silas/directive', { job_id: h.jobId, directive: 'Implement.', request_id: 'absorb-stop-1' });
+    expect(sent.status).toBe(202);
+    await unreconciledDirective(h.ledger, 'absorb-stop-1', 'directive authority is terminal, held or superseded');
+    expect(refusals).toEqual([expect.stringContaining('directive authority is terminal, held or superseded')]);
   });
 });
 
