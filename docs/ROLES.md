@@ -46,7 +46,11 @@ Tool sets narrow with responsibility. The Perkins lead gets whole-change
 specialist delegation, a bounded prior-revision reader, bounded note
 storage, submission preflight, terminal submit, and confined tree reads;
 the complete frozen diff and the exact reviewed snapshot are its review
-unit. Non-blind specialists get confined read/grep/find/list; blind gets no
+unit. The frozen diff and its changed-file list are read with every git
+setting that could hide or rewrite an entry pinned to git's default
+(`reviewDiffArgv`): a moved submodule pointer is shown whatever config or
+`.gitmodules` says, and no external diff or text conversion replaces the
+committed bytes. Non-blind specialists get confined read/grep/find/list; blind gets no
 tools. Specialists are optional and each reviews the WHOLE change (eight
 available only for explicit no-spec); each failed specialist attempt may
 be retried within the policy limit as a new tracked child. No reviewer
