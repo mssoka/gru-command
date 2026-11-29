@@ -121,6 +121,13 @@ const SHUTDOWN_RECORD_VERSION = 1;
  * one per still-draining predecessor, bounded so the artifact stays tiny. */
 const DEFERRED_SHUTDOWN_RECORD_MAX = 8;
 
+/** One entry of the carried-forward index (owner amendments #7, #10). */
+export interface DeferredShutdownRecordEntry {
+  readonly deferred_at: string;
+  readonly deferred_by: { readonly pid: number; readonly boot_id: string };
+  readonly record: ShutdownRecord;
+}
+
 /** The identity of ONE predecessor shutdown: written at its begin record and
  * never changed by its later stage/terminal writes (amendment #10 / C2). */
 export function sameShutdownPredecessor(
@@ -925,7 +932,7 @@ export class SessionStore {
    * main one. `ok` carries the entries in deferral order; an unreadable file
    * is `corrupt` (or `legacy` for an earlier release's shape). */
   readDeferredShutdownRecords():
-    | { readonly state: 'ok'; readonly entries: readonly { readonly record: ShutdownRecord }[] }
+    | { readonly state: 'ok'; readonly entries: readonly DeferredShutdownRecordEntry[] }
     | { readonly state: 'missing' }
     | { readonly state: 'legacy'; readonly detail: string }
     | { readonly state: 'corrupt'; readonly detail: string } {
@@ -949,17 +956,27 @@ export class SessionStore {
     if (!Array.isArray(wrapper.entries)) {
       return { state: 'corrupt', detail: `${this.deferredRecordFile}: entries is not an array` };
     }
-    const entries: { record: ShutdownRecord }[] = [];
+    const entries: DeferredShutdownRecordEntry[] = [];
     for (const raw of wrapper.entries) {
-      const entry = raw as { record?: unknown; deferred_at?: unknown } | null;
-      if (typeof entry !== 'object' || entry === null || typeof entry.deferred_at !== 'string') {
+      const entry = raw as { record?: unknown; deferred_at?: unknown; deferred_by?: unknown } | null;
+      const by = (entry?.deferred_by ?? null) as { pid?: unknown; boot_id?: unknown } | null;
+      if (
+        typeof entry !== 'object' || entry === null ||
+        typeof entry.deferred_at !== 'string' ||
+        by === null || typeof by !== 'object' ||
+        !Number.isSafeInteger(by.pid) || typeof by.boot_id !== 'string'
+      ) {
         return { state: 'corrupt', detail: `${this.deferredRecordFile}: malformed entry` };
       }
       const validated = this.validateShutdownRecord(entry.record, `${this.deferredRecordFile} (record)`);
       if (validated.state !== 'ok') {
         return { state: 'corrupt', detail: `${this.deferredRecordFile}: entry ${validated.state === 'corrupt' ? validated.detail : 'is not a current record'}` };
       }
-      entries.push({ record: validated.record });
+      entries.push({
+        deferred_at: entry.deferred_at,
+        deferred_by: { pid: by.pid as number, boot_id: by.boot_id },
+        record: validated.record,
+      });
     }
     return { state: 'ok', entries };
   }
