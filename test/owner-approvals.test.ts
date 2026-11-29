@@ -1477,7 +1477,7 @@ describe('owner approval — the card the owner answers', () => {
     expect(card.decision).toMatchObject({
       question: 'Give up on this directive?',
       recommendation: expect.stringMatching(/^No recommendation — either choice is fine/u),
-      ifNothing: 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run.',
+      ifNothing: 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run. The sender withdraws it if it no longer needs an answer.',
       reservedClass: 'destructive',
       whyNotDelegable: 'Only the owner may close a request when the app cannot prove what became of it.',
       discussion: false,
@@ -1501,6 +1501,40 @@ describe('owner approval — the card the owner answers', () => {
 });
 
 describe('owner approval — reconcile, withdrawal and shutdown', () => {
+  it('an ended record\'s card that records only the chosen option is closed through follow-through, never withdrawn', async () => {
+    const repo = makeFixtureRepo('oa-partial-ended');
+    cleanupRepos.push(repo);
+    const h = await boot();
+    await historicalLiveRequest(h, repo, 'job-p1', 'req-p1');
+    const approval = createdApproval(await propose(h, 'req-p1'));
+    const cardId = field<string>(approval, 'notification_id');
+    h.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(cardId);
+    h.ledger.endOwnerApproval(field<string>(approval, 'id'), { state: 'withdrawn', detail: 'fixture: no choice is needed' });
+
+    h.service.current.reconcile();
+
+    expect(approvalCard(h, cardId)).toMatchObject({ resolvedBy: 'gru', decidedOption: 'approve', resolutionDetail: 'The proposal ended without being carried out.' });
+    expect(abandonmentEvents(h)).toEqual([]);
+  });
+
+  it('a proposed record whose card was closed with only the chosen option on it still ends, so it cannot hold its subject for good', async () => {
+    const repo = makeFixtureRepo('oa-partial-closed');
+    cleanupRepos.push(repo);
+    const h = await boot();
+    await historicalLiveRequest(h, repo, 'job-p2', 'req-p2');
+    const approval = createdApproval(await propose(h, 'req-p2'));
+    const id = field<string>(approval, 'id');
+    const cardId = field<string>(approval, 'notification_id');
+    h.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(cardId);
+    h.ledger.resolveOwnerDecision(cardId, 'fixture: closed through follow-through', { credential: 'internal', declaredActor: null });
+
+    h.service.current.reconcile();
+
+    expect(h.ledger.getOwnerApproval(id)?.state).toBe('withdrawn');
+    expect(h.ledger.listActiveOwnerApprovalIds()).toEqual([]);
+    expect(abandonmentEvents(h)).toEqual([]);
+  });
+
   it('runs reconcile on the interval and stop() clears it', async () => {
     const repo = makeFixtureRepo('oa-interval');
     cleanupRepos.push(repo);
@@ -1738,6 +1772,7 @@ describe('owner approval — re-brief marker abandonment', () => {
       fences: { state: null, payload_hash: payloadHash, debt_generation: null } });
     const card = approvalCard(h, field<string>(approval, 'notification_id'));
     expect(card.kind).toBe(OWNER_APPROVAL_CARD_KIND['rebrief-abandon']);
+    expect(card.decision?.ifNothing).toContain('sender withdraws it');
     await decide(h, card.id, 'approve', 'owner');
 
     // The marker generation first: the owner's Approve closed exactly it.
@@ -1937,6 +1972,7 @@ describe('owner approval — the recovery kinds never chain and execute nothing'
     expect(field<string>(approval, 'resolution_id')).toBe(resolutionId);
     const card = approvalCard(h, field<string>(approval, 'notification_id'));
     expect(card.kind).toBe(OWNER_APPROVAL_CARD_KIND['recovery-owner-resolution']);
+    expect(card.decision?.ifNothing).toContain('sender withdraws it');
     // The card shows every fence the ruling is bound to, one per line.
     for (const line of [`transfer_event_seq: ${String(action['expected_transfer_event_seq'])}`,
       `subject_sha256: ${String(action['expected_subject_sha256'])}`,
@@ -2090,6 +2126,7 @@ describe('owner approval — the recovery kinds never chain and execute nothing'
     expect(field<string>(stopApproval, 'expected_resolution_fingerprint')).toBe(ruling.fingerprint);
     const stopCard = approvalCard(h, field<string>(stopApproval, 'notification_id'));
     expect(stopCard.kind).toBe(OWNER_APPROVAL_CARD_KIND['recovery-owner-stop']);
+    expect(stopCard.decision?.ifNothing).toContain('sender withdraws it');
     expect(stopCard.detail).toContain(`resolution_fingerprint: ${ruling.fingerprint}`);
     await decide(h, stopCard.id, 'approve', 'owner');
 

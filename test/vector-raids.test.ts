@@ -318,6 +318,7 @@ describe('planning and picks (#351 §2)', () => {
     expect(service.pick({ picks: [pickRefunds('again')], digest: null, requestedBy: 'gru' }).raids).toEqual([raid]);
     const [card] = h.rows(RAID_PROPOSAL_KIND);
     expect(card).toMatchObject({ routing: 'needs-owner', decision: { reservedClass: 'authority-cost', recommendedOption: 'accept', options: [{ id: 'accept' }, { id: 'decline' }] } });
+    expect(card?.decision?.ifNothing).toContain('sender withdraws it');
     expect(h.rows(RAID_PROPOSAL_KIND)).toHaveLength(1);
     h.notifications.decide(card!.id, 'accept', 'web', card!.decision!);
     expect(service.raids()[0]).toMatchObject({ state: 'queued', launchedBy: 'owner-accept' });
@@ -369,16 +370,21 @@ describe('planning and picks (#351 §2)', () => {
     expect(() => h.notifications.decide(card!.id, 'accept', 'web', card!.decision!)).toThrow(/already resolved/u);
   });
 
-  it('only a producer-withdrawable owner proposal can be withdrawn undecided; a decided one never is', () => {
+  it('a Gru escalation is producer-withdrawable while undecided; a decided proposal never is', () => {
     const h = harness();
     const decision = ownerDecisionFixture();
     const escalation = h.notifications.post({ id: 'owner-esc', kind: 'gru.owner-escalation', routing: 'needs-owner', severity: 'info', title: 'Approve the slim contract?', decision });
-    expect(() => h.ledger.withdrawOwnerProposal(escalation.id, 'stale')).toThrow(/not a producer-withdrawable owner proposal/u);
-    expect(h.ledger.getNotification(escalation.id)?.resolvedAt).toBeNull();
+    // Amendment 1/2: the existing mechanism now covers Gru's own escalation.
+    expect(h.ledger.withdrawOwnerProposal(escalation.id, 'The condition healed.')).toMatchObject({
+      resolvedBy: 'producer-withdrawn',
+      resolutionDetail: 'The condition healed.',
+      decidedAt: null,
+    });
+    expect(h.ledger.getNotification(escalation.id)?.resolvedAt).not.toBeNull();
     const service = h.service();
     const [raid] = service.pick({ picks: [pickRefunds()], digest: null, requestedBy: 'gru' }).raids;
     h.ledger.recordNotificationDecision(raid!.notificationId!, 'accept', 'web');
-    expect(() => h.ledger.withdrawOwnerProposal(raid!.notificationId!, 'stale')).toThrow(/already records decision "accept"; it is carried out, never withdrawn/u);
+    expect(() => h.ledger.withdrawOwnerProposal(raid!.notificationId!, 'stale')).toThrow(/already records an owner decision; it is carried out, never withdrawn/u);
   });
 
   it('pending proposals survive a restart, and a decision recorded while down is carried out at boot', () => {

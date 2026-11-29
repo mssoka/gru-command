@@ -7,7 +7,7 @@ import type { ReclaimMode, WorktreesConfig } from '../config.js';
 import { laneIsBusy } from '../dispatch/branch-idle.js';
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type EventRecord, type JobSummary, type LedgerApi, type NotificationRecord, type WorktreeRecord } from '../ledger/api.js';
-import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, jobTerminalSince } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -1052,7 +1052,7 @@ export class DiskService {
         : this.opts.mode === 'automatic' ? '[worktrees] reclaim_mode is "automatic" now: GC frees space on its own' : null;
       if (why !== null) {
         for (const card of this.opts.ledger.listOpenNotificationsByKinds([DISK_RECLAIM_KIND])) {
-          if (card.decidedOption === null) this.opts.ledger.withdrawOwnerProposal(card.id, `${why}; nothing from this card is run`);
+          if (!notificationIsDecided(card)) this.opts.ledger.withdrawOwnerProposal(card.id, `${why}; nothing from this card is run`);
           else this.closeCard(card, `${why}; this card's answer is not carried out`);
         }
       }
@@ -2047,7 +2047,7 @@ export class DiskService {
           { id: 'accept', label: 'Accept: free the space', consequence: 'GC runs the listed steps in order and stops once it is under its budget and back above the floor.' },
           { id: 'decline', label: 'Decline: change nothing', consequence: `Nothing is freed. GC asks again once its usage grows by another ${diskSize(this.regrowth())}.` },
         ],
-        ifNothing: 'If you do nothing, nothing is freed and the disk keeps filling; this request stays open until you answer.',
+        ifNothing: 'If you do nothing, nothing is freed and the disk keeps filling; this request stays open until you answer, or the sender withdraws it if it no longer needs an answer.',
         discussion: false,
       }),
     };
@@ -2165,7 +2165,7 @@ export class DiskService {
       this.opts.ledger.resolveNotificationById(row.id, 'disk-condition-cleared');
     }
     for (const card of this.opts.ledger.listOpenNotificationsByKinds([DISK_RECLAIM_KIND])) {
-      if (card.decidedOption !== null) continue;
+      if (notificationIsDecided(card)) continue;
       this.opts.ledger.withdrawOwnerProposal(card.id, 'GC is under its disk budget and the disk at or above the floor now; nothing needs freeing');
     }
     const declined = this.latest(DISK_EVENTS.declined);
