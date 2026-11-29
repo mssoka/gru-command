@@ -324,3 +324,27 @@ each is an indexed read of small rows. They are the next-order cost on these
 paths, and they are the reason the sentence "the per-job fan-out is gone" is
 false: what is gone is the board's fan-out and the payload. The chat-turn settle
 path (#597) and the shutdown/session-lock path are other heists' scopes.
+
+## What the review rounds changed here
+
+Four independent reviewers read an earlier head of this change (a blind
+adversarial lens, edge cases, verification against the approved intent, and
+intent alignment). Their findings are the reason this document labels its
+numbers the way it does; every one was accepted and fixed:
+
+* two shared candidate scans (`listInterruptedDispatchCandidates`,
+  `listInterruptedLaneLessDispatchCandidates`) still mapped a full job row —
+  they now map the shared row, and the regression test drives both;
+* the native capture was quoted as six `pread` samples; it is **3** (of 13
+  main-thread samples, all inside `StatementSync::All`), and the recount script
+  is above;
+* "the per-job fan-out is gone" was broader than the code — it is now the board
+  snapshot's fan-out and the payload that are gone, with the remaining per-job
+  reads named;
+* steady-state and cold passes were presented as one column — they are separate
+  measurements on separate rows, per ledger;
+* the split heavy verification groups did not cover the heavy phase — they are
+  generated from `heavyTestPaths()` (73 files) and provision the locked property
+  fixture as CI does;
+* HTTP job-write responses had quietly lost `briefing` — they take the explicit
+  full read for their one job, and two existing tests assert the field.
