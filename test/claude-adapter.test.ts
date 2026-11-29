@@ -4162,8 +4162,8 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         void turn.catch(() => { /* settled by dispose if the bound failed */ });
         expect(await settlesWithin(turn, 15_000)).toBe(true);
         await turn; // a success, not a refusal
-        // Settled from the exit, well inside the drain cap — not by the held pipe's release.
-        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        // Settled from the exit's quiet grace, well before the drain cap — not by the held pipe's release.
+        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
         expect(existsSync(exitMarker)).toBe(true);
         // Admission and completion ran before the one terminal event.
         expect(admitted).toBe(1);
@@ -4180,6 +4180,11 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         delete process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'];
         expect(await settlesWithin(handle.prompt('and after'), 15_000)).toBe(true);
         expect(deltas(events, 'text_delta').join('')).toBe('echo: follow itecho: and after');
+        // Owner ruling 2026-11-29: the CLI's exit is the producer's end, even
+        // while the descendant still holds the pipe (it is not released yet).
+        await handle.dispose();
+        expect(handle.cessationEvidence?.()).toBe('ceased');
+        expect(inspectDirectiveProducers(handle.sessionFile!, identity).map(({ evidence }) => evidence)).toEqual(['ceased']);
       } finally {
         release();
         await handle.dispose();
@@ -4198,8 +4203,8 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         let failure: unknown = null;
         const turn = handle.prompt('crash', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } }).catch((error: unknown) => { failure = error; });
         expect(await settlesWithin(turn, 15_000)).toBe(true);
-        expect(String(failure)).toMatch(/without a result frame|admission/u);
-        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        expect(String(failure)).toMatch(/^Error: claude ended via exit 2 without a result frame: double crash requested$/u);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
         expect(events.some((event) => event.type === 'turn_end')).toBe(false);
         expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
       } finally {
@@ -4219,11 +4224,11 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         void compaction.catch(() => { /* settled by dispose if the bound failed */ });
         expect(await settlesWithin(compaction, 15_000)).toBe(true);
         await compaction;
-        expect(Date.now() - exitedAt()).toBeLessThan(5_000);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
         expect(events).toContainEqual(expect.objectContaining({ type: 'compaction_end', success: true }));
-        // Its result frame was parsed once.
+        // Its status frame was parsed and recorded once.
         const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
-        expect(transcript.filter((line) => line.includes('compact_result') || line.includes('"subtype":"compact_boundary"')).length).toBeGreaterThan(0);
+        expect(transcript.filter((line) => line.includes('"compact_result":"success"'))).toHaveLength(1);
         // A later prompt and a later compact both work.
         expect(await settlesWithin(handle.prompt('after compact'), 15_000)).toBe(true);
         expect(deltas(events, 'text_delta').join('')).toContain('echo: after compact');
@@ -4231,6 +4236,49 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         expect(events.filter((event) => event.type === 'compaction_end' && event.success)).toHaveLength(2);
       } finally {
         release();
+        await handle.dispose();
+      }
+    });
+
+    it('a /compact whose status and result are still buffered when its exit grace expires drains them exactly once (#638)', async () => {
+      // The compaction's own drain is the ONE consumer: read() also emits to the
+      // data handler, so a second consumer would record the status twice.
+      let spawns = 0;
+      const spawnProcess = ((binary: string, args: readonly string[], options: object) => {
+        spawns += 1;
+        if (spawns === 1) return spawn(binary, args, options);
+        const stdout = new PassThrough();
+        const child = Object.assign(new EventEmitter(), {
+          pid: 6161, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+          stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: () => true,
+        }) as unknown as ChildProcess;
+        const sessionId = args[args.indexOf('--resume') + 1] ?? args[args.indexOf('--session-id') + 1]!;
+        setImmediate(() => {
+          stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId })}\n`);
+          Object.assign(child, { exitCode: 0, signalCode: null });
+          child.emit('exit', 0, null);
+          setTimeout(() => {
+            stdout.pause();
+            stdout.write(`${JSON.stringify({ type: 'system', subtype: 'status', status: null, compact_result: 'success', session_id: sessionId })}\n` +
+              `${JSON.stringify({ type: 'result', uuid: 'cr1', subtype: 'success', is_error: false, session_id: sessionId, result: '' })}\n`);
+          }, 600);
+        });
+        return child;
+      }) as unknown as typeof spawn;
+      const fx = fixture({ spawnProcess });
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const events = collect(handle);
+      try {
+        await handle.prompt('first');
+        let compactError: unknown = null;
+        const compaction = handle.compact!().catch((error: unknown) => { compactError = error; });
+        expect(await settlesWithin(compaction, 10_000)).toBe(true);
+        expect(compactError).toBeNull();
+        expect(events.filter((event) => event.type === 'compaction_end' && event.success)).toHaveLength(1);
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('"compact_result":"success"'))).toHaveLength(1);
+        expect(transcript.filter((line) => line.includes('"uuid":"cr1"'))).toHaveLength(1);
+      } finally {
         await handle.dispose();
       }
     });

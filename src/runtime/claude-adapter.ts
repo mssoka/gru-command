@@ -2041,6 +2041,11 @@ export class ClaudeCodeHandle implements AgentHandle {
       child.on('error', (error: Error) => {
         this.onInfraError(error);
         fail(`claude compaction process failed to spawn: ${String(error)}`);
+        // One finish: a later exit-settle or close must not end the parser
+        // and transcript a second time.
+        if (finished) return;
+        finished = true;
+        if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
         parser.end();
         transcript.end(() => settle(new Error(failure)));
       });
@@ -2724,9 +2729,9 @@ export class ClaudeCodeHandle implements AgentHandle {
         // Async spawn failure (ENOENT when the binary is missing, ...).
         // 'close' may never follow — settle here too (guarded).
         if (turn !== null && child.pid !== undefined) {
-          // A live directive CLI (#424): its turn settles only from its close
-          // (one writer per session), so it is ended — once — to make that
-          // close come; its settings stay until then.
+          // A live directive CLI (#424): its turn settles from its process
+          // end — its close, or the exit-settle after its exit (#638) — so it
+          // is ended — once — to make that come; its settings stay until then.
           if (liveError) {
             this.log('warn', 'a further claude child error was ignored: its first error already began ending the child', { error: String(error) });
             return;
@@ -2834,7 +2839,10 @@ export class ClaudeCodeHandle implements AgentHandle {
         // descendant that holds a pipe open would otherwise keep the
         // directive's prompt unanswered and the session busy forever. Its
         // admission and completion still gate success (finishFromProcessEnd
-        // waits for both). The CLI is gone, so a background stop's SIGKILL
+        // waits for both). The close that the exit-settle's stream teardown
+        // brings counts as the producer's end, as for an ordinary turn (owner
+        // ruling 2026-11-29): a descendant the CLI left running is not the
+        // directive's producer. The CLI is gone, so a background stop's SIGKILL
         // escalation can no longer be GC's stop: clear it before it can word
         // the stop notice as a forced kill.
         if (backgroundEscalation !== null) { clearTimeout(backgroundEscalation); backgroundEscalation = null; }

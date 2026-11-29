@@ -228,7 +228,7 @@ const PINS: Record<string, number> = {
   'chat-frames.test.ts': 4,
   'chat-server.test.ts': 100,
   'chat-session-state.test.ts': 13,
-  'claude-adapter.test.ts': 312,
+  'claude-adapter.test.ts': 313,
   'claude-directive.test.ts': 27,
   'claude-review-isolation.test.ts': 4,
   'config-env-service.test.ts': 2,
