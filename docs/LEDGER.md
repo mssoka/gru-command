@@ -167,7 +167,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `branch-idle.refused` / `branch-idle.forced` | phase (`arm`/`freeze`), targetBranch, blockers — the review-arm branch-idle guard (forced rounds also carry the tag in their frozen manifest). The fallback route's two RECORD-EMITTING arm checks are the intake guard and the post-pre-flight re-entry, so a forced fallback admission records TWO `arm`-phase override records where the native route records `arm` + `freeze`. The running gate's boundary re-proofs (round intake, default-reviewer worker admission) emit NO branch-idle rows — a stop there is a `job.fallback-review` phase `aborted` |
 | `silas.review-deferred` | target_branch, phase, blockers — Silas defers a refused arm to its next sweep; `reason: fallback_unavailable` + `note` when Perkins pre-flight failed and the fallback gate could not engage, or `reason: fallback_failed` when the gate engaged and already terminated (`blocked`/`aborted`) before the receipt (the clean-abort provenance travels here, non-consuming) |
 | `silas.review-triggered` | route, and `round_id` + `rule_id`/`source_round_id` ONLY when a Perkins round is actually armed — the consuming clean-abort receipt; fallback/queued routes record the route without the provenance |
-| `job.amendment-accepted` / `job.amendment-rejected` | amendment id, version, body sha256+bytes, supersedes, approval by/reference, `effect` (`material`/`administrative`), `required_work_revision`, previous/effective contract hashes, idempotency key / refusal code+reason + current hash/version. A correction a dispatch carried (#640) is accepted in the job's creating transaction and adds `carried_by_dispatch: true` |
+| `job.amendment-accepted` / `job.amendment-rejected` | amendment id, version, body sha256+bytes, supersedes, approval by/reference, `effect` (`material`/`evidence`/`administrative`), `required_work_revision`, previous/effective contract hashes, idempotency key / refusal code+reason + current hash/version. A correction a dispatch carried (#640) is accepted in the job's creating transaction and adds `carried_by_dispatch: true` |
 | `job.delivered` `work_revision` | the required work revision the answered request was composed with (dispatch: 0, or the revision its first prompt carried when the dispatch carried a correction, #640; directive intent; re-brief marker) — the service-bound acknowledgement of that revision; review admission requires `work_revision` ≥ the job's highest material amendment version (owner rule 2, 2026-10-08) |
 | `round.superseded` | reason, by, the round's status/target at supersession, `settled_specialists` (lens, attempt, checkpoint sha256) and `artifact_directory` — written BEFORE the abort; partial findings stay on disk |
 | `round.supersession-confirmed` / `round.supersession-unconfirmed` | by (+ `detail` naming what was not proven stopped: unsettled operations, non-terminal rounds, live review sessions) — an unconfirmed stop also escalates action-required and refuses the writer |
@@ -220,7 +220,8 @@ row, appends the event, and (with a bus attached) publishes it:
   them before any effect, `dispatchCarriedAmendmentIds` reads which amendments
   a dispatch carried, and `attachPipelineCorrection` holds one on a waiting
   pipeline entry). Migration 24 adds `job_amendments.effect` (NULL = unclassified
-  history) and `pending_directives.work_revision`.
+  history) and `pending_directives.work_revision`. Migration 40 (`amendment-evidence-effect`) rebuilds
+  `job_amendments` to admit the `evidence` effect (#633), every row and index unchanged.
 - reads: `getJob` · `listJobs(repo?)` · `getRound` · `listRounds` ·
   `getAgent` · `listAgents`
 
@@ -855,7 +856,7 @@ gate (#551). It is a WAIT, not a failed attempt — `failure_count` and
 the owner hold and before prerequisites and scopes. A row written before the
 migration, or an admitted entry, reads null.
 
-Migration 40 (`pipeline-correction`) adds the nullable
+Migration 41 (`pipeline-correction`) adds the nullable
 `pipeline_entries.correction`: the one dispatch correction an entry carries to
 its admission (#640), as JSON `{ body, supersedes, approval: { by, reference },
 attached_at }`. It is set once, only while the entry is `waiting` or `ready`,

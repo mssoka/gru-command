@@ -108,7 +108,10 @@ endpoints (`POST /api/dispatch/amendment`,
 outdated: review stays fenced until a delivery carrying that revision lands
 (a continuation's, or, for a dispatch-carried correction, the dispatch's own),
 and a review already owning the lane is superseded — proven stopped
-before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). See
+before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). An
+**evidence** amendment corrects only the record (a PR body's count, a cited
+test name, a doc): it raises no revision and supersedes no review, and a round
+armed after it judges the record against it. See
 [REVIEW-INPUTS.md](./REVIEW-INPUTS.md); a private-evidence arm is refused on
 the bmad-review fallback route rather than silently reviewed without it. The arm
 first passes the **branch-idle guard**: while any lane is actively

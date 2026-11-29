@@ -1813,7 +1813,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         if (!isAmendmentEffect(effect)) {
           throw new Error(
             'effect is required: "material" (the approved change requires implementation — the candidate is outdated ' +
-              'and any review of it is superseded) or "administrative" (a clarification, typo or bookkeeping update)',
+              'and any review of it is superseded), "evidence" (it corrects only the record — PR body, docs, diagnosis, ' +
+              'cited names or counts — with no new work revision and no review supersession) or "administrative" ' +
+              '(a clarification, typo or bookkeeping update)',
           );
         }
         amendmentFields = {

@@ -715,7 +715,7 @@ describe('pipeline ledger — evaluation, order and projection', () => {
   it('adds the correction column over an existing pipeline ledger: older entries carry none and can take one (#640)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-correction-upgrade-'));
     cleanupDirs.push(dir);
-    const old = new LedgerDb(dir, { migrations: MIGRATIONS.filter((migration) => migration.id <= 39) });
+    const old = new LedgerDb(dir, { migrations: MIGRATIONS.filter((migration) => migration.id <= 40) });
     enqueue(new LedgerApi(old.handle, { bus: new EventBus({}) }), 'pipe-old');
     const columns = (db: LedgerDb) => db.handle.prepare('PRAGMA table_info(pipeline_entries)').all().map((row) => row['name']);
     expect(columns(old)).not.toContain('correction');
