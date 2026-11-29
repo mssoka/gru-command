@@ -317,7 +317,7 @@ function repoMismatchDecision(repoName: string): NotificationDecision {
       { id: 'accept', label: 'Accept: discard the saved workspace', consequence: 'The app deletes that folder with whatever it holds and marks the workspace released, unless it reaches its repository again by then.' },
       { id: 'decline', label: 'Decline: keep the saved workspace', consequence: `Nothing is deleted. The app does not ask again while ${repoName} points elsewhere; moving the repository back, or pointing the workspace folder at it, lets the app reconnect the workspace itself.` },
     ],
-    ifNothing: 'If you do nothing, nothing is deleted: the saved workspace stays and this request stays open.',
+    ifNothing: 'If you do nothing, nothing is deleted: the saved workspace stays and this request stays open, or the sender withdraws it if it no longer needs an answer.',
     discussion: false,
   });
 }

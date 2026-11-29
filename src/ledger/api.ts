@@ -68,8 +68,8 @@ import {
   type NotificationDecision,
   type NotificationDecisionOption,
 } from './notification-decision.js';
-import { assertOwnerCardLanguage } from '../notifications/owner-language.js';
-import { withdrawalVerdict } from '../notifications/withdrawal.js';
+import { assertOwnerCardLanguage, assertOwnerFacingText } from '../notifications/owner-language.js';
+import { notificationProducer, withdrawalVerdict } from '../notifications/withdrawal.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -744,9 +744,13 @@ export interface NotificationRecord {
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
   /** Set when the card's producer withdrew a question that no longer needs
-   * an answer (never a decision, never a deletion). `resolvedBy` then reads
-   * `withdrawn`, `resolutionDetail` carries the reason, and the question,
-   * decision and ack history stay exactly as they were. Null otherwise. */
+   * an answer (never a decision, never a deletion): the authenticated route
+   * (`withdrawNotification`) and the producer's own stale-proposal path
+   * (`withdrawOwnerProposal`) both set them. `resolvedBy` then reads
+   * `producer-withdrawn`, `resolutionDetail` carries the reason, and the
+   * question, decision and ack history stay exactly as they were. A row
+   * withdrawn before migration 40 keeps its timestamp and has no actor
+   * (`withdrawnBy` null); null otherwise. */
   readonly withdrawnAt: string | null;
   readonly withdrawnBy: string | null;
 }
@@ -6504,8 +6508,11 @@ export class LedgerApi {
       if (current.decidedAt !== null) {
         throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);
       }
-      this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
-      this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
+      const at = nowIso();
+      const producer = notificationProducer(current.kind) ?? 'producer';
+      this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ?, withdrawn_at = ?, withdrawn_by = ? WHERE id = ?')
+        .run(at, 'producer-withdrawn', detail, at, producer, id);
+      this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', withdrawnBy: producer, detail, withdrawn: true } });
       return this.getNotification(id);
     });
   }
@@ -6539,6 +6546,9 @@ export class LedgerApi {
     if (actor === '') throw new Error('withdrawal by must be non-empty');
     if (detail === '') throw new Error('withdrawal reason must be non-empty');
     if (provenance.credential.trim() === '') throw new BlankProvenanceCredentialError('owner-card withdrawal');
+    // The reason is shown on the card's result line, so it is owner-facing
+    // text like the question itself: machine vocabulary belongs in `detail`.
+    assertOwnerFacingText('withdrawal reason', detail);
     return this.transaction(() => {
       const current = this.getNotification(id);
       if (current === null) return null;
@@ -6550,7 +6560,7 @@ export class LedgerApi {
         .prepare(
           'UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ?, withdrawn_at = ?, withdrawn_by = ? WHERE id = ? AND resolved_at IS NULL',
         )
-        .run(at, 'withdrawn', detail, at, actor, id);
+        .run(at, 'producer-withdrawn', detail, at, actor, id);
       if (changed.changes !== 1) {
         // A racing writer closed it between the read and this write. Re-read
         // and answer truthfully: an identical withdrawal is still a replay;
@@ -6568,7 +6578,13 @@ export class LedgerApi {
         agentId: current.agentId,
         payload: {
           id,
-          by: actor,
+          // `by` stays the closure ROLE, never the producer's name: the
+          // morning digest classifies a notification.resolved by `by: 'gru'`
+          // as a Gru action/machine disposition. The producer is named in
+          // `withdrawnBy` (and on the row), the same shape the stale-proposal
+          // path has always used.
+          by: 'producer-withdrawn',
+          withdrawnBy: actor,
           detail,
           withdrawn: true,
           credential: provenance.credential,

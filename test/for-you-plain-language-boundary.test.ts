@@ -123,7 +123,10 @@ describe('FOR YOU plain language — the owner-card write boundary (#570)', () =
     expect(doc).toContain(OWNER_NOTHING_DEFAULT);
     expect(doc).toContain('POST /api/notifications/{id}/withdraw');
     expect(doc).toContain("Only the card's producer may withdraw it.");
-    expect(doc).toContain('An owner-only stop is never withdrawn');
+    expect(doc).toContain('shared bearer proves a paired caller, not an actor');
+    expect(doc).toContain('An owner-only stop is never withdrawn by this route');
+    expect(doc).toContain('the language boundary checks it');
+    expect(doc).toContain('producer-withdrawn');
     for (const code of ['not_owner_decision', 'owner_only_stop', 'not_withdrawable', 'not_poster', 'decision_recorded', 'not_open']) {
       expect(doc, code).toContain(code);
     }

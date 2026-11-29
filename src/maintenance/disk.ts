@@ -1943,7 +1943,7 @@ export class DiskService {
           { id: 'accept', label: 'Accept: free the space', consequence: 'GC runs the listed steps in order and stops once it is under its budget and back above the floor.' },
           { id: 'decline', label: 'Decline: change nothing', consequence: `Nothing is freed. GC asks again once its usage grows by another ${diskSize(this.regrowth())}.` },
         ],
-        ifNothing: 'If you do nothing, nothing is freed and the disk keeps filling; this request stays open until you answer.',
+        ifNothing: 'If you do nothing, nothing is freed and the disk keeps filling; this request stays open until you answer, or the sender withdraws it if it no longer needs an answer.',
         discussion: false,
       }),
     };

@@ -283,7 +283,8 @@ use this role and the owner's direct messages for authority:
   stale), withdraw your own card with
   `POST /api/notifications/:id/withdraw` `{ "by": "gru", "reason": "…" }`
   — it leaves FOR YOU with its history intact and claims nothing about the
-  underlying condition. Never use withdrawal to hide a question the owner
+  underlying condition. The reason is shown on the card, so write it in the
+  owner's words (the evidence belongs in the card's `detail`). Never use withdrawal to hide a question the owner
   still needs to answer, on a card with a recorded decision, on another
   producer's card, or on an owner-only stop; those are refused. Without an `idempotencyKey` every valid
   request is its own row; with one the key names ONE escalation — retry an

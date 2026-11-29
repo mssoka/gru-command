@@ -76,25 +76,37 @@ row. The rules the ledger enforces:
   `owner-approval.*`, `worktree*`, `disk.*`, `supervision.*`,
   `job-stop-unproven*`, `port-squat`, `roll-port-squat` and
   `perkins-app-bundle-missing` → `gc`; `decisions.*` → `gru`. An unknown
-  kind has no producer and is refused.
+  kind has no producer and is refused. `by` is the caller's **declaration**:
+  the board's shared bearer proves a paired caller, not an actor, so the
+  service compares the declared name with the producer the kind carries —
+  the same declared-actor limit as `/disposition`.
 - **Only an open, undecided card.** A card with a recorded decision is
   follow-through debt: it is carried out and resolved through
   `POST /api/notifications/{id}/disposition`, never withdrawn. An already
   resolved or withdrawn card is refused; an identical replay of the same
   withdrawal answers the row again and writes nothing.
-- **An owner-only stop is never withdrawn** by this route (or any other).
-  A stop — an unproven producer stop, an owner-transferred recovery stop or
-  an unconfirmed restart cleanup — belongs to the owner, so the refusal is
-  the typed `owner_only_stop`.
+- **An owner-only stop is never withdrawn by this route.** A stop — an
+  unproven producer stop, an owner-transferred recovery stop or an
+  unconfirmed restart cleanup — belongs to the owner, so the refusal is the
+  typed `owner_only_stop`. The owner-approval service keeps its own producer
+  rail: when the subject of an undecided approval has itself ended, its
+  reconcile withdraws that confirmation card and ends the record `withdrawn`
+  — the question is withdrawn, the stop is never settled that way, and an
+  agent cannot use this route for it.
 - **Nothing is deleted.** The row keeps `withdrawn_at`, `withdrawn_by`, the
   reason in `resolution_detail`, and exactly one `notification.resolved`
-  event carrying `withdrawn: true`. `resolvedBy` reads `withdrawn`; the
-  owner's ack, if one was recorded, stays as it was.
+  event with `by: "producer-withdrawn"`, `withdrawnBy: "<producer>"` and
+  `withdrawn: true`. `resolvedBy` reads `producer-withdrawn` (the closure
+  role, never a claimed Gru action); the owner's ack, if one was recorded,
+  stays as it was. A row withdrawn before migration 40 keeps its
+  `producer-withdrawn` resolution and gains its timestamp, with no invented
+  actor.
 - **It ends the FOR YOU obligation.** The withdrawn card leaves the tray and
   no longer counts as an owner row, exactly as a resolved card does, without
-  claiming the condition itself was resolved. The reason is the card's
-  `Result:` line (an evidence reader), not new owner-facing question text,
-  so it is not re-judged by the language boundary.
+  claiming the condition itself was resolved. The reason is owner-facing
+  text — it is the card's `Result:` line — so the language boundary checks
+  it like the question itself; evidence such as ids, paths and logs belongs
+  in `detail`, the card's one evidence slot.
 - **Malformed input is loud.** A blank `by` or `reason` is `400`; an unknown
   id is `404`; every rule above is a typed `409 decision_refused` code
   (`not_owner_decision`, `owner_only_stop`, `not_withdrawable`, `not_poster`,
@@ -147,7 +159,9 @@ for the decision face: the arrival toast and the browser notification body
 carry the row's `detail`; the Book of Lessons proposal row renders its
 proposal summary line; and a card's `Result:` line shows the producer's own
 resolution text. They are evidence readers, not the owner's question, and
-this boundary does not inspect them.
+this boundary does not inspect them — except the reason of a withdrawal,
+which is new owner-facing text: the ledger checks it like the question before
+it stores it, and evidence belongs in `detail`.
 
 ## Refused vocabulary
 
@@ -192,6 +206,8 @@ routing is `needs-owner`:
    row's stored legacy title is not rewritten, so it is not re-judged
 5. `LedgerApi.updateNotificationDetail` when the row's effective routing is
    `needs-owner` and the title changes
+6. `LedgerApi.withdrawNotification` — the withdrawal reason, the new
+   owner-facing text the route stores (evidence belongs in `detail`)
 
 **Fail-forward for swallowing or retrying producers.** A producer that
 retries or swallows its post (the Gru wake stops, the lessons conflict

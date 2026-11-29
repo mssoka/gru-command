@@ -645,7 +645,7 @@ describe('board server — HTTP API', () => {
         status: 200,
         body: {
           id,
-          resolvedBy: 'withdrawn',
+          resolvedBy: 'producer-withdrawn',
           withdrawnBy: 'gru',
           resolutionDetail: reason,
           decision: { question: 'Approve the external merge?' },
@@ -655,8 +655,19 @@ describe('board server — HTTP API', () => {
         const payload = event.payload as { id?: string; withdrawn?: boolean };
         return payload.id === id && payload.withdrawn === true;
       })).toMatchObject([{
-        payload: { by: 'gru', detail: reason, withdrawn: true, credential: 'shared-bearer', declaredActor: 'gru' },
+        payload: { by: 'producer-withdrawn', withdrawnBy: 'gru', detail: reason, withdrawn: true, credential: 'shared-bearer', declaredActor: 'gru' },
       }]);
+      // An owner-only stop is refused even for its own producer, and a
+      // machine row is not an owner card at all.
+      const stop = isolated.notifications.post({
+        kind: 'job-stop-unproven:job-1', routing: 'needs-owner', severity: 'error',
+        title: 'A stopped job could not be proven stopped', detail: 'residue',
+      });
+      expect(await postJson(isolated.port, `/api/notifications/${stop.id}/withdraw`, 'withdraw-token', { by: 'gc', reason: 'nothing runs now' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'owner_only_stop' } });
+      const machine = isolated.api.recordNotification({ id: 'machine-row', kind: 'supervision.breaker', routing: 'action-required', severity: 'error', title: 'Breaker' });
+      expect(await postJson(isolated.port, `/api/notifications/${machine.id}/withdraw`, 'withdraw-token', { by: 'gc', reason: 'healed' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_owner_decision' } });
       // A decided card is follow-through debt, never a withdrawal.
       const second = await postJson(isolated.port, path, 'withdraw-token', {
         title: 'Another merge question?', detail: 'evidence', decision,

@@ -9,11 +9,18 @@
  * The rules live here, apart from the ledger write and the HTTP route, so the
  * one authority can be read and pinned directly:
  *
- *   - only the card's producer may withdraw it (the kind namespaces below);
+ *   - only the card's producer may withdraw it, as the caller DECLARES it:
+ *     the board's shared bearer proves a paired caller, not an actor, so the
+ *     kind namespaces below are compared with the declared `by` (the same
+ *     declared-actor limit as a disposition);
  *   - a card with a recorded decision is follow-through debt, never a
  *     withdrawal (`/disposition` owns it);
  *   - an owner-only stop is the owner's to settle, never an agent's to
- *     withdraw;
+ *     withdraw through this route. The owner-approval producer keeps its own
+ *     internal rail: when the subject of an undecided approval itself ended,
+ *     that service withdraws its confirmation CARD and ends the record
+ *     `withdrawn`; it never settles the stop. The new route refuses the same
+ *     card kind, so no agent can use it to hide a stop;
  *   - an already resolved/withdrawn card is a typed refusal, except an
  *     identical replay of the same withdrawal (idempotent, no second event).
  *
@@ -90,10 +97,13 @@ export function notificationProducer(kind: string): string | null {
   return null;
 }
 
-/** Owner-only stops are the owner's to settle; a stop is never withdrawn by
- * an agent, by this route or any other. These are the stop confirmations the
- * owner alone can make — not the ordinary notices that merely mention a
- * stopped or paused thing (a sweep pause has its own producer path). */
+/** Owner-only stops are the owner's to settle; an agent never withdraws one
+ * through this route. These are the stop confirmations the owner alone can
+ * make — not the ordinary notices that merely mention a stopped or paused
+ * thing (a sweep pause has its own producer path). The owner-approval
+ * service's own reconcile may withdraw an undecided confirmation CARD when
+ * its subject ended (see the module comment); that records the question as
+ * withdrawn and never settles the stop. */
 const OWNER_ONLY_STOP_KINDS: readonly string[] = [
   'job-stop-unproven',
   'owner-approval.recovery-owner-stop',
@@ -113,7 +123,9 @@ function refused(code: WithdrawalRefusalCode, message: string): WithdrawalVerdic
 }
 
 /** The one rule set for withdrawing `id`. Pure: it reads the row facts and
- * the caller's declared actor/reason, and writes nothing. */
+ * the caller's declared actor/reason, and writes nothing. `by` is compared
+ * with the producer the kind carries; the route authenticates the caller,
+ * not the name (see the module comment). */
 export function withdrawalVerdict(
   id: string,
   card: WithdrawableCard,

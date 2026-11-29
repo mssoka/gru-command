@@ -427,7 +427,7 @@ export class VectorService {
         { id: 'accept', label: 'Accept: start the attack', consequence: 'Gru queues it; it starts once no other work is waiting.' },
         { id: 'decline', label: 'Decline', consequence: 'Recorded. This target is not proposed again until its code changes.' },
       ],
-      ifNothing: 'If you do nothing, nothing starts and no quota is spent; this request stays open until you answer.',
+      ifNothing: 'If you do nothing, nothing starts and no quota is spent; this request stays open until you answer, or the sender withdraws it if it no longer needs an answer.',
       discussion: false,
     });
   }
@@ -561,7 +561,7 @@ export class VectorService {
         { id: 'accept', label: 'Accept: send the fix', consequence: 'Gru starts it through the normal path; review, verification and readiness all apply.' },
         { id: 'decline', label: 'Decline', consequence: 'Recorded. The same guarantee is not proposed again for this code.' },
       ],
-      ifNothing: 'If you do nothing, nothing starts and no quota is spent; this request stays open until you answer.',
+      ifNothing: 'If you do nothing, nothing starts and no quota is spent; this request stays open until you answer, or the sender withdraws it if it no longer needs an answer.',
       discussion: false,
     });
   }

@@ -238,9 +238,12 @@ the existing decision body ([FOR-YOU.md](./FOR-YOU.md)).
 `acked_at`/`acked_by` is the feed/notice clearance. `withdrawn_at`/
 `withdrawn_by` (migration 40) mark a card its producer withdrew before the
 owner decided — the question no longer needed an answer; `resolved_at`
-closes it, `resolved_by` reads `withdrawn`, and `resolution_detail` carries
-the producer's reason, so the question, its decision and its ack history
-stay readable. Every mutation appends
+closes it, `resolved_by` reads `producer-withdrawn`, and `resolution_detail`
+carries the producer's reason, so the question, its decision and its ack
+history stay readable. Both withdrawal writers set the columns: the
+authenticated `POST /api/notifications/:id/withdraw` and the older
+`withdrawOwnerProposal`; a row withdrawn before the migration keeps its
+timestamp and no actor. Every mutation appends
 a `notification.created` / `notification.shown` / `notification.acked` /
 `notification.decision` / `notification.resolved` event and publishes on
 the bus — the board pushes, machine-attention rows wake Gru, owner rows
@@ -249,9 +252,11 @@ surface in chat, a recorded owner decision opens its follow-through wake
 disposition. Legacy
 owner rows are re-triaged to Gru at boot with a recorded note — never by
 age or display; `notification.resolved` with Gru's action detail closes
-machine work and a decided owner row's follow-through, while only a
-registered `needs-owner` kind creates a human decision stop. The
-board's notification center renders this table directly; nothing is
+machine work and a decided owner row's follow-through, and the same event
+with `by: "producer-withdrawn"`/`withdrawn: true` closes an undecided owner
+question its producer withdrew (a decision that no longer needs to be made),
+while only a registered `needs-owner` kind creates a human decision stop.
+The board's notification center renders this table directly; nothing is
 derived per-snapshot.
 
 ### E8: pending re-briefs (migration 8)
@@ -914,12 +919,22 @@ the `200` replay a post-migration proposal gets.
 
 Migration 36 (`notification-resolution-detail`) adds the nullable
 `notifications.resolution_detail`: the result a follow-through
-(`resolveOwnerDecision`) or a producer's withdrawal (`withdrawOwnerProposal`)
-closed the card with, kept on the row so the board shows it on the card and
+(`resolveOwnerDecision`) or a producer's withdrawal (`withdrawOwnerProposal`
+or the authenticated `withdrawNotification`) closed the card with, kept on
+the row so the board shows it on the card and
 not only in the `notification.resolved` event. A row resolved before the
 migration, or by a path that gives no detail, reads null. The migration also
 adds the partial index `idx_notifications_resolved_at`, which the board's
 read of owner cards resolved in the last 24 hours (newest 20) uses.
+
+Migration 40 (`notification-withdrawal`) adds the nullable
+`notifications.withdrawn_at`/`withdrawn_by`: the closure time and the
+producer that recorded a withdrawal, set by both the authenticated
+`POST /api/notifications/:id/withdraw` and the older
+`withdrawOwnerProposal`. A row already resolved `producer-withdrawn` is
+backfilled with its `resolved_at` and keeps no actor (the column did not
+exist when it was closed). `resolution_detail` carries the reason; the
+question, decision and ack history stay readable.
 
 ### Lane tokens and processes reaped by them (#486)
 

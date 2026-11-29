@@ -575,7 +575,11 @@ describe('the result a follow-through closes an owner card with is kept on the c
     const withdrawn = rig.center.post({ kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error', title: 'Reclaim?', detail: 'proposal', decision: decision() }).id;
     rig.api.withdrawOwnerProposal(withdrawn, 'The disk is under budget again; nothing from this card is run.');
     expect(rig.api.getNotification(withdrawn)).toMatchObject({
-      resolvedBy: 'producer-withdrawn', resolutionDetail: 'The disk is under budget again; nothing from this card is run.' });
+      resolvedBy: 'producer-withdrawn',
+      resolutionDetail: 'The disk is under budget again; nothing from this card is run.',
+      withdrawnBy: 'gc',
+      withdrawnAt: expect.any(String),
+    });
     // The ordinary machine resolution keeps its null: no result text was given.
     const machine = rig.center.post({ kind: 'supervision.breaker', routing: 'needs-owner', severity: 'error', title: 'Breaker' });
     rig.api.disposeMachineNotification(machine.id, 'cleared');
@@ -1143,7 +1147,7 @@ describe('withdrawing a FOR YOU card that no longer needs the owner', () => {
     const withdrawn = rig.center.withdraw(row.id, 'gru', reason, INTERNAL);
     expect(withdrawn).toMatchObject({
       id: row.id,
-      resolvedBy: 'withdrawn',
+      resolvedBy: 'producer-withdrawn',
       resolutionDetail: reason,
       withdrawnBy: 'gru',
       decidedAt: null,
@@ -1160,7 +1164,8 @@ describe('withdrawing a FOR YOU card that no longer needs the owner', () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.payload).toMatchObject({
       id: row.id,
-      by: 'gru',
+      by: 'producer-withdrawn',
+      withdrawnBy: 'gru',
       detail: reason,
       withdrawn: true,
       credential: 'internal',
@@ -1184,7 +1189,7 @@ describe('withdrawing a FOR YOU card that no longer needs the owner', () => {
     expect(withdrawn).toMatchObject({
       shownAt: expect.any(String),
       ackedAt: expect.any(String),
-      resolvedBy: 'withdrawn',
+      resolvedBy: 'producer-withdrawn',
       withdrawnBy: 'gc',
       resolutionDetail: 'The port is free again.',
     });
@@ -1292,6 +1297,16 @@ describe('withdrawing a FOR YOU card that no longer needs the owner', () => {
       resolutionDetail: 'The port is free again.',
     });
     expect(snapshot.notifications.find((row) => row.id === open.id)).toMatchObject({ withdrawnAt: null, withdrawnBy: null });
+  });
+
+  it('refuses a withdrawal reason that is not owner-facing, without closing the card', () => {
+    const rig = boot();
+    const id = postDecisionCard(rig).id;
+    for (const reason of ['job-123 healed', 'see refs/heads/gru/x', 'the lane is clear']) {
+      expect(() => rig.center.withdraw(id, 'gru', reason, INTERNAL), reason).toThrow(/internal vocabulary|internal job id|git ref|see docs\/FOR-YOU\.md/u);
+    }
+    expect(rig.api.getNotification(id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+    expect(withdrawalEvents(rig.api, id)).toEqual([]);
   });
 
   it('refuses non-owner rows and unknown producers, and treats malformed or repeated withdrawals as typed', () => {

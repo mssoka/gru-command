@@ -2569,6 +2569,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/notifications/center.js",
   "dist/notifications/legacy-owner.js",
   "dist/notifications/owner-language.js",
+  "dist/notifications/withdrawal.js",
   "dist/onboarding/briefing.js",
   "dist/onboarding/consent.js",
   "dist/onboarding/ledger.js",
