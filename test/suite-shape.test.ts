@@ -197,6 +197,7 @@ const PINS: Record<string, number> = {
 
   'awareness.test.ts': 168,
   'awareness-adversarial.test.ts': 2,
+  'awareness-boot-mailbox-reads.test.ts': 2,
 
 
   'briefing-review.test.ts': 32,

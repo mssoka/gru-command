@@ -301,6 +301,10 @@ interface DeliveryDebt {
 const MAILBOX_KEY_PREFIX = '\u0000mailbox:';
 const NOTIFICATION_KEY_PREFIX = '\u0000notification:';
 const FAILURE_BASIS_PREFIX = '\u0000mailbox-failure:';
+/** Resolves a bare mailbox delivery key to its row. A pass of many lookups
+ * shares one ({@link GruAwareness.passMailboxRows}): one mailbox reconcile
+ * for the whole pass instead of one per key. */
+type MailboxRows = (key: string) => NotificationRecord | null;
 /** Owner-decision wake claim (#506): one identity per (card, decided_at).
  * The card keeps its `needs-owner` routing; the synthetic key is what the
  * wake policy claims so a card's creation wake (all mode) cannot swallow
@@ -1011,11 +1015,26 @@ export class GruAwareness {
     return row.id.startsWith('\u0000') ? NOTIFICATION_KEY_PREFIX + row.id : row.id;
   }
 
-  private attentionRow(id: string): NotificationRecord | null {
+  /** The row behind one attention key. A mailbox key reads the mailbox now,
+   * unless the caller's pass hands in its {@link passMailboxRows} lookup. */
+  private attentionRow(id: string, mailboxRows: MailboxRows = (key) => this.mailbox?.getAttentionRow(key) ?? null): NotificationRecord | null {
     const ownerDecision = parseOwnerDecisionKey(id);
     if (ownerDecision !== null) return this.ledger.getNotification(ownerDecision.notificationId);
-    if (id.startsWith(MAILBOX_KEY_PREFIX)) return this.mailbox?.getAttentionRow(id.slice(MAILBOX_KEY_PREFIX.length)) ?? null;
+    if (id.startsWith(MAILBOX_KEY_PREFIX)) return mailboxRows(id.slice(MAILBOX_KEY_PREFIX.length));
     return this.ledger.getNotification(id.startsWith(NOTIFICATION_KEY_PREFIX) ? id.slice(NOTIFICATION_KEY_PREFIX.length) : id);
+  }
+
+  /** One mailbox read for one synchronous pass of {@link attentionRow}
+   * lookups, taken at the pass's first mailbox key (none if it has none).
+   * Every `getAttentionRow` is a whole reconcile transaction, so a pass that
+   * looked each key up on its own grew with the ledger's history: boot's
+   * receipt replay ran one per key a `gru.wake` event ever named. A pass may
+   * share it only while it writes nothing the mailbox projects (in-memory
+   * wake state, `gru.wake-deferred` events and the sidecar file are fine);
+   * a step that can deliver a wake (receipts) or post a row ends its use. */
+  private passMailboxRows(): MailboxRows {
+    const lookup = this.mailbox?.attentionLookup() ?? null;
+    return (key) => lookup === null ? null : lookup(key);
   }
 
   /** The policy candidate for one pending/delivered key. Decision keys keep
@@ -1059,16 +1078,16 @@ export class GruAwareness {
     return id;
   }
 
-  private failureKey(id: string): string {
-    const row = this.attentionRow(id);
+  private failureKey(id: string, mailboxRows?: MailboxRows): string {
+    const row = this.attentionRow(id, mailboxRows);
     const delivery = row === null ? null : this.mailbox?.captureRow(row);
     return delivery == null ? id : FAILURE_BASIS_PREFIX + JSON.stringify([delivery.id, delivery.basis]);
   }
 
-  private mailboxWakeEligible(id: string, row: NotificationRecord): boolean {
+  private mailboxWakeEligible(id: string, row: NotificationRecord, mailboxRows?: MailboxRows): boolean {
     const delivery = this.mailbox?.captureRow(row);
     if (delivery == null) return this.mailbox === null || row.routing !== 'action-required';
-    const failures = this.wakeFailures.get(this.failureKey(id)) ?? 0;
+    const failures = this.wakeFailures.get(this.failureKey(id, mailboxRows)) ?? 0;
     if (failures > WAKE_FAILURE_RETRIES) return false;
     if (this.unreceipted.some((batch) => batch.ids.includes(id))) return false;
     const item = JSON.parse(row.detail!) as MailboxItem;
@@ -1232,9 +1251,12 @@ export class GruAwareness {
     const renderedRows = new Map<string, NotificationRecord>();
     const receiptNotes: { id: string; displayId: string; line: string; mailbox: boolean }[] = [];
     const seenIds = new Set<string>();
+    // The block is composed from one mailbox read: from here on it writes
+    // in-memory state and `gru.wake-deferred` events only.
+    const mailboxRows = this.passMailboxRows();
     const addNote = (id: string): void => {
       if (seenIds.has(id) || notes.length >= this.limits.maxActionNotes) return;
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, mailboxRows);
       if (row === null || row.ackedAt !== null || row.resolvedAt !== null) return;
       // A decided Gru-owned card is DELIVERED under its per-decision identity
       // whichever key carried it into the batch: a batch prepared after the
@@ -1274,7 +1296,7 @@ export class GruAwareness {
     };
     const addReceipt = (id: string): void => {
       if (receiptNotes.length >= this.limits.maxActionNotes) return;
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, mailboxRows);
       if (row === null || row.ackedAt !== null || row.resolvedAt !== null) return;
       const detail = row.detail !== null && row.detail !== '' ? ` — ${JSON.stringify(promptSafe(row.detail))}` : '';
       receiptNotes.push({
@@ -1289,7 +1311,7 @@ export class GruAwareness {
       for (const row of attention.receipts) addReceipt(this.rowKey(row));
       for (const id of this.pendingWakeIds) {
         if (mailboxUnavailable !== null && id.startsWith(MAILBOX_KEY_PREFIX)) continue; // kept pending, not readable
-        const row = this.attentionRow(id);
+        const row = this.attentionRow(id, mailboxRows);
         if (row !== null && this.isReceiptNotification(row.agentId)) {
           // A stored seed for a row that became a receipt (or predates
           // this rule) is dropped here, never woken.
@@ -1319,7 +1341,7 @@ export class GruAwareness {
     const rendered = this.render(notes, receiptNotes, digestLines, overflow, morning, mailboxUnavailable);
     for (const note of notes) {
       if (!note.mailbox || rendered?.ids.includes(note.id)) continue;
-      const row = this.attentionRow(note.id);
+      const row = this.attentionRow(note.id, mailboxRows);
       if (row !== null) this.recordDeferred({ id: row.id, incidentKey: row.kind, routing: row.routing, severity: row.severity }, 'context-budget', null);
     }
     // Rotation advance (GH-109): move past exactly the composed rows the
@@ -1339,9 +1361,9 @@ export class GruAwareness {
         return decision === null ? [id] : [id, decision.notificationId];
       }));
       this.pendingRotationAdvance = {
-        owner: this.advancePastRendered(owners.offset, ownerCandidates, renderedIds),
+        owner: this.advancePastRendered(owners.offset, ownerCandidates, renderedIds, mailboxRows),
         machine: machineCandidates.length > 0
-          ? this.advancePastRendered(machine.offset, machineCandidates, renderedIds, new Set(notes.filter((note) => note.mailbox).map((note) => note.id)))
+          ? this.advancePastRendered(machine.offset, machineCandidates, renderedIds, mailboxRows, new Set(notes.filter((note) => note.mailbox).map((note) => note.id)))
           : machine.noLiveAdvance,
       };
     }
@@ -1413,12 +1435,14 @@ export class GruAwareness {
       return false;
     }
     const stillEligible: string[] = [];
+    // A covered deferral writes a `gru.wake-deferred` event and in-memory state only.
+    const rows = this.passMailboxRows();
     for (const id of this.activeWakeIds) {
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, rows);
       if (row === null || row.ackedAt !== null || row.resolvedAt !== null || this.isReceiptNotification(row.agentId)) {
         continue;
       }
-      if (!this.mailboxWakeEligible(id, row)) continue;
+      if (!this.mailboxWakeEligible(id, row, rows)) continue;
       // The full candidate gate re-runs here minus dedupe (the batch
       // members are claimed by design): a row re-triaged below the
       // severity floor or out of wake routing during the spawn must not
@@ -1587,9 +1611,11 @@ export class GruAwareness {
     const counted = this.mailboxReadable('failed-turn retry accounting') ? ids : ids.filter((id) => !id.startsWith(MAILBOX_KEY_PREFIX));
     const retried: string[] = [];
     const escalated: string[] = [];
+    // One read until the flush below, which can deliver a wake (receipts).
+    const rows = this.passMailboxRows();
     for (const id of counted) {
       const capture = injection.mailboxDeliveries?.find((delivery) => MAILBOX_KEY_PREFIX + delivery.deliveryKey === id);
-      const failureKey = capture === undefined ? this.failureKey(id) : FAILURE_BASIS_PREFIX + JSON.stringify([capture.id, capture.basis]);
+      const failureKey = capture === undefined ? this.failureKey(id, rows) : FAILURE_BASIS_PREFIX + JSON.stringify([capture.id, capture.basis]);
       const count = (this.wakeFailures.get(failureKey) ?? 0) + 1;
       if (count > WAKE_FAILURE_RETRIES) {
         this.wakeFailures.set(failureKey, count);
@@ -1605,7 +1631,7 @@ export class GruAwareness {
     if (retried.length > 0) {
       for (const id of retried) {
         this.pendingWakeIds.add(id);
-        const row = this.attentionRow(id);
+        const row = this.attentionRow(id, rows);
         this.wakePolicy.forget(id);
         if (row !== null && parseOwnerDecisionKey(id) === null) this.wakePolicy.forgetIncident(incidentKeyOf(row));
       }
@@ -1617,8 +1643,9 @@ export class GruAwareness {
     // can carry two ids of the same already-woken-key incident — they
     // group onto one owner stop, never one per notification id.
     const byIncident = new Map<string, string[]>();
+    const afterFlush = this.passMailboxRows();
     for (const id of escalated) {
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, afterFlush);
       const key = row === null ? `\u0000id:${id}` : incidentKeyOf(row);
       const group = byIncident.get(key) ?? [];
       group.push(id);
@@ -1631,8 +1658,9 @@ export class GruAwareness {
     const mailboxIds = (this.activeWakeIds ?? []).filter((id) => id.startsWith(MAILBOX_KEY_PREFIX));
     // The deferral is an audit line about a row; without the row there is nothing to record.
     if (mailboxIds.length === 0 || !this.mailboxReadable('busy deferral record')) return;
+    const rows = this.passMailboxRows();
     for (const id of mailboxIds) {
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, rows);
       if (row !== null) this.recordDeferred({ id, incidentKey: row.kind, routing: row.routing, severity: row.severity }, reason, null);
     }
   }
@@ -1806,6 +1834,7 @@ export class GruAwareness {
       if (batch.deliveries !== undefined) {
         this.mailbox?.receiptCaptured(batch.deliveries, source, batch.id ?? `legacy-${batch.at}`, new Date(batch.at).toISOString());
       } else if (this.mailbox !== null) {
+        const rows = this.passMailboxRows(); // every read precedes the receipt write below
         deliveries = batch.ids.flatMap((id) => {
           const bare = id.startsWith(MAILBOX_KEY_PREFIX) ? id.slice(MAILBOX_KEY_PREFIX.length) : id;
           if (!id.startsWith(MAILBOX_KEY_PREFIX) && !bare.startsWith('mailbox:')) return [];
@@ -1814,7 +1843,7 @@ export class GruAwareness {
             if (batch.notificationIds?.includes(bare)) return [];
             throw new MailboxDeliveryRecoveryError(batch.id ?? 'legacy', bare);
           }
-          const row = this.mailbox!.getAttentionRow(bare);
+          const row = rows(bare);
           if (row === null) throw new MailboxDeliveryRecoveryError(batch.id ?? 'legacy', bare);
           return this.mailbox!.captureDelivery([row]);
         });
@@ -1908,6 +1937,7 @@ export class GruAwareness {
       const decision = parseOwnerDecisionKey(id);
       if (decision !== null) this.pendingWakeIds.delete(decision.notificationId);
     }
+    const rows = this.passMailboxRows(); // read only for a legacy key with no capture
     const keys = batch.ids.flatMap((id) => {
       // A decision delivery claims only its per-decision identity (#506).
       // Spending the card's incident key here would suppress a genuinely
@@ -1915,7 +1945,7 @@ export class GruAwareness {
       if (parseOwnerDecisionKey(id) !== null) return [];
       const capture = batch.deliveries?.find((delivery) => MAILBOX_KEY_PREFIX + delivery.deliveryKey === id);
       if (capture !== undefined) return [capture.deliveryKey];
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, rows);
       return row === null ? [] : [incidentKeyOf(row)];
     });
     this.wakePolicy.fired(batch.ids, Math.max(this.wakePolicy.snapshot().lastFiredAt ?? 0, batch.at), keys);
@@ -2124,6 +2154,7 @@ export class GruAwareness {
     offset: number,
     candidates: readonly { readonly id: string; readonly position: number }[],
     renderedIds: ReadonlySet<string>,
+    mailboxRows: MailboxRows,
     attemptedMailboxIds: ReadonlySet<string> = new Set(),
   ): number {
     let lastConsumed = -1;
@@ -2132,7 +2163,7 @@ export class GruAwareness {
         lastConsumed = candidate.position;
         continue;
       }
-      const row = this.attentionRow(candidate.id);
+      const row = this.attentionRow(candidate.id, mailboxRows);
       if (row === null || row.ackedAt !== null || row.resolvedAt !== null) {
         lastConsumed = candidate.position;
         continue;
@@ -2427,6 +2458,7 @@ export class GruAwareness {
    * immediately; the boot backlog flushes once). */
   private admitPath(
     candidate: WakeCandidate,
+    mailboxRows?: MailboxRows,
   ): { readonly action: 'skip' | 'deferred' } | { readonly action: 'admit'; readonly decision: WakeDecision } {
     // An unreceipted wake (issue #112) already delivered these IDs — a
     // replayed event must not open a duplicate turn while the receipt is
@@ -2437,8 +2469,8 @@ export class GruAwareness {
       });
       return { action: 'skip' };
     }
-    const current = this.attentionRow(candidate.id);
-    if (current !== null && !this.mailboxWakeEligible(candidate.id, current)) return { action: 'skip' };
+    const current = this.attentionRow(candidate.id, mailboxRows);
+    if (current !== null && !this.mailboxWakeEligible(candidate.id, current, mailboxRows)) return { action: 'skip' };
     const decision = this.wakePolicy.decide(candidate, this.now());
     if (decision.action === 'skip') {
       if (decision.reason === 'duplicate-incident') {
@@ -2446,7 +2478,7 @@ export class GruAwareness {
         // provider wall for the same subject is a NEW wake obligation
         // (its predecessor row was resolved to re-arm it). ID dedupe
         // still applies to the same open row.
-        const floorRow = this.attentionRow(candidate.id);
+        const floorRow = this.attentionRow(candidate.id, mailboxRows);
         if (floorRow !== null && isHardFloorRow(floorRow)) {
           return { action: 'admit', decision: { action: 'wake' } as WakeDecision };
         }
@@ -2463,7 +2495,7 @@ export class GruAwareness {
       });
       return { action: 'skip' };
     }
-    const row = this.attentionRow(candidate.id);
+    const row = this.attentionRow(candidate.id, mailboxRows);
     const covering = row !== null ? this.coverageFor(row) : null;
     if (covering !== null) {
       this.deferCoveredWake(row as NotificationRecord, covering);
@@ -2664,6 +2696,9 @@ export class GruAwareness {
     let cursor = 0;
     let changed = false;
     const known = new Set(this.wakePolicy.snapshot().woken);
+    // Every key every receipt ever named resolves against ONE mailbox read:
+    // a reconcile per key held boot for minutes on an old ledger.
+    const rows = this.passMailboxRows();
     for (;;) {
       const page = this.ledger.listEventsAfter(cursor, { kinds: ['gru.wake'], limit: 500 });
       for (const event of page) {
@@ -2677,15 +2712,15 @@ export class GruAwareness {
           // PURPOSE while it waits in pending — its receipt records the
           // failed turn, the retry still owes an autonomous attempt. A
           // debt WITHOUT a pending id is a recovered turn; claim normally.
-          if (this.wakeFailures.has(this.failureKey(id)) && this.pendingWakeIds.has(id)) return false;
-          const row = this.attentionRow(id);
+          if (this.wakeFailures.has(this.failureKey(id, rows)) && this.pendingWakeIds.has(id)) return false;
+          const row = this.attentionRow(id, rows);
           return row !== null && row.ackedAt === null && row.resolvedAt === null && !known.has(id);
         });
         if (missing.length === 0) continue;
         for (const id of missing) known.add(id);
         const keys = missing
           .filter((id) => parseOwnerDecisionKey(id) === null) // a decision claim never spends the card's incident key
-          .map((id) => this.attentionRow(id))
+          .map((id) => this.attentionRow(id, rows))
           .filter((row): row is NotificationRecord => row !== null)
           .map((row) => incidentKeyOf(row));
         this.wakePolicy.fired(missing, Math.max(this.wakePolicy.snapshot().lastFiredAt ?? 0, Date.parse(event.ts) || 0), keys);
@@ -2706,10 +2741,12 @@ export class GruAwareness {
     // Every step below can read the mailbox; take none of them on a partial read.
     if (!this.mailboxReadable('backlog seed')) return;
     let seeded = false;
+    // The two clean-up loops below write only in-memory wake state.
+    const rows = this.passMailboxRows();
     // Keep every still-open receipt (no 256-ID eviction), but discard
     // terminal IDs from pre-upgrade state or a missed close event.
     for (const id of this.wakePolicy.snapshot().woken) {
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, rows);
       if (row === null || row.ackedAt !== null || row.resolvedAt !== null) {
         this.wakePolicy.forget(id);
         seeded = true;
@@ -2718,7 +2755,7 @@ export class GruAwareness {
     const liveFailureKeys = new Set(this.mailbox?.snapshot().items.filter((item) => item.state !== 'resolved')
       .map((item) => FAILURE_BASIS_PREFIX + JSON.stringify([item.id, item.basis])) ?? []);
     for (const key of this.wakeFailures.keys()) {
-      const row = key.startsWith(FAILURE_BASIS_PREFIX) ? null : this.attentionRow(key);
+      const row = key.startsWith(FAILURE_BASIS_PREFIX) ? null : this.attentionRow(key, rows);
       if (key.startsWith(FAILURE_BASIS_PREFIX) ? !liveFailureKeys.has(key) : row === null || row.ackedAt !== null || row.resolvedAt !== null) {
         this.wakeFailures.delete(key);
         seeded = true;
@@ -2736,9 +2773,13 @@ export class GruAwareness {
       }
     }
     if (this.mailbox !== null) {
-      for (const row of this.mailbox.admissionRows(MAX_BACKLOG_SEED)) {
+      const admission = this.mailbox.admissionRows(MAX_BACKLOG_SEED);
+      // Admission writes in-memory state and `gru.wake-deferred` events only;
+      // the flush below, which can deliver, comes after the loop.
+      const admissionRows = this.passMailboxRows();
+      for (const row of admission) {
         const candidate = { id: this.rowKey(row), incidentKey: row.kind, routing: row.routing, severity: row.severity };
-        if (this.admitPath(candidate).action === 'admit') this.pendingWakeIds.add(this.rowKey(row));
+        if (this.admitPath(candidate, admissionRows).action === 'admit') this.pendingWakeIds.add(this.rowKey(row));
         else if (this.wakePolicy.gate(candidate) !== null) this.recordMailboxAdmissionDeferral(candidate);
       }
       if (seeded || this.pendingWakeIds.size !== before) this.persistWakeState();
@@ -2857,7 +2898,9 @@ export class GruAwareness {
    * it does not, arm the timer for the earliest allowed instant. */
   private flushPendingWakes(): void {
     if (this.disposed || this.activeWakeIds !== null || this.bootOwed) return;
-    if (!this.prunePending()) return;
+    // One read for the prune and the batch below; the sink call ends its use.
+    const rows = this.passMailboxRows();
+    if (!this.prunePending(rows)) return;
     if (this.pendingWakeIds.size === 0) return;
     if (this.now() < this.failedRetryAtMs) {
       const gate = this.wakePolicy.scheduleDecision(this.now());
@@ -2868,7 +2911,7 @@ export class GruAwareness {
     const decision = this.wakePolicy.scheduleDecision(this.now());
     if (decision.action === 'defer') {
       for (const id of this.pendingWakeIds) {
-        const row = this.attentionRow(id);
+        const row = this.attentionRow(id, rows);
         if (row !== null && id.startsWith(MAILBOX_KEY_PREFIX)) this.recordDeferred({ id, incidentKey: row.kind, routing: row.routing, severity: row.severity }, decision.reason, null, new Date(decision.retryAtMs).toISOString());
       }
       this.scheduleWake(decision.retryAtMs, decision.reason);
@@ -2881,7 +2924,7 @@ export class GruAwareness {
     // machine stops rather than behind sustained FYI/owner traffic. Pending
     // ids keep insertion order within a priority class (stable sort).
     const priority = (id: string): number =>
-      this.attentionRow(id)?.routing === 'action-required' || parseOwnerDecisionKey(id) !== null ? 0 : 1;
+      this.attentionRow(id, rows)?.routing === 'action-required' || parseOwnerDecisionKey(id) !== null ? 0 : 1;
     this.activeWakeIds = [...this.pendingWakeIds]
       .map((id, index) => ({ id, index, rank: priority(id) }))
       .sort((left, right) => left.rank - right.rank || left.index - right.index)
@@ -2908,19 +2951,19 @@ export class GruAwareness {
    * a row that cannot be read is not a closed row, so the pending set is
    * neither pruned nor released on it. The same holds until a held boot has
    * re-keyed legacy claims and replayed delivered receipts. */
-  private prunePending(): boolean {
+  private prunePending(rows: MailboxRows = this.passMailboxRows()): boolean {
     if (this.pendingWakeIds.size === 0) return true;
     if (this.bootOwed || !this.mailboxReadable('pending wakes')) return false;
     let changed = false;
     for (const id of this.pendingWakeIds) {
-      const row = this.attentionRow(id);
+      const row = this.attentionRow(id, rows);
       // (#506) A decision identity supersedes the card's bare creation/triage
       // identity. Leaving both pending would deliver (and claim) only one and
       // re-wake the other on the next interval.
       const supersededByDecision = row !== null && parseOwnerDecisionKey(id) === null &&
         row.routing === 'needs-owner' && row.decidedAt !== null;
       const openAndEligible =
-        !supersededByDecision && row !== null && row.ackedAt === null && row.resolvedAt === null && this.mailboxWakeEligible(id, row) &&
+        !supersededByDecision && row !== null && row.ackedAt === null && row.resolvedAt === null && this.mailboxWakeEligible(id, row, rows) &&
         this.wakePolicy.gate(this.wakeCandidate(id, row)) === null;
       if (openAndEligible && !this.wakePolicy.claimed(id)) continue;
       this.pendingWakeIds.delete(id);
