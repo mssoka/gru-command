@@ -1,4 +1,13 @@
 import { createHash } from 'node:crypto';
+import { evidenceReaders } from '../review-source.js';
+import {
+  checkPrBodyCiCount,
+  checkPrBodyCitedTests,
+  PR_EVIDENCE_CHECKS,
+  PR_EVIDENCE_OPT_OUT,
+  prBodyOptsOut,
+  rollupFromCiRecord,
+} from '../../review-inputs/pr-evidence.js';
 import type { SourceMovement } from './artifacts.js';
 import {
   FROZEN_CHANGED_FILES_MAX_BYTES,
@@ -35,6 +44,18 @@ export interface AdmissionPreflightOptions {
    * the sync probe is skipped and this outcome is merged into
    * head-binding — the remote lookup never blocks the event loop. */
   readonly precomputedRemoteMovement?: SourceMovement | null;
+  /** Issue #635: the pull request's description, read by the freeze's
+   * live head probe. When present, its explicit CI check-count claims are
+   * compared with the frozen green rollup (`pr-body-ci-count`) and every
+   * test it cites next to a quoted name is proven at the frozen head
+   * (`pr-body-cited-test`). A mismatch refuses before any lens and is never
+   * retryable: the body must be corrected. Absent: no PR body to check (a
+   * local pin, or a round with no pull request). */
+  readonly prBody?: string;
+  /** Issue #635: the head's legacy commit-status count, read by the caller
+   * only when the body's count claim exceeds the recorded check runs.
+   * Absent or null: unknown, and such a claim is noted, never refused. */
+  readonly prStatusCount?: number | null;
 }
 
 /**
@@ -420,6 +441,46 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
     } else if (bytes.length !== attachment.bytes || sha256(bytes) !== attachment.sha256) {
       fail(`evidence:${attachment.id}`, `frozen evidence ${attachment.frozenFile} no longer matches its frozen size/hash receipt`);
     } else pass(`evidence:${attachment.id}`);
+  }
+
+  // 7. PR-body evidence (issue #635): the description's claims that have a
+  //    recorded source of truth — the CI check count (the frozen green
+  //    rollup) and the cited tests (the frozen head's tree). Read-only and
+  //    bounded. A finding is never retryable (only an edited body changes
+  //    it) and its detail leads with the opt-out marker and the body line;
+  //    an operational git failure or the opt-out marker passes the check
+  //    with a "not checked" detail, never a refusal.
+  if (options?.prBody !== undefined) {
+    const { repoPath, targetSha } = review.manifest;
+    const note = (name: string, detail: string): void => {
+      checks.push({ name, ok: true, detail: sanitizeDetail(`not checked: ${detail}`) });
+    };
+    if (prBodyOptsOut(options.prBody)) {
+      for (const name of PR_EVIDENCE_CHECKS) note(name, `the PR body carries ${PR_EVIDENCE_OPT_OUT}`);
+    } else {
+      const refusal = (found: readonly { readonly detail: string }[]): string =>
+        `a false positive? add ${PR_EVIDENCE_OPT_OUT} to the PR body — ${found.map((finding) => finding.detail).join('; ')}`;
+      const count = checkPrBodyCiCount({
+        body: options.prBody,
+        rollup: rollupFromCiRecord(review.manifest.reviewEvidence?.ci ?? null, targetSha),
+        head: targetSha,
+        statuses: options.prStatusCount ?? null,
+      });
+      if (count.findings.length > 0) fail('pr-body-ci-count', refusal(count.findings));
+      else if (count.notes.length > 0) note('pr-body-ci-count', count.notes.join('; '));
+      else pass('pr-body-ci-count');
+      // Git reads share one time budget: past it, citations are noted.
+      const readers = evidenceReaders(repoPath, targetSha);
+      const cited = checkPrBodyCitedTests({
+        body: options.prBody,
+        readFile: readers.readFile,
+        findFiles: readers.findFiles,
+        head: targetSha,
+      });
+      if (cited.findings.length > 0) fail('pr-body-cited-test', refusal(cited.findings));
+      else if (cited.notes.length > 0) note('pr-body-cited-test', cited.notes.join('; '));
+      else pass('pr-body-cited-test');
+    }
   }
 
   return { checks, missing };

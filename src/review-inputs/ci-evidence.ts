@@ -58,6 +58,9 @@ export interface CiEvidenceRecord {
  * frozen spec/manifest without limit. The whole rendered block must also fit
  * the frozen spec bound supplied to `appendCiEvidence`. */
 const MAX_RENDERED_CHECKS = 50;
+/** The most check runs a frozen record keeps: a record holding this many
+ * may have been cut, so its length is not the rollup's true count. */
+export const CI_EVIDENCE_MAX_CHECKS = MAX_RENDERED_CHECKS;
 const MAX_RENDERED_FAILURES = 20;
 
 export const CI_GREEN_EVENT = 'github.ci-green';
