@@ -75,7 +75,9 @@ const scopeEvents = (ledger: LedgerApi, jobId: string) =>
 
 describe('the job_verify_scopes table (migration 43)', () => {
   const at = MIGRATIONS.findIndex((migration) => migration.name === 'job-verify-scopes');
-  const PREVIOUS = MIGRATIONS.slice(0, at);
+  /** The migrations a build without the table knows (all of them on a tree
+   * without the migration, so every case below fails there). */
+  const PREVIOUS = at === -1 ? MIGRATIONS : MIGRATIONS.slice(0, at);
 
   it('is migration 43, the last one, keyed by job and scope with the command last', () => {
     expect(MIGRATIONS[at]).toMatchObject({ id: 43, name: 'job-verify-scopes' });
