@@ -106,6 +106,13 @@ describe('gru role definition', () => {
     expect(routing).toContain('Lenses disagreeing with the briefing, or a briefing that keeps drawing findings, is not that case');
     const provenance = bullet('**Provenance.**', '## Onboarding heists');
     expect(provenance).toContain('a push-back dispatch omits the block');
+    // #641: where PRs run CI, the full-suite acceptance is CI on the delivered head, with no local full run on top.
+    const writing = bullet('**Writing briefings.**', '**Provenance.**');
+    expect(writing).toContain(
+      "Where the repository's PRs or MRs run CI, word the full-suite acceptance as CI green on the delivered head, " +
+        'and do not require a local full-suite run.',
+    );
+    expect(writing).toContain("Where they run none, ask for the repository's declared full verification scope.");
   });
 
   it('the chief owns a red default branch: fix heist from the current head, the repository hold is a restriction (#446)', () => {

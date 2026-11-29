@@ -31,6 +31,11 @@ Gap shapes:
 - Never assert what you did not verify; drop a finding you cannot ground. Say
   what you actually checked and how far you looked.
 - Do not claim a check ran without its recorded command evidence.
+- A recorded CI result bound to the exact reviewed head counts as executed
+  evidence for the suite it ran: its check names, conclusions, run link and head
+  SHA are the record. When exact-head CI is the declared full-suite gate, the
+  absence of a local full-suite run is not a gap. CI for a different head is
+  still a gap, and a red or missing result is never a pass.
 
 ## Sequence
 

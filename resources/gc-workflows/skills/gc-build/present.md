@@ -6,10 +6,21 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
 
 1. Confirm every acceptance/task/edge case is implemented, independently reviewed
    and verified. Run applicable affected regressions and repository lint,
-   typecheck, build and full checks. Capture exact commands, exit codes, outcomes
-   and full canonical tested commit. If the head changes, affected checks and
-   independent review must cover the new final head. Never claim an old-head
-   result covers newly edited executable bytes.
+   typecheck and build as local checks. Capture exact commands, exit codes,
+   outcomes and full canonical tested commit. For the full check, when
+   publication is authorized, first publish the final head on its PR or MR
+   (step 2) so the code host can run its checks. Then:
+   - When the code host reports CI checks for the PR or MR head, the CI result on
+     the exact final head is the full check. Wait for it, and record the check
+     names, their conclusions, the run link and the head SHA as the evidence. Do
+     not also require a local full-suite run.
+   - When the code host reports no CI for the head, run the repository's full
+     checks (its declared full verification scope, where it has one).
+
+   A red CI result, or a missing one for this head, is never evidence of a pass,
+   and an old head's CI never covers a new head. If the head changes, affected
+   checks and independent review must cover the new final head. Never claim an
+   old-head result covers newly edited executable bytes.
 2. Prepare one focused ordinary non-draft PR when publication is authorized.
    Include purpose, scope, requirements traceability, exact reviewed/tested head,
    review receipts/dispositions, verification and honest residual limitations.

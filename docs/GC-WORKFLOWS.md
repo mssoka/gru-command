@@ -67,6 +67,12 @@ this is routing compatibility, not an external BMAD dependency.
   all four; a risk raised during review adds its lenses on the same head),
   reasoned fixes, verification and ordinary PR handoff.
 - Planning and review helper entrypoints are also independently resolvable.
+- Since `gru-command-workflows@6`, the hand-off (`skills/gc-build/present.md`)
+  takes the CI result on the exact final head as the full check wherever the code
+  host reports CI checks for the PR or MR head, with no local full-suite run on
+  top; with no CI, the repository's full checks still run locally. The
+  verification lens and the claims check accept that recorded CI result as
+  evidence for the suite it ran (#641).
 - Since `gru-command-workflows@5`, `skills/gc-build/review.md` sends a failed
   blind report that was delivered or dismissed to the coverage release
   (`POST /api/dispatch/jobs/<job>/blind-coverage/release`, #513, documented in
