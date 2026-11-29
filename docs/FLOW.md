@@ -985,6 +985,38 @@ the judgment; the dispatch surface is the mechanical hand.
   does not wake either (issue #243): with the autopilot enforced the code
   already handled the rows the event raised, and LLM Silas wakes only when
   rows remain that need judgment.
+- **The autopilot runs first, on by default** (issue #243; owner ruling
+  2026-11-29). The pass at the top of every trigger runs rule families in
+  code (`src/dispatch/silas-autopilot.ts`) over the same digest. Seven ship
+  on: the fix directive and re-brief rungs, PR conflict integration,
+  delivered-PR registration, the review trigger, the clean-abort re-arm and
+  the release of finished lanes (`sweep-ack`). Escalation stays Silas's. The
+  wake digest is computed after the pass, so a row the code handled costs no
+  model turn. It ships ON and enforcing, as an opt-out: `[silas.autopilot]
+  enabled = false` turns all of it off, and a family can be set to `"off"` or
+  `"dry-run"` under `[silas.autopilot.rules]` (an explicit value always
+  wins, and a per-family entry beats `default_mode`). The eighth family,
+  `verification-repair`, **ships off**: the digest raises a row for every
+  failed verification run, runs that fail on purpose included, and nothing on
+  the row says which is which, so each `verificationFailures` row stays with
+  Silas. Only its own entry changes that, not `default_mode`. The autopilot
+  runs in Silas's pass, so `[silas] enabled = false` stops it too.
+  **Existing installs:**
+  `install.sh --update` never rewrites `config.toml`, and generated configs
+  carry `enabled = false` and `default_mode = "dry-run"` explicitly; to opt
+  in after an update, set `enabled = true` and `default_mode = "enforce"` in
+  `[silas.autopilot]`. A file with no such table, or without one of those
+  keys, takes the new default for it.
+  Because a pass runs on every trigger, a family does not repeat on every
+  pass work that did not finish. A paused release waits for its FOR YOU card
+  (it is planned again once that card is answered). A call that threw, a
+  review that was deferred (a busy branch, or an unavailable gate) and a fix
+  directive, verification repair or re-brief that ended `failed` wait for
+  news from the job or an hour, the disk budget's rule (thrown and deferred
+  calls are held in memory, so a restart tries them once more).
+  `pr-conflict-rebase` keeps its own cutoff of two failed requests per head.
+  One pass makes at most three enforced releases (the disk budget's
+  `MAX_RELEASES_PER_PASS`), because each asks origin on the event loop.
 - **The GitHub signal poll (POLL-ONLY; owner ruling 2026-09-23)** rides
   the same driver on its own faster interval (`[silas] poll_interval_ms`,
   default 60 s; 0 disables) and needs no model turn: every tracked job
