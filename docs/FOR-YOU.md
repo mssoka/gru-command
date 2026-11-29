@@ -38,10 +38,11 @@ Every question card states:
 
 **No automatic do-nothing default.** When inaction really changes nothing,
 say so deliberately with `OWNER_NOTHING_DEFAULT` ("If you do nothing,
-nothing changes and this request stays open until it is answered or
-withdrawn."). When inaction has a specific consequence, state that one
-instead: GC asks again in 30 days, the sweep stays paused, the disk keeps
-filling, the job stays parked.
+nothing changes and this request stays open until it is answered. A
+question that no longer needs an answer is withdrawn by the sender.").
+When inaction has a specific consequence, state that one instead: GC asks
+again in 30 days, the sweep stays paused, the disk keeps filling, the job
+stays parked.
 
 **No silent missing recommendation.** A producer with no preference writes
 the explicit form, which the card renders without the "Gru recommends:"
@@ -55,6 +56,53 @@ one).
 
 `ifNothing` is **required on write and optional on read**: a row written
 before this standard renders its choices with no invented do-nothing line.
+
+## Withdrawal: taking back a question that no longer needs an answer
+
+A question can stop needing an answer before the owner gets to it: the
+condition healed, the proposal went stale, the work it asked about ended.
+The sender then withdraws the card — it is **not** a decision, **not** a
+claim that the underlying condition was resolved, and **never** a deletion.
+The card keeps its question, its evidence, its decision and its ack history;
+it only leaves the tray.
+
+`POST /api/notifications/{id}/withdraw` with `{ "by": "<producer>",
+"reason": "<non-blank>" }` records the withdrawal and answers the updated
+row. The rules the ledger enforces:
+
+- **Only the card's producer may withdraw it.** The kind names the producer:
+  `gru.*` → `gru`, `vector.*` → `vector`, `onboarding.*` → `onboarding`,
+  `intake.*` → `intake`, `lessons.*` → `lessons`, `silas.*` → `silas`;
+  `owner-approval.*`, `worktree*`, `disk.*`, `supervision.*`,
+  `job-stop-unproven*`, `port-squat`, `roll-port-squat` and
+  `perkins-app-bundle-missing` → `gc`; `decisions.*` → `gru`. An unknown
+  kind has no producer and is refused.
+- **Only an open, undecided card.** A card with a recorded decision is
+  follow-through debt: it is carried out and resolved through
+  `POST /api/notifications/{id}/disposition`, never withdrawn. An already
+  resolved or withdrawn card is refused; an identical replay of the same
+  withdrawal answers the row again and writes nothing.
+- **An owner-only stop is never withdrawn** by this route (or any other).
+  A stop — an unproven producer stop, an owner-transferred recovery stop or
+  an unconfirmed restart cleanup — belongs to the owner, so the refusal is
+  the typed `owner_only_stop`.
+- **Nothing is deleted.** The row keeps `withdrawn_at`, `withdrawn_by`, the
+  reason in `resolution_detail`, and exactly one `notification.resolved`
+  event carrying `withdrawn: true`. `resolvedBy` reads `withdrawn`; the
+  owner's ack, if one was recorded, stays as it was.
+- **It ends the FOR YOU obligation.** The withdrawn card leaves the tray and
+  no longer counts as an owner row, exactly as a resolved card does, without
+  claiming the condition itself was resolved. The reason is the card's
+  `Result:` line (an evidence reader), not new owner-facing question text,
+  so it is not re-judged by the language boundary.
+- **Malformed input is loud.** A blank `by` or `reason` is `400`; an unknown
+  id is `404`; every rule above is a typed `409 decision_refused` code
+  (`not_owner_decision`, `owner_only_stop`, `not_withdrawable`, `not_poster`,
+  `decision_recorded`, `not_open`).
+
+The default do-nothing line states the same promise the service now keeps:
+an unanswered question stays open, and the sender withdraws it when it no
+longer needs an answer.
 
 **The pick is stated, never inferred.** A recommendation such as "choose
 the first option" makes the owner count buttons, so a producer whose

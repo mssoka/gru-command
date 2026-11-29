@@ -706,7 +706,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           json(res, 201, row);
           return;
         }
-        if (req.method === 'POST' && path.startsWith('/api/notifications/') && (path.endsWith('/shown') || path.endsWith('/ack') || path.endsWith('/disposition') || path.endsWith('/decision-options') || path.endsWith('/decision'))) {
+        if (req.method === 'POST' && path.startsWith('/api/notifications/') && (path.endsWith('/shown') || path.endsWith('/ack') || path.endsWith('/disposition') || path.endsWith('/decision-options') || path.endsWith('/decision') || path.endsWith('/withdraw'))) {
           if (!authed(req, res)) return;
           const suffix = path.endsWith('/shown')
             ? '/shown'
@@ -714,9 +714,11 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               ? '/disposition'
               : path.endsWith('/decision-options')
                 ? '/decision-options'
-                : path.endsWith('/decision')
-                  ? '/decision'
-                  : '/ack';
+                : path.endsWith('/withdraw')
+                  ? '/withdraw'
+                  : path.endsWith('/decision')
+                    ? '/decision'
+                    : '/ack';
           const id = decodeURIComponent(path.slice('/api/notifications/'.length, -suffix.length));
           const body = (await readBody(req)) as Record<string, unknown>;
           if (suffix === '/decision') {
@@ -779,6 +781,31 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               }
               throw error;
             }
+            return;
+          }
+          if (suffix === '/withdraw') {
+            // The card's producer takes back a question that no longer needs
+            // an answer. `by` must name the producer the card's kind carries
+            // (the shared bearer proves a paired caller, never an actor); the
+            // ledger enforces the whole rule set — an undecided, open, non-stop
+            // card only, and an identical replay writes nothing. A blank
+            // reason is a malformed request, never a silent withdrawal.
+            const by = strField(body, 'by').trim();
+            const reason = strField(body, 'reason').trim();
+            if (by === '' || reason === '') {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal by and reason must be non-empty' });
+              return;
+            }
+            if (by.length > 200 || reason.length > 4_000) {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal by is at most 200 and reason at most 4000 characters' });
+              return;
+            }
+            const row = notifications.withdraw(id, by, reason, { credential: 'shared-bearer', declaredActor: by });
+            if (row === null) {
+              json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
+              return;
+            }
+            json(res, 200, row);
             return;
           }
           if (suffix === '/shown') {

@@ -46,10 +46,12 @@ export const OWNER_BANNED_TERMS = [
  * automatic default: a producer uses this constant deliberately when it is
  * the truth, and writes its own line when the owner's inaction has a
  * different, specific consequence (GC asks again later, the proposal
- * expires, the sweep stays paused).
+ * expires, the sweep stays paused). A question that stops needing an answer
+ * is withdrawn by the sender (docs/FOR-YOU.md), which is what the second
+ * sentence states.
  */
 export const OWNER_NOTHING_DEFAULT =
-  'If you do nothing, nothing changes and this request stays open until it is answered or withdrawn.';
+  'If you do nothing, nothing changes and this request stays open until it is answered. A question that no longer needs an answer is withdrawn by the sender.';
 
 /**
  * A decision the producer genuinely has no preference on still has to say

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
+import { BoardEngine } from '../src/board/engine.js';
 import { BlankProvenanceCredentialError, LedgerApi, NotificationDecisionRefusal } from '../src/ledger/api.js';
 import { ownerDecisionFixture } from './helpers/owner-decision-fixture.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -1098,5 +1099,227 @@ describe('legacy owner-attention reconciliation', () => {
     const report = reconcileLegacyOwnerAttention({ ledger: rig.api });
     expect(report.examined).toBe(0);
     expect(rig.api.getNotification('already-acked')).toMatchObject({ routing: 'needs-owner', ackedBy: 'operator', resolvedAt: null });
+  });
+});
+
+/**
+ * A withdrawal is a decision that no longer needs to be made: the card's
+ * producer records it, with a reason, while the card is still undecided.
+ * It is never a decision, never a resolution of the underlying condition and
+ * never a deletion — and an owner-only stop is never withdrawn at all.
+ */
+describe('withdrawing a FOR YOU card that no longer needs the owner', () => {
+  const codeOf = (fn: () => unknown): string => {
+    try {
+      fn();
+    } catch (error) {
+      if (error instanceof NotificationDecisionRefusal) return error.code;
+      throw error;
+    }
+    return 'no-error';
+  };
+  const withdrawalEvents = (api: LedgerApi, id: string) =>
+    api.listEventsAfter(0, { kinds: ['notification.resolved'] })
+      .filter((event) => {
+        const payload = event.payload as { id?: string; withdrawn?: boolean };
+        return payload.id === id && payload.withdrawn === true;
+      });
+  const postDecisionCard = (rig: ReturnType<typeof boot>, overrides: Record<string, unknown> = {}) =>
+    rig.center.post({
+      kind: 'gru.owner-escalation',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Approve the slim contract?',
+      detail: 'evidence',
+      decision: decision(),
+      ...overrides,
+    });
+
+  it('withdraws an undecided card its producer owns: it leaves the tray, the row records actor/time/reason, one event', () => {
+    const rig = boot();
+    const row = postDecisionCard(rig);
+    expect(rig.api.countPendingNeedsOwner()).toBe(1);
+    const reason = 'The checks are passing again, so this question no longer needs an answer.';
+    const withdrawn = rig.center.withdraw(row.id, 'gru', reason, INTERNAL);
+    expect(withdrawn).toMatchObject({
+      id: row.id,
+      resolvedBy: 'withdrawn',
+      resolutionDetail: reason,
+      withdrawnBy: 'gru',
+      decidedAt: null,
+      // The question was asked and stays readable: nothing is deleted.
+      title: 'Approve the slim contract?',
+      detail: 'evidence',
+      decision: { question: 'Approve the slim contract?' },
+    });
+    expect(withdrawn?.resolvedAt).not.toBeNull();
+    expect(withdrawn?.withdrawnAt).toBe(withdrawn?.resolvedAt);
+    expect(rig.api.countPendingNeedsOwner()).toBe(0);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' })).toEqual([]);
+    const events = withdrawalEvents(rig.api, row.id);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toMatchObject({
+      id: row.id,
+      by: 'gru',
+      detail: reason,
+      withdrawn: true,
+      credential: 'internal',
+      declaredActor: null,
+    });
+  });
+
+  it('withdraws an undecided card after it was shown and acked, keeping both receipts', () => {
+    const rig = boot();
+    const row = rig.center.post({
+      kind: 'port-squat',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Another program is using the port Gru Command needs',
+      detail: 'port 7665 is held',
+    });
+    rig.center.markShown(row.id, 'web');
+    rig.center.ack(row.id, 'web');
+    expect(rig.api.getNotification(row.id)).toMatchObject({ shownAt: expect.any(String), ackedAt: expect.any(String) });
+    const withdrawn = rig.center.withdraw(row.id, 'gc', 'The port is free again.', INTERNAL);
+    expect(withdrawn).toMatchObject({
+      shownAt: expect.any(String),
+      ackedAt: expect.any(String),
+      resolvedBy: 'withdrawn',
+      withdrawnBy: 'gc',
+      resolutionDetail: 'The port is free again.',
+    });
+    expect(rig.api.countPendingNeedsOwner()).toBe(0);
+    expect(withdrawalEvents(rig.api, row.id)).toHaveLength(1);
+  });
+
+  it('a recorded owner decision is follow-through debt, never withdrawn', () => {
+    const rig = boot();
+    const id = postDecisionCard(rig).id;
+    rig.center.decide(id, 'approve', 'web');
+    expect(codeOf(() => rig.center.withdraw(id, 'gru', 'stale', INTERNAL))).toBe('decision_recorded');
+    expect(rig.api.getNotification(id)).toMatchObject({ resolvedAt: null, withdrawnAt: null, decidedOption: 'approve' });
+    expect(withdrawalEvents(rig.api, id)).toEqual([]);
+    // The follow-through path is unchanged.
+    expect(rig.api.resolveOwnerDecision(id, 'Executed the approved work', INTERNAL)).toMatchObject({
+      resolvedBy: 'gru',
+      resolutionDetail: 'Executed the approved work',
+    });
+    expect(codeOf(() => rig.center.withdraw(id, 'gru', 'stale', INTERNAL))).toBe('decision_recorded');
+  });
+
+  it("another producer's card is refused", () => {
+    const rig = boot();
+    const raised = rig.center.post({
+      kind: 'vector.raid-proposal',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Start a raid on the billing module?',
+      detail: 'target evidence',
+      decision: decision(),
+    });
+    for (const by of ['gru', 'gc', 'onboarding']) {
+      expect(codeOf(() => rig.center.withdraw(raised.id, by, 'not mine', INTERNAL)), by).toBe('not_poster');
+    }
+    expect(rig.api.getNotification(raised.id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+    expect(withdrawalEvents(rig.api, raised.id)).toEqual([]);
+    // The producer that posted it may.
+    expect(rig.center.withdraw(raised.id, 'vector', 'The target changed before a decision.', INTERNAL))
+      .toMatchObject({ withdrawnBy: 'vector' });
+  });
+
+  it('an owner-only stop is never withdrawn by an agent', () => {
+    const rig = boot();
+    const jobStop = rig.center.post({
+      kind: 'job-stop-unproven:job-1',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'A stopped job could not be proven stopped',
+      detail: 'residue evidence',
+    });
+    expect(codeOf(() => rig.center.withdraw(jobStop.id, 'gc', 'nothing runs now', INTERNAL))).toBe('owner_only_stop');
+    expect(rig.api.getNotification(jobStop.id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+    expect(withdrawalEvents(rig.api, jobStop.id)).toEqual([]);
+    const stops: readonly (readonly [string, string, boolean])[] = [
+      ['silas.recovery-owner-transfer.directive.req-1.1', 'silas', false],
+      ['owner-approval.recovery-owner-stop', 'gc', true],
+      ['supervision.restart-cleanup-unconfirmed', 'gc', false],
+    ];
+    for (const [kind, by, typed] of stops) {
+      const row = rig.center.post({
+        kind,
+        routing: 'needs-owner',
+        severity: 'error',
+        title: 'The owner must settle this stop',
+        detail: 'evidence',
+        ...(typed ? { decision: decision() } : {}),
+      });
+      expect(codeOf(() => rig.center.withdraw(row.id, by, 'healed', INTERNAL)), kind).toBe('owner_only_stop');
+      expect(rig.api.getNotification(row.id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+    }
+  });
+
+  it('a withdrawn card no longer raises an owner row; a still-undecided card still does', () => {
+    const rig = boot();
+    const withdrawn = rig.center.post({
+      kind: 'port-squat',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Another program is using the port Gru Command needs',
+      detail: 'port 7665 is held',
+    });
+    const open = rig.center.post({
+      kind: 'roll-port-squat',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Update refused: another program is using the port',
+      detail: 'port 7665 is held',
+    });
+    expect(rig.api.countPendingNeedsOwner()).toBe(2);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' }).map((row) => row.id).sort())
+      .toEqual([withdrawn.id, open.id].sort());
+    rig.center.withdraw(withdrawn.id, 'gc', 'The port is free again.', INTERNAL);
+    expect(rig.api.countPendingNeedsOwner()).toBe(1);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' }).map((row) => row.id))
+      .toEqual([open.id]);
+    // The board's FOR YOU count rides the same live rows; the read surface
+    // carries the withdrawal marker and the reason, so a reader sees that the
+    // question was asked, that it was withdrawn, and why.
+    const snapshot = new BoardEngine({ ledger: rig.api, bus: rig.bus }).snapshot();
+    expect(snapshot.unackedNeedsOwner).toBe(1);
+    expect(snapshot.notifications.find((row) => row.id === withdrawn.id)).toMatchObject({
+      withdrawnBy: 'gc',
+      withdrawnAt: expect.any(String),
+      resolutionDetail: 'The port is free again.',
+    });
+    expect(snapshot.notifications.find((row) => row.id === open.id)).toMatchObject({ withdrawnAt: null, withdrawnBy: null });
+  });
+
+  it('refuses non-owner rows and unknown producers, and treats malformed or repeated withdrawals as typed', () => {
+    const rig = boot();
+    expect(rig.center.withdraw('missing', 'gru', 'no such card', INTERNAL)).toBeNull();
+    const machine = rig.center.post({ kind: 'supervision.breaker', routing: 'action-required', severity: 'error', title: 'Breaker' });
+    expect(codeOf(() => rig.center.withdraw(machine.id, 'gc', 'healed', INTERNAL))).toBe('not_owner_decision');
+    rig.api.recordNotification({
+      id: 'unknown-producer',
+      kind: 'custom.notice',
+      routing: 'needs-owner',
+      severity: 'info',
+      title: 'A notice with no known producer',
+    });
+    expect(codeOf(() => rig.center.withdraw('unknown-producer', 'gc', 'healed', INTERNAL))).toBe('not_withdrawable');
+
+    const id = postDecisionCard(rig).id;
+    expect(() => rig.center.withdraw(id, '   ', 'healed', INTERNAL)).toThrow(/by must be non-empty/u);
+    expect(() => rig.center.withdraw(id, 'gru', '   ', INTERNAL)).toThrow(/reason must be non-empty/u);
+    expect(rig.api.getNotification(id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+    const reason = 'The condition healed.';
+    expect(rig.center.withdraw(id, 'gru', reason, INTERNAL)).toMatchObject({ withdrawnAt: expect.any(String) });
+    // The same withdrawal is an idempotent replay: one event, no rewrite.
+    expect(rig.center.withdraw(id, 'gru', reason, INTERNAL)).toMatchObject({ withdrawnAt: expect.any(String) });
+    expect(withdrawalEvents(rig.api, id)).toHaveLength(1);
+    // A different reason is refused; it never overwrites the recorded one.
+    expect(codeOf(() => rig.center.withdraw(id, 'gru', 'a different reason', INTERNAL))).toBe('not_open');
+    expect(rig.api.getNotification(id)?.resolutionDetail).toBe(reason);
+    expect(withdrawalEvents(rig.api, id)).toHaveLength(1);
   });
 });

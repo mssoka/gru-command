@@ -616,6 +616,62 @@ describe('board server — HTTP API', () => {
     ]);
   });
 
+  it('withdraws an undecided owner card its producer owns, and refuses the malformed or ineligible cases by type', async () => {
+    const isolated = await boot('withdraw-token');
+    try {
+      const path = '/api/notifications/needs-owner';
+      const decision = ownerMergeDecision();
+      const created = await postJson(isolated.port, path, 'withdraw-token', {
+        title: 'Retract the merge question?', detail: 'evidence', decision,
+      });
+      const id = (created.body as { id: string }).id;
+      // The route is authenticated, and a malformed body never reaches the ledger.
+      expect((await postJson(isolated.port, `/api/notifications/${id}/withdraw`, null, { by: 'gru', reason: 'x' })).status).toBe(401);
+      for (const body of [{}, { by: 'gru' }, { reason: 'x' }, { by: '  ', reason: 'x' }, { by: 'gru', reason: '  ' }, { by: 5, reason: 'x' }]) {
+        expect(
+          await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', body),
+          JSON.stringify(body),
+        ).toMatchObject({ status: 400, body: { error: 'bad_request' } });
+      }
+      // Another producer cannot withdraw it.
+      expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gc', reason: 'not mine' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_poster' } });
+      expect(isolated.api.getNotification(id)).toMatchObject({ resolvedAt: null, withdrawnAt: null });
+      // Unknown id is 404; the producer's own withdrawal answers the updated row.
+      expect((await postJson(isolated.port, '/api/notifications/does-not-exist/withdraw', 'withdraw-token', { by: 'gru', reason: 'x' })).status).toBe(404);
+      const reason = 'The merge no longer needs your answer.';
+      const withdrawn = await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason });
+      expect(withdrawn).toMatchObject({
+        status: 200,
+        body: {
+          id,
+          resolvedBy: 'withdrawn',
+          withdrawnBy: 'gru',
+          resolutionDetail: reason,
+          decision: { question: 'Approve the external merge?' },
+        },
+      });
+      expect(isolated.api.listEventsAfter(0, { kinds: ['notification.resolved'] }).filter((event) => {
+        const payload = event.payload as { id?: string; withdrawn?: boolean };
+        return payload.id === id && payload.withdrawn === true;
+      })).toMatchObject([{
+        payload: { by: 'gru', detail: reason, withdrawn: true, credential: 'shared-bearer', declaredActor: 'gru' },
+      }]);
+      // A decided card is follow-through debt, never a withdrawal.
+      const second = await postJson(isolated.port, path, 'withdraw-token', {
+        title: 'Another merge question?', detail: 'evidence', decision,
+      });
+      const secondId = (second.body as { id: string }).id;
+      await postJson(isolated.port, `/api/notifications/${secondId}/decision`, 'withdraw-token', {
+        optionId: 'approve', by: 'web', expectedDecision: decision,
+      });
+      expect(await postJson(isolated.port, `/api/notifications/${secondId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('needs-owner escalation retries with the same idempotency key yield one row; distinct escalations stay distinct (#100)', async () => {
     const { api, port } = harness;
     const path = '/api/notifications/needs-owner';

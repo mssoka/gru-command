@@ -235,7 +235,12 @@ nothing (issue #570): required when a card is written, optional when read so
 a pre-upgrade row still renders. No new column: the standard lives inside
 the existing decision body ([FOR-YOU.md](./FOR-YOU.md)).
 `shown_at`/`shown_by` are display receipts (one per surface, idempotent);
-`acked_at`/`acked_by` is the feed/notice clearance. Every mutation appends
+`acked_at`/`acked_by` is the feed/notice clearance. `withdrawn_at`/
+`withdrawn_by` (migration 40) mark a card its producer withdrew before the
+owner decided — the question no longer needed an answer; `resolved_at`
+closes it, `resolved_by` reads `withdrawn`, and `resolution_detail` carries
+the producer's reason, so the question, its decision and its ack history
+stay readable. Every mutation appends
 a `notification.created` / `notification.shown` / `notification.acked` /
 `notification.decision` / `notification.resolved` event and publishes on
 the bus — the board pushes, machine-attention rows wake Gru, owner rows

@@ -7,7 +7,7 @@
  * the pre-change base and watch each named assertion fail as an ASSERTION —
  * never as an import or collection error.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import { LedgerApi, type NotificationRecord } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import type { NotificationDecision } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
+import { OWNER_NOTHING_DEFAULT } from '../src/notifications/owner-language.js';
 import { ownerNoticeGuidance } from '../web/src/lib/owner-band.js';
 
 const cleanupDirs: string[] = [];
@@ -112,4 +113,20 @@ describe('FOR YOU plain language — the owner-card write boundary (#570)', () =
     expect(port?.ifNothing).toContain('If you do nothing');
     expect(port?.howTo).toContain('Stop the program named in Details');
   });
+
+  it('the do-nothing line and FOR YOU.md describe the withdrawal the service actually has', () => {
+    // The owner is told a question can be withdrawn instead of answered; the
+    // standard must name the route, who may use it, and the line that means
+    // "nothing happens if you do nothing" must say the same thing.
+    const doc = readFileSync(join(import.meta.dirname, '..', 'docs', 'FOR-YOU.md'), 'utf-8').replace(/\s+/gu, ' ');
+    expect(OWNER_NOTHING_DEFAULT).toContain('withdrawn by the sender');
+    expect(doc).toContain(OWNER_NOTHING_DEFAULT);
+    expect(doc).toContain('POST /api/notifications/{id}/withdraw');
+    expect(doc).toContain("Only the card's producer may withdraw it.");
+    expect(doc).toContain('An owner-only stop is never withdrawn');
+    for (const code of ['not_owner_decision', 'owner_only_stop', 'not_withdrawable', 'not_poster', 'decision_recorded', 'not_open']) {
+      expect(doc, code).toContain(code);
+    }
+  });
+
 });

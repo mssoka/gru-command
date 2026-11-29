@@ -278,7 +278,14 @@ use this role and the owner's direct messages for authority:
   final merge, restart or other owner-reserved act — or confirm the
   recorded outcome is true, then resolve the row. Producer proposal cards
   (Vector, onboarding, GC reclaims/discards) carry out their own choice;
-  verify them, never repeat the operation. Without an `idempotencyKey` every valid
+  verify them, never repeat the operation. If YOUR question stops needing an
+  answer before the owner decides (the condition healed, the proposal went
+  stale), withdraw your own card with
+  `POST /api/notifications/:id/withdraw` `{ "by": "gru", "reason": "…" }`
+  — it leaves FOR YOU with its history intact and claims nothing about the
+  underlying condition. Never use withdrawal to hide a question the owner
+  still needs to answer, on a card with a recorded decision, on another
+  producer's card, or on an owner-only stop; those are refused. Without an `idempotencyKey` every valid
   request is its own row; with one the key names ONE escalation — retry an
   uncertain outcome with the SAME key (same title/detail/decision returns the
   existing row, no second bell; a changed one under the same key is refused

@@ -226,6 +226,10 @@ export interface NotificationView {
   readonly decidedAt: string | null;
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
+  /** Set when the card's producer withdrew a question that no longer needs
+   * an answer; `resolutionDetail` then carries the reason. */
+  readonly withdrawnAt: string | null;
+  readonly withdrawnBy: string | null;
 }
 
 /** Silas ops health (board UX v4, issue #163): the newest wake (sweep or
@@ -1393,6 +1397,8 @@ export class BoardEngine {
         decidedAt: row.decidedAt,
         decidedBy: row.decidedBy,
         decidedOption: row.decidedOption,
+        withdrawnAt: row.withdrawnAt,
+        withdrawnBy: row.withdrawnBy,
       }));
   }
 

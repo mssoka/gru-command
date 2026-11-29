@@ -69,6 +69,7 @@ import {
   type NotificationDecisionOption,
 } from './notification-decision.js';
 import { assertOwnerCardLanguage } from '../notifications/owner-language.js';
+import { withdrawalVerdict } from '../notifications/withdrawal.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -742,6 +743,12 @@ export interface NotificationRecord {
   readonly decidedAt: string | null;
   readonly decidedBy: string | null;
   readonly decidedOption: string | null;
+  /** Set when the card's producer withdrew a question that no longer needs
+   * an answer (never a decision, never a deletion). `resolvedBy` then reads
+   * `withdrawn`, `resolutionDetail` carries the reason, and the question,
+   * decision and ack history stay exactly as they were. Null otherwise. */
+  readonly withdrawnAt: string | null;
+  readonly withdrawnBy: string | null;
 }
 
 /** Marker for not-found failures the HTTP surface maps to 404 (typed —
@@ -802,7 +809,9 @@ export type NotificationDecisionRefusalCode =
   | 'not_discussion'
   | 'decision_present'
   | 'legacy_closed'
-  | 'not_withdrawable';
+  | 'not_withdrawable'
+  | 'not_poster'
+  | 'owner_only_stop';
 
 export class NotificationDecisionRefusal extends Error {
   constructor(
@@ -6498,6 +6507,75 @@ export class LedgerApi {
       this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
       this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
       return this.getNotification(id);
+    });
+  }
+
+  /**
+   * Withdraw an open FOR YOU card whose question no longer needs an answer:
+   * the card's producer records that the decision no longer needs to be
+   * made, with a reason. This is not a decision, not a resolution of the
+   * underlying condition and never a deletion:
+   *
+   *   - only the card's producer may withdraw it (see
+   *     src/notifications/withdrawal.ts);
+   *   - a recorded owner decision is follow-through debt and is refused;
+   *   - an owner-only stop is the owner's to settle and is refused;
+   *   - an already resolved/withdrawn card is refused, except an identical
+   *     replay of the same withdrawal (idempotent, no second event).
+   *
+   * The row keeps its question, decision, ack history and detail; it gains
+   * `withdrawn_at`/`withdrawn_by`, `resolution_detail` carries the reason,
+   * `resolved_at/by` close it, and exactly one `notification.resolved` event
+   * records the withdrawal. Returns null only for an unknown id.
+   */
+  withdrawNotification(
+    id: string,
+    by: string,
+    reason: string,
+    provenance: NotificationProvenance = { credential: 'internal', declaredActor: null },
+  ): NotificationRecord | null {
+    const actor = by.trim();
+    const detail = reason.trim();
+    if (actor === '') throw new Error('withdrawal by must be non-empty');
+    if (detail === '') throw new Error('withdrawal reason must be non-empty');
+    if (provenance.credential.trim() === '') throw new BlankProvenanceCredentialError('owner-card withdrawal');
+    return this.transaction(() => {
+      const current = this.getNotification(id);
+      if (current === null) return null;
+      const verdict = withdrawalVerdict(id, current, actor, detail);
+      if (verdict.kind === 'refused') throw new NotificationDecisionRefusal(verdict.code, verdict.message);
+      if (verdict.kind === 'replay') return current;
+      const at = nowIso();
+      const changed = this.db
+        .prepare(
+          'UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ?, withdrawn_at = ?, withdrawn_by = ? WHERE id = ? AND resolved_at IS NULL',
+        )
+        .run(at, 'withdrawn', detail, at, actor, id);
+      if (changed.changes !== 1) {
+        // A racing writer closed it between the read and this write. Re-read
+        // and answer truthfully: an identical withdrawal is still a replay;
+        // anything else is the same typed refusal the rule set would give.
+        const after = this.getNotification(id);
+        if (after !== null) {
+          const recheck = withdrawalVerdict(id, after, actor, detail);
+          if (recheck.kind === 'replay') return after;
+          if (recheck.kind === 'refused') throw new NotificationDecisionRefusal(recheck.code, recheck.message);
+        }
+        throw new NotificationDecisionRefusal('not_open', `notification "${id}" was closed before the withdrawal could be recorded`);
+      }
+      this.appendEvent({
+        kind: 'notification.resolved',
+        agentId: current.agentId,
+        payload: {
+          id,
+          by: actor,
+          detail,
+          withdrawn: true,
+          credential: provenance.credential,
+          declaredActor: provenance.declaredActor,
+        },
+      });
+      return this.getNotification(id) as NotificationRecord;
     });
   }
 
@@ -13454,6 +13532,8 @@ export class LedgerApi {
       decidedAt: nstr(row.decided_at),
       decidedBy: nstr(row.decided_by),
       decidedOption: nstr(row.decided_option),
+      withdrawnAt: nstr(row.withdrawn_at),
+      withdrawnBy: nstr(row.withdrawn_by),
     };
   }
 }

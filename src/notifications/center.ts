@@ -363,6 +363,18 @@ export class NotificationCenter {
     return this.ledger.ackNotification(id, by);
   }
 
+  /** Withdraw an open FOR YOU card that no longer needs the owner: recorded
+   * by the card's producer with a reason, never a decision, never a deletion
+   * (see LedgerApi.withdrawNotification). */
+  withdraw(
+    id: string,
+    by: string,
+    reason: string,
+    provenance?: NotificationProvenance,
+  ): NotificationRecord | null {
+    return this.ledger.withdrawNotification(id, by, reason, provenance);
+  }
+
   /** The owner-language boundary (issue #570): applied to every write of
    * owner-facing text, but only once the effective routing is
    * `needs-owner` — a machine or feed row may carry machine text. */
