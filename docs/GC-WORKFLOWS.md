@@ -74,8 +74,9 @@ this is routing compatibility, not an external BMAD dependency.
   or binned, and names the readback field a worker reads (`qualifying: true`).
 - Since `gru-command-workflows@6`, every lens finding declares a class
   (`behaviour`, `evidence` or `process`, #634) that the triage row records; an
-  evidence-only group fixed in the record alone closes on its deterministic
-  check (#635) or a direct comparison, without a new lens round. Rounds after
+  evidence-only group whose fix leaves the reviewed head unchanged (the PR body,
+  the spec, the triage log) closes on its deterministic check (#635) or a logged
+  direct comparison, without a new lens round. Rounds after
   the first are incremental (#636): `review.md` commissions each lens with
   `target_base` and `review_delta` set to the last head it reviewed, plus the
   open findings for claims lenses, and the lens prompts answer per finding id

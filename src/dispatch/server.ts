@@ -40,6 +40,7 @@ import {
   REVIEW_INPUT_LENSES,
   ReviewDeltaError,
   ReviewSourceUnavailableError,
+  ReviewSourceUnwiredError,
   type ReviewRequiredInput,
   type ReviewSourcePackage,
 } from './review-source.js';
@@ -880,6 +881,12 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         // #636: a malformed or unusable review_delta, named before any job.
         if (error instanceof ReviewDeltaError) {
           json(res, 400, { error: 'review_delta_invalid', detail: error.message, retry_authorized: false });
+          return true;
+        }
+        // The embedding wired no review-source preflight: nothing that names
+        // a review's source can be proven here, so it is refused, not a 500.
+        if (error instanceof ReviewSourceUnwiredError) {
+          json(res, 503, { error: 'review_source_unwired', detail: error.message, retry_authorized: false });
           return true;
         }
         if (error instanceof ReviewSourceUnavailableError) {

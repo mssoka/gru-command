@@ -191,10 +191,17 @@ export function freshReviewInput(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobI
       }
     }
     const delta = recordedReviewDelta(ledger, jobId);
+    // The delta is recorded before its source: one without that exact source
+    // (a crash between the two, or a foreign record) cannot be re-delivered.
+    if (delta !== null && (source === null || source.targetBase !== delta.lastReviewedSha || source.targetSha !== delta.targetSha)) {
+      throw new ReviewInputUnavailableError(
+        `fresh reviewer refused before any effect: job "${jobId}": its review delta ${delta.lastReviewedSha}..${delta.targetSha} has no matching verified review source record`,
+      );
+    }
     const pkg = admittedBlindPackage(ledger, jobId);
     return [
       ...(source === null ? [] : [renderReviewSourceBlock(source).join('\n')]),
-      ...(delta === null ? [] : [renderReviewDeltaBlock(delta).join('\n')]),
+      ...(delta === null ? [] : [renderReviewDeltaBlock(delta, { blind: isAdmittedBlind(ledger, jobId) }).join('\n')]),
       ...(pkg === null ? [] : [renderBlindPackageBlock(pkg).join('\n')]),
     ];
   } catch (error) {

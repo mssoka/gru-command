@@ -19,4 +19,5 @@ scope.
 In a round after the first, your brief's REVIEW DELTA block names the last
 reviewed head, the new head, the delta range and exactly the files the delta
 changes. Review that delta: read everything new in it in full, every listed file
-included, and rely on the last review for code the delta does not touch.
+included, together with the callers, consumers and tests of anything it changes;
+code unrelated to the delta is outside this round's scope.

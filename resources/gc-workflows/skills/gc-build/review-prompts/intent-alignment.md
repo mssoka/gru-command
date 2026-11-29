@@ -35,8 +35,9 @@ base/head and scope.
 In a round after the first, your brief's REVIEW DELTA block names the last
 reviewed head, the new head, the delta range, exactly the files the delta
 changes and the findings to re-check. Judge the delta against the intent, every
-listed file included, and rely on the last review for code the delta does not
-touch. Begin the report with one line per listed finding id —
+listed file included, together with the callers, consumers and tests of anything
+it changes; only code unrelated to the delta may rely on the last review.
+Begin the report with one line per listed finding id —
 `<id>: addressed yes|no; regressed yes|no` — each answer with its evidence, read
 at the anchor on the new head whether or not the delta touches it; then report
 new findings as above.

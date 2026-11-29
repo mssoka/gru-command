@@ -354,10 +354,15 @@ export function renderReviewSourceBlock(binding: ReviewSourceBlock): readonly st
 export const REVIEW_FINDING_CLASSES = ['behaviour', 'evidence', 'process'] as const;
 export type ReviewFindingClass = (typeof REVIEW_FINDING_CLASSES)[number];
 
-/** Bounds on a `review_delta`: the prior findings are rendered verbatim into
- * the brief, so their count and size are capped at the boundary. */
+/** Anchors for an evidence finding about a record outside the tree. */
+export const REVIEW_RECORD_ANCHORS = ['record:pr-body', 'record:spec', 'record:triage-log'] as const;
+
+/** Bounds on a `review_delta`: the prior findings and the delta's files are
+ * rendered verbatim into the brief, so their count and size are capped. A
+ * round that would exceed them reviews the whole change instead. */
 export const REVIEW_DELTA_MAX_ROUND = 1000;
 export const REVIEW_DELTA_MAX_PRIOR_FINDINGS = 64;
+export const REVIEW_DELTA_MAX_PATHS = 500;
 export const REVIEW_FINDING_ID_MAX_LENGTH = 64;
 export const REVIEW_FINDING_ANCHOR_MAX_LENGTH = 512;
 export const REVIEW_FINDING_CLAIM_MAX_LENGTH = 500;
@@ -366,7 +371,8 @@ export const REVIEW_FINDING_CLAIM_MAX_LENGTH = 500;
 export interface ReviewPriorFinding {
   /** The triage row's id, unique within the delta. */
   readonly id: string;
-  /** `path` or `path:line` (repo-relative) the finding cited. */
+  /** `path`, `path:line` or `path:line-line` (repo-relative), or one of
+   * REVIEW_RECORD_ANCHORS for a record outside the tree. */
   readonly anchor: string;
   readonly class: ReviewFindingClass;
   /** One line: what the finding claimed. */
@@ -404,14 +410,26 @@ export class ReviewDeltaError extends Error {
   constructor(message: string) { super(message); this.name = 'ReviewDeltaError'; }
 }
 
+/** The embedding wired no review-source preflight, so a review that names
+ * its source (a base, inputs, a package, a delta) cannot be proven. */
+export class ReviewSourceUnwiredError extends Error {
+  constructor(message: string) { super(message); this.name = 'ReviewSourceUnwiredError'; }
+}
+
 export const REVIEW_DELTA_EVENT = 'job.review-delta-bound';
 
 const FINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-const ANCHOR_LINE = /^(.+):([1-9][0-9]{0,8})$/u;
+const ANCHOR_LINES = /^([^:]+):([1-9][0-9]{0,8})(?:-([1-9][0-9]{0,8}))?$/u;
 
-/** The path an anchor names (`path` or `path:line`). */
-export function anchorPath(anchor: string): string {
-  return ANCHOR_LINE.exec(anchor)?.[1] ?? anchor;
+function isRecordAnchor(anchor: string): boolean {
+  return (REVIEW_RECORD_ANCHORS as readonly string[]).includes(anchor);
+}
+
+/** The repo path an anchor names (its `:line` or `:line-line` dropped), or
+ * null for a record anchor outside the tree. */
+export function anchorPath(anchor: string): string | null {
+  if (isRecordAnchor(anchor)) return null;
+  return ANCHOR_LINES.exec(anchor)?.[1] ?? anchor;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -423,15 +441,26 @@ function refuseUnknown(where: string, rest: Record<string, unknown>): void {
   if (extra !== undefined) throw new ReviewDeltaError(`${where} has unknown field "${extra}"`);
 }
 
-/** The anchor's problem, or null: a repo-relative path inside the
- * repository, optionally `:line`, on one line. */
+/** The anchor's problem, or null: a record anchor, or a repo-relative path
+ * inside the repository with an optional `:line` or `:line-line`, on one
+ * line. Any other `:` suffix is refused, so a path holding a colon cannot be
+ * anchored. */
 function anchorProblem(anchor: string): string | null {
   if (anchor.length > REVIEW_FINDING_ANCHOR_MAX_LENGTH) return `is longer than ${REVIEW_FINDING_ANCHOR_MAX_LENGTH} characters`;
   if (hasLineUnsafe(anchor)) return 'holds a control, separator or other line-unsafe character';
   if (anchor.trim() !== anchor) return 'must not start or end with whitespace';
-  const path = anchorPath(anchor);
+  if (isRecordAnchor(anchor)) return null;
+  let path = anchor;
+  if (anchor.includes(':')) {
+    const lines = ANCHOR_LINES.exec(anchor);
+    if (lines === null) {
+      return `must be path, path:line or path:line-line (lines are positive integers), or one of ${REVIEW_RECORD_ANCHORS.join('|')} (got ${lineSafeLiteral(anchor)})`;
+    }
+    if (lines[3] !== undefined && Number(lines[3]) < Number(lines[2])) return `names the line range ${lines[2]}-${lines[3]}, which ends before it starts`;
+    path = lines[1]!;
+  }
   if (path.startsWith('/') || path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return `must be a repo-relative path inside the repository, optionally followed by :line (got ${lineSafeLiteral(anchor)})`;
+    return `must be a repo-relative path inside the repository (got ${lineSafeLiteral(anchor)})`;
   }
   return null;
 }
@@ -455,7 +484,10 @@ export function checkReviewDelta(delta: {
   }
   if (!Array.isArray(priorFindings)) throw new ReviewDeltaError('review_delta.prior_findings must be an array');
   if (priorFindings.length > REVIEW_DELTA_MAX_PRIOR_FINDINGS) {
-    throw new ReviewDeltaError(`review_delta.prior_findings carries ${priorFindings.length} findings; at most ${REVIEW_DELTA_MAX_PRIOR_FINDINGS} are accepted`);
+    throw new ReviewDeltaError(
+      `review_delta.prior_findings carries ${priorFindings.length} findings; at most ${REVIEW_DELTA_MAX_PRIOR_FINDINGS} are accepted — ` +
+        'with more, review the whole change as a first round (no review_delta) rather than drop any',
+    );
   }
   const seen = new Set<string>();
   const findings = (priorFindings as readonly unknown[]).map((entry, index): ReviewPriorFinding => {
@@ -467,7 +499,9 @@ export function checkReviewDelta(delta: {
     }
     if (seen.has(id)) throw new ReviewDeltaError(`${where}.id "${id}" repeats an earlier finding's id; each prior finding needs its own`);
     seen.add(id);
-    if (typeof anchor !== 'string' || anchor === '') throw new ReviewDeltaError(`${where}.anchor must be a non-empty string: path or path:line`);
+    if (typeof anchor !== 'string' || anchor === '') {
+      throw new ReviewDeltaError(`${where}.anchor must be a non-empty string: path, path:line, path:line-line or a record anchor`);
+    }
     const problem = anchorProblem(anchor);
     if (problem !== null) throw new ReviewDeltaError(`${where}.anchor ${problem}`);
     if (typeof findingClass !== 'string' || !(REVIEW_FINDING_CLASSES as readonly string[]).includes(findingClass)) {
@@ -483,14 +517,13 @@ export function checkReviewDelta(delta: {
 
 /** Parse the HTTP `review_delta` — `{round, last_reviewed_sha,
  * prior_findings?: [{id, anchor, class, claim}]}`. Present-but-malformed
- * fields fail loud; an absent `prior_findings` is none, a present one is a
- * non-empty array. */
+ * fields fail loud; an absent or empty `prior_findings` is none. */
 export function parseReviewDelta(raw: unknown): ReviewDelta {
   if (!isRecord(raw)) throw new ReviewDeltaError('review_delta must be an object {round, last_reviewed_sha, prior_findings?}');
   const { round, last_reviewed_sha: lastReviewedSha, prior_findings: priorFindings, ...rest } = raw;
   refuseUnknown('review_delta', rest);
-  if (priorFindings !== undefined && (!Array.isArray(priorFindings) || priorFindings.length === 0)) {
-    throw new ReviewDeltaError('review_delta.prior_findings must be a non-empty array when supplied');
+  if (priorFindings !== undefined && !Array.isArray(priorFindings)) {
+    throw new ReviewDeltaError('review_delta.prior_findings must be an array when supplied');
   }
   const findings = ((priorFindings ?? []) as readonly unknown[]).map((entry, index) => {
     if (!isRecord(entry)) return entry;
@@ -499,6 +532,25 @@ export function parseReviewDelta(raw: unknown): ReviewDelta {
     return { id, anchor, class: findingClass, claim };
   });
   return checkReviewDelta({ round, lastReviewedSha, priorFindings: findings });
+}
+
+/** Refuse, before the preflight runs, a round whose new head is its last
+ * reviewed head or an earlier one: there is nothing new to review, and the
+ * preflight would only report an empty range (or attempt a package repair).
+ * Heads the repository cannot resolve are left to the preflight's report. */
+export function refuseEmptyReviewDelta(jobId: string, repoPath: string, delta: ReviewDelta, targetSha: string): void {
+  const last = delta.lastReviewedSha.toLowerCase();
+  const target = targetSha.trim().toLowerCase();
+  if (!HEX_OBJECT_ID.test(target)) return;
+  const spelledSame = last.startsWith(target) || target.startsWith(last);
+  const lastCommit = spelledSame || !existsSync(repoPath) ? null : resolveCommit(repoPath, last);
+  const targetCommit = lastCommit === null ? null : resolveCommit(repoPath, target);
+  if (spelledSame || (lastCommit !== null && targetCommit !== null && isAncestorCommit(repoPath, targetCommit, lastCommit))) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": nothing new since the last reviewed head — target_sha ${targetSha.trim()} is review_delta.last_reviewed_sha ` +
+        `${delta.lastReviewedSha} or an earlier head, so the delta is empty; commission this lens again once the head moves past it`,
+    );
+  }
 }
 
 /** Bind a review delta to the verified source: its last reviewed head must
@@ -510,11 +562,14 @@ export function bindReviewDelta(jobId: string, binding: ReviewSourceBinding, del
   if (last === null) {
     throw new ReviewSourceUnavailableError(jobId, binding.repoPath, [`last reviewed head ${delta.lastReviewedSha} is not in the object store`], REMEDY_NO_PACKAGE);
   }
-  if (binding.targetBase !== last || binding.rangeCommits === null) {
+  if (binding.targetBase !== last) {
     throw new ReviewDeltaError(
       `job "${jobId}": review_delta.last_reviewed_sha ${delta.lastReviewedSha} is not the round's target_base ${binding.targetBase ?? '(none)'} — ` +
         'a round after the first reviews last_reviewed_sha..target_sha: send target_base equal to it, or omit target_base',
     );
+  }
+  if (binding.rangeCommits === null || binding.rangeCommits === 0) {
+    throw new ReviewDeltaError(`job "${jobId}": nothing new since the last reviewed head — ${last}..${binding.targetSha} holds no commits`);
   }
   if (!isAncestorCommit(store, last, binding.targetSha)) {
     throw new ReviewDeltaError(
@@ -525,6 +580,12 @@ export function bindReviewDelta(jobId: string, binding: ReviewSourceBinding, del
   const changed = changedPaths(store, last, binding.targetSha);
   if (changed === null) {
     throw new ReviewSourceUnavailableError(jobId, binding.repoPath, [`delta range ${last}..${binding.targetSha} cannot be read`], REMEDY_NO_PACKAGE);
+  }
+  if (changed.size > REVIEW_DELTA_MAX_PATHS) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": the delta ${last}..${binding.targetSha} changes ${changed.size} files; at most ${REVIEW_DELTA_MAX_PATHS} are listed in a brief — ` +
+        'review the whole change as a first round: dispatch without review_delta',
+    );
   }
   return {
     round: delta.round,
@@ -550,41 +611,45 @@ export function reviewDeltaPayload(delta: ReviewDeltaBinding): Readonly<Record<s
 
 /** The review delta a job's dispatch bound, read back from its durable
  * record so a fresh session on the same lane is briefed with the same delta.
+ * Only the record's structure is checked, never today's admission limits:
+ * a later change to a bound cannot strand an admitted round's re-brief.
  * null = the job carries no delta; a malformed record throws
  * ReviewSourceRecordError. */
 export function recordedReviewDelta(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string): ReviewDeltaBinding | null {
   const event = ledger.latestJobEvent(jobId, REVIEW_DELTA_EVENT);
   if (event === null) return null;
   const payload = event.payload as Partial<Record<'round' | 'last_reviewed_sha' | 'target_sha' | 'range_commits' | 'delta_paths' | 'prior_findings', unknown>>;
-  const malformed = (): ReviewSourceRecordError =>
-    new ReviewSourceRecordError(`job "${jobId}": its review delta record (event ${String(event.seq)}) is malformed — the reviewer's delta cannot be re-delivered`);
-  if (typeof payload.last_reviewed_sha !== 'string' || typeof payload.target_sha !== 'string' || typeof payload.range_commits !== 'number' ||
-      !Array.isArray(payload.delta_paths) || !payload.delta_paths.every((path) => typeof path === 'string')) {
-    throw malformed();
-  }
-  let delta: ReviewDelta;
-  try {
-    delta = checkReviewDelta({ round: payload.round, lastReviewedSha: payload.last_reviewed_sha, priorFindings: payload.prior_findings });
-  } catch (error) {
-    if (error instanceof ReviewDeltaError) throw malformed();
-    throw error;
+  const strings = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
+  const findings = Array.isArray(payload.prior_findings) ? payload.prior_findings as readonly unknown[] : null;
+  if (typeof payload.round !== 'number' || typeof payload.last_reviewed_sha !== 'string' || typeof payload.target_sha !== 'string' ||
+      typeof payload.range_commits !== 'number' || !strings(payload.delta_paths) || findings === null ||
+      !findings.every((finding) => isRecord(finding) && ['id', 'anchor', 'class', 'claim'].every((key) => typeof finding[key] === 'string'))) {
+    throw new ReviewSourceRecordError(`job "${jobId}": its review delta record (event ${String(event.seq)}) is malformed — the reviewer's delta cannot be re-delivered`);
   }
   return {
-    round: delta.round,
+    round: payload.round,
     lastReviewedSha: payload.last_reviewed_sha,
     targetSha: payload.target_sha,
     rangeCommits: payload.range_commits,
-    deltaPaths: payload.delta_paths as readonly string[],
-    priorFindings: delta.priorFindings,
+    deltaPaths: payload.delta_paths,
+    priorFindings: (findings as readonly Record<string, string>[]).map((finding) => ({
+      id: finding['id']!, anchor: finding['anchor']!, class: finding['class'] as ReviewFindingClass, claim: finding['claim']!,
+    })),
   };
 }
 
 /** Briefing block for a round after the first: the last reviewed and new
  * heads, the delta range, exactly the files it changes, and (claims lenses
- * only) the prior findings with the two questions each must answer. */
-export function renderReviewDeltaBlock(delta: ReviewDeltaBinding): readonly string[] {
+ * only) the prior findings with the two questions each must answer. A blind
+ * lens never saw the earlier review, so its block states scope only. */
+export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { readonly blind: boolean }): readonly string[] {
   const inDelta = new Set(delta.deltaPaths);
   const shown = (path: string): string => (hasLineUnsafe(path) || path.startsWith('"') ? lineSafeLiteral(path) : path);
+  const where = (anchor: string): string => {
+    const path = anchorPath(anchor);
+    return path === null ? 'a record outside the tree' : inDelta.has(path) ? 'changed in this delta' : 'outside the delta, still in scope';
+  };
+  const records = delta.priorFindings.some((finding) => anchorPath(finding.anchor) === null);
   return [
     `REVIEW DELTA (round ${delta.round}: this round is incremental; the host read the delta from git):`,
     `Last reviewed head: ${delta.lastReviewedSha}`,
@@ -598,11 +663,13 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding): readonly stri
       ? []
       : [
           `Findings to re-check (${delta.priorFindings.length}), each named by its triage id:`,
-          ...delta.priorFindings.map((finding) =>
-            `- ${finding.id} [${finding.class}] ${finding.anchor} (${inDelta.has(anchorPath(finding.anchor)) ? 'changed in this delta' : 'outside the delta, still in scope'}): ${finding.claim}`),
+          ...delta.priorFindings.map((finding) => `- ${finding.id} [${finding.class}] ${finding.anchor} (${where(finding.anchor)}): ${finding.claim}`),
           'For each of these findings answer, by its id: (1) is it addressed at the new head? (2) did the surface it touched regress?',
           'Read each anchor at the new head, inside the delta or not.',
+          ...(records ? ['A record anchor names a record outside the tree (the PR body, the spec, the triage log): judge it from what your brief quotes of that record, or say it was not supplied.'] : []),
         ]),
-    `Outside the delta${delta.priorFindings.length === 0 ? '' : ' and these anchors'} the change was reviewed at the last reviewed head; rely on that review unless the delta touches it.`,
+    options.blind
+      ? 'Your scope is the delta: every listed file in full, together with the callers, consumers and tests of anything it changes.'
+      : 'Callers, consumers and tests of anything the delta changes stay in scope at the new head; only code unrelated to the delta may rely on the last review.',
   ];
 }

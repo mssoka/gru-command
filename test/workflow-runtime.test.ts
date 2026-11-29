@@ -205,8 +205,9 @@ describe('GC-owned workflow resources', () => {
     expect(review).toMatch(/A failed lens is a reviewer job that ended without a report \(crashed, cancelled,\s+refused or stopped\), reported its content missing or unreadable, or delivered a\s+blind report that `blind-coverage` does not read `qualifying: true`/u);
     expect(review).toMatch(/treat that\s+lens's coverage as missing until a replacement reports/u);
     // #636: a replacement or later re-review is incremental from the last head the lens covered, never a later one, and keeps every surface it flagged.
+    const flat = review.replace(/\s+/gu, ' ');
     expect(review).not.toMatch(/never a narrower focused delta/u);
-    expect(review).toMatch(/A replacement or later\s+re-review of that lens covers from the last head where it had counted coverage \(or\s+the base\): that head is its `target_base` and `review_delta\.last_reviewed_sha`,\s+never a later head it did not cover, and every surface it flagged stays in scope\s+through `prior_findings`/u);
+    expect(flat).toContain('A replacement or later re-review of that lens covers from the last head where it had counted coverage (or the base): that head is its `target_base` and `review_delta.last_reviewed_sha`, never a later head it did not cover, and every surface it flagged stays in scope through `prior_findings`. A lens that never had counted coverage is commissioned as a first round, with no `review_delta`.');
     expect(review).toMatch(/A failed blind report never counts as coverage, whatever `blind-coverage` says\. If\s+its replacement is refused `409 blind_coverage_owned`, do not retry in a loop/u);
     // #513: a delivered or dismissed failed report is released; only a live failed job is parked or binned.
     expect(review).toMatch(/service accepts a same-head replacement only once the failed report no longer owns\s+the coverage\. For a report that was delivered or dismissed \(job `delivered` or\s+`done`\), release it with `POST \/api\/dispatch\/jobs\/<failed job>\/blind-coverage\/release`\s+and `\{ "reason": "<why it cannot serve as a completed review>", "by": "gru" \}`: one\s+audited event, nothing else changes, and the replacement is admitted and names it in\s+`replaces`/u);
@@ -217,28 +218,42 @@ describe('GC-owned workflow resources', () => {
     // Exactly one defined verdict per finding.
     expect(review).toMatch(/Disregard any\s+severity a reviewer assigned/u);
     // #634: every finding carries a class, the triage row records it, and an unclear one counts as behaviour.
-    expect(review).toMatch(/Every lens finding declares its class: `behaviour` \(the code does the wrong\s+thing\), `evidence` \(the record does not match the code: counts, cited names,\s+docs\) or `process` \(scope or manifest hygiene\)/u);
-    expect(review).toMatch(/row id, reviewed head, class, verdict, evidence and a reasoned disposition for\s+every finding/u);
-    expect(review).toMatch(/a\s+finding whose class is unclear counts as `behaviour`/u);
+    expect(flat).toContain('Every lens finding declares its class: `behaviour` (the code does the wrong thing), `evidence` (the record does not match the code: counts, cited names, docs) or `process` (scope or manifest hygiene).');
+    expect(flat).toContain('row id, reviewed head, class, verdict, evidence and a reasoned disposition for every finding');
+    expect(flat).toContain('Keep the class the lens declared unless the evidence shows another, and log every change with its reason; a finding whose class is unclear counts as `behaviour`.');
+    // #636: an unanswered prior finding is unreviewed by that lens.
+    expect(flat).toContain("A lens report in a round after the first that does not answer a prior finding's id leaves that finding unreviewed by that lens: its coverage of the finding is missing, as for a failed lens.");
     for (const lens of ['adversarial', 'edge-cases', 'verification', 'intent-alignment']) {
-      const prompt = textAt(invocation.snapshotDir, `review-prompts/${lens}.md`);
-      expect(prompt.replace(/\s+/gu, ' '), lens).toContain('`behaviour` (the code does the wrong thing), `evidence` (the record does not match the code: counts, cited names, docs) or `process` (scope or manifest hygiene)');
-      expect(prompt, lens).toMatch(/In a round after the first, your brief's REVIEW DELTA block names the last\s+reviewed head, the new head, the delta range/u);
-      expect(prompt, lens).toMatch(/rely on the last review for code the delta does\s+not\s+touch/u);
-      // Only the claims lenses answer the two questions per prior finding; the blind lens gets none.
-      if (lens === 'adversarial') expect(prompt).not.toMatch(/findings to re-check|addressed yes\|no/u);
-      else expect(prompt, lens).toMatch(/Begin the report with one line per listed finding id —\s+`<id>: addressed yes\|no; regressed yes\|no` — each answer with its evidence, read\s+at the anchor on the new head whether or not the delta touches it/u);
+      const prompt = textAt(invocation.snapshotDir, `review-prompts/${lens}.md`).replace(/\s+/gu, ' ');
+      expect(prompt, lens).toContain('`behaviour` (the code does the wrong thing), `evidence` (the record does not match the code: counts, cited names, docs) or `process` (scope or manifest hygiene)');
+      expect(prompt, lens).toContain("In a round after the first, your brief's REVIEW DELTA block names the last reviewed head, the new head, the delta range");
+      // Cross-file regressions stay in scope: nothing the delta reaches relies on the last review.
+      expect(prompt, lens).toContain('together with the callers, consumers and tests of anything it changes;');
+      expect(prompt, lens).not.toMatch(/rely on the last review for code the delta does not touch/u);
+      if (lens === 'adversarial') {
+        // The blind lens never saw the last review: scope only, and no findings to answer.
+        expect(prompt).toContain("code unrelated to the delta is outside this round's scope.");
+        expect(prompt).not.toMatch(/rely on|findings to re-check|addressed yes\|no/u);
+      } else {
+        expect(prompt, lens).toContain('only code unrelated to the delta may rely on the last review.');
+        expect(prompt, lens).toContain('Begin the report with one line per listed finding id — `<id>: addressed yes|no; regressed yes|no` — each answer with its evidence, read at the anchor on the new head whether or not the delta touches it');
+      }
     }
-    // #634: an evidence-only group fixed in the record closes on its check or a direct comparison, with no new lens round; anything else gets every lens.
-    expect(review).toMatch(/A group whose members are all `evidence`,\s+fixed by changing only the record \(docs, the PR body, a cited count or name —\s+never code or tests\), is closed on the fixed head by the deterministic evidence\s+check passing \(#635\) where one covers the record, or else by verifying the\s+corrected record against the code directly and logging what you compared; it\s+commissions no new lens round/u);
-    expect(review).toMatch(/Any other fixed group — one with a `behaviour` or\s+`process` member, or whose fix changed code or tests — is re-reviewed on the\s+fixed head by every lens its route requires, as a round after the first/u);
-    expect(review).toMatch(/Re-engage independent reviewers on the resulting changed head unless every fixed\s+group closed as `evidence`, each lens incrementally from the last head it\s+reviewed/u);
+    // #634: an evidence-only group closes without a round only when its fix leaves the reviewed head unchanged; anything else gets every lens.
+    expect(flat).toContain('A group whose members are all `evidence` needs no new lens round only when its fix leaves the reviewed head unchanged — the PR body, the spec or this triage log, never a commit — and no member was changed to `evidence` from `behaviour` or `process` in this same triage (such a change is logged with its reason, and its group is re-reviewed this round).');
+    expect(flat).toContain('It is closed by the deterministic evidence check (#635) passing, citing its output, once that check covers the record, or else by comparing the corrected record against the code at the reviewed head; the closure\'s row names the record and exactly what it was compared with.');
+    expect(flat).toContain('Any other fixed group — one with a `behaviour` or `process` member, or any fix that commits (a docs commit moves the head) — is re-reviewed on the new head by every lens its route requires, as a round after the first, so final-head coverage and blind coverage of the exact head still hold.');
+    expect(flat).toContain('Re-engage independent reviewers on the resulting changed head, each lens incrementally from the last head it reviewed with counted coverage;');
+    expect(flat).toContain('confirm exact final-head coverage before concluding review.');
+    expect(flat).not.toMatch(/covered by those closures|unless every fixed group closed/u);
     // #636: rounds after the first are incremental by construction; the first round reviews the whole change.
-    expect(review).toMatch(/## Rounds after the first\s+The first round of each lens reviews the whole change\. Every later round is\s+incremental: commission the lens with `target_base` set to the last head that\s+lens reviewed with counted coverage, and a `review_delta` naming that same head/u);
-    expect(review).toMatch(/Each claims lens gets every logged finding, from every lens \(the blind lens's\s+included\), that was fixed since or is still open, and answers for each by id\s+whether it is addressed and whether the surface it touched regressed, then\s+reads everything new in the delta in full/u);
-    expect(review).toMatch(/A prior finding's anchor stays in\s+scope even where the delta does not touch it, so no lens loses sight of a\s+surface it flagged/u);
-    expect(review).toMatch(/The blind lens gets the delta only: its\s+`review_delta` carries no `prior_findings` \(with them it is refused\s+`422 blind_input_refused`, violation `prior-findings`\)/u);
-    expect(review).toMatch(/A head that does not\s+descend from the last reviewed head \(a rebase\) has no delta: review it as a\s+first round/u);
+    expect(flat).toContain('## Rounds after the first The first round of each lens reviews the whole change. A later round of a lens whose earlier review counted is incremental:');
+    expect(flat).toContain('Review as a first round instead — the whole change, no `review_delta` — when the lens has no counted coverage yet (a replacement for a lens that never counted, a lens a raised risk adds), when more than 64 findings qualify (never drop one), when the delta changes more than 500 files, or when the head does not descend from the last reviewed head (a rebase has no delta).');
+    expect(flat).toContain("Each claims lens gets every logged finding, from every lens (the blind lens's included), that was fixed since or is still open, and answers for each by id whether it is addressed and whether the surface it touched regressed, then reads everything new in the delta in full.");
+    expect(flat).toContain("A prior finding's anchor stays in scope even where the delta does not touch it, so no lens loses sight of a surface it flagged.");
+    expect(flat).toContain("Callers, consumers and tests of anything the delta changes stay in scope too; only code unrelated to the delta may rely on a lens's verdict at the last reviewed head.");
+    expect(flat).toContain('The blind lens gets the delta only, and is always commissioned with its `review_role` set to `blind` (a lane with no role is unclassified and would accept findings): its `review_delta` carries no `prior_findings` (with them it is refused `422 blind_input_refused`, violation `prior-findings`)');
+    expect(flat).toContain('The surfaces it flagged before are re-checked by the claims lenses through their `prior_findings`.');
     expect(review).toMatch(/Render exactly one verdict:/u);
     expect(review).toMatch(/- `high` \(intolerable\), `medium` \(tolerable\) or `low` \(cosmetic or negligible\) —\s+the bad outcome is real/u);
     expect(review).toMatch(/- `false` — you checked and the outcome does not occur/u);

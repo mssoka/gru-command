@@ -32,9 +32,11 @@ import {
   isAncestorCommit,
   renderReviewDeltaBlock,
   renderReviewSourceBlock,
+  refuseEmptyReviewDelta,
   REVIEW_DELTA_EVENT,
   ReviewDeltaError,
   reviewDeltaPayload,
+  ReviewSourceUnwiredError,
   storeCommit,
   targetBlob,
   type ReviewDelta,
@@ -321,7 +323,7 @@ export function renderMinionBriefing(input: {
     'BRIEFING:',
     input.briefing,
     ...(input.reviewSource === undefined ? [] : ['', ...renderReviewSourceBlock(input.reviewSource)]),
-    ...(input.reviewDelta === undefined ? [] : ['', ...renderReviewDeltaBlock(input.reviewDelta)]),
+    ...(input.reviewDelta === undefined ? [] : ['', ...renderReviewDeltaBlock(input.reviewDelta, { blind: input.reviewRole === 'blind' })]),
     ...(input.blindPackage === undefined ? [] : ['', ...renderBlindPackageBlock(input.blindPackage)]),
     ...(lessonsSection === '' ? [] : ['', lessonsSection]),
     ...WORKER_RULE_BLOCKS.flatMap((block) => ['', block]),
@@ -747,15 +749,18 @@ export class DispatchService {
       throw new Error(`job "${input.jobId}": target_base/required_inputs/source_package only apply to review jobs`);
     }
     if ((namesSourceFields || reviewDelta !== null) && this.opts.reviewSource === undefined) {
-      throw new Error(`job "${input.jobId}": review source preflight is not wired — refusing to admit a review whose source cannot be proven`);
+      throw new ReviewSourceUnwiredError(`job "${input.jobId}": review source preflight is not wired — refusing to admit a review whose source cannot be proven`);
     }
     // #360 R5-B2: a blind package is bound to the target's git objects by
     // the preflight; without it the package is refused by name, unless the
     // embedding explicitly admits unbound packages (test harnesses only).
     if (input.deliverable === 'review' && input.inputPackage !== undefined && this.opts.reviewSource === undefined &&
         this.opts.allowUnboundBlindPackages !== true) {
-      throw new Error(`job "${input.jobId}": review source preflight is not wired — refusing to admit a blind input package whose bytes cannot be bound to the target's git objects`);
+      throw new ReviewSourceUnwiredError(`job "${input.jobId}": review source preflight is not wired — refusing to admit a blind input package whose bytes cannot be bound to the target's git objects`);
     }
+    // #636: a round whose new head is its last reviewed head (or earlier)
+    // has nothing new; named before the preflight reports an empty range.
+    if (reviewDelta !== null && targetSha !== undefined) refuseEmptyReviewDelta(input.jobId, input.repoPath, reviewDelta, targetSha);
     const reviewSource: ReviewSourceBinding | null =
       input.deliverable === 'review' && targetSha !== undefined && this.opts.reviewSource !== undefined
         ? this.opts.reviewSource({
@@ -857,6 +862,12 @@ export class DispatchService {
       });
     }
 
+    // #636: the delta record lands BEFORE the source record it belongs to:
+    // a crash between them leaves a delta with no source, which a fresh
+    // session refuses by name, never a source that silently lost its delta.
+    if (reviewDeltaBinding !== null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
+    }
     if (reviewSource !== null) {
       this.opts.ledger.appendCustomEvent({
         kind: 'job.review-source-verified',
@@ -871,9 +882,6 @@ export class DispatchService {
           package_sha256: reviewSource.packageSha256,
         },
       });
-    }
-    if (reviewDeltaBinding !== null) {
-      this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
     }
 
     if (blindAdmission !== null) recordBlindAdmission(this.opts.ledger, job.id, blindAdmission, input.inputPackage);
