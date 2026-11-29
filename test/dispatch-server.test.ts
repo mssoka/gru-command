@@ -588,7 +588,7 @@ describe('dispatch server (E8)', () => {
       expect(created?.payload).toMatchObject({ repo: expect.any(String), display_name: 'Wake Alerts' });
       // Ruling 17: the minion spawn carried the worktree as cwd.
       expect(h.spawns[0]?.options.cwd).toBe(field<string>(res.json, 'worktree'));
-      expect(h.ledger.getJob('http-job')).toMatchObject({ briefing: 'do the thing via http', title: 'http dispatched', displayName: 'Wake Alerts' });
+      expect(h.ledger.getJobWithBriefing('http-job')).toMatchObject({ briefing: 'do the thing via http', title: 'http dispatched', displayName: 'Wake Alerts' });
       // Worktree rows are queryable through the flow API.
       const wt = await call(h.port, 'GET', '/api/dispatch/jobs/http-job/worktrees', undefined, TOKEN);
       expect(wt.status).toBe(200);
