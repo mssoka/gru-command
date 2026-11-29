@@ -110,10 +110,9 @@ runs `verdict-rung-directive`, `verdict-rung-rebrief`,
 `sweep-ack`, `delivered-pr-register` and `pr-review-trigger` directly. You
 are woken for the rows it could not resolve — every refusal listed below
 leaves its row to you, and `verdict-rung-escalate` is yours by design.
-While the autopilot runs in `dry-run` (its default) it makes no call: it
-records a `silas.autopilot-decision` event naming the action it would take,
-and the row is still yours to act on. Act normally on a family in
-`dry-run` — that agreement is what promotes it to `enforce`.
+A family the owner set to `dry-run` makes no call: it records a
+`silas.autopilot-decision` event naming the action it would take, and the
+row is still yours to act on. Act normally on a family in `dry-run`.
 
 The chief keeps the judgments: rulings, merge presentations, and novel failures. The
 mechanical reactions are YOURS — execute them without asking. Each named

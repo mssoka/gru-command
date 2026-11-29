@@ -446,12 +446,14 @@ export interface SilasConfig {
 export type SilasAutopilotRuleMode = 'off' | 'dry-run' | 'enforce';
 
 /**
- * Silas autopilot policy (issue #243, issue #443). `enabled` is the global
- * kill switch — default OFF, so no autopilot decision is recorded or acted
- * on until an owner turns it on. `defaultMode` is the fallback every family
- * without an explicit entry follows; it defaults to `dry-run`, so enabling
- * the autopilot never enforces a family by itself. `rules` overlays
- * per-family modes on that default.
+ * Silas autopilot policy (issue #243, issue #443). It ships ON and
+ * enforcing, as an opt-out (owner ruling 2026-11-29, which replaces #243's
+ * dry-run-first rollout). `enabled` is the master switch: false runs no
+ * family. `defaultMode` is the fallback every family without an explicit
+ * entry follows; it defaults to `enforce`. `rules` overlays per-family modes
+ * on that default. An explicit value always wins, and an absent table or key
+ * takes the default. An existing config file is never rewritten, so one that
+ * says `enabled = false` or `default_mode = "dry-run"` keeps saying so.
  */
 export interface SilasAutopilotConfig {
   readonly enabled: boolean;
@@ -460,8 +462,8 @@ export interface SilasAutopilotConfig {
 }
 
 export const DEFAULT_SILAS_AUTOPILOT_CONFIG: SilasAutopilotConfig = {
-  enabled: false,
-  defaultMode: 'dry-run',
+  enabled: true,
+  defaultMode: 'enforce',
   rules: {},
 };
 

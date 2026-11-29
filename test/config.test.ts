@@ -1031,10 +1031,9 @@ describe('dispatch config (E8)', () => {
       directiveAt: 2,
       rebriefAt: 3,
       escalateAt: 4,
-      // The autopilot is OFF by default (the owner's kill switch) and every
-      // family defaults to dry-run once it is on (issue #243); `defaultMode`
-      // is the fallback every unlisted family follows (issue #443).
-      autopilot: { enabled: false, defaultMode: 'dry-run', rules: {} },
+      // The autopilot ships ON and enforcing (owner ruling 2026-11-29);
+      // `defaultMode` is the fallback every unlisted family follows (#443).
+      autopilot: { enabled: true, defaultMode: 'enforce', rules: {} },
     });
   });
 
@@ -1050,7 +1049,7 @@ describe('dispatch config (E8)', () => {
       directiveAt: 1,
       rebriefAt: 2,
       escalateAt: 3,
-      autopilot: { enabled: false, defaultMode: 'dry-run', rules: {} },
+      autopilot: { enabled: true, defaultMode: 'enforce', rules: {} },
     });
     const bad: readonly string[] = [
       '[silas]\nunknown = 1\n',
@@ -1078,13 +1077,24 @@ describe('dispatch config (E8)', () => {
     }
   });
 
-  it('the [silas.autopilot] kill switch defaults OFF and every family defaults to dry-run', () => {
+  it('with no [silas.autopilot] table the autopilot is on and every family enforces', () => {
     const home = tmpHome();
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').silas.autopilot).toEqual({
-      enabled: false,
-      defaultMode: 'dry-run',
+      enabled: true,
+      defaultMode: 'enforce',
       rules: {},
     });
+  });
+
+  it('a [silas.autopilot] table with neither key loads the same, and each explicit value wins', () => {
+    const load = (text: string) => {
+      const home = tmpHome();
+      writeConfig(home, text);
+      return loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').silas.autopilot;
+    };
+    expect(load('[silas.autopilot]\n')).toEqual({ enabled: true, defaultMode: 'enforce', rules: {} });
+    expect(load('[silas.autopilot]\nenabled = false\n')).toEqual({ enabled: false, defaultMode: 'enforce', rules: {} });
+    expect(load('[silas.autopilot]\ndefault_mode = "dry-run"\n')).toEqual({ enabled: true, defaultMode: 'dry-run', rules: {} });
   });
 
   // Issue #443: one `default_mode` for every family, overridable per family.
@@ -1133,7 +1143,7 @@ describe('dispatch config (E8)', () => {
     );
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').silas.autopilot).toEqual({
       enabled: true,
-      defaultMode: 'dry-run',
+      defaultMode: 'enforce',
       rules: {
         'verdict-rung-directive': 'enforce',
         'delivered-pr-register': 'off',

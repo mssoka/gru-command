@@ -16,14 +16,18 @@
  * other family uses its own landed rule id as the signal — the deliberate
  * mapping for families whose vocabulary the mailbox does not name.
  *
- * Posture (the issue's rollout):
- *  - `enabled` is the global kill switch. When it is false nothing is
- *    recorded and nothing is called.
+ * Posture (on and enforcing as an opt-out, owner ruling 2026-11-29):
+ *  - `enabled` is the master switch, true unless the config says false. When
+ *    it is false nothing is recorded and nothing is called.
  *  - every family's mode is its own `[silas.autopilot.rules]` entry, else
- *    the owner-wide `default_mode` (default `dry-run`, issue #443). `dry-run`
+ *    the owner-wide `default_mode` (default `enforce`, issue #443). `dry-run`
  *    records a `silas.autopilot-decision` event naming the call it WOULD
  *    make, and no call is made. `enforce` performs exactly one call. `off`
  *    does neither.
+ *  - a pass runs on every trigger, so a call that did not finish its work is
+ *    not made again on every pass: a paused release waits for its card, and
+ *    a call that threw, a deferred review and a failed directive or re-brief
+ *    wait for job news or an hour ({@link RefusedCalls}).
  *  - a REFUSAL is not a decision: the family declines (the case is not
  *    unambiguous), records nothing that #214 could read as agreement, and
  *    leaves the row to LLM Silas. Refusals are logged and counted.
@@ -43,7 +47,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import { BRANCH_STATE_EVENT } from './github-poll.js';
 import type { LogLevel } from '../logger.js';
-import { RELEASE_RETRY_MS } from '../maintenance/disk.js';
+import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
 import { sweepPausedKind } from '../worktrees/sweep-card.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
@@ -81,6 +85,9 @@ export interface AutopilotPull {
   readonly url: string;
 }
 
+/** A review request that recorded a deferral instead of arming a round. */
+export type ReviewTriggerOutcome = 'deferred';
+
 /**
  * The service seam. Each method performs the SAME call sequence over the
  * same service functions the matching HTTP endpoint uses — never HTTP. A
@@ -104,7 +111,8 @@ export interface SilasAutopilotOps {
     readonly ruleId: SilasAutopilotRuleId;
     readonly hold?: DecisionHoldTriple;
   }) => Promise<void>;
-  /** The function `POST /api/dispatch/review` calls. `targetRef`/
+  /** The function `POST /api/dispatch/review` calls; it answers `deferred`
+   * when it recorded a deferral and armed no round. `targetRef`/
    * `boundDeliveredSha` bind the reviewed head to the sha the green proved
    * (issue #187); the clean-abort re-arm derives the same binding from its
    * source round. `hold` carries the row's family/basis coverage identity so
@@ -116,7 +124,7 @@ export interface SilasAutopilotOps {
     readonly targetRef?: string;
     readonly boundDeliveredSha?: string;
     readonly hold?: DecisionHoldTriple;
-  }) => Promise<void>;
+  }) => Promise<ReviewTriggerOutcome | void>;
   /** The function `POST /api/silas/directive` calls. `hold` carries the
    * row's family/basis coverage identity for the final admission boundary
    * (issue #243 F-H2). */
@@ -173,9 +181,9 @@ export type AutopilotLedger = Pick<
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
 /** One family's resolved setting for this pass: an explicit per-family
- * entry wins, then the owner-wide `default_mode`, then `dry-run` for a
- * config that predates the key (issue #443). The kill switch is enforced
- * by the caller, not here. */
+ * entry wins, then the owner-wide `default_mode`, which is `enforce` unless
+ * the config says otherwise (issue #443). The kill switch is enforced by the
+ * caller, not here. */
 export function autopilotRuleMode(
   config: SilasAutopilotConfig,
   ruleId: SilasAutopilotRuleId,
@@ -202,32 +210,82 @@ function jobNewsMark(ledger: AutopilotLedger, jobId: string): number {
   return ledger.listJobEventsByKinds(jobId, ANSWER_KINDS, { limit: 1 })[0]?.seq ?? 0;
 }
 
-/** Releases that threw, so a lane that cannot be released is not asked again
- * on every pass: the disk budget's rule (#427). It is asked again once its
- * job has news ({@link ANSWER_KINDS}) or {@link RELEASE_RETRY_MS} later.
- * Held in memory, so a restart asks once more. */
-export class RefusedReleases {
-  private readonly refused = new Map<string, { readonly mark: number; readonly at: number }>();
-  private readonly now: () => number;
+/** Calls that did not finish their work (one that threw, or a review that
+ * was deferred), so the same call is not made again on every pass: the disk
+ * budget's rule (#427). It is made again once the job has news
+ * ({@link ANSWER_KINDS}) or {@link RELEASE_RETRY_MS} later. A different call
+ * for the same family and job is not held. Kept in memory, so a restart
+ * tries once more. */
+export class RefusedCalls {
+  private readonly refused = new Map<string, { readonly call: string; readonly mark: number; readonly at: number }>();
+  readonly now: () => number;
 
   constructor(now: () => number = Date.now) {
     this.now = now;
   }
 
-  remember(ledger: AutopilotLedger, jobId: string): void {
-    this.refused.set(jobId, { mark: jobNewsMark(ledger, jobId), at: this.now() });
+  remember(ledger: AutopilotLedger, ruleId: SilasAutopilotRuleId, jobId: string, call: string): void {
+    this.refused.set(`${ruleId} ${jobId}`, { call, mark: jobNewsMark(ledger, jobId), at: this.now() });
   }
 
-  /** Why the job's lane still waits, or null when it may be asked. */
-  waiting(ledger: AutopilotLedger, jobId: string): string | null {
-    const refusal = this.refused.get(jobId);
-    if (refusal === undefined) return null;
-    if (jobNewsMark(ledger, jobId) !== refusal.mark || this.now() - refusal.at >= RELEASE_RETRY_MS) {
-      this.refused.delete(jobId);
-      return null;
-    }
-    return `its release failed at ${new Date(refusal.at).toISOString()} — asked again once the job has news, or after an hour`;
+  /** Why this call still waits, or null when it may be made. */
+  waiting(ledger: AutopilotLedger, ruleId: SilasAutopilotRuleId, jobId: string, call: string): string | null {
+    const refusal = this.refused.get(`${ruleId} ${jobId}`);
+    if (refusal === undefined || refusal.call !== call) return null;
+    if (jobNewsMark(ledger, jobId) !== refusal.mark || this.now() - refusal.at >= RELEASE_RETRY_MS) return null;
+    return `this call did not finish at ${new Date(refusal.at).toISOString()} — made again once the job has news, or after an hour`;
   }
+}
+
+/** The families whose request can end `failed` after the call returned, and
+ * the stored payload fields that name the row a request answered. The
+ * conflict family keeps its own cutoff ({@link failedDirectivesForFingerprint}). */
+const FAILED_REQUEST_IDENTITY: Readonly<Partial<Record<SilasAutopilotRuleId, readonly { readonly field: string; readonly from: string }[]>>> = {
+  'verdict-rung-directive': [{ field: 'blocker_fingerprint', from: 'blocker_fingerprint' }],
+  'verification-repair': [{ field: 'blocker_fingerprint', from: 'blocker_fingerprint' }],
+  'verdict-rung-rebrief': [{ field: 'source_round_id', from: 'source_round_id' }],
+};
+
+/** Why a directive or re-brief waits because the last one sent for this row
+ * ended `failed`, or null. The failure lands after the call returned, so the
+ * pace of a thrown call is read from the ledger: sent again once the job has
+ * news after the failure, or {@link RELEASE_RETRY_MS} after it. */
+function waitAfterFailedRequest(
+  ledger: AutopilotLedger,
+  ruleId: SilasAutopilotRuleId,
+  jobId: string,
+  call: AutopilotCall,
+  now: number,
+): string | null {
+  const identity = FAILED_REQUEST_IDENTITY[ruleId];
+  if (identity === undefined) return null;
+  const rebrief = ruleId === 'verdict-rung-rebrief';
+  let newest: { readonly requestId: string; readonly updatedAt: string } | null = null;
+  const pageSize = 1000;
+  let cursor: string | undefined;
+  for (;;) {
+    const page = ledger.listPendingDirectives({
+      jobId, states: ['failed'], limit: pageSize, ...(cursor === undefined ? {} : { cursor }),
+    });
+    for (const record of page) {
+      let stored: Record<string, unknown>;
+      try {
+        stored = JSON.parse(record.payload) as Record<string, unknown>;
+      } catch {
+        continue; // A malformed durable payload names no row.
+      }
+      if ((stored['request_kind'] === 'rebrief') !== rebrief) continue;
+      if (!identity.every(({ field, from }) => stored[field] === call.wouldCall[from])) continue;
+      if (newest === null || record.updatedAt > newest.updatedAt) newest = record;
+    }
+    const last: string | undefined = page[page.length - 1]?.requestId;
+    if (page.length < pageSize || last === undefined || last === cursor) break;
+    cursor = last;
+  }
+  if (newest === null || now - Date.parse(newest.updatedAt) >= RELEASE_RETRY_MS) return null;
+  const failure = ledger.latestJobEventByPayloadField(jobId, 'silas.directive-failed', 'request_id', newest.requestId);
+  if (failure !== null && jobNewsMark(ledger, jobId) > failure.seq) return null;
+  return `its request ${newest.requestId} failed — sent again once the job has news, or an hour after the failure`;
 }
 
 /** A call the family would make (recorded verbatim in the decision event,
@@ -683,8 +741,8 @@ function planReviewTrigger(row: PrWithoutReviewRow, ledger: AutopilotLedger): Ve
 
 /** `sweep-ack`: release a terminal job's own lane. The release surface
  * re-proves terminality and child-worker state itself. A lane whose release
- * is paused is left to its card, and one whose release threw waits. */
-function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger, refusedReleases: RefusedReleases): Verdict {
+ * is paused is left to its card. */
+function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict {
   const job = ledger.getJob(row.jobId);
   if (job === null) return refuse('job not found');
   if (job.status !== 'merged' && job.status !== 'done' && job.status !== 'binned') {
@@ -699,8 +757,6 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger, refusedR
   // Releasing a paused lane again would copy its untracked files again and
   // replace the card that asks about it.
   if (pauseAwaitsAnswer(ledger, row.jobId)) return refuse('its release is paused, and its card already asks the owner');
-  const waiting = refusedReleases.waiting(ledger, row.jobId);
-  if (waiting !== null) return refuse(waiting);
   return act('release-lane', {
     endpoint: 'POST /api/dispatch/release',
     job_id: row.jobId,
@@ -798,9 +854,9 @@ export interface SilasAutopilotInput {
   readonly config: SilasAutopilotConfig;
   readonly ledger: AutopilotLedger;
   readonly ops: SilasAutopilotOps;
-  /** Releases that threw and still wait. The hook keeps one for the
+  /** Calls that did not finish and still wait. The hook keeps one for the
    * service's life; absent, nothing carries over from an earlier pass. */
-  readonly refusedReleases?: RefusedReleases;
+  readonly refusedCalls?: RefusedCalls;
   readonly log?: Log;
 }
 
@@ -907,7 +963,7 @@ function recordedFingerprint(payload: unknown): string | null {
  */
 export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<SilasAutopilotPassResult> {
   const log = input.log ?? ((): void => {});
-  const refusedReleases = input.refusedReleases ?? new RefusedReleases();
+  const refusedCalls = input.refusedCalls ?? new RefusedCalls();
   const counts: Record<string, MutableRuleCounts> = {};
   for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
     counts[ruleId] = {
@@ -921,6 +977,10 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   if (!input.config.enabled) {
     return { ok: true, enabled: false, decisions: 0, enforced: 0, refusals: 0, failures: 0, rules: counts };
   }
+
+  /** One call's identity in its family's mode: the decision's fingerprint. */
+  const callFingerprint = (ruleId: SilasAutopilotRuleId, call: AutopilotCall): string =>
+    decisionFingerprint({ action: call.action, would_call: call.wouldCall, mode: counts[ruleId]!.mode });
 
   const decline = (ruleId: SilasAutopilotRuleId, jobId: string, reason: string): void => {
     counts[ruleId]!.refusals += 1;
@@ -938,7 +998,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   const decide = async (ruleId: SilasAutopilotRuleId, jobId: string, call: AutopilotCall): Promise<void> => {
     const rule = counts[ruleId]!;
     rule.decisions += 1;
-    const fingerprint = decisionFingerprint({ action: call.action, would_call: call.wouldCall, mode: rule.mode });
+    const fingerprint = callFingerprint(ruleId, call);
     // The rule's newest decision over the job's complete record: other
     // rules' decisions can never push it out of a window.
     const latest = input.ledger.latestJobEventByPayloadField(jobId, AUTOPILOT_DECISION_EVENT, 'rule_id', ruleId);
@@ -958,13 +1018,14 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }
     if (rule.mode !== 'enforce') return;
     try {
-      await performCall(ruleId, jobId, call, input.ops);
+      const outcome = await performCall(ruleId, jobId, call, input.ops);
       rule.enforced += 1;
+      if (outcome === 'deferred') refusedCalls.remember(input.ledger, ruleId, jobId, fingerprint);
     } catch (error) {
       // A refused or failed call is not a receipt: the row stays for LLM
       // Silas, and the pass reports the failure honestly.
       rule.failures += 1;
-      if (ruleId === 'sweep-ack') refusedReleases.remember(input.ledger, jobId);
+      refusedCalls.remember(input.ledger, ruleId, jobId, fingerprint);
       log('warn', 'silas autopilot action failed — the row stays for LLM Silas', {
         rule: ruleId,
         job: jobId,
@@ -988,10 +1049,23 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     // surplus row is skipped without spending a sequential lookup. A skipped
     // row is left for LLM Silas exactly as a refusal is.
     if (rule.decisions + rule.refusals >= MAX_ROWS_PER_FAMILY) return;
+    // An enforced release asks origin on the event loop, so one pass makes
+    // only as many as the disk budget's; the rest wait for later passes.
+    if (ruleId === 'sweep-ack' && rule.mode === 'enforce' && rule.enforced + rule.failures >= MAX_RELEASES_PER_PASS) return;
     const resolved = await settle();
     if (resolved.kind === 'refuse') {
       decline(ruleId, jobId, resolved.reason);
       return;
+    }
+    if (rule.mode === 'enforce') {
+      // A wait is a refusal: nothing is recorded or called, and the pass is
+      // not failed by it.
+      const waiting = refusedCalls.waiting(input.ledger, ruleId, jobId, callFingerprint(ruleId, resolved.call)) ??
+        waitAfterFailedRequest(input.ledger, ruleId, jobId, resolved.call, refusedCalls.now());
+      if (waiting !== null) {
+        decline(ruleId, jobId, waiting);
+        return;
+      }
     }
     await decide(ruleId, jobId, resolved.call);
   };
@@ -1027,7 +1101,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }
   }
   for (const row of digest.releaseEligible) {
-    await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger, refusedReleases));
+    await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger));
   }
   for (const row of digest.deliveredWithoutPr) {
     await plan('delivered-pr-register', row.jobId, () =>
@@ -1054,7 +1128,7 @@ async function performCall(
   jobId: string,
   call: AutopilotCall,
   ops: SilasAutopilotOps,
-): Promise<void> {
+): Promise<ReviewTriggerOutcome | void> {
   const stringField = (field: string): string => String(call.wouldCall[field] ?? '');
   const optionalField = (field: string): string | undefined => {
     const value = call.wouldCall[field];
@@ -1095,22 +1169,20 @@ async function performCall(
       return;
     }
     case 'clean-abort-service-restart': {
-      await ops.triggerReview({ jobId, ruleId, sourceRoundId: stringField('source_round_id'), ...holdFields });
-      return;
+      return ops.triggerReview({ jobId, ruleId, sourceRoundId: stringField('source_round_id'), ...holdFields });
     }
     case 'pr-review-trigger': {
       // The reviewed head is bound to the sha the green proved (issue #187),
       // so the awaited review setup cannot re-resolve a newer live PR head.
       const targetRef = optionalField('target_ref');
       const boundDeliveredSha = optionalField('bound_delivered_sha');
-      await ops.triggerReview({
+      return ops.triggerReview({
         jobId,
         ruleId,
         ...(targetRef === undefined ? {} : { targetRef }),
         ...(boundDeliveredSha === undefined ? {} : { boundDeliveredSha }),
         ...holdFields,
       });
-      return;
     }
     case 'delivered-pr-register': {
       await ops.registerPr({ jobId, url: stringField('url'), ruleId, ...holdFields });

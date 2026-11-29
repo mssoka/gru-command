@@ -13,7 +13,7 @@
  */
 import type { SilasAutopilotConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
-import { RefusedReleases, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
+import { RefusedCalls, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
 import type { DeterministicPassHook, DeterministicPassResult, SilasOpsDigest } from './silas-driver.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -52,13 +52,13 @@ export interface SilasAutopilotPassDeps {
    * driver's own wake uses). */
   readonly digest: (trigger: string) => Promise<SilasOpsDigest>;
   readonly log?: Log;
-  /** Clock seam for the failed-release wait (default Date.now). */
+  /** Clock seam for the waits after unfinished calls (default Date.now). */
   readonly now?: () => number;
 }
 
 export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): DeterministicPassHook {
-  // Kept for the service's life, so a failed release waits across passes.
-  const refusedReleases = new RefusedReleases(deps.now);
+  // Kept for the service's life, so an unfinished call waits across passes.
+  const refusedCalls = new RefusedCalls(deps.now);
   return async (context) => {
     if (!deps.config.enabled) return { ok: true, autopilot: { enabled: false } };
     try {
@@ -68,7 +68,7 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
         config: deps.config,
         ledger: deps.ledger,
         ops: deps.ops,
-        refusedReleases,
+        refusedCalls,
         ...(deps.log === undefined ? {} : { log: deps.log }),
       });
       return {

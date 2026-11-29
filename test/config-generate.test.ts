@@ -642,6 +642,24 @@ describe('config-generate CLI', () => {
     expect(renderConfigDocBlock()).toContain('# stage = "auto"');
   });
 
+  it('a fresh config turns the autopilot on and enforcing, and says how to turn it off', () => {
+    const root = tempDir('gru-command-config-autopilot-default-');
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, 'alpha', '.git'), { recursive: true });
+    const answers = parseAnswers(JSON.stringify({ workspace_root: workspace, repos: ['alpha'] }));
+    const raw = parse(generateConfigToml({ answers, instanceDir: join(root, 'instance') })) as {
+      silas: { autopilot: Record<string, unknown> };
+    };
+    expect(raw.silas.autopilot).toEqual({ enabled: true, default_mode: 'enforce', rules: {} });
+    const block = renderConfigDocBlock();
+    const section = block.slice(block.indexOf('\n[silas.autopilot]\n'), block.indexOf('\n[provider_recovery]\n'));
+    expect(section).toMatch(/^enabled = true$/mu);
+    expect(section).toMatch(/^default_mode = "enforce"$/mu);
+    expect(section).toContain('cost no model turn');
+    expect(section).toContain('`enabled = false` turns all of it off');
+    expect(section).toContain('"off" or "dry-run" under [silas.autopilot.rules]');
+  });
+
   it('the rendered config reference describes the conflict cascade as the fyi mechanical tier', () => {
     // The GitHub poll routes `github.pr-conflict` as fyi (mechanical tier,
     // Silas coordinates the integration). The generated reference must not
