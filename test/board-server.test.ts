@@ -652,6 +652,8 @@ describe('board server — HTTP API', () => {
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed\u0007' }))
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
+      expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed\nnow' }))
+        .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       // The route's `by` is attribution only: any declared name is accepted,
       // and the durable row keeps the existing producer-withdrawn shape.
       const reason = 'The merge no longer needs your answer.';
