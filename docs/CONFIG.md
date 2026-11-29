@@ -477,7 +477,10 @@ sweep_interval_ms = 300000
 # re-wake on an unchanged digest; a changed digest, an event whose
 # digest is non-empty, or a passed decision recheck always wakes (an
 # empty digest never wakes on its own; a due decision recheck still
-# does). The wake prompt carries
+# does). One event is excepted: the delivery of a report-type job
+# (deliverable review, investigation or artifact) never wakes Silas,
+# because the report is for whoever commissioned it. The next sweep, or
+# a wake with another cause, reads the digest. The wake prompt carries
 # digest DELTA rows plus a pointer to GET /api/silas/digest, and the
 # static operating brief (orders, ops surface, skills) is injected
 # once per session — re-injected only when the brief hash changes,
