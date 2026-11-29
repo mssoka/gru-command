@@ -126,6 +126,86 @@ const tempDataDir = (): string => mkdtempSync(join(tmpdir(), 'gru-shutdown-recor
 /** chmod-based failures need a non-root runner: root bypasses DAC modes. */
 const PRIVILEGED_USER = typeof process.getuid === 'function' && process.getuid() === 0;
 
+/** The instant every forged predecessor record is stamped with. */
+const FORGED_AT = '2026-11-28T19:55:26.205Z';
+
+/** Write a predecessor's main shutdown record as that process would have left
+ * it: unfinished at `chat` unless the overrides say otherwise. */
+function writeForgedRecord(
+  dataDir: string,
+  pid: number,
+  bootId: string,
+  overrides: Record<string, unknown> = {},
+): void {
+  writeFileSync(shutdownRecordPath(dataDir), `${JSON.stringify({
+    version: 1,
+    phase: 'shutdown-checkpoint',
+    pid,
+    host: hostname(),
+    bootId,
+    printedAt: FORGED_AT,
+    startedAt: FORGED_AT,
+    generation: 1,
+    stage: 'chat',
+    stages: [{ name: 'shutdown-begin', at: FORGED_AT }, { name: 'chat', at: FORGED_AT }],
+    terminal: null,
+    reported: null,
+    sessions: {},
+    pendingWork: [],
+    ...overrides,
+  })}\n`, 'utf-8');
+}
+
+type ReportStore = Parameters<typeof reportUnfinishedPredecessorShutdown>[0]['store'];
+
+/** Run one boot report with every probed pid answering `alive` or `gone`. */
+function reportWithPids(
+  answer: 'alive' | 'gone',
+  store: ReportStore,
+): { readonly lines: readonly LogLine[]; readonly events: readonly { kind: string; payload?: unknown }[] } {
+  const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+    if (answer === 'alive') return true;
+    throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+  });
+  try {
+    const logger = recordingLogger();
+    const events: { kind: string; payload?: unknown }[] = [];
+    reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+    return { lines: logger.lines, events };
+  } finally {
+    probe.mockRestore();
+  }
+}
+
+/** The real store with some of the report's store calls replaced. */
+function flakyStore(real: SessionStore, overrides: Partial<ReportStore>): ReportStore {
+  return {
+    readShutdownRecord: () => real.readShutdownRecord(),
+    markShutdownRecordReported: (pid, record) => real.markShutdownRecordReported(pid, record),
+    ownBootId: real.ownBootId,
+    readDeferredShutdownRecords: () => real.readDeferredShutdownRecords(),
+    deferShutdownRecord: (record) => real.deferShutdownRecord(record),
+    clearDeferredShutdownRecord: (record) => real.clearDeferredShutdownRecord(record),
+    markDeferredShutdownRecordReported: (record, pid) => real.markDeferredShutdownRecordReported(record, pid),
+    ...overrides,
+  };
+}
+
+/** Drive the REAL fatal handler against a store, as an uncaught error would. */
+function fatalExit(store: SessionStore, error: Error): { readonly lines: readonly LogLine[]; readonly exits: readonly number[] } {
+  const handlers = new Map<string, (value: unknown) => void>();
+  const exits: number[] = [];
+  const logger = recordingLogger();
+  registerFatalExitHandlers({
+    store: () => store,
+    logger,
+    exit: (code) => { exits.push(code); },
+    on: (event, handler) => { handlers.set(event, handler); },
+  });
+  handlers.get('uncaughtException')?.(error);
+  return { lines: logger.lines, exits };
+}
+
 function fakeStore(order: string[]): SessionStore {
   return {
     dispose: (): void => { order.push('store.dispose'); },
@@ -1135,6 +1215,12 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         { name: 'wave', at: '2026-11-28T19:55:27.000Z' },
       ]);
       const shutdownLogger = recordingLogger();
+      // The report itself brings the carried copy up to date, before anything
+      // replaces the main record.
+      reportUnfinishedPredecessorShutdown({ store: writer, logger: shutdownLogger, ledger: recordingLedger([]) });
+      const refreshed = writer.readDeferredShutdownRecords();
+      if (refreshed.state !== 'ok') throw new Error(`expected the carried index, got ${refreshed.state}`);
+      expect(refreshed.entries.map((entry) => entry.record.stage)).toEqual(['wave']);
       const state: ServiceShutdownState = {
         store: writer,
         predecessorReport: () => {
@@ -2010,6 +2096,214 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         nextBoot.dispose();
       }
     } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a report the carried entry recorded is never repeated from the main record whose own marker failed (amendments #13 / Z2, #19 / X3)', () => {
+    const dataDir = tempDataDir();
+    const real = new SessionStore(dataDir, { log: () => {} });
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    // The main record's marker cannot be written; the carried entry's can.
+    const mainMarkerFails = flakyStore(real, {
+      markShutdownRecordReported: () => { throw new Error('main record is busy'); },
+    });
+    try {
+      writeForgedRecord(dataDir, 999_999_971, 'marker-less-predecessor');
+      reportWithPids('alive', real);
+      const first = reportWithPids('gone', mainMarkerFails);
+      expect(first.events).toHaveLength(1);
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
+      // A later boot whose main marker still fails emits nothing and keeps the
+      // entry: it is the only thing that remembers the report.
+      const second = reportWithPids('gone', mainMarkerFails);
+      expect(second.events).toEqual([]);
+      expect(existsSync(deferredPath)).toBe(true);
+      // Once the marker can be written it lands, and only then is the entry
+      // cleared. Still no second event, on this boot or the one after it.
+      const third = reportWithPids('gone', real);
+      expect(third.events).toEqual([]);
+      expect(readShutdownRecord(dataDir).reported).not.toBeNull();
+      expect(existsSync(deferredPath)).toBe(false);
+      expect(reportWithPids('gone', real).events).toEqual([]);
+    } finally {
+      real.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a snapshot-only report whose entry marker fails is still cleared, so it is never repeated (amendment #13 / Z2)', () => {
+    const dataDir = tempDataDir();
+    const real = new SessionStore(dataDir, { log: () => {} });
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const entryMarkerFails = flakyStore(real, {
+      markDeferredShutdownRecordReported: () => { throw new Error('carried index is busy'); },
+    });
+    try {
+      writeForgedRecord(dataDir, 999_999_970, 'snapshot-only-predecessor');
+      reportWithPids('alive', real);
+      // The main file now belongs to another, finished shutdown: the carried
+      // snapshot is the only evidence left for the first predecessor.
+      writeForgedRecord(dataDir, 999_999_969, 'finished-successor', {
+        stage: 'handle',
+        terminal: { outcome: 'complete', stage: 'handle', at: FORGED_AT },
+      });
+      const first = reportWithPids('gone', entryMarkerFails);
+      expect(first.events).toHaveLength(1);
+      // The next boot, with a working index, must have nothing left to say.
+      expect(reportWithPids('gone', real).events).toEqual([]);
+      expect(existsSync(deferredPath)).toBe(false);
+      expect(first.lines.some((line) => line.msg === 'carried-forward shutdown record could not be marked reported')).toBe(true);
+    } finally {
+      real.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a predecessor that finished after the deferral stays finished when a fatal exit replaces its record (amendment #20 / Y1)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    try {
+      // This boot declines the still-draining predecessor...
+      writeForgedRecord(dataDir, 999_999_968, 'finishing-predecessor');
+      reportWithPids('alive', store);
+      // ...which then finishes, in its own main record.
+      writeForgedRecord(dataDir, 999_999_968, 'finishing-predecessor', {
+        stage: 'handle',
+        stages: [{ name: 'shutdown-begin', at: FORGED_AT }, { name: 'chat', at: FORGED_AT }, { name: 'handle', at: FORGED_AT }],
+        terminal: { outcome: 'complete', stage: 'handle', at: FORGED_AT },
+      });
+      // This process later crashes in ordinary operation: no shutdown report
+      // runs before its fatal record replaces the finished one.
+      fatalExit(store, new Error('crash while running'));
+      expect(readShutdownRecord(dataDir).terminal).toMatchObject({ outcome: 'fatal' });
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        const report = reportWithPids('gone', nextBoot);
+        // Only this crash is reported. The finished predecessor is not.
+        expect(report.events.map((event) => event.kind)).toEqual([FATAL_SHUTDOWN_EVENT]);
+        expect(report.lines.some((line) => line.msg.includes('did not finish'))).toBe(false);
+        expect(existsSync(deferredPath)).toBe(false);
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('an unreported predecessor survives the fatal exit that replaces its record, and a reported one is not carried (amendments #6 / E1, #20 / Y3)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    try {
+      // The boot report's durable event fails, so the record stays unmarked...
+      writeForgedRecord(dataDir, 999_999_967, 'unreported-before-crash');
+      const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        reportUnfinishedPredecessorShutdown({
+          store,
+          logger: recordingLogger(),
+          ledger: { appendCustomEvent: () => { throw new Error('ledger busy'); } } as unknown as Pick<LedgerApi, 'appendCustomEvent'>,
+        });
+      } finally {
+        gone.mockRestore();
+      }
+      expect(readShutdownRecord(dataDir).reported).toBeNull();
+      // ...and this process then crashes before any graceful shutdown could
+      // report it again.
+      fatalExit(store, new Error('crash before the retry'));
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        const report = reportWithPids('gone', nextBoot);
+        expect(report.events.map((event) => [event.kind, (event.payload as { boot_id: string }).boot_id === 'unreported-before-crash']))
+          .toEqual([[UNFINISHED_SHUTDOWN_EVENT, true], [FATAL_SHUTDOWN_EVENT, false]]);
+        expect(existsSync(deferredPath)).toBe(false);
+        // A record that WAS reported is history: replacing it carries nothing.
+        const later = new SessionStore(dataDir, { log: () => {} });
+        try {
+          expect(readShutdownRecord(dataDir).reported).not.toBeNull();
+          later.writeShutdownCheckpoint({ pending: [] });
+          expect(existsSync(deferredPath)).toBe(false);
+        } finally {
+          later.dispose();
+        }
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('the boot report never fails a start: a refused deferral or refresh and an unreadable carried index are logged and it goes on', () => {
+    const dataDir = tempDataDir();
+    const real = new SessionStore(dataDir, { log: () => {} });
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const deferralRefused = flakyStore(real, {
+      deferShutdownRecord: () => { throw new Error('carried index is busy'); },
+    });
+    const errorsOf = (lines: readonly LogLine[]): string[] =>
+      lines.filter((line) => line.level === 'error').map((line) => line.msg);
+    try {
+      // A live predecessor that cannot be carried forward the first time...
+      writeForgedRecord(dataDir, 999_999_966, 'uncarried-predecessor');
+      expect(errorsOf(reportWithPids('alive', deferralRefused).lines))
+        .toEqual(['declined predecessor shutdown record could not be carried forward']);
+      // ...and one already carried whose copy cannot be refreshed.
+      reportWithPids('alive', real);
+      expect(errorsOf(reportWithPids('alive', deferralRefused).lines))
+        .toEqual(['declined predecessor shutdown record could not be refreshed']);
+      // An unreadable carried index is debug evidence only; the main record is
+      // still reported.
+      writeFileSync(deferredPath, 'not-json-at-all', 'utf-8');
+      const unreadable = reportWithPids('gone', real);
+      expect(unreadable.lines.filter((line) => line.level === 'debug').map((line) => line.fields?.['state']))
+        .toEqual(['corrupt']);
+      expect(unreadable.events).toHaveLength(1);
+      expect(errorsOf(unreadable.lines)).toEqual([]);
+    } finally {
+      real.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(PRIVILEGED_USER)('a fatal exit outside a shutdown whose record write fails leaves the earlier record untouched, and only the log names the crash (amendments #13 / Z1, #20 / Y3)', () => {
+    const dataDir = tempDataDir();
+    const sessionsDir = join(dataDir, 'sessions');
+    const store = new SessionStore(dataDir, { log: () => {} });
+    try {
+      writeForgedRecord(dataDir, 999_999_965, 'earlier-clean-stop', {
+        stage: 'handle',
+        terminal: { outcome: 'complete', stage: 'handle', at: FORGED_AT },
+      });
+      const before = readFileSync(shutdownRecordPath(dataDir), 'utf-8');
+      chmodSync(sessionsDir, 0o500);
+      let crash: ReturnType<typeof fatalExit>;
+      try {
+        crash = fatalExit(store, new Error('crash on a full disk'));
+      } finally {
+        chmodSync(sessionsDir, 0o700);
+      }
+      expect(crash.exits).toEqual([1]);
+      expect(crash.lines.map((line) => line.msg)).toEqual(['uncaught exception', 'fatal exit shutdown record write failed']);
+      expect(readFileSync(shutdownRecordPath(dataDir), 'utf-8')).toBe(before);
+      // The next boot has no record of that crash to report: the narrowed
+      // claim the docs make, pinned.
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      try {
+        expect(reportWithPids('gone', nextBoot).events).toEqual([]);
+      } finally {
+        nextBoot.dispose();
+      }
+    } finally {
+      chmodSync(sessionsDir, 0o700);
       store.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }

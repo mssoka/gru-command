@@ -10,7 +10,7 @@ import type { DiskService } from './maintenance/disk.js';
 import type { ServiceHandle } from './server.js';
 import type { RuntimeRegistry } from './runtime/registry.js';
 import type { SessionStore } from './sessions/store.js';
-import { SHUTDOWN_BEGIN_STAGE, sameShutdownPredecessor, type ShutdownRecord } from './sessions/store.js';
+import { SHUTDOWN_BEGIN_STAGE, sameShutdownPredecessor, shutdownRecordNeedsReport, type ShutdownRecord } from './sessions/store.js';
 import type { ChatServer } from './chat/server.js';
 import type { GruAwareness } from './chat/awareness.js';
 import type { createBoardServer } from './board/server.js';
@@ -230,9 +230,8 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
    * report it (never lose it to this process's checkpoint).
    */
   const decide = (record: ShutdownRecord): PredecessorDecision => {
+    if (!shutdownRecordNeedsReport(record)) return { kind: 'settle' };
     const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
-    const forced = record.terminal !== null && record.terminal.outcome === 'forced' ? record.terminal : null;
-    if (record.terminal !== null && fatal === null && forced === null) return { kind: 'settle' };
     const localHost = hostname();
     // This process's OWN record (same pid AND the store's own boot identity) is
     // not a predecessor. A record naming our pid with a DIFFERENT boot id was
@@ -321,7 +320,6 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   /** One predecessor reported once: the carried copy and the main record are
    * reconciled by IDENTITY (pid + startedAt + bootId), never by byte equality
    * (amendments #10 / C1-C2 and #11 / V1). */
-  let reportedPredecessor: ShutdownRecord | null = null;
   const handledByDeferredPass = new Set<string>();
   const identityKey = (record: ShutdownRecord): string =>
     `${String(record.pid)}\u0000${record.startedAt}\u0000${record.bootId}`;
@@ -330,9 +328,7 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       store.markShutdownRecordReported(process.pid, record);
       return true;
     } catch (error) {
-      logger.error('shutdown record could not be marked reported — the next boot reports it again', {
-        error: String(error),
-      });
+      logger.error('shutdown record could not be marked reported', { error: String(error) });
       return false;
     }
   };
@@ -369,6 +365,14 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       // marker first. An entry (or the authoritative record) already reported
       // is never re-emitted when its cleanup failed.
       if (entry.reported_at !== undefined) {
+        // When the main record is the same predecessor and its own marker
+        // never landed, the main pass below must not report it again: write
+        // that marker now, and keep the entry until it is written, because
+        // until then the entry is all that remembers the report.
+        if (mainRecord !== null && sameShutdownPredecessor(mainRecord, snapshot)) {
+          handledByDeferredPass.add(identityKey(mainRecord));
+          if (mainRecord.reported === null && !markReported(mainRecord)) continue;
+        }
         clearCarried(snapshot);
         continue;
       }
@@ -388,7 +392,6 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
         const decision = decide(authoritative);
         if (decision.kind === 'report') {
           if (emit(authoritative, decision)) {
-            reportedPredecessor = authoritative;
             // Mark BOTH the authoritative record and the carried entry first
             // (amendments #15 X3, #13 Z2): either marker alone would survive
             // the other's cleanup, so a failed cleanup can never re-emit.
@@ -417,18 +420,12 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       const decision = decide(snapshot);
       if (decision.kind === 'report') {
         if (emit(snapshot, decision)) {
-          reportedPredecessor = snapshot;
-          // The entry's own report marker is the idempotence anchor on this
-          // path: write it before the cleanup, so a failed cleanup cannot
-          // re-emit the event on a later boot.
-          try {
-            store.markDeferredShutdownRecordReported(snapshot, process.pid);
-            clearCarried(snapshot);
-          } catch (error) {
-            logger.error('carried-forward shutdown record could not be marked reported — the next boot may report it again', {
-              error: String(error),
-            });
-          }
+          // The entry is the only evidence on this path, so its own marker is
+          // written before the cleanup (a failed cleanup then cannot re-emit),
+          // and the cleanup runs even when the marker fails (a cleared entry
+          // cannot re-emit either).
+          markCarried(snapshot);
+          clearCarried(snapshot);
         }
       } else if (decision.kind === 'settle') {
         clearCarried(snapshot);
@@ -450,13 +447,6 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   if (record.reported !== null) return;
   // The predecessor was already decided above through its carried copy.
   if (handledByDeferredPass.has(identityKey(record))) return;
-  // One predecessor reported from a carried copy AND still present as the main
-  // record is never reported twice — but mark the main record so a later boot
-  // that reads it is idempotent too.
-  if (reportedPredecessor !== null && sameShutdownPredecessor(record, reportedPredecessor)) {
-    markReported(record);
-    return;
-  }
   const decision = decide(record);
   if (decision.kind === 'settle') return;
   if (decision.kind === 'no-evidence') {
@@ -501,12 +491,13 @@ export interface FatalExitHandlerOptions {
  *
  * A write failure on this path CANNOT leave a terminal entry: the durable file
  * is exactly what could not be written. That is stated rather than papered
- * over — the handler logs `fatal exit shutdown record write failed`, still
- * exits (a dying process is never kept alive by bookkeeping), and the record
- * stays readable at its last stage, so the next boot reports that unfinished
- * shutdown and the fatal log line names the cause. It is extracted from
- * `main.ts` so these writes execute in tests rather than being asserted from
- * source text.
+ * over — the handler logs `fatal exit shutdown record write failed` and still
+ * exits (a dying process is never kept alive by bookkeeping). During a
+ * shutdown the record stays readable at its last stage, so the next boot
+ * reports that unfinished shutdown and the fatal log line names the cause.
+ * Outside a shutdown there is no record of this exit at all: only the log line
+ * names it. It is extracted from `main.ts` so these writes execute in tests
+ * rather than being asserted from source text.
  */
 export function registerFatalExitHandlers(options: FatalExitHandlerOptions): void {
   const recordFatal = (label: string, value: unknown): void => {

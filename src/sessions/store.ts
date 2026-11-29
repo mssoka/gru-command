@@ -162,6 +162,13 @@ export function sameShutdownPredecessor(
   return left.pid === right.pid && left.startedAt === right.startedAt && left.bootId === right.bootId;
 }
 
+/** Whether a shutdown still owes a boot report: it has no terminal entry, or
+ * it ended without finishing its stages (a forced or fatal exit). A `complete`
+ * or `failed` entry is that shutdown's own account of itself (amendment #8). */
+export function shutdownRecordNeedsReport(record: Pick<ShutdownRecord, 'terminal'>): boolean {
+  return record.terminal === null || record.terminal.outcome === 'forced' || record.terminal.outcome === 'fatal';
+}
+
 /** The stage name a shutdown record begins with: the record's own creation at
  * `shutdown begin` (the pre-first-await checkpoint). */
 export const SHUTDOWN_BEGIN_STAGE = 'shutdown-begin';
@@ -709,9 +716,8 @@ export class SessionStore {
   writeShutdownCheckpoint(input: { readonly pending: readonly unknown[] }): void {
     const at = new Date().toISOString();
     // The BEGIN fact is durable FIRST: a process killed during the scan below
-    // (or during pendingSnapshot before it) must still leave the shutdown it
-    // began, or the next boot would read a previous record's terminal entry as
-    // if nothing had started. The generation is CLAIMED under the shared
+    // must still leave the shutdown it began, or the next boot would read a
+    // previous record's terminal entry as if nothing had started. The generation is CLAIMED under the shared
     // coordination lock (amendment #19 / X1): `onDisk + 1`, never a clock.
     this.withShutdownRecordCoordination(() => {
       this.shutdownRecord = {
@@ -1246,6 +1252,7 @@ export class SessionStore {
     const holder = onDisk.record;
     if (sameShutdownPredecessor(holder, record)) return; // this writer's own record
     if (holder.generation < record.generation) {
+      this.carryReplacedShutdownRecord(holder);
       this.log('warn', 'shutdown record ownership taken over from an older shutdown', {
         file: this.shutdownRecordFile,
         previous_pid: holder.pid,
@@ -1264,6 +1271,39 @@ export class SessionStore {
       writer_generation: record.generation,
     });
     throw new ShutdownRecordOwnedError(this.shutdownRecordFile, holder, record);
+  }
+
+  /**
+   * A newer writer is about to replace `replaced`, the main record. Whatever
+   * that record still tells a later boot goes to the carried-forward index
+   * first, whoever the writer is (a shutdown, or a fatal exit during ordinary
+   * operation, which runs no shutdown report first):
+   *  - an unreported record that still owes a report is carried, so it is not
+   *    lost with the file (amendments #6 / E1, #7 / S1);
+   *  - one the index already holds is brought up to date, so a predecessor that
+   *    finished after it was carried is never reported as unfinished from the
+   *    stale copy (amendments #10 / C1-C2, #20 / Y1);
+   *  - one already reported leaves the index.
+   * A failure is logged and never stops the write: the writer is on its way
+   * down.
+   */
+  private carryReplacedShutdownRecord(replaced: ShutdownRecord): void {
+    try {
+      const index = this.readDeferredShutdownRecords();
+      const held = index.state === 'ok' && index.entries.some((entry) => sameShutdownPredecessor(entry.record, replaced));
+      if (replaced.reported !== null) {
+        if (held) this.clearDeferredShutdownRecord(replaced);
+        return;
+      }
+      if (held || shutdownRecordNeedsReport(replaced)) this.deferShutdownRecord(replaced);
+    } catch (error) {
+      this.log('warn', 'the replaced shutdown record could not be carried forward', {
+        file: this.deferredRecordFile,
+        replaced_pid: replaced.pid,
+        replaced_stage: replaced.stage,
+        error: String(error),
+      });
+    }
   }
 
   /** Write THIS process's open shutdown record (never a record it only read),

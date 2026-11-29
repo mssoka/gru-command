@@ -549,7 +549,8 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
                   // text must not promise recovery on any other path
                   // (owner amendments #7 / S2 and #9 / B4).
                   `Gru could not start: ${message}. The service retries a failed boot start ` +
-                  `by itself (spaced by the spawn gate, capped at ${spawnBackoffMaxMs} ms); ` +
+                  `by itself, up to ${String(GRU_WARMUP_RETRY_ATTEMPTS)} tries in all, waiting longer ` +
+                  `between them (never more than ${spawnBackoffMaxMs} ms); ` +
                   'send a message or reconnect if the chat does not come back.'
                 : `Gru could not start: ${message}. Spawn retries are backed off ` +
                   `(exponential, capped at ${spawnBackoffMaxMs} ms); send a message or ` +

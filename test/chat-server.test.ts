@@ -1447,6 +1447,11 @@ describe('chat server (real sockets, stub Gru)', () => {
       );
       expect(surfaced?.type).toBe('error');
       expect((surfaced as { message?: string }).message).toContain('The service retries a failed boot start by itself');
+      // Plain words, with the bound the owner can act on: how many tries and
+      // the longest wait, never the name of an internal part.
+      expect((surfaced as { message?: string }).message)
+        .toContain('up to 3 tries in all, waiting longer between them (never more than 25 ms)');
+      expect((surfaced as { message?: string }).message).not.toMatch(/spawn gate/i);
       expect((surfaced as { message?: string }).message).not.toContain('Spawn retries are backed off');
       // The activated session serves the owner's next message without a
       // third spawn; the durable failure frame replays above it.

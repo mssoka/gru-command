@@ -27,6 +27,24 @@ function seedSession(store: SessionStore, role = 'gru', text = '{"type":"session
   return file;
 }
 
+/** One predecessor's shutdown record, as the carried-forward index takes it. */
+const carriedRecord = (pid: number, bootId: string): Parameters<SessionStore['deferShutdownRecord']>[0] => ({
+  version: 1,
+  phase: 'shutdown-checkpoint',
+  pid,
+  host: hostname(),
+  bootId,
+  printedAt: '2026-11-29T10:00:00.000Z',
+  startedAt: '2026-11-29T10:00:00.000Z',
+  generation: 1,
+  stage: 'chat',
+  stages: [{ name: 'shutdown-begin', at: '2026-11-29T10:00:00.000Z' }, { name: 'chat', at: '2026-11-29T10:00:00.000Z' }],
+  terminal: null,
+  reported: null,
+  sessions: {},
+  pendingWork: [],
+});
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** One named source file in the role/cwd-scoped session dir. */
@@ -456,16 +474,19 @@ describe('SessionStore', () => {
       { name: 'startedAt', patch: { startedAt: '2000-01-01T00:00:00.000Z' } },
       { name: 'generation', patch: { generation: 99 } },
       { name: 'stage', patch: { stage: 'wave' } },
+      { name: 'stage list', patch: { stages: [...before.record.stages, { name: 'chat', at: '2000-01-01T00:00:00.000Z' }] } },
       { name: 'terminal', patch: { terminal: { outcome: 'complete', stage: 'handle', at: '2000-01-01T00:00:00.000Z' } } },
+      { name: 'already reported', patch: { reported: { at: '2000-01-01T00:00:00.000Z', by_pid: 1 } } },
     ];
     try {
       for (const variant of variants) {
-        writeFileSync(recordPath, `${JSON.stringify({ ...before.raw, ...variant.patch })}\n`, 'utf-8');
+        const changed = `${JSON.stringify({ ...before.raw, ...variant.patch })}\n`;
+        writeFileSync(recordPath, changed, 'utf-8');
         expect(
           () => store.markShutdownRecordReported(process.pid, before.record),
           `${variant.name}: a changed record must never be marked`,
         ).toThrow(/changed while it was being reported/);
-        expect((JSON.parse(readFileSync(recordPath, 'utf-8')) as { reported: unknown }).reported).toBeNull();
+        expect(readFileSync(recordPath, 'utf-8'), `${variant.name}: the changed record is left as it was`).toBe(changed);
       }
       // Positive control: the EXACT record is marked.
       writeFileSync(recordPath, `${JSON.stringify(before.raw)}\n`, 'utf-8');
@@ -582,38 +603,161 @@ describe('SessionStore', () => {
   });
 
 
-  it('the carried-forward index write is serialised: a concurrent deferral refuses loudly and loses no entry (amendment #20 / Y2)', () => {
+  it('generations, not clocks, order two writers: a stepped-back clock still takes over and an equal generation stands down (amendment #19 / X1)', () => {
+    // Only the wall clock is faked. Every stamp below is chosen here, so a
+    // rule that compared timestamps could not pass by timing.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const dataDir = tmpDataDir();
+    const older = new SessionStore(dataDir, { log: () => {} });
+    const newer = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = join(older.sessionsDir, 'store-shutdown-checkpoint.json');
+    const read = (): Record<string, unknown> => JSON.parse(readFileSync(recordPath, 'utf-8')) as Record<string, unknown>;
+    try {
+      vi.setSystemTime(new Date('2026-11-29T10:00:00.000Z'));
+      older.writeShutdownCheckpoint({ pending: [] });
+      // The clock steps back an hour before the newer shutdown begins.
+      vi.setSystemTime(new Date('2026-11-29T09:00:00.000Z'));
+      newer.writeShutdownCheckpoint({ pending: [] });
+      expect(read()).toMatchObject({ generation: 2, startedAt: '2026-11-29T09:00:00.000Z' });
+      expect(() => older.recordShutdownStage('chat')).toThrow(ShutdownRecordOwnedError);
+      expect(read()).toMatchObject({ generation: 2, stage: 'shutdown-begin' });
+      // Equal keys: another writer's record at the same generation and the
+      // same instant. This writer stands down; the file is left as it was.
+      const equal = `${JSON.stringify({ ...read(), bootId: 'equal-generation-writer', stage: 'wave' })}\n`;
+      writeFileSync(recordPath, equal, 'utf-8');
+      expect(() => newer.recordShutdownStage('pipeline')).toThrow(ShutdownRecordOwnedError);
+      expect(readFileSync(recordPath, 'utf-8')).toBe(equal);
+    } finally {
+      older.dispose();
+      newer.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('a failed record write leaves the previous record whole: both files are staged and renamed, never written in place', () => {
     const store = new SessionStore(tmpDataDir(), { log: () => {} });
-    const forged = (pid: number, bootId: string): Parameters<SessionStore['deferShutdownRecord']>[0] => ({
-      version: 1,
-      phase: 'shutdown-checkpoint',
-      pid,
-      host: hostname(),
-      bootId,
-      printedAt: '2026-11-29T10:00:00.000Z',
-      startedAt: '2026-11-29T10:00:00.000Z',
-      generation: 1,
-      stage: 'chat',
-      stages: [{ name: 'shutdown-begin', at: '2026-11-29T10:00:00.000Z' }, { name: 'chat', at: '2026-11-29T10:00:00.000Z' }],
-      terminal: null,
-      reported: null,
-      sessions: {},
-      pendingWork: [],
+    const recordPath = join(store.sessionsDir, 'store-shutdown-checkpoint.json');
+    const indexPath = join(store.sessionsDir, 'store-shutdown-deferred.json');
+    try {
+      store.writeShutdownCheckpoint({ pending: [] });
+      const parsed = store.readShutdownRecord();
+      if (parsed.state !== 'ok') throw new Error(`expected a readable shutdown record, got ${parsed.state}`);
+      store.deferShutdownRecord(parsed.record);
+      const record = readFileSync(recordPath, 'utf-8');
+      const index = readFileSync(indexPath, 'utf-8');
+      // A directory where each staging file goes makes the staged write fail.
+      // A write in place would not notice it, and would change the record.
+      mkdirSync(`${recordPath}.tmp-${process.pid}`);
+      mkdirSync(`${indexPath}.tmp-${process.pid}`);
+      expect(() => store.recordShutdownStage('chat')).toThrow(/EISDIR/);
+      expect(() => store.deferShutdownRecord({ ...parsed.record, stage: 'chat' })).toThrow(/EISDIR/);
+      expect(() => store.markDeferredShutdownRecordReported(parsed.record, process.pid)).toThrow(/EISDIR/);
+      expect(readFileSync(recordPath, 'utf-8')).toBe(record);
+      expect(readFileSync(indexPath, 'utf-8')).toBe(index);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('a takeover that cannot carry the replaced record says so and still writes its own', () => {
+    const logs: string[] = [];
+    const dataDir = tmpDataDir();
+    const older = new SessionStore(dataDir, { log: () => {} });
+    const newer = new SessionStore(dataDir, { log: (level, msg) => { if (level === 'warn') logs.push(msg); } });
+    try {
+      older.writeShutdownCheckpoint({ pending: [] });
+      older.recordShutdownStage('wave');
+      const indexFile = join(older.sessionsDir, 'store-shutdown-deferred.json');
+      // Another coordinator holds the carried index for the whole takeover.
+      withSessionLockCoordination(indexFile, () => { newer.writeShutdownCheckpoint({ pending: [] }); });
+      expect(logs).toContain('the replaced shutdown record could not be carried forward');
+      const written = newer.readShutdownRecord();
+      expect(written.state === 'ok' ? written.record.bootId : written.state).toBe(newer.ownBootId);
+      expect(newer.readDeferredShutdownRecords().state).toBe('missing');
+    } finally {
+      older.dispose();
+      newer.dispose();
+    }
+  });
+
+  it('the carried index keeps eight predecessors and names the one it drops at the cap (amendment #10 / C3)', () => {
+    const logs: { readonly msg: string; readonly fields?: Record<string, unknown> }[] = [];
+    const store = new SessionStore(tmpDataDir(), {
+      log: (level, msg, fields) => {
+        if (level === 'warn') logs.push({ msg, ...(fields !== undefined ? { fields } : {}) });
+      },
+    });
+    const evictions = (): unknown[] => logs
+      .filter((line) => line.msg === 'carried-forward shutdown record evicted at the artifact cap')
+      .map((line) => line.fields?.['dropped_pid']);
+    try {
+      for (let pid = 1; pid <= 8; pid += 1) store.deferShutdownRecord(carriedRecord(pid, `predecessor-${String(pid)}`));
+      expect(evictions()).toEqual([]);
+      store.deferShutdownRecord(carriedRecord(9, 'predecessor-9'));
+      const index = store.readDeferredShutdownRecords();
+      if (index.state !== 'ok') throw new Error(`expected the carried index, got ${index.state}`);
+      expect(index.entries.map((entry) => entry.record.pid)).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(evictions()).toEqual([1]);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('a fresh lock is never reclaimed unless its recorded identity is complete and bound to this host, even with the pid gone', () => {
+    // The proof that replaced the 60 s heartbeat gate: take away any part of
+    // the recorded identity and the lock stays, without even a pid probe.
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const fresh = new Date().toISOString();
+    const holder = { host: hostname(), pid: 999_999_988, bootId: 'complete-identity', acquiredAt: fresh, heartbeatAt: fresh };
+    const incomplete: { readonly name: string; readonly patch: Record<string, unknown> }[] = [
+      { name: 'another host', patch: { host: 'another-host' } },
+      { name: 'no host', patch: { host: undefined } },
+      { name: 'empty boot id', patch: { bootId: '  ' } },
+      { name: 'no boot id', patch: { bootId: undefined } },
+      { name: 'pid zero', patch: { pid: 0 } },
+      { name: 'pid as text', patch: { pid: '999999988' } },
+      { name: 'unreadable heartbeat', patch: { heartbeatAt: 'yesterday' } },
+      { name: 'no heartbeat', patch: { heartbeatAt: undefined } },
+    ];
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
     });
     try {
-      store.deferShutdownRecord(forged(1, 'predecessor-a'));
+      for (const variant of incomplete) {
+        const bytes = JSON.stringify({ ...holder, ...variant.patch });
+        writeFileSync(lockFile, bytes, 'utf-8');
+        expect(() => store.acquireLock(file), variant.name).toThrow(LockBusyError);
+        expect(readFileSync(lockFile, 'utf-8'), variant.name).toBe(bytes);
+      }
+      expect(probe).not.toHaveBeenCalled();
+      // Positive control: the complete identity IS reclaimed.
+      writeFileSync(lockFile, JSON.stringify(holder), 'utf-8');
+      expect(() => store.acquireLock(file)).not.toThrow();
+      expect(probe).toHaveBeenCalledWith(holder.pid, 0);
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('the carried-forward index write is serialised: a concurrent deferral refuses loudly and loses no entry (amendment #20 / Y2)', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    try {
+      store.deferShutdownRecord(carriedRecord(1, 'predecessor-a'));
       const indexFile = join(store.sessionsDir, 'store-shutdown-deferred.json');
       // A second coordinator holding the index lock makes the deferral refuse
       // LOUDLY rather than read a stale copy and rename over the other entry.
       expect(() => withSessionLockCoordination(indexFile, () => {
-        store.deferShutdownRecord(forged(2, 'predecessor-b'));
+        store.deferShutdownRecord(carriedRecord(2, 'predecessor-b'));
       })).toThrow(SessionLockCoordinationError);
       const afterRefusal = store.readDeferredShutdownRecords();
       if (afterRefusal.state !== 'ok') throw new Error(`expected the carried index, got ${afterRefusal.state}`);
       expect(afterRefusal.entries.map((entry) => entry.record.bootId)).toEqual(['predecessor-a']);
       // Once the coordinator releases, the deferral reads the CURRENT index:
       // both entries survive.
-      store.deferShutdownRecord(forged(2, 'predecessor-b'));
+      store.deferShutdownRecord(carriedRecord(2, 'predecessor-b'));
       const both = store.readDeferredShutdownRecords();
       if (both.state !== 'ok') throw new Error(`expected the carried index, got ${both.state}`);
       expect(both.entries.map((entry) => entry.record.bootId).sort()).toEqual(['predecessor-a', 'predecessor-b']);

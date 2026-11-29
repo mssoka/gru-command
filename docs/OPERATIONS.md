@@ -227,10 +227,11 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   before that process exits, when the record is writable). A fatal exit during
   ordinary operation — before any shutdown checkpoint — opens a minimal record
   at stage `fatal-exit` so the crash is durable and the next boot reports it.
-  A fatal exit whose record write fails leaves no terminal entry: the record
-  stays readable at its last stage, the human-readable fatal line in
-  `logs/service.log` names the cause, and the next boot reports that
-  unfinished shutdown. A record with no terminal entry means the
+  A fatal exit whose record write fails leaves no terminal entry. During a
+  shutdown the record stays readable at its last stage, so the next boot
+  reports that unfinished shutdown; during ordinary operation there is no
+  record of that crash at all. Either way the human-readable fatal line in
+  `logs/service.log` names the cause. A record with no terminal entry means the
   process did not finish its shutdown through its own seam — it was killed
   outright (SIGKILL, OOM, a kill no handler ran for) or it is still shutting
   down (a normal service-manager `SIGTERM` goes through the seam and does
@@ -240,29 +241,38 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   `service.shutdown-unfinished`, or `service.shutdown-fatal` when the terminal
   entry names a fatal error — naming the predecessor's pid, host and last
   recorded stage (and the failure, for a fatal end), then marks the record
-  reported so one predecessor is never blamed twice. A live pid belongs to a
+  reported so one predecessor is not blamed twice. A live pid belongs to a
   shutdown still in progress: the boot does not report it, and the record is
-  CARRIED FORWARD to `sessions/store-shutdown-deferred.json` so this process's
-  own shutdown cannot destroy it — the next boot that can prove the pid gone
-  reports it (the local pid is the proof: a reused pid held by an unrelated
-  live process defers the report the same way). An absent, earlier-release or
-  unparseable (this release's) record is logged at debug only and never
-  auto-reported. A boot whose durable event cannot be recorded leaves the
-  record unmarked so a later boot retries it; a graceful shutdown re-reports an
-  unmarked predecessor before its checkpoint replaces the record, so it is lost
-  only if that re-report also fails. A `complete` or `failed` terminal entry
-  is a decision: that shutdown reached its own end and its own log line (or the
-  crash line) is the record; it is never re-reported here. The record carries
-  a monotonic `generation` claimed under the store's cross-process coordination
-  lock — not a wall clock — so two shutdowns that begin in the same
-  millisecond (or across a backwards clock step) still get distinct, ordered
-  generations. Exactly one writer owns the file at a time: the writer with the
-  highest generation may take it over (the takeover is logged); a writer with
-  an equal or lower generation is refused by name and logged, and an older,
-  still-draining writer's terminal still lands durably in the carried-forward
-  index (which the next boot settles silently, never as an unfinished
-  shutdown). The carried-forward index's own writes are serialised by the same
-  coordination lock, so two processes deferring at once cannot lose an entry.
+  CARRIED FORWARD to `sessions/store-shutdown-deferred.json` — the next boot
+  that can prove the pid gone reports it (the local pid is the proof: a reused
+  pid held by an unrelated live process defers the report the same way). An
+  absent, earlier-release or unparseable (this release's) record is logged at
+  debug only, never auto-reported, and never blocks a start. A boot whose
+  durable event cannot be recorded leaves the record unmarked so a later boot
+  retries it; a graceful shutdown also re-reports it first. Whatever replaces
+  the main record — a shutdown, or a fatal exit during ordinary operation —
+  first carries forward a record that still owes a report, and brings a copy it
+  already carried up to date, so a predecessor that finished is not reported
+  as unfinished from an older copy. A record is lost only if that carry fails
+  too, which is logged. The report is at least once: if the event is recorded
+  but its marker cannot be written anywhere, a later boot records it again. A
+  `complete` or `failed` terminal entry is a decision: that shutdown reached
+  its own end and its own log line (or the crash line) is the record; it is
+  never re-reported here. The record carries a monotonic `generation` claimed
+  under the store's cross-process coordination lock — not a wall clock — so
+  two shutdowns that begin in the same millisecond (or across a backwards
+  clock step) still get distinct, ordered generations. Exactly one writer owns
+  the file at a time: the writer with the highest generation may take it over
+  (the takeover is logged); a writer with an equal or lower generation is
+  refused by name and logged, and an older, still-draining writer's terminal
+  entry goes to the carried-forward index (which the next boot settles
+  silently when that shutdown completed). The carried-forward index's own
+  writes are serialised by the same kind of coordination lock, so one process
+  never overwrites another's entry; a write that finds the index busy is
+  refused and logged rather than waiting. Both files are written to a staging
+  name and renamed into place, so a killed process leaves the old or the new
+  record, never half of one. They are not synced to disk: after a power cut a
+  record may be old or unreadable, and an unreadable one never blocks a start.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.
