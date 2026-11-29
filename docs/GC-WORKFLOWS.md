@@ -89,6 +89,16 @@ this is routing compatibility, not an external BMAD dependency.
   names no mechanism making it true, nor a test that fails without it) and
   `wrong-rule-passes` (a check that would still pass with an adjacent
   predicate or a stale copy).
+- Since `gru-command-workflows@8`, every lens finding declares a class
+  (`behaviour`, `evidence` or `process`, #634) that the triage row records; an
+  evidence-only group whose fix leaves the reviewed head unchanged (the PR body,
+  the spec, the triage log) closes on its deterministic check (#635) or a logged
+  direct comparison, without a new lens round. Rounds after
+  the first are incremental (#636): `review.md` commissions each lens with
+  `target_base` and `review_delta` set to the last head it reviewed, plus the
+  open findings for claims lenses, and the lens prompts answer per finding id
+  whether it is addressed and whether its surface regressed (dispatch contract
+  in [REVIEW-INPUTS.md](REVIEW-INPUTS.md#8-incremental-review-rounds-issues-636-634)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

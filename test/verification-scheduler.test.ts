@@ -2058,21 +2058,42 @@ describe('verification scheduler — global budget', () => {
 
   it('allows retrying a never-started admission failure under the SAME request_id', async () => {
     const repo = makeRepo();
-    // Issue #537: the holder has no run clock, so its bound (2 × 50 ms) is
-    // shorter than the 120 ms floor and the floor ends the wait.
-    const { scheduler, records } = makeScheduler({ maxConcurrent: 1, lockWaitTimeoutMs: 120, runTimeoutMs: 50 });
+    // Issue #537: the holder has no run clock, so its bound is the stale cap
+    // (100 ms), shorter than the 120 ms floor — the floor ends the wait. The
+    // cap is DECLARED here instead of being derived from a tiny `runTimeoutMs`
+    // (it defaults to `runTimeoutMs × 2`): the admission arithmetic and the
+    // retried run's spawn budget are two different quantities, and one limit
+    // must not serve as both. Piggy-backing on `runTimeoutMs: 50` made the
+    // retried run race a bare `node` start-up against 50 ms — measured on this
+    // host under 12 CPU burners at p95 145 ms, max 176 ms over 60 samples — so
+    // the case failed admission arithmetic that was correct.
+    //
+    // The retried run's budget is therefore its own, MEASURED quantity: 20 s is
+    // over 100× the worst spawn measured on this host, so no spawn latency can
+    // race it, and the admission arithmetic above is untouched.
+    const { scheduler, records } = makeScheduler({
+      maxConcurrent: 1,
+      lockWaitTimeoutMs: 120,
+      staleMaxAgeMs: 100,
+      runTimeoutMs: 20_000,
+    });
     scheduler.start();
     const holder = await scheduler.acquire(spec('job-holder-admit'));
-    const timedOut = await scheduler
-      .submit(repoSpec(repo, 'job-admit', { requestId: 'req-admit' }))
-      .catch((error: unknown) => error);
+    // The retried run executes a POSIX shell builtin: the scheduler's own
+    // `/bin/sh -c` shell runs it and exits, so no interpreter is forked on its
+    // critical path and its success depends on the scheduler's admission and
+    // retry behaviour, never on a loaded host's spawn latency. BOTH
+    // submissions carry this command because a retry must repeat the SAME
+    // submission — the request identity is bound to job/scope/cwd/command/head.
+    const submission = repoSpec(repo, 'job-admit', { requestId: 'req-admit', command: 'true' });
+    const timedOut = await scheduler.submit(submission).catch((error: unknown) => error);
     expect(timedOut).toBeInstanceOf(VerificationLockTimeoutError);
     expect(scheduler.attemptStatus({ requestId: 'req-admit' })).toMatchObject({
       state: 'admission-failed',
       started: false,
     });
     scheduler.release(holder);
-    const retried = await scheduler.submit(repoSpec(repo, 'job-admit', { requestId: 'req-admit' }));
+    const retried = await scheduler.submit(submission);
     expect(retried.ok).toBe(true);
     expect(scheduler.attemptStatus({ requestId: 'req-admit' }).state).toBe('completed');
     const timeouts = records.filter((record) => record.kind === 'verification.lock-timeout');

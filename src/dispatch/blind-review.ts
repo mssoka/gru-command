@@ -182,6 +182,10 @@ export function admitBlindReview(input: {
   readonly parentContractSha256?: string | undefined;
   /** Claims inputs the review names (required_inputs): never for a blind reviewer. */
   readonly requiredInputs?: readonly { readonly path: string; readonly lens: string }[] | undefined;
+  /** #636: a later round's findings to re-check (review_delta.prior_findings):
+   * a prior assessment, so never for a blind reviewer, which gets the delta
+   * range and files only. */
+  readonly priorFindings?: readonly { readonly id: string }[] | undefined;
   /** The selected object store's own reading of the package (#360 R5-B2):
    * every way the package is not borne out by the target's git objects. */
   readonly bindPackage?: ((pkg: BlindInputPackage) => readonly BlindViolation[]) | undefined;
@@ -266,6 +270,13 @@ export function admitBlindReview(input: {
   for (const required of input.requiredInputs ?? []) {
     violations.push({ code: 'claims-input', where: `required_inputs.${required.path}`, detail: `a ${required.lens} input is the claims a blind reviewer must not read` });
   }
+  if ((input.priorFindings ?? []).length > 0) {
+    violations.push({
+      code: 'prior-findings',
+      where: 'review_delta.prior_findings',
+      detail: 'earlier findings are a prior assessment a blind reviewer must not read; a blind lens gets the delta range and its files only',
+    });
+  }
   let provenance: BlindPackageProvenance | null = null;
   if (input.inputPackage === undefined) {
     if (rule.requirePackage) {
@@ -301,7 +312,8 @@ export function admitBlindReview(input: {
         correction:
           'Rebuild input_package from the frozen target blobs and the base-to-target diff only: drop the listed paths, ' +
           'replace history-bearing documents with source/test/config at the target, and keep permitted versioned config ' +
-          'by naming it in a "blind-isolation: permit <path>" directive. If this reviewer genuinely needs the claims, ' +
+          'by naming it in a "blind-isolation: permit <path>" directive. A later blind round sends review_delta without ' +
+          'prior_findings. If this reviewer genuinely needs the claims, ' +
           'commission it with review_role "claims" instead — that is a separate contract and not blind coverage.',
         details: { rule_sha256: rule.sha256 },
       }),
