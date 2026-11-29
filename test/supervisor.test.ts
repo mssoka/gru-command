@@ -1054,31 +1054,60 @@ it('#637 an open tool a refused turn never closed stops fencing its job once the
     h.api.registerAgent({ id: handle.id, role: 'minion', jobId });
     h.registry.adopt(handle);
     const fence = [`supervised producer: ${handle.id} (open turn/control/tool)`];
+    const quiet = () => { h.nowMs += 6_000; }; // past the grace for events still in flight
     handle.setState('streaming');
     handle.emit({ type: 'turn_start' });
     handle.emit({ type: 'tool_start', callId: 'refused-call', tool: 'bash' });
-    // While the turn streams, its open tool fences the job's writers.
+    // While the turn streams, its open tool fences the job's writers, however quiet.
     await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
-    // A prompt the runtime still holds keeps the fence even where health reads idle.
+    quiet();
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
+    // A prompt the runtime still holds, or a live process, keeps the fence where health reads idle.
     handle.pendingTurnSnapshot = { text: 'accepted directive', owner: `dispatch:${jobId}` };
     handle.state = 'idle';
     expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
-    // The refused turn ended with no tool_end or turn_end: idle, nothing pending.
     handle.pendingTurnSnapshot = null;
+    Object.assign(handle, { hasLiveProcess: () => true });
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
+    Object.assign(handle, { hasLiveProcess: () => false });
+    // The refused turn ended with no tool_end or turn_end: idle, nothing pending — but not yet quiet.
     handle.setState('idle');
-    const released = () => h.api.listEvents({ limit: 100 }).filter((event) => event.kind === 'supervision.producer-fence-released');
-    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]));
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
+    const released = () => h.api.listEvents({ limit: 200 }).filter((event) => event.kind === 'supervision.producer-fence-released');
+    expect(released()).toHaveLength(0);
+    quiet();
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]);
     expect(released()).toHaveLength(1);
     expect(released()[0]).toMatchObject({ agentId: handle.id, payload: { job_id: jobId,
       basis: { handle: 'held', handle_state: 'idle', open_turn: true, open_control: false, open_tool_calls: ['refused-call'] } } });
     // Released once: a later read neither fences nor records again.
     expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]);
     expect(released()).toHaveLength(1);
-    // A new turn that really opens a tool fences again.
+    // A background task keeps a quiet idle turn fenced.
     handle.setState('streaming');
     handle.emit({ type: 'turn_start' });
-    handle.emit({ type: 'tool_start', callId: 'live-call', tool: 'bash' });
+    handle.emit({ type: 'tool_start', callId: 'background-call', tool: 'bash' });
+    handle.emit({ type: 'background_wait', tasks: ['task-1'] });
+    handle.setState('idle');
     await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
+    quiet();
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
+    // An errored handle whose turn ended the same way is released once quiet.
+    handle.emit({ type: 'turn_end' });
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'tool_start', callId: 'errored-call', tool: 'bash' });
+    handle.state = 'error';
+    quiet();
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]);
+    expect(released()).toHaveLength(2);
+    expect(released()).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({
+      basis: expect.objectContaining({ handle_state: 'error', open_tool_calls: ['errored-call'] }) }) }));
+    // A compaction runs while the session otherwise reads idle: it keeps the fence until the handle is gone.
+    handle.state = 'idle';
+    handle.emit({ type: 'compaction_start' });
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
+    quiet();
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
     expect(handle.promptCount).toBe(0); expect(h.registry.spawnCalls).toEqual([]);
   } finally { h.dispose(); }
 });

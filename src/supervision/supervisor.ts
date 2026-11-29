@@ -171,6 +171,11 @@ export interface SupervisionStatus {
   readonly agents: readonly AgentSupervisionView[];
 }
 
+/** How long a supervised record must be quiet before its open turn/tool state
+ * can be judged stale (#637): events for a turn that just ended may still be
+ * in flight. */
+const STALE_OPEN_STATE_GRACE_MS = 5_000;
+
 interface SupervisedAgent {
   agentId: string;
   role: Role;
@@ -4928,7 +4933,7 @@ export class Supervisor {
       // Only this exact admitted physical turn's own tools are allowed.
       // Restart/retry/control, competing producers and cleanup fences remain.
       const open = (agent.openControl || !ownNative && (agent.openTurn || agent.openToolCalls.size > 0)) &&
-        !this.releaseStaleOpenState(agent, row);
+        (pending || !this.releaseStaleOpenState(agent, row));
       return pending || open ? [`supervised producer: ${row.id} (${pending ? 'pending recovery/retry' : 'open turn/control/tool'})`] : [];
     });
     const flights = [...this.restartingAgents].flatMap(([agent, flight]) =>
@@ -4939,28 +4944,38 @@ export class Supervisor {
   /**
    * Open turn/tool/control bookkeeping that outlived the turn it described
    * (#637): the record still says a turn, tool or compaction is open, but its
-   * handle is gone or reports `idle`/`disposed` with no prompt pending in the
-   * runtime and no background task. A refused directive turn leaves exactly
+   * handle is gone or reports `idle`, `disposed` or `error` with no prompt
+   * pending in the runtime, no live process, no background task and no event
+   * for STALE_OPEN_STATE_GRACE_MS. A refused directive turn leaves exactly
    * this (its refused tool never sees a `tool_end`), and it fenced the job's
    * writers, bin and recovery until a restart. The stale state is released
-   * with a recorded event naming its basis; a handle that is streaming,
-   * spawning or erroring, a prompt still pending, a background task, and an
-   * open compaction on a handle that is not disposed all keep the fence.
-   * Returns true when it released.
+   * with a recorded event naming its basis. The caller never asks while a
+   * restart, retry or recovery is pending for the record (that path still
+   * reads the open state). A streaming or spawning handle, a pending prompt,
+   * a live process, a background task, a replacement handle being adopted,
+   * and an open compaction on a handle that is not disposed all keep the
+   * fence. Returns true when it released.
    */
   private releaseStaleOpenState(agent: SupervisedAgent, row: { readonly id: string; readonly jobId: string | null; readonly state: string }): boolean {
     if (agent.backgroundTasks.length > 0) return false;
+    // Events still in flight for a turn that just ended are not stale.
+    if (this.now() - agent.lastEventAt < STALE_OPEN_STATE_GRACE_MS) return false;
     const handle = agent.handle;
+    // A handle the registry holds for this row while the record has none is a
+    // replacement still being adopted: its turn is not this record's.
+    if (handle === null && this.registry.getHandle(row.id) !== null) return false;
     let state: string;
     let pending: boolean;
+    let live: boolean;
     try {
       state = handle === null ? 'disposed' : handle.health().state;
       pending = handle !== null && (handle.pendingTurn?.() ?? null) !== null;
+      live = handle !== null && handle.hasLiveProcess?.() === true;
     } catch (error) {
       this.log('warn', 'supervised producer health could not be read; its fence stands', { agent_id: agent.agentId, error: String(error) });
       return false;
     }
-    if ((state !== 'idle' && state !== 'disposed') || pending) return false;
+    if ((state !== 'idle' && state !== 'disposed' && state !== 'error') || pending || live) return false;
     // A compaction runs while its session otherwise reads idle: an open
     // control is stale only once the handle itself is gone.
     if (agent.openControl && state !== 'disposed') return false;

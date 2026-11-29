@@ -1120,7 +1120,9 @@ export class VerificationScheduler {
     const superseded: string[] = [];
     for (const waiter of [...this.waiters]) {
       const requested = waiter.spec.head ?? null;
-      if (waiter.settled || requested === null) continue;
+      // Only a full object id is compared: an abbreviated head or a ref name
+      // would read as "moved" on every sweep.
+      if (waiter.settled || requested === null || !FULL_OBJECT_ID.test(requested)) continue;
       if (!heads.has(waiter.spec.cwd)) {
         let head: string | null = null;
         try { head = read(waiter.spec.cwd); } catch (error) {
@@ -1137,10 +1139,12 @@ export class VerificationScheduler {
       this.log('info', 'queued verification superseded: its lane moved past the head it was requested for', {
         run: waiter.runId, job: waiter.spec.jobId, scope: waiter.spec.scope, requested_head: requested, lane_head: head,
       });
-      void this.cancelAttempt(attempt, {
+      this.cancelAttempt(attempt, {
         by: 'gru-command',
         reason: `head superseded: queued for ${requested.slice(0, 12)}, the lane is now at ${head.slice(0, 12)}`,
-      }, this.cancelDeadline());
+      }, this.cancelDeadline()).catch((error: unknown) => {
+        this.log('error', 'superseded queued verification could not be cancelled; it stays queued', { run: waiter.runId, error: String(error) });
+      });
     }
     return superseded;
   }
@@ -3152,12 +3156,16 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
   };
 }
 
+/** A full SHA-1 or SHA-256 object id. */
+const FULL_OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
 /** A checkout's tracked HEAD for {@link VerificationSchedulerOptions.readLaneHead}:
  * `git rev-parse HEAD`, bounded; an unreadable checkout answers null. */
 export function readCheckoutHead(cwd: string): string | null {
   try {
-    const sha = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }).trim();
-    return /^[0-9a-f]{40,64}$/u.test(sha) ? sha : null;
+    // Bounded short: it runs on the sweep, once per queued checkout.
+    const sha = execFileSync('git', ['-C', cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 }).trim();
+    return FULL_OBJECT_ID.test(sha) ? sha : null;
   } catch {
     return null;
   }

@@ -13,6 +13,7 @@ import {
   VerificationScheduler,
   groupAlive,
   pidAlive,
+  readCheckoutHead,
   verificationEnvironment,
   type VerificationLease,
   type VerificationProgress,
@@ -1055,8 +1056,11 @@ describe('verification scheduler — global budget', () => {
     expect(scheduler.queuedCount()).toBe(2);
     // The lane still sits at the requested head, or its HEAD cannot be read: nothing is superseded.
     expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+    // One HEAD read per checkout per pass (the head-less run is never read for).
+    expect(reads).toHaveLength(1);
     heads.set(process.cwd(), null);
     expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+    expect(reads).toHaveLength(2);
     expect(scheduler.queuedCount()).toBe(2);
     // The lane moved on: the run queued for the old head is cancelled before any spawn.
     heads.set(process.cwd(), 'c'.repeat(40));
@@ -1071,14 +1075,42 @@ describe('verification scheduler — global budget', () => {
     expect(records.some((record) => record.kind === 'verification.started' && record.payload['run_id'] === superseded[0])).toBe(false);
     // A typed, retryable admission failure — never evidence about the suite.
     expect(scheduler.attemptStatus({ requestId: 'req-stale' })).toMatchObject({ state: 'admission-failed', started: false, error: { code: 'verification_cancelled' } });
-    // One HEAD read per checkout per pass, never per waiter.
-    expect(reads.every((cwd) => cwd === process.cwd())).toBe(true);
+    expect(reads).toEqual([process.cwd(), process.cwd(), process.cwd()]);
     expect(scheduler.queuedCount()).toBe(1);
     scheduler.release(held);
     const ran = await unheaded;
     expect('outcome' in ran ? ran.outcome.ok : ran.error).toBe(true);
     // Settled runs are not judged again.
     expect(scheduler.supersedeStaleWaiters()).toEqual([]);
+  });
+
+  it('the stale sweep supersedes queued runs on its own, judges only full heads, and reads a real checkout (#637)', async () => {
+    const repo = makeFixtureRepo('verify-scheduler-head');
+    repos.push(repo);
+    const head = readCheckoutHead(repo.path);
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(readCheckoutHead(tempDir())).toBeNull();
+    let laneHead: string | null = 'a'.repeat(40);
+    const { scheduler, records } = makeScheduler({ maxConcurrent: 1, sweepIntervalMs: 20, readLaneHead: () => laneHead });
+    scheduler.start();
+    try {
+      const held = await scheduler.acquire(spec('job-holder'));
+      const full = scheduler.submit(headedSpec('job-full-head', 'a'.repeat(40), undefined, 'req-full'))
+        .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+      // An abbreviated head is never compared: it would read as moved on every sweep.
+      const short = scheduler.submit(headedSpec('job-short-head', 'aaaaaaa', undefined, 'req-short'))
+        .then((outcome) => ({ outcome }), (error: unknown) => ({ error }));
+      await flush();
+      expect(scheduler.queuedCount()).toBe(2);
+      laneHead = 'c'.repeat(40);
+      // No direct call: the sweep timer runs it.
+      await waitFor(() => records.some((record) => record.kind === 'verification.cancelled'));
+      expect('error' in (await full)).toBe(true);
+      expect(records.filter((record) => record.kind === 'verification.cancelled').map((record) => record.jobId)).toEqual(['job-full-head']);
+      expect(scheduler.queuedCount()).toBe(1);
+      scheduler.release(held);
+      await short;
+    } finally { await scheduler.dispose(); }
   });
 
   it('instance 3 (#637): a queued run for a superseded head stops withholding the lane\'s revision continuation, with no restart', async () => {

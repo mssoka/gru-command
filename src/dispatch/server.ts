@@ -1632,7 +1632,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;
       }
-      const fences = jobFenceInventory({ ledger: options.ledger, pendingProducerBlockers: options.pendingProducerBlockers }, jobId);
+      const fences = jobFenceInventory({ ledger: options.ledger, pendingProducerBlockers: options.pendingProducerBlockers,
+        ...(options.workerGate !== undefined ? { workerGate: options.workerGate } : {}) }, jobId);
       json(res, 200, {
         job_id: jobId,
         status: job.status,

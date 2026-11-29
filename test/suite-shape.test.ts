@@ -419,7 +419,7 @@ const PINS: Record<string, number> = {
   'verdict-publication-identity.test.ts': 18,
   'verification-build-reuse.test.ts': 32,
   'verification-evidence.test.ts': 13,
-  'verification-scheduler.test.ts': 87,
+  'verification-scheduler.test.ts': 88,
   'verification-server.test.ts': 62,
   'verification-retention-store.test.ts': 7,
   'verification-retention.test.ts': 7,

@@ -142,10 +142,14 @@ keeps the card as the pointer back to that debt.
 
 ### What fences a job (#637)
 
-`GET /api/dispatch/jobs/<id>/fences` (bearer-authenticated, read-only) lists
-every fence currently gating the job, oldest first within each kind, each
-with `kind`, `subject`, `since`, `age_ms`, `detail` and `release` (what
-releases it):
+`GET /api/dispatch/jobs/<id>/fences` (bearer-authenticated) lists the fences
+the service's own refusal readers report for the job, oldest first within each
+kind, each with `kind`, `subject`, `since`, `age_ms` (null for in-process
+fences, which keep no start time), `detail` and `release` (what releases it).
+It changes nothing, except that a stale fence the read proves expired is
+released on the way and its release recorded (a
+`supervision.producer-fence-released` event, or a retained handle's
+`silas.directive-producer-ceased` receipt):
 
 - `verification-run`: an unsettled verification run, queued or running, with
   its scope and head. A queued run whose lane has moved past the head it was
@@ -154,11 +158,16 @@ releases it):
 - `directive`: a live directive request with its tagged producer fences
   (`[live]` or `[unknown]` custody).
 - `rebrief`, `recovery-hold`, `admission` (an in-process producer between
-  reservation and registration), `supervised-producer` and
+  reservation and registration), `producer` (an open worker turn, a
+  non-terminal child worker or a live review round), `queued-turn` (a worker
+  turn waiting for a pacing slot), `supervised-producer` and
   `cleanup-custody` (a retained handle still proving cessation).
+- `unreadable`: a source that could not be read; the other kinds still
+  answer.
 
-A `/recover` refusal (`409 recovery_refused`) now carries the same
-`blockers` list that decided it.
+A `/recover` refusal on producer fences (`409 recovery_refused`,
+"actual producer cessation is not proven") now carries the `blockers` list
+that decided it; other refusals name their reason in `detail`.
 
 ### Refusals (all leave the record byte-identical)
 

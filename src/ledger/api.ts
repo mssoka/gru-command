@@ -1774,19 +1774,24 @@ export class LedgerApi {
     readonly startedAt: string | null;
   }[] {
     return this.unsettledVerificationRunIds(jobId).map((runId) => {
-      const rows = this.db.prepare(`SELECT kind, ts, payload FROM events WHERE job_id = ? AND kind IN ('verification.requested', 'verification.started')
+      const rows = this.db.prepare(`SELECT seq, kind, ts, payload FROM events WHERE job_id = ? AND kind IN ('verification.requested', 'verification.started')
         AND json_extract(payload, '$.run_id') IS ? ORDER BY seq`).all(jobId, runId) as Row[];
       const requested = rows.find((row) => row.kind === 'verification.requested');
       const started = rows.find((row) => row.kind === 'verification.started');
-      const payload = (requested ?? started) === undefined ? {} : JSON.parse(String((requested ?? started)!.payload)) as Record<string, unknown>;
+      const first = requested ?? started;
+      let payload: Record<string, unknown> = {};
+      try { payload = first === undefined ? {} : JSON.parse(String(first.payload)) as Record<string, unknown>; } catch { payload = {}; }
       return {
-        runId,
-        scope: typeof payload['scope'] === 'string' ? payload['scope'] : null,
-        head: typeof payload['head'] === 'string' ? payload['head'] : typeof payload['sha'] === 'string' ? payload['sha'] : null,
-        requestedAt: requested === undefined ? null : String(requested.ts),
-        startedAt: started === undefined ? null : String(started.ts),
+        order: first === undefined ? 0 : Number(first.seq),
+        run: {
+          runId,
+          scope: typeof payload['scope'] === 'string' ? payload['scope'] : null,
+          head: typeof payload['head'] === 'string' ? payload['head'] : typeof payload['sha'] === 'string' ? payload['sha'] : null,
+          requestedAt: requested === undefined ? null : String(requested.ts),
+          startedAt: started === undefined ? null : String(started.ts),
+        },
       };
-    }).sort((left, right) => (left.requestedAt ?? left.startedAt ?? '').localeCompare(right.requestedAt ?? right.startedAt ?? ''));
+    }).sort((left, right) => left.order - right.order).map(({ run }) => run);
   }
 
   /** The run ids {@link hasUnsettledVerificationRun} counts (a run recorded
@@ -3006,7 +3011,9 @@ export class LedgerApi {
   /** Producers the service can see running: open worker turns, in-flight
    * admissions, non-terminal tracked children, live review rounds and
    * unsettled verification runs. */
-  private liveProducerBlockers(jobId: string): readonly string[] {
+  /** The job's live producers (open worker turns, in-flight admissions,
+   * non-terminal child workers, live review rounds, unsettled verification). */
+  liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
     const openTurns = this.listAgents().filter(
       (agent) => agent.jobId === jobId && (agent.state === 'spawning' || agent.state === 'streaming'),
