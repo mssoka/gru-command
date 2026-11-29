@@ -305,7 +305,12 @@ describe('GC-owned workflow resources', () => {
     expect(handoff).not.toContain('typecheck, build and full checks');
     const verification = flat('review-prompts/verification.md');
     expect(verification).toContain('A recorded CI result bound to the exact reviewed head counts as executed evidence for the suite it ran');
-    expect(verification).toContain('When exact-head CI is the declared full-suite gate, the absence of a local full-suite run is not a gap.');
+    // CI as the gate is the default, so the rule stands on its own: nothing has to declare it.
+    expect(verification).toContain(
+      'Where the code host ran CI on the reviewed head, that result is the full-suite gate, and the absence of a local full-suite ' +
+        'run is not a gap, unless the repository\'s `.gru-command/worktree.toml` sets `[gate] full = "local"` (next rule).',
+    );
+    expect(verification).not.toContain('declared full-suite gate');
     expect(verification).toContain('CI for a different head is still a gap, and a red or missing result is never a pass.');
     const claims = flat('references/claims-check.md');
     expect(claims).toContain('A recorded CI result is such evidence for the suite it ran on the head it names, and for no other head.');
