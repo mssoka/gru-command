@@ -50,7 +50,16 @@ unit. The frozen diff and its changed-file list are read with every git
 setting that could hide or rewrite an entry pinned to git's default
 (`reviewDiffArgv`): a moved submodule pointer is shown whatever config or
 `.gitmodules` says, and no external diff or text conversion replaces the
-committed bytes. Non-blind specialists get confined read/grep/find/list; blind gets no
+committed bytes. A changed text file the diff prints as binary (a `-diff` or
+`binary` attribute, a `diff.<driver>.binary` setting, or a binary other
+side) stays as git prints it. The host freezes its path in
+`hidden-text-files.json` (the manifest keeps the digest and counts) and
+appends a notice to the lead's and every non-blind lens's prompt, and to the
+fallback reviewer's: read those files in the tree, and report what cannot be
+read as unreviewed. The blind lens is not told; its inputs stay as they are.
+Detection is bounded (a deadline, a probe cap, a byte budget) and never
+fails a freeze: what it could not check is counted in the notice.
+Non-blind specialists get confined read/grep/find/list; blind gets no
 tools. Specialists are optional and each reviews the WHOLE change (eight
 available only for explicit no-spec); each failed specialist attempt may
 be retried within the policy limit as a new tracked child. No reviewer

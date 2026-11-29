@@ -7868,6 +7868,27 @@ describe('production defaultFallbackReview (BLOCKER-1 fix)', () => {
     }
   });
 
+  it('names in the fallback prompt the text its working diff carries only as binary patches, untracked files included', async () => {
+    const h = await makeProductionGateHarness({ findingToWrite: [] });
+    h.repo.commitFile('.gitattributes', '*.txt -diff\n');
+    h.repo.commitFile('notes.txt', 'tracked text the attribute hides\n');
+    writeFileSync(join(h.repo.path, 'untracked.txt'), 'untracked text the attribute hides\n');
+    const outcome = await h.wave.runRound({ jobId: h.job.id });
+    if (!('route' in outcome)) throw new Error('expected fallback route');
+    expect(outcome.clearToMerge).toBe(true);
+    const prompt = h.prompts[0]!;
+    const diffAt = prompt.indexOf('--- WORKING DIFF (base → working tree) ---');
+    const noticeAt = prompt.indexOf('--- CONTENT NOT IN THE DIFF (host notice) ---');
+    expect(diffAt).toBeGreaterThan(-1);
+    expect(noticeAt).toBeGreaterThan(diffAt);
+    expect(prompt.slice(diffAt, noticeAt)).toContain('GIT binary patch');
+    const notice = prompt.slice(noticeAt);
+    expect(notice).toContain('only as a GIT binary patch, which is not readable text');
+    expect(notice).toContain('- "notes.txt" (added)');
+    expect(notice).toContain('- "untracked.txt" (added)');
+    expect(notice).not.toContain('".gitattributes"');
+  });
+
   it('missing/corrupt owned fallback resources record an actionable blocked result, never borrowed ambient skill bytes', async () => {
     const h = await makeProductionGateHarness({ findingToWrite: [], resolveReviewResources: () => { throw new Error('retained owned helper corrupt: restore exact package'); } });
     const outcome = await h.wave.runRound({ jobId: h.job.id });
