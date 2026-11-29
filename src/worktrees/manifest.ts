@@ -136,9 +136,9 @@ export interface ManifestReview {
  * enough (`docs/` holds builds, scripts and requirement lists too), nor is
  * every Markdown file: elsewhere Markdown is often behaviour (prompts, role
  * files). Not MDX (its imports and exports run in the docs build), and not a
- * licence or notice (a legal change). Whatever the globs, `AGENTS.md`,
- * `CLAUDE.md` and `CONTRIBUTING.md` are never documentation
- * (`REVIEW_INSTRUCTION_FILE_NAMES`). The default assumes files under `docs/`
+ * licence or notice (a legal change). Whatever the globs, a hidden path and
+ * an instruction file (`AGENTS.*`, `CLAUDE.*`, `GEMINI.*`, `SKILL.md`,
+ * `CONTRIBUTING.md`; review-source.ts) are never documentation. The default assumes files under `docs/`
  * and the README are not built, published or executed; a repository whose
  * docs run (an executing docs site, doctests over the README, install
  * commands) narrows `docs` or sets `docs = []`. */

@@ -1055,10 +1055,15 @@ minutes (same job, lane and ids as sent) is refused again from memory, with no
 git call and no ledger read beyond the job and lane lookup every request makes,
 while the lane branch's loose ref still names the commit it named then (a
 packed ref is never remembered). `last_not_reviewed` is not remembered, since a
-review delivered later lifts it. A carried answer is never remembered. A
-question that ran longer than one second refuses its job's next questions for
-60 seconds, before any git call (`cooling_down`). A remembered refusal can only
-be stale towards "review it again".
+review delivered later lifts it. A carried answer is never remembered. When a
+job's questions have run for more than one second in total inside the last
+minute, its next questions are refused before any git call until enough of
+them have left that minute (`cooling_down`). Once a job has 20 recorded
+answers (carried or not) in the last hour, its questions are refused before
+any git call (`answer_budget_spent`). A remembered refusal can only be stale
+towards "review it again". Every minion shares the service token, so one job
+can put another into cool-down or spend its answers by asking on its id; that
+costs the other job a review round and nothing else.
 
 **Both classes need all of these** (reason code when one fails):
 
@@ -1069,7 +1074,8 @@ be stale towards "review it again".
   `target_unknown`; a branch spelled like an id does not count) and they differ
   (`same_head`);
 - **`last_reviewed_sha` is the `target_sha` of a review job this job
-  commissioned** (read by `parent_job_id`) that delivered (status `delivered`,
+  commissioned** (read by `parent_job_id`; the full id exactly, never a
+  prefix, which git would resolve as a branch first) that delivered (status `delivered`,
   or `done` with a `job.delivered` receipt) and, if it was admitted as a blind
   review, whose blind coverage still qualifies: not released by the
   commissioner, not invalidated by observed access, attested and observed
@@ -1104,11 +1110,22 @@ be stale towards "review it again".
 
 **Class `documentation`** (tried first):
 
-- no changed file is named `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md`, at
-  any depth and in any letter case, whatever `[review] docs` says
-  (`instruction_file`): agents read them as instructions, and native review
-  hands every `<dir>/AGENTS.md` above a changed file, and the root's
-  `CONTRIBUTING.md`, to its reviewers as the project's conventions;
+- no changed path has a segment that starts with a dot (`hidden_path`):
+  dotfiles and hidden folders such as `.claude/` or `.github/` are
+  configuration, whatever their extension;
+- no changed file is in the instruction-file family (`instruction_file`): a
+  name that is, or starts with, `AGENTS.`, `CLAUDE.` or `GEMINI.` (so
+  `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`), or is
+  `SKILL.md` or `CONTRIBUTING.md`, at any depth and whatever `[review] docs`
+  says. Names are compared after Unicode compatibility normalisation and full
+  case folding, so `agents.md` and `AGENTſ.md` (a long s, which a
+  case-folding volume opens as `AGENTS.md`) count too. The runtimes GC hosts
+  load these files as instructions or skills, and native review reads every
+  `<dir>/AGENTS.md` above a changed file, and the root's `CONTRIBUTING.md`, as
+  the project's conventions. **What the rule does not catch:** a Markdown file
+  that an instruction file imports by path, or names as a prompt, carries as
+  documentation when the globs name it. The final native Perkins review still
+  reads every changed file;
 - every changed path matches the repository's documentation paths
   (`not_documentation`). Without `[review] docs` they are prose and pictures in
   the conventional places: under `docs/`, files ending `.md`, `.markdown`,
@@ -1116,7 +1133,8 @@ be stale towards "review it again".
   exactly `README`, `README.md`, `README.rst`, `README.txt`, `CHANGELOG` and
   `CHANGELOG.md`. Not the whole folder (`docs/` holds builds, scripts and
   requirement lists), not SVG, not MDX (its imports and exports run in the docs
-  build), not other Markdown (often prompts or role files), and not a licence
+  build), not Markdown outside `docs/` (where prompts and role files often
+  live; inside `docs/` the default cannot tell them apart), and not a licence
   or notice (a legal change keeps its review). **The default assumes files
   under `docs/` and the README are not built, published or executed.** A
   repository with a docs site that executes Markdown, with doctests that
@@ -1162,20 +1180,24 @@ branch's own. What the base brought in was not reviewed together with the change
 and can interact with it.
 
 **Record.** A carried answer appends one `job.review-coverage-carried` with both
-heads, the class, the changed paths (counted, up to 50 listed), `base_sha` and
-`base_branch` when used, and the blob of the manifest that was read (`null` when
-there was none). Asking again for the same two heads returns the same receipt
-and writes nothing, while the job's ties still hold (a qualifying review at
-the last head; the target is still the lane's head); otherwise the answer is
-not carried with that tie's reason, and the old record stands. A refusal is
+heads, the class, the changed paths (all counted, with a SHA-256 of the whole
+list; listed in order up to 50 paths and 4 KiB), `base_sha` and `base_branch`
+when used, the blob of the manifest that was read (`null` when there was none)
+and `lane_base_sha`, the recorded base whose rules were read. Asking again for
+the same two heads returns the same receipt and writes nothing, while the
+job's ties still hold (a qualifying review at the last head; the target is
+still the lane's head) and the lane's recorded base is still `lane_base_sha`.
+When a tie fails, the answer is not carried with that tie's reason; when the
+recorded base changed, the pair is judged again under the new rules. Either
+way the old record stands. A refusal is
 recorded as `job.review-coverage-not-carried` with both heads and the reason,
 once per pair and reason, and only once both heads resolved to commits of the
 lane's repository. A refusal before that (no job lane, an unreadable or
 shallow repository, an unknown head, `cooling_down`, a deadline reached before
-both resolved) is answered and not recorded. So a caller retrying the same
-question, or sending ids that name no commit, does not grow the ledger; a new
-record needs a new pair of real commits or a new reason
-([LEDGER.md](LEDGER.md)).
+both resolved, `answer_budget_spent`) is answered and not recorded. So a
+caller retrying the same question, or sending ids that name no commit, does
+not grow the ledger, and a job adds at most 20 records an hour, each a few KiB
+at most ([LEDGER.md](LEDGER.md)).
 
 **What it does not do.** The service records the proof; no service step
 enforces review coverage. The shipped gc-build guidance

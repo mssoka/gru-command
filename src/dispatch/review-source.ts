@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -702,8 +702,13 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { rea
 export const COVERAGE_CARRIED_EVENT = 'job.review-coverage-carried';
 /** It does not: the new head needs another review round. */
 export const COVERAGE_NOT_CARRIED_EVENT = 'job.review-coverage-not-carried';
-/** How many changed paths a carried record lists; it counts them all. */
+/** How many changed paths a carried record lists, and how many bytes of
+ * paths at most; it counts them all and keeps a SHA-256 of the whole list. */
 export const COVERAGE_CARRIED_PATHS_MAX = 50;
+export const COVERAGE_CARRIED_PATHS_MAX_BYTES = 4096;
+/** How many answers a job may have recorded in the last hour; past it, its
+ * questions are refused before any git call. */
+export const COVERAGE_RECORDED_ANSWERS_PER_HOUR = 20;
 /** The whole of one question: its git calls share this deadline, each cut
  * off at what is left of it, and its loops over the changed paths check it.
  * It all runs on the service's event loop. */
@@ -718,9 +723,10 @@ export const COVERAGE_PATH_MAX_BYTES = 4096;
 export const COVERAGE_MEMO_TTL_MS = 180_000;
 /** How many refused questions a service remembers; the oldest goes first. */
 export const COVERAGE_MEMO_MAX_ENTRIES = 512;
-/** A question that ran longer than this... */
+/** A job's questions that ran longer than this in total... */
 export const COVERAGE_SLOW_ASK_MS = 1_000;
-/** ...refuses its job's next questions for this long. */
+/** ...inside this window refuse its next questions until enough of them have
+ * left the window. */
 export const COVERAGE_COOL_DOWN_MS = 60_000;
 /** A larger manifest at the lane's base is not read. Real ones reach a few
  * hundred KiB; parsing one this size takes about a second at worst. */
@@ -738,6 +744,7 @@ export type CoverageNotCarriedReason =
   | 'shallow_repository'
   | 'deadline_exceeded'
   | 'cooling_down'
+  | 'answer_budget_spent'
   // the two heads, and their tie to the job
   | 'last_reviewed_unknown'
   | 'target_unknown'
@@ -757,6 +764,7 @@ export type CoverageNotCarriedReason =
   | 'disabled'
   // not documentation, and no base_sha named
   | 'documentation_off'
+  | 'hidden_path'
   | 'instruction_file'
   | 'not_documentation'
   | 'not_a_plain_file'
@@ -1046,15 +1054,34 @@ function isPlainFile(record: CoverageDiffRecord): boolean {
   return [record.oldMode, record.newMode].every((mode) => mode === '000000' || mode === '100644');
 }
 
-/** File names that are never documentation, at any depth, in any letter case
- * and whatever `[review] docs` says: agents and native review read them as
- * instructions and project conventions (native review hands every
- * `<dir>/AGENTS.md` above a changed file to its reviewers). */
-export const REVIEW_INSTRUCTION_FILE_NAMES: readonly string[] = ['AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md'];
-const INSTRUCTION_FILE_NAMES = new Set(REVIEW_INSTRUCTION_FILE_NAMES.map((name) => name.toLowerCase()));
+/** A name as a case-folding filesystem may match it: compatibility forms
+ * and full case folding (so the long s is an s, and `ß` is `ss`). Folding
+ * more than a filesystem does only ever refuses more. */
+function foldedName(name: string): string {
+  return name.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
+}
 
+/** The instruction-file family, whatever `[review] docs` says: a file whose
+ * name is, or starts with, one of these prefixes without their dot
+ * (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`)... */
+export const REVIEW_INSTRUCTION_FILE_PREFIXES: readonly string[] = ['AGENTS.', 'CLAUDE.', 'GEMINI.'];
+/** ...and these exact names: the runtimes GC hosts load them as instructions
+ * or skills, and native review reads `CONTRIBUTING.md` as conventions. */
+export const REVIEW_INSTRUCTION_FILE_NAMES: readonly string[] = ['SKILL.md', 'CONTRIBUTING.md'];
+const INSTRUCTION_PREFIXES = REVIEW_INSTRUCTION_FILE_PREFIXES.map(foldedName);
+const INSTRUCTION_NAMES = new Set(REVIEW_INSTRUCTION_FILE_NAMES.map(foldedName));
+
+/** Whether a path's file name is in the instruction-file family, compared
+ * after folding. A file an instruction file imports by path is not. */
 function isInstructionFile(path: string): boolean {
-  return INSTRUCTION_FILE_NAMES.has(path.slice(path.lastIndexOf('/') + 1).toLowerCase());
+  const name = foldedName(path.slice(path.lastIndexOf('/') + 1));
+  return INSTRUCTION_NAMES.has(name) || INSTRUCTION_PREFIXES.some((prefix) => name === prefix.slice(0, -1) || name.startsWith(prefix));
+}
+
+/** A dotfile or anything under a hidden folder: configuration, never
+ * documentation, whatever its extension (`.claude/`, `.github/`). */
+function isHiddenPath(path: string): boolean {
+  return path.split('/').some((segment) => segment.startsWith('.'));
 }
 
 /** Whether the globs count a path as documentation: an including glob
@@ -1077,6 +1104,7 @@ function documentationRefusal(
   read: CarryRead, last: string, target: string, records: readonly CoverageDiffRecord[], docs: readonly string[], check: () => void,
 ): CoverageNotCarriedReason | null {
   if (docs.length === 0) return 'documentation_off';
+  if (records.some((record) => isHiddenPath(record.path))) return 'hidden_path';
   if (records.some((record) => isInstructionFile(record.path))) return 'instruction_file';
   const globs = docs.map(compileCaptureGlob);
   if (!records.every((record) => isDocumentation(globs, record.path, check))) return 'not_documentation';
@@ -1142,6 +1170,8 @@ interface CoverageProof {
   readonly changedPaths: readonly string[];
   readonly base: { readonly baseSha: string; readonly baseBranch: string } | null;
   readonly manifestBlob: string | null;
+  /** The lane's recorded base whose rules the proof read. */
+  readonly laneBaseSha: string;
 }
 
 /** Judge `last..target` (both resolved, and tied to the job) from the object
@@ -1168,10 +1198,11 @@ function judgeCoverage(
   if (!rules.review.carry) return 'disabled';
   const { manifestBlob } = rules;
   const notDocumentation = documentationRefusal(read, last, target, delta, rules.review.docs, check);
-  if (notDocumentation === null) return { class: 'documentation', changedPaths, base: null, manifestBlob };
+  const laneBaseSha = recorded.sha;
+  if (notDocumentation === null) return { class: 'documentation', changedPaths, base: null, manifestBlob, laneBaseSha };
   if (base === undefined) return notDocumentation;
   const integration = baseIntegration(read, last, target, base, new Set(changedPaths), recorded.branch, check);
-  return typeof integration === 'string' ? integration : { class: 'base-integration', changedPaths, base: integration, manifestBlob };
+  return typeof integration === 'string' ? integration : { class: 'base-integration', changedPaths, base: integration, manifestBlob, laneBaseSha };
 }
 
 /** Whether a review job this job commissioned delivered on exactly `commit`
@@ -1179,11 +1210,11 @@ function judgeCoverage(
  * receipt, and one admitted as a blind review only while its blind coverage
  * qualifies (not released by the commissioner, not invalidated by observed
  * access; `GET /api/dispatch/jobs/<id>/blind-coverage`). */
-function hasDeliveredReview(ledger: LedgerApi, jobId: string, read: CarryRead, commit: string): boolean {
+function hasDeliveredReview(ledger: LedgerApi, jobId: string, commit: string): boolean {
   return ledger.listChildJobs(jobId).some((review) => {
     if (review.deliverable !== 'review' || review.targetSha === null) return false;
-    const named = review.targetSha.trim().toLowerCase();
-    if (named !== commit && !(HEX_OBJECT_ID.test(named) && commit.startsWith(named) && carryCommit(read, named) === commit)) return false;
+    // Exactly the full id: git resolves a branch named like a short one first.
+    if (review.targetSha.trim().toLowerCase() !== commit) return false;
     if (review.status !== 'delivered' && !(review.status === 'done' && ledger.latestJobEvent(review.id, 'job.delivered') !== null)) return false;
     const blind = blindCoverageOf(ledger, review.id);
     return blind.role !== 'blind' || blind.qualifying;
@@ -1200,15 +1231,43 @@ function recordedLaneBase(ledger: LedgerApi, jobId: string, laneId: string): Lan
 }
 
 /** A loose ref's commit id, read from its file without git; null when there
- * is no such file (a packed ref, a reftable repository) or it holds anything
- * else (a symbolic ref). */
+ * is no such file (a packed ref, a reftable repository), it is not a regular
+ * file, or it holds anything else (a symbolic ref). At most a few bytes are
+ * read, and never from a FIFO or a device: the read is synchronous. */
 function readLooseRef(file: string): string | null {
+  let fd: number | null = null;
   try {
-    const value = readFileSync(file, 'utf-8').trim();
+    if (!lstatSync(file).isFile()) return null;
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return null;
+    const buffer = Buffer.alloc(LOOSE_REF_MAX_BYTES);
+    const value = buffer.toString('utf-8', 0, readSync(fd, buffer, 0, LOOSE_REF_MAX_BYTES, 0)).trim();
     return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value) ? value : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
+}
+
+/** A loose ref holds an id and a newline: 65 bytes at most. */
+const LOOSE_REF_MAX_BYTES = 100;
+
+/** A carried record's path list: as many of the paths, in order, as fit in
+ * {@link COVERAGE_CARRIED_PATHS_MAX} entries and
+ * {@link COVERAGE_CARRIED_PATHS_MAX_BYTES} bytes, with the count and a SHA-256
+ * of the whole list (each path followed by a NUL). */
+function carriedPathsRecord(paths: readonly string[]): { readonly changed_path_count: number; readonly changed_paths: readonly string[]; readonly changed_paths_sha256: string } {
+  const listed: string[] = [];
+  let bytes = 0;
+  for (const path of paths) {
+    bytes += Buffer.byteLength(path, 'utf-8');
+    if (listed.length === COVERAGE_CARRIED_PATHS_MAX || bytes > COVERAGE_CARRIED_PATHS_MAX_BYTES) break;
+    listed.push(path);
+  }
+  const digest = createHash('sha256');
+  for (const path of paths) digest.update(path, 'utf-8').update('\0');
+  return { changed_path_count: paths.length, changed_paths: listed, changed_paths_sha256: digest.digest('hex') };
 }
 
 interface RememberedRefusal {
@@ -1222,20 +1281,27 @@ interface RememberedRefusal {
 
 /**
  * What a service remembers between coverage questions (#644), so that a
- * minion asking in a loop cannot keep the event loop busy. An identical
- * question that was refused is refused again from memory, with no git call
- * and no ledger read, for {@link COVERAGE_MEMO_TTL_MS} while the lane branch
- * names the commit it named then. A question that ran longer than
- * {@link COVERAGE_SLOW_ASK_MS} refuses its job's next questions for
- * {@link COVERAGE_COOL_DOWN_MS}, before any git call. Carried answers are
+ * minion asking in a loop cannot keep the event loop busy or grow the ledger.
+ * An identical question that was refused is refused again from memory, with
+ * no git call and no ledger read, for {@link COVERAGE_MEMO_TTL_MS} while the
+ * lane branch names the commit it named then. When a job's questions have
+ * run for more than {@link COVERAGE_SLOW_ASK_MS} in total inside the last
+ * {@link COVERAGE_COOL_DOWN_MS}, its next ones are refused before any git
+ * call until enough have left that window. Past
+ * {@link COVERAGE_RECORDED_ANSWERS_PER_HOUR} recorded answers in the last
+ * hour, its questions are refused before any git call. Carried answers are
  * never remembered: a stored receipt is re-issued only after the job's ties
  * are checked again. A remembered refusal can only be stale towards "review
  * it again".
  */
 export class CoverageCarryMemory {
   private readonly refusals = new Map<string, RememberedRefusal>();
-  private readonly coolingUntil = new Map<string, number>();
+  /** Each job's recent questions: when each ended and how long it ran. */
+  private readonly questions = new Map<string, { readonly ended: number; readonly ms: number }[]>();
   readonly now: () => number;
+  /** Wall-clock milliseconds, as the ledger stamps events. */
+  readonly wallClock: () => number;
+  readonly answersPerHour: number;
   private readonly slowMs: number;
   private readonly coolDownMs: number;
   private readonly ttlMs: number;
@@ -1243,32 +1309,43 @@ export class CoverageCarryMemory {
 
   constructor(options: {
     readonly now?: () => number;
+    readonly wallClock?: () => number;
     readonly slowMs?: number;
     readonly coolDownMs?: number;
     readonly ttlMs?: number;
     readonly maxEntries?: number;
+    readonly answersPerHour?: number;
   } = {}) {
     this.now = options.now ?? (() => performance.now());
+    this.wallClock = options.wallClock ?? (() => Date.now());
     this.slowMs = options.slowMs ?? COVERAGE_SLOW_ASK_MS;
     this.coolDownMs = options.coolDownMs ?? COVERAGE_COOL_DOWN_MS;
     this.ttlMs = options.ttlMs ?? COVERAGE_MEMO_TTL_MS;
     this.maxEntries = options.maxEntries ?? COVERAGE_MEMO_MAX_ENTRIES;
+    this.answersPerHour = options.answersPerHour ?? COVERAGE_RECORDED_ANSWERS_PER_HOUR;
+    if (!(Number.isInteger(this.answersPerHour) && this.answersPerHour >= 1) && this.answersPerHour !== Number.POSITIVE_INFINITY) {
+      throw new Error(`CoverageCarryMemory answersPerHour must be a positive integer or Infinity, got ${String(this.answersPerHour)}`);
+    }
   }
 
-  /** Whether the job's questions are put off at `at`. */
+  /** The job's questions that ended inside the window before `at`. */
+  private recent(jobId: string, at: number): readonly { readonly ended: number; readonly ms: number }[] {
+    const kept = (this.questions.get(jobId) ?? []).filter((question) => at - question.ended < this.coolDownMs);
+    if (kept.length === 0) this.questions.delete(jobId);
+    else this.questions.set(jobId, kept);
+    return kept;
+  }
+
+  /** Whether the job's questions are put off at `at`: those in the window ran
+   * longer than the budget in total. */
   coolingDown(jobId: string, at: number): boolean {
-    const until = this.coolingUntil.get(jobId);
-    if (until === undefined) return false;
-    if (at < until) return true;
-    this.coolingUntil.delete(jobId);
-    return false;
+    return this.recent(jobId, at).reduce((total, question) => total + question.ms, 0) > this.slowMs;
   }
 
   /** A question of the job ran from `started` to `ended`. */
   ran(jobId: string, started: number, ended: number): void {
-    if (ended - started <= this.slowMs) return;
-    for (const [job, until] of this.coolingUntil) if (until <= ended) this.coolingUntil.delete(job);
-    this.coolingUntil.set(jobId, ended + this.coolDownMs);
+    for (const job of [...this.questions.keys()]) if (job !== jobId) this.recent(job, ended);
+    this.questions.set(jobId, [...this.recent(jobId, ended), { ended, ms: ended - started }]);
   }
 
   /** The remembered refusal of an identical question, if it still stands. */
@@ -1288,6 +1365,16 @@ export class CoverageCarryMemory {
       this.refusals.delete(oldest);
     }
   }
+}
+
+/** Whether the job has as many recorded answers in the last hour as the
+ * memory allows: read from the ledger, newest first, never more rows than the
+ * budget. */
+function answersSpent(ledger: LedgerApi, jobId: string, memory: CoverageCarryMemory): boolean {
+  if (!Number.isFinite(memory.answersPerHour)) return false;
+  const newest = ledger.listJobEventsByKinds(jobId, [COVERAGE_CARRIED_EVENT, COVERAGE_NOT_CARRIED_EVENT], { limit: memory.answersPerHour });
+  const oldest = newest[memory.answersPerHour - 1];
+  return oldest !== undefined && memory.wallClock() - Date.parse(oldest.ts) < 3_600_000;
 }
 
 /**
@@ -1329,6 +1416,7 @@ export function carryReviewCoverage(
   const key = [jobId, lane.id, lane.path, lane.sha, lane.branch ?? '', request.lastReviewedSha, request.targetSha, request.baseSha ?? ''].join('\0');
   const remembered = memory?.recall(key, started) ?? null;
   if (remembered !== null) return notCarried(remembered);
+  if (memory !== undefined && answersSpent(ledger, jobId, memory)) return notCarried('answer_budget_spent');
 
   let heads: { readonly last: string; readonly target: string } | null = null;
   const refuse = (reason: CoverageNotCarriedReason): CoverageCarryAnswer => {
@@ -1365,18 +1453,23 @@ export function carryReviewCoverage(
       // Only a head a lens reviewed can lend its coverage, so carries never
       // chain; only the lane's own head can take it. Checked again on every
       // question, a stored receipt included.
-      if (!hasDeliveredReview(ledger, jobId, read, last)) return refuse('last_not_reviewed');
+      if (!hasDeliveredReview(ledger, jobId, last)) return refuse('last_not_reviewed');
       if (lane.branch === null || refTip(read, `refs/heads/${lane.branch}`) !== target) return refuse('target_not_lane_head');
       const range = `${last}..${target}`;
+      let laneBase: LaneBase | null | undefined;
+      const currentLaneBase = (): LaneBase | null => (laneBase ??= recordedLaneBase(ledger, jobId, lane.id));
       const recorded = ledger.latestJobEventByPayloadField(jobId, COVERAGE_CARRIED_EVENT, 'range', range);
-      if (recorded !== null) {
-        const carriedAs = (recorded.payload as { readonly class?: unknown } | null)?.class;
-        if (!(COVERAGE_CARRY_CLASSES as readonly unknown[]).includes(carriedAs)) {
+      const stored = recorded?.payload as { readonly class?: unknown; readonly lane_base_sha?: unknown } | null | undefined;
+      // A receipt stands only under the recorded base whose rules it was
+      // judged by; under another, the pair is judged again.
+      const judgedUnder = currentLaneBase();
+      if (recorded !== null && judgedUnder !== null && stored?.lane_base_sha === judgedUnder.sha) {
+        if (!(COVERAGE_CARRY_CLASSES as readonly unknown[]).includes(stored?.class)) {
           throw new ReviewSourceRecordError(`job "${jobId}": its carried coverage record (event ${String(recorded.seq)}) is malformed — the receipt cannot be re-issued`);
         }
-        return { carried: true, class: carriedAs as CoverageCarryClass, receipt: recorded.seq };
+        return { carried: true, class: stored!.class as CoverageCarryClass, receipt: recorded.seq };
       }
-      const proof = judgeCoverage(read, last, target, request.baseSha, () => recordedLaneBase(ledger, jobId, lane.id), deadline.check);
+      const proof = judgeCoverage(read, last, target, request.baseSha, currentLaneBase, deadline.check);
       if (typeof proof === 'string') return refuse(proof);
       const event = ledger.appendCustomEvent({
         kind: COVERAGE_CARRIED_EVENT,
@@ -1386,10 +1479,10 @@ export function carryReviewCoverage(
           last_reviewed_sha: last,
           target_sha: target,
           class: proof.class,
-          changed_path_count: proof.changedPaths.length,
-          changed_paths: proof.changedPaths.slice(0, COVERAGE_CARRIED_PATHS_MAX),
+          ...carriedPathsRecord(proof.changedPaths),
           ...(proof.base === null ? {} : { base_sha: proof.base.baseSha, base_branch: proof.base.baseBranch }),
           manifest_blob: proof.manifestBlob,
+          lane_base_sha: proof.laneBaseSha,
         },
       });
       return { carried: true, class: proof.class, receipt: event.seq };

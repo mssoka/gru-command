@@ -112,9 +112,11 @@ by default; most repositories leave the table out.
   turns the documentation class off (a base merge may still carry). **The globs
   are the whole of the rule**: name file types, as in the example above, since
   a folder glob such as `docs/**` also counts a `conf.py` or a `package.json`
-  with an install script there. Two backstops apply whatever the globs say,
-  and neither makes a folder glob safe: a file named `AGENTS.md`, `CLAUDE.md` or
-  `CONTRIBUTING.md`, at any depth, is never documentation, and only regular,
+  with an install script there. Three backstops apply whatever the globs say,
+  and none makes a folder glob safe: a path with a segment that starts with a
+  dot is never documentation, nor is an instruction file at any depth (a name
+  that is or starts with `AGENTS.`, `CLAUDE.` or `GEMINI.`, or is `SKILL.md` or
+  `CONTRIBUTING.md`, compared after case folding), and only regular,
   non-executable files count. No absolute path, `..`, `[ ]` or `{ }` set, or
   list of exclusions only; at most 64 globs of 200 characters.
 - `docs` and `carry` are the only keys; anything else fails loud.

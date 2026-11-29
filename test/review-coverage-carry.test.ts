@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
@@ -12,12 +12,14 @@ import {
   carryReviewCoverage,
   COVERAGE_CARRIED_EVENT,
   COVERAGE_CARRIED_PATHS_MAX,
+  COVERAGE_CARRIED_PATHS_MAX_BYTES,
   COVERAGE_COOL_DOWN_MS,
   COVERAGE_GIT_OUTPUT_MAX_BYTES,
   COVERAGE_MANIFEST_MAX_BYTES,
   COVERAGE_MEMO_TTL_MS,
   COVERAGE_NOT_CARRIED_EVENT,
   COVERAGE_PATH_MAX_BYTES,
+  COVERAGE_RECORDED_ANSWERS_PER_HOUR,
   COVERAGE_SLOW_ASK_MS,
   CoverageCarryMemory,
   parseCoverageDiff,
@@ -207,8 +209,9 @@ function rig(): Rig {
   const service = new DispatchService({
     ledger, worktrees,
     spawner: async () => { throw new Error('the coverage carry spawns nothing'); },
-    // A loaded runner can take a second over a question; the cool-down has its own test.
-    coverageCarryMemory: new CoverageCarryMemory({ slowMs: Number.POSITIVE_INFINITY }),
+    // A loaded runner can take a second over a question, and these tests ask far more than an hour's answers:
+    // the cool-down and the answer budget have their own tests.
+    coverageCarryMemory: new CoverageCarryMemory({ slowMs: Number.POSITIVE_INFINITY, answersPerHour: Number.POSITIVE_INFINITY }),
   });
   return { service, ledger, worktrees, home };
 }
@@ -298,6 +301,13 @@ function records(r: Rig, kind: string, jobId = 'job-1'): readonly { readonly seq
   return r.ledger.listJobEventsByKinds(jobId, [kind], { limit: 100 });
 }
 
+/** The SHA-256 a carried record keeps of its whole path list. */
+function pathsDigest(paths: readonly string[]): string {
+  const digest = createHash('sha256');
+  for (const path of paths) digest.update(path, 'utf-8').update('\0');
+  return digest.digest('hex');
+}
+
 /** What the PR shows: the target against its merge base with the base branch. */
 function prDiff(repo: FixtureRepo, target: string): readonly string[] {
   return repo.git(['diff', '--name-status', '--no-renames', `refs/remotes/origin/main...${target}`]).split('\n').filter((line) => line !== '');
@@ -317,7 +327,8 @@ describe('coverage carry: documentation', () => {
     expect(answer).toEqual({ carried: true, class: 'documentation', receipt: carried[0]!.seq });
     expect(carried[0]!.payload).toEqual({
       range: `${reviewed}..${target}`, last_reviewed_sha: reviewed, target_sha: target, class: 'documentation',
-      changed_path_count: 2, changed_paths: ['README.md', 'docs/guide.md'], manifest_blob: null,
+      changed_path_count: 2, changed_paths: ['README.md', 'docs/guide.md'], changed_paths_sha256: pathsDigest(['README.md', 'docs/guide.md']),
+      manifest_blob: null, lane_base_sha: w.base,
     });
 
     // Asked again, by full ids and with a base_sha: the same answer, nothing new.
@@ -339,6 +350,14 @@ describe('coverage carry: documentation', () => {
       .find((payload) => payload.target_sha === many)!;
     expect(widest.changed_path_count).toBe(COVERAGE_CARRIED_PATHS_MAX + 3);
     expect(widest.changed_paths).toHaveLength(COVERAGE_CARRIED_PATHS_MAX);
+    // And at most COVERAGE_CARRIED_PATHS_MAX_BYTES of them, with a digest of the whole list.
+    const long = Array.from({ length: 10 }, (_unused, index) => `docs/${index}${'a'.repeat(990)}.md`);
+    const longTarget = commitPaths(repo, reviewed, long);
+    expect(ask(r, w, reviewed, longTarget)).toMatchObject({ carried: true });
+    const longest = records(r, COVERAGE_CARRIED_EVENT).map((event) => event.payload as Record<string, unknown>).find((payload) => payload['target_sha'] === longTarget)!;
+    const fits = Math.floor(COVERAGE_CARRIED_PATHS_MAX_BYTES / Buffer.byteLength(long[0]!));
+    expect(longest).toMatchObject({ changed_path_count: 10, changed_paths: long.slice(0, fits), changed_paths_sha256: pathsDigest(long) });
+    expect(fits).toBe(4);
   });
 
   it('documentation is prose in the conventional places: code, build files and other Markdown are not', async () => {
@@ -351,7 +370,7 @@ describe('coverage carry: documentation', () => {
     expect(ask(r, w, reviewed, mixed)).toEqual(notCarried('not_documentation'));
     for (const [index, path] of [
       'roles/lead.md', 'src/README.md', 'prompts/system.md', 'packages/a/docs/guide.md',
-      'docs/package.json', 'docs/conf.py', 'docs/scripts/build.sh', 'docs/.github/workflows/x.yml', 'docs/requirements.txt', 'docs/logo.svg',
+      'docs/package.json', 'docs/conf.py', 'docs/scripts/build.sh', 'docs/requirements.txt', 'docs/logo.svg',
       'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
       // MDX runs in the docs build; a licence or notice is a legal change.
       'docs/intro.mdx', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
@@ -375,26 +394,35 @@ describe('coverage carry: documentation', () => {
     expect(ask(r, w, reviewed, commit(repo, {}, 'source renamed into docs'))).toEqual(notCarried('not_documentation'));
   });
 
-  it('a file named AGENTS.md, CLAUDE.md or CONTRIBUTING.md is never documentation, at any depth and whatever the globs say', async () => {
+  it('an instruction file or a hidden path is never documentation, at any depth and whatever the globs say', async () => {
     for (const manifest of [undefined, '[review]\ndocs = ["**"]\n']) {
       const label = manifest === undefined ? 'default' : 'widened';
-      const w = world(manifest === undefined ? {} : { [MANIFEST]: manifest });
+      const widened = manifest !== undefined;
+      const w = world(widened ? { [MANIFEST]: manifest } : {});
       const { repo, reviewed } = w;
       const r = rig();
       await job(r, w);
-      const paths = [
-        'docs/AGENTS.md', 'docs/CLAUDE.md', 'docs/CONTRIBUTING.md', 'docs/deep/agents.md', 'CONTRIBUTING.md',
-        ...(manifest === undefined ? [] : ['AGENTS.md', 'CLAUDE.md', 'src/CLAUDE.md', 'web/Contributing.md']),
-      ];
-      for (const [index, path] of paths.entries()) {
+      // Index-only commits: each name is stored exactly as spelled, whatever the filesystem folds.
+      const refused = async (path: string, reason: string): Promise<void> => {
         await breathe();
-        branch(repo, `instructions-${index}`, reviewed);
-        expect(ask(r, w, reviewed, commit(repo, { [path]: 'instructions\n', 'docs/guide.md': `prose ${index}\n` })), `${label}: ${path}`)
-          .toEqual(notCarried('instruction_file'));
-      }
-      // Beside them, what the globs name still carries (with "**", source too).
-      branch(repo, 'prose', reviewed);
-      const prose = commit(repo, { 'docs/deep/guide.md': 'prose\n', ...(manifest === undefined ? {} : { 'src/notes.ts': 'export {};\n' }) });
+        expect(ask(r, w, reviewed, commitPaths(repo, reviewed, [path, 'docs/beside.md'])), `${label}: ${path}`).toEqual(notCarried(reason));
+      };
+      for (const path of [
+        'docs/AGENTS.md', 'docs/CLAUDE.md', 'docs/CONTRIBUTING.md', 'docs/deep/agents.md', 'CONTRIBUTING.md',
+        // The family: a name that is or starts with AGENTS., CLAUDE. or GEMINI., and SKILL.md.
+        'docs/CLAUDE.local.md', 'docs/AGENTS.override.md', 'docs/GEMINI.md', 'docs/skills/x/SKILL.md', 'docs/Skill.md',
+        // Compared after compatibility normalisation and full case folding: a long s, fullwidth letters.
+        'docs/AGENT\u017F.md', 'docs/\uFF21\uFF27\uFF25\uFF2E\uFF34\uFF33.md',
+        ...(widened ? ['AGENTS.md', 'CLAUDE', 'src/CLAUDE.md', 'web/Contributing.md', 'GEMINI.txt'] : []),
+      ]) await refused(path, 'instruction_file');
+      // A dotfile or anything under a hidden folder is configuration, whatever its extension.
+      for (const path of [
+        'docs/.claude/skills/x/SKILL.md', 'docs/.claude/rules/x.md', 'docs/.claude/agents/x.md', 'docs/.claude/commands/x.md', 'docs/.notes.md',
+        'docs/.github/workflows/x.yml',
+        ...(widened ? ['.github/workflows/x.md', '.env', 'src/.config/x.md'] : []),
+      ]) await refused(path, 'hidden_path');
+      // Beside them, what the globs name still carries, names that only resemble the family included (with "**", source too).
+      const prose = commitPaths(repo, reviewed, ['docs/deep/guide.md', 'docs/agents-guide.md', 'docs/MYCLAUDE.md', 'docs/skills.md', ...(widened ? ['src/notes.ts'] : [])]);
       expect(ask(r, w, reviewed, prose), label).toMatchObject({ carried: true, class: 'documentation' });
     }
   });
@@ -578,7 +606,8 @@ describe('coverage carry: base integration', () => {
     expect(carried[0]!.payload).toEqual({
       range: `${reviewed}..${target}`, last_reviewed_sha: reviewed, target_sha: target, class: 'base-integration',
       changed_path_count: 4, changed_paths: ['docs/guide.md', 'src/main.ts', 'src/other.ts', 'src/renamed.ts'],
-      base_sha: base, base_branch: 'main', manifest_blob: null,
+      changed_paths_sha256: pathsDigest(['docs/guide.md', 'src/main.ts', 'src/other.ts', 'src/renamed.ts']),
+      base_sha: base, base_branch: 'main', manifest_blob: null, lane_base_sha: w.base,
     });
 
     // A second merge on top of an earlier one is judged against the newest merged base.
@@ -744,7 +773,7 @@ describe('coverage carry: tied to the job', () => {
     // `first` was only carried: no lens reviewed it.
     expect(ask(r, w, first, commit(repo, { 'docs/guide.md': 'two\n' }))).toEqual(notCarried('last_not_reviewed'));
 
-    // Each case is its own head with one review job; only the last three count.
+    // Each case is its own head with one review job; only the three before the last count.
     const cases: readonly (readonly [string, (head: string) => void, boolean])[] = [
       ['still working', (head) => reviewJob(r, 'job-1', head, { state: 'working' }), false],
       ['binned', (head) => reviewJob(r, 'job-1', head, { state: 'binned' }), false],
@@ -756,7 +785,8 @@ describe('coverage carry: tied to the job', () => {
       ['a blind review invalidated by observed access', (head) => reviewJob(r, 'job-1', head, { blind: 'invalidated' }), false],
       ['a blind review whose coverage qualifies', (head) => reviewJob(r, 'job-1', head, { blind: 'qualifying' }), true],
       ['delivered, then finished', (head) => reviewJob(r, 'job-1', head, { state: 'finished' }), true],
-      ['recorded by a short id', (head) => reviewJob(r, 'job-1', head.slice(0, 12)), true],
+      // Only the full id: git would resolve a branch named like a short one first.
+      ['recorded by a short id', (head) => reviewJob(r, 'job-1', head.slice(0, 12)), false],
     ];
     for (const [index, [label, commission, counts]] of cases.entries()) {
       await breathe();
@@ -782,11 +812,22 @@ describe('coverage carry: tied to the job', () => {
     const target = commit(repo, { 'docs/guide.md': 'corrected\n' });
     const carried = ask(r, w, w.reviewed, target);
     expect(carried).toMatchObject({ carried: true });
-    const again = (): CoverageCarryAnswer => r.service.coverageCarry('job-1', { lastReviewedSha: w.reviewed, targetSha: target });
+    // Asked without the service's memory, which would answer a repeated refusal itself.
+    const again = (): CoverageCarryAnswer => carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId: 'job-1' }), 'job-1', { lastReviewedSha: w.reviewed, targetSha: target });
     // The lane moved on to a code head: not carried; back at the target, the same receipt.
     laneHead(repo, 'job-1', commit(repo, { 'src/feature.ts': 'export const feature = 2;\n' }));
     expect(again()).toEqual(notCarried('target_not_lane_head'));
     laneHead(repo, 'job-1', target);
+    expect(again()).toEqual(carried);
+    // A newer recorded base whose manifest turns the carry off: the pair is judged again under its rules.
+    const off = advanceBase(repo, { [MANIFEST]: '[review]\ncarry = false\n' });
+    const recordBase = (sha: string): void => {
+      r.ledger.appendCustomEvent({ kind: LANE_BASE_BRANCH_EVENT, jobId: 'job-1', payload: { id: 'job-1', base_branch: 'main', base_sha: sha } });
+    };
+    recordBase(off);
+    expect(again()).toEqual(notCarried('disabled'));
+    // Under the base it was judged by, the same receipt again.
+    recordBase(w.base);
     expect(again()).toEqual(carried);
     // Every review of the job binned: the receipt is not re-issued, and its record stands.
     r.ledger.setJobStatus(lens, 'binned');
@@ -935,6 +976,11 @@ describe('coverage carry: the object store as it is', () => {
     clock += COVERAGE_MEMO_TTL_MS + 1;
     expect(counted(() => question()).git).toBeGreaterThan(0);
     expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(2);
+    // A packed lane ref has no file to read without git: never remembered.
+    repo.git(['pack-refs', '--all']);
+    for (let attempt = 0; attempt < 2; attempt += 1) expect(counted(() => question())).toMatchObject({ answer: notCarried('not_documentation'), git: expect.any(Number) });
+    expect(counted(() => question()).git).toBeGreaterThan(0);
+    repo.git(['update-ref', 'refs/heads/gru/job-1', source]);
     // A head no review delivered on is asked again, since a delivery lifts that refusal; a carried answer is never remembered.
     const docs = commit(repo, { 'docs/guide.md': 'corrected\n' });
     const later = commit(repo, { 'docs/guide.md': 'corrected again\n' });
@@ -945,7 +991,7 @@ describe('coverage carry: the object store as it is', () => {
     expect(counted(() => question(docs, later)).git).toBeGreaterThan(0);
   });
 
-  it('after a question that ran longer than a second, the job\'s next questions for a minute are refused before any git call', async () => {
+  it('when a job\'s questions have run for more than a second in total inside a minute, its next ones are refused before any git call', async () => {
     expect([COVERAGE_SLOW_ASK_MS, COVERAGE_COOL_DOWN_MS]).toEqual([1_000, 60_000]);
     const w = world();
     const { repo, reviewed } = w;
@@ -955,29 +1001,108 @@ describe('coverage carry: the object store as it is', () => {
     const target = commit(repo, { 'docs/guide.md': 'corrected\n' });
     laneHead(repo, 'job-1', target);
     laneHead(repo, 'job-2', target);
-    // Each reading of the clock moves it on by `step`. A carried question reads it 15 to 60 times (each git
-    // call, each record and each glob match checks the deadline): longer than a second, within the 5 s deadline.
+    // Each question reads its job's review jobs once: that read is where the clock moves, by `cost`.
     let clock = 0;
-    let step = 80;
-    const memory = new CoverageCarryMemory({ now: () => (clock += step) });
+    let cost = 0;
+    const ledger = new Proxy(r.ledger, {
+      get(subject, property, receiver) {
+        const value: unknown = Reflect.get(subject, property, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]): unknown => {
+          if (property === 'listChildJobs') clock += cost;
+          return (value as (...parameters: unknown[]) => unknown).apply(subject, args);
+        };
+      },
+    });
+    const memory = new CoverageCarryMemory({ now: () => clock, answersPerHour: Number.POSITIVE_INFINITY });
     const question = (jobId = 'job-1'): CoverageCarryAnswer =>
-      carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId }), jobId, { lastReviewedSha: reviewed, targetSha: target }, { memory });
+      carryReviewCoverage(ledger, r.worktrees.listWorktrees({ jobId }), jobId, { lastReviewedSha: reviewed, targetSha: target }, { memory });
+    const refusedBeforeGit = (): void => {
+      const shim = installGitShim('');
+      try {
+        expect(question()).toEqual(notCarried('cooling_down'));
+        expect(shim.calls()).toEqual([]);
+      } finally {
+        shim.restore();
+      }
+    };
+    // Questions of 800 ms each: two run (1.6 s in the minute), the rest of that minute is refused.
+    cost = 800;
     const carried = question();
     expect(carried).toMatchObject({ carried: true });
-    step = 0;
-    clock += 10_000;
+    expect(question()).toEqual(carried);
+    for (let attempt = 0; attempt < 4; attempt += 1) refusedBeforeGit();
+    // Another job is not held back, and nothing was recorded for the refusals.
+    expect(question('job-2')).toMatchObject({ carried: true });
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(0);
+    // Once the first has left the minute, 800 ms remain in it: a question of 300 ms runs, and with 1.1 s in the
+    // minute the next is refused.
+    clock = 800 + COVERAGE_COOL_DOWN_MS;
+    cost = 300;
+    expect(question()).toEqual(carried);
+    refusedBeforeGit();
+    // A single question over a second refuses the next ones for a minute.
+    clock += 2 * COVERAGE_COOL_DOWN_MS;
+    cost = 1_500;
+    expect(question()).toEqual(carried);
+    cost = 0;
+    clock += COVERAGE_COOL_DOWN_MS / 2;
+    refusedBeforeGit();
+    clock += COVERAGE_COOL_DOWN_MS;
+    expect(question()).toEqual(carried);
+  });
+
+  it('past its hourly budget of recorded answers, a job\'s questions are refused before any git call', async () => {
+    expect(COVERAGE_RECORDED_ANSWERS_PER_HOUR).toBe(20);
+    const w = world();
+    const { repo, reviewed } = w;
+    const r = rig();
+    await job(r, w);
+    let hours = 0;
+    const memory = new CoverageCarryMemory({ answersPerHour: 3, slowMs: Number.POSITIVE_INFINITY, wallClock: () => Date.now() + hours * 3_600_000 });
+    const question = (target: string): CoverageCarryAnswer =>
+      carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId: 'job-1' }), 'job-1', { lastReviewedSha: reviewed, targetSha: target }, { memory });
+    // Distinct real heads that are not the lane's: each refusal is recorded.
+    const heads = [1, 2, 3, 4].map((index) => commit(repo, { 'src/feature.ts': `export const feature = ${index + 10};\n` }));
+    for (const head of heads.slice(0, 3)) expect(question(head)).toEqual(notCarried('target_not_lane_head'));
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(3);
     const shim = installGitShim('');
     try {
-      expect(question()).toEqual(notCarried('cooling_down'));
+      expect(question(heads[3]!)).toEqual(notCarried('answer_budget_spent'));
       expect(shim.calls()).toEqual([]);
     } finally {
       shim.restore();
     }
-    // Another job is not held back, and nothing was recorded for the refusal.
-    expect(question('job-2')).toMatchObject({ carried: true });
-    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(0);
-    clock += COVERAGE_COOL_DOWN_MS;
-    expect(question()).toEqual(carried);
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(3);
+    // An hour on, the budget is back.
+    hours = 1.01;
+    expect(question(heads[3]!)).toEqual(notCarried('target_not_lane_head'));
+    expect(records(r, COVERAGE_NOT_CARRIED_EVENT)).toHaveLength(4);
+    expect(() => new CoverageCarryMemory({ answersPerHour: 0 })).toThrow('answersPerHour must be a positive integer or Infinity');
+  });
+
+  it('reads the lane branch\'s ref file only when it is a regular file: a FIFO there cannot hold the event loop', async () => {
+    const w = world();
+    const { repo, reviewed } = w;
+    const r = rig();
+    await job(r, w);
+    const target = commit(repo, { 'docs/guide.md': 'corrected\n' });
+    laneHead(repo, 'job-1', target);
+    const refFile = join(repo.path, '.git', 'refs', 'heads', 'gru', 'job-1');
+    rmSync(refFile);
+    execFileSync('mkfifo', [refFile]);
+    // A writer that fills the FIFO three seconds from now: a read of it waits that long.
+    const writer = spawn('sh', ['-c', `sleep 3; printf '%s\\n' ${target} > '${refFile}'`], { stdio: 'ignore' });
+    try {
+      const started = Date.now();
+      const answer = carryReviewCoverage(r.ledger, r.worktrees.listWorktrees({ jobId: 'job-1' }), 'job-1', { lastReviewedSha: reviewed, targetSha: target }, { deadlineMs: 1_000 });
+      // git itself waits on the FIFO until the deadline cuts it off.
+      expect(answer).toMatchObject({ carried: false });
+      expect(Date.now() - started).toBeLessThan(2_500);
+    } finally {
+      writer.kill('SIGKILL');
+      rmSync(refFile, { force: true });
+    }
   });
 
   it('reads the commits as they are: git replace refs and grafts change nothing', async () => {
