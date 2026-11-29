@@ -166,6 +166,7 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
     workload: 'real git fixture repos and review worktrees across a freeze per case, with a GitLab endpoint double',
   },
   { file: 'review-git-environment.test.ts', workload: 'real review admission, canonical Git identities, invocation-custody races, worktree lifecycle and environment isolation' },
+  { file: 'review-coverage-carry.test.ts', workload: 'real git histories, merges, partial and shallow clones and a real worktree manager behind the review coverage carry' },
   { file: 'service-port-guard.test.ts', workload: 'real service spawns and port behavior' },
   { file: 'shutdown.test.ts', workload: 'real service signal lifecycle' },
   {

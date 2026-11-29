@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { parse } from 'smol-toml';
 import type { LogLevel } from '../logger.js';
 import { repositoryGitEnv } from '../dispatch/perkins-review/artifacts.js';
-import { CaptureGlobError, compileCaptureGlob } from '../media/capture-paths.js';
+import { CAPTURE_GLOB_MAX_CHARS, CaptureGlobError, compileCaptureGlob } from '../media/capture-paths.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -39,6 +39,14 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *
  *   [vector]                 # Vector's raids (#351, docs/VECTOR.md)
  *   enabled = false          #   false removes this repository from raid candidates
+ *
+ *   [review]                 # coverage carry (#644, docs/WORKTREES.md): when a
+ *   docs = ["handbook/*.md"] #   head moved but nothing reviewable did, the last
+ *   carry = false            #   review stands. docs: what is documentation (default
+ *                            #   REVIEW_DOCS_DEFAULT; [] turns that class off;
+ *                            #   at most REVIEW_DOCS_MAX globs; name file types,
+ *                            #   a folder glob counts its scripts too); carry =
+ *                            #   false: every head move is reviewed again
  *
  *   [capture]                # PR media (docs/PR-MEDIA.md): what owes media and
  *   paths = ["web/src/**"]   #   how GC's camera starts the app; serve/ready
@@ -109,6 +117,76 @@ export type ManifestVerify = Readonly<Record<string, string>>;
  */
 export interface ManifestGate {
   readonly full: 'ci' | 'local';
+}
+
+/**
+ * `[review]` (#644): the review coverage carry. `carry` false reviews every
+ * head move again. `docs` is what counts as documentation, as the globs
+ * `[capture] paths` uses; an empty list turns that class off (a base merge
+ * may still carry). The service reads the table from the manifest as it
+ * stood at the base the job's lane was cut from, never from the change.
+ */
+export interface ManifestReview {
+  readonly carry: boolean;
+  readonly docs: readonly string[];
+}
+
+/** Prose and pictures, in the conventional places only: under `docs/`, and
+ * the root's README and CHANGELOG by their exact names. A folder alone is not
+ * enough (`docs/` holds builds, scripts and requirement lists too), nor is
+ * every Markdown file: elsewhere Markdown is often behaviour (prompts, role
+ * files). Not MDX (its imports and exports run in the docs build), and not a
+ * licence or notice (a legal change). Whatever the globs, a hidden path and
+ * an instruction file (`AGENTS.*`, `CLAUDE.*`, `GEMINI.*`, `SKILL.md`,
+ * `CONTRIBUTING.md`; review-source.ts) are never documentation. The default assumes files under `docs/`
+ * and the README are not built, published or executed; a repository whose
+ * docs run (an executing docs site, doctests over the README, install
+ * commands) narrows `docs` or sets `docs = []`. */
+export const REVIEW_DOCS_DEFAULT: readonly string[] = [
+  ...['md', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+  'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md',
+];
+/** How many `[review] docs` globs a manifest may list: every changed path is
+ * matched against each, on the service's event loop. */
+export const REVIEW_DOCS_MAX = 64;
+export const DEFAULT_MANIFEST_REVIEW: ManifestReview = { carry: true, docs: REVIEW_DOCS_DEFAULT };
+const REVIEW_KEYS = ['docs', 'carry'] as const;
+
+function parseReview(raw: unknown, source: string): ManifestReview {
+  const at = `worktree manifest ${source}`;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error(`${at}: [review] must be a table with the keys docs (an array of repository-relative globs) and carry (true or false)`);
+  }
+  const unknownKey = Object.keys(raw).find((key) => !(REVIEW_KEYS as readonly string[]).includes(key));
+  if (unknownKey !== undefined) {
+    throw new Error(`${at} [review] has unknown key "${unknownKey}" (valid: ${REVIEW_KEYS.join(', ')})`);
+  }
+  const { docs = REVIEW_DOCS_DEFAULT, carry = true } = raw as Record<string, unknown>;
+  if (typeof carry !== 'boolean') throw new Error(`${at} [review].carry must be true or false, got: ${JSON.stringify(carry)}`);
+  if (!Array.isArray(docs)) throw new Error(`${at} [review].docs must be an array of repository-relative globs, got: ${JSON.stringify(docs)}`);
+  if (docs.length > REVIEW_DOCS_MAX) throw new Error(`${at} [review].docs may list at most ${REVIEW_DOCS_MAX} globs (got ${docs.length})`);
+  const patterns = docs.map((entry: unknown, index) => {
+    if (typeof entry !== 'string' || entry.trim() === '') {
+      throw new Error(`${at} [review].docs[${index}] must be a non-empty glob string, got: ${JSON.stringify(entry)}`);
+    }
+    // Refused before the matcher sees it, and without echoing it back.
+    if (entry.trim().length > CAPTURE_GLOB_MAX_CHARS) {
+      throw new Error(`${at} [review].docs[${index}] must be at most ${CAPTURE_GLOB_MAX_CHARS} characters`);
+    }
+    try {
+      return compileCaptureGlob(entry).pattern;
+    } catch (error) {
+      // The matcher's reason, under this table's name (it words itself for [capture]).
+      if (error instanceof CaptureGlobError) {
+        throw new Error(`${at} [review].docs[${index}] ${error.message.replace(/^capture path glob/u, 'glob')}`);
+      }
+      throw error;
+    }
+  });
+  if (patterns.length > 0 && patterns.every((pattern) => pattern.startsWith('!'))) {
+    throw new Error(`${at} [review].docs lists only exclusions (! entries), so nothing could be documentation: add the globs that are, or use docs = []`);
+  }
+  return { carry, docs: patterns };
 }
 
 /** How the capture readiness is judged: a loopback URL answering below 400,
@@ -261,6 +339,8 @@ export interface WorktreeManifest {
   readonly verify: ManifestVerify;
   /** The full check this repository requires (#641); `ci` when it declares no `[gate]`. */
   readonly gate: ManifestGate;
+  /** The review coverage carry (#644); the defaults when it declares no `[review]`. */
+  readonly review: ManifestReview;
   /** Per-repository raid opt-out (#351); absent means the instance setting decides. */
   readonly vector?: { readonly enabled: boolean };
   /** PR media capture (docs/PR-MEDIA.md); absent = nothing owes media and GC films nothing. */
@@ -303,8 +383,8 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     throw new Error(`worktree manifest ${source} is not valid TOML: ${String(error)}`);
   }
   for (const key of Object.keys(raw)) {
-    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture', 'gate'].includes(key)) {
-      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture, gate)`);
+    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture', 'gate', 'review'].includes(key)) {
+      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture, gate, review)`);
     }
   }
 
@@ -416,6 +496,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
   }
 
   const capture = raw['capture'] === undefined ? undefined : parseCapture(raw['capture'], source);
+  const review = raw['review'] === undefined ? DEFAULT_MANIFEST_REVIEW : parseReview(raw['review'], source);
 
   // Distinguish actual comment markers from the same text inside a user's
   // multiline setup string. Removing a comment cannot alter parsed TOML.
@@ -429,6 +510,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     setup,
     verify: verifyEntries,
     gate,
+    review,
     ...(vector === undefined ? {} : { vector }),
     ...(reclaim === undefined ? {} : { reclaim }),
     ...(capture === undefined ? {} : { capture }),

@@ -42,6 +42,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { LogLevel } from '../logger.js';
 import type { EventRecord, LedgerApi, WorktreeBaseSource, WorktreeRecord } from '../ledger/api.js';
 import { applyWorktreeManifest, loadWorktreeManifest, MANIFEST_PATH, parseWorktreeManifest, WorktreeSetupError, type WorktreeManifest } from './manifest.js';
+import { LANE_BASE_BRANCH_EVENT } from '../dispatch/worktree-port.js';
 import { reclaimIgnored, reclaimState, reclaimTrackedFiles, removeTree, treeUsage } from './reclaim.js';
 import { redactedText } from '../decisions/questions.js';
 import { boundedTail, recordedTail, redactCredentials, redactCredentialWindow } from '../redaction.js';
@@ -2036,6 +2037,7 @@ export class WorktreeManager {
       }
       this.handoffLane(repo.repoPath, path, custody, record);
       this.recordBootstrap(record, bootstrapped);
+      this.recordBaseBranch(record, base);
       this.recordRepoIdentity(record);
       this.log('info', 'job worktree created', {
         job: input.jobId,
@@ -2275,6 +2277,24 @@ export class WorktreeManager {
       });
     } catch (error) {
       this.log('error', 'worktree.bootstrapped event write failed; the lane will not be slimmed', { id: row.id, error: String(error) });
+    }
+  }
+
+  /** #644: the branch a job lane was cut from, only when its base came from a
+   * verified origin fetch (never a local fallback, nor an adopted receipt,
+   * which names no branch). It follows `worktree.created`; a lane without it
+   * never carries review coverage across a base merge. */
+  private recordBaseBranch(row: WorktreeRecord, base: ResolvedBase): void {
+    const branch = verifiedDefault(base);
+    if (branch === null) return;
+    try {
+      this.opts.ledger.appendCustomEvent({
+        kind: LANE_BASE_BRANCH_EVENT,
+        jobId: row.jobId,
+        payload: { id: row.id, base_branch: branch, base_sha: base.sha },
+      });
+    } catch (error) {
+      this.log('error', `${LANE_BASE_BRANCH_EVENT} event write failed; this lane's base merges will always be reviewed again`, { id: row.id, error: String(error) });
     }
   }
 

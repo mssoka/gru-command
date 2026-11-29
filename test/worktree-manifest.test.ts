@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { compileCaptureGlob, touchedCapturePaths } from '../src/media/capture-paths.js';
 import {
   applyWorktreeManifest,
+  DEFAULT_MANIFEST_REVIEW,
   loadWorktreeManifest,
   MANIFEST_PATH,
   OutputTail,
@@ -166,7 +168,59 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
     for (const [text, message] of rejected) {
       expect(() => parseWorktreeManifest(text), text).toThrowError(message);
     }
-    expect(() => parseWorktreeManifest('gates = 1')).toThrowError('(valid: link, copy, setup, verify, vector, reclaim, capture, gate)');
+    expect(() => parseWorktreeManifest('gates = 1')).toThrowError('(valid: link, copy, setup, verify, vector, reclaim, capture, gate, review)');
+  });
+
+  it('parses [review] docs and carry over their defaults, and refuses anything else naming what is valid (#644)', () => {
+    const defaults = { carry: true, docs: [
+      ...['md', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+      'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md',
+    ] };
+    // On by default: without the table, without a key, and with an empty table.
+    for (const text of ['', '[verify]\nfull = "make check"\n', '[review]\n']) {
+      expect(parseWorktreeManifest(text).review, text).toEqual(defaults);
+    }
+    expect(DEFAULT_MANIFEST_REVIEW).toEqual(defaults);
+    expect(parseWorktreeManifest('[review]\ncarry = false\n').review).toEqual({ ...defaults, carry: false });
+    expect(parseWorktreeManifest('[review]\ndocs = []\n').review).toEqual({ carry: true, docs: [] });
+    expect(parseWorktreeManifest('[review]\ncarry = true\ndocs = [" handbook/** ", "*.adoc", "!handbook/prompts/**"]\n').review)
+      .toEqual({ carry: true, docs: ['handbook/**', '*.adoc', '!handbook/prompts/**'] });
+    // The defaults are prose and pictures in the conventional places, matched as [capture] paths are.
+    const matched = (path: string): boolean => touchedCapturePaths(defaults.docs.map(compileCaptureGlob), [path]).length === 1;
+    for (const path of ['docs/a.md', 'docs/a/b/c.png', 'docs/x.markdown', 'README', 'README.md', 'CHANGELOG.md']) expect(matched(path), path).toBe(true);
+    // Not MDX (its imports and exports run in the docs build), and not a licence or notice (a legal change).
+    for (const path of [
+      'docs/intro.mdx', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE', 'docs/conf.py', 'docs/package.json', 'docs/requirements.txt', 'docs/logo.svg', 'docs/a.MD', 'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
+      'LICENSE-MIT', 'CONTRIBUTING.md', 'roles/lead.md', 'src/README.md', 'a/docs/x.md', 'docs', 'AGENTS.md', 'src/main.ts', 'readme.md',
+    ]) expect(matched(path), path).toBe(false);
+    // The list and each glob are bounded: every changed path is matched against each, on the service's event loop.
+    const listed = (count: number): string => `[review]\ndocs = [${Array.from({ length: count }, (_unused, index) => `"g/${index}"`).join(', ')}]\n`;
+    expect(parseWorktreeManifest(listed(64)).review.docs).toHaveLength(64);
+    expect(() => parseWorktreeManifest(listed(65))).toThrowError('[review].docs may list at most 64 globs (got 65)');
+    expect(parseWorktreeManifest(`[review]\ndocs = ["${'a'.repeat(200)}"]\n`).review.docs).toHaveLength(1);
+    const long = 'a'.repeat(201);
+    expect(() => parseWorktreeManifest(`[review]\ndocs = ["${long}"]\n`)).toThrowError(/\[review\]\.docs\[0\] must be at most 200 characters$/u);
+
+    const notATable = '[review] must be a table with the keys docs (an array of repository-relative globs) and carry (true or false)';
+    const rejected: ReadonlyArray<readonly [string, string]> = [
+      ['review = "docs"', notATable],
+      ['[[review]]\ncarry = false', notATable],
+      ['[review]\nmode = "strict"', '[review] has unknown key "mode" (valid: docs, carry)'],
+      ['[review]\ncarry = false\nclasses = []', '[review] has unknown key "classes" (valid: docs, carry)'],
+      ['[review]\ncarry = "no"', '[review].carry must be true or false, got: "no"'],
+      ['[review]\ncarry = 0', '[review].carry must be true or false, got: 0'],
+      ['[review]\ndocs = "docs/**"', '[review].docs must be an array of repository-relative globs, got: "docs/**"'],
+      ['[review]\ndocs = ["docs/**", ""]', '[review].docs[1] must be a non-empty glob string, got: ""'],
+      ['[review]\ndocs = [3]', '[review].docs[0] must be a non-empty glob string, got: 3'],
+      ['[review]\ndocs = ["/etc/**"]', '[review].docs[0] glob "/etc/**" must be relative to the repository root'],
+      ['[review]\ndocs = ["docs/../src/**"]', '[review].docs[0] glob "docs/../src/**" must not contain . or .. segments'],
+      ['[review]\ndocs = ["docs/{a,b}/*"]', '[review].docs[0] glob "docs/{a,b}/*" must not use [ ] or { } sets'],
+      ['[review]\ndocs = ["docs/**.md"]', '[review].docs[0] glob "docs/**.md" may use ** only as a whole segment'],
+      ['[review]\ndocs = ["!docs/prompts/**"]', '[review].docs lists only exclusions (! entries), so nothing could be documentation'],
+    ];
+    for (const [text, message] of rejected) {
+      expect(() => parseWorktreeManifest(text), text).toThrowError(message);
+    }
   });
 
   it('is a no-op warn when the repo ships no manifest', () => {
