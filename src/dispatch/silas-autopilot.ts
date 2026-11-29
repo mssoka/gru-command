@@ -50,7 +50,7 @@ import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
 import { sweepPausedKind } from '../worktrees/sweep-card.js';
-import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
+import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE, SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
 import type { PreservationReference } from './silas-preservation-reference.js';
 import {
   deliveredTargetSha,
@@ -64,13 +64,7 @@ import {
   type VerificationFailureRow,
 } from './silas-driver.js';
 
-/** The decision event dry-run records (and enforce records too, so #214 can
- * compare every decision with what LLM Silas actually did). */
-export const AUTOPILOT_DECISION_EVENT = 'silas.autopilot-decision';
-
-/** The provenance suffix every autopilot receipt carries, so #214 can tell
- * machine actions from LLM Silas's own. */
-export const AUTOPILOT_SOURCE = 'silas-autopilot';
+export { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE };
 
 /** Bound on the rows one family PLANS per pass (decisions + refusals): the
  * pass runs inside the driver's deterministic hook and must stay bounded.
