@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
-import { LEDGER_COPY_EVENT } from '../src/ledger/migration-copy.js';
+import { MIGRATION_COMPLETED_EVENT } from '../src/ledger/migration-copy.js';
 import {
   applyLegacyReportBackfill,
   classifyLegacyReportJob,
@@ -482,9 +482,9 @@ describe('legacy report backfill plan and apply (issue #220)', () => {
       const migrated = new DatabaseSync(join(dir, 'ledger', 'ledger.db'), { readOnly: true });
       try {
         expect(migrated.prepare('SELECT max(id) AS v FROM schema_migrations').get()).toMatchObject({ v: MIGRATIONS.length });
-        const events = migrated.prepare('SELECT payload FROM events WHERE kind = ?').all(LEDGER_COPY_EVENT) as { payload: string }[];
+        const events = migrated.prepare('SELECT payload FROM events WHERE kind = ?').all(MIGRATION_COMPLETED_EVENT) as { payload: string }[];
         expect(events.map((event) => JSON.parse(event.payload) as unknown)).toEqual([expect.objectContaining({
-          copy, from_version: MIGRATIONS.length - 1, to_version: MIGRATIONS.length, removed: [], not_removed: [],
+          copy, previous_copy: null, from_version: MIGRATIONS.length - 1, to_version: MIGRATIONS.length, start_copy: copy,
         })]);
       } finally {
         migrated.close();
@@ -495,6 +495,31 @@ describe('legacy report backfill plan and apply (issue #220)', () => {
         expect(kept.prepare("SELECT status FROM jobs WHERE id = 'cli-copied-review'").get()).toMatchObject({ status: 'delivered' });
       } finally {
         kept.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the compiled CLI --apply reads [ledger] copy_before_migration = false from config.toml: it migrates without a copy and says so', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-backfill-cli-nocopy-config-'));
+    try {
+      writeFileSync(join(dir, 'config.toml'), '[auth]\ntoken = "test"\n[server]\nport = 0\n[ledger]\ncopy_before_migration = false\n', 'utf-8');
+      const previous = new LedgerDb(dir, { migrations: MIGRATIONS.slice(0, -1) });
+      seedLegacyJob(new LedgerApi(previous.handle, { bus: new EventBus() }), 'cli-off-review');
+      previous.close();
+
+      const cli = join(process.cwd(), 'dist', 'cli', 'report-jobs-backfill.js');
+      const run = spawnSync(process.execPath, [cli, '--data-dir', dir, '--apply'], { encoding: 'utf8', timeout: 15_000 });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stderr).toContain('report-jobs-backfill: ledger migrating without a copy');
+      expect(run.stderr).not.toContain('the ledger was copied to');
+      expect(readdirSync(join(dir, 'ledger')).filter((name) => name.includes('.before-migration-'))).toEqual([]);
+      const migrated = new DatabaseSync(join(dir, 'ledger', 'ledger.db'), { readOnly: true });
+      try {
+        expect(migrated.prepare('SELECT max(id) AS v FROM schema_migrations').get()).toMatchObject({ v: MIGRATIONS.length });
+      } finally {
+        migrated.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -523,7 +548,7 @@ describe('legacy report backfill plan and apply (issue #220)', () => {
       }
       expect(run.status).toBe(1);
       expect(run.stderr).toContain(`cannot copy the ledger before migrating it from schema version ${MIGRATIONS.length - 1} to ${MIGRATIONS.length}`);
-      expect(run.stderr).toContain('Nothing was migrated');
+      expect(run.stderr).toContain('This start migrated nothing');
       expect(run.stderr).toContain('copy_before_migration = false under [ledger] in config.toml');
       expect(readdirSync(ledgerDir).filter((name) => name.includes('.before-migration-'))).toEqual([]);
       const unmigrated = new DatabaseSync(join(ledgerDir, 'ledger.db'), { readOnly: true });

@@ -5,14 +5,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it } from 'vitest';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
-import { LEDGER_COPY_EVENT } from '../src/ledger/migration-copy.js';
+import { MIGRATION_COMPLETED_EVENT } from '../src/ledger/migration-copy.js';
 import { startRealService } from './helpers/real-service.mjs';
 
 /**
  * The ledger copy taken before a migration, through the compiled service
  * boot (dist/main.js): a ledger one version behind is copied, migrated, and
- * the copy is logged and recorded; a copy that cannot be made stops the boot
- * before it listens, named in the service log, with nothing migrated.
+ * the copy is logged and recorded; `[ledger] copy_before_migration = false`
+ * in config.toml migrates without one; a copy that cannot be made, and a
+ * migration that fails after the copy, stop the boot before it listens, named
+ * in the service log with where the way back is.
  */
 
 const LATEST = MIGRATIONS.length;
@@ -54,12 +56,16 @@ function schemaVersion(path: string): number {
   }
 }
 
+function copiesIn(home: string): string[] {
+  return readdirSync(join(home, 'ledger')).filter((name) => name.includes('.before-migration-'));
+}
+
 describe('the ledger copy before a migration, in the compiled service boot', () => {
   it('a service started on a ledger one version behind copies it, migrates, logs where the copy is and records it', async () => {
     const { home, workspace, ledger } = previousInstance();
     const service = await startRealService({ port: 0, home, workspace, requireWebDist: false });
     try {
-      const copies = readdirSync(join(home, 'ledger')).filter((name) => name.startsWith(`ledger.db.before-migration-${LATEST - 1}-to-${LATEST}-`));
+      const copies = copiesIn(home).filter((name) => name.startsWith(`ledger.db.before-migration-${LATEST - 1}-to-${LATEST}-`));
       expect(copies).toHaveLength(1);
       const copy = join(home, 'ledger', copies[0]!);
       expect(schemaVersion(copy)).toBe(LATEST - 1);
@@ -68,11 +74,26 @@ describe('the ledger copy before a migration, in the compiled service boot', () 
       expect(logged).toMatchObject({ level: 'info', copy, from_version: LATEST - 1, to_version: LATEST });
       const db = new DatabaseSync(ledger, { readOnly: true });
       try {
-        const events = db.prepare('SELECT payload FROM events WHERE kind = ?').all(LEDGER_COPY_EVENT) as { payload: string }[];
+        const events = db.prepare('SELECT payload FROM events WHERE kind = ?').all(MIGRATION_COMPLETED_EVENT) as { payload: string }[];
         expect(events.map((event) => JSON.parse(event.payload) as unknown)).toEqual([expect.objectContaining({ copy, from_version: LATEST - 1, to_version: LATEST })]);
       } finally {
         db.close();
       }
+    } finally {
+      await service.stop();
+    }
+  }, 90_000);
+
+  it('[ledger] copy_before_migration = false in config.toml reaches the boot: it migrates without a copy and says so in the service log', async () => {
+    const { home, workspace, ledger } = previousInstance();
+    const service = await startRealService({
+      port: 0, home, workspace, requireWebDist: false, extraConfig: ['[ledger]', 'copy_before_migration = false'],
+    });
+    try {
+      expect(schemaVersion(ledger)).toBe(LATEST);
+      expect(copiesIn(home)).toEqual([]);
+      expect(serviceLog(home).find((line) => line['msg'] === 'ledger migrating without a copy'))
+        .toMatchObject({ level: 'warn', from_version: LATEST - 1, to_version: LATEST });
     } finally {
       await service.stop();
     }
@@ -96,11 +117,37 @@ describe('the ledger copy before a migration, in the compiled service boot', () 
       holder.close();
     }
     expect(String(refused)).toContain('service exited before listening (code 1)');
-    const line = serviceLog(home).find((entry) => entry['msg'] === 'ledger copy before migration failed — nothing migrated, refusing to start');
-    expect(line).toMatchObject({ level: 'error', error: 'LedgerMigrationCopyError', ledger, needed_bytes: expect.any(Number) as unknown });
+    const line = serviceLog(home).find((entry) => entry['msg'] === 'ledger copy before migration failed — this start migrated nothing, refusing to start');
+    expect(line).toMatchObject({
+      level: 'error', error: 'LedgerMigrationCopyError', ledger, schema_version: LATEST - 1, previous_build_opens: ledger, needed_bytes: expect.any(Number) as unknown,
+    });
     expect(String(line?.['detail'])).toContain(`cannot copy the ledger before migrating it from schema version ${LATEST - 1} to ${LATEST}`);
     expect(String(line?.['detail'])).toContain('copy_before_migration = false under [ledger] in config.toml');
-    expect(readdirSync(ledgerDir).filter((name) => name.includes('.before-migration-'))).toEqual([]);
+    expect(copiesIn(home)).toEqual([]);
     expect(schemaVersion(ledger)).toBe(LATEST - 1);
+  }, 90_000);
+
+  it('a migration that fails after the copy stops the boot before it listens, named in the service log with the copy', async () => {
+    const { home, workspace, ledger } = previousInstance();
+    // Whatever the newest migration is, recording it fails.
+    const db = new DatabaseSync(ledger);
+    db.exec("CREATE TRIGGER fixture_refuse_migration BEFORE INSERT ON schema_migrations BEGIN SELECT RAISE(ABORT, 'fixture: this migration is refused'); END;");
+    db.close();
+    let refused: unknown = null;
+    try {
+      await startRealService({ port: 0, home, workspace, requireWebDist: false });
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toContain('service exited before listening (code 1)');
+    const copies = copiesIn(home);
+    expect(copies).toHaveLength(1);
+    const copy = join(home, 'ledger', copies[0]!);
+    const line = serviceLog(home).find((entry) => entry['msg'] === 'ledger did not open — refusing to start');
+    expect(line).toMatchObject({ level: 'error', error: 'LedgerMigrationError', copy });
+    expect(String(line?.['detail'])).toContain('fixture: this migration is refused');
+    expect(String(line?.['detail'])).toContain(`rolled back, nothing applied; this start copied the ledger to ${copy} first`);
+    expect(schemaVersion(ledger)).toBe(LATEST - 1);
+    expect(schemaVersion(copy)).toBe(LATEST - 1);
   }, 90_000);
 });

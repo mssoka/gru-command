@@ -45,43 +45,67 @@ applied yet), a ledger with nothing pending, and a ledger newer than the build
 (refused by the guard above, first) are not copied.
 
 - **How.** SQLite's `VACUUM INTO` on the open connection, never a file copy: it
-  runs as a read transaction, so the copy is consistent, includes what is still
-  in the WAL, and does not block a writer. Unlike a plain `VACUUM` it keeps
+  runs as a read transaction, so the copy is consistent, includes rows still
+  only in the WAL, and does not block a writer. Unlike a plain `VACUUM` it keeps
   every rowid, which the ledger orders several tables by. It writes the used
-  pages only, so the copy is no larger than the ledger. Before anything
-  migrates, the copy is synced to disk, made owner-only (`0600`) and read back:
-  it must open, hold exactly the applied migrations and pass `PRAGMA
-  quick_check`.
+  pages only, so the copy is no larger than the ledger. The copy's file is
+  created exclusively and owner-only (`0600`); before anything migrates it is
+  synced to disk and read back: it must open, hold exactly the applied
+  migrations and pass `PRAGMA quick_check`.
 - **Where.** Beside the ledger:
   `<data_dir>/ledger/ledger.db.before-migration-<from>-to-<to>-<UTC time>`, for
   example `ledger.db.before-migration-41-to-42-20261129T165012123Z`, in the style
   of the config backup (`config.toml.before-defaults-<version>-<time>`).
   `<from>` is the schema version the copy holds: a build whose newest migration
   is `<from>` opens it.
-- **When it cannot be made** (less free space than the pages it writes, no
-  permission in the folder, any SQLite error): nothing is migrated, a partial
-  copy is removed, and the open throws `LedgerMigrationCopyError`. Its message
-  names what failed, how much space the copy needs and how much is free, and
-  the two ways on: free the space (or fix the permission) and start again, or
-  set `copy_before_migration = false` under `[ledger]`. The service logs
-  `ledger copy before migration failed — nothing migrated, refusing to start`
-  and exits 1 before it listens; `report-backfill --apply` prints the message
-  and exits 1. The ledger is as it was, so the previous build still opens it.
+- **An update across several starts.** A migration that fails is rolled back
+  and the service exits; launchd and systemd start it again within seconds, and
+  each start copies again before it retries. Once a start's copy has been read
+  back, every older copy holding the same schema version is removed (the new
+  one is a later snapshot of the same schema), so a migration that fails at
+  every start keeps one copy per schema version, not one per start. GC does not
+  try to reuse an earlier copy: in WAL mode SQLite does not reliably advance the
+  file's change counter, so showing the ledger unchanged would mean reading it
+  whole, which costs as much as the copy.
+- **The update's records.** The ledger records each update in two events,
+  written inside the migrations' own transactions, so they commit with them:
+  `ledger.migration-started` with the first migration the update commits,
+  naming the copy taken before it, and `ledger.migration-completed` with its
+  last migration, naming that copy (`copy`) and the previous update's
+  (`previous_copy`). A start that finds a started record with no completed
+  record after it continues that update.
+- **When the copy cannot be made** (less free space than the pages it writes,
+  no permission in the folder, any SQLite error): a partial copy is removed,
+  this start migrates nothing, and the open throws `LedgerMigrationCopyError`.
+  Its message names what failed, how much space the copy needs and how much is
+  free, GC's own copies in the folder with their sizes and what each is for
+  (the one the previous build opens must stay; copies from failed starts can be
+  deleted), the ledger's schema version now (an earlier start of the same
+  update may have migrated part of it), which copy, or the ledger itself, the
+  build that ran before opens, and the two ways on: free the space (or fix the
+  permission) and start again, or set `copy_before_migration = false` under
+  `[ledger]`.
 - **Told.** The service log line `ledger copied before migration` (path,
-  versions, bytes, duration) and, once the migration committed, the ledger event
-  `ledger.copied-before-migration`. `report-backfill --apply` prints the path.
-- **Kept.** After a boot that copied and then applied every pending migration,
-  the newest copy of each of the two highest schema versions the copies hold
-  stays, and this boot's copy always does, so going back two builds stays
-  possible; older copies are removed. A boot whose migration failed removes
-  nothing, and its retry's copy replaces the failed boot's copy of the same
-  version. Retention looks only at regular files named exactly in this pattern
-  for this ledger file: anything else in the folder, your own copies included,
-  is never touched. A copy that cannot be removed is logged (`warn`) and the
-  boot goes on.
+  versions, bytes, duration) and the two records above. Any failure to open the
+  ledger at boot is logged in the service log (`gru logs`) before the service
+  exits 1: `ledger copy before migration failed — this start migrated nothing,
+  refusing to start` for a copy, `ledger did not open — refusing to start` for
+  anything else, with the copy this start took (`copy`) and the copy the
+  previous build opens (`previous_build_opens`). `report-backfill --apply`
+  prints the same messages and the copy's path.
+- **Kept.** When an update completes (a start applies its last pending
+  migration), GC keeps the copy taken before that update's first start, which
+  is what the build that ran before the update opens, and the same copy of the
+  update before it. Every other copy it made is removed then: the copies of the
+  failed starts in between, and older ones. So the two builds before the
+  current one can always come back. Retention looks only at regular files named
+  exactly in this pattern for this ledger file: anything else in the folder,
+  your own copies included, is never touched. A copy that cannot be removed is
+  logged (`warn`) and the boot goes on.
 - **Off.** `[ledger] copy_before_migration = false` migrates without a copy
-  and logs `ledger migrating without a copy` (`warn`). Going back then needs a
-  copy of the ledger folder you made yourself, with the service stopped.
+  and logs `ledger migrating without a copy` (`warn`); the records are still
+  written. Going back then needs a copy of the ledger folder you made yourself,
+  with the service stopped.
 - **Disk.** The copies live in the ledger folder, which the disk view already
   counts whole under "the ledger database"; reclaim never deletes them, and
   `gru reset` deletes them with the ledger.
@@ -92,32 +116,59 @@ applied yet), a ledger with nothing pending, and a ledger newer than the build
   for `VACUUM INTO`, 9 ms to sync, 10 ms to read it back) and wrote 30.0 MiB;
   opening and migrating that ledger took 193 ms instead of 110 ms. The time
   and the size grow with the ledger, and a cold cache or a slow disk is
-  slower. At most two copies are kept.
+  slower. Two copies are kept once an update completes.
 
 ### Going back to the previous build
 
-1. Stop the service: `gru stop`.
-2. In `<data_dir>/ledger/`, move the migrated ledger aside: `ledger.db`
-   together with any `ledger.db-wal` and `ledger.db-shm` beside it (a WAL left
-   beside the copy would be replayed into it). Then copy the copy into place as
-   `ledger.db`:
+1. **Stop the service:** `gru stop`.
+2. **Pick the copy.** Take the copy whose `<from>` is the schema version the
+   build you go back to ran on. After a single update it is the copy the
+   update's first `ledger copied before migration` line in `gru logs` names,
+   and the copy a refused start names as what the previous build opens. If
+   several copies hold that version, take the one with the latest `<time>`
+   (UTC). Copies with a higher `<from>` come from failed starts of the update
+   and no build you ran opens them.
+3. **Put it in place.** In `<data_dir>/ledger/`, move the migrated ledger aside
+   into a new folder, `ledger.db` together with any `ledger.db-wal` and
+   `ledger.db-shm` beside it (a WAL left beside the copy would be replayed into
+   it), then copy the copy into place as `ledger.db`. The folder's name carries
+   the time, so a second rollback never overwrites the first one's:
 
    ```bash
    cd ~/.gru-command/ledger
-   mkdir migrated
-   mv ledger.db migrated/
-   for f in ledger.db-wal ledger.db-shm; do [ -e "$f" ] && mv "$f" migrated/; done
+   aside="migrated-$(date -u +%Y%m%dT%H%M%SZ)"
+   mkdir "$aside"
+   mv ledger.db "$aside"/
+   for f in ledger.db-wal ledger.db-shm; do [ -e "$f" ] && mv "$f" "$aside"/; done
    cp ledger.db.before-migration-41-to-42-20261129T165012123Z ledger.db
    ```
 
-3. Put the deploy clone back on the build you ran before and build it:
-   `git checkout <that commit>` (`git reflog` in the clone shows where the
-   update's pull started), then `npm ci && npm run build && npm run build:web`.
-4. Start it: `gru start`.
+4. **Put the deploy clone back on that build, on `main`.** In the deploy clone
+   (the checkout `gru update` pulls), check that `git status --short` prints
+   nothing, then find the commit you ran before: `git reflog -n 5 main` lists
+   the update's pull at the top (`pull --ff-only: Fast-forward`), and the line
+   below it is the build you ran before. Move `main` back to it and build it:
+
+   ```bash
+   git switch main
+   git reset --hard <that commit>
+   npm ci && npm run build && npm run build:web
+   ```
+
+   Stay on `main`: a `git checkout <commit>` leaves a detached HEAD, and then
+   `gru update`, `gru roll` and the board's Update Now all fail
+   (`pull --ff-only` needs a branch and the roll's preflight reads
+   `@{upstream}`). With `main` moved back they fast-forward as usual.
+5. **Remove a `[ledger]` table first if you added one.** A build from before
+   the copy existed refuses `config.toml` with a `[ledger]` table in it (its
+   loader rejects unknown tables). An update never writes one; delete it only
+   if you did.
+6. **Start it:** `gru start`.
 
 Everything recorded after the copy was taken is lost: it lives only in the
 migrated ledger you moved aside. The next `gru update` pulls `main` again,
-migrates again and takes a new copy.
+migrates again and takes a new copy, so wait for a fix on `main` before
+updating if the migration was the problem.
 
 ### v1 tables (migration 1)
 
@@ -275,7 +326,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `briefing.review-dispatched` | the provenance a dispatched lane carries: `job_id`, `review_id`, `briefing_sha_256`, `round`, `generation`, `verdict` (`READY` \| `CHANGES-NEEDED` \| `PUSHED-BACK`), `tier`, and `pushback_reason` when pushed back |
 | `pipeline.correction-attached` | a pipeline entry took its one dispatch correction (#640, docs/PIPELINE.md): `entry_id`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never the body |
 | `job.obligation-raised` | a report debt held for its commissioning job became Gru's before its due time (#642): `id` (the obligation), `reason` (that job ended or no longer exists), `due_at`, `was_due_at`; next action, plan revision and claim are unchanged. A held debt's `job.obligation-recorded` carries the future `due_at` |
-| `ledger.copied-before-migration` | the copy a migrating boot took first ([Copy before a migration](#copy-before-a-migration)): `copy` (its path), `from_version`, `to_version`, `bytes`, `duration_ms`, `removed` (older copies retention removed), `not_removed` (`{ file, error }` for any it could not) |
+| `ledger.migration-started` / `ledger.migration-completed` | an update that migrates an existing ledger ([Copy before a migration](#copy-before-a-migration)), written by the migration runner inside the migrations' own transactions. Started, with the first migration the update commits: `copy` (the copy taken before it, null when the copy is off), `from_version`, `to_version`. Completed, with its last: `copy` (what the build that ran before the update opens), `previous_copy` (the previous update's), `from_version`, `to_version`, `start_copy` (the completing start's own copy), `kept`, `to_remove` (retention's plan, carried out right after the commit) |
 
 Events are appended for **state changes**; idempotent enrichment writes
 (re-registering an agent, same-state activity refreshes) update rows

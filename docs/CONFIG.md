@@ -729,9 +729,9 @@ drain_timeout_ms = 900000
 # Before an update migrates the ledger, GC copies it beside itself
 # (ledger/ledger.db.before-migration-<from>-to-<to>-<time>), because the
 # previous build refuses a migrated ledger; the copy is how you go back
-# (docs/LEDGER.md). It keeps the copies of the two newest schema versions.
+# (docs/LEDGER.md). It keeps the copies for the last two completed updates.
 # A copy that cannot be made (no space, no permission) stops the start
-# with nothing migrated. false migrates without a copy.
+# and migrates nothing. false migrates without a copy.
 copy_before_migration = true
 
 [concurrency]

@@ -585,9 +585,11 @@ function configChangeHint(stderr: (line: string) => void): void {
 /** Rollback safety: no auto-rollback v1 — the old dist is git; name the bail. */
 function bailHint(stderr: (line: string) => void, state: RollState | null): void {
   const root = state?.repoRoot ?? '<deploy clone>';
+  const previous = state?.fromSha ?? '<the commit before the update>';
   stderr(
-    `bail: the swap marker is the only handoff state — to return the service, restore the ` +
-      `checkout, rebuild (npm ci && npm run build && npm run build:web in ${root}), and ` +
+    `bail: the swap marker is the only handoff state — to return the service, move main back ` +
+      `(git switch main && git reset --hard ${previous}; a checkout of the commit would leave a detached HEAD ` +
+      `that every later update refuses), rebuild (npm ci && npm run build && npm run build:web in ${root}), and ` +
       'restart the unit (gru restart --now; or launchctl kickstart -k gui/$(id -u)/com.gru-command.service on macOS, systemctl --user restart gru-command on Linux). ' +
       'If the new build migrated the ledger, the restored build refuses it: with the service stopped, put back the copy ' +
       'it took first (<data_dir>/ledger/ledger.db.before-migration-*; docs/LEDGER.md, "Going back to the previous build")',

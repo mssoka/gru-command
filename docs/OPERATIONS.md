@@ -139,14 +139,17 @@ ledger migrated past what it knows: once the new build has migrated it, the
 previous build does not start on it. So before the first migration runs, the
 service copies the ledger beside itself
 (`<data_dir>/ledger/ledger.db.before-migration-<from>-to-<to>-<time>`) and
-logs where. When the copy cannot be made (no space, no permission) nothing is
-migrated and the service does not start; `gru logs` names what failed and how
-much space it needs. To go back to the previous build: `gru stop`, put the copy
-in place of the ledger, check out and build the previous commit in the deploy
-clone, `gru start` (the exact steps:
-[LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)). The copies of the
-two newest schema versions are kept; `[ledger] copy_before_migration = false`
-turns the copy off.
+logs where. When the copy cannot be made (no space, no permission) that start
+migrates nothing and the service does not start; `gru logs` names what failed,
+how much space the copy needs and which of GC's own copies hold space. A
+migration that fails is logged there too, with the copy's path. To go back to
+the previous build: `gru stop`, put the copy in place of the ledger, move the
+deploy clone's `main` back to the previous commit (`git reset --hard`, not
+`git checkout`, which would leave every later update failing) and build it,
+`gru start` (the exact steps:
+[LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)). When an update
+completes, the copies for the two builds before it are kept;
+`[ledger] copy_before_migration = false` turns the copy off.
 
 macOS (launchd):
 
@@ -605,9 +608,9 @@ The service self-manages:
 - **Chat frames + service log** — size-based rotation with retained
   shards (see above).
 - **The ledger before a migration** — an update that migrates the ledger
-  copies it first, beside it in `<data_dir>/ledger/`, keeping the copies of the
-  two newest schema versions. This is the way back to the previous build, not
-  a schedule: a start that migrates nothing copies nothing
+  copies it first, beside it in `<data_dir>/ledger/`, keeping the copies for
+  the two builds before the current one. This is the way back to the previous
+  build, not a schedule: a start that migrates nothing copies nothing
   ([LEDGER.md](./LEDGER.md#copy-before-a-migration)).
 
 You should additionally back up the whole `<data_dir>/` (config,

@@ -20,7 +20,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../config.js';
 import { LedgerApi } from '../ledger/api.js';
 import { LedgerDb } from '../ledger/db.js';
-import { recordMigrationCopy } from '../ledger/migration-copy.js';
 import { applyLegacyReportBackfill, planLegacyReportBackfill } from '../ledger/report-backfill.js';
 
 const USAGE =
@@ -129,11 +128,11 @@ function main(): void {
       });
       ledger = new LedgerApi(db.handle, {});
       if (db.migrationCopy !== null) {
-        recordMigrationCopy(ledger, db.migrationCopy);
+        const removed = [...db.migrationCopy.replaced.removed, ...db.migrationCopy.prune.removed];
         process.stderr.write(
           `report-jobs-backfill: the ledger was copied to ${db.migrationCopy.path} before it was migrated ` +
             `from schema version ${db.migrationCopy.fromVersion} to ${db.migrationCopy.toVersion}` +
-            `${db.migrationCopy.prune.removed.length > 0 ? `; older copies removed: ${db.migrationCopy.prune.removed.join(', ')}` : ''}\n`,
+            `${removed.length > 0 ? `; older copies removed: ${removed.join(', ')}` : ''}\n`,
         );
       }
     } else {
