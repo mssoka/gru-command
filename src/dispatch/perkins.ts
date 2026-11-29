@@ -61,6 +61,7 @@ import {
   type FreezeReviewInput,
   type FrozenReview,
 } from './perkins-review/artifacts.js';
+import { reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
 import { renderEffectiveContract } from '../review-inputs/amendments.js';
 import {
   PUBLICATION_ABSENT_EVENT,
@@ -2079,16 +2080,17 @@ export class ReviewJobMissingError extends Error {
 
 /** The existing working-tree intake, now fail-closed at every Git boundary.
  * Capturing again after a reviewer settles binds its report to actual bytes,
- * not just ledger events. Untracked and uncommitted changes are included. */
-function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256' | 'hiddenText'> {
+ * not just ledger events. Untracked and uncommitted changes are included.
+ * Exported for the real-git settings pins in the guard tests. */
+export function captureFallbackInput(lanePath: string, baseRef: string): Pick<FallbackReviewRunInput, 'headRef' | 'diff' | 'diffSha256' | 'hiddenText'> {
   const headRef = resolveGitCommit(lanePath, 'HEAD');
   const env = repositoryGitEnv(false);
   const prepared = spawnSync('git', ['-C', lanePath, 'add', '-N', '.'], { encoding: 'utf8', env, timeout: 10_000 });
   if (prepared.error !== undefined || prepared.status !== 0) {
     throw new Error(`cannot prepare the complete fallback working diff: ${prepared.error?.message ?? prepared.stderr.trim().slice(0, 200)}`);
   }
-  const result = spawnSync('git', ['-C', lanePath, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--full-index', baseRef],
-    { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
+  const result = spawnSync('git', ['-C', lanePath, ...reviewDiffArgv(['--find-renames', '--binary', '--full-index', baseRef])],
+    { encoding: 'utf8', env: reviewDiffEnv(env), maxBuffer: 64 * 1024 * 1024, timeout: 30_000 });
   // Read while the intent-to-add markers hold, as the diff was: untracked
   // files are in both.
   let hiddenText: readonly DiffHiddenTextFile[] | Error;

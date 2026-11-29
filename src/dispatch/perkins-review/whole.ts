@@ -7,6 +7,7 @@ import type { AgentHandle, NativeAgentTool, PromptOptions } from '../../runtime/
 import type { PacingGate, PacingLease, PacingEventRecorder, RateLimitBackoffPolicy } from '../../runtime/pacing.js';
 import { withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
 import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, renderHiddenTextNotice, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
+import { reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { applyConvergenceDeferral, classifyPriorFindings, convergedVerdict, deltaSince, integrationSince, parsePriorConvergenceMeta, probeIntegrationLineage, type DeltaSince, type PriorCarryClassification } from './convergence.js';
 import { MAX_PROPERTY_PROPOSALS_PER_ROUND, MAX_PROPERTY_PROPOSALS_PER_SUBMISSION, parsePropertyContractsSubmission, PROPERTY_CONTRACTS_INPUT_SCHEMA, PROPERTY_CONTRACTS_TOOL_NAME, recordPropertyProposals, renderPropertyContractsGuidance } from './property-contracts.js';
 import { propertyCampaignRunningForReview, propertyEvidenceForReview, renderPropertyCampaignEvidence } from '../../property/pipeline.js';
@@ -660,10 +661,10 @@ function frozenPathDiff(review: FrozenReview, path: string): string {
   if (cached !== undefined) return cached;
   let diff = '';
   try {
-    diff = execFileSync('git', [
-      '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--unified=3',
+    diff = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+      '--find-renames', '--unified=3',
       review.manifest.diffBaseSha, review.manifest.targetSha, '--', `:(literal)${path}`,
-    ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+    ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     diff = '';
   }
@@ -2297,10 +2298,9 @@ export class PerkinsWholeReview {
         const priorTargetSha = priorReview.targetSha!;
         let payload: string;
         if (value.path === undefined) {
-          const listing = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--find-renames',
-            '--name-status', '-z', priorTargetSha, review.manifest.targetSha, '--',
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+          const listing = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+            '--find-renames', '--name-status', '-z', priorTargetSha, review.manifest.targetSha, '--',
+          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
           // Truthful per-status parsing covers every name-status letter
           // git emits for two committed trees (R33): A/D/M/T are
           // single-path entries (T is a type change at the SAME path,
@@ -2363,10 +2363,9 @@ export class PerkinsWholeReview {
           // pathspec that selected a directory's descendants, a
           // masquerading replacement, or a path that is a file in neither
           // revision is refused — zero matches no longer bypass the check.
-          const selectedPaths = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--name-only', '-z', '--no-ext-diff', '--no-color',
-            priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
+          const selectedPaths = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+            '--find-renames', '--name-only', '-z', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
+          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
             .split('\0')
             .filter((entry) => entry !== '');
           const blobIn = (revision: string): boolean => {
@@ -2389,10 +2388,9 @@ export class PerkinsWholeReview {
           } else {
             throw new Error(`prior revision path ${value.path} is ambiguous (${selectedPaths.length} paths selected — a directory may have replaced it); select an exact file`);
           }
-          const diff = execFileSync('git', [
-            '-C', review.manifest.repoPath, 'diff', '--no-ext-diff', '--no-color', '--no-textconv', '--text',
-            '--unified=3', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
-          ], { encoding: 'utf8', env: repositoryGitEnv(false), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+          const diff = execFileSync('git', ['-C', review.manifest.repoPath, ...reviewDiffArgv([
+            '--find-renames', '--text', '--unified=3', priorTargetSha, review.manifest.targetSha, '--', `:(literal)${value.path}`,
+          ])], { encoding: 'utf8', env: reviewDiffEnv(repositoryGitEnv(false)), maxBuffer: 8 * 1024 * 1024, timeout: GIT_PROOF_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
           payload = JSON.stringify({ priorTargetSha, targetSha: review.manifest.targetSha, path: value.path, diff });
           if (Buffer.byteLength(payload, 'utf8') > REVIEW_TOOL_TEXT_MAX_BYTES) {
             throw new Error(`the diff of ${value.path} between the revisions exceeds the ${REVIEW_TOOL_TEXT_MAX_BYTES}-byte tool result the lead can read and cannot be delivered; review that file in the current tree`);
