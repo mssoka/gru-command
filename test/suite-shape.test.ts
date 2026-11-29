@@ -308,7 +308,7 @@ const PINS: Record<string, number> = {
   'lessons-server.test.ts': 13,
   'listener-probe.test.ts': 5,
   'logger.test.ts': 8,
-  'loop-stall-watchdog.test.ts': 13,
+  'loop-stall-watchdog.test.ts': 14,
   'managed-repositories-runtime.test.ts': 4,
   'native-tools-parity.test.ts': 2,
   'notification-decisions.test.ts': 52,
