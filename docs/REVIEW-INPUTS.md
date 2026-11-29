@@ -968,7 +968,10 @@ Refusals come before any job row, worktree or reviewer exists:
   package) can be proven.
 
 The service reads the delta from git (`git diff --name-only --no-renames
-<last>..<target>` in the verified object store), records it as
+<last>..<target>` in the verified object store, with every git setting that
+could drop or rewrite an entry pinned to git's default: a moved submodule
+pointer is listed whatever `diff.ignoreSubmodules` or a `.gitmodules`
+`ignore` says; see `reviewDiffArgv` in `src/git-env.ts`), records it as
 `job.review-delta-bound` (before `job.review-source-verified`), and briefs the
 reviewer with a `REVIEW DELTA` block: the last reviewed head, the new head, the
 delta range, exactly the files the delta changes, and — claims lenses only —

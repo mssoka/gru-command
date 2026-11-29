@@ -8,7 +8,7 @@ import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdte
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import type { BranchIdleTag } from '../branch-idle.js';
-import { repositoryGitEnv } from '../../git-env.js';
+import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { parseKernWaketime, readKernWaketime, SUSPEND_EVIDENCE_TIMEOUT_MS } from '../../runtime/suspend-evidence.js';
 import type { CiEvidenceRecord } from '../../review-inputs/ci-evidence.js';
 import {
@@ -809,6 +809,21 @@ function git(repoPath: string, args: readonly string[], timeoutMs = 30_000): str
   return gitRaw(repoPath, args, timeoutMs).trimEnd();
 }
 
+/** A `git diff` whose output a reviewer is given (the frozen diff, its
+ * changed-file list): every setting that can hide or rewrite an entry is
+ * pinned to git's default (reviewDiffArgv), so a machine's or a change's own
+ * git settings cannot take a change out of what the reviewer sees. */
+function reviewDiff(repoPath: string, options: readonly string[]): string {
+  return execFileSync('git', ['-C', repoPath, ...reviewDiffArgv(options)], {
+    encoding: 'utf8',
+    maxBuffer: GIT_MAX_BUFFER,
+    timeout: 30_000,
+    killSignal: 'SIGTERM',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: reviewDiffEnv(repositoryGitEnv(false)),
+  });
+}
+
 /** One synchronous git step of a movement check: plain (execFileSync), or
  * owned (R7-7) — its whole process group proven stopped, so a failure can
  * carry that proof. Diagnostics in the C locale either way. */
@@ -1065,7 +1080,7 @@ function assertReviewCheckoutClean(repoPath: string, run?: MovementGit): void {
 /** Changed file paths of the frozen delta, straight from the same frozen
  * revisions the diff came from (rename-aware destination names). */
 function changedFilePaths(repoPath: string, diffBaseSha: string, targetSha: string): readonly string[] {
-  return gitRaw(repoPath, ['diff', '--no-ext-diff', '--no-color', '--find-renames', '--name-only', '-z', diffBaseSha, targetSha, '--'])
+  return reviewDiff(repoPath, ['--find-renames', '--name-only', '-z', diffBaseSha, targetSha, '--'])
     .split('\0')
     .filter(Boolean);
 }
@@ -1154,10 +1169,7 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
   const diffBaseSha = git(input.repoPath, ['merge-base', baseRefSha, targetSha]);
   assertReviewCheckoutClean(input.repoPath);
   frozenTreeSymlinks(input.repoPath, targetSha);
-  const diff = gitRaw(input.repoPath, [
-    'diff',
-    '--no-ext-diff',
-    '--no-color',
+  const diff = reviewDiff(input.repoPath, [
     '--find-renames',
     '--find-copies',
     '--unified=3',
