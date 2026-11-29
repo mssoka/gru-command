@@ -2037,7 +2037,12 @@ admission-flake-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest
 admission-flake-static = "npm run lint && npm run typecheck"
 # The determinism evidence, on one loaded host: the PRE-change case from
 # 8151ff2a against the candidate case in this lane, each run repeatedly back to
-# back while 12 CPU burners hold the cores. The before leg is classified by the
+# back while 12 CPU burners hold the cores AND every node start-up takes an extra
+# 200 ms. The burners alone do not make the pre-change case fail reliably (a
+# take-over run under 12 live burners saw it pass 15 of 15), so the added
+# latency, four times its 50 ms run budget, is what makes this negative control
+# deterministic: every pre-change leg must be RED and every candidate leg must
+# pass under the same latency. The before leg is classified by the
 # repo's own tools/assert-formal-verdicts-baseline.mjs (amendment 5 X1): a
 # time-out or import failure is NOT counted as RED, and a recorded probe forces
 # exactly that. Every leg's vitest run patches the RPC timeout in its own cwd
@@ -2123,6 +2128,17 @@ cd "$d"
 # Amendment 5 X2: every cwd that runs vitest patches the RPC timeout itself.
 # This archive leg's cwd; the lane-root leg below patches again in $root.
 node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED at the archived base\n'; exit 2; }
+# Spawn latency made certain: under this preload every node process sleeps 200 ms
+# before it runs. The scheduler hands its environment to the commands it spawns,
+# so a retried run that starts node cannot finish inside 50 ms on any host. The
+# probe asserts that a node started through /bin/sh really is delayed.
+printf 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);\n' > "$d/slow-node-startup.cjs"
+slow_node="${NODE_OPTIONS:-} --require \"$d/slow-node-startup.cjs\""
+if ! NODE_OPTIONS="$slow_node" /bin/sh -c 'node -e "process.exit(process.uptime() >= 0.2 ? 0 : 1)"'; then
+  printf 'NODE START-UP DELAY NOT APPLIED: the negative control is unproven\n'
+  exit 2
+fi
+printf 'admission-flake node start-up delay: 200 ms, verified through /bin/sh\n'
 before_runs=15
 before_failures=0
 before_unclassified=0
@@ -2131,13 +2147,13 @@ while [ "$i" -lt "$before_runs" ]; do
   i=$((i+1))
   rm -f "$prep/admission-flake-before.$i.json"
   set +e
-  npx vitest run --reporter=json --outputFile="$prep/admission-flake-before.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-before.$i.log" 2>&1
+  NODE_OPTIONS="$slow_node" npx vitest run --reporter=json --outputFile="$prep/admission-flake-before.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-before.$i.log" 2>&1
   code=$?
   set -e
   verdict=$(node --input-type=module -e "$redgate" "$prep/admission-flake-before.$i.json" "$case_name")
   case "$verdict" in
     behavioral-red) before_failures=$((before_failures+1));;
-    passed) printf 'admission-flake before %d/%d: the pre-change case PASSED (report-only leg)\n' "$i" "$before_runs";;
+    passed) printf 'admission-flake before %d/%d: the pre-change case PASSED under the start-up delay\n' "$i" "$before_runs";;
     *)
       # Amendment 7 Z3: a before leg that could not be classified (missing
       # report, no match, a time-out or an import failure) is not evidence -
@@ -2202,10 +2218,11 @@ if [ "$deleted_code" -ne 2 ] || ! grep -qF 'produced no report' "$prep/admission
   printf 'X1 CONTROL BROKEN: a deleted probe report did not red the control as absent\n'
   exit 2
 fi
-# Amendment 7 Z3: the pre-change leg must have produced at least one
-# behavioural RED, or the determinism evidence is vacuous.
-if [ "$before_failures" -lt 1 ] || [ "$before_unclassified" -ne 0 ]; then
-  printf 'NO PRE-CHANGE FAILURE OBSERVED: behavioural_red=%d unclassified=%d, the flake evidence is unproven\n' "$before_failures" "$before_unclassified"
+# Amendment 7 Z3: under the start-up delay EVERY pre-change leg must be a
+# behavioural RED. One that passes means the negative control no longer fails
+# without the fix, so the determinism evidence is unproven.
+if [ "$before_failures" -ne "$before_runs" ] || [ "$before_unclassified" -ne 0 ]; then
+  printf 'PRE-CHANGE CASE DID NOT FAIL EVERY LEG: behavioural_red=%d of %d unclassified=%d, the flake evidence is unproven\n' "$before_failures" "$before_runs" "$before_unclassified"
   exit 2
 fi
 cd "$root"
@@ -2219,7 +2236,7 @@ while [ "$i" -lt "$after_runs" ]; do
   i=$((i+1))
   rm -f "$prep/admission-flake-after.$i.json"
   set +e
-  npx vitest run --reporter=json --outputFile="$prep/admission-flake-after.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-after.$i.log" 2>&1
+  NODE_OPTIONS="$slow_node" npx vitest run --reporter=json --outputFile="$prep/admission-flake-after.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-after.$i.log" 2>&1
   code=$?
   set -e
   if [ "$code" -ne 0 ]; then after_failures=$((after_failures+1)); tail -25 "$prep/admission-flake-after.$i.log"; fi
@@ -2288,7 +2305,7 @@ for p in $busy; do
 done
 printf 'admission-flake burners at end (survivors=%s):\n' "$survivors"
 ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
-printf 'admission-flake repeat base=%s candidate=%s before=%d/%d unclassified=%d after=%d/%d burners=12 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$before_unclassified" "$after_failures" "$after_runs" "$survivors"
+printf 'admission-flake repeat base=%s candidate=%s before=%d/%d unclassified=%d after=%d/%d burners=12 node_startup_delay_ms=200 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$before_unclassified" "$after_failures" "$after_runs" "$survivors"
 [ "$survivors" -eq 0 ]
 [ "$after_failures" -eq 0 ]
 '''
