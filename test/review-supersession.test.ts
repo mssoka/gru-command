@@ -516,11 +516,11 @@ class CapturingMinions implements DirectiveRegistry {
   constructor(private readonly ledger?: LedgerApi, private readonly completionCwd?: string) {}
   register(id: string, file = join(this.sessionDir, `${id}.jsonl`), cwd = this.completionCwd): void {
     const prompts = this.prompts;
-    const owner = this;
+    const duringTurn = async (options?: PromptOptions): Promise<void> => { await this.duringTurn?.(options); };
     let state: AgentState = 'idle';
     const handle = withNativeDirectiveFixture({
       role: 'minion', id, sessionFile: file, capabilities: CAPABILITIES,
-      async prompt(text: string, options?: PromptOptions) { prompts.push(text); await owner.duringTurn?.(options); state = 'idle'; },
+      async prompt(text: string, options?: PromptOptions) { prompts.push(text); await duringTurn(options); state = 'idle'; },
       async steer() {},
       async followUp() {},
       subscribe: () => () => {},
