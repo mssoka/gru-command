@@ -26,7 +26,7 @@ import {
 import { producerWithdrawable } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { withdrawalVerdict } from '../src/notifications/withdrawal.js';
-import { assertOwnerFacingText, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
+import { assertOwnerFacingText, isRefusedReasonCharacter, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
 import { reconcileLegacyOwnerAttention } from '../src/notifications/legacy-owner.js';
 
 /** Test callers run in-process, with no paired credential. */
@@ -546,16 +546,30 @@ describe('recordNotificationDecision — the side-effect boundary', () => {
     expect(rig.center.decide('missing', 'approve', 'web')).toBeNull();
   });
 
-  it('generic prefix and exact-kind resolution preserve unanswered typed owner decisions', () => {
+  it('generic, id-prefix and exact-kind resolution treat both decided fields as answered', () => {
     const prefixRig = boot();
-    const prefixId = seedDecision(prefixRig);
-    expect(prefixRig.api.resolveNotificationsByKindPrefix('gru.owner-escalation', 'producer')).toEqual([]);
-    expect(prefixRig.api.getNotification(prefixId)).toMatchObject({ resolvedAt: null, decidedAt: null });
+    const unanswered = seedDecision(prefixRig);
+    const partialOption = seedDecision(prefixRig);
+    prefixRig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(partialOption);
+    const partialTime = seedDecision(prefixRig);
+    prefixRig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(partialTime);
+    // Both partial shapes are decided, so the generic producer path may close
+    // them; the unanswered typed decision stays open.
+    expect(prefixRig.api.resolveNotificationsByKindPrefix('gru.owner-escalation', 'producer').map((row) => row.id).sort())
+      .toEqual([partialOption, partialTime].sort());
+    expect(prefixRig.api.getNotification(unanswered)).toMatchObject({ resolvedAt: null, decidedAt: null, decidedOption: null });
+
+    const idRig = boot();
+    const idPartial = seedDecision(idRig);
+    idRig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(idPartial);
+    expect(idRig.api.resolveNotificationsByIdPrefix(idPartial, 'producer').map((row) => row.id)).toEqual([idPartial]);
 
     const exactRig = boot();
-    const exactId = seedDecision(exactRig);
-    expect(exactRig.api.resolveNotificationsByExactKind('gru.owner-escalation', 'producer')).toEqual([]);
-    expect(exactRig.api.getNotification(exactId)).toMatchObject({ resolvedAt: null, decidedAt: null });
+    const exactUnanswered = seedDecision(exactRig);
+    const exactPartial = seedDecision(exactRig);
+    exactRig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(exactPartial);
+    expect(exactRig.api.resolveNotificationsByExactKind('gru.owner-escalation', 'producer').map((row) => row.id)).toEqual([exactPartial]);
+    expect(exactRig.api.getNotification(exactUnanswered)).toMatchObject({ resolvedAt: null, decidedAt: null, decidedOption: null });
   });
 });
 
@@ -1184,6 +1198,17 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     expect(withdrawalEvents(rig.api, row.id).filter((event) => (event.payload as { withdrawn?: boolean }).withdrawn === true)).toEqual([]);
   });
 
+  it('refuses every Unicode format character in an owner-facing reason', () => {
+    // The explicit marks the media caption guard names, plus the whole Cf class.
+    for (const code of [0x00ad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff, 0x061c, 0x180e]) {
+      expect(isRefusedReasonCharacter(code), code.toString(16)).toBe(true);
+    }
+    // Tab and LF are the caller's concern (the withdrawal route rejects them);
+    // the shared owner-reason class allows them.
+    expect(isRefusedReasonCharacter(0x09)).toBe(false);
+    expect(isRefusedReasonCharacter(0x0a)).toBe(false);
+  });
+
   it('treats either recorded field alone as an owner decision, never a withdrawal', () => {
     const rig = boot();
     // A partial row may carry only the recorded option...
@@ -1195,6 +1220,13 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
       code: 'decision_recorded',
     });
     expect(() => rig.api.withdrawOwnerProposal(optionOnly, 'stale')).toThrow(/already records an owner decision/u);
+    // The idempotent same-option replay repairs the missing audit fields;
+    // the choice itself is unchanged.
+    expect(rig.center.decide(optionOnly, 'approve', 'web')).toMatchObject({
+      decidedOption: 'approve',
+      decidedAt: expect.any(String),
+      decidedBy: 'web',
+    });
 
     // ...or only the recorded time.
     const timeOnly = postDecisionCard(rig).id;

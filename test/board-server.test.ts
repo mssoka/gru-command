@@ -657,7 +657,7 @@ describe('board server — HTTP API', () => {
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed\nnow' }))
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
-      for (const reason of ['healed\tnow', 'healed\u0085now', 'healed\u2028now', 'healed\u202enow']) {
+      for (const reason of ['healed\tnow', 'healed\u0085now', 'healed\u2028now', 'healed\u202enow', 'healed\u200bnow', 'healed\u00adnow', 'healed\ufeffnow']) {
         expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason }), JSON.stringify(reason))
           .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       }

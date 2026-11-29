@@ -6342,7 +6342,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6372,7 +6372,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6414,7 +6414,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(kind) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6697,7 +6697,20 @@ export class LedgerApi {
         // recorded choice), even when follow-through has since resolved the
         // row. An unknown option remains a typed input error; a different
         // valid option is refused rather than silently replacing the record.
-        if (current.decidedOption === optionId) return current;
+        if (current.decidedOption === optionId) {
+          // A partial pre-upgrade row can carry the option without the time.
+          // The idempotent replay fills the missing audit fields (the choice
+          // is unchanged), so every decided reader sees one complete record.
+          if (current.decidedAt !== null) return current;
+          const at = nowIso();
+          this.db.prepare('UPDATE notifications SET decided_at = ?, decided_by = ? WHERE id = ?').run(at, by, id);
+          this.appendEvent({
+            kind: 'notification.decision',
+            agentId: current.agentId,
+            payload: { id, option: optionId, by },
+          });
+          return this.getNotification(id);
+        }
         if (!current.decision.options.some((candidate) => candidate.id === optionId)) {
           throw new NotificationDecisionRefusal(
             'unknown_option',

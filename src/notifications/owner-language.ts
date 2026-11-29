@@ -90,14 +90,22 @@ function refusal(field: string, what: string, token: string, instead: string): E
 
 /** A character an owner-facing reason may not carry: every control character
  * (`\p{Cc}`: C0, DEL and C1) but tab and LF, the line and paragraph
- * separators (U+2028, U+2029) and the bidi embedding, override and isolate
- * controls (U+202A-U+202E, U+2066-U+2069), which reorder what the owner reads
- * on the card. The owner-approval proposal guard and the withdrawal route
- * share this one class so they cannot drift. No raw control range literal. */
+ * separators (U+2028, U+2029), the bidi embedding/override/isolate controls
+ * (U+202A-U+202E, U+2066-U+2069), the soft hyphen, the zero-width marks
+ * (U+200B-U+200F, U+2060) and U+FEFF, which can reorder, hide or change what
+ * the owner reads on the card. Mirrors the caption class in
+ * `src/media/store.ts`. The owner-approval proposal guard and the withdrawal
+ * route share this one class so they cannot drift. No raw control range
+ * literal. */
 export function isRefusedReasonCharacter(code: number): boolean {
   if (code === 0x09 || code === 0x0a) return false;
-  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
-    (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+  // Every Unicode format character (\p{Cf}) — soft hyphen, zero-width marks,
+  // bidi controls, BOM and their peers — can hide, reorder or change what the
+  // owner reads. The explicit ranges below also cover C0/C1 and the line and
+  // paragraph separators, which are not \p{Cf}.
+  if (/\p{Cf}/u.test(String.fromCodePoint(code))) return true;
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f) ||
+    code === 0x2028 || code === 0x2029;
 }
 
 /** True when `value` carries a character no owner-facing reason may show. */
