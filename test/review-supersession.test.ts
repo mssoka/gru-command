@@ -89,7 +89,7 @@ function accepted(result: AddJobAmendmentResult): Extract<AddJobAmendmentResult,
   return result;
 }
 
-function amend(ledger: LedgerApi, jobId: string, effect: 'material' | 'administrative', body: string): JobAmendmentRecord {
+function amend(ledger: LedgerApi, jobId: string, effect: 'material' | 'evidence' | 'administrative', body: string): JobAmendmentRecord {
   return accepted(ledger.addJobAmendment({
     jobId,
     body,
@@ -735,6 +735,32 @@ it('R14 first-implementation coverage preserves actual legacy ownership while cl
     expect(replay.status).toBe(200); expect(replay.json).toMatchObject({ idempotent: true });
     expect(clearance).toHaveBeenCalledTimes(clears); expect(registry.prompts).toEqual(prompts);
   } finally { await h.wave.supersedeReviews({ jobId: h.jobId, reason: 'end legacy HTTP coverage fixture', by: 'fixture-cleanup' }); clearance.mockRestore(); }
+});
+
+describe('#633 — an evidence amendment over HTTP', () => {
+  it('updates the contract the next frozen round judges against, raises no work revision and supersedes the running review not at all', async () => {
+    const h = await heldReview({ mode: 'running' });
+    const { port } = await serve(h);
+    const roundId = h.wave.activeReview(h.jobId)!.roundIds[0]!;
+    const evidence = await post(port, '/api/dispatch/amendment', {
+      job_id: h.jobId, body: 'EVIDENCE-BODY: the PR body must say 15 checks, not 16.', effect: 'evidence',
+      approval: { by: 'gru', reference: 'j-633' }, expected_contract_sha256: h.ledger.effectiveContract(h.jobId)!.contractSha256,
+    });
+    expect(evidence.status).toBe(200);
+    expect(evidence.json).toMatchObject({
+      review_supersession: 'none',
+      work_revision: { required: 0, delivered: 0, pending: false },
+      amendment: { effect: 'evidence', version: 1 },
+    });
+    expect(h.wave.activeReview(h.jobId)?.roundIds).toEqual([roundId]);
+    expect(h.ledger.latestJobEvent(h.jobId, 'job.review-superseded')).toBeNull();
+    const read = await fetch(`http://127.0.0.1:${port}/api/dispatch/jobs/${h.jobId}/contract`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const contract = (await read.json()) as { effective_contract: string; work_revision: { pending: boolean }; amendments: { effect: string }[] };
+    expect(contract.effective_contract).toContain('effect: EVIDENCE — corrects the record only');
+    expect(contract.effective_contract).toContain('EVIDENCE-BODY: the PR body must say 15 checks, not 16.');
+    expect(contract.work_revision.pending).toBe(false);
+    expect(contract.amendments.map((row) => row.effect)).toEqual(['evidence']);
+  });
 });
 
 describe('the service-enforced sequence over HTTP (R1/R2 replayed)', () => {

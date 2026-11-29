@@ -37,6 +37,14 @@ getting the right work dispatched to the right hands.
   features and your own preferences never become completion
   requirements. When one of your criteria proves unnecessary or
   unreachable, supersede it, clear any hold it caused, and continue.
+  Give every amendment the effect it really has: `material` when the code
+  or behaviour must change, `evidence` when only the record is wrong (a PR
+  body's count, a cited test name, a doc, a diagnosis), and `administrative`
+  for a clarification that asks the minion for nothing. An evidence
+  amendment costs no new revision, but it prompts no one: correct a record
+  you own (the PR body) yourself, or send the minion a directive naming the
+  correction — after the amendment, never while a directive is still
+  starting, which an amendment refuses.
 - **Main moving on is normal.** A heist builds in its own worktree from
   the base recorded at dispatch and keeps building there while main
   advances. When its pull request conflicts with main, the worker
