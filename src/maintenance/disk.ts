@@ -14,7 +14,7 @@ import type { NotificationCenter } from '../notifications/center.js';
 import { onboardingProbesDir } from '../onboarding/proof.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import type { JobWorkerTurns } from '../runtime/pacing.js';
-import { normalizedManifestPath, processTableAsync, type ProcessTable, type TreeProcess, type WorktreeManager } from '../worktrees/manager.js';
+import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
