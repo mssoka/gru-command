@@ -1992,3 +1992,5 @@ gc-stall-job-read-heavy-repair = "node tools/patch-vitest-rpc-timeout.mjs && npx
 # 50 ms run-timeout case is sensitive to a loaded host, not to any product code
 # this job touches).
 gc-stall-job-read-scheduler = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts"
+# Contention check: the lane-repair slice case (5 100 lanes) on its own.
+gc-stall-job-read-cleanup = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/cleanup-repair.test.ts"
