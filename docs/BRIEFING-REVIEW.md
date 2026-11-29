@@ -23,15 +23,16 @@ Source: GH-505. Internal identifier: `briefing-review`.
    needs every armed lens to be READY.
 4. **Gru routes** the result: fix the briefing and re-commission; or record a
    push-back with a reason when you judged the finding and are shipping as
-   written. At the round cap, record a push-back on the last reviewed text,
-   dispatch that exact text without the `briefing_review` block, and
-   immediately append one material corrective amendment
-   (`POST /api/dispatch/amendment`) that fixes that round's blocking findings;
-   its `approval.reference` names owner ruling journal j-1200. A plain
-   disagreement never escalates. The one exception is a finding whose content
-   says the owner's requested outcome cannot be met as stated: it cannot be
-   repaired by an amendment without changing the owner's scope, so escalate that
-   finding and hold only the step it gates.
+   written. At the round cap, record a push-back on the last reviewed text, then
+   dispatch that exact text without the `briefing_review` block and WITH one
+   correction that fixes that round's blocking findings (the dispatch's
+   `correction` field; for a held pipeline entry, attach it before clearing the
+   hold — [see the cap](#round-cap)). Its `approval.reference` names owner
+   ruling journal j-1200. A plain disagreement never escalates. The one
+   exception is a finding whose content says the owner's requested outcome
+   cannot be met as stated: it cannot be repaired by an amendment without
+   changing the owner's scope, so escalate that finding and hold only the step
+   it gates.
 5. **Dispatch carries provenance**: the exact reviewed text, its sha and the
    round/verdict, recorded on the job.
 
@@ -89,18 +90,34 @@ higher tier and never removes a lens. A **decided** review refuses a raise with
 409 `briefing_review_decided` — revise it (CHANGES-NEEDED) or dispatch it
 (READY).
 
-**Round cap.** `round` starts at 1 per chain. Three trailing CHANGES-NEEDED
-rounds mean the briefing is not converging, not that it needs another polish:
-the next revision is refused 409 `briefing_review_round_cap`. At the cap,
-record a push-back on the last reviewed text, dispatch that exact text without
-the `briefing_review` block, then immediately append one material corrective
-amendment (`POST /api/dispatch/amendment`) that fixes that round's blocking
-findings; its `approval.reference` names owner ruling journal j-1200. A plain disagreement
-never escalates. A finding whose content says the owner's requested outcome
-cannot be met as stated cannot be repaired by an amendment without changing the
-owner's scope, so it takes the owner-escalation path; escalate that finding and
-hold only the step it gates. A READY verdict ends the streak. An exact
-re-commission of a decided review still converges.
+#### Round cap
+
+`round` starts at 1 per chain. Three trailing CHANGES-NEEDED rounds mean the
+briefing is not converging, not that it needs another polish: the next revision
+is refused 409 `briefing_review_round_cap`. At the cap, record a push-back on
+the last reviewed text, then dispatch that exact text without the
+`briefing_review` block and with one correction that fixes that round's blocking
+findings (owner ruling 2026-11-29, #640); its `approval.reference` names owner
+ruling journal j-1200:
+
+- a direct dispatch sends it in the `correction` field of `POST /api/dispatch`
+  (`{ "body", "supersedes"?, "approval": { "by", "reference" } }`);
+- a held pipeline entry takes it with
+  `POST /api/pipeline/entries/<id>/correction` before the hold is cleared
+  ([PIPELINE.md](./PIPELINE.md#correction));
+- only when the entry was already admitted does the correction go afterwards, as
+  one material amendment (`POST /api/dispatch/amendment`).
+
+A correction that travels with the dispatch is committed with the job as its
+first material amendment, is in the minion's first prompt, and is proved by the
+dispatch delivery ([REVIEW-INPUTS.md §3](./REVIEW-INPUTS.md#3-approved-canonical-amendments)).
+The briefing itself stays the exact reviewed text.
+
+A plain disagreement never escalates. A finding whose content says the owner's
+requested outcome cannot be met as stated cannot be repaired by an amendment
+without changing the owner's scope, so it takes the owner-escalation path;
+escalate that finding and hold only the step it gates. A READY verdict ends the
+streak. An exact re-commission of a decided review still converges.
 
 ### `POST /api/briefing-review/result` — one lens result
 
@@ -137,7 +154,7 @@ results are recorded but never re-decide it. A decisive verdict posts one
 naming the verdict, round, tier, review, sha and the lens jobs. A
 CHANGES-NEEDED notice carries the routing path: fix the briefing and
 re-commission, or record a push-back — and, at the round cap, push-back plus
-dispatch the exact reviewed text plus one material corrective amendment. A READY
+dispatch of the exact reviewed text with its one correction. A READY
 notice carries its provenance route: dispatch the reviewed text with its
 `briefing_review` block. A CHANGES-NEEDED result that lands on an older round
 whose chain's newest review is READY instead carries that review's dispatch

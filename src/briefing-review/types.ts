@@ -68,8 +68,18 @@ export const BRIEFING_REVIEW_EVIDENCE_MIN = 8;
 export const BRIEFING_REVIEW_EVIDENCE_MAX = 2000;
 export const BRIEFING_REVIEW_WHY_MAX = 1000;
 /** Trailing CHANGES-NEEDED rounds after which a further revision is refused
- * and the cap's push-back/dispatch/amendment path applies. */
+ * and the cap's push-back/dispatch-with-correction path applies. */
 export const BRIEFING_REVIEW_ROUND_CAP = 3;
+
+/** What to do with the last reviewed text at the cap, in the one wording
+ * every cap refusal and notice uses. The correction travels with the
+ * dispatch (#640). Keep it short: a pipeline deferral stores the whole
+ * refusal in at most 1000 characters. */
+export const BRIEFING_REVIEW_CAP_ROUTE =
+  'record a push-back with POST /api/briefing-review/pushback on that text, then dispatch that exact text without a briefing_review block, ' +
+  "with one correction for that round's blocking findings (approval.reference: owner ruling journal j-1200) in the dispatch's correction field; " +
+  'for a held pipeline entry, POST /api/pipeline/entries/<id>/correction before clearing the hold. ' +
+  'Only if already admitted, append it as a material amendment with POST /api/dispatch/amendment';
 
 const FINDING_CODE = /^[A-Za-z][A-Za-z0-9_.:-]*$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;

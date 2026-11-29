@@ -208,21 +208,25 @@ function expectOrdinaryPushbackGuidance(message: string): void {
   expect(message).not.toMatch(/needs-owner/iu);
 }
 
-/** The cap route names the exact push-back / dispatch / amendment sequence. */
+/** The cap route names the exact push-back / dispatch-with-correction
+ * sequence (#640): the amendment route is only for an admitted entry. */
 function expectCapGuidance(message: string): void {
   expect(message).toContain('round cap');
   expect(message).toContain('push-back');
   expect(message).toContain('POST /api/briefing-review/pushback');
   expect(message).toContain('dispatch that exact text');
-  expect(message).toContain('without a briefing_review block');
-  expect(message).toContain('immediately append');
-  expect(message).toContain('POST /api/dispatch/amendment');
+  expect(message).toContain('without a briefing_review block, with one correction');
+  expect(message).toContain("in the dispatch's correction field");
+  expect(message).toContain('for a held pipeline entry, POST /api/pipeline/entries/<id>/correction before clearing the hold');
+  expect(message).toContain('Only if already admitted, append it as a material amendment with POST /api/dispatch/amendment');
+  expect(message).not.toContain('immediately append');
   expect(message).toContain('journal j-1200');
   expect(message).not.toContain('re-commission at this tier');
   expect(message).not.toMatch(/POST \/api\/briefing-review(?!\/pushback)/u);
   expect(message).not.toMatch(/escalat/iu);
   expect(message).not.toMatch(/needs-owner/iu);
-  // Order matters: push back, dispatch the exact text, then amend it.
+  // Order matters: push back, then dispatch the exact text with its
+  // correction; the amendment route comes last, as the late case.
   expect(message.indexOf('push-back')).toBeLessThan(message.indexOf('dispatch that exact text'));
   expect(message.indexOf('dispatch that exact text')).toBeLessThan(message.indexOf('POST /api/dispatch/amendment'));
 }

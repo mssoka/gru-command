@@ -1425,4 +1425,16 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_owner_approvals_job ON owner_approvals(job_id);
     `,
   },
+  {
+    // #640: a pipeline entry may carry one dispatch correction, attached
+    // while it waits and handed to the dispatch that admits it. The column
+    // holds JSON `{ body, supersedes, approval: { by, reference },
+    // attached_at }`; the accepted briefing is never edited. Nullable: every
+    // row written before this migration carries none.
+    // LANDING COLLISION (same convention as migrations 10-39): renumber ONLY
+    // this never-applied migration if main lands id 40 first.
+    id: 40,
+    name: 'pipeline-correction',
+    sql: 'ALTER TABLE pipeline_entries ADD COLUMN correction TEXT;',
+  },
 ];

@@ -34,6 +34,7 @@ read is `404 not_found` (both below).
 | `POST /api/pipeline/entries/<id>/hold` | holds an entry |
 | `POST /api/pipeline/entries/<id>/clear-hold` | releases a hold |
 | `POST /api/pipeline/entries/<id>/cancel` | cancels an entry that is not admitted |
+| `POST /api/pipeline/entries/<id>/correction` | attaches the one correction the entry's dispatch will carry |
 
 ### Enqueue
 
@@ -56,11 +57,12 @@ The request body is capped at 512 KiB; a larger one is rejected and the
 connection is closed, so the client sees a reset rather than a `400`. Other
 fields are ignored. Admission dispatches `job_id`, `repo_path`, `title` and
 `briefing`, plus the briefing-review provenance the gate attaches when it admits
-with one, and nothing else: an admitted job is dispatched as
-`POST /api/dispatch` would with only those fields. The pipeline carries none of
-that route's other optional fields (display name, deliverable, review target,
-parent job, completion handoff, pre-bootstrap patch), and it never carries a
-caller-supplied `briefing_review` block.
+with one and the [correction](#correction) attached to the entry, and nothing
+else: an admitted job is dispatched as `POST /api/dispatch` would with only
+those fields. The pipeline carries none of that route's other optional fields
+(display name, deliverable, review target, parent job, completion handoff,
+pre-bootstrap patch), and it never carries a caller-supplied `briefing_review`
+block. A correction is not an enqueue field: it is attached afterwards.
 
 The receipt, `201` for a new entry and `200` for an exact replay:
 
@@ -87,7 +89,9 @@ its `id` is reserved against a direct `POST /api/dispatch` — except while the
 entry is `admitting`, when the reservation stands aside and any caller may take
 the id. A direct dispatch that takes it makes the pipeline's own creation fail;
 the pipeline counts that attempt, unless the direct job carries the entry's
-exact briefing and repo, in which case it adopts the job.
+exact briefing and repo, in which case it adopts the job. That job holds only
+what the direct dispatch sent: the entry's [correction](#correction) is not added
+to it.
 
 ### Reading
 
@@ -97,9 +101,14 @@ exact briefing and repo, in which case it adopts the job.
 ```json
 { "entries": [{ "id": "…", "repo": "…", "title": "…", "priority": 5,
                 "enqueueSeq": 12, "state": "waiting",
-                "reason": "owner hold: waiting for the release", "queuedAt": "…" }],
+                "reason": "owner hold: waiting for the release", "correction": null,
+                "queuedAt": "…" }],
   "pending": 1 }
 ```
+
+`correction` is null, or `{ "bodySha256": "…", "bodyBytes": 214,
+"approval": { "by": "gru", "reference": "…" } }` for an entry that carries one:
+the list never holds the correction's text.
 
 `state` and `reason` are computed when you read, from the live jobs, their
 recorded delivery and the resident budget. `entries` holds `waiting`, `ready`,
@@ -117,7 +126,7 @@ otherwise:
              "state": "waiting", "holdReason": "waiting for the release", "prerequisites": [],
              "exclusiveScopes": [], "requestId": "…", "payloadHash": "…",
              "jobId": null, "claim": null, "failureReason": null, "failureCount": 0,
-             "reconcileNote": null, "queuedAt": "…", "claimedAt": null,
+             "correction": null, "reconcileNote": null, "queuedAt": "…", "claimedAt": null,
              "admittedAt": null, "updatedAt": "…" },
   "live_state": "waiting", "live_reason": "owner hold: waiting for the release" }
 ```
@@ -148,6 +157,44 @@ hold or clear a hold: the service does not enforce which caller may clear one,
 and the entry's reason reads `owner hold: <reason>` whoever placed it. Each
 mutation records `by` on its event, and neither the list nor the entry readback
 exposes the placer. The role tells Gru to clear only the holds it placed itself.
+
+### Correction
+
+`POST /api/pipeline/entries/<id>/correction`, JSON body
+`{ "body", "supersedes"?, "approval": { "by", "reference" } }`, plus the
+optional attribution `by`. It attaches one **correction**: a material amendment
+the entry's dispatch will carry (#640), for example the fix for a pushed-back
+[briefing review](./BRIEFING-REVIEW.md#round-cap). The entry's briefing is not
+edited. The rules are those of `POST /api/dispatch/amendment`
+([REVIEW-INPUTS.md §3](./REVIEW-INPUTS.md#3-approved-canonical-amendments)),
+checked against this briefing at attach time, so an accepted correction is never
+refused at admission. Approval is required, and a field the route does not know
+is refused rather than ignored.
+
+It answers `200` with the entry record. A correction is set once, while the
+entry is `waiting` or `ready` (held or not):
+
+- the same `body`, `supersedes` and `approval` again changes nothing and answers
+  `200`;
+- different content is `409 pipeline_correction_conflict`;
+- an `admitting`, `admitted`, `failed` or `cancelled` entry is
+  `409 pipeline_correction_too_late`, an identical replay included: after
+  admission use `POST /api/dispatch/amendment`. When the entry is `admitting` or
+  `admitted` and already carries that exact correction, the `detail` says not to
+  append it again;
+- a malformed or invalid correction is `400 correction_invalid`, and an unknown
+  entry is `404 not_found`.
+
+Attach the correction before you clear the entry's hold. It does not change
+eligibility, so an entry with no hold may be admitted before the call arrives;
+for an entry with no hold that only the briefing-review gate defers, attach it
+before the push-back, which admits the entry.
+
+At admission the correction goes to the dispatch service, which creates the job
+and the amendment in one transaction (amendment #1, the same row and contract
+hash chain an amendment request writes; its `job.amendment-accepted` event
+carries `carried_by_dispatch: true`). The minion's first prompt carries the
+effective contract at that revision, and the dispatch delivery records it.
 
 ## States
 
@@ -278,7 +325,9 @@ then marks the entry `admitted`. A failed dispatch never duplicates work:
   pipeline note's `no worker ever started` obligation wording and posts its
   own `action-required` card, and it declines while an entry is `admitting`;
 - a claim left over from a crash is reconciled at boot: a committed job
-  carrying this entry's exact briefing and repository is adopted; any other
+  carrying this entry's exact briefing and repository is adopted (one this
+  pipeline dispatched already holds the entry's correction, because the job and
+  that amendment are committed together); any other
   committed job leaves the entry waiting (and the later attempt follows the
   normal failure ladder);
 
@@ -312,34 +361,39 @@ never an admission-failure count.
 The discipline stays Gru's: while an entry is held, review the exact briefing
 and clear the hold on READY when the review was its only condition (when the
 hold also names an outside heist, keep it until that heist lands); on
-CHANGES-NEEDED record a push-back, clear the hold, and correct the worker with
-one dispatch amendment after admission (see the role). A finding that disagrees
+CHANGES-NEEDED record a push-back, attach the [correction](#correction) to the
+held entry, and then clear the hold (see the role). The dispatch carries it, so
+the worker's first turn runs on the corrected contract. A finding that disagrees
 with the owner's intent is escalated as `scope-design` and never released.
-A material amendment made after admission reaches the worker with the next
-directive or re-brief ([REVIEW-INPUTS.md](./REVIEW-INPUTS.md)), so the worker's
-first turn runs on the text as enqueued.
+Only when the entry was already admitted does the correction go as an ordinary
+amendment: a material amendment made after admission reaches the worker with the
+next directive or re-brief ([REVIEW-INPUTS.md](./REVIEW-INPUTS.md)), so the
+worker's first turn ran without it.
 
 ## Immutability and correction
 
 An entry's briefing, title, repository, priority, prerequisites and scopes are
 fixed at enqueue; no route edits them. Only its hold can change, through `hold`
-and `clear-hold`. To change an entry before it
+and `clear-hold`, and one [correction](#correction) can be attached to it, once.
+To change an entry before it
 is admitted, cancel it and enqueue the corrected briefing under a **new** `id` (a cancelled
 entry's id stays reserved), with a new `request_id` too if you set one: a new
 `id` under the old `request_id` is a `409`. Entries that listed the cancelled one as
 a prerequisite stay `waiting` on it, so they are cancelled and re-enqueued
 against the new id as well. A briefing-review finding is not a briefing change:
-it is recorded as a push-back and reaches the worker as a post-admission
-amendment, unless it disputes the owner's intent, in which case it is escalated
-as `scope-design` and not released (see the gate section). After admission the
-briefing is the job's, and a
+it is recorded as a push-back and reaches the worker as the entry's
+[correction](#correction), unless it disputes the owner's intent, in which case
+it is escalated as `scope-design` and not released (see the gate section). After
+admission the briefing is the job's, and a
 correction is an ordinary dispatch amendment
 (`POST /api/dispatch/amendment`, see [FLOW.md](./FLOW.md)).
 
 ## Ledger events
 
 Every change appends an event: `pipeline.enqueued`, `pipeline.held`,
-`pipeline.hold-cleared`, `pipeline.cancelled`, `pipeline.state` (a `waiting` and
+`pipeline.hold-cleared`, `pipeline.cancelled`, `pipeline.correction-attached`
+(the correction's body sha256 and byte length, its `supersedes` and approval,
+and `by`; never the body), `pipeline.state` (a `waiting` and
 `ready` flip), `pipeline.claimed`, `pipeline.admitted`, `pipeline.requeued`,
 `pipeline.reconciled`, `pipeline.deferred`, `pipeline.deferred-refreshed`,
 `pipeline.deferred-cleared` and `pipeline.failed`.

@@ -29,7 +29,7 @@ stranger could execute: goal, boundaries, acceptance, verification.
 
 ## 2. Ops handoff (dispatch)
 
-`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, prebootstrap_patch?}` — the
+`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, prebootstrap_patch?, correction?}` — the
 mechanical handoff behind the chat surface. `display_name` is an optional
 short heist label authored at handoff; it does not replace the full title or
 worker identity. Older jobs without it use a shortened title on minion cards.
@@ -37,6 +37,12 @@ worker identity. Older jobs without it use a shortened title on minion cards.
 package reference; its authorization, schema and failure/readback contract are
 specified in [WORKTREES.md §1a](./WORKTREES.md#1a-guarded-pre-bootstrap-dependency-patch).
 It is not a setup-skip switch or arbitrary source-write API.
+`correction` (`{body, supersedes?, approval: {by, reference}}`, #640) is one
+material amendment that travels with an ordinary implementation dispatch, for
+example the fix for a pushed-back briefing review: it is committed with the job
+row, the first prompt (step 4) carries the effective contract at that revision,
+and the dispatch delivery records it
+([REVIEW-INPUTS.md §3](./REVIEW-INPUTS.md#3-approved-canonical-amendments)).
 
 1. **Job row** — briefing recorded verbatim; status `dispatched`.
 2. **Disk floor and lane** — one git worktree per job on branch `gru/<job>` at
@@ -58,7 +64,9 @@ It is not a setup-skip switch or arbitrary source-write API.
    ambient BMAD does not select execution settings. The lane keeps its exact
    binding for its life; historical BMAD jobs retain their original contract
    ([GC-WORKFLOWS.md](./GC-WORKFLOWS.md)). The briefing prompt is
-   delivered as the session's first turn.
+   delivered as the session's first turn: the briefing as dispatched, or, for a
+   dispatch that carried a correction, the effective contract and its revision
+   note.
 
 Failures are loud. A regular spawn failure sweeps the fresh worktree back out
 and blocks the job with a note. A consumed pre-bootstrap patch is different:
@@ -70,7 +78,8 @@ is enqueued in the durable pipeline (`POST /api/pipeline/enqueue`) with its full
 briefing, and the service dispatches it when its prerequisites are met and a
 resident worker slot is free. The pipeline calls the dispatch service directly,
 not this route: an entry carries only the job id, repository, title and
-briefing, and admission runs the same briefing-review gate before it dispatches,
+briefing, plus the one correction attached to it while it waited, and
+admission runs the same briefing-review gate before it dispatches,
 so an enforced-tier entry waits on its review and is dispatched with the
 attached provenance. Endpoints, states and the admission rules are in
 [PIPELINE.md](./PIPELINE.md).
@@ -96,8 +105,9 @@ amended acceptance and the exact-target CI receipt, and the amendment/contract
 endpoints (`POST /api/dispatch/amendment`,
 `GET /api/dispatch/jobs/<id>/contract`) manage that acceptance. A
 **material** amendment (owner rules 2026-10-08) makes the delivered candidate
-outdated: review stays fenced until a continuation carrying that revision
-delivers, and a review already owning the lane is superseded — proven stopped
+outdated: review stays fenced until a delivery carrying that revision lands
+(a continuation's, or, for a dispatch-carried correction, the dispatch's own),
+and a review already owning the lane is superseded — proven stopped
 before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). See
 [REVIEW-INPUTS.md](./REVIEW-INPUTS.md); a private-evidence arm is refused on
 the bmad-review fallback route rather than silently reviewed without it. The arm
