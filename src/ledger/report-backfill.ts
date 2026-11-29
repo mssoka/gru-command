@@ -154,10 +154,10 @@ export function planLegacyReportBackfill(
   // carries its target in targetRef, never as its own PR. Legacy rows
   // whose PR number lives only in the job id index separately under the
   // repository basename (no host/owner evidence exists for them).
-  // The one shared read that needs briefing BY DESIGN: an older report's
+  // The one every-job read that needs briefing BY DESIGN: an older report's
   // supersede evidence is its own text, and `inferredReportKind` classifies a
-  // legacy row by its briefing. Explicit, and off the event loop (a one-shot
-  // plan/dry run), so it takes the full read rather than the shared one.
+  // legacy row by its briefing. Only the one-shot backfill CLI plans with it,
+  // never the service, so it takes the explicit full read.
   const allJobs = ledger.listJobsWithBriefings();
   // `identity#number` → jobs; the number is part of the key so one
   // repository's PR #31 can never answer a lookup for its PR #32.

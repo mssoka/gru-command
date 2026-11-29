@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_SILAS_CONFIG } from '../src/config.js';
 import { BoardEngine, type BoardSnapshot } from '../src/board/engine.js';
 import { trackedLanes } from '../src/dispatch/github-poll.js';
+import { computeSilasDigest } from '../src/dispatch/silas-driver.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -128,7 +130,7 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
     live = boot(1, 1);
   });
 
-  it('no on-loop read selects the briefing column', () => {
+  it('no on-loop read selects the briefing column', async () => {
     const api = live.api;
     const spy = spyOnSql();
     try {
@@ -136,6 +138,11 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       live.engine.mailbox.snapshot();
       live.engine.mailbox.getAttentionRow('nothing');
       trackedLanes({ ledger: api, resolveRemote: () => null });
+      // The other recurring stack in the record: one Silas digest pass.
+      await computeSilasDigest({
+        ledger: api, worktrees: api, config: DEFAULT_SILAS_CONFIG, trigger: 'sweep',
+        blockersForRound: async () => ({ blockers: [], note: null }),
+      });
       const jobs = api.listJobs();
       api.getJob(jobs[0]!.id);
       // The two shared CANDIDATE scans (the boot adoption and the
@@ -162,8 +169,8 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
   });
 
   it('materialises a bounded payload over the stored briefing text — the payload the pass used to step', () => {
-    // The diagnosed mechanism is volume: 13.3 MB of `briefing` text over 1 157
-    // rows, read through SQLite's overflow pages inside an uninterruptible
+    // The diagnosed mechanism is volume: about 13 MB of `briefing` text over
+    // 1 157 rows, read through SQLite's overflow pages inside an uninterruptible
     // native call. A shared read may carry the rows, never that payload.
     const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
     let stored: number;
@@ -176,7 +183,7 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
     const jobs = live.api.listJobs();
     const materialised = jobs.reduce((total, job) => total + JSON.stringify(job).length, 0);
     // Base commit: ≈13.4 MB, because every row carried its briefing. The
-    // shared row is ≈0.6 MiB over the same 1 157 jobs.
+    // shared row is ≈0.4 MiB over the same 1 157 jobs.
     expect(materialised).toBeLessThan(1_048_576);
     expect(jobs).toHaveLength(JOB_COUNT);
   });
@@ -267,8 +274,9 @@ describe('a board snapshot over the live shape is bounded', () => {
       // rounds, lens states, worktrees, specialist starts), the bounded
       // notification/decision/event pages, and the mailbox's cached reads. The
       // number must NOT move when each of the 1 157 jobs gains four more rounds
-      // and four more lanes — that is the per-job listRounds/listWorktrees
-      // fan-out (3 561 statements a snapshot on the base commit) staying gone.
+      // and four more lanes — that is the per-job round/lane/specialist-start
+      // fan-out (9 256 of the base commit's 9 289 statements over this fixture,
+      // and more with every round) staying gone.
       expect(one).toHaveLength(37);
       expect(five).toHaveLength(one.length);
       expect(briefingReads(spy.statements)).toEqual([]);

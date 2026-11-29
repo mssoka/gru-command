@@ -818,8 +818,8 @@ export class BoardEngine {
     // truth), and a pre-event legacy round keeps its label-derived count.
     // ONE read per relation for the whole snapshot: the board renders every
     // job, so per-job round and lane statements only re-derived the same rows
-    // one synchronous `node:sqlite` call at a time (2 374 + 1 187 statements a
-    // snapshot over the live 1 187-job ledger). See docs/EVENT-LOOP-STALLS.md.
+    // one synchronous `node:sqlite` call at a time. See
+    // docs/EVENT-LOOP-STALLS.md.
     const roundsByJob = this.ledger.listRoundsByJob();
     const lanesByJob = this.ledger.listWorktreesByJob();
     const startsByRound = this.ledger.specialistStartsByRound();

@@ -343,10 +343,9 @@ export interface JobRecord {
 
 /** A job row read WITHOUT its briefing — the shape every shared read returns.
  *
- * `briefing` is the largest column in `jobs` by orders of magnitude (≈11 KB of
- * the live table's ≈11.6 KB per row: 13.3 MB over 1 187 rows), and SQLite
- * stores it in overflow pages, so selecting it makes the read fetch that
- * payload from disk. Every on-loop read of the job table — the board snapshot,
+ * `briefing` is the largest column in `jobs` by orders of magnitude (about 97%
+ * of the live table's bytes when measured), and SQLite stores it in overflow
+ * pages, so selecting it makes the read fetch that payload from disk. Every on-loop read of the job table — the board snapshot,
  * the mailbox reconcile, the pollers, the silas digest, lane slimming — uses no
  * column of it, and a synchronous `node:sqlite` statement cannot be interrupted
  * while it reads those pages: the event loop is silent for the whole read (see
@@ -3857,8 +3856,8 @@ export class LedgerApi {
   }
 
   /** Every job's registry rows, grouped by job id — ONE read of the registry
-   * instead of one `WHERE job_id IS ?` statement per job (1 187 of them a
-   * snapshot over the live ledger). Order inside a job is `created_at, id`,
+   * instead of one `WHERE job_id IS ?` statement per job on every board
+   * snapshot. Order inside a job is `created_at, id`,
    * identical to {@link listWorktrees} scoped to that job; rows with no job
    * are not any job's lane and are omitted. */
   listWorktreesByJob(): ReadonlyMap<string, readonly WorktreeRecord[]> {
@@ -4244,11 +4243,10 @@ export class LedgerApi {
   }
 
   /** Every job's rounds, with their lens chips, grouped by job id — TWO
-   * statements over the two tables instead of two per job. The board renders
-   * every job, so it reads every round anyway; the per-job loop only ever
-   * produced the same rows, one statement pair at a time (2 374 statements a
-   * snapshot over the live 1 187-job ledger, every one of them synchronous on
-   * the event loop). Order inside a job is `seq`, identical to
+   * statements over the two tables instead of a set per job and per round. The
+   * board renders every job, so it reads every round anyway; the per-job loop
+   * only ever produced the same rows, one synchronous statement at a time on
+   * the event loop. Order inside a job is `seq`, identical to
    * {@link listRounds}; a job with no rounds is absent. */
   listRoundsByJob(): ReadonlyMap<string, readonly RoundRecord[]> {
     const roundRows = this.db.prepare('SELECT * FROM rounds ORDER BY job_id, seq').all() as Row[];

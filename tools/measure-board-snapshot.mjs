@@ -2,21 +2,26 @@
 /**
  * Reproduction for docs/EVENT-LOOP-STALLS.md: what a board snapshot costs.
  *
- * Copies the live ledger (never opens it for writing), then reports two things
- * on that copy:
+ * Copies a ledger (never opens it for writing), or builds the regression
+ * test's fixture, then reports on that private ledger:
  *
  *  - the shared job read: `SELECT * FROM jobs` (every column, briefing
  *    included) against the same projection without `briefing` — the payload
  *    every on-loop pass used to materialise, and what the callers use;
- *  - every SQL statement one `BoardEngine.snapshot()` issues, counted and
- *    grouped by shape, split into the first (cold) pass and the steady-state
- *    one, with the statements that select `briefing` named separately.
+ *  - every SQL statement each on-loop pass issues, with the statements that
+ *    select `briefing` counted separately: `BoardEngine.snapshot()` first
+ *    (cold) and steady-state, then one mailbox projection, one GitHub poll's
+ *    tracked-lane read and one Silas digest. The steady-state snapshot and
+ *    the last two are also grouped by statement shape.
  *
- * Run it on a candidate (`node tools/measure-board-snapshot.mjs` after
- * `npm run build`) and on the base commit to see the difference the narrowing
- * and the batched reads make.
+ * `--fixture` seeds what `test/ledger-shared-reads.test.ts` seeds: 1 157
+ * `working` jobs, each with an 11 200-byte briefing, a GitHub PR and
+ * `--rounds` verdict-posted rounds and `--lanes` worktree rows (default 1 of
+ * each). Run it on a candidate (after `npm run build`) and on the base commit
+ * (copy this file into that tree) to see the difference.
  *
  * usage: node tools/measure-board-snapshot.mjs [--db <ledger.db>] [--keep]
+ *        node tools/measure-board-snapshot.mjs --fixture [--rounds <n>] [--lanes <n>] [--keep]
  */
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -32,31 +37,92 @@ const opt = (name) => {
   return index === -1 ? undefined : args[index + 1];
 };
 const keep = args.includes('--keep');
-const source = opt('--db') ?? join(process.env.HOME ?? '', '.gru-command', 'ledger', 'ledger.db');
+const fixture = args.includes('--fixture');
+const count = (name) => {
+  const value = Number(opt(name) ?? 1);
+  if (!Number.isInteger(value) || value < 0 || value > 9) {
+    process.stderr.write(`${name} takes a whole number from 0 to 9, got ${opt(name)}\n`);
+    process.exit(2);
+  }
+  return value;
+};
+const FIXTURE_JOBS = 1157;
+const BRIEFING_BYTES = 11_200;
+const roundsPerJob = count('--rounds');
+const lanesPerJob = count('--lanes');
+const source = fixture
+  ? `the ${FIXTURE_JOBS}-job fixture (${roundsPerJob} round(s), ${lanesPerJob} lane(s) per job)`
+  : opt('--db') ?? join(process.env.HOME ?? '', '.gru-command', 'ledger', 'ledger.db');
 const distRoot = new URL('../dist/', import.meta.url);
 
-if (!existsSync(source)) {
-  process.stderr.write(`no ledger at ${source} — pass --db <path>\n`);
+if (!fixture && !existsSync(source)) {
+  process.stderr.write(`no ledger at ${source} — pass --db <path> or --fixture\n`);
   process.exit(2);
 }
-for (const module of ['board/engine.js', 'ledger/api.js', 'ledger/db.js', 'events/bus.js']) {
+const MODULES = ['board/engine.js', 'ledger/api.js', 'ledger/db.js', 'events/bus.js', 'gru-mailbox/projection.js',
+  'dispatch/github-poll.js', 'dispatch/silas-driver.js', 'config.js'];
+for (const module of MODULES) {
   if (!existsSync(new URL(module, distRoot))) {
     process.stderr.write(`dist/ is not built (missing ${module}) — run \`npm run build\` first\n`);
     process.exit(2);
   }
 }
 
-const { BoardEngine } = await import(pathToFileURL(new URL('board/engine.js', distRoot).pathname).href);
-const { LedgerApi } = await import(pathToFileURL(new URL('ledger/api.js', distRoot).pathname).href);
-const { LedgerDb } = await import(pathToFileURL(new URL('ledger/db.js', distRoot).pathname).href);
-const { EventBus } = await import(pathToFileURL(new URL('events/bus.js', distRoot).pathname).href);
+const load = (module) => import(pathToFileURL(new URL(module, distRoot).pathname).href);
+const { BoardEngine } = await load('board/engine.js');
+const { LedgerApi } = await load('ledger/api.js');
+const { LedgerDb } = await load('ledger/db.js');
+const { EventBus } = await load('events/bus.js');
+const { projectMailbox } = await load('gru-mailbox/projection.js');
+const { trackedLanes } = await load('dispatch/github-poll.js');
+const { computeSilasDigest } = await load('dispatch/silas-driver.js');
+const { DEFAULT_SILAS_CONFIG } = await load('config.js');
 
 const workDir = mkdtempSync(join(tmpdir(), 'gru-board-snapshot-'));
 mkdirSync(join(workDir, 'ledger'), { recursive: true });
 const copyPath = join(workDir, 'ledger', 'ledger.db');
-const live = new DatabaseSync(source, { readOnly: true });
-live.prepare('VACUUM INTO ?').run(copyPath);
-live.close();
+
+/** The same rows `test/ledger-shared-reads.test.ts` seeds, in one transaction. */
+function seedFixture() {
+  new LedgerDb(workDir, { log: () => {} }).close();
+  const db = new DatabaseSync(copyPath);
+  const sentence = 'Acceptance item in a production-sized briefing. ';
+  const briefing = `# Briefing\n\n${sentence.repeat(Math.ceil(BRIEFING_BYTES / sentence.length))}`.slice(0, BRIEFING_BYTES);
+  db.exec('BEGIN');
+  const job = db.prepare(`INSERT INTO jobs (id, repo, title, status, base_branch, pr_url, note, briefing, display_name, deliverable,
+      commissioner, target_ref, target_sha, parent_job_id, created_at, updated_at)
+    VALUES (?, 'gru-command', ?, 'working', 'main', ?, NULL, ?, NULL, 'pr', NULL, NULL, NULL, NULL, ?, ?)`);
+  const round = db.prepare(`INSERT INTO rounds (id, job_id, seq, status, target_ref, verdict, lenses, created_at, updated_at)
+    VALUES (?, ?, ?, 'verdict-posted', ?, 'READY', '[]', ?, ?)`);
+  const lens = db.prepare('INSERT INTO lens_states (round_id, lens, state, agent_id, note, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)');
+  const lane = db.prepare(`INSERT INTO worktrees (id, kind, repo_path, repo_name, path, branch, sha, job_id, round_id, status, note,
+      created_at, updated_at, lane_token)
+    VALUES (?, 'job', '/tmp/repo', 'gru-command', ?, ?, 'sha', ?, NULL, ?, NULL, ?, ?, NULL)`);
+  for (let index = 0; index < FIXTURE_JOBS; index += 1) {
+    const id = `job-${String(index).padStart(4, '0')}`;
+    const pr = `https://github.com/acme/gru-command/pull/${index + 1}`;
+    const at = `2026-11-27T12:00:${String(index % 60).padStart(2, '0')}.000Z`;
+    job.run(id, `Heist ${id}`, pr, briefing, at, at);
+    for (let n = 0; n < roundsPerJob; n += 1) {
+      round.run(`${id}-round-${n}`, id, n + 1, pr, '2026-11-27T12:10:00.000Z', '2026-11-27T12:20:00.000Z');
+      lens.run(`${id}-round-${n}`, 'adversarial', 'clean', '2026-11-27T12:20:00.000Z');
+    }
+    for (let n = 0; n < lanesPerJob; n += 1) {
+      const created = `2026-11-27T12:0${n}:00.000Z`;
+      lane.run(`${id}-lane-${n}`, `/tmp/lanes/${id}/${n}`, `gru/${id}-${n}`, id, n === lanesPerJob - 1 ? 'active' : 'swept', created, created);
+    }
+  }
+  db.exec('COMMIT');
+  db.close();
+}
+
+if (fixture) {
+  seedFixture();
+} else {
+  const live = new DatabaseSync(source, { readOnly: true });
+  live.prepare('VACUUM INTO ?').run(copyPath);
+  live.close();
+}
 
 /** The projection without `briefing`: every other `jobs` column, in schema order. */
 const NARROW = 'id, repo, title, status, base_branch, pr_url, note, created_at, updated_at, display_name, deliverable, commissioner, target_ref, target_sha, parent_job_id';
@@ -79,7 +145,7 @@ function readCosts() {
   db.close();
 }
 
-function statementCosts() {
+async function statementCosts() {
   const statements = [];
   const proto = DatabaseSync.prototype;
   const prepare = proto.prepare;
@@ -90,33 +156,50 @@ function statementCosts() {
   const bus = new EventBus();
   const api = new LedgerApi(db.handle, { bus });
   const engine = new BoardEngine({ ledger: api, bus });
-  const pass = (label) => {
+  const report = (label, ms, extra) => {
+    const briefing = statements.filter((sql) => /\bFROM\s+jobs\b/iu.test(sql) && (/\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|[a-z_]+\.\*)/iu.test(sql)));
+    process.stdout.write(`\n${label}: ${statements.length} statements, ${ms.toFixed(1)} ms, ${extra}, ${briefing.length} statement(s) selecting briefing\n`);
+  };
+  const pass = async (label, read) => {
     statements.length = 0;
     const started = performance.now();
-    const snapshot = engine.snapshot();
-    const ms = performance.now() - started;
-    const jobs = snapshot.repos.reduce((total, repo) => total + repo.jobs.length, 0);
-    const briefing = statements.filter((sql) => /\bFROM\s+jobs\b/iu.test(sql) && (/\bbriefing\b/iu.test(sql) || /\bSELECT\s+(\*|[a-z_]+\.\*)/iu.test(sql)));
-    process.stdout.write(`\n${label}: ${statements.length} statements, ${ms.toFixed(1)} ms, ${jobs} jobs on the board, ${briefing.length} statement(s) selecting briefing\n`);
+    const extra = await read();
+    report(label, performance.now() - started, extra);
     return [...statements];
   };
-  pass('first snapshot (cold: also reconciles the mailbox projection)');
-  const steady = pass('steady-state snapshot');
-  const shapes = new Map();
-  for (const sql of steady) {
-    const key = sql.replace(/\s+/gu, ' ').slice(0, 120);
-    shapes.set(key, (shapes.get(key) ?? 0) + 1);
-  }
-  for (const [sql, count] of [...shapes.entries()].sort((left, right) => right[1] - left[1])) {
-    process.stdout.write(`  ${String(count).padStart(5)} × ${sql}\n`);
-  }
+  const board = () => {
+    const jobs = engine.snapshot().repos.reduce((total, repo) => total + repo.jobs.length, 0);
+    return `${jobs} jobs on the board`;
+  };
+  const printShapes = (recorded, limit) => {
+    const shapes = new Map();
+    for (const sql of recorded) {
+      const key = sql.replace(/\s+/gu, ' ').slice(0, 120);
+      shapes.set(key, (shapes.get(key) ?? 0) + 1);
+    }
+    for (const [sql, times] of [...shapes.entries()].sort((left, right) => right[1] - left[1]).slice(0, limit)) {
+      process.stdout.write(`  ${String(times).padStart(5)} × ${sql}\n`);
+    }
+  };
+  await pass('first snapshot (cold: also reconciles the mailbox projection)', board);
+  printShapes(await pass('steady-state snapshot', board), Infinity);
+  await pass('one mailbox projection on its own', () => `${projectMailbox(api).length} mailbox item(s)`);
+  printShapes(await pass("GitHub poll's tracked-lane read",
+    () => `${trackedLanes({ ledger: api, resolveRemote: () => null }).length} tracked lane(s)`), 12);
+  printShapes(await pass('one Silas digest', async () => {
+    await computeSilasDigest({
+      ledger: api, worktrees: api, config: DEFAULT_SILAS_CONFIG, trigger: 'sweep',
+      blockersForRound: async () => ({ blockers: [], note: null }),
+    });
+    return 'built';
+  }), 40);
   proto.prepare = prepare;
   proto.exec = exec;
 }
 
 try {
   readCosts();
-  statementCosts();
+  await statementCosts();
 } finally {
   if (!keep) rmSync(workDir, { recursive: true, force: true });
   else process.stdout.write(`\nkept ${workDir}\n`);
