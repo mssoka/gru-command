@@ -106,6 +106,9 @@ ranking — the commissioner's triage grades findings:
 
 - Gap: regression, missing-adoption, broken-verification or acceptance-evidence,
   with a one-line title.
+- Class: `behaviour` (the code does the wrong thing), `evidence` (the record does
+  not match the code: counts, cited names, docs) or `process` (scope or manifest
+  hygiene).
 - Changed surface: the exact behavior or contract that changed, `file:line`.
 - Impacted consumer or site: named concretely with `file:line`.
 - Existing test evidence: what the relevant test actually asserts with `file:line`,
@@ -116,13 +119,23 @@ ranking — the commissioner's triage grades findings:
 - Fix: the test to add, fitted to the repository's own way of verifying.
 
 For each falsified claim give the claim (quoted), what contradicts it — the code
-(`file:line`, with what it actually does) or the approved intent (quoted) — and
-the consequence for someone who believed it. Append genuine non-gap defects you
-reached while tracing under `Other findings`, description only; this permits
-reporting what you met, not extra hunting.
+(`file:line`, with what it actually does) or the approved intent (quoted) — the
+consequence for someone who believed it, and its class (as above). Append genuine
+non-gap defects you reached while tracing under `Other findings`, description
+only; this permits reporting what you met, not extra hunting.
 
 There is no minimum finding quota and no tool-call ceiling. If the diff your brief
 names, or the approved intent or claims it quotes, are missing, empty or
 unreadable, say exactly that and stop; never report a clean review of content you
 could not read. A clean review returns `No actionable findings.` with reviewed
 base/head, inspected scope and the claims you checked.
+
+In a round after the first, your brief's REVIEW DELTA block names the last
+reviewed head, the new head, the delta range, exactly the files the delta
+changes and the findings to re-check. Trace the behaviors the delta changes,
+every listed file included, together with the callers, consumers and tests of
+anything it changes; only code unrelated to the delta may rely on the last
+review. Begin the report with one line per listed finding id —
+`<id>: addressed yes|no; regressed yes|no` — each answer with its evidence, read
+at the anchor on the new head whether or not the delta touches it; then report
+new gaps and falsified claims as above.
