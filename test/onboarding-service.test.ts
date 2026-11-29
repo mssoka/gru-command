@@ -234,9 +234,18 @@ describe('onboarding scan and cards (#427)', () => {
       `If you do nothing, ${shownOwner(longName)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
     );
     expect(card!.decision!.ifNothing!.length).toBeLessThanOrEqual(300);
-    // The face shows the capped name; the full name stays in evidence.
-    expect(card!.decision?.question).toContain('r'.repeat(63));
-    expect(card!.decision?.question).toContain('…');
+    // Every owner-facing name site uses the capped name; the full name
+    // stays in evidence.
+    const capped = shownOwner(longName);
+    expect(card!.title).toContain(capped);
+    expect(card!.title).not.toContain(longName);
+    expect(card!.decision?.question).toContain(capped);
+    expect(card!.decision?.recommendation).toContain(capped);
+    expect(card!.decision?.recommendation).not.toContain(longName);
+    const decline = card!.decision?.options.find((option) => option.id === 'decline');
+    expect(decline?.consequence).toContain(capped);
+    expect(decline?.consequence).not.toContain(longName);
+    expect(card!.decision?.question).not.toContain(longName);
     expect(card!.detail).toContain(longName);
     // The title quoted on the card is the title the dispatch and briefing use.
     const quoted = /titled "([^"]+)"/u.exec(card!.decision!.context)?.[1];
@@ -244,7 +253,8 @@ describe('onboarding scan and cards (#427)', () => {
     expect(quoted).toContain('…');
     await decide(h, service, card!.id, 'accept');
     expect(h.dispatched[0]?.title).toBe(quoted);
-    expect(h.dispatched[0]?.briefing).toContain(`titled "${quoted}"`);
+    const briefingTitles = [...(h.dispatched[0]?.briefing ?? '').matchAll(/titled ("[^"]+")/gu)].map((match) => match[1]);
+    expect(briefingTitles).toEqual([JSON.stringify(quoted), JSON.stringify(quoted)]);
   });
 
   it('caps the owner-facing display name without splitting an escape or a surrogate', () => {

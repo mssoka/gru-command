@@ -918,6 +918,12 @@ describe('board server — HTTP API', () => {
       status: 409, body: { code: 'decision_present' },
     });
     expect(api.getNotification('owner-escalation:legacy-decided')?.decision).toBeNull();
+    // A legacy row with only the recorded time is also decided.
+    legacy('legacy-decided-time');
+    db.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run('owner-escalation:legacy-decided-time');
+    expect(await postJson(port, path, 'board-test-token', { ...body, idempotencyKey: 'legacy-decided-time' })).toMatchObject({
+      status: 409, body: { code: 'decision_present' },
+    });
     // A RESOLVED (not just acked) legacy row is closed too.
     legacy('legacy-resolved');
     api.resolveNotificationById('owner-escalation:legacy-resolved', 'fixture: closed before the upgrade');

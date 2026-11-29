@@ -943,6 +943,10 @@ describe('updateNotificationDecisionOptions — the supported discussion bridge'
     rig.api.updateNotificationDecisionOptions(decidedId, options, 'gru');
     rig.center.decide(decidedId, 'go', 'owner');
     expect(codeOf(() => rig.api.updateNotificationDecisionOptions(decidedId, options, 'gru'))).toBe('decision_recorded');
+    const optionOnlyDiscussion = seedDiscussion(rig);
+    rig.api.updateNotificationDecisionOptions(optionOnlyDiscussion, options, 'gru');
+    rig.db.handle.prepare("UPDATE notifications SET decided_option = 'go' WHERE id = ?").run(optionOnlyDiscussion);
+    expect(codeOf(() => rig.api.updateNotificationDecisionOptions(optionOnlyDiscussion, options, 'gru'))).toBe('decision_recorded');
     const resolvedId = seedDiscussion(rig);
     rig.api.updateNotificationDecisionOptions(resolvedId, options, 'gru');
     rig.center.decide(resolvedId, 'go', 'owner');
@@ -1220,13 +1224,23 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
       code: 'decision_recorded',
     });
     expect(() => rig.api.withdrawOwnerProposal(optionOnly, 'stale')).toThrow(/already records an owner decision/u);
+    // The follow-through path treats the option-only row as decided.
+    expect(rig.api.resolveOwnerDecision(optionOnly, 'followed the option-only choice', INTERNAL)).toMatchObject({
+      resolvedBy: 'gru',
+      resolutionDetail: 'followed the option-only choice',
+      decidedOption: 'approve',
+    });
     // The idempotent same-option replay repairs the missing audit fields;
-    // the choice itself is unchanged.
+    // the choice itself is unchanged, and the repair is audited once.
     expect(rig.center.decide(optionOnly, 'approve', 'web')).toMatchObject({
       decidedOption: 'approve',
       decidedAt: expect.any(String),
       decidedBy: 'web',
     });
+    const repairEvents = rig.api.listEventsAfter(0, { kinds: ['notification.decision'] })
+      .filter((event) => (event.payload as { id?: string }).id === optionOnly);
+    expect(repairEvents).toMatchObject([{ payload: { id: optionOnly, optionId: 'approve', by: 'web' } }]);
+    expect(repairEvents).toHaveLength(1);
 
     // ...or only the recorded time.
     const timeOnly = postDecisionCard(rig).id;
