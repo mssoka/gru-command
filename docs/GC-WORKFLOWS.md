@@ -72,7 +72,13 @@ this is routing compatibility, not an external BMAD dependency.
   (`POST /api/dispatch/jobs/<job>/blind-coverage/release`, #513, documented in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md)) instead of waiting for it to be parked
   or binned, and names the readback field a worker reads (`qualifying: true`).
-- Since `gru-command-workflows@6`, every lens finding declares a class
+- Since `gru-command-workflows@6`, the acceptance lens in
+  `skills/briefing-review/lenses.md` cites two codes from Gru's briefing canon
+  (#639): `mechanism-unnamed` (a universal or absence-shaped criterion that
+  names no mechanism making it true, nor a test that fails without it) and
+  `wrong-rule-passes` (a check that would still pass with an adjacent
+  predicate or a stale copy).
+- Since `gru-command-workflows@7`, every lens finding declares a class
   (`behaviour`, `evidence` or `process`, #634) that the triage row records; an
   evidence-only group whose fix leaves the reviewed head unchanged (the PR body,
   the spec, the triage log) closes on its deterministic check (#635) or a logged
