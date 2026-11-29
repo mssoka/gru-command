@@ -29,6 +29,9 @@ command = "npm install"
 full = "npm test"        #   see FLOW.md §4c — default scope `full`)
 quick = "npm run lint"
 
+[gate]                   # optional opt-out; without it, full = "ci"
+full = "local"           #   require the local full run even where CI runs
+
 [capture]                # PR media (PR-MEDIA.md): what owes media, and how
 paths = ["web/src/**"]   #   GC's camera starts the app to film the shot list
 serve = "npm run dev -- --port {port}"
@@ -64,6 +67,27 @@ keep working. In this repository `test/test-budgets.test.ts` lints every scope
 against a named grandfather list for scopes declared before the lint; the CLI
 does not know that list, so it reports those scopes too — lint the scopes you
 add with `--scope`.
+
+**`[gate]`** (#641) says what counts as the repository's full check. Most
+repositories leave it out.
+
+- `full = "ci"`, the default, also without the table: where the code host
+  reports CI checks for the PR or MR head, the CI result on the exact final head
+  is the full check, and no local full run is required on top. A head with no CI
+  still runs the full checks locally.
+- `full = "local"`: the declared `[verify]` `full` scope is a required local run
+  whether or not CI runs. Set it when CI does not run the whole suite, for
+  example.
+- `full` is the only key, and `"ci"` or `"local"` its only values; anything
+  else, an empty table included, fails loud.
+- The shipped guidance reads it from this file: the gc-build hand-off, the
+  verification review lens and Gru's briefing rules
+  ([GC-WORKFLOWS.md](./GC-WORKFLOWS.md#supported-delivery-paths)). No service
+  step enforces it, and the parser does not check that a `full` scope is
+  declared, so declare one whenever you set `"local"`.
+- A service older than the release that brought `[gate]` refuses the table as
+  an unknown key, so update every GC instance that works on a repository before
+  committing its first `[gate]` table.
 
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:

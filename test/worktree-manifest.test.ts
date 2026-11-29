@@ -146,6 +146,29 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
     expect(() => parseWorktreeManifest('[verify]\nfull = ["x"]')).toThrowError(/non-empty/);
   });
 
+  it('parses [gate] full as "ci" (the default) or "local", and refuses anything else naming what is valid (#641)', () => {
+    // Without the table, exact-head CI is the full check, whatever else the manifest declares.
+    expect(parseWorktreeManifest('').gate).toEqual({ full: 'ci' });
+    expect(parseWorktreeManifest('[verify]\nfull = "make check"\n').gate).toEqual({ full: 'ci' });
+    for (const full of ['ci', 'local'] as const) {
+      expect(parseWorktreeManifest(`[gate]\nfull = "${full}"\n`).gate, full).toEqual({ full });
+    }
+    const notATable = '[gate] must be a table with one key, full = "ci" or "local"';
+    const rejected: ReadonlyArray<readonly [string, string]> = [
+      ['[gate]\nfull = "remote"', '[gate].full must be "ci" or "local", got: "remote"'],
+      ['[gate]\nfull = "Local"', '[gate].full must be "ci" or "local", got: "Local"'],
+      ['[gate]\nfull = true', '[gate].full must be "ci" or "local", got: true'],
+      ['[gate]', '[gate].full must be "ci" or "local", got: undefined'],
+      ['[gate]\nfull = "local"\nlint = "local"', '[gate] has unknown key "lint" (valid: full, which is "ci" or "local")'],
+      ['gate = "local"', notATable],
+      ['[[gate]]\nfull = "local"', notATable],
+    ];
+    for (const [text, message] of rejected) {
+      expect(() => parseWorktreeManifest(text), text).toThrowError(message);
+    }
+    expect(() => parseWorktreeManifest('gates = 1')).toThrowError('(valid: link, copy, setup, verify, vector, reclaim, capture, gate)');
+  });
+
   it('is a no-op warn when the repo ships no manifest', () => {
     const repo = makeFixtureRepo('fixture-bare');
     try {
