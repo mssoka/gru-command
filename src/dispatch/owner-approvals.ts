@@ -451,8 +451,10 @@ export function withdrawUnhostedOwnerApprovals(deps: {
       if (record === null) continue;
       if (record.state !== 'proposed') { kept.push(id); continue; }
       const card = ledger.getNotification(record.notificationId);
-      if (card !== null && notificationIsDecided(card)) { kept.push(id); continue; }
+      if (card !== null && card.decidedAt !== null) { kept.push(id); continue; }
       if (card !== null && card.resolvedAt === null) {
+        // An open card with either decided field is answered: it stands.
+        if (notificationIsDecided(card)) { kept.push(id); continue; }
         try {
           ledger.withdrawOwnerProposal(card.id, UNHOSTED_WITHDRAWN_DETAIL);
         } catch (error) {
@@ -934,13 +936,16 @@ export function createOwnerApprovalService(deps: OwnerApprovalServiceDeps): Owne
       postCardOrRefuse(record);
       return;
     }
-    if (notificationIsDecided(card)) { processDecision(record, card); return; }
+    // Carrying an answer out needs the complete record. A card with only the
+    // chosen option falls through: a closed one still ends its record, and an
+    // open one is answered, so it is never withdrawn.
+    if (card.decidedAt !== null) { processDecision(record, card); return; }
     if (card.resolvedAt !== null) {
       ledger.endOwnerApproval(record.id, { state: 'withdrawn', detail: 'The card was withdrawn before the owner answered.' });
       step('terminal-written');
       return;
     }
-    if (!plan.isLive(record)) withdraw(record, card);
+    if (!plan.isLive(record) && !notificationIsDecided(card)) withdraw(record, card);
   };
 
   const guarded = (what: string, id: string, work: () => void): void => {
