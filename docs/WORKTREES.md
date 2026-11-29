@@ -1518,7 +1518,9 @@ again, so a lane made right after a reclaim does not start another.
    (`requireReleaseProofs`), which saves the lane's work before removing it. A
    lane is released only when all of these hold:
    - the job ended at least 10 minutes ago;
-   - no review round of the job is pending or live;
+   - no review round of the job is pending or live, and no Perkins review owns
+     the job: a bmad fallback gate running (it works in the job's own lane), a
+     review setup in progress, or a superseded round not proven stopped;
    - no verification run of the job is unsettled;
    - no child worker of the job is unfinished (for the job's lane and each
      child's lane);

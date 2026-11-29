@@ -888,12 +888,12 @@ as a runtime guarantee.
 minutes after the job ends (merged, done or binned), whether or not the disk is
 over its budget ([WORKTREES.md §8](./WORKTREES.md#8-disk-view-budget-and-floor-427)).
 That release never pauses to ask and kills nothing: a lane with a process in
-it, a paused release or a `sweep-ack` hold is left, and a release that refuses
-is asked again only after news of the job or an hour. Silas is offered a
-finished lane only when cleanup has not released it after 30 minutes.
-`"proposed"` is the opt-out: GC releases nothing unasked, and Silas is offered
-a finished lane at once. The disk limits do not turn this off: it runs with
-`disk_budget_gb` and `min_free_disk_gb` both 0 too.
+it, a paused release, a `sweep-ack` hold or a job a review still owns is left,
+and a release that refuses is asked again only after news of the job or an
+hour. Silas is offered a finished lane only when cleanup has not released it
+after 30 minutes. `"proposed"` is the opt-out: GC releases nothing unasked, and
+Silas is offered a finished lane at once. The disk limits do not turn this off:
+it runs with `disk_budget_gb` and `min_free_disk_gb` both 0 too.
 
 `POST /api/dispatch/release` `{job_id, confirm_kill?, base_branch?}` —
 the ordered, preserve-first sweep (ruling 18c):

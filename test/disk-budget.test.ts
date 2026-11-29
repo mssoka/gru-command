@@ -68,6 +68,7 @@ import { installGitShim, ticking } from './helpers/slow-git.js';
  *   Silas digest is held back 30 minutes only where that cleanup runs;
  * - with the budget and the floor at 0, automatic mode checks no limit and
  *   still releases finished lanes; proposed mode checks nothing;
+ * - no lane is released while a Perkins review owns its job;
  * - in proposed mode one FOR YOU card lists the steps and nothing is done
  *   until Accept, which runs exactly the listed steps (a slim only the
  *   entries listed); Decline holds from the usage when the owner declined; a
@@ -1298,6 +1299,39 @@ describe('lane housekeeping: finished lanes are released with no pressure (#427;
     expect(open(h, DISK_FULL_KIND)).toEqual([]);
   });
 
+  it('releases no lane while a Perkins review owns its job, in housekeeping or over budget (a bmad fallback gate works in the job\'s own lane), and releases it once the gate ends', async () => {
+    const h = harness();
+    const path = await laneOf(h, 'job-gate', 'working');
+    // The PR merged while the fallback gate was still running in the lane.
+    h.ledger.setJobStatus('job-gate', 'in-review');
+    h.ledger.setJobStatus('job-gate', 'merged');
+    let gateRunning = true;
+    const { disk } = service(h, { budgetGb: 30, floorGb: 10, reviewActive: (jobId) => gateRunning && jobId === 'job-gate' });
+    const owned = 'a Perkins review owns the job (a fallback gate running, a setup in progress, or a superseded round not proven stopped)';
+
+    // No pressure: housekeeping.
+    await disk.check('reconcile');
+    expect(h.releases).toBe(0);
+    expect(steps(h)).toEqual([{ step: 'release', lane: 'job-gate', job_id: 'job-gate', outcome: 'skipped', freed_bytes: 0, reason: owned }]);
+
+    // Over budget: the reclaim asks the same, and says why it freed nothing.
+    h.fixed.set(join(h.dataDir, 'ledger'), 40 * GIB);
+    h.clock += DISK_VIEW_MAX_AGE_MS;
+    await disk.check('reconcile');
+    expect(h.releases).toBe(0);
+    expect(open(h, DISK_FULL_KIND)[0]?.detail).toContain(`Skipped this time: Release lane job-gate (job lane of job job-gate, merged, in disk-app) (${owned}).`);
+    expect(existsSync(path)).toBe(true);
+    expect(h.ledger.getWorktree('job-gate')?.status).toBe('active');
+
+    // The gate ends: the next check releases the lane.
+    gateRunning = false;
+    h.clock += DISK_VIEW_MAX_AGE_MS;
+    await disk.check('reconcile');
+    expect(h.releases).toBe(1);
+    expect(existsSync(path)).toBe(false);
+    expect(h.ledger.getWorktree('job-gate')?.status).toBe('swept');
+  });
+
   it('releases at most three lanes a pass, the longest finished first, schedules a follow-up while more can be released, and sizes only the lanes it releases', async () => {
     const h = harness();
     const { disk, timers } = service(h, { budgetGb: 30, floorGb: 10 });
@@ -1993,13 +2027,22 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
     });
   }
 
-  it('disk_budget_gb = 0 and min_free_disk_gb = 0, "automatic": no limit is checked (no free-space read, no usage walk, no floor wait, no card or row), and finished jobs\' lanes are still released, at start and by the periodic check', async () => {
+  it('disk_budget_gb = 0 and min_free_disk_gb = 0, "automatic": lane housekeeping runs, at start and by the periodic check, and no limit\'s work does (no usage walk, no free-space read, no floor state or wait, no card or row, no review folder deleted, no idle lane slimmed)', async () => {
     const h = harness();
-    const old = await laneOf(h, 'job-old', 'done');
+    const old = await laneOf(h, 'job-old', 'working');
+    const round = reviewFolder(h, 'job-old');
+    h.ledger.setJobStatus('job-old', 'done');
     const later = await laneOf(h, 'job-later', 'working');
+    const idle = await laneOf(h, 'job-idle', 'delivered', Date.now() - 3 * HOUR);
     h.fixed.set(join(h.dataDir, 'ledger'), 60 * GIB);
     h.free = () => GIB;
     const { disk, floor, timers } = service(h, { budgetGb: 0, floorGb: 0 });
+    const floorStates: string[] = [];
+    const setReclaimState = floor.setReclaimState.bind(floor);
+    floor.setReclaimState = (state) => {
+      floorStates.push(state);
+      setReclaimState(state);
+    };
 
     disk.start();
     await disk.idle();
@@ -2007,9 +2050,6 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
     expect(existsSync(old)).toBe(false);
     expect(steps(h)).toMatchObject([{ step: 'release', lane: 'job-old', outcome: 'done', reason: null }]);
     expect(events(h, DISK_EVENTS.pass).map(payloadOf)).toMatchObject([{ trigger: 'housekeeping:start', usage_bytes: null, budget_bytes: 0, floor_bytes: 0, free_bytes: null }]);
-    // There is no limit to hold: GC's usage is not walked, only the released lane is sized.
-    expect([...new Set(h.walked)]).toEqual([old]);
-
     // The periodic check releases what finishes later.
     h.ledger.setJobStatus('job-later', 'done');
     expect(timers.reconcile).toBeDefined();
@@ -2017,10 +2057,17 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
     await disk.idle();
     expect(existsSync(later)).toBe(false);
 
+    // What ran: two releases. There is no limit to hold, so nothing else did.
+    expect(steps(h).map((step) => [step.step, step.lane, step.outcome])).toEqual([['release', 'job-old', 'done'], ['release', 'job-later', 'done']]);
+    // GC's usage is never walked: only the lanes being released are sized.
+    expect([...new Set(h.walked)]).toEqual([old, later]);
+    expect(h.reviewListings).toBe(0);
+    expect(reviewEntries(h, round)).toEqual(['consolidated.json', 'pass-1']);
+    expect(existsSync(join(idle, 'node_modules'))).toBe(true);
+    expect(floorStates).toEqual([]);
     expect(await floor.admitLane({ id: 'job-x', label: 'x', jobId: null })).toMatchObject({ waitedMs: 0 });
     expect(h.statfsCalls).toBe(0);
-    expect(open(h, DISK_RECLAIM_KIND)).toEqual([]);
-    expect(open(h, DISK_FULL_KIND)).toEqual([]);
+    for (const kind of [DISK_RECLAIM_KIND, DISK_FULL_KIND, DISK_FLOOR_OFF_KIND]) expect(open(h, kind), kind).toEqual([]);
   });
 
   it('disk_budget_gb = 0 and min_free_disk_gb = 0, "proposed": nothing is checked and no lane waits, and the view is still shown', async () => {

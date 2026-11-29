@@ -1027,8 +1027,9 @@ key.
   GC uses 8 GB of its 30: at a check from 10:10 on, GC saves what the lane
   holds, removes it, and deletes its branch if the branch's commits are kept
   elsewhere. It never kills a process or asks about one: a lane with a process
-  in it, a paused release or a hold is left, and Silas is offered a finished
-  lane only when cleanup has not released it after 30 minutes. With
+  in it, a paused release, a hold or a review still running is left, and Silas
+  is offered a finished lane only when cleanup has not released it after 30
+  minutes. With
   **`"proposed"`**, the opt-out, GC frees nothing unasked, and Silas is
   offered a finished lane at once; over the budget or under the floor, GC posts
   one FOR YOU card listing each step and the space it frees, and does nothing

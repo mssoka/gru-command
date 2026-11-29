@@ -42,8 +42,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   created. Over it, in `automatic` mode, GC frees space losslessly, in
  *   order, until its usage is at most {@link BUDGET_LOW_WATER} of the
  *   budget and the disks are at or above the floor: it releases the lanes
- *   of jobs that ended at least {@link RELEASE_MIN_TERMINAL_MS} ago and
- *   have settled (the existing release, as `diskBudget`: it snapshots
+ *   of jobs that ended at least {@link RELEASE_MIN_TERMINAL_MS} ago, have
+ *   settled and have no review in use (the existing release, as
+ *   `diskBudget`: it snapshots
  *   their work, asks origin only before the removal and off the event loop,
  *   within the normal fetch bound, removes off the event loop, deletes the
  *   lane's branch only where that fetch (or a local branch or tag) still
@@ -1702,8 +1703,8 @@ export class DiskService {
     if (this.now() - since < RELEASE_MIN_TERMINAL_MS) return `the job ended less than ${String(RELEASE_MIN_TERMINAL_MS / 60_000)} minutes ago`;
     const outstanding = this.opts.ledger.listChildWorkers({ jobId }).filter((child) => child.resultState === null).length;
     if (outstanding > 0) return `the job has ${String(outstanding)} child worker(s) that have not finished`;
-    const rounds = this.opts.ledger.listRounds(jobId).filter((round) => round.status === 'pending' || round.status === 'live');
-    if (rounds.length > 0) return `the job has ${String(rounds.length)} review round(s) pending or live`;
+    const reviews = this.whyReviewsBusy(jobId);
+    if (reviews !== null) return reviews;
     if (this.opts.ledger.hasUnsettledVerificationRun(jobId)) return 'a verification run of the job has not settled';
     const covering = this.opts.ledger.coveringDecision({ subject: `job:${jobId}`, signal: 'sweep-ack', basis: `status:${job.status}` });
     if (covering !== null) return `an active decision (${covering.id}) holds the job's lane release`;
@@ -1739,10 +1740,11 @@ export class DiskService {
     return ctx.reviews;
   }
 
-  /** Why a finished job's review folders are not deleted now, or null: a
-   * review round of it still pending or live (R2), or a Perkins review that
-   * owns the job (a fallback gate running, a setup in progress, a superseded
-   * round not proven stopped). */
+  /** Why a finished job's reviews are still in use, or null: a review round
+   * of it still pending or live (R2), or a Perkins review that owns the job
+   * (a fallback gate running, a setup in progress, a superseded round not
+   * proven stopped). Meanwhile GC deletes none of its review folders and
+   * releases none of its lanes: a fallback gate works in the job's own. */
   private whyReviewsBusy(jobId: string): string | null {
     const rounds = this.opts.ledger.listRounds(jobId).filter((round) => round.status === 'pending' || round.status === 'live');
     if (rounds.length > 0) return `the job has ${String(rounds.length)} review round(s) pending or live`;
