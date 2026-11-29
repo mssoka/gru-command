@@ -37,9 +37,11 @@ export interface DirectiveProgressDeps {
   readonly beforeWriterSideEffect?: () => void;
 }
 /** `absorbAmendments` (#632) is for the admitted turn's own boundaries — its
- * tool fence, its end and its completion bookkeeping: amendments accepted
- * while it runs do not refuse it (the ledger applies it only once the request
- * has its native admission). A crash continuation never sets it. */
+ * tool fence, its end and its completion bookkeeping: additive amendments
+ * accepted while it runs do not refuse it. The ledger decides whether it
+ * applies: only once the request has its native admission and while this
+ * process still holds its own `directive <request>` admission, which a crash
+ * continuation (`directive recovery <request>`) never does. */
 function check(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, absorbAmendments = false): void {
   if (deps.signal.aborted) throw new DirectiveCheckpointError('service stopping — directive recovery cancelled');
   deps.ledger.assertDirectiveAuthority(identity, { absorbAmendments });
@@ -460,8 +462,10 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
   // completion history (#632): it is a current delivery of the revision it
   // was accepted at, and a material amendment it did not carry stays pending.
   // A restart's reconcile of an earlier completion stays historical.
-  if (deps.ledger.getJob(identity.jobId)?.status === 'parked' ||
-      (deps.ledger.directiveAuthorityDrift(identity) !== 'none' && !deps.ledger.directiveAuthorityAbsorbed(identity))) {
+  const current = deps.ledger.directiveCurrentAuthority(identity.jobId);
+  const authorityChanged = current.workRevision !== identity.workRevision || current.contractSha256 !== identity.contractSha256 ||
+    current.authorityEpoch !== identity.authorityEpoch;
+  if (deps.ledger.getJob(identity.jobId)?.status === 'parked' || (authorityChanged && !deps.ledger.directiveAuthorityAbsorbed(identity))) {
     if (deps.signal.aborted) throw new DirectiveCheckpointError('service stopping — historical bookkeeping cancelled');
     checkAdmissionFences(deps, identity, undefined, undefined, undefined, true);
     const lane = deps.worktrees.listWorktrees({ jobId: identity.jobId }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');

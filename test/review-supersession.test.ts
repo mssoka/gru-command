@@ -37,7 +37,7 @@ import type { ResidentReviewRound } from '../src/runtime/registry.js';
 import type { AgentCapabilities, AgentHandle, AgentState, PromptOptions, SpawnOptions } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
-import { bindOriginalRebriefSdkOwner, withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
+import { admitNativeDirectiveFixture, bindOriginalRebriefSdkOwner, withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { resolveGitCommit } from '../src/dispatch/perkins-review/artifacts.js';
 
 /**
@@ -911,15 +911,29 @@ describe('#632 — an amendment accepted while a directive turn runs never error
     expect(digest.revisionContinuations).toEqual([
       { jobId: h.jobId, repo: 'fixture', requiredRevision: 1, deliveredRevision: 0, pendingVersions: [1] },
     ]);
+    // The one owed continuation carries the amendment and delivers its revision.
+    registry.duringTurn = null;
+    const continuation = await post(port, '/api/silas/directive', {
+      job_id: h.jobId, directive: 'Implement contract revision 1.', request_id: 'absorb-continuation-1', blocker_fingerprint: 'contract-revision:1',
+    });
+    expect(continuation.status, JSON.stringify(continuation.json)).toBe(202);
+    expect(continuation.json).toMatchObject({ work_revision: 1 });
+    expect(await settledDirective(h.ledger, 'absorb-continuation-1')).toBe('settled');
+    expect(registry.prompts.at(-1)!.split('ADDED: also pin the stderr half.')).toHaveLength(2);
+    expect(h.ledger.latestJobEvent(h.jobId, 'job.delivered')?.payload).toMatchObject({ request_id: 'absorb-continuation-1', work_revision: 1 });
+    expect(h.ledger.workRevisionState(h.jobId)).toEqual({ required: 1, delivered: 1 });
+    const after = await computeSilasDigest({
+      ledger: h.ledger, blockersForRound: async () => ({ blockers: [], note: null }), config: DEFAULT_SILAS_CONFIG, trigger: 'sweep',
+    });
+    expect(after.revisionContinuations).toEqual([]);
   });
 
-  it('a change that is not an amendment still refuses the admitted turn at its tool boundary', async () => {
+  it('a control change that is not an amendment (a blocked status) still refuses the admitted turn at its tool boundary', async () => {
     const h = await plainLane('job-absorb-stop');
     deliver(h.ledger, h.jobId);
     const { port, registry } = await serve(h);
     const refusals: string[] = [];
     registry.duringTurn = async (options) => {
-      amend(h.ledger, h.jobId, 'material', 'ADDED: one more requirement.');
       h.ledger.setJobStatus(h.jobId, 'blocked');
       try { options!.directive!.beforeAdmission(); } catch (error) { refusals.push(String(error)); }
     };
@@ -927,6 +941,86 @@ describe('#632 — an amendment accepted while a directive turn runs never error
     expect(sent.status).toBe(202);
     await unreconciledDirective(h.ledger, 'absorb-stop-1', 'directive authority is terminal, held or superseded');
     expect(refusals).toEqual([expect.stringContaining('directive authority is terminal, held or superseded')]);
+  });
+});
+
+describe('#632 — which turns absorb an amendment (ledger)', () => {
+  it('only a running, natively admitted turn absorbs purely additive amendments that amend its own contract', () => {
+    const { ledger } = bootLedger();
+    const nativeDir = temp('gru-absorb-native-');
+    const admitted = (jobId: string, deliverable?: 'review') => {
+      ledger.addJob({ id: jobId, repo: 'r', title: 't', briefing: BRIEFING, ...(deliverable === undefined ? {} : { deliverable }) });
+      ledger.setJobStatus(jobId, 'working');
+      ledger.beginDirectiveIntent({ jobId, directive: 'Implement.', holder: 'gru', requestId: `${jobId}-req` });
+      admitNativeDirectiveFixture(ledger, `${jobId}-req`, `${jobId}-minion`, join(nativeDir, `${jobId}.jsonl`));
+      return ledger.directiveTurnIdentity(`${jobId}-req`);
+    };
+    const HELD = /directive authority is terminal, held or superseded/;
+    const strict = (identity: ReturnType<LedgerApi['directiveTurnIdentity']>) => () => ledger.assertDirectiveAuthority(identity, { absorbAmendments: true });
+    // No change: nothing to absorb, and the strict rule passes.
+    const quiet = admitted('job-quiet');
+    expect(ledger.directiveAuthorityDrift(quiet)).toBe('none');
+    expect(() => ledger.assertDirectiveAuthority(quiet)).not.toThrow();
+    // Running (its own admission held), additive amendments: absorbed — but only for a caller that opts in.
+    const running = admitted('job-running');
+    const release = ledger.beginJobAdmission('job-running', 'directive job-running-req');
+    amend(ledger, 'job-running', 'material', 'ADDED: pin the stderr half.');
+    amend(ledger, 'job-running', 'administrative', 'Clarified wording.');
+    expect(ledger.directiveAuthorityDrift(running)).toBe('amendments-only');
+    expect(ledger.directiveAuthorityAbsorbed(running)).toBe(true);
+    expect(strict(running)).not.toThrow();
+    expect(() => ledger.assertDirectiveAuthority(running)).toThrow(HELD);
+    // The same turn once its admission is released (a restart's reconcile, a crash continuation): strict.
+    release();
+    expect(ledger.directiveAuthorityAbsorbed(running)).toBe(false);
+    expect(strict(running)).toThrow(HELD);
+    // Not yet natively admitted: an amendment still refuses a turn that would deliver a superseded revision.
+    ledger.addJob({ id: 'job-unstarted', repo: 'r', title: 't', briefing: BRIEFING });
+    ledger.setJobStatus('job-unstarted', 'working');
+    ledger.beginDirectiveIntent({ jobId: 'job-unstarted', directive: 'Implement.', holder: 'gru', requestId: 'job-unstarted-req' });
+    const unstarted = ledger.directiveTurnIdentity('job-unstarted-req');
+    const releaseUnstarted = ledger.beginJobAdmission('job-unstarted', 'directive job-unstarted-req');
+    amend(ledger, 'job-unstarted', 'material', 'ADDED: one more.');
+    expect(ledger.directiveAuthorityAbsorbed(unstarted)).toBe(false);
+    expect(strict(unstarted)).toThrow(HELD);
+    releaseUnstarted();
+    // A retraction or replacement is never absorbed: the turn could finish work the contract no longer asks for.
+    ledger.addJob({ id: 'job-retract', repo: 'r', title: 't', briefing: BRIEFING });
+    ledger.setJobStatus('job-retract', 'working');
+    const earlier = amend(ledger, 'job-retract', 'material', 'Build the widget.');
+    ledger.beginDirectiveIntent({ jobId: 'job-retract', directive: 'Implement.', holder: 'gru', requestId: 'job-retract-req' });
+    admitNativeDirectiveFixture(ledger, 'job-retract-req', 'job-retract-minion', join(nativeDir, 'job-retract.jsonl'));
+    const retract = ledger.directiveTurnIdentity('job-retract-req');
+    const releaseRetract = ledger.beginJobAdmission('job-retract', 'directive job-retract-req');
+    accepted(ledger.addJobAmendment({ jobId: 'job-retract', body: 'Do not build the widget.', supersedes: [`amendment:${earlier.id}`],
+      approval: { by: 'gru', reference: 'j-632 retract' }, expectedContractSha256: ledger.effectiveContract('job-retract')!.contractSha256, effect: 'administrative' }));
+    expect(ledger.directiveAuthorityDrift(retract)).toBe('amendments-only');
+    expect(ledger.directiveAuthorityAbsorbed(retract)).toBe(false);
+    expect(strict(retract)).toThrow(HELD);
+    releaseRetract();
+    // A briefing rewrite before the amendment is a contract change no amendment explains: strict.
+    const rewritten = admitted('job-rewritten');
+    const releaseRewritten = ledger.beginJobAdmission('job-rewritten', 'directive job-rewritten-req');
+    ledger.setJobBriefing('job-rewritten', `${BRIEFING}\nAcceptance 2: a rewritten line.`);
+    amend(ledger, 'job-rewritten', 'material', 'ADDED: one more.');
+    expect(ledger.directiveAuthorityAbsorbed(rewritten)).toBe(false);
+    expect(strict(rewritten)).toThrow(/superseded/);
+    releaseRewritten();
+    // A report lane hands its report back at once: it never absorbs.
+    const report = admitted('job-report', 'review');
+    const releaseReport = ledger.beginJobAdmission('job-report', 'directive job-report-req');
+    amend(ledger, 'job-report', 'material', 'ADDED: one more.');
+    expect(ledger.directiveAuthorityAbsorbed(report)).toBe(false);
+    expect(strict(report)).toThrow(HELD);
+    releaseReport();
+    // An amendment plus any other control change is `changed`: strict.
+    const mixed = admitted('job-mixed');
+    const releaseMixed = ledger.beginJobAdmission('job-mixed', 'directive job-mixed-req');
+    amend(ledger, 'job-mixed', 'material', 'ADDED: one more.');
+    ledger.setJobStatus('job-mixed', 'blocked');
+    expect(ledger.directiveAuthorityDrift(mixed)).toBe('changed');
+    expect(strict(mixed)).toThrow(HELD);
+    releaseMixed();
   });
 });
 
