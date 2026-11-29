@@ -707,8 +707,10 @@ verification budget.
   step are always one message away. The guard never rewrites the command string, never submits a run
   itself and never infers coverage; ordinary reads, Git operations and the
   capture helper run normally, unless a declared scope names one of them as a
-  producer through `npx`. A job scope that would do so is refused when it is
-  registered (#665); a manifest's own scopes are not checked for it. It is a bounded refusal for the known
+  producer through `npx`. A job scope that would do so for Git, the helper's
+  interpreter, a shell or a short list of read tools is refused when it is
+  registered (#665), best effort; a manifest's own scopes are not checked for
+  it. A command nested deeper than the reader descends is refused. It is a bounded refusal for the known
   conventional producer forms, NOT a general-purpose shell sandbox — opaque
   scripts, interpreters and adversarial evasion are out of scope.
 

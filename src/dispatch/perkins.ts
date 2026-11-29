@@ -85,7 +85,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import { admissionPreflight, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, ReviewAdmissionError, type AdmissionMissingInput } from './perkins-review/admission.js';
 import { prBodyCountExceedsRollup, rollupFromCiRecord } from '../review-inputs/pr-evidence.js';
-import { JOB_VERIFY_SCOPES_OMITTED_NOTICE, renderJobVerifyScopes } from '../verify/job-scopes.js';
+import { JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES, JOB_VERIFY_SCOPES_OMITTED_NOTICE, renderJobVerifyScopes } from '../verify/job-scopes.js';
 import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
@@ -5997,9 +5997,12 @@ export class WaveRunner {
         // #665: the job's registered verify scopes are not in the diff. They
         // freeze with the round, in both spec modes, and the lead and the
         // non-blind lenses read them as a host section (the blind lens never).
-        jobScopes: ((): { block: string; omittedNotice: string } | null => {
-          const block = renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(job.id, targetSha));
-          return block === null ? null : { block, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE };
+        jobScopes: ((): { render: (maxBytes: number) => string | null; omittedNotice: string } | null => {
+          const view = this.opts.ledger.jobVerifyScopesView(job.id, targetSha);
+          return view.current.length === 0 ? null : {
+            render: (maxBytes) => renderJobVerifyScopes(view, Math.min(maxBytes, JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES)),
+            omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE,
+          };
         })(),
         ...(input.force === true
           ? { branchIdle: { forced: true as const, targetBranch: idle.targetBranch, blockers: idle.blockers } }

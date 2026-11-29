@@ -121,7 +121,7 @@ function wholeHarness(
     ...(options?.noSpec === true
       ? { noSpec: true }
       : { spec: options?.spec ?? 'return 43' }),
-    ...(options?.jobScopes !== undefined ? { jobScopes: { block: options.jobScopes, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE } } : {}),
+    ...(options?.jobScopes !== undefined ? { jobScopes: { render: () => options.jobScopes ?? null, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE } } : {}),
   });
   const fake = fakeWholeSpawner(temp('perkins-whole-sessions-'), brain);
   const engine = new PerkinsWholeReview({
@@ -206,18 +206,21 @@ const recoveryIdentity = {
 };
 
 describe('#665 job verify scopes in the frozen manifest', () => {
-  it('stand in as the omission notice, then as nothing, rather than push the manifest past its bound', () => {
+  it('are rendered to the room the manifest leaves; the fixed notice stands in when nothing else fits, and no room even for it refuses the freeze', () => {
     const { repo, target } = makeReviewRepo('job-scopes-manifest-bound');
     repos.push(repo);
     const root = temp('job-scopes-manifest-bound-');
-    const freeze = (roundId: string, block: string, notice = JOB_VERIFY_SCOPES_OMITTED_NOTICE) => freezeReviewInputs({
+    const budgets: number[] = [];
+    const freeze = (roundId: string, render: (maxBytes: number) => string | null, notice = JOB_VERIFY_SCOPES_OMITTED_NOTICE) => freezeReviewInputs({
       roundId, repoPath: repo.path, artifactRoot: root, baseRef: 'main', targetRef: target, spec: 'review',
-      jobScopes: { block, omittedNotice: notice },
+      jobScopes: { render: (maxBytes) => { budgets.push(maxBytes); return render(maxBytes); }, omittedNotice: notice },
     });
-    expect(freeze('fits', JOB_SCOPES_FIXTURE).manifest.reviewEvidence?.jobScopes).toBe(JOB_SCOPES_FIXTURE);
+    expect(freeze('fits', () => JOB_SCOPES_FIXTURE).manifest.reviewEvidence?.jobScopes).toBe(JOB_SCOPES_FIXTURE);
+    expect(budgets[0]).toBeGreaterThan(0);
+    expect(budgets[0]).toBeLessThan(FROZEN_MANIFEST_MAX_BYTES);
     const huge = `${JOB_SCOPES_FIXTURE}\n${'x'.repeat(FROZEN_MANIFEST_MAX_BYTES)}`;
-    expect(freeze('notice', huge).manifest.reviewEvidence?.jobScopes).toBe(JOB_VERIFY_SCOPES_OMITTED_NOTICE);
-    expect(freeze('nothing', huge, huge).manifest.reviewEvidence).toBeUndefined();
+    expect(freeze('notice', () => huge).manifest.reviewEvidence?.jobScopes).toBe(JOB_VERIFY_SCOPES_OMITTED_NOTICE);
+    expect(() => freeze('nothing', () => huge, huge)).toThrow(/leaves no room for the job verify scopes notice/u);
   });
 
   it('a manifest frozen before job scopes (no jobScopes record) still loads, verifies its hashes and resumes; a change of scopes is a changed input', () => {
@@ -226,7 +229,7 @@ describe('#665 job verify scopes in the frozen manifest', () => {
     const root = temp('job-scopes-old-manifest-');
     const freeze = (roundId: string, jobScopes?: string) => freezeReviewInputs({
       roundId, repoPath: repo.path, artifactRoot: root, baseRef: 'main', targetRef: target, spec: 'review', recoveryIdentity,
-      ...(jobScopes === undefined ? {} : { jobScopes: { block: jobScopes, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE } }),
+      ...(jobScopes === undefined ? {} : { jobScopes: { render: () => jobScopes, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE } }),
     });
     // A pre-#665 manifest: no reviewEvidence record at all, pinned by its bytes.
     const prior = freeze('prior-before-665');

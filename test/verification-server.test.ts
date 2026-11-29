@@ -2303,7 +2303,8 @@ describe('POST /api/verify — a job\'s own registered scopes (#665)', () => {
     expect(outcomeOf(completedFrame(result.frames))).toMatchObject({ ok: true, command: 'node verify.mjs pass', scope: 'mine' });
     const lifecycle = h.ledger.listJobEventsByKinds(h.jobId, ['verification.requested', 'verification.started', 'verification.completed']);
     expect(new Set(lifecycle.map((event) => event.kind))).toEqual(new Set(['verification.requested', 'verification.started', 'verification.completed']));
-    for (const event of lifecycle) expect(event.payload).toMatchObject({ scope: 'mine', command: 'node verify.mjs pass' });
+    // Every record of the run carries the job-scope revision it ran (#665).
+    for (const event of lifecycle) expect(event.payload).toMatchObject({ scope: 'mine', command: 'node verify.mjs pass', job_scope_revision: 1 });
     expect(h.repo.git(['-C', h.lanePath, 'status', '--porcelain'])).toBe('');
     await h.close();
   });
@@ -2325,6 +2326,10 @@ describe('POST /api/verify — a job\'s own registered scopes (#665)', () => {
     await declare(h, h.jobId, 'mine', 'node verify.mjs pass');
     expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'failing' })).frames))).toMatchObject({ ok: false, command: 'node verify.mjs fail' });
     expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'mine' })).frames))).toMatchObject({ ok: true, command: 'node verify.mjs pass' });
+    // A manifest scope's run records no job-scope revision; the job scope's does.
+    const completed = h.ledger.listJobEventsByKinds(h.jobId, ['verification.completed']).map((event) => event.payload as Record<string, unknown>);
+    expect(completed.find((payload) => payload['scope'] === 'failing')).not.toHaveProperty('job_scope_revision');
+    expect(completed.find((payload) => payload['scope'] === 'mine')).toMatchObject({ job_scope_revision: 1 });
     await h.close();
   });
 
@@ -2356,8 +2361,10 @@ describe('POST /api/verify — a job\'s own registered scopes (#665)', () => {
       const secondOutcome = outcomeOf(completedFrame(secondResult.frames));
       expect(secondOutcome).toMatchObject({ ok: true, command: 'node verify.mjs pass' });
       expect(secondOutcome['runId']).not.toBe(firstOutcome['runId']);
-      const completed = h.ledger.listJobEventsByKinds(h.jobId, ['verification.completed']).map((event) => (event.payload as { command: string }).command);
-      expect(completed.sort()).toEqual(['node hold.mjs', 'node verify.mjs pass']);
+      const completed = h.ledger.listJobEventsByKinds(h.jobId, ['verification.completed'])
+        .map((event) => { const payload = event.payload as { command: string; job_scope_revision?: number }; return [payload.command, payload.job_scope_revision]; });
+      // Each run keeps the revision it was admitted with, recorded when it was requested.
+      expect(completed.sort()).toEqual([['node hold.mjs', 1], ['node verify.mjs pass', 2]]);
       // Replaying the finished first identity now resolves the new command: a different submission, refused by name.
       const replay = await call(h.port, { job_id: h.jobId, scope: 'proof', request_id: 'req-665-first' });
       expect(replay.frames.at(-1)).toMatchObject({ type: 'error', code: 'request_id_conflict' });

@@ -304,7 +304,10 @@ type Frame = '(' | '{' | 'if' | 'loop' | 'case';
  * enough to know each command's nesting and whether it is a condition. It
  * never throws: an unbalanced script reads as far as it can.
  */
-function readCommands(text: string, substitution = false, baseDepth = 0, baseLoops: readonly number[] = []): Command[] {
+/** How many substitution levels the lint's reader descends into. */
+const SUBSTITUTION_NESTING_MAX = 32;
+
+function readCommands(text: string, substitution = false, baseDepth = 0, baseLoops: readonly number[] = [], substitutionNesting = 0): Command[] {
   const commands: Command[] = [];
   const frames: { readonly kind: Frame; readonly loop: number | null }[] = [];
   let loopCounter = baseLoops.length === 0 ? 0 : Math.max(...baseLoops) + 1;
@@ -324,7 +327,11 @@ function readCommands(text: string, substitution = false, baseDepth = 0, baseLoo
       pending = [];
       return;
     }
-    for (const body of pending) commands.push(...readCommands(body, true, depth() + 1, loops()));
+    // A substitution body is read only to a bounded depth (#665): the reader
+    // recurses once per level, and the lint only advises, so it stops there.
+    if (substitutionNesting < SUBSTITUTION_NESTING_MAX) {
+      for (const body of pending) commands.push(...readCommands(body, true, depth() + 1, loops(), substitutionNesting + 1));
+    }
     pending = [];
     if (words.length === 0) return;
     const assignments: { name: string; value: string }[] = [];

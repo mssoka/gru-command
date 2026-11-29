@@ -260,23 +260,37 @@ block, and no `github.*` event is ever synthesized for a merge request.
 A job's own verify scopes live in the ledger, not in
 `.gru-command/worktree.toml`, so they are not in the diff a reviewer reads
 ([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). The host hands them to
-the job's reviewers as a `HOST-RECORDED JOB VERIFY SCOPES` block. For each
-registered scope it shows:
+the job's non-blind reviewers as a `HOST-RECORDED JOB VERIFY SCOPES` block.
 
-- the current revision: its name, the time it was declared, its command and
-  the scope lint as the service ran it (findings, and the checks not run);
-- every run of that scope on the head under review, with its result and the
-  revision whose command it ran;
-- each earlier revision such a run used, with its command;
+Every registered scope gets a summary line first:
+
+- its name and current revision;
+- its completed runs on the head under review, counted per revision: clean
+  passes, failures, and runs on a dirty tracked tree, which are no evidence
+  either way. The revision is the one each run recorded when its request
+  resolved it, never matched afterwards. The counts come from one grouped read
+  of all such runs, not a window of the newest;
+- the last result, with its revision and run id;
 - a `RE-DECLARED AFTER A FAILING RUN ON THIS HEAD` line when a revision failed
-  on that head and a later revision replaced its command, so a passing run of a
-  weaker command cannot pass unnoticed. The gate rule is unchanged.
+  on that head and a later revision replaced its command, so a passing run of
+  a weaker command cannot pass unnoticed.
 
-Every command is one line-safe JSON literal with its length and SHA-256. A
-command past 6,000 characters shows its first 4,000 and its last 2,000, so its
-end (an `|| true`, say) is never what is cut. The block lists scopes by name up
-to 64 KiB and counts the rest. A job that registered no scope gets no block, so
+Then, as room allows, each scope's detail follows: its current command, the
+lint's counts per check and the checks not run, and the command of each earlier
+revision that ran on the head. A scope whose detail does not fit is skipped and
+counted; it never hides the others. Every command is one line-safe JSON literal
+with its length and SHA-256. A command past 6,000 characters shows its first
+4,000 and its last 2,000, so its end (an `|| true`, say) is never what is cut.
+The block is at most 64 KiB, and the fixed short omission notice stands in when
+even the summaries do not fit. A job that registered no scope gets no block, so
 it reviews exactly as before.
+
+**What changes for reviewers: the gate is unchanged.** The newest clean run of
+any scope discharges the job's corrective verification debt and is the round's
+bound run. Before job scopes, such a run could only come from a command
+committed in the head's manifest, so it was in the diff. Now a registered
+`true` does it with no tracked change, and what shows it is the host-recorded
+verification block (the command the run executed) and this block.
 
 Where it goes:
 
@@ -287,10 +301,10 @@ Where it goes:
   sections, after the complete frozen diff, so it cannot push the diff, the CI
   record or the verification record out of a prompt. The spec context does not
   carry it: a supplied spec freezes exactly its evidence blocks, and a no-spec
-  round's spec context stays exactly the no-spec marker. A block that would
-  push the manifest past its bound becomes a short omission notice, and if even
-  that does not fit the round freezes without it. The scopes are context, not a
-  verification result, so they never refuse a freeze. A change of the block
+  round's spec context stays exactly the no-spec marker. The block is rendered
+  to the room the rest of the manifest leaves; the fixed omission notice stands
+  in when nothing else fits, and a manifest with no room even for that notice
+  is refused rather than frozen with neither. A change of the block
   between rounds is a changed frozen input, so a resumed round reuses no
   specialist work across it. A manifest frozen before job scopes existed has no
   such record and loads, verifies and resumes as before.
@@ -298,6 +312,8 @@ Where it goes:
 - **A non-blind review job the minion commissions** (`deliverable: "review"`
   with a `parent_job_id`): in its briefing, and again for a fresh session of
   that reviewer. It shows the parent job's scopes and runs on the reviewed head.
+  A review job with no parent job has no job whose scopes it could show, and
+  gets none.
 
 **Blind lenses do not see a job's verify scopes.** Perkins' blind lens reads
 only the diff and the changed-file list, and a blind commissioned reviewer's

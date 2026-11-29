@@ -15,6 +15,7 @@ import {
   checkJobVerifyScopeCommand,
   checkJobVerifyScopeName,
   commandSha256,
+  JOB_VERIFY_SCOPE_COMMAND_BYTES_MAX,
   JOB_VERIFY_SCOPE_DECLARATIONS_MAX,
   JOB_VERIFY_SCOPE_EVENT,
   JOB_VERIFY_SCOPE_REVISIONS_MAX,
@@ -22,7 +23,7 @@ import {
   JobVerifyScopeRefusal,
   jobVerifyScopeLintJson,
   parseJobVerifyScopeLint,
-  type JobScopeRun,
+  type JobScopeRunSummary,
   type JobVerifyScope,
   type JobVerifyScopeLint,
   type JobVerifyScopesView,
@@ -1830,54 +1831,72 @@ export class LedgerApi {
       .all(jobId) as Row[]).map(jobVerifyScopeFromRow);
   }
 
-  /** #665: the revisions of a job's scopes whose command has one of these
-   * SHA-256 digests (the ones a review's runs used), oldest first. */
-  jobVerifyScopeRevisionsBySha(jobId: string, digests: readonly string[]): readonly JobVerifyScope[] {
-    const wanted = [...new Set(digests)].slice(0, 256);
-    if (wanted.length === 0) return [];
-    return (this.db
-      .prepare(`SELECT ${JOB_VERIFY_SCOPE_COLUMNS} FROM job_verify_scopes WHERE job_id = ? AND command_sha256 IN (${wanted.map(() => '?').join(', ')})
-                ORDER BY scope, revision`)
-      .all(jobId, ...wanted) as Row[]).map(jobVerifyScopeFromRow);
+  /** #665: the named revisions of a job's scopes (the ones a review's runs
+   * used), read by their primary key. */
+  jobVerifyScopeRevisions(jobId: string, keys: readonly { readonly scope: string; readonly revision: number }[]): readonly JobVerifyScope[] {
+    const statement = this.db.prepare(`SELECT ${JOB_VERIFY_SCOPE_COLUMNS} FROM job_verify_scopes WHERE job_id = ? AND scope = ? AND revision = ?`);
+    return keys.slice(0, 1_024).flatMap(({ scope, revision }) => {
+      const row = statement.get(jobId, scope, revision) as Row | undefined;
+      return row === undefined ? [] : [jobVerifyScopeFromRow(row)];
+    });
   }
 
-  /** #665: the completed verification runs of the named scopes of one job on
-   * one head, oldest first, as a review block reads them: SQLite picks the
-   * few fields out of each event, so no payload (output tail included) is
-   * copied into the process. At most 200. */
-  jobScopeRunsAt(jobId: string, sha: string, scopes: readonly string[]): readonly JobScopeRun[] {
+  /** #665: the completed runs of the named scopes of one job on one head,
+   * counted per scope and recorded revision (clean passes, failures, runs on
+   * a dirty tree) with the newest run of each group: one grouped query over
+   * every such run, never a window of rows, and SQLite picks the fields out of
+   * each event, so no payload is copied into the process. */
+  jobScopeRunSummaries(jobId: string, sha: string, scopes: readonly string[]): readonly JobScopeRunSummary[] {
     const names = [...new Set(scopes)];
     if (names.length === 0) return [];
-    const rows = this.db
-      .prepare(`SELECT ts, json_extract(payload, '$.run_id') AS run_id, json_extract(payload, '$.scope') AS scope,
-                  json_extract(payload, '$.command') AS command, json_extract(payload, '$.ok') AS ok,
-                  json_extract(payload, '$.exit_code') AS exit_code, json_extract(payload, '$.timed_out') AS timed_out,
-                  json_extract(payload, '$.signal') AS signal
-                FROM events WHERE job_id = ? AND kind = ? AND json_extract(payload, '$.sha') = ?
-                  AND json_extract(payload, '$.scope') IN (${names.map(() => '?').join(', ')})
-                ORDER BY seq LIMIT 200`)
+    const field = (name: string): string => `json_extract(payload, '$.${name}')`;
+    const dirty = `${field('tracked_dirty')} = 1`;
+    const pass = `${field('ok')} = 1 AND ${field('timed_out')} IS NOT 1`;
+    const groups = this.db
+      .prepare(`SELECT ${field('scope')} AS scope, ${field('job_scope_revision')} AS revision,
+                  SUM(CASE WHEN ${dirty} THEN 0 WHEN ${pass} THEN 1 ELSE 0 END) AS clean_passes,
+                  SUM(CASE WHEN ${dirty} THEN 0 WHEN ${pass} THEN 0 ELSE 1 END) AS failures,
+                  SUM(CASE WHEN ${dirty} THEN 1 ELSE 0 END) AS dirty,
+                  MAX(seq) AS last_seq
+                FROM events WHERE job_id = ? AND kind = ? AND ${field('sha')} = ?
+                  AND ${field('scope')} IN (${names.map(() => '?').join(', ')})
+                GROUP BY ${field('scope')}, ${field('job_scope_revision')}`)
       .all(jobId, VERIFICATION_KIND, sha, ...names) as Row[];
-    return rows.flatMap((row) => typeof row.command !== 'string' || typeof row.scope !== 'string' ? [] : [{
-      runId: typeof row.run_id === 'string' ? row.run_id : 'unknown',
-      at: str(row.ts),
-      scope: row.scope,
-      commandSha256: commandSha256(row.command),
-      ok: Number(row.ok) === 1,
-      exitCode: typeof row.exit_code === 'number' ? row.exit_code : row.exit_code === null ? null : Number(row.exit_code),
-      timedOut: Number(row.timed_out) === 1,
-      signal: typeof row.signal === 'string' ? row.signal : null,
-    }]);
+    const last = this.db.prepare(`SELECT ts, ${field('run_id')} AS run_id, ${field('ok')} AS ok, ${field('exit_code')} AS exit_code,
+        ${field('timed_out')} AS timed_out, ${field('signal')} AS signal, ${field('tracked_dirty')} AS tracked_dirty
+      FROM events WHERE seq = ?`);
+    return groups.flatMap((group) => {
+      const row = last.get(Number(group.last_seq)) as Row | undefined;
+      if (row === undefined || typeof group.scope !== 'string') return [];
+      return [{
+        scope: group.scope,
+        revision: typeof group.revision === 'number' && Number.isSafeInteger(group.revision) ? group.revision : null,
+        cleanPasses: Number(group.clean_passes),
+        failures: Number(group.failures),
+        dirty: Number(group.dirty),
+        last: {
+          runId: typeof row.run_id === 'string' ? row.run_id : 'unknown',
+          at: str(row.ts),
+          ok: Number(row.ok) === 1,
+          exitCode: typeof row.exit_code === 'number' ? row.exit_code : null,
+          timedOut: Number(row.timed_out) === 1,
+          signal: typeof row.signal === 'string' ? row.signal : null,
+          dirty: Number(row.tracked_dirty) === 1,
+        },
+      }];
+    });
   }
 
-  /** #665: what a review block of one job reads (current scopes, the
-   * revisions the runs on `headSha` used, and those runs). */
+  /** #665: what a review block of one job reads (current scopes, the runs on
+   * `headSha` counted per revision, and the earlier revisions they ran). */
   jobVerifyScopesView(jobId: string, headSha: string | null): JobVerifyScopesView {
     const current = this.listJobVerifyScopes(jobId);
     if (current.length === 0 || headSha === null) return { jobId, headSha, current, revisions: [], runs: [] };
-    const runs = this.jobScopeRunsAt(jobId, headSha, current.map(({ scope }) => scope));
-    const revisions = this.jobVerifyScopeRevisionsBySha(jobId, runs.map((run) => run.commandSha256))
-      .filter((revision) => current.find((scope) => scope.scope === revision.scope)?.revision !== revision.revision);
-    return { jobId, headSha, current, revisions, runs };
+    const runs = this.jobScopeRunSummaries(jobId, headSha, current.map(({ scope }) => scope));
+    const currentRevision = new Map(current.map((scope) => [scope.scope, scope.revision]));
+    const earlier = runs.flatMap((run) => run.revision !== null && run.revision !== currentRevision.get(run.scope)
+      ? [{ scope: run.scope, revision: run.revision }] : []);
+    return { jobId, headSha, current, revisions: this.jobVerifyScopeRevisions(jobId, earlier), runs };
   }
 
   /**
@@ -1916,8 +1935,9 @@ export class LedgerApi {
           `verify scope "${input.scope}" of job "${input.jobId}" already has ${String(JOB_VERIFY_SCOPE_REVISIONS_MAX)} revisions, the most one ` +
           'name may have; register the new command under another name');
       }
-      const declarations = Number((this.db.prepare('SELECT COUNT(*) AS n FROM job_verify_scopes WHERE job_id = ?').get(input.jobId) as Row).n);
-      if (declarations >= JOB_VERIFY_SCOPE_DECLARATIONS_MAX) {
+      const held = this.db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(command_bytes), 0) AS bytes FROM job_verify_scopes WHERE job_id = ?')
+        .get(input.jobId) as Row;
+      if (Number(held.n) >= JOB_VERIFY_SCOPE_DECLARATIONS_MAX) {
         throw new JobVerifyScopeRefusal(409, 'too_many_declarations',
           `job "${input.jobId}" already made ${String(JOB_VERIFY_SCOPE_DECLARATIONS_MAX)} verify scope declarations, the most one job may ` +
           'make; request the scopes it has');
@@ -1926,14 +1946,20 @@ export class LedgerApi {
       const revision = (previous?.revision ?? 0) + 1;
       const digest = commandSha256(command);
       const bytes = Buffer.byteLength(command, 'utf8');
+      if (Number(held.bytes) + bytes > JOB_VERIFY_SCOPE_COMMAND_BYTES_MAX) {
+        throw new JobVerifyScopeRefusal(409, 'too_many_command_bytes',
+          `job "${input.jobId}" holds ${String(held.bytes)} bytes of verify scope commands across its scopes and revisions; this one ` +
+          `(${String(bytes)} bytes) would pass the ${String(JOB_VERIFY_SCOPE_COMMAND_BYTES_MAX)}-byte limit. Put long steps in a script ` +
+          'the scope runs, or request the scopes the job has');
+      }
       const lint = JSON.stringify(jobVerifyScopeLintJson(input.lint));
       this.db
         .prepare(`INSERT INTO job_verify_scopes (job_id, scope, revision, declared_at, command_sha256, command_bytes, lint, command)
                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(input.jobId, input.scope, revision, declaredAt, digest, bytes, lint, command);
       // The history, small: the digest and length of the command and of the
-      // one it replaced, never their text (the rows hold that), so a job's
-      // newest events stay its real work.
+      // one it replaced and the lint's counts, never command text (the rows
+      // hold that), so a job's newest events stay its real work.
       this.appendEvent({
         kind: JOB_VERIFY_SCOPE_EVENT,
         jobId: input.jobId,

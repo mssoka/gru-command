@@ -7,7 +7,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { WorktreePort } from '../dispatch/worktree-port.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { RecordNotFound } from '../ledger/api.js';
-import { loadWorktreeManifest, MANIFEST_PATH, RESERVED_CAPTURE_SCOPE, RESERVED_VERIFY_SCOPE } from '../worktrees/manifest.js';
+import { loadWorktreeManifest, MANIFEST_PATH, RESERVED_CAPTURE_SCOPE, RESERVED_VERIFY_SCOPE, VERIFY_SCOPE_NAME } from '../worktrees/manifest.js';
 import {
   checkJobMayDeclare,
   checkJobVerifyScopeCommand,
@@ -16,6 +16,9 @@ import {
   JobVerifyScopeRefusal,
   MANIFEST_DEFAULT_SCOPE,
   jobVerifyScopeJson,
+  jobVerifyScopeLintJson,
+  answeredLintJson,
+  isRegistrableScopeName,
   jobScopeHistoryRepo,
   lintJobVerifyScope,
 } from './job-scopes.js';
@@ -269,6 +272,12 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
   /** Requests per job from their arrival until their run settles: the
    * scheduler knows a run only once it is submitted (#427). */
   const requestsByJob = new Map<string, number>();
+  /** #665: the job-scope revision of each run in flight, by run id. */
+  const scopeRevisionByRun = new Map<string, number>();
+  /** #665: the job scope a request resolved, set only while it is handed to
+   * the scheduler, which records the run's `verification.requested` within
+   * that same call. */
+  let resolvingScope: { readonly jobId: string; readonly scope: string; readonly revision: number } | null = null;
 
   const scheduler =
     options.scheduler ??
@@ -301,6 +310,18 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         }
         if (event.kind === 'verification.no-start' && ledger.hasJobEventWithPayloadValues(event.jobId, ['verification.no-start'],
           [{ key: 'run_id', value: String(event.payload['run_id']) }], 0)) return;
+        // #665: every record of a run of a job's own scope carries the
+        // revision it ran, taken when the request resolved it, so a review
+        // never matches runs to revisions after the fact.
+        const runId = typeof event.payload['run_id'] === 'string' ? event.payload['run_id'] : null;
+        if (event.kind === 'verification.requested' && runId !== null && resolvingScope !== null &&
+          resolvingScope.jobId === event.jobId && resolvingScope.scope === event.payload['scope']) {
+          scopeRevisionByRun.set(runId, resolvingScope.revision);
+        }
+        const revision = runId === null ? undefined : scopeRevisionByRun.get(runId);
+        if (revision !== undefined && (event.kind === 'verification.completed' || event.kind === 'verification.cancelled')) {
+          scopeRevisionByRun.delete(runId as string);
+        }
         // The scheduler hands the event over with its command lines masked once
         // (#534), at its record boundary: the ledger never holds a credential in a
         // command line it records. They are not masked again here, because masking
@@ -309,7 +330,7 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         ledger.appendCustomEvent({
           kind: event.kind,
           jobId: event.jobId,
-          payload: event.payload,
+          payload: revision === undefined ? event.payload : { ...event.payload, job_scope_revision: revision },
         });
         if (event.kind === 'verification.reconciled' && event.payload['state'] === 'completed') {
           const status = scheduler.attemptStatus({ requestId: String(event.payload['request_id']) });
@@ -436,6 +457,13 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       });
       return;
     }
+    if (!VERIFY_SCOPE_NAME.test(scope)) {
+      json(res, 400, {
+        error: 'bad_scope_name',
+        detail: `verify scope ${JSON.stringify(scope.slice(0, 64))} is not a scope name: a lowercase identifier (a-z, 0-9, _ and -, at most 32 characters)`,
+      });
+      return;
+    }
     const requestId = optStrField(body, 'request_id');
     if (requestId !== undefined && !isValidVerificationRequestId(requestId)) {
       json(res, 400, {
@@ -509,8 +537,10 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         detail:
           `verify scope "${scope}" is declared neither by ${MANIFEST_PATH} (declared scopes: ` +
           `${manifestScopes.length === 0 ? 'none' : manifestScopes.join(', ')}) nor by job "${jobId}" (registered scopes: ` +
-          `${jobScopes.length === 0 ? 'none' : jobScopes.join(', ')}). Register it for this job ` +
-          `(PUT /api/verify/jobs/${jobId}/scopes/${scope} with {"command": "…"}, or the capture helper's register-scope); ` +
+          `${jobScopes.length === 0 ? 'none' : jobScopes.join(', ')}). ` +
+          (isRegistrableScopeName(scope)
+            ? `Register it for this job (PUT /api/verify/jobs/${jobId}/scopes/${scope} with {"command": "…"}, or the capture helper's register-scope); `
+            : `"${scope}" cannot be a job's own scope (it belongs to the manifest or to GC); register the job's command under another name; `) +
           'add a scope to the manifest only when every job uses it',
         declared_scopes: manifestScopes,
         job_scopes: jobScopes,
@@ -657,7 +687,12 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       // cannot delete again before the command spawns. The stream is open
       // and pinged meanwhile; a failed restore is recorded by the restore
       // itself and the run goes ahead.
-      await scheduler.run(
+      // The revision of a job scope is set only for the synchronous part of
+      // this call, in which the scheduler records the run's request.
+      resolvingScope = manifestCommand === undefined && jobScope !== null ? { jobId, scope, revision: jobScope.revision } : null;
+      let running: Promise<unknown>;
+      try {
+        running = scheduler.run(
         {
           jobId,
           // #645: run durations are remembered per repository and scope name;
@@ -671,7 +706,11 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         },
         writeFrame,
         ensureReady === undefined ? {} : { beforeSpawn: async (signal) => { await ensureReady(jobId, signal); } },
-      );
+        );
+      } finally {
+        resolvingScope = null;
+      }
+      await running;
     } catch (error) {
       if (error instanceof VerificationLockTimeoutError) {
         await writeFrame({
@@ -745,6 +784,20 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
    */
   async function handleDeclareScope(req: IncomingMessage, res: ServerResponse, jobId: string, scope: string): Promise<void> {
     if (!authed(req, res)) return;
+    // The caller's lane first, before the job, the name or the command is
+    // looked at: nothing is parsed for a caller that is not the job's own
+    // lane, and a refusal never says whether the job exists.
+    let owner: { readonly id: string };
+    try {
+      owner = checkCallerLane(req, jobId);
+    } catch (error) {
+      req.resume();
+      if (error instanceof JobVerifyScopeRefusal) {
+        json(res, error.status, { error: error.code, detail: error.message });
+        return;
+      }
+      throw error;
+    }
     let body: Record<string, unknown>;
     try {
       body = await readBody(req);
@@ -767,14 +820,13 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       }
       checkJobMayDeclare(job, isJobTerminal(job.status));
       const lane = activeLane(jobId);
-      if (lane === null) {
+      if (lane === null || lane.id !== owner.id) {
         json(res, 409, {
           error: 'no_active_lane',
-          detail: `job "${jobId}" has no active job worktree lane in the registry; a job scope runs in that lane, so it is registered while the lane exists`,
+          detail: `job "${jobId}" has no active job worktree lane in the registry that the lane token names; a job scope runs in that lane, so it is registered while the lane exists`,
         });
         return;
       }
-      checkCallerLane(req, jobId, lane.id);
       let manifestScopes: readonly string[];
       try {
         manifestScopes = Object.keys(loadWorktreeManifest(lane.path, log)?.verify ?? {});
@@ -786,17 +838,19 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         return;
       }
       checkNotManifestScope(scope, manifestScopes);
-      const lint = lintJobVerifyScope(scope, command);
+      const { findings, lint } = lintJobVerifyScope(scope, command);
       const { declared, previous, changed } = ledger.declareJobVerifyScope({ jobId, scope, command, lint });
       // A run admitted before this declaration keeps its own command (the
       // dedupe key holds it); the next request of the scope runs this one.
       const inFlight = changed ? scheduler.attemptStatus({ jobId, scope }) : null;
       const stale = inFlight !== null && (inFlight.state === 'accepted' || inFlight.state === 'running') &&
         inFlight.command !== null && inFlight.command !== declared.command;
-      log('info', 'verify scope declared', { job: jobId, scope, revision: declared.revision, changed, findings: declared.lint.findings.length });
+      log('info', 'verify scope declared', { job: jobId, scope, revision: declared.revision, changed, findings: findings.length });
       json(res, previous === null ? 201 : 200, {
         job_id: jobId,
         ...jobVerifyScopeJson(declared),
+        // The worker is told each finding (capped); the ledger keeps counts.
+        lint: changed ? answeredLintJson(declared.lint, findings) : jobVerifyScopeLintJson(declared.lint),
         changed,
         previous: previous === null || !changed ? null : { revision: previous.revision, command_sha256: previous.commandSha256 },
         in_flight: stale && inFlight !== null
@@ -821,9 +875,10 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
     }
   }
 
-  /** Refuse a declaration that does not come from the job's own active lane:
-   * its lane token is missing, or is another lane's (#486 provenance). */
-  function checkCallerLane(req: IncomingMessage, jobId: string, laneId: string): void {
+  /** The lane a declaration comes from, which must be one of `jobId`'s
+   * unswept job lanes: its lane token is missing, or is another lane's, and
+   * the request is refused (#486 provenance). Looks at nothing else. */
+  function checkCallerLane(req: IncomingMessage, jobId: string): { readonly id: string } {
     const header = req.headers[LANE_TOKEN_HEADER];
     const token = typeof header === 'string' ? header.trim() : '';
     if (token === '') {
@@ -832,11 +887,12 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         `spawns in a lane carries) in the ${LANE_TOKEN_HEADER} header. The capture helper's register-scope sends it from its environment`);
     }
     const owner = isLaneToken(token) ? ledger.findWorktreeByLaneToken(token) : null;
-    if (owner === null || owner.status === 'swept' || owner.kind !== 'job' || owner.jobId !== jobId || owner.id !== laneId) {
+    if (owner === null || owner.status === 'swept' || owner.kind !== 'job' || owner.jobId !== jobId) {
       throw new JobVerifyScopeRefusal(403, 'lane_token_mismatch',
         `the ${LANE_TOKEN_HEADER} sent is not the token of job "${jobId}"'s active lane, so the request does not come from that job's ` +
         'own sessions: a lane declares verify scopes only for its own job');
     }
+    return { id: owner.id };
   }
 
   /** `GET /api/verify/jobs/<job>/scopes` (#665): the job's registered

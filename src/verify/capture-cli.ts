@@ -994,11 +994,18 @@ async function commandRegisterScope(
   stdout(text.endsWith('\n') ? text : `${text}\n`);
   try {
     const answer = JSON.parse(text) as {
-      readonly lint?: { readonly findings?: readonly { readonly check?: unknown; readonly detail?: unknown }[]; readonly not_checked?: readonly { readonly check?: unknown; readonly reason?: unknown }[] };
+      readonly lint?: {
+        readonly findings?: readonly { readonly check?: unknown; readonly detail?: unknown }[];
+        readonly findings_total?: unknown;
+        readonly not_checked_reasons?: readonly { readonly check?: unknown; readonly reason?: unknown }[];
+      };
       readonly in_flight?: { readonly detail?: unknown } | null;
     };
-    for (const finding of answer.lint?.findings ?? []) stderr(`capture: scope lint [${String(finding.check)}] ${String(finding.detail)}\n`);
-    for (const unchecked of answer.lint?.not_checked ?? []) stderr(`capture: scope lint not checked [${String(unchecked.check)}] ${String(unchecked.reason)}\n`);
+    const findings = answer.lint?.findings ?? [];
+    for (const finding of findings) stderr(`capture: scope lint [${String(finding.check)}] ${String(finding.detail)}\n`);
+    const total = typeof answer.lint?.findings_total === 'number' ? answer.lint.findings_total : findings.length;
+    if (total > findings.length) stderr(`capture: scope lint: ${String(total - findings.length)} more finding(s) not shown\n`);
+    for (const unchecked of answer.lint?.not_checked_reasons ?? []) stderr(`capture: scope lint not checked [${String(unchecked.check)}] ${String(unchecked.reason)}\n`);
     if (answer.in_flight !== null && answer.in_flight !== undefined) stderr(`capture: ${String(answer.in_flight.detail)}\n`);
   } catch {
     stderr('capture: register-scope answer is not JSON; the scope may still be registered — check with list-scopes\n');

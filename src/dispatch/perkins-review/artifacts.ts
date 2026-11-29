@@ -131,10 +131,10 @@ export interface FreezeReviewInput {
   readonly evidenceUploadsDir?: string;
   /** Bound exact-target CI record (from the ledger), stored in the manifest. */
   readonly ciEvidence?: CiEvidenceRecord | null;
-  /** #665: the job's registered verify scopes, rendered by the host, and the
-   * notice that stands in for them when the block would push the manifest
-   * past its bound. Null/absent: the job registered none. */
-  readonly jobScopes?: { readonly block: string; readonly omittedNotice: string } | null;
+  /** #665: the job's registered verify scopes: `render(maxBytes)` gives the
+   * host's block within that many bytes (or null), and `omittedNotice` is the
+   * fixed short notice that stands in for it. Null/absent: none registered. */
+  readonly jobScopes?: { readonly render: (maxBytes: number) => string | null; readonly omittedNotice: string } | null;
 }
 
 export interface FrozenReview {
@@ -1288,15 +1288,32 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
       : {}),
     ...(input.branchIdle !== undefined ? { branchIdle: input.branchIdle } : {}),
   });
-  const scopeChoices = input.jobScopes === undefined || input.jobScopes === null
-    ? [null] : [input.jobScopes.block, input.jobScopes.omittedNotice, null];
-  let fitting: { readonly manifest: FrozenReviewInputs; readonly bytes: string } | undefined;
-  for (const choice of scopeChoices) {
+  const fits = (choice: string | null): { readonly manifest: FrozenReviewInputs; readonly bytes: string } | null => {
     const candidate = manifestWith(choice);
     const bytes = `${JSON.stringify(candidate, null, 2)}\n`;
-    if (Buffer.byteLength(bytes) <= FROZEN_MANIFEST_MAX_BYTES) { fitting = { manifest: candidate, bytes }; break; }
+    return Buffer.byteLength(bytes) <= FROZEN_MANIFEST_MAX_BYTES ? { manifest: candidate, bytes } : null;
+  };
+  let fitting: { readonly manifest: FrozenReviewInputs; readonly bytes: string } | null = null;
+  if (input.jobScopes === undefined || input.jobScopes === null) {
+    fitting = fits(null);
+  } else {
+    // The block is rendered to the room the rest of the manifest leaves
+    // (JSON escaping can grow it, so a block that still overflows is rendered
+    // again smaller); the fixed notice stands in when nothing else fits, and
+    // a manifest with no room even for that notice is refused, so a round
+    // never freezes with neither.
+    const room = FROZEN_MANIFEST_MAX_BYTES - Buffer.byteLength(`${JSON.stringify(manifestWith(''), null, 2)}\n`);
+    let budget = room;
+    for (let attempt = 0; attempt < 4 && fitting === null && budget > 0; attempt += 1) {
+      const block = input.jobScopes.render(budget);
+      if (block === null) break;
+      fitting = fits(block);
+      if (fitting === null) budget -= Math.max(256, Buffer.byteLength(JSON.stringify(block)) - Buffer.byteLength(block, 'utf8'));
+    }
+    fitting ??= fits(input.jobScopes.omittedNotice);
+    if (fitting === null) throw new Error('frozen manifest leaves no room for the job verify scopes notice; refusing to freeze without it');
   }
-  if (fitting === undefined) throw new Error('frozen manifest exceeds recovery byte limit');
+  if (fitting === null) throw new Error('frozen manifest exceeds recovery byte limit');
   const { manifest, bytes: manifestBytes } = fitting;
   atomicWrite(join(directory, 'manifest.json'), manifestBytes, directory);
   return {

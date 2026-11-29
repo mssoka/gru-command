@@ -101,14 +101,30 @@ function collectSubstitutions(text: string, out: string[]): void {
   }
 }
 
+/** The deepest substitution nesting the command reader descends into (#665):
+ * it recurses once per level, so a deeper command is refused, never read. */
+export const VERIFICATION_COMMAND_NESTING_MAX = 32;
+
+/** A command nests substitutions deeper than the reader descends. */
+export class VerificationCommandTooDeepError extends Error {
+  constructor() {
+    super(`the command nests $(…) or backtick substitutions deeper than ${String(VERIFICATION_COMMAND_NESTING_MAX)} levels`);
+    this.name = 'VerificationCommandTooDeepError';
+  }
+}
+
 /**
  * Bounded, quote-aware split of a command string into simple-command word
  * groups. Quoted and escaped text stays one word; redirection targets and
  * literal heredoc bodies are data, not additional executables. Unescaped
  * `$(...)`/backtick substitutions in expanding quotes and unquoted heredoc
- * bodies are executable and are recursively classified.
+ * bodies are executable and are recursively classified, at most
+ * {@link VERIFICATION_COMMAND_NESTING_MAX} levels deep: past that it throws
+ * {@link VerificationCommandTooDeepError}. The limit lives here, in the reader
+ * that recurses, so no second counter can disagree with it.
  */
-export function verificationCommandGroups(command: string): readonly (readonly string[])[] {
+export function verificationCommandGroups(command: string, nesting = 0): readonly (readonly string[])[] {
+  if (nesting > VERIFICATION_COMMAND_NESTING_MAX) throw new VerificationCommandTooDeepError();
   const groups: string[][] = [];
   const substitutions: string[] = [];
   let words: string[] = [];
@@ -248,7 +264,7 @@ export function verificationCommandGroups(command: string): readonly (readonly s
   }
   finishGroup();
   for (const substitution of substitutions) {
-    for (const group of verificationCommandGroups(substitution)) groups.push([...group]);
+    for (const group of verificationCommandGroups(substitution, nesting + 1)) groups.push([...group]);
   }
   return groups;
 }
@@ -482,9 +498,10 @@ function declaredProducerPrefixes(commands: readonly string[], laneRoot: string)
 }
 
 /** The most distinct producers (an npm script, an npx tool) one job scope's
- * command may declare (#665). Each npx tool adds nine prefixes to the policy
- * the worker's hook reads on every Bash call. */
-export const JOB_SCOPE_PRODUCERS_MAX = 8;
+ * command may declare (#665). Each adds at most nine prefixes to the policy
+ * the worker's hook reads on every Bash call, so a job's 64 scopes add at most
+ * 64 × 16 × 9 = 9,216. */
+export const JOB_SCOPE_PRODUCERS_MAX = 16;
 
 /** Commands a minion needs whatever its scopes say: Git, the capture helper's
  * interpreter, a shell, and the everyday read tools. A job scope whose
@@ -507,7 +524,7 @@ const ESSENTIAL_COMMANDS: readonly string[] = [
 export function jobScopeProducerProblem(command: string): string | null {
   const laneRoot = '/lane';
   const producers = new Map<string, readonly (readonly string[])[]>();
-  for (const group of verificationCommandGroups(command)) {
+  for (const group of verificationCommandGroups(command)) {  // throws VerificationCommandTooDeepError past the limit
     const prefixes = groupProducerPrefixes(group, laneRoot);
     if (prefixes.length > 0) producers.set((prefixes[0] as readonly string[]).join(' '), prefixes);
   }
@@ -610,9 +627,17 @@ function normalizeViteOptions(words: readonly string[], policy: WorkerVerificati
   return [...words.slice(0, toolIndex + 1), ...words.slice(i), ...options];
 }
 
-/** True when any simple command in the string is a known unscheduled producer. */
+/** True when any simple command in the string is a known unscheduled producer.
+ * A command nested deeper than the reader descends is refused (fail closed). */
 export function isVerificationProducer(command: string, policy: WorkerVerificationPolicy): boolean {
-  for (const group of verificationCommandGroups(command)) {
+  let groups: readonly (readonly string[])[];
+  try {
+    groups = verificationCommandGroups(command);
+  } catch (error) {
+    if (error instanceof VerificationCommandTooDeepError) return true;
+    throw error;
+  }
+  for (const group of groups) {
     const normalized = normalizedVerificationWords(group);
     const words = normalizeViteOptions(normalized, policy);
     for (const prefix of policy.producerPrefixes) {
