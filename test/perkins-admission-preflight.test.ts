@@ -295,6 +295,73 @@ describe('Perkins admission preflight (gh-169)', () => {
     expect(ciCheck?.ok).toBe(true);
   });
 
+  it('refuses a PR body whose CI count or cited test does not hold at the frozen head, naming the check, never retryable (#635)', () => {
+    const repo = makeFixtureRepo('admission-pr-body');
+    fixtures.trackRepo(repo);
+    const base = repo.head();
+    repo.git(['checkout', '-b', 'feature/pr-body']);
+    repo.commitFile('test/answer.test.ts', "describe('answer', () => {\n  test('returns forty-three for the fixture input', () => {});\n});\n");
+    const target = repo.commitFile('src/main.ts', 'export const answer = 43;\n');
+    const ciGreen = {
+      seq: 3, ts: '2026-11-29T00:00:00.000Z', kind: 'github.ci-green', agentId: null, jobId: 'job-pr-body', roundId: null, lens: null,
+      payload: { repo: 'acme/fixture', branch: 'feature/pr-body', pr: 7, sha: target, checks: ['fast', 'heavy', 'static'] },
+    };
+    const ci = renderRecordedCiEvidence({ events: { branchState: null, ciGreen, ciFailed: null }, targetSha: target, expectedRepo: 'acme/fixture', expectedPr: 7 });
+    expect(ci.record.state).toBe('green');
+    let spec = appendRecordedVerification({ spec: 'Acceptance: answer returns 43.', evidence: null });
+    spec = appendCiEvidence({ spec, block: ci.block, maxBytes: 256 * 1024 });
+    const review = freezeReviewInputs({
+      roundId: 'round-pr-body', repoPath: repo.path, artifactRoot: temp('admission-pr-body-artifacts'), baseRef: base,
+      targetRef: target, movementRef: 'feature/pr-body', spec, ciEvidence: ci.record, jobId: 'job-pr-body',
+    });
+    const truthful = 'CI: all 3 checks passed.\n\n- `answer.test.ts` › **returns forty-three for the fixture input**\n';
+    const passed = admissionPreflight(review, 'feature/pr-body', { prBody: truthful });
+    expect(passed.missing).toEqual([]);
+    expect(passed.checks.filter((check) => check.name.startsWith('pr-body-'))).toEqual([
+      { name: 'pr-body-ci-count', ok: true, detail: null },
+      { name: 'pr-body-cited-test', ok: true, detail: null },
+    ]);
+    // A round without a PR body (a local pin) runs neither check.
+    expect(admissionPreflight(review, 'feature/pr-body').checks.some((check) => check.name.startsWith('pr-body-'))).toBe(false);
+
+    const wrong = 'CI: all 4 checks passed.\n\n- `test/answer.test.ts` › **returns forty-two for the fixture input**\n';
+    const refused = admissionPreflight(review, 'feature/pr-body', { prBody: wrong, prStatusCount: 0 });
+    expect(refused.missing.map((entry) => entry.input)).toEqual(['pr-body-ci-count', 'pr-body-cited-test']);
+    expect(refused.missing.every((entry) => entry.retryable === undefined)).toBe(true);
+    expect(refused.missing[0]!.detail).toContain(`claims 4 CI checks ("all 4 checks"), but the head ${target} has 3 recorded check runs and 0 commit statuses`);
+    // GitHub's total counts legacy commit statuses too: 3 runs + 1 status = 4 is true.
+    expect(admissionPreflight(review, 'feature/pr-body', { prBody: wrong, prStatusCount: 1 }).missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    // An unknown status count leaves the claim noted, never refused.
+    const unknownStatuses = admissionPreflight(review, 'feature/pr-body', { prBody: wrong });
+    expect(unknownStatuses.missing.map((entry) => entry.input)).toEqual(['pr-body-cited-test']);
+    expect(unknownStatuses.checks.find((check) => check.name === 'pr-body-ci-count')?.detail).toContain('commit statuses could not be read');
+    expect(refused.missing[1]!.detail).toContain('"returns forty-two for the fixture input" in test/answer.test.ts');
+    const error = new ReviewAdmissionError(refused.missing);
+    expect(error.message).toContain('[pr-body-ci-count] [pr-body-cited-test]');
+    // The refusal names the opt-out marker and the offending body line.
+    expect(error.message).toContain('<!-- gru-command: evidence-checks off -->');
+    expect(refused.missing[0]!.detail).toContain('line 1:');
+    expect(refused.missing[1]!.detail).toContain('line 3:');
+    // An undercount may be the successful count: not refused.
+    expect(admissionPreflight(review, 'feature/pr-body', { prBody: 'CI: 2 checks passed (1 skipped).' }).missing).toEqual([]);
+    // The opt-out marker records both checks as not checked, never refused.
+    const optedOut = admissionPreflight(review, 'feature/pr-body', { prBody: `${wrong}\n<!-- gru-command: evidence-checks off -->\n` });
+    expect(optedOut.missing).toEqual([]);
+    expect(optedOut.checks.filter((check) => check.name.startsWith('pr-body-')).map((check) => [check.name, check.ok, check.detail?.startsWith('not checked:')]))
+      .toEqual([['pr-body-ci-count', true, true], ['pr-body-cited-test', true, true]]);
+    // A git failure (an unreadable object store) is a note, never a refusal.
+    const unreadable = admissionPreflight({ ...review, manifest: { ...review.manifest, repoPath: join(review.directory, 'not-a-repository') } },
+      'feature/pr-body', { prBody: wrong.replace('CI: all 4 checks passed.', '') });
+    expect(unreadable.missing.map((entry) => entry.input)).not.toContain('pr-body-cited-test');
+    expect(unreadable.checks.find((check) => check.name === 'pr-body-cited-test')).toMatchObject({ ok: true });
+
+    // The cited file must exist at the FROZEN head, not in the checkout.
+    writeFileSync(join(repo.path, 'test', 'later.test.ts'), "test('exists only in the working tree now', () => {});\n");
+    const unfrozen = admissionPreflight(review, 'feature/pr-body', { prBody: '- `test/later.test.ts` › **exists only in the working tree now**' });
+    expect(unfrozen.missing.map((entry) => entry.input)).toContain('pr-body-cited-test');
+    expect(unfrozen.missing.find((entry) => entry.input === 'pr-body-cited-test')!.detail).toContain('no such test file exists at head');
+  });
+
   it('refuses a supplied spec that carries no verification section — absence must be explicit, never silent', () => {
     const repo = makeFixtureRepo('admission-no-verification');
     fixtures.trackRepo(repo);

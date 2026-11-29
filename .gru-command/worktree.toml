@@ -2057,3 +2057,10 @@ gc-597-cap-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mkt
 # drain, so read()'s emission and take() both parse each drained chunk. The
 # M1/8 case must fail on the duplicated reply text / transcript line.
 gc-597-double-parse-mutant = 'set -e; root="$PWD"; headrev=$(git rev-parse HEAD); d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc597-double-parse-mutant.XXXXXX"); git archive "$headrev" | tar -x -C "$d"; perl -0pi -e "s/\n\s*if \(drainingStdio\) return;//g" "$d/src/runtime/claude-adapter.ts"; if grep -qF "if (drainingStdio) return;" "$d/src/runtime/claude-adapter.ts"; then echo "DOUBLE-PARSE MUTATION NOT APPLIED"; exit 2; fi; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-597-double-parse-mutant head=%s dir=%s\n" "$headrev" "$d"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED"; exit 2; }; set +e; npx vitest run --reporter=default --config vitest.heavy.config.ts test/claude-adapter.test.ts -t "drains a buffered reply"; a=$?; set -e; echo "gc-597-double-parse-mutant vitest exit=$a EXPECTED-NONZERO"; if [ "$a" -eq 0 ]; then echo "DOUBLE-PARSE MUTANT SURVIVED: duplicate parsing still passed"; exit 2; fi; echo "EXPECTED-NONZERO: the M1/8 case REDs under duplicate parsing"; exit 1'
+
+# #635 deterministic review checks: the verify-scope lint (and this repo's
+# scopes linted against its grandfather list), the PR-body evidence checks, the
+# CLIs, the head probe's description read, the Perkins admission refusal and
+# the route-B review-dispatch gate.
+gc-635-focused = "node tools/patch-vitest-rpc-timeout.mjs && npm run build && npx vitest run test/verify-scope-lint.test.ts test/pr-evidence.test.ts test/test-budgets.test.ts test/suite-shape.test.ts test/prune-stale-dist.test.ts test/gitlab-mr-read.test.ts test/review-ci-evidence.test.ts test/review-source-preflight.test.ts && npx vitest run --config vitest.heavy.config.ts test/perkins-admission-preflight.test.ts test/perkins-freeze-freshhead.test.ts"
+gc-635-static = "node tools/patch-vitest-rpc-timeout.mjs && npm run lint && npm run typecheck && npm run build"

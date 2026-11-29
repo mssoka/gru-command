@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { EventBus } from '../../src/events/bus.js';
 import { LedgerApi } from '../../src/ledger/api.js';
 import { LedgerDb } from '../../src/ledger/db.js';
+import type { DispatchCorrection } from '../../src/review-inputs/amendments.js';
 import { loadConfig } from '../../src/config.js';
 import { DispatchService, type DispatchServiceOptions } from '../../src/dispatch/service.js';
 import { createDispatchServer } from '../../src/dispatch/server.js';
@@ -167,9 +168,12 @@ export const sha256 = (text: string): string => createHash('sha256').update(text
  * false) the producer settlement the manager journals on close. */
 export function syntheticRetained(h: ReturnType<typeof managerFixture>, jobId: string, options: {
   readonly settle?: boolean; readonly deliverable?: 'artifact'; readonly handoffRepoPath?: string;
+  /** The job's creating dispatch carried this correction (#640). */
+  readonly correction?: DispatchCorrection;
 } = {}) {
   const job = h.ledger.addJob({ id: jobId, repo: basename(h.repo.path), title: `Title ${jobId}`, baseBranch: 'main', briefing: `Original briefing ${jobId}`,
-    ...(options.deliverable === undefined ? {} : { deliverable: options.deliverable }) });
+    ...(options.deliverable === undefined ? {} : { deliverable: options.deliverable }),
+    ...(options.correction === undefined ? {} : { correction: options.correction }) });
   h.ledger.appendCustomEvent({ kind: 'job.handoff', jobId, payload: { repo: job.repo, repoPath: options.handoffRepoPath ?? h.repo.path } });
   h.ledger.setJobStatus(jobId, 'working');
   h.ledger.setJobStatus(jobId, 'blocked');

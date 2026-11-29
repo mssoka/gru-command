@@ -18,7 +18,7 @@ import type { CreationContinuationRequestResult, DispatchService } from './servi
 import { parsePreBootstrapPatchReference, PreBootstrapPatchError, type PreBootstrapPatchReference } from '../worktrees/prebootstrap-patch.js';
 import { pendingPublicationAttempt } from './publication-evidence.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, type WaveRunner } from './perkins.js';
-import { isAmendmentEffect, type AmendmentEffect } from '../review-inputs/amendments.js';
+import { CorrectionRefusedError, isAmendmentEffect, type AmendmentEffect, type DispatchCorrection } from '../review-inputs/amendments.js';
 import { redactCreationTokens } from '../worktrees/creation-intent.js';
 import type { DirectiveRegistry } from './fix-directive.js';
 import { closeoutIntentView, type CanceledRequestCloseout } from './canceled-request-closeout.js';
@@ -41,6 +41,7 @@ import {
   type ReviewRequiredInput,
   type ReviewSourcePackage,
 } from './review-source.js';
+import { PR_EVIDENCE_OPT_OUT, PrEvidenceRefusedError } from '../review-inputs/pr-evidence.js';
 import type { PacingGate, RetrySettlement } from '../runtime/pacing.js';
 import { childRefusalStatus, type ChildWorkerService } from './child-workers.js';
 import { REVIEW_EVIDENCE_MAX_FILES, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
@@ -432,6 +433,35 @@ function parentJobIdField(body: Record<string, unknown>): string | undefined {
   return raw.trim();
 }
 
+/** A dispatch correction's request shape (#640), parsed before any
+ * mutation: `{ body, supersedes?, approval: { by, reference } }`. Approval
+ * is required, and an unknown field is refused so a misspelt `supersedes`
+ * can never be dropped silently. The content rules are the ledger's. */
+function parseDispatchCorrection(raw: unknown, what: string): DispatchCorrection {
+  const invalid = (detail: string): CorrectionRefusedError =>
+    new CorrectionRefusedError('correction_invalid', `correction refused: ${detail}`);
+  if (!isRecord(raw)) throw invalid(`${what} must be an object { body, supersedes?, approval: { by, reference } }`);
+  const unknownField = Object.keys(raw).find((key) => key !== 'body' && key !== 'supersedes' && key !== 'approval');
+  if (unknownField !== undefined) throw invalid(`${what} has an unknown field "${unknownField}"`);
+  const approval = isRecord(raw['approval']) ? raw['approval'] : null;
+  const by = approval === null ? undefined : optStrField(approval, 'by');
+  const reference = approval === null ? undefined : optStrField(approval, 'reference');
+  if (by === undefined || reference === undefined) throw invalid(`${what}.approval {by, reference} is required`);
+  const body = raw['body'];
+  if (typeof body !== 'string' || body.trim() === '') throw invalid(`${what}.body must be a non-empty string`);
+  const supersedes = raw['supersedes'];
+  if (supersedes !== undefined && (!Array.isArray(supersedes) || !supersedes.every((entry) => typeof entry === 'string' && entry.trim() !== ''))) {
+    throw invalid(`${what}.supersedes must be an array of non-empty strings`);
+  }
+  return { body, ...(supersedes === undefined ? {} : { supersedes: supersedes as readonly string[] }), approval: { by, reference } };
+}
+
+/** One named answer for every refused correction: nothing was written. */
+function refuseCorrection(res: ServerResponse, error: CorrectionRefusedError): void {
+  const status = error.code === 'pipeline_correction_too_late' || error.code === 'pipeline_correction_conflict' ? 409 : 400;
+  json(res, status, { error: error.code, detail: error.message });
+}
+
 function completionHandoffField(body: Record<string, unknown>): CompletionHandoffIntent | undefined {
   const value = body['completion_handoff'];
   if (value === undefined) return undefined;
@@ -799,6 +829,17 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       const reviewRole = optStrFieldStrict(body, 'review_role');
       const parentContractSha256 = optStrFieldStrict(body, 'parent_contract_sha256');
       let preBootstrapPatch: PreBootstrapPatchReference | undefined;
+      // #640: the optional correction this dispatch carries. A malformed one
+      // is refused before the gate, a job row or any other write.
+      let correction: DispatchCorrection | undefined;
+      try {
+        correction = Object.hasOwn(body, 'correction') ? parseDispatchCorrection(body['correction'], 'correction') : undefined;
+      } catch (error) {
+        if (!(error instanceof CorrectionRefusedError)) throw error;
+        log('warn', 'dispatch correction refused', { code: error.code, detail: error.message });
+        refuseCorrection(res, error);
+        return true;
+      }
       // GH-505: optional briefing-review provenance. A present-but-malformed
       // block is a named 400; the gate then runs BEFORE any job row, worktree
       // or spawn, so a refusal creates nothing.
@@ -845,8 +886,14 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(parentContractSha256 !== undefined ? { parentContractSha256 } : {}),
           ...(preBootstrapPatch !== undefined ? { preBootstrapPatch } : {}),
           ...(provenance !== null ? { briefingReview: provenance } : {}),
+          ...(correction !== undefined ? { correction } : {}),
         });
       } catch (error) {
+        if (error instanceof CorrectionRefusedError) {
+          log('warn', 'dispatch correction refused', { code: error.code, detail: error.message });
+          refuseCorrection(res, error);
+          return true;
+        }
         // Issue #317: the selected source cannot provide the named review
         // inputs. No job, lane or reviewer exists; this is a refusal, not a
         // report, and grants no automatic retry.
@@ -868,6 +915,21 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             error: 'prebootstrap_patch_refused',
             code: error.code,
             detail: error.message,
+            retry_authorized: false,
+          });
+          return true;
+        }
+        // Issue #635: the reviewed PR's body claims evidence the target
+        // lacks. Named, before any job row; the commissioner corrects the
+        // body (or opts out with the marker) and dispatches again.
+        if (error instanceof PrEvidenceRefusedError) {
+          log('warn', 'PR-body evidence refused review dispatch', { checks: error.checks });
+          json(res, 422, {
+            error: 'review_evidence_refused',
+            detail: error.message,
+            checks: error.checks,
+            findings: error.findings,
+            opt_out: PR_EVIDENCE_OPT_OUT,
             retry_authorized: false,
           });
           return true;
@@ -1281,6 +1343,29 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         live_state: live?.state ?? record.state,
         live_reason: live?.reason ?? (record.state === 'failed' ? record.failureReason : null),
       });
+      return true;
+    }
+    const pipelineCorrectionMatch = /^\/api\/pipeline\/entries\/([^/]+)\/correction$/.exec(path);
+    if (req.method === 'POST' && pipelineCorrectionMatch !== null) {
+      if (!authed(req, res)) return true;
+      const pipeline = pipelineOr503(res);
+      if (pipeline === null) return true;
+      const id = decodeURIComponent(pipelineCorrectionMatch[1] ?? '');
+      const body = await readBody(req);
+      // `by` is the call's attribution, as on the other entry mutations; every
+      // other field is the correction.
+      const { by: _by, ...fields } = body;
+      try {
+        json(res, 200, pipeline.attachCorrection(id, parseDispatchCorrection(fields, 'the request body'), { by: byField(body) ?? null }));
+      } catch (error) {
+        if (error instanceof RecordNotFound) {
+          json(res, 404, { error: 'not_found', detail: error.message });
+          return true;
+        }
+        if (!(error instanceof CorrectionRefusedError)) throw error;
+        log('warn', 'pipeline correction refused', { entry: id, code: error.code, detail: error.message });
+        refuseCorrection(res, error);
+      }
       return true;
     }
     const pipelineHoldMatch = /^\/api\/pipeline\/entries\/([^/]+)\/(hold|clear-hold|cancel)$/.exec(path);

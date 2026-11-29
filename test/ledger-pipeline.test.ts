@@ -711,6 +711,28 @@ describe('pipeline ledger — evaluation, order and projection', () => {
     expect(applied.map((row) => row.id)).toEqual(Array.from({ length: MIGRATIONS.length }, (_, index) => index + 1));
     dbFull.close();
   });
+
+  it('adds the correction column over an existing pipeline ledger: older entries carry none and can take one (#640)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-correction-upgrade-'));
+    cleanupDirs.push(dir);
+    const old = new LedgerDb(dir, { migrations: MIGRATIONS.filter((migration) => migration.id <= 40) });
+    enqueue(new LedgerApi(old.handle, { bus: new EventBus({}) }), 'pipe-old');
+    const columns = (db: LedgerDb) => db.handle.prepare('PRAGMA table_info(pipeline_entries)').all().map((row) => row['name']);
+    expect(columns(old)).not.toContain('correction');
+    old.close();
+
+    const upgraded = new LedgerDb(dir);
+    const ledger = new LedgerApi(upgraded.handle, { bus: new EventBus({}) });
+    expect(columns(upgraded)).toContain('correction');
+    expect(entryOf(ledger, 'pipe-old').correction).toBeNull();
+    const correction = { body: 'Cover the empty case too.', approval: { by: 'gru', reference: 'journal j-1200' } };
+    expect(ledger.attachPipelineCorrection({ id: 'pipe-old', correction }).correction)
+      .toEqual({ ...correction, supersedes: [], attachedAt: expect.any(String) });
+    // The stored shape is the documented one.
+    expect(JSON.parse(String(upgraded.handle.prepare('SELECT correction FROM pipeline_entries').get()?.['correction'])))
+      .toEqual({ ...correction, supersedes: [], attached_at: expect.any(String) });
+    upgraded.close();
+  });
 });
 
 describe('pipeline id reservation and adoption identity (Perkins r3)', () => {

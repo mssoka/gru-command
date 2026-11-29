@@ -38,6 +38,7 @@ import {
 import { BRIEFING_REVIEW_HELPER, loadBriefingReviewHelper, type BriefingReviewHelper } from './helper.js';
 import {
   assertFindingEvidence,
+  BRIEFING_REVIEW_CAP_ROUTE,
   BRIEFING_REVIEW_ROUND_CAP,
   BriefingReviewError,
   briefingReviewIdentity,
@@ -419,10 +420,7 @@ export class BriefingReviewService {
         : `round ${String(tail.round)} (review ${tail.reviewId}, briefing sha256 ${tail.briefingSha256})`;
       throw new BriefingReviewError(
         'briefing_review_round_cap',
-        `this heist is at the briefing-review round cap; its last ${String(trailing)} rounds all reached CHANGES-NEEDED, and the last reviewed text is ${label}: ` +
-          'record a push-back with POST /api/briefing-review/pushback on that text, dispatch that exact text without a briefing_review block, ' +
-          'then immediately append one material corrective amendment with POST /api/dispatch/amendment ' +
-          "(its approval.reference names owner ruling journal j-1200) that fixes that round's blocking findings",
+        `this heist is at the briefing-review round cap; its last ${String(trailing)} rounds all reached CHANGES-NEEDED, and the last reviewed text is ${label}: ${BRIEFING_REVIEW_CAP_ROUTE}`,
         409,
       );
     }
@@ -590,12 +588,7 @@ export class BriefingReviewService {
       const label = newest === undefined
         ? 'the last reviewed text'
         : `round ${String(newest.round)} (review ${newest.reviewId}, briefing sha256 ${newest.briefingSha256})`;
-      return (
-        `The heist is at the briefing-review round cap; the last reviewed text is ${label}: ` +
-        'record a push-back with POST /api/briefing-review/pushback on that text, dispatch that exact text without a briefing_review block, ' +
-        'then immediately append one material corrective amendment with POST /api/dispatch/amendment ' +
-        "(its approval.reference names owner ruling journal j-1200) that fixes that round's blocking findings."
-      );
+      return `The heist is at the briefing-review round cap; the last reviewed text is ${label}: ${BRIEFING_REVIEW_CAP_ROUTE}.`;
     }
     return 'Fix the briefing and re-commission at this tier, or record a push-back with POST /api/briefing-review/pushback.';
   }

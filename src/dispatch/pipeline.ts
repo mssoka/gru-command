@@ -2,6 +2,7 @@ import type { LogLevel } from '../logger.js';
 import type { BriefingReviewGateResult, BriefingReviewProvenance, BriefingReviewRequestedProvenance } from '../briefing-review/gate.js';
 import type { EventBus } from '../events/bus.js';
 import type { LedgerApi } from '../ledger/api.js';
+import type { DispatchCorrection } from '../review-inputs/amendments.js';
 import {
   evaluatePipelineEntry,
   pipelineBlockingReason,
@@ -55,6 +56,8 @@ export interface PipelineDispatchPort {
     readonly briefing: string;
     /** The gate's attached provenance; omitted for an advisory admission. */
     readonly briefingReview?: BriefingReviewProvenance;
+    /** The entry's attached dispatch correction (#640); omitted without one. */
+    readonly correction?: DispatchCorrection;
   }): Promise<{ readonly settled: Promise<unknown> }>;
 }
 
@@ -258,6 +261,12 @@ export class PipelineService {
    * waiting/ready/admitting/failed with exact reasons). */
   view(): PipelineBoardView {
     return this.opts.ledger.pipelineBoardView(this.opts.capacity());
+  }
+
+  /** Attach the correction the entry's admission will carry (#640). It
+   * changes no eligibility, so it schedules no pass. */
+  attachCorrection(id: string, correction: DispatchCorrection, caller: PipelineCaller = {}): PipelineEntryRecord {
+    return this.opts.ledger.attachPipelineCorrection({ id, correction, by: caller.by ?? null });
   }
 
   hold(id: string, reason: string, caller: PipelineCaller = {}): PipelineEntryRecord {
@@ -602,6 +611,9 @@ export class PipelineService {
           title: entry.title,
           briefing: entry.briefing,
           ...(provenance === undefined ? {} : { briefingReview: provenance }),
+          ...(entry.correction === null ? {} : {
+            correction: { body: entry.correction.body, supersedes: entry.correction.supersedes, approval: entry.correction.approval },
+          }),
         });
         settled = outcome.settled;
         // Observe the background settlement IMMEDIATELY (Perkins r2
