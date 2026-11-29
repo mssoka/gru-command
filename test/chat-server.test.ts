@@ -11,15 +11,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import * as web from '../web/src/lib/protocol.js';
 import { ChatFrameLog } from '../src/chat/frame-log.js';
 import {
   OWNER_MESSAGE_LABEL,
   OWNER_MESSAGE_MID_TURN_LABEL,
+  GRU_WARMUP_RETRY_ATTEMPTS,
   createChatServer,
   type ChatServer,
   type ChatServerOptions,
@@ -32,6 +33,7 @@ import { configPathFor, loadConfig, type GruCommandConfig } from '../src/config.
 import { ClaudeCodeRuntime } from '../src/runtime/claude-adapter.js';
 import { withFallbacks } from '../src/runtime/fallbacks.js';
 import { SessionStore } from '../src/sessions/store.js';
+import { thisProcessIdentity } from '../src/runtime/review-host-exit.js';
 import type {
   AgentCapabilities,
   AgentHandle,
@@ -294,6 +296,8 @@ interface Harness {
   readonly spawnCalls: (string | null)[];
   readonly freshHandles: StubGruHandle[];
   readonly resumedHandles: StubGruHandle[];
+  /** Structured lines the chat server logged (why it spawned, retried, etc.). */
+  readonly logs: { readonly level: string; readonly msg: string; readonly fields?: Record<string, unknown> }[];
   close(): Promise<void>;
 }
 
@@ -351,6 +355,7 @@ async function makeHarness(options: {
   mkdirSync(uploadsDir, { recursive: true });
 
   const frameLog = ChatFrameLog.load(chatDir);
+  const logs: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
   const pointer = new GruSessionPointer(
     chatDir,
     () => {},
@@ -454,6 +459,9 @@ async function makeHarness(options: {
     authDeadlineMs: options.authDeadlineMs,
     heartbeatMs: options.heartbeatMs ?? 0, // off by default; the heartbeat test opts in
     controlTimeoutMs: options.controlTimeoutMs,
+    log: (level, msg, fields) => {
+      logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) });
+    },
     spawnBackoffBaseMs: options.spawnBackoffBaseMs ?? 0,
     spawnBackoffMaxMs: options.spawnBackoffMaxMs ?? 60_000,
   });
@@ -477,6 +485,7 @@ async function makeHarness(options: {
     spawnCalls,
     freshHandles,
     resumedHandles,
+    logs,
     async close() {
       await chat.dispose();
       await new Promise<void>((resolveClose) => {
@@ -1276,7 +1285,10 @@ describe('chat server (real sockets, stub Gru)', () => {
     );
     // ONE durable surface: the actionable cause + the bounded backoff policy.
     expect(surfaced).toMatchObject({ type: 'error', seq: 1 });
+    // A message-driven spawn has NO automatic warmup retry behind it: the text
+    // may not promise one (owner amendment #7 / S2, #9 / B4).
     expect((surfaced as web.ErrorFrame).message).toContain('Spawn retries are backed off');
+    expect((surfaced as web.ErrorFrame).message).not.toContain('The service retries a failed boot start by itself');
     const notice = await client.waitFor(
       (frame) => frame.type === 'error' && /could not be reconciled/.test(frame.message),
       'reconciliation notice',
@@ -1313,6 +1325,11 @@ describe('chat server (real sockets, stub Gru)', () => {
       });
       expect(harness.frameLog.history.some((frame) => frame.type === 'error')).toBe(false);
       expect(harness.spawnCalls).toEqual([]);
+      // The refusal is the stopped-Gru path, never a warmup failure: it does
+      // not arm an automatic retry.
+      expect(
+        harness.logs.some((line) => line.msg === 'gru warmup failed — the service retries on its own'),
+      ).toBe(false);
       // Another stop, with no cause or alert recorded: its own notice, which
       // names neither.
       stop = { agentId: 'gru-other', stopReason: null, notificationId: null };
@@ -1346,6 +1363,9 @@ describe('chat server (real sockets, stub Gru)', () => {
         text: expect.stringContaining('Gru is stopped (authentication wall; alert alert-legacy)'),
       });
       expect(harness.frameLog.history.some((frame) => frame.type === 'error')).toBe(false);
+      // The refusal's own identity ended the episode: no automatic retry was
+      // armed even though this server has no `gruStop` seam (amendment #3).
+      expect(harness.logs.some((line) => line.msg === 'gru warmup failed — the service retries on its own')).toBe(false);
       // The supervisor re-arms on the chat message's user-intent ensure.
       const client = await authedClient(harness.port);
       const done = nextTurnEnd(client);
@@ -1386,6 +1406,296 @@ describe('chat server (real sockets, stub Gru)', () => {
       await retry.close();
     } finally {
       await harness.close();
+    }
+  });
+
+  it('a warmup failure that is not a stopped Gru is retried by the service and activates with no client message', async () => {
+    // Restart recovery: the boot warmup hits a session lock a predecessor
+    // left behind (or any other transient failure). The service retries by
+    // itself; the owner does not have to send a message or open a new chat.
+    const harness = await makeHarness({
+      failFirstSpawn: new Error(
+        'session file /tmp/stub-gru-session.jsonl is locked by pid 81834 (acquired 2026-11-14T15:04:53.098Z); ' +
+          'refusing second writer — single-writer rule (SPEC ruling 1/12)',
+      ),
+      spawnBackoffBaseMs: 5,
+      spawnBackoffMaxMs: 25,
+    });
+    try {
+      harness.chat.warmup();
+      // Generous poll bounds: the retry waits are real timers on a worker
+      // shared with the rest of the suite, so a starved loop may space them
+      // out; the assertion is the count and the activation, not the wall time.
+      await pollUntil(() => harness.spawnCalls.length === 2, 'automatic warmup retry', 20_000);
+      await pollUntil(
+        () => harness.logs.some((line) => line.msg === 'gru session live'),
+        'session activated by the retry',
+        20_000,
+      );
+      expect(harness.logs.filter((line) => line.msg === 'gru warmup failed — the service retries on its own')).toHaveLength(1);
+      expect(
+        harness.logs.some(
+          (line) => line.msg === 'gru warmup failed — automatic retries are exhausted',
+        ),
+      ).toBe(false);
+      // No client ever connected: the activation above came from the service.
+      expect(harness.spawnCalls).toEqual([null, null]);
+      // The rendered chat surface tells the owner the truth: the boot failure
+      // is on record, and the service retries by itself — the owner need not
+      // send a message.
+      const surfaced = harness.frameLog.history.find(
+        (frame) => frame.type === 'error' && frame.message.startsWith('Gru could not start:'),
+      );
+      expect(surfaced?.type).toBe('error');
+      expect((surfaced as { message?: string }).message).toContain('The service retries a failed boot start by itself');
+      // Plain words, with the bound the owner can act on: how many tries and
+      // the longest wait, never the name of an internal part.
+      expect((surfaced as { message?: string }).message)
+        .toContain('up to 3 tries in all, waiting longer between them (never more than 25 ms)');
+      expect((surfaced as { message?: string }).message).not.toMatch(/spawn gate/i);
+      expect((surfaced as { message?: string }).message).not.toContain('Spawn retries are backed off');
+      // The activated session serves the owner's next message without a
+      // third spawn; the durable failure frame replays above it.
+      const client = await authedClient(harness.port);
+      expect(
+        client.frames.some((frame) => frame.type === 'error' && frame.message.startsWith('Gru could not start:')),
+      ).toBe(true);
+      const done = nextTurnEnd(client);
+      client.send('are you back?', 'm-warmup-retry');
+      await done;
+      expect(harness.spawnCalls).toEqual([null, null]);
+      expect(harness.handle.calls).toEqual([{ op: 'prompt', text: 'are you back?', owner: 'chat' }]);
+      await client.close();
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it.skipIf(thisProcessIdentity() === null)('a start after a lock whose recorded pid another process now holds brings the chat back with no owner action', async () => {
+    // A host restart hands the old service's pid to someone else; in a
+    // container it is often the new service itself, as here. The pid is
+    // alive, so only its start identity says the holder is gone.
+    const dataDir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-lock-'));
+    cleanupDirs.push(dataDir);
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const sessionDir = store.sessionDirFor('gru', dataDir);
+    mkdirSync(sessionDir, { recursive: true });
+    const sessionFile = join(sessionDir, 'resumed.jsonl');
+    writeFileSync(sessionFile, '{"type":"session","version":3}\n');
+    const own = thisProcessIdentity()!;
+    const fresh = new Date().toISOString();
+    writeFileSync(store.lockFileFor(sessionFile), JSON.stringify({
+      host: hostname(), pid: process.pid, bootId: 'before-the-restart', acquiredAt: fresh, heartbeatAt: fresh,
+      startIdentity: own.startsWith('ps:') ? 'ps:Thu Jan  1 00:00:00 1970' : own.replace(/[0-9]+$/u, '1'),
+    }));
+    const harness = await makeHarness({
+      spawnGru: async () => {
+        store.acquireLock(sessionFile);
+        return new StubGruHandle(sessionFile, 'stub-after-restart');
+      },
+      spawnBackoffBaseMs: 5,
+      spawnBackoffMaxMs: 25,
+    });
+    try {
+      harness.chat.warmup();
+      await pollUntil(
+        () => harness.logs.some((line) =>
+          line.msg === 'gru session live' || line.msg === 'gru warmup failed — automatic retries are exhausted'),
+        'the boot warmup to end',
+        20_000,
+      );
+      // Live on the first attempt, with no client and no message.
+      expect(harness.logs.some((line) => line.msg === 'gru session live')).toBe(true);
+      expect(harness.logs.some((line) => line.msg === 'gru spawn failed')).toBe(false);
+      expect(store.isHeld(sessionFile)).toBe(true);
+    } finally {
+      await harness.close();
+      store.dispose();
+    }
+  });
+
+  it('automatic warmup retries are bounded at three attempt, spaced by the gate and clamped to its cap', async () => {
+    // The owner amendment's literal bound, not just the implementation's own
+    // constant: a regression from three to seven must fail here.
+    expect(GRU_WARMUP_RETRY_ATTEMPTS).toBe(3);
+    // base 2 ms, cap 3 ms: the gate's own delays double (2 -> 4) and the cap
+    // clamps the second to 3, so the logged spacing proves both halves.
+    const harness = await makeHarness({
+      spawnGru: () => Promise.reject(new Error('model unavailable')),
+      spawnBackoffBaseMs: 2,
+      spawnBackoffMaxMs: 3,
+    });
+    try {
+      harness.chat.warmup();
+      // Generous poll bound: the bounded episode is real timer waits on a
+      // worker shared with the rest of the suite.
+      await pollUntil(
+        () => harness.logs.some((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
+        'the bounded warmup episode',
+        20_000,
+      );
+      expect(harness.spawnCalls).toHaveLength(3);
+      expect(harness.spawnCalls).toHaveLength(GRU_WARMUP_RETRY_ATTEMPTS);
+      // Load-proof property only: every logged wait is positive and inside the
+      // configured cap. The exact gate-derived spacing is asserted with fake
+      // timers below — a millisecond-resolution wall-clock value would red
+      // under load for reasons unrelated to the code (amendment #14 / S1).
+      const spacing = harness.logs
+        .filter((line) => line.msg === 'gru warmup failed — the service retries on its own')
+        .map((line) => line.fields?.['next_attempt_in_ms']);
+      expect(spacing).toHaveLength(2);
+      for (const wait of spacing) {
+        expect(typeof wait).toBe('number');
+        expect(wait).toBeGreaterThan(0);
+        expect(wait).toBeLessThanOrEqual(3);
+      }
+      // A quiet window: the episode is over, not an endless retry loop.
+      await new Promise((resolveTick) => setTimeout(resolveTick, 150));
+      expect(harness.spawnCalls).toHaveLength(3);
+      expect(
+        harness.logs.filter((line) => line.msg === 'gru warmup failed — automatic retries are exhausted'),
+      ).toHaveLength(1);
+      expect(harness.logs.some((line) => line.msg === 'gru session live')).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('the warmup retry timer is disposed in every end state: success, refusal, and service shutdown (amendment #5)', async () => {
+    // No sockets: the timer itself is the subject. Only setTimeout is faked,
+    // so the server's real disposal path (nextTick/setImmediate) still runs.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-warmup-timers-'));
+    cleanupDirs.push(dir);
+    mkdirSync(join(dir, 'chat'), { recursive: true });
+    const chatDir = join(dir, 'chat');
+    const makeServer = (spawn: (resumeFile: string | null) => Promise<StubGruHandle>): ChatServer => {
+      return createChatServer({
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: spawn,
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 60_000,
+        spawnBackoffMaxMs: 60_000,
+      });
+    };
+    const settle = async (): Promise<void> => {
+      await new Promise((resolveTick) => { setImmediate(resolveTick); });
+    };
+    try {
+      // End state 1: the episode is refused (a stopped Gru) — no timer stays.
+      let refusedCalls = 0;
+      const refused = makeServer(() => {
+        refusedCalls += 1;
+        return Promise.reject(new SupervisedSlotStoppedError({
+          slotId: 'gru-main', agentId: 'gru-stopped', stopReason: 'authentication_wall', notificationId: 'alert-1', by: 'autonomous ensure',
+        }));
+      });
+      refused.warmup();
+      await settle();
+      expect(refusedCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      await refused.dispose();
+
+      // End state 2: the retry succeeds — the timer it consumed leaves none.
+      const sessionFile = join(chatDir, 'retried-session.jsonl');
+      writeFileSync(sessionFile, '', { flag: 'a' });
+      let retryCalls = 0;
+      const retried = makeServer(() => {
+        retryCalls += 1;
+        if (retryCalls === 1) return Promise.reject(new Error('model unavailable'));
+        return Promise.resolve(new StubGruHandle(sessionFile, 'stub-retried'));
+      });
+      retried.warmup();
+      await settle();
+      expect(retryCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1); // the pending retry
+      // The APPLIED timer is the gate's cooldown (60 s here): one millisecond
+      // short of it nothing fires, so a changed gate cannot pass on log text.
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(retryCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(retryCalls).toBe(2);
+      expect(vi.getTimerCount()).toBe(0); // the episode ended with no timer
+      await retried.dispose();
+
+      // End state 2c: the APPLIED spacing follows the gate and its cap
+      // deterministically (fake clock): base 2 ms doubles to 4, capped at 3.
+      let spacingCalls = 0;
+      const spacingWaits: unknown[] = [];
+      const spaced = createChatServer({
+        log: (_level, msg, fields) => {
+          if (msg === 'gru warmup failed — the service retries on its own') spacingWaits.push(fields?.['next_attempt_in_ms']);
+        },
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: () => {
+          spacingCalls += 1;
+          return Promise.reject(new Error('model unavailable'));
+        },
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 2,
+        spawnBackoffMaxMs: 3,
+      });
+      spaced.warmup();
+      await settle();
+      expect(spacingCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(1); // the first applied wait is the 2 ms base
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(spacingCalls).toBe(2); // the second applied wait is the 3 ms cap
+      await vi.advanceTimersByTimeAsync(1);
+      expect(spacingCalls).toBe(3);
+      // Each wait it chose is the gate's own, so no retry wakes early only to
+      // be turned away. (The clock is faked, so the values are exact.)
+      expect(spacingWaits).toEqual([2, 3]);
+      await spaced.dispose();
+
+      // End state 2b: the applied timer is CLAMPED to the gate's cap.
+      let clampCalls = 0;
+      const clamped = createChatServer({
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: () => {
+          clampCalls += 1;
+          return Promise.reject(new Error('model unavailable'));
+        },
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 60_000,
+        spawnBackoffMaxMs: 5,
+      });
+      clamped.warmup();
+      await settle();
+      expect(clampCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(4);
+      expect(clampCalls).toBe(1); // a 60 s wait would never have fired
+      await vi.advanceTimersByTimeAsync(1);
+      expect(clampCalls).toBe(2); // the applied wait was the 5 ms cap
+      await clamped.dispose();
+
+      // End state 3: service shutdown clears a still-pending retry.
+      let shutdownCalls = 0;
+      const shutdown = makeServer(() => {
+        shutdownCalls += 1;
+        return Promise.reject(new Error('model unavailable'));
+      });
+      shutdown.warmup();
+      await settle();
+      expect(shutdownCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await shutdown.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(shutdownCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

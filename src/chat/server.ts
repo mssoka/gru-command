@@ -206,6 +206,15 @@ const SPAWN_BACKOFF_BASE_MS = 1_000;
 const SPAWN_BACKOFF_MAX_MS = 60_000;
 
 /**
+ * Automatic warmup attempts per failure episode (see `scheduleWarmup`): the
+ * service's own bounded recovery at boot, so a transient spawn failure does
+ * not wait for the owner's next message. Owner amendment #1 fixes the bound at
+ * three attempts, spaced by the existing spawn-retry gate and never past its
+ * cap; the episode then ends loudly instead of retrying forever.
+ */
+export const GRU_WARMUP_RETRY_ATTEMPTS = 3;
+
+/**
  * Raised by ensureGru() while the bounded spawn-retry gate is cooling down.
  * Distinct from genuine spawn errors: the deferred-frame path must NOT
  * close the socket for this one — closing is the reconnect trigger, and
@@ -266,8 +275,9 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   const heartbeatMs = options.heartbeatMs ?? 30_000;
   const controlTimeoutMs = options.controlTimeoutMs ?? 120_000;
   const spawnBackoffMaxMs = options.spawnBackoffMaxMs ?? SPAWN_BACKOFF_MAX_MS;
+  const spawnBackoffBaseMs = options.spawnBackoffBaseMs ?? SPAWN_BACKOFF_BASE_MS;
   const spawnGate = new SpawnRetryGate(
-    options.spawnBackoffBaseMs ?? SPAWN_BACKOFF_BASE_MS,
+    spawnBackoffBaseMs,
     spawnBackoffMaxMs,
   );
   const siblingUpgradePaths = new Set(options.siblingUpgradePaths ?? []);
@@ -297,6 +307,9 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   let handle: AgentHandle | null = null;
   let unsubscribe: (() => void) | null = null;
   let spawning: Promise<AgentHandle> | null = null;
+  /** Bounded automatic warmup retry state (see scheduleWarmup). */
+  let warmupRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let warmupAttemptInFlight = false;
   /** Set by dispose(): a spawn completing after teardown is released, not
    * wired into a dead server (r1 N9). */
   let disposed = false;
@@ -335,7 +348,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   // Gru session lifecycle
   // -----------------------------------------------------------------------
 
-  function ensureGru(source: 'chat' | 'wake' = 'wake'): Promise<AgentHandle> {
+  function ensureGru(source: 'chat' | 'wake' = 'wake', origin?: 'warmup'): Promise<AgentHandle> {
     if (source === 'wake' && options.canWakeGru?.() === false) {
       return Promise.reject(new Error('Gru breaker is open; wake waits for authorized re-arm'));
     }
@@ -347,7 +360,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
       return Promise.reject(new SpawnBackoffError(spawnGate.blockedFor()));
     }
     if (spawning === null) {
-      const attempt = spawnGru(source);
+      const attempt = spawnGru(source, origin);
       // Assign the gate BEFORE any settlement callback can run: a
       // synchronous throw inside spawnGru (corrupt resume pointer) would
       // otherwise complete its cleanup before the assignment lands —
@@ -386,7 +399,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     );
   }
 
-  async function spawnGru(source: 'chat' | 'wake'): Promise<AgentHandle> {
+  async function spawnGru(source: 'chat' | 'wake', origin?: 'warmup'): Promise<AgentHandle> {
     try {
       // Inside the try (r1 W4): a corrupt resume pointer must surface as
       // a spawn failure and CLEAR the spawn gate — not wedge it forever.
@@ -531,9 +544,17 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
           emitLogged({
             type: 'error',
             message:
-              `Gru could not start: ${message}. Spawn retries are backed off ` +
-              `(exponential, capped at ${spawnBackoffMaxMs} ms); send a message or ` +
-              `reconnect after the window to retry.`,
+              origin === 'warmup'
+                ? // Only the boot warmup schedules the automatic episode; the
+                  // text must not promise recovery on any other path
+                  // (owner amendments #7 / S2 and #9 / B4).
+                  `Gru could not start: ${message}. The service retries a failed boot start ` +
+                  `by itself, up to ${String(GRU_WARMUP_RETRY_ATTEMPTS)} tries in all, waiting longer ` +
+                  `between them (never more than ${spawnBackoffMaxMs} ms); ` +
+                  'send a message or reconnect if the chat does not come back.'
+                : `Gru could not start: ${message}. Spawn retries are backed off ` +
+                  `(exponential, capped at ${spawnBackoffMaxMs} ms); send a message or ` +
+                  'reconnect after the window to retry.',
           });
         } catch (surfaceError) {
           log('warn', 'failed to persist the spawn-failure surface', {
@@ -542,6 +563,97 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
         }
       }
       throw error;
+    }
+  }
+
+  /**
+   * Bounded automatic warmup retries (restart recovery).
+   *
+   * `warmup()` is the service's one chance to bring Gru up at boot without the
+   * owner's intervention. A warmup that failed (a session lock a predecessor
+   * left behind, a transient provider refusal) used to wait for a chat message
+   * or a new chat — the owner had to notice and act. The service now retries by
+   * itself within a BOUNDED episode: at most {@link GRU_WARMUP_RETRY_ATTEMPTS}
+   * spawns, spaced by the existing spawn-retry gate (which never retries by
+   * itself) and never past the gate's cap, after which the episode ends with
+   * one loud line and the chat is either serving or visibly failed. A later
+   * chat message still retries (bounded by the same gate). A #619 stopped-Gru
+   * refusal is NOT a warmup failure: it keeps its notice and never retries.
+   */
+  function scheduleWarmup(spawnsMade: number): void {
+    if (disposed || warmupRetryTimer !== null || warmupAttemptInFlight) return;
+    const scheduleRetry = (nextSpawnsMade: number, waitMs: number): void => {
+      if (disposed || warmupRetryTimer !== null) return;
+      warmupRetryTimer = setTimeout(() => {
+        warmupRetryTimer = null;
+        scheduleWarmup(nextSpawnsMade);
+      }, waitMs);
+      (warmupRetryTimer as { unref?: () => void }).unref?.();
+    };
+    const onSpawned = (): void => {
+      warmupAttemptInFlight = false;
+    };
+    const onFailed = (error: unknown): void => {
+      warmupAttemptInFlight = false;
+      if (disposed) return;
+      // #619: a stopped Gru is not a failed boot, and the refusal carries the
+      // stop identity itself — so the episode ends here even when no
+      // `gruStop` seam is supplied (amendment #3 / I5). Say so in chat once,
+      // naming the alert; the first chat message re-arms it.
+      const refusal = error instanceof SupervisedSlotStoppedError
+        ? {
+            agentId: error.agentId,
+            stopReason: error.stopReason,
+            notificationId: error.notificationId,
+          }
+        : null;
+      const stop = refusal ?? readGruStop();
+      if (stop !== null) {
+        log('info', 'gru warmup refused — Gru is stopped; a chat message or a disposition on its alert re-arms it', {
+          agent_id: stop.agentId,
+          stop_reason: stop.stopReason,
+          notification_id: stop.notificationId,
+        });
+        noteGruStopped(stop);
+        return;
+      }
+      if (error instanceof SpawnBackoffError) {
+        // The gate refused this attempt before it reached the spawner: no
+        // spawn happened, so the bounded episode does not count it. Wait out
+        // the cooldown and retry under the same count.
+        scheduleRetry(spawnsMade, Math.max(error.retryInMs, 0));
+        return;
+      }
+      const attempts = spawnsMade + 1;
+      if (attempts >= GRU_WARMUP_RETRY_ATTEMPTS) {
+        log('warn', 'gru warmup failed — automatic retries are exhausted', {
+          error: String(error),
+          attempts,
+        });
+        return;
+      }
+      // Wait exactly as long as the spawn-retry gate demands (it never retries
+      // by itself), never past its cap. A refusal that armed no gate cooldown
+      // (a synchronous throw from a caller-supplied seam) is floored at the
+      // gate's base, so the retries can never spin.
+      const waitMs = Math.min(
+        Math.max(spawnGate.blockedFor(), spawnBackoffBaseMs),
+        spawnBackoffMaxMs,
+      );
+      log('warn', 'gru warmup failed — the service retries on its own', {
+        error: String(error),
+        attempt: attempts,
+        next_attempt_in_ms: waitMs,
+      });
+      scheduleRetry(attempts, waitMs);
+    };
+    warmupAttemptInFlight = true;
+    try {
+      void ensureGru('wake', 'warmup').then(onSpawned, onFailed);
+    } catch (error) {
+      // `ensureGru` calls caller-supplied seams; a synchronous throw is a
+      // warmup failure like any other, never a reason to take boot down.
+      onFailed(error);
     }
   }
 
@@ -2004,26 +2116,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     },
 
     warmup(): void {
-      void ensureGru().catch((error: unknown) => {
-        const stop = readGruStop();
-        if (stop !== null) {
-          // #619: a stopped Gru is not a failed boot. Say so in chat once,
-          // naming the alert; the first chat message re-arms it.
-          log('info', 'gru warmup refused — Gru is stopped; a chat message or a disposition on its alert re-arms it', {
-            agent_id: stop.agentId,
-            stop_reason: stop.stopReason,
-            notification_id: stop.notificationId,
-          });
-          noteGruStopped(stop);
-          return;
-        }
-        // Logged (r1 W4): a warm boot failure is an ops-visible condition —
-        // the first message retries (bounded by the spawn-retry gate), but
-        // the boot log must say why.
-        log('warn', 'gru warmup failed — retries are backed off', {
-          error: String(error),
-        });
-      });
+      scheduleWarmup(0);
     },
 
     surfaceNotice(text: string, onPersist?: () => void): boolean {
@@ -2111,6 +2204,10 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
 
     async dispose(): Promise<void> {
       disposed = true;
+      if (warmupRetryTimer !== null) {
+        clearTimeout(warmupRetryTimer);
+        warmupRetryTimer = null;
+      }
       if (attached !== null) {
         attached.server.off('upgrade', attached.handler);
         attached = null;

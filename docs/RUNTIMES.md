@@ -454,10 +454,51 @@ The sessions dir is created owner-only (0700): transcripts carry full
 prompt/tool content, so nothing but the owner should traverse it.
 
 - **Exclusive lock**: the active session file holds an inter-process
-  exclusive lock (sidecar `<file>.lock`, pid + heartbeat). A second writer
-  is rejected loudly, naming the holder. A stale lock (dead pid, heartbeat
-  older than 60s) is stolen and logged. The lock is released on graceful
-  shutdown and on handle dispose.
+  exclusive lock (sidecar `<file>.lock`: pid, heartbeat and the holder's OS
+  start identity). A second writer is rejected loudly, naming the holder. A
+  lock whose recorded holder is PROVABLY GONE on this host is reclaimed on the
+  next attempt and logged: the record must be a complete identity bound to this
+  host (host, pid, boot id, parseable heartbeat); the recorded process must be
+  positively gone; and the exact lock pathname must be unchanged — device,
+  inode and complete content re-checked right before the unlink, so a
+  replacement installed during observation is never deleted. The process is
+  gone when its pid is (`ESRCH`), or when the pid is alive but the process
+  holding it started at another time than the lock records — a pid handed on
+  by a host restart, or a container whose service always runs as one pid. The
+  container case holds only while the host name is unchanged: a recreated
+  container gets a new one by default, and the old lock is then refused. The
+  start identity is the one the dead-review-host proof reads (Linux boot id and
+  start ticks, macOS `ps` start time in UTC). A live pid (`EPERM` included)
+  stays refused when the lock records no identity (an earlier build wrote it),
+  when the identity cannot be read, or when the two are in different forms.
+  Heartbeat age is evidence in the log line, never the proof: a fresh
+  heartbeat does not block a proven reclaim. The reclaim's `heartbeat_age_ms`
+  is the age, at the reclaim moment, of the holder's last recorded heartbeat
+  (its last write to the lock file) — telemetry that says how long the lock was
+  left behind. A lock recorded under another host name is refused, so renaming
+  the host leaves its locks for an operator. A live holder of a readable lock
+  is refused.
+  **The limit:** the proof is local, because a pid and its start identity mean
+  something only inside one pid namespace. Two instances on one data directory
+  in different pid namespaces were never protected from each other, and with
+  the start identity this now includes two that run as the same pid (refusing
+  an equal live pid used to protect them by accident). Such instances must
+  never overlap on one data directory.
+- **Unreadable lock**: the lock is created and then written, not renamed into
+  place and not synced, so a power cut or a kill in between can leave it empty
+  or half written. Such a lock (text that does not parse) names no owner, so
+  nothing can be proven: it is refused while fresh and reclaimed once it has
+  gone unchanged for 60 s, with a log line. A running holder rewrites its own
+  unreadable lock at its next 5 s heartbeat, and logs once if it cannot. A live
+  holder's lock can still go unchanged for 60 s, and be reclaimed, when its
+  heartbeat does not complete for that long (a stalled process, a suspended
+  host, a rewrite that keeps failing) or when it runs the previous build, which
+  does not rewrite it. Text that parses but names no owner is never reclaimed,
+  and neither is any unreadable lock outside this ordinary acquisition: the
+  native host-exit takeover refuses it, and so does the dead-review-host proof,
+  until a person removes it. The refusal says which kind it is. A lock whose
+  first write fails is removed by the process that created it. The lock is
+  released on graceful shutdown and on handle dispose.
 - **Hourly rolling backup**: an hourly pass (and one at boot) copies only
   the tracked session files whose content changed since that source's
   last recorded backup into `<data_dir>/sessions/backups/` with an

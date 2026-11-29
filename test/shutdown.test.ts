@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { configPathFor } from '../src/config.js';
@@ -200,6 +200,92 @@ describe('graceful shutdown', () => {
       expect(exitCode).toBe(0);
       const msgs = readLogLines(home).map((line) => line.msg);
       expect(msgs).toContain('shutdown complete');
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }
+  });
+
+  it('a boot over an unfinished predecessor shutdown reports it once, and a clean stop records every stage', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gru-command-shutdown-record-'));
+    cleanupDirs.push(home);
+    writeFileSync(
+      configPathFor(home),
+      '[server]\nhost = "127.0.0.1"\nport = 0\n[dispatch]\nbob_interval_ms = 0\n',
+      'utf-8',
+    );
+    // A predecessor that was ended from outside its shutdown seam: its record
+    // began and stopped in a stage, with no terminal entry.
+    const sessionsDir = join(home, 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const recordPath = join(sessionsDir, 'store-shutdown-checkpoint.json');
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    // A pid no process can hold: the predecessor is positively absent (the
+    // same proof the lock reclaim uses), so the boot reports it.
+    const absentPid = 2_000_000_000;
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: absentPid,
+      host: hostname(),
+      bootId: 'predecessor-boot',
+      printedAt: startedAt,
+      startedAt,
+      generation: 1,
+      stage: 'wave',
+      stages: [
+        { name: 'shutdown-begin', at: startedAt },
+        { name: 'chat', at: '2026-11-28T19:55:26.300Z' },
+        { name: 'wave', at: '2026-11-28T19:55:27.000Z' },
+      ],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    const { child, getStderr } = spawnService(home);
+    try {
+      await waitForHealthyPort(home, getStderr);
+      // One explicit log line naming the predecessor pid and its last stage.
+      const report = await waitFor(
+        () => readLogLines(home).find((line) => line.msg.startsWith('predecessor shutdown did not finish')),
+        15_000,
+        'predecessor shutdown report',
+      );
+      expect(report['level']).toBe('warn');
+      expect(report['msg']).toContain(String(absentPid));
+      expect(report['msg']).toContain('wave');
+      expect(report).toMatchObject({ predecessor_pid: absentPid, stage: 'wave' });
+      // And one durable service event, in the real boot's ledger.
+      const db = new LedgerDb(home);
+      try {
+        const rows = db.handle
+          .prepare("SELECT kind, payload FROM events WHERE kind = 'service.shutdown-unfinished'")
+          .all() as { kind: string; payload: string }[];
+        expect(rows).toHaveLength(1);
+        expect(JSON.parse(rows[0]!.payload)).toMatchObject({ pid: absentPid, stage: 'wave' });
+      } finally {
+        db.close();
+      }
+      // The report is emitted exactly once for this boot (the in-process
+      // test pins that a later boot over the marked record stays quiet).
+      const exitCode = await new Promise<number | null>((resolveExit) => {
+        child.on('exit', (code) => resolveExit(code));
+        child.kill('SIGTERM');
+      });
+      expect(exitCode).toBe(0);
+      const reports = readLogLines(home).filter((line) => line.msg.startsWith('predecessor shutdown did not finish'));
+      expect(reports).toHaveLength(1);
+      // This process's own shutdown replaced the record and finished it: every
+      // teardown stage is recorded, with the terminal entry naming the last.
+      const record = JSON.parse(readFileSync(recordPath, 'utf-8')) as {
+        stages: { name: string }[];
+        terminal: { outcome: string; stage: string } | null;
+      };
+      const stages = record.stages.map((stage) => stage.name);
+      expect(stages[0]).toBe('shutdown-begin');
+      expect(stages).toContain('chat');
+      expect(stages.at(-1)).toBe('handle');
+      expect(record.terminal).toMatchObject({ outcome: 'complete', stage: 'handle' });
     } finally {
       if (child.exitCode === null) child.kill('SIGKILL');
     }

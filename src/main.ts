@@ -5,7 +5,7 @@ import { configPathFor, loadConfig, ConfigError } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
-import { startServiceShutdown, type ServiceShutdownState } from './service-shutdown.js';
+import { registerFatalExitHandlers, reportUnfinishedPredecessorShutdown, startServiceShutdown, type ServiceShutdownState } from './service-shutdown.js';
 import { Logger } from './logger.js';
 import { RuntimeRegistry, ledgerReviewOwnerCessation, serviceRegistryOptions } from './runtime/registry.js';
 import { thisProcessIdentity } from './runtime/review-host-exit.js';
@@ -407,25 +407,17 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  // Crash forensics: structured fatal lines for anything that escapes, so
-  // the JSON-lines log stays the record even under OS-service restarts.
-  process.on('uncaughtException', (error: Error) => {
-    logger.error('uncaught exception', { error: String(error), stack: error.stack });
-    // Best-effort: leave the size snapshot honest for the next boot's
-    // growth detection even when the graceful shutdown path never runs.
-    try {
-      state.store?.persistSnapshot();
-    } catch {
-      /* dying anyway */
-    }
-    process.exit(1);
-  });
-  process.on('unhandledRejection', (reason: unknown) => {
-    logger.error('unhandled rejection', { reason: String(reason) });
-    process.exit(1);
-  });
-
   const state: ServiceShutdownState = {};
+  // Crash forensics (amendment #2): structured fatal lines for anything that
+  // escapes, AND the durable shutdown record's terminal `fatal` entry naming
+  // the failure, so a fatal exit is not mistaken for an external kill by the
+  // next boot. Best-effort: a dying process is never kept alive by bookkeeping.
+  registerFatalExitHandlers({
+    store: () => state.store,
+    logger,
+    exit: process.exit,
+    on: (event, handler) => { process.on(event, handler); },
+  });
   let shuttingDown = false;
   /** Service-stopping signal (pacing): aborts QUEUED admission waits and
    * lets delivery settlement observe shutdown instead of hanging. */
@@ -450,7 +442,7 @@ async function main(): Promise<number> {
   // #464: review-owner markers carry this process's start identity, read
   // once here, before anything can write one, so a failure is loud at boot.
   if (thisProcessIdentity() === null) {
-    logger.log('warn', 'process start identity cannot be read; review-owner markers carry none, so a restart under the same pid cannot prove their host gone', {
+    logger.log('warn', 'process start identity cannot be read; review-owner markers and session locks carry none, so a restart cannot prove their holder gone while its pid is taken', {
       pid: process.pid, platform: process.platform,
     });
   }
@@ -491,6 +483,16 @@ async function main(): Promise<number> {
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  // Restart forensics: a previous process whose shutdown began and never
+  // reached a terminal record left its session lock behind and died without a
+  // trace. Say so once — one log line and one durable service event naming the
+  // predecessor's pid and the last stage it reached — so the next silence is
+  // diagnosable. The report never fails the boot.
+  reportUnfinishedPredecessorShutdown({ store, logger, ledger });
+  // Amendment #6 / E1: the same report runs again just before this process's
+  // own shutdown checkpoint replaces the record, so an unmarked predecessor
+  // record is never destroyed by a graceful stop.
+  state.predecessorReport = () => reportUnfinishedPredecessorShutdown({ store, logger, ledger });
   // Book of Lessons (owner design 2026-09-23): the journal is deliberate
   // capture; the bible is the distilled, pointer-referenceable memory. The
   // store is created here so the HTTP surface and the dispatch injection
