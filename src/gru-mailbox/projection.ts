@@ -44,9 +44,13 @@ export function mailboxBasis(value: unknown): string {
 export function projectMailbox(ledger: LedgerApi, now = Date.now(), onNextRecheck?: (at: number) => void): readonly MailboxItem[] {
   const jobs = ledger.listJobs();
   const agents = ledger.listAgents();
-  // ONE round read for the whole projection: the loop below examines every
-  // job, so a per-job `listRounds` only re-derived the same rows one
-  // synchronous statement at a time (see docs/EVENT-LOOP-STALLS.md).
+  // One read of every round and its lens states (two statements), instead of
+  // a `listRounds` per job the loop below keeps (one statement, plus two per
+  // round). It also reads finished jobs' rounds, which the loop skips, so
+  // unlike the per-job reads it grows with the ledger's whole round history.
+  // Accepted: these rows are small (46 rounds of about 258 B and 414 lens
+  // states of about 110 B on the live ledger when measured), and the board
+  // snapshot reads the same two tables in full (docs/EVENT-LOOP-STALLS.md).
   const roundsByJob = ledger.listRoundsByJob();
   const surfaced = new Map(ledger.listMailboxItems().map((item) => [item.id, item]));
   const jobById = new Map(jobs.map((job) => [job.id, job]));

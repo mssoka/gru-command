@@ -7,7 +7,9 @@
  *
  *  - the shared job read: `SELECT * FROM jobs` (every column, briefing
  *    included) against the same projection without `briefing` — the payload
- *    every on-loop pass used to materialise, and what the callers use;
+ *    every on-loop pass used to materialise, and what the callers use. The
+ *    bytes and times are of the rows returned; they say nothing about pages
+ *    read (see the document's page-read section);
  *  - every SQL statement each on-loop pass issues, with the statements that
  *    select `briefing` counted separately: `BoardEngine.snapshot()` first
  *    (cold) and steady-state, then one mailbox projection, one GitHub poll's

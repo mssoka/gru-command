@@ -17,12 +17,14 @@ import { briefingReads, jobReads, spyOnSql, type SpiedStatement, type SqlSpy } f
  * The shared job reads, at the live ledger's shape (docs/EVENT-LOOP-STALLS.md).
  *
  * The 1 157-job fixture carries a production-sized briefing per row (≈11 KB,
- * ≈13 MB together) because that column is what made the reads expensive: SQLite
- * stores it in overflow pages and `node:sqlite` steps them synchronously on the
- * event loop. What is asserted here is therefore the SHAPE of the SQL — which
- * columns, which statements, how many — never a wall-clock bound: on an idle
- * host even the base commit reads 13 MB in tens of milliseconds, so a timing
- * assertion could not fail before the fix and would not prove anything after it.
+ * ≈13 MB together) because that column is most of the table's bytes, and
+ * `SELECT *` copied all of it into the process on the event loop. What is
+ * asserted here is therefore the SHAPE of the SQL and of what it returns —
+ * which columns, which statements, how many — never a wall-clock bound: on an
+ * idle host even the base commit reads 13 MB in tens of milliseconds, so a
+ * timing assertion could not fail before the fix and would not prove anything
+ * after it. Nothing here asserts pages read: reading a column stored after
+ * `briefing` still walks its overflow pages (docs/EVENT-LOOP-STALLS.md).
  */
 const JOB_COUNT = 1157;
 const BRIEFING_BYTES = 11_200;
@@ -112,6 +114,20 @@ function boot(roundsPerJob: number, lanesPerJob: number): Fixture {
   return { dataDir: dir, api, engine: new BoardEngine({ ledger: api, bus }) };
 }
 
+/** Give a fixture job the shape the interrupted-dispatch scans look for: a
+ * recorded handoff and no worker. `laneless` also removes its lane row. */
+function interruptDispatch(fixture: Fixture, jobId: string, shape: 'with-lane' | 'laneless'): void {
+  if (shape === 'laneless') {
+    const db = new DatabaseSync(join(fixture.dataDir, 'ledger', 'ledger.db'));
+    try {
+      db.prepare('DELETE FROM worktrees WHERE job_id = ?').run(jobId);
+    } finally {
+      db.close();
+    }
+  }
+  fixture.api.appendCustomEvent({ kind: 'job.handoff', jobId, payload: { repo: 'gru-command', repoPath: '/tmp/repo' } });
+}
+
 function jobCount(snapshot: BoardSnapshot): number {
   return snapshot.repos.reduce((total, repo) => total + repo.jobs.length, 0);
 }
@@ -123,11 +139,15 @@ function measure(spy: SqlSpy, read: () => BoardSnapshot): readonly SpiedStatemen
   return [...spy.statements];
 }
 
-describe('shared job reads — the briefing never reaches the event loop', () => {
+describe('shared job reads — no shared read copies the briefing', () => {
   let live: Fixture;
 
   beforeAll(() => {
     live = boot(1, 1);
+    // One job of each interrupted-dispatch shape, so both candidate scans
+    // return a row whose shape can be looked at.
+    interruptDispatch(live, fixtureJobId(0), 'with-lane');
+    interruptDispatch(live, fixtureJobId(1), 'laneless');
   });
 
   it('no on-loop read selects the briefing column', async () => {
@@ -146,12 +166,9 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       const jobs = api.listJobs();
       api.getJob(jobs[0]!.id);
       // The two shared CANDIDATE scans (the boot adoption and the
-      // interrupted-dispatch reconciler) read the same shared shape: no
-      // briefing column, and no full-row mapping that would carry one.
+      // interrupted-dispatch reconciler); what they return is checked below.
       const interrupted = api.listInterruptedDispatchCandidates(10);
       const laneless = api.listInterruptedLaneLessDispatchCandidates(10);
-      expect(interrupted.every((job) => !('briefing' in job))).toBe(true);
-      expect(laneless.every((job) => !('briefing' in job))).toBe(true);
 
       // The explicit full reads are the only ones that select the text:
       // getJobWithBriefing, listJobsWithBriefings and the backfill's
@@ -163,15 +180,23 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       // The whole pass still sees every job, briefing or not.
       expect(jobCount(snapshot)).toBe(JOB_COUNT);
       expect(jobs).toHaveLength(JOB_COUNT);
+      // Each candidate scan found the job of its shape, so there is a row to
+      // look at, and neither row has the field. A full-row mapper here would add
+      // `briefing: null` although the SQL selects no briefing, which the
+      // statement check above cannot see.
+      expect(interrupted.map((job) => job.id)).toEqual([fixtureJobId(0)]);
+      expect(laneless.map((job) => job.id)).toEqual([fixtureJobId(1)]);
+      expect([...interrupted, ...laneless].filter((job) => 'briefing' in job)).toEqual([]);
     } finally {
       spy.restore();
     }
   });
 
-  it('materialises a bounded payload over the stored briefing text — the payload the pass used to step', () => {
-    // The diagnosed mechanism is volume: about 13 MB of `briefing` text over
-    // 1 157 rows, read through SQLite's overflow pages inside an uninterruptible
-    // native call. A shared read may carry the rows, never that payload.
+  it('materialises a bounded payload over the stored briefing text — the text the pass used to copy', () => {
+    // About 13 MB of `briefing` text over 1 157 rows, which `SELECT *` copied
+    // into the process inside one uninterruptible native call. A shared read
+    // may carry the rows, never that text. (This bounds what is copied, not the
+    // pages SQLite reads to get there.)
     const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
     let stored: number;
     try {

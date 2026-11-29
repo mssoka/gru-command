@@ -343,13 +343,13 @@ export interface JobRecord {
 
 /** A job row read WITHOUT its briefing — the shape every shared read returns.
  *
- * `briefing` is the largest column in `jobs` by orders of magnitude (about 97%
- * of the live table's bytes when measured), in overflow pages SQLite must
- * fetch from disk whenever it is selected. No on-loop job read (board,
- * mailbox, pollers, silas digest, lane slimming) uses it, and a synchronous
- * `node:sqlite` statement cannot be interrupted while it reads those pages:
- * the event loop is silent for the whole read (see
- * `docs/EVENT-LOOP-STALLS.md`). A caller that needs the briefing asks for it
+ * `briefing` is by far the largest column in `jobs`. Leaving it out means a
+ * shared read no longer copies that text into the process. It does NOT stop
+ * SQLite reading its overflow pages: a row's values are stored in column
+ * order, six columns were added after `briefing` (`display_name` through
+ * `parent_job_id`), and reading one that is not NULL walks the whole chain.
+ * Moving the briefing out of the row is the follow-up (see
+ * `docs/EVENT-LOOP-STALLS.md`). A caller that needs the text asks for it
  * with the explicit full read ({@link LedgerApi.getJobWithBriefing} /
  * {@link LedgerApi.listJobsWithBriefings} / {@link
  * LedgerApi.listLegacyDeliveredJobs}); nothing gets it by accident. */
@@ -4243,10 +4243,10 @@ export class LedgerApi {
   }
 
   /** Every job's rounds, with their lens chips, grouped by job id — TWO
-   * statements over the two tables instead of a set per job and per round. The
-   * board renders every job, so it reads every round anyway; the per-job loop
-   * only ever produced the same rows, one synchronous statement at a time on
-   * the event loop. Order inside a job is `seq`, identical to
+   * statements over the two tables instead of a set per job and per round. It
+   * reads EVERY round: the board needs them all, the mailbox projection only
+   * the unfinished jobs' (see its note). It replaces one synchronous statement
+   * at a time on the event loop. Order inside a job is `seq`, identical to
    * {@link listRounds}; a job with no rounds is absent. */
   listRoundsByJob(): ReadonlyMap<string, readonly RoundRecord[]> {
     const roundRows = this.db.prepare('SELECT * FROM rounds ORDER BY job_id, seq').all() as Row[];
