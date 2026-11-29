@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { ROLE_DEFINITIONS, requireSpawnCwd } from '../src/roles.js';
 import { loadSilasSkills } from '../src/dispatch/silas-driver.js';
 import { ROLES } from '../src/config.js';
+import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 
 /**
  * EPICS E8 story 1: all five product-native roles ship prompt files with
@@ -229,6 +230,10 @@ describe('build-workflow playbook (owner ruling 2026-10-02; j-761 capability ame
     const flatMinion = minion.replace(/\s+/gu, ' ');
     expect(flatMinion).toContain("makes your job each reviewer's commissioner");
     expect(flatMinion).toContain('POST /api/jobs/<review job id>/disposition');
+    // #642: the minion settles each report itself; the bound is the code's.
+    expect(flatMinion).toContain(
+      `Settle each report when you have acted on it; a report left unsettled for ${REPORT_COMMISSIONER_GRACE_MS / 3_600_000} hours is raised to Gru.`,
+    );
     expect(minion).toContain('an inline self-review is not a substitute');
     expect(minion).toContain('Restore the retained package for the same worker/lane');
     expect(minion).toContain('not BMAD onboarding');

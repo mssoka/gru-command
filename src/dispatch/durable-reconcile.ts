@@ -1,4 +1,4 @@
-import type { LedgerApi } from '../ledger/api.js';
+import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { LogLevel } from '../logger.js';
 import type { DeterministicPassHook } from './silas-driver.js';
 import {
@@ -9,7 +9,8 @@ import {
   type PhaseReconcileReport,
   type UnmarkedReconcileReport,
 } from './obligations.js';
-import { REPORT_BACKFILL_EVENT } from '../ledger/obligations.js';
+import { REPORT_BACKFILL_EVENT, REPORT_COMMISSIONER_GRACE_MS, reportHoldingCommissioner } from '../ledger/obligations.js';
+import { isJobTerminal } from '../ledger/states.js';
 import { BRIEFING_REVIEW_OBLIGATION_ACTION, BRIEFING_REVIEW_VERDICT } from '../briefing-review/events.js';
 import { BRIEFING_REVIEW_JOB_PREFIX } from '../briefing-review/types.js';
 import { settleDirectivesFromEvidence, type DirectiveEvidenceReport } from './rebrief-recovery.js';
@@ -125,6 +126,8 @@ export interface ReportClosureReport extends Record<string, unknown> {
   readonly opened: number;
   /** Nefario lens debts answered by the lens's accepted result (GH-505). */
   readonly answered: number;
+  /** Held debts made due early because their commissioning job ended (#642). */
+  readonly raised: number;
   readonly published: number;
   readonly failed: number;
 }
@@ -193,6 +196,7 @@ export function reconcileDurableWork(
       handbacks.published +
       reports.superseded +
       reports.opened +
+      reports.raised +
       reports.published +
       interruptedDispatches.blocked.length,
     failures,
@@ -212,9 +216,16 @@ export function reconcileDurableWork(
  *     is not required for this report duty.
  *     Legacy NULL rows are deliberately excluded: the backfill CLI owns
  *     those and the owner reviews its dry-run list before anything writes.
- *  2. CARD — every LIVE report obligation (not one the backfill already
- *     surfaced to the owner via its dry-run list) gets ONE stable-kind
- *     action-required card, deduped across passes and restarts.
+ *  2. CARD — every LIVE report obligation that is DUE (not one the backfill
+ *     already surfaced to the owner via its dry-run list) gets ONE
+ *     stable-kind action-required card, deduped across passes and restarts.
+ *     A debt held for its commissioning job (issue #642, a future `dueAt`)
+ *     gets none: once that job has ended or no longer exists the pass makes
+ *     the debt due and cards it, and a debt that reaches its `dueAt` first is
+ *     carded then. Both cards name which happened. A commissioning job that is
+ *     merely `blocked` or `in-review`, or whose minion is idle, keeps it.
+ *     A held debt about to be raised or carded is superseded here instead
+ *     when step 3's proof already holds, so it never reaches Gru.
  *  3. SUPERSEDE — the findings die with their target: when the ledger
  *     proves the target PR merged, or its head moved past the reviewed
  *     sha, the owed disposition retires mechanically (obligation settled
@@ -243,6 +254,7 @@ export function reconcileReportClosures(
   let examined = 0;
   let opened = 0;
   let answered = 0;
+  let raised = 0;
   let published = 0;
 
   // (1+2) Backstop + card, paged under a durable cursor.
@@ -295,18 +307,39 @@ export function reconcileReportClosures(
         // page the owner once per legacy row.
         if ((active.state === 'open' || active.state === 'waiting') &&
             deps.ledger.latestJobEvent(job.id, REPORT_BACKFILL_EVENT) === null) {
+          // Issue #642: a `dueAt` means the debt was held for its
+          // commissioning job first. That job ending is the one reason to
+          // raise it early; until it is due it reaches nobody else.
+          const holder = active.dueAt === null ? null : reportHoldingCommissioner(job);
+          const ended = holder === null ? null : commissioningJobEnded(deps.ledger, holder);
+          const notYetDue = active.dueAt !== null && Date.parse(active.dueAt) > Date.now();
+          if (notYetDue && ended === null) continue;
+          // A held debt whose target is already provably dead is retired, not
+          // handed to Gru: a commissioner's own PR merging is how its job
+          // usually ends, and the supersede scan below runs after this one.
+          if (holder !== null && retireDeadTargetReport(deps, deps.ledger.getJob(job.id))) {
+            superseded += 1;
+            continue;
+          }
+          if (notYetDue && ended !== null &&
+              deps.ledger.raiseReportObligation({ jobId: job.id, reason: ended }).raised) {
+            raised += 1;
+          }
           const notificationKind = `silas.report-handback.${job.id}`;
           // 'active' (unresolved) dedupe, not 'any': a card someone resolved
           // WITHOUT settling the report must not silence the debt forever —
           // the next pass posts a fresh action for the still-open obligation.
           if (deps.ledger.findNotificationByKind(notificationKind, 'active') === null) {
+            const whyGru = holder === null
+              ? ''
+              : `Raised to Gru: ${ended ?? `commissioner ${holder} did not settle it within ${REPORT_HOLD_HOURS} hours`}. `;
             deps.notifications.postIncident({
               kind: notificationKind,
               routing: 'action-required',
               severity: 'info',
               title: `${job.deliverable} report handback on ${job.id} — disposition owed`,
               detail:
-                `Commissioner ${job.commissioner ?? 'gru'} owes one disposition for the delivered ` +
+                `${whyGru}Commissioner ${job.commissioner ?? 'gru'} owes one disposition for the delivered ` +
                 `${job.deliverable} report (obligation ${active.id}): acted (route the findings as a directive ` +
                 'to the target lane), dismissed (with a reason), or superseded. The target is ' +
                 `${job.targetRef ?? 'unrecorded'}.`,
@@ -343,23 +376,7 @@ export function reconcileReportClosures(
     }
     for (const job of rows) {
       try {
-        const target = job.targetRef ?? '';
-        const source = deps.ledger.findJobByPrUrl(target);
-        if (source === null || source.id === job.id) continue; // unobservable target — the commissioner keeps the debt
-        const reason = reportSupersedeReason(deps, job.targetSha ?? '', source);
-        if (reason === null) continue;
-        // `done` never closes over live directive control. Defer with one
-        // durable note per distinct blocker set, not a refusal every pass.
-        const held = deps.ledger.doneBlockers(job.id);
-        if (held.length > 0) {
-          const noted = deps.ledger.latestJobEvent(job.id, REPORT_SUPERSEDE_DEFERRED_EVENT)?.payload as { blockers?: unknown } | undefined;
-          if (JSON.stringify(noted?.blockers) !== JSON.stringify(held)) {
-            deps.ledger.appendCustomEvent({ kind: REPORT_SUPERSEDE_DEFERRED_EVENT, jobId: job.id, payload: { reason, blockers: held } });
-          }
-          continue;
-        }
-        deps.ledger.supersedeReportObligation({ jobId: job.id, reason });
-        superseded += 1;
+        if (retireDeadTargetReport(deps, job)) superseded += 1;
       } catch (error) {
         failed += 1;
         deps.log?.('error', 'report auto-supersede failed', {
@@ -378,7 +395,39 @@ export function reconcileReportClosures(
   }
   deps.ledger.writeReconcileCursor({ scope: REPORT_SUPERSEDE_SCOPE, cursor: supersedeCursor });
 
-  return { examined, superseded, opened, answered, published, failed };
+  return { examined, superseded, opened, answered, raised, published, failed };
+}
+
+const REPORT_HOLD_HOURS = REPORT_COMMISSIONER_GRACE_MS / 3_600_000;
+
+/** Why the job holding a report debt can no longer settle it (issue #642), or
+ * null while it is unfinished. One primary-key read. */
+function commissioningJobEnded(ledger: Pick<LedgerApi, 'getJob'>, jobId: string): string | null {
+  const commissioning = ledger.getJob(jobId);
+  if (commissioning === null) return `the commissioning job ${jobId} no longer exists`;
+  return isJobTerminal(commissioning.status) ? `the commissioning job ${jobId} is ${commissioning.status}` : null;
+}
+
+/** Auto-supersede one delivered report whose target the ledger proves dead.
+ * True when it was retired; false leaves the debt with whoever holds it. */
+function retireDeadTargetReport(deps: Pick<DurableReconcileDeps, 'ledger'>, job: JobSummary | null): boolean {
+  if (job === null || job.status !== 'delivered') return false;
+  const source = deps.ledger.findJobByPrUrl(job.targetRef ?? '');
+  if (source === null || source.id === job.id) return false; // unobservable target — the commissioner keeps the debt
+  const reason = reportSupersedeReason(deps, job.targetSha ?? '', source);
+  if (reason === null) return false;
+  // `done` never closes over live directive control. Defer with one
+  // durable note per distinct blocker set, not a refusal every pass.
+  const held = deps.ledger.doneBlockers(job.id);
+  if (held.length > 0) {
+    const noted = deps.ledger.latestJobEvent(job.id, REPORT_SUPERSEDE_DEFERRED_EVENT)?.payload as { blockers?: unknown } | undefined;
+    if (JSON.stringify(noted?.blockers) !== JSON.stringify(held)) {
+      deps.ledger.appendCustomEvent({ kind: REPORT_SUPERSEDE_DEFERRED_EVENT, jobId: job.id, payload: { reason, blockers: held } });
+    }
+    return false;
+  }
+  deps.ledger.supersedeReportObligation({ jobId: job.id, reason });
+  return true;
 }
 
 /** The durable supersede reason for a report's target, or null when the

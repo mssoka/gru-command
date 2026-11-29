@@ -9,6 +9,7 @@ import {
   PIPELINE_PRIORITY_MIN,
   PIPELINE_STATES,
 } from '../src/ledger/pipeline.js';
+import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
 
@@ -86,6 +87,22 @@ describe('gru role definition', () => {
     expect(gru).toContain('Hand workers the whole build');
     expect(gru).toContain('The owner holds every final PR merge, everywhere');
     expect(gru).toContain('main-into-task-branch integration');
+  });
+
+  it('leaves a minion-commissioned report with its minion and routes one amendment per review round (#642)', () => {
+    const gru = ROLE_DEFINITIONS.gru.systemPrompt.replace(/\s+/gu, ' ');
+    expect(gru).toContain(
+      "A report commissioned by a minion's job is that minion's to settle and does not reach you while the minion can act",
+    );
+    // The bound the persona states is the one the ledger holds a debt for.
+    expect(gru).toContain(
+      `it comes to you after ${REPORT_COMMISSIONER_GRACE_MS / 3_600_000} hours unsettled, or once the commissioning job has ended.`,
+    );
+    expect(gru).toContain('One that does reach you names why.');
+    expect(gru).toContain(
+      'When you route findings of a review round, wait until every reviewer of that round (same commissioner and reviewed head) ' +
+        'has reported or ended, deduplicate, and send ONE amendment for the round; never one per report.',
+    );
   });
 
   it('the chief owns the briefing, keeps acceptance on fixed targets, and lets lanes outlive a moving main', () => {
