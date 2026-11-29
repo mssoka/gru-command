@@ -348,7 +348,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
   // Gru session lifecycle
   // -----------------------------------------------------------------------
 
-  function ensureGru(source: 'chat' | 'wake' = 'wake'): Promise<AgentHandle> {
+  function ensureGru(source: 'chat' | 'wake' = 'wake', origin?: 'warmup'): Promise<AgentHandle> {
     if (source === 'wake' && options.canWakeGru?.() === false) {
       return Promise.reject(new Error('Gru breaker is open; wake waits for authorized re-arm'));
     }
@@ -360,7 +360,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
       return Promise.reject(new SpawnBackoffError(spawnGate.blockedFor()));
     }
     if (spawning === null) {
-      const attempt = spawnGru(source);
+      const attempt = spawnGru(source, origin);
       // Assign the gate BEFORE any settlement callback can run: a
       // synchronous throw inside spawnGru (corrupt resume pointer) would
       // otherwise complete its cleanup before the assignment lands —
@@ -399,7 +399,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     );
   }
 
-  async function spawnGru(source: 'chat' | 'wake'): Promise<AgentHandle> {
+  async function spawnGru(source: 'chat' | 'wake', origin?: 'warmup'): Promise<AgentHandle> {
     try {
       // Inside the try (r1 W4): a corrupt resume pointer must surface as
       // a spawn failure and CLEAR the spawn gate — not wedge it forever.
@@ -544,9 +544,16 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
           emitLogged({
             type: 'error',
             message:
-              `Gru could not start: ${message}. The service retries a failed boot start ` +
-              `by itself (spaced by the spawn gate, capped at ${spawnBackoffMaxMs} ms); ` +
-              'send a message or reconnect if the chat does not come back.',
+              origin === 'warmup'
+                ? // Only the boot warmup schedules the automatic episode; the
+                  // text must not promise recovery on any other path
+                  // (owner amendments #7 / S2 and #9 / B4).
+                  `Gru could not start: ${message}. The service retries a failed boot start ` +
+                  `by itself (spaced by the spawn gate, capped at ${spawnBackoffMaxMs} ms); ` +
+                  'send a message or reconnect if the chat does not come back.'
+                : `Gru could not start: ${message}. Spawn retries are backed off ` +
+                  `(exponential, capped at ${spawnBackoffMaxMs} ms); send a message or ` +
+                  'reconnect after the window to retry.',
           });
         } catch (surfaceError) {
           log('warn', 'failed to persist the spawn-failure surface', {
@@ -641,7 +648,7 @@ export function createChatServer(options: ChatServerOptions): ChatServer {
     };
     warmupAttemptInFlight = true;
     try {
-      void ensureGru().then(onSpawned, onFailed);
+      void ensureGru('wake', 'warmup').then(onSpawned, onFailed);
     } catch (error) {
       // `ensureGru` calls caller-supplied seams; a synchronous throw is a
       // warmup failure like any other, never a reason to take boot down.

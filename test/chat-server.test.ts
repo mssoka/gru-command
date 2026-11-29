@@ -1284,7 +1284,10 @@ describe('chat server (real sockets, stub Gru)', () => {
     );
     // ONE durable surface: the actionable cause + the bounded backoff policy.
     expect(surfaced).toMatchObject({ type: 'error', seq: 1 });
-    expect((surfaced as web.ErrorFrame).message).toContain('The service retries a failed boot start by itself');
+    // A message-driven spawn has NO automatic warmup retry behind it: the text
+    // may not promise one (owner amendment #7 / S2, #9 / B4).
+    expect((surfaced as web.ErrorFrame).message).toContain('Spawn retries are backed off');
+    expect((surfaced as web.ErrorFrame).message).not.toContain('The service retries a failed boot start by itself');
     const notice = await client.waitFor(
       (frame) => frame.type === 'error' && /could not be reconciled/.test(frame.message),
       'reconciliation notice',
@@ -1551,10 +1554,38 @@ describe('chat server (real sockets, stub Gru)', () => {
       await settle();
       expect(retryCalls).toBe(1);
       expect(vi.getTimerCount()).toBe(1); // the pending retry
-      await vi.advanceTimersByTimeAsync(60_000);
+      // The APPLIED timer is the gate's cooldown (60 s here): one millisecond
+      // short of it nothing fires, so a changed gate cannot pass on log text.
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(retryCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(retryCalls).toBe(2);
       expect(vi.getTimerCount()).toBe(0); // the episode ended with no timer
       await retried.dispose();
+
+      // End state 2b: the applied timer is CLAMPED to the gate's cap.
+      let clampCalls = 0;
+      const clamped = createChatServer({
+        config: { auth: { token: TOKEN }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+        frameLog: ChatFrameLog.load(chatDir),
+        pointer: new GruSessionPointer(chatDir, () => {}),
+        spawnGru: () => {
+          clampCalls += 1;
+          return Promise.reject(new Error('model unavailable'));
+        },
+        spawnFreshGru: async () => { throw new Error('unused'); },
+        spawnBackoffBaseMs: 60_000,
+        spawnBackoffMaxMs: 5,
+      });
+      clamped.warmup();
+      await settle();
+      expect(clampCalls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(4);
+      expect(clampCalls).toBe(1); // a 60 s wait would never have fired
+      await vi.advanceTimersByTimeAsync(1);
+      expect(clampCalls).toBe(2); // the applied wait was the 5 ms cap
+      await clamped.dispose();
 
       // End state 3: service shutdown clears a still-pending retry.
       let shutdownCalls = 0;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -806,6 +806,84 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
+  it('a declined predecessor record is carried forward and the next boot reports it after this process\'s shutdown (amendment #7)', async () => {
+    const dataDir = tempDataDir();
+    const writer = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    const drainingPid = 999_999_993;
+    writeFileSync(recordPath, `${JSON.stringify({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: drainingPid,
+      host: hostname(),
+      bootId: 'draining-predecessor',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    })}\n`, 'utf-8');
+    const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      // Boot 1: the recorded pid is alive -> the report DECLINES and carries
+      // the record forward.
+      const bootLogger = recordingLogger();
+      const bootEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store: writer, logger: bootLogger, ledger: recordingLedger(bootEvents) });
+      expect(bootLogger.lines).toEqual([]);
+      expect(bootEvents).toEqual([]);
+      expect(existsSync(deferredPath)).toBe(true);
+      // This process's own shutdown replaces the MAIN record; the carried copy
+      // must survive it (the shutdown's own re-report also declines while the
+      // pid is still alive).
+      const state: ServiceShutdownState = {
+        store: writer,
+        predecessorReport: () => {
+          reportUnfinishedPredecessorShutdown({ store: writer, logger: bootLogger, ledger: recordingLedger(bootEvents) });
+        },
+        handle: fakeHandle([]),
+      };
+      const run = runShutdown(state);
+      await run.exited;
+      expect(run.exits).toEqual([0]);
+      expect(existsSync(deferredPath)).toBe(true);
+      expect(readShutdownRecord(dataDir).terminal).toMatchObject({ outcome: 'complete' });
+    } finally {
+      alive.mockRestore();
+    }
+    // A later boot proves the pid gone: it reports the carried record once and
+    // clears the copy; the main record (our complete shutdown) stays silent.
+    const nextBoot = new SessionStore(dataDir, { log: () => {} });
+    const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const laterLogger = recordingLogger();
+      const laterEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger: laterLogger, ledger: recordingLedger(laterEvents) });
+      expect(laterLogger.lines).toHaveLength(1);
+      expect(laterLogger.lines[0]?.fields).toMatchObject({ predecessor_pid: drainingPid, stage: 'chat' });
+      expect(laterEvents).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+      expect(existsSync(deferredPath)).toBe(false);
+      // A second later boot has nothing left to report.
+      const quietLogger = recordingLogger();
+      const quietEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger: quietLogger, ledger: recordingLedger(quietEvents) });
+      expect(quietLogger.lines).toEqual([]);
+      expect(quietEvents).toEqual([]);
+    } finally {
+      gone.mockRestore();
+      writer.dispose();
+      nextBoot.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('a boot says nothing for a terminal record, and logs absent or unparseable evidence only at debug', () => {
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1045,11 +1123,15 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       const record = readShutdownRecord(dataDir);
       expect(record.stage).toBe('handle');
       expect(record.terminal).toMatchObject({ outcome: 'failed', stage: 'handle' });
-      // A 'failed' outcome is terminal: the next boot does not blame this
-      // process for a shutdown it completed through its own seam.
+      // A `failed` outcome is TERMINAL BY DECISION (amendment #8 / T1): that
+      // shutdown reached its own end, its own `shutdown failed` line is the
+      // record, and this report never re-blames it. A FRESH store (the next
+      // boot, different boot identity) exercises the terminal branch itself,
+      // not the own-record guard.
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
       const logger = recordingLogger();
       const events: { kind: string }[] = [];
-      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
       expect(logger.lines).toEqual([]);
       expect(events).toEqual([]);
     } finally {
@@ -1316,6 +1398,114 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
+  it('a real stage-record write failure is logged, the shutdown still reaches its terminal state, and the next boot reads the record (amendment #8)', async () => {
+    const dataDir = tempDataDir();
+    const sessionsDir = join(dataDir, 'sessions');
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const logger = recordingLogger();
+    // Real filesystem failure: the sessions dir is unwritable while the first
+    // stage record is written (EACCES). The logger restores it when the failure
+    // is reported, so the rest of the shutdown writes for real.
+    const wrapped = {
+      ...logger,
+      error: (msg: string, fields?: Record<string, unknown>) => {
+        logger.error(msg, fields);
+        if (msg === 'shutdown stage record failed') chmodSync(sessionsDir, 0o700);
+      },
+    };
+    try {
+      const exits: number[] = [];
+      let resolveExit!: (code: number) => void;
+      const exited = new Promise<number>((resolve) => { resolveExit = resolve; });
+      startServiceShutdown({
+        signal: 'SIGTERM',
+        exitCode: 0,
+        logger: wrapped,
+        state: { store, handle: fakeHandle([]) },
+        serviceStop: new AbortController(),
+        exit: (code) => { exits.push(code); resolveExit(code); },
+      });
+      // The checkpoint landed synchronously; make the directory unwritable
+      // before the first stage record (its microtask runs after this block).
+      chmodSync(sessionsDir, 0o500);
+      await exited;
+      expect(exits).toEqual([0]);
+      expect(logger.lines.some((line) => line.msg === 'shutdown stage record failed')).toBe(true);
+      chmodSync(sessionsDir, 0o700);
+      // The shutdown still reached its terminal state, and the next boot can
+      // read what was written.
+      const record = JSON.parse(readFileSync(shutdownRecordPath(dataDir), 'utf-8')) as {
+        terminal: { outcome: string } | null;
+        stages: { name: string }[];
+      };
+      expect(record.terminal).toMatchObject({ outcome: 'complete' });
+      expect(record.stages.at(-1)?.name).toBe('handle');
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      const nextLogger = recordingLogger();
+      const nextEvents: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store: nextBoot, logger: nextLogger, ledger: recordingLedger(nextEvents) });
+      expect(nextLogger.lines).toEqual([]);
+      expect(nextEvents).toEqual([]);
+      nextBoot.dispose();
+    } finally {
+      chmodSync(sessionsDir, 0o700);
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a fatal handler whose record write fails for real still logs, exits, and leaves a readable record (amendment #9)', () => {
+    const dataDir = tempDataDir();
+    const sessionsDir = join(dataDir, 'sessions');
+    const store = new SessionStore(dataDir, { log: () => {} });
+    store.writeShutdownCheckpoint({ pending: [] });
+    const handlers = new Map<string, (value: unknown) => void>();
+    const exits: number[] = [];
+    const logger = recordingLogger();
+    registerFatalExitHandlers({
+      store: () => store,
+      logger,
+      exit: (code) => { exits.push(code); },
+      on: (event, handler) => { handlers.set(event, handler); },
+    });
+    try {
+      chmodSync(sessionsDir, 0o500);
+      try {
+        handlers.get('uncaughtException')?.(new Error('boom'));
+      } finally {
+        chmodSync(sessionsDir, 0o700);
+      }
+      // The containment: the failure is named, the process still exits, and
+      // the on-disk record is untouched and readable.
+      expect(exits).toEqual([1]);
+      expect(logger.lines.some((line) => line.msg === 'fatal exit shutdown record write failed')).toBe(true);
+      const record = readShutdownRecord(dataDir);
+      expect(record.terminal).toBeNull();
+      expect(record.stage).toBe('shutdown-begin');
+      // The next boot reads the record and reports the (still unfinished)
+      // predecessor rather than a corrupt file.
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        const nextLogger = recordingLogger();
+        const nextEvents: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger: nextLogger, ledger: recordingLedger(nextEvents) });
+        expect(nextLogger.lines).toHaveLength(1);
+        expect(nextLogger.lines[0]?.fields).toMatchObject({ stage: 'shutdown-begin' });
+        expect(nextEvents).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+      } finally {
+        probe.mockRestore();
+        nextBoot.dispose();
+      }
+    } finally {
+      chmodSync(sessionsDir, 0o700);
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('is the orchestration main.ts actually invokes (wiring alarm)', () => {
     const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(mainSource).toContain("from './service-shutdown.js'");
@@ -1344,6 +1534,13 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     );
     expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeLessThan(
       mainSource.indexOf('state.handle = await service.start()'),
+    );
+    // Amendment #8 / T3 (and #9 / B3, V1): the OTHER two wirings have alarms
+    // too — removing the fatal handlers or the shutdown-time re-report must
+    // fail a test.
+    expect(mainSource).toMatch(/registerFatalExitHandlers\(\{\s*store: \(\) => state\.store,\s*logger,\s*exit: process\.exit,/);
+    expect(mainSource).toContain(
+      'state.predecessorReport = () => reportUnfinishedPredecessorShutdown({ store, logger, ledger });',
     );
   });
 });

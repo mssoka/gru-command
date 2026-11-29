@@ -456,6 +456,56 @@ describe('SessionStore', () => {
     store.dispose();
   });
 
+  it('a store instance\'s own boot identity is unique and is the id its lock carries (amendment #9)', () => {
+    const dataDir = tmpDataDir();
+    const first = new SessionStore(dataDir, { log: () => {} });
+    const second = new SessionStore(dataDir, { log: () => {} });
+    try {
+      // Two instances created in the same millisecond must not collide: the
+      // boot report compares a record's boot id with its own to tell a
+      // predecessor's record from this process's.
+      expect(first.ownBootId).not.toBe(second.ownBootId);
+      const file = seedSession(first);
+      first.acquireLock(file);
+      const lock = JSON.parse(readFileSync(first.lockFileFor(file), 'utf-8')) as { bootId: string };
+      expect(lock.bootId).toBe(first.ownBootId);
+      first.releaseLock(file);
+    } finally {
+      first.dispose();
+      second.dispose();
+    }
+  });
+
+  it('the staging sweep leaves a still-draining predecessor\'s in-flight record alone (amendment #7)', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const livePid = 999_999_991;
+    const deadPid = 999_999_990;
+    const liveRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${livePid}`);
+    const liveDeferredStaging = join(store.sessionsDir, `store-shutdown-deferred.json.tmp-${livePid}`);
+    const deadRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${deadPid}`);
+    writeFileSync(liveRecordStaging, '{"in_flight":true}
+', 'utf-8');
+    writeFileSync(liveDeferredStaging, '{"in_flight":true}
+', 'utf-8');
+    writeFileSync(deadRecordStaging, '{"stale":true}
+', 'utf-8');
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      if (pid === livePid) return true;
+      throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+    });
+    try {
+      store.runBackup();
+      // The live writer's staging files are state in flight: kept untouched.
+      expect(readFileSync(liveRecordStaging, 'utf-8')).toBe('{"in_flight":true}\n');
+      expect(readFileSync(liveDeferredStaging, 'utf-8')).toBe('{"in_flight":true}\n');
+      // A dead writer's staging file is ordinary sweep fodder.
+      expect(existsSync(deadRecordStaging)).toBe(false);
+    } finally {
+      probe.mockRestore();
+      store.dispose();
+    }
+  });
+
   it('detects jsonl growth that happened while the service was down', () => {
     const dataDir = tmpDataDir();
     const first = new SessionStore(dataDir);

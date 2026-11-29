@@ -10,7 +10,7 @@ import type { DiskService } from './maintenance/disk.js';
 import type { ServiceHandle } from './server.js';
 import type { RuntimeRegistry } from './runtime/registry.js';
 import type { SessionStore } from './sessions/store.js';
-import { SHUTDOWN_BEGIN_STAGE } from './sessions/store.js';
+import { SHUTDOWN_BEGIN_STAGE, type ShutdownRecord } from './sessions/store.js';
 import type { ChatServer } from './chat/server.js';
 import type { GruAwareness } from './chat/awareness.js';
 import type { createBoardServer } from './board/server.js';
@@ -161,7 +161,15 @@ export const UNFINISHED_SHUTDOWN_EVENT = 'service.shutdown-unfinished';
 export const FATAL_SHUTDOWN_EVENT = 'service.shutdown-fatal';
 
 export interface PredecessorShutdownReportOptions {
-  readonly store: Pick<SessionStore, 'readShutdownRecord' | 'markShutdownRecordReported' | 'ownBootId'>;
+  readonly store: Pick<
+    SessionStore,
+    | 'readShutdownRecord'
+    | 'markShutdownRecordReported'
+    | 'ownBootId'
+    | 'readDeferredShutdownRecord'
+    | 'deferShutdownRecord'
+    | 'clearDeferredShutdownRecord'
+  >;
   /** The boot's logger; the report is a warning-level line by contract. */
   readonly logger: ServiceShutdownLogger & {
     debug(msg: string, fields?: Record<string, unknown>): void;
@@ -188,94 +196,180 @@ export interface PredecessorShutdownReportOptions {
  * ownership) — the same proof the session lock reclaim uses — makes a
  * same-host record a predecessor.
  */
+type PredecessorDecision =
+  | { readonly kind: 'report'; readonly fatal: boolean; readonly reason: string | null; readonly stage: string }
+  | { readonly kind: 'defer' }
+  | { readonly kind: 'settle' }
+  | { readonly kind: 'no-evidence'; readonly detail: string };
+
+/**
+ * Boot-time restart report (owner amendments #1-#9).
+ *
+ * One log line and one durable service event per predecessor that needs one:
+ * a shutdown that never reached a terminal record, a fatal exit (with its
+ * reason), or a forced exit (the guard interrupted its teardown). A `complete`
+ * or `failed` terminal is a DECISION, not a silence: the process reached its
+ * own end and its own log line is the record (owner amendment #8 / T1).
+ *
+ * A predecessor whose pid is alive on this host is a shutdown still in
+ * progress: the record is carried forward (`deferShutdownRecord`) so this
+ * process's own checkpoint cannot destroy it, and a later boot reports it once
+ * the pid is gone. A durable event that cannot be appended leaves the record
+ * unmarked so a later boot retries.
+ */
 export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdownReportOptions): void {
   const { store, logger, ledger } = options;
+  /**
+   * Classify one record (owner amendments #2/#6/#7). `complete`/`failed` are
+   * terminal, owner-visible outcomes and stay silent here (the briefing: "a
+   * record with a terminal entry emits nothing"; the seam's own log line
+   * explains a `failed` shutdown). `fatal` and `forced` are reported because
+   * they mean the shutdown did not finish its stages. A live same-host pid
+   * means a shutdown still in progress: DEFER the record so a later boot can
+   * report it (never lose it to this process's checkpoint).
+   */
+  const decide = (record: ShutdownRecord): PredecessorDecision => {
+    const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
+    const forced = record.terminal !== null && record.terminal.outcome === 'forced' ? record.terminal : null;
+    if (record.terminal !== null && fatal === null && forced === null) return { kind: 'settle' };
+    const localHost = hostname();
+    // This process's OWN record (same pid AND the store's own boot identity) is
+    // not a predecessor. A record naming our pid with a DIFFERENT boot id was
+    // written by an earlier process whose pid was reused (a reboot or in-place
+    // re-exec): absence is proven by identity, not by a probe that would see
+    // our own live pid.
+    if (record.host === localHost && record.pid === process.pid && record.bootId === store.ownBootId) {
+      return { kind: 'settle' };
+    }
+    if (record.host === localHost && record.pid !== process.pid) {
+      try {
+        process.kill(record.pid, 0);
+        // Alive: a shutdown still in progress, not a predecessor.
+        return { kind: 'defer' };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EPERM') return { kind: 'defer' };
+        if (code !== 'ESRCH') {
+          // A probe that cannot answer (an absurd pid, an invalid argument) is
+          // no predecessor evidence: debug, never silence (amendment #6 / E4).
+          return { kind: 'no-evidence', detail: String(error) };
+        }
+      }
+    }
+    return {
+      kind: 'report',
+      fatal: fatal !== null,
+      reason: fatal?.reason ?? null,
+      stage: record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage,
+    };
+  };
+
+  const emit = (record: ShutdownRecord, decision: Extract<PredecessorDecision, { kind: 'report' }>): boolean => {
+    const localHost = hostname();
+    const detail = decision.fatal
+      ? `predecessor shutdown ended in a fatal error — pid ${String(record.pid)} on ${record.host}, ` +
+        `stage ${decision.stage}: ${decision.reason ?? 'no reason recorded'}`
+      : record.terminal?.outcome === 'forced'
+        ? `predecessor shutdown was forced out — pid ${String(record.pid)} on ${record.host}, ` +
+          `stage ${decision.stage} (the force guard interrupted its teardown)`
+        : `predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${decision.stage}`;
+    const terminalField = record.terminal === null
+      ? {}
+      : { terminal: record.terminal.outcome, ...(decision.reason === null ? {} : { reason: decision.reason }) };
+    logger.warn(detail, {
+      predecessor_pid: record.pid,
+      predecessor_host: record.host,
+      local_host: localHost,
+      stage: decision.stage,
+      ...terminalField,
+      started_at: record.startedAt,
+      predecessor_boot_id: record.bootId,
+    });
+    try {
+      ledger.appendCustomEvent({
+        kind: record.terminal?.outcome === 'fatal' ? FATAL_SHUTDOWN_EVENT : UNFINISHED_SHUTDOWN_EVENT,
+        payload: {
+          pid: record.pid,
+          host: record.host,
+          stage: decision.stage,
+          ...terminalField,
+          started_at: record.startedAt,
+          boot_id: record.bootId,
+        },
+      });
+    } catch (error) {
+      // The durable event is the record of record (amendment #1): without it the
+      // report is unfinished, so the marker is NOT written and a later boot
+      // reports again. The log line above already names this failure's subject.
+      logger.error('unfinished-shutdown service event could not be recorded — leaving the record unmarked', {
+        error: String(error),
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const debugNoEvidence = (state: string, detail?: string, pid?: number): void => {
+    logger.debug('shutdown record carries no predecessor evidence', {
+      state,
+      ...(detail === undefined ? {} : { detail }),
+      ...(pid === undefined ? {} : { predecessor_pid: pid }),
+    });
+  };
+
+  // 1. A carried-forward (declined) record is older than whatever the main
+  // record holds now: check it first (amendment #7 / S1).
+  const deferred = store.readDeferredShutdownRecord();
+  if (deferred.state === 'ok') {
+    const record = deferred.record;
+    const decision = decide(record);
+    if (decision.kind === 'report') {
+      if (emit(record, decision)) {
+        try {
+          store.clearDeferredShutdownRecord();
+        } catch (error) {
+          logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
+            error: String(error),
+          });
+        }
+      }
+    } else if (decision.kind === 'settle') {
+      try { store.clearDeferredShutdownRecord(); } catch (error) {
+        logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
+      }
+    } else if (decision.kind === 'no-evidence') {
+      debugNoEvidence('unprobeable', decision.detail, record.pid);
+    }
+    // 'defer' leaves the copy in place for the next boot.
+  } else if (deferred.state !== 'missing') {
+    debugNoEvidence(deferred.state, deferred.detail);
+  }
+
+  // 2. The current on-disk record.
   const read = store.readShutdownRecord();
   if (read.state !== 'ok') {
-    // No predecessor evidence: a first-ever boot, an earlier release's record,
-    // or an unparseable one. Debug only; the boot never blocks on it.
-    logger.debug('shutdown record carries no predecessor evidence', {
-      state: read.state,
-      ...(read.state === 'missing' ? {} : { detail: read.detail }),
-    });
+    debugNoEvidence(read.state, read.state === 'missing' ? undefined : read.detail);
     return;
   }
   const record = read.record;
   if (record.reported !== null) return;
-  // Terminal outcomes with an owner-visible report: a fatal end (amendment
-  // #2, with its reason) and a forced exit (amendment #6 / E3 — the one
-  // terminal that means the shutdown did not finish its stages). A `complete`
-  // or seam-`failed` end is reported by its own log line and stays silent.
-  const fatal = record.terminal !== null && record.terminal.outcome === 'fatal' ? record.terminal : null;
-  const forced = record.terminal !== null && record.terminal.outcome === 'forced' ? record.terminal : null;
-  if (record.terminal !== null && fatal === null && forced === null) return;
-  const localHost = hostname();
-  // This process's OWN record (same pid AND the store's own boot identity) is
-  // not a predecessor. A record naming our pid with a DIFFERENT boot id was
-  // written by an earlier process whose pid was reused (a reboot or in-place
-  // re-exec): absence is proven by identity, not by a probe that would see our
-  // own live pid.
-  if (record.host === localHost && record.pid === process.pid && record.bootId === store.ownBootId) return;
-  if (record.host === localHost && record.pid !== process.pid) {
-    try {
-      process.kill(record.pid, 0);
-      // Alive (or EPERM): a shutdown still in progress, not a predecessor.
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EPERM') return;
-      if (code !== 'ESRCH') {
-        // A probe that cannot answer (an absurd pid, an invalid argument) is
-        // no predecessor evidence: debug, never silence (amendment #6 / E4).
-        logger.debug('shutdown record cannot be probed for a predecessor', {
-          state: 'unprobeable',
-          detail: String(error),
-          predecessor_pid: record.pid,
-        });
-        return;
-      }
-    }
-  }
-  const stage = record.stage === '' ? SHUTDOWN_BEGIN_STAGE : record.stage;
-  const detail = fatal !== null
-    ? `predecessor shutdown ended in a fatal error — pid ${String(record.pid)} on ${record.host}, ` +
-      `stage ${stage}: ${fatal.reason ?? 'no reason recorded'}`
-    : forced !== null
-      ? `predecessor shutdown was forced out — pid ${String(record.pid)} on ${record.host}, ` +
-        `stage ${stage} (the force guard interrupted its teardown)`
-      : `predecessor shutdown did not finish — pid ${String(record.pid)} on ${record.host}, last stage ${stage}`;
-  logger.warn(detail, {
-    predecessor_pid: record.pid,
-    predecessor_host: record.host,
-    local_host: localHost,
-    stage,
-    ...(fatal === null && forced === null ? {} : { terminal: (fatal ?? forced)?.outcome }),
-    ...(fatal === null ? {} : { reason: fatal.reason ?? null }),
-    started_at: record.startedAt,
-    predecessor_boot_id: record.bootId,
-  });
-  try {
-    ledger.appendCustomEvent({
-      kind: fatal === null ? UNFINISHED_SHUTDOWN_EVENT : FATAL_SHUTDOWN_EVENT,
-      payload: {
-        pid: record.pid,
-        host: record.host,
-        stage,
-        ...(fatal === null && forced === null ? {} : { terminal: (fatal ?? forced)?.outcome }),
-        ...(fatal === null ? {} : { reason: fatal.reason ?? null }),
-        started_at: record.startedAt,
-        boot_id: record.bootId,
-      },
-    });
-  } catch (error) {
-    // The durable event is the record of record (amendment #1): without it the
-    // report is unfinished, so the marker is NOT written and a later boot
-    // reports again. The log line above already names this failure's subject.
-    logger.error('unfinished-shutdown service event could not be recorded — leaving the record unmarked', {
-      error: String(error),
-    });
+  const decision = decide(record);
+  if (decision.kind === 'settle') return;
+  if (decision.kind === 'no-evidence') {
+    debugNoEvidence('unprobeable', decision.detail, record.pid);
     return;
   }
+  if (decision.kind === 'defer') {
+    // Carry the declined record forward, so this process's own checkpoint can
+    // replace the main record without losing the predecessor (amendment #7).
+    try {
+      store.deferShutdownRecord(record);
+    } catch (error) {
+      logger.error('declined predecessor shutdown record could not be carried forward', { error: String(error) });
+    }
+    return;
+  }
+  if (!emit(record, decision)) return;
   try {
     store.markShutdownRecordReported(process.pid, record);
   } catch (error) {
@@ -283,58 +377,6 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       error: String(error),
     });
   }
-}
-
-/** The process seams the fatal exit handlers drive (main.ts passes the real
- * `process.on` and `process.exit`; tests capture them). */
-export interface FatalExitHandlerOptions {
-  /** The live store, read lazily: handlers are registered before it exists. */
-  readonly store: () => Pick<SessionStore, 'finishShutdownRecord' | 'persistSnapshot'> | undefined;
-  readonly logger: ServiceShutdownLogger & { error(msg: string, fields?: Record<string, unknown>): void };
-  readonly exit: (code: number) => void;
-  readonly on: (
-    event: 'uncaughtException' | 'unhandledRejection',
-    handler: (value: unknown) => void,
-  ) => void;
-}
-
-/**
- * The process's fatal exit handlers (owner amendment #2 / S2). A fatal error
- * after the shutdown record exists used to leave `terminal: null` and exit —
- * indistinguishable to the next boot from an external kill, while the real
- * cause sat in the same log. Each handler logs the fatal line, writes the
- * shutdown record's terminal `fatal` entry NAMING the failure, leaves the size
- * snapshot honest (best effort), and exits 1. The next boot reads the fatal
- * terminal and reports it with its reason. It is extracted from `main.ts` so
- * these writes execute in tests rather than being asserted from source text.
- */
-export function registerFatalExitHandlers(options: FatalExitHandlerOptions): void {
-  const recordFatal = (label: string, value: unknown): void => {
-    const detail = value instanceof Error ? `${label}: ${value.message}` : `${label}: ${String(value)}`;
-    try {
-      options.store()?.finishShutdownRecord('fatal', detail);
-    } catch (error) {
-      options.logger.error('fatal exit shutdown record write failed', { error: String(error) });
-    }
-    try {
-      options.store()?.persistSnapshot();
-    } catch {
-      /* dying anyway */
-    }
-  };
-  options.on('uncaughtException', (error) => {
-    options.logger.error('uncaught exception', {
-      error: String(error),
-      stack: error instanceof Error ? error.stack : undefined,
-    });
-    recordFatal('uncaught exception', error);
-    options.exit(1);
-  });
-  options.on('unhandledRejection', (reason) => {
-    options.logger.error('unhandled rejection', { reason: String(reason) });
-    recordFatal('unhandled rejection', reason);
-    options.exit(1);
-  });
 }
 
 /**

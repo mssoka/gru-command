@@ -257,6 +257,9 @@ export class SessionStore {
   private readonly baselinePendingFile: string;
   /** The durable shutdown record (extended H4 checkpoint artifact). */
   private readonly shutdownRecordFile: string;
+  /** A predecessor record whose report was DECLINED (its pid was alive): it
+   * survives this process's own checkpoint so a later boot still reports it. */
+  private readonly deferredRecordFile: string;
   private readonly retention: number;
   private readonly backupMaxAgeMs: number;
   private readonly log: StoreLog;
@@ -285,6 +288,7 @@ export class SessionStore {
     this.baselineFile = join(this.sessionsDir, 'backup-baseline.json');
     this.baselinePendingFile = join(this.sessionsDir, 'backup-baseline.json.pending');
     this.shutdownRecordFile = join(this.sessionsDir, 'store-shutdown-checkpoint.json');
+    this.deferredRecordFile = join(this.sessionsDir, 'store-shutdown-deferred.json');
     this.retention = opts.retention ?? DEFAULT_BACKUP_RETENTION;
     this.backupMaxAgeMs = opts.backupMaxAgeMs ?? BACKUP_MAX_AGE_MS;
     this.log = opts.log ?? (() => {});
@@ -757,12 +761,18 @@ export class SessionStore {
     } catch (error) {
       return { state: 'corrupt', detail: `${this.shutdownRecordFile}: ${String(error)}` };
     }
+    return this.validateShutdownRecord(parsed, this.shutdownRecordFile);
+  }
+
+  /** Validate one parsed shutdown record (the main file and the carried-forward
+   * copy share exactly one schema). */
+  private validateShutdownRecord(parsed: unknown, file: string): ShutdownRecordRead {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: record is not an object` };
+      return { state: 'corrupt', detail: `${file}: record is not an object` };
     }
     const record = parsed as Record<string, unknown>;
     if (record['version'] !== SHUTDOWN_RECORD_VERSION) {
-      return { state: 'legacy', detail: `record version ${String(record['version'])} is not ${String(SHUTDOWN_RECORD_VERSION)}` };
+      return { state: 'legacy', detail: `${file}: record version ${String(record['version'])} is not ${String(SHUTDOWN_RECORD_VERSION)}` };
     }
     const stages = record['stages'];
     const pid = record['pid'];
@@ -798,7 +808,7 @@ export class SessionStore {
       typeof record['sessions'] !== 'object' || record['sessions'] === null ||
       !Array.isArray(record['pendingWork'])
     ) {
-      return { state: 'corrupt', detail: `${this.shutdownRecordFile}: record is missing its identity or stage progress` };
+      return { state: 'corrupt', detail: `${file}: record is missing its identity or stage progress` };
     }
     return { state: 'ok', record: parsed as ShutdownRecord };
   }
@@ -844,6 +854,67 @@ export class SessionStore {
       ...current,
       reported: { at: new Date().toISOString(), by_pid: byPid },
     });
+  }
+
+  /**
+   * Carry a DECLINED predecessor record forward (owner amendment #7 / S1). The
+   * boot report declines to report a record whose pid is alive on this host
+   * because that shutdown may still be finishing; this process's own shutdown
+   * checkpoint would then replace the main record. The copy lives in its own
+   * artifact (a sibling under the same store ownership) until a later boot can
+   * report it, and is cleared once that happens.
+   */
+  deferShutdownRecord(record: ShutdownRecord): void {
+    const staging = `${this.deferredRecordFile}.tmp-${process.pid}`;
+    writeFileSync(
+      staging,
+      `${JSON.stringify({
+        version: SHUTDOWN_RECORD_VERSION,
+        deferred_at: new Date().toISOString(),
+        deferred_by: { pid: process.pid, boot_id: this.bootId },
+        record,
+      }, null, 2)}\n`,
+      'utf-8',
+    );
+    renameSync(staging, this.deferredRecordFile);
+  }
+
+  /** Read the carried-forward (declined) record, validated like the main one. */
+  readDeferredShutdownRecord(): ShutdownRecordRead {
+    let text: string;
+    try {
+      text = readFileSync(this.deferredRecordFile, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
+      return { state: 'corrupt', detail: `${this.deferredRecordFile}: ${String(error)}` };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      return { state: 'corrupt', detail: `${this.deferredRecordFile}: ${String(error)}` };
+    }
+    const wrapper = parsed as { version?: unknown; record?: unknown; deferred_at?: unknown } | null;
+    if (typeof parsed !== 'object' || wrapper === null || Array.isArray(parsed) ||
+        wrapper.version !== SHUTDOWN_RECORD_VERSION || wrapper.record === undefined ||
+        typeof wrapper.deferred_at !== 'string') {
+      return { state: 'corrupt', detail: `${this.deferredRecordFile}: not a deferred shutdown record` };
+    }
+    const validated = this.validateShutdownRecord(wrapper.record, `${this.deferredRecordFile} (record)`);
+    return validated.state === 'ok'
+      ? { state: 'ok', record: validated.record }
+      : validated.state === 'legacy'
+        ? { state: 'legacy', detail: validated.detail }
+        : { state: 'corrupt', detail: validated.detail };
+  }
+
+  /** Remove the carried-forward record (it was reported, or it is settled). */
+  clearDeferredShutdownRecord(): void {
+    try {
+      unlinkSync(this.deferredRecordFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 
   /** Atomic staging+rename write of a shutdown record. */
@@ -926,6 +997,9 @@ export class SessionStore {
     for (const name of backupNames) {
       const match = /^(.*)\.tmp-\d+$/u.exec(name);
       if (match === null) continue;
+      // A predecessor that is still draining owns its in-flight staging file:
+      // never sweep state out from under a live writer (amendment #7 / S3).
+      if (this.stagingWriterAlive(name)) continue;
       const generation = match[1]!;
       const stagingPath = join(this.backupDir, name);
       const destination = join(this.backupDir, generation);
@@ -962,13 +1036,16 @@ export class SessionStore {
       basename(this.baselinePendingFile),
       basename(this.stateFile),
       basename(this.shutdownRecordFile),
+      basename(this.deferredRecordFile),
     ].map(
       (name) => new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.tmp-\\d+$`, 'u'),
     );
     for (const name of this.listSessionDirEntries()) {
       // Only this process's own staging shape: a hand-made copy such as
       // `store-state.json.tmp-before-upgrade` (or a tracked `.jsonl` that
-      // merely starts with a staging prefix) is never deleted.
+      // merely starts with a staging prefix) is never deleted. A live writer's
+      // staging file is kept: it belongs to a still-draining predecessor.
+      if (this.stagingWriterAlive(name)) continue;
       if (stagingNames.some((pattern) => pattern.test(name))) targets.push(join(this.sessionsDir, name));
     }
     for (const path of targets) {
@@ -977,6 +1054,21 @@ export class SessionStore {
       } catch (error) {
         this.log('warn', 'session staging cleanup failed', { path, error: String(error) });
       }
+    }
+  }
+
+  /** Whether a staging name's embedded writer pid is alive on this host (a
+   * predecessor still draining owns its in-flight staging file). */
+  private stagingWriterAlive(name: string): boolean {
+    const match = /\.tmp-(\d+)$/u.exec(name);
+    if (match === null) return false;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EPERM';
     }
   }
 

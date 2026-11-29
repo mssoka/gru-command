@@ -235,12 +235,18 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   entry names a fatal error — naming the predecessor's pid, host and last
   recorded stage (and the failure, for a fatal end), then marks the record
   reported so one predecessor is never blamed twice. A live pid belongs to a
-  shutdown still in progress and is left alone (the local pid is the proof: a
-  reused pid held by an unrelated live process defers the report until that
-  pid is gone); an absent, earlier-release or unparseable (this release's)
-  record is logged at debug only and never auto-reported. A boot whose durable
-  event cannot be recorded leaves the record unmarked so a later boot retries
-  it, unless this process's own shutdown replaces the record first.
+  shutdown still in progress: the boot does not report it, and the record is
+  CARRIED FORWARD to `sessions/store-shutdown-deferred.json` so this process's
+  own shutdown cannot destroy it — the next boot that can prove the pid gone
+  reports it (the local pid is the proof: a reused pid held by an unrelated
+  live process defers the report the same way). An absent, earlier-release or
+  unparseable (this release's) record is logged at debug only and never
+  auto-reported. A boot whose durable event cannot be recorded leaves the
+  record unmarked so a later boot retries it; a graceful shutdown re-reports an
+  unmarked predecessor before its checkpoint replaces the record, so it is lost
+  only if that re-report also fails. A `complete` or `failed` terminal entry
+  is a decision: that shutdown reached its own end and its own log line (or the
+  crash line) is the record; it is never re-reported here.
 - **Service log** — `logs/service.log`, one JSON object per line (boot,
   requests, lifecycle, supervision actions). Rotated at 10 MB, 5 shards
   kept.
