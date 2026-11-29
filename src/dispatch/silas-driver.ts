@@ -2482,6 +2482,10 @@ const SILAS_WAKE_EVENTS: readonly string[] = ['job.delivered', 'job.minion-error
  * the dependency transition the digest must reconsider. This reads the
  * event alone: a report-type job's `job.delivered` passes here for its
  * tick and pass, and `trigger` stops it before the wake (issue #643).
+ * A correction the dispatch carried (`carried_by_dispatch`, issue #640) is
+ * material but owes no continuation, because the first prompt holds it. Its
+ * acceptance gets no tick, pass or wake: creating a corrected job triggers
+ * nothing, like creating any other.
  */
 export function silasWakeEvent(event: { readonly kind: string; readonly payload?: unknown }): boolean {
   if (SILAS_WAKE_EVENTS.includes(event.kind)) return true;
@@ -2489,8 +2493,9 @@ export function silasWakeEvent(event: { readonly kind: string; readonly payload?
   // Owner rule 4: an accepted MATERIAL amendment owes one continuation now,
   // not at the next sweep (administrative ones owe nothing).
   if (event.kind === 'job.amendment-accepted') {
-    return typeof event.payload === 'object' && event.payload !== null &&
-      (event.payload as Record<string, unknown>)['effect'] === 'material';
+    if (typeof event.payload !== 'object' || event.payload === null) return false;
+    const payload = event.payload as Record<string, unknown>;
+    return payload['effect'] === 'material' && payload['carried_by_dispatch'] !== true;
   }
   if (event.kind === 'verification.completed') {
     const payload =

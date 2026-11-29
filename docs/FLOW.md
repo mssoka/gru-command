@@ -29,7 +29,7 @@ stranger could execute: goal, boundaries, acceptance, verification.
 
 ## 2. Ops handoff (dispatch)
 
-`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, prebootstrap_patch?}` — the
+`POST /api/dispatch` `{job_id, repo_path, title, briefing, display_name?, prebootstrap_patch?, correction?}` — the
 mechanical handoff behind the chat surface. `display_name` is an optional
 short heist label authored at handoff; it does not replace the full title or
 worker identity. Older jobs without it use a shortened title on minion cards.
@@ -37,6 +37,12 @@ worker identity. Older jobs without it use a shortened title on minion cards.
 package reference; its authorization, schema and failure/readback contract are
 specified in [WORKTREES.md §1a](./WORKTREES.md#1a-guarded-pre-bootstrap-dependency-patch).
 It is not a setup-skip switch or arbitrary source-write API.
+`correction` (`{body, supersedes?, approval: {by, reference}}`, #640) is one
+material amendment that travels with an ordinary implementation dispatch, for
+example the fix for a pushed-back briefing review: it is committed with the job
+row, the first prompt (step 4) carries the effective contract at that revision,
+and the dispatch delivery records it
+([REVIEW-INPUTS.md §3](./REVIEW-INPUTS.md#3-approved-canonical-amendments)).
 
 1. **Job row** — briefing recorded verbatim; status `dispatched`.
 2. **Disk floor and lane** — one git worktree per job on branch `gru/<job>` at
@@ -58,7 +64,9 @@ It is not a setup-skip switch or arbitrary source-write API.
    ambient BMAD does not select execution settings. The lane keeps its exact
    binding for its life; historical BMAD jobs retain their original contract
    ([GC-WORKFLOWS.md](./GC-WORKFLOWS.md)). The briefing prompt is
-   delivered as the session's first turn.
+   delivered as the session's first turn: the briefing as dispatched, or, for a
+   dispatch that carried a correction, the effective contract and its revision
+   note.
 
 Failures are loud. A regular spawn failure sweeps the fresh worktree back out
 and blocks the job with a note. A consumed pre-bootstrap patch is different:
@@ -70,7 +78,8 @@ is enqueued in the durable pipeline (`POST /api/pipeline/enqueue`) with its full
 briefing, and the service dispatches it when its prerequisites are met and a
 resident worker slot is free. The pipeline calls the dispatch service directly,
 not this route: an entry carries only the job id, repository, title and
-briefing, and admission runs the same briefing-review gate before it dispatches,
+briefing, plus the one correction attached to it while it waited, and
+admission runs the same briefing-review gate before it dispatches,
 so an enforced-tier entry waits on its review and is dispatched with the
 attached provenance. Endpoints, states and the admission rules are in
 [PIPELINE.md](./PIPELINE.md).
@@ -96,8 +105,9 @@ amended acceptance and the exact-target CI receipt, and the amendment/contract
 endpoints (`POST /api/dispatch/amendment`,
 `GET /api/dispatch/jobs/<id>/contract`) manage that acceptance. A
 **material** amendment (owner rules 2026-10-08) makes the delivered candidate
-outdated: review stays fenced until a continuation carrying that revision
-delivers, and a review already owning the lane is superseded — proven stopped
+outdated: review stays fenced until a delivery carrying that revision lands
+(a continuation's, or, for a dispatch-carried correction, the dispatch's own),
+and a review already owning the lane is superseded — proven stopped
 before any directive or re-brief prompts the minion (REVIEW-INPUTS.md §4). An
 **evidence** amendment corrects only the record (a PR body's count, a cited
 test name, a doc): it raises no revision and supersedes no review, and a round
@@ -999,6 +1009,38 @@ the judgment; the dispatch surface is the mechanical hand.
   does not wake either (issue #243): with the autopilot enforced the code
   already handled the rows the event raised, and LLM Silas wakes only when
   rows remain that need judgment.
+- **The autopilot runs first, on by default** (issue #243; owner ruling
+  2026-11-29). The pass at the top of every trigger runs rule families in
+  code (`src/dispatch/silas-autopilot.ts`) over the same digest. Seven ship
+  on: the fix directive and re-brief rungs, PR conflict integration,
+  delivered-PR registration, the review trigger, the clean-abort re-arm and
+  the release of finished lanes (`sweep-ack`). Escalation stays Silas's. The
+  wake digest is computed after the pass, so a row the code handled costs no
+  model turn. It ships ON and enforcing, as an opt-out: `[silas.autopilot]
+  enabled = false` turns all of it off, and a family can be set to `"off"` or
+  `"dry-run"` under `[silas.autopilot.rules]` (an explicit value always
+  wins, and a per-family entry beats `default_mode`). The eighth family,
+  `verification-repair`, **ships off**: the digest raises a row for every
+  failed verification run, runs that fail on purpose included, and nothing on
+  the row says which is which, so each `verificationFailures` row stays with
+  Silas. Only its own entry changes that, not `default_mode`. The autopilot
+  runs in Silas's pass, so `[silas] enabled = false` stops it too.
+  **Existing installs:**
+  `install.sh --update` never rewrites `config.toml`, and generated configs
+  carry `enabled = false` and `default_mode = "dry-run"` explicitly; to opt
+  in after an update, set `enabled = true` and `default_mode = "enforce"` in
+  `[silas.autopilot]`. A file with no such table, or without one of those
+  keys, takes the new default for it.
+  Because a pass runs on every trigger, a family does not repeat on every
+  pass work that did not finish. A paused release waits for its FOR YOU card
+  (it is planned again once that card is answered). A call that threw, a
+  review that was deferred (a busy branch, or an unavailable gate) and a fix
+  directive, verification repair or re-brief that ended `failed` wait for
+  news from the job or an hour, the disk budget's rule (thrown and deferred
+  calls are held in memory, so a restart tries them once more).
+  `pr-conflict-rebase` keeps its own cutoff of two failed requests per head.
+  One pass makes at most three enforced releases (the disk budget's
+  `MAX_RELEASES_PER_PASS`), because each asks origin on the event loop.
 - **The GitHub signal poll (POLL-ONLY; owner ruling 2026-09-23)** rides
   the same driver on its own faster interval (`[silas] poll_interval_ms`,
   default 60 s; 0 disables) and needs no model turn: every tracked job

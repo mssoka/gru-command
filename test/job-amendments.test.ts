@@ -317,8 +317,11 @@ describe('#633 — evidence amendments', () => {
 
   it('the effect migration keeps every earlier row and index, and admits evidence while refusing an unknown effect', () => {
     const dir = temp('gru-amendments-migration-');
-    const before = MIGRATIONS.filter((migration) => migration.name !== 'amendment-evidence-effect');
-    expect(before).toHaveLength(MIGRATIONS.length - 1);
+    // Every migration before the evidence one: the ledger refuses a gap, so a
+    // later migration (#640's) cannot stay in the older schema.
+    const evidence = MIGRATIONS.find((migration) => migration.name === 'amendment-evidence-effect')!;
+    const before = MIGRATIONS.filter((migration) => migration.id < evidence.id);
+    expect(before).toHaveLength(evidence.id - 1);
     const old = new LedgerDb(dir, { migrations: before });
     const oldApi = new LedgerApi(old.handle, { bus: new EventBus() });
     oldApi.addJob({ id: 'job-1', repo: 'r', title: 't', briefing: BRIEFING });
