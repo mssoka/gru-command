@@ -1,4 +1,4 @@
-import type { LedgerApi, JobRecord } from '../ledger/api.js';
+import type { JobRecord, JobSummary, LedgerApi } from '../ledger/api.js';
 import {
   CLOSEOUT_ACTOR,
   CLOSEOUT_REASON_MAX_CHARS,
@@ -94,7 +94,7 @@ export interface CloseoutResumeReport {
 }
 
 type DriveOutcome =
-  | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord }
+  | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary }
   | { readonly kind: 'stopped'; readonly intent: CloseoutIntent }
   | { readonly kind: 'superseded'; readonly intent: CloseoutIntent };
 
@@ -259,13 +259,13 @@ export class CanceledRequestCloseout {
     // 5. A completed closeout answers again with its original member.
     if (job !== null && job.status === 'binned') {
       const latest = ledger.latestCloseoutForJob(jobId);
-      if (latest !== null && latest.state === 'complete') return completeBody(job, latest);
+      if (latest !== null && latest.state === 'complete') return completeBody(ledger.requireJobWithBriefing(jobId), latest);
     }
     // A keep-parked completion leaves the job parked, so the repeat is answered
     // from the intent the caller named — never from another request's.
     if (asked.requestId !== undefined && mode === 'keep-parked' && job !== null) {
       const latest = ledger.latestCloseoutForRequest(asked.requestId);
-      if (latest !== null && latest.jobId === jobId && latest.state === 'complete' && latest.mode === 'keep-parked') return completeBody(job, latest);
+      if (latest !== null && latest.jobId === jobId && latest.state === 'complete' && latest.mode === 'keep-parked') return completeBody(ledger.requireJobWithBriefing(jobId), latest);
     }
     // 6. An eligible job takes the closeout; 7. anything else falls through.
     const evaluation = this.evaluateCloseout(jobId);
@@ -334,7 +334,7 @@ export class CanceledRequestCloseout {
   }
 
   private respond(outcome: DriveOutcome): CloseoutHttpResult {
-    return outcome.kind === 'complete' ? completeBody(outcome.job, outcome.intent)
+    return outcome.kind === 'complete' ? completeBody(this.deps.ledger.requireJobWithBriefing(outcome.job.id), outcome.intent)
       : outcome.kind === 'stopped' ? stoppedBody(outcome.intent) : supersededBody(outcome.intent.supersededReason);
   }
 
@@ -362,7 +362,7 @@ export class CanceledRequestCloseout {
    * the caller records the intent stopped. A keep-parked intent never writes a
    * job status, so that refusal cannot apply to it. */
   private completeBinning(closeoutId: string):
-    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord }
+    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary }
     | { readonly kind: 'superseded'; readonly intent: CloseoutIntent }
     | { readonly kind: 'refused'; readonly blockers: readonly CloseoutBlocker[] } {
     try {

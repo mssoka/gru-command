@@ -221,7 +221,7 @@ describe('Nefario HTTP surface', () => {
     expect(conflicting.json).toMatchObject({ error: 'briefing_review_result_conflict' });
     // The lens job carries the review markers and the read-only orders.
     const armed = armedOf(h);
-    const job = h.ledger.getJob(lensJobId(armed.reviewId, 'stranger'))!;
+    const job = h.ledger.getJobWithBriefing(lensJobId(armed.reviewId, 'stranger'))!;
     expect(job.briefing).toContain(`<<<NEFARIO-BRIEFING ${armed.reviewId}>>>`);
     expect(h.prompts).toHaveLength(1);
     expect(h.prompts[0]).toContain('READ-ONLY');

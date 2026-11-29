@@ -341,6 +341,32 @@ export interface JobRecord {
   readonly updatedAt: string;
 }
 
+/** A job row read WITHOUT its briefing — the shape every shared read returns.
+ *
+ * `briefing` is by far the largest column in `jobs`. Leaving it out means a
+ * shared read no longer copies that text into the process. It does NOT stop
+ * SQLite reading its overflow pages: a row's values are stored in column
+ * order, six columns were added after `briefing` (`display_name` through
+ * `parent_job_id`), and reading one that is not NULL walks the whole chain.
+ * Moving the briefing out of the row is the follow-up (see
+ * `docs/EVENT-LOOP-STALLS.md`). A caller that needs the text asks for it
+ * with the explicit full read ({@link LedgerApi.getJobWithBriefing} /
+ * {@link LedgerApi.listJobsWithBriefings} / {@link
+ * LedgerApi.listLegacyDeliveredJobs}); nothing gets it by accident. */
+export type JobSummary = Omit<JobRecord, 'briefing'>;
+
+/** Every `jobs` column except `briefing`, in schema order — the explicit
+ * projection every shared job read selects. Adding a column to `jobs` means
+ * adding it here (and to {@link jobSummaryFromRow}), never going back to `*`. */
+const JOB_COLUMNS = [
+  'id', 'repo', 'title', 'status', 'base_branch', 'pr_url', 'note', 'created_at', 'updated_at',
+  'display_name', 'deliverable', 'commissioner', 'target_ref', 'target_sha', 'parent_job_id',
+] as const;
+
+/** How many `round.specialist-started` rows one round's journal reads (the
+ * ledger's own attempt bound; 16 real runs plus the recorded ceiling). */
+const ROUND_SPECIALIST_START_LIMIT = 17;
+
 export type CreationContinuationState =
   | 'accepted'
   | 'queued'
@@ -842,7 +868,7 @@ export interface AdminCloseoutInput {
 }
 
 export interface AdminCloseoutResult {
-  readonly job: JobRecord;
+  readonly job: JobSummary;
   /** The `job.admin-closeout` audit event (the ORIGINAL on a replay). */
   readonly event: EventRecord;
   readonly idempotent: boolean;
@@ -1392,6 +1418,8 @@ const DIRECTIVE_CONTROL_SQL = `kind IN ('silas.directive-retired', 'silas.direct
 
 export class LedgerApi {
   private readonly db: DatabaseSync;
+  /** Resolved {@link sharedJobProjection} for this connection. */
+  private jobProjectionCache: string | null = null;
   private readonly bus: EventBus | null;
   /** Process-local ownership across the asynchronous gap BEFORE a worker
    * has a registered spawning turn. Historical durable requests are NOT a
@@ -1694,8 +1722,28 @@ export class LedgerApi {
    * cannot erase a charged specialist attempt during selective recovery. */
   listRoundSpecialistStarts(roundId: string): readonly EventRecord[] {
     return (this.db.prepare(
-      "SELECT * FROM events WHERE round_id = ? AND kind = 'round.specialist-started' ORDER BY seq ASC LIMIT 17",
-    ).all(roundId) as Row[]).map((row) => this.eventFromRow(row));
+      "SELECT * FROM events WHERE round_id = ? AND kind = 'round.specialist-started' ORDER BY seq ASC LIMIT ?",
+    ).all(roundId, ROUND_SPECIALIST_START_LIMIT) as Row[]).map((row) => this.eventFromRow(row));
+  }
+
+  /** The specialist-start journal of EVERY round, grouped by round id — one
+   * indexed read (`idx_events_kind`) instead of one per round. Each round
+   * keeps its own bound of the first {@link ROUND_SPECIALIST_START_LIMIT} rows
+   * in `seq` order, exactly as {@link listRoundSpecialistStarts} reads one
+   * round. */
+  specialistStartsByRound(): ReadonlyMap<string, readonly EventRecord[]> {
+    const rows = this.db.prepare(
+      "SELECT * FROM events WHERE kind = 'round.specialist-started' ORDER BY seq ASC",
+    ).all() as Row[];
+    const byRound = new Map<string, EventRecord[]>();
+    for (const row of rows) {
+      const roundId = nstr(row.round_id);
+      if (roundId === null) continue;
+      const bucket = byRound.get(roundId);
+      if (bucket === undefined) byRound.set(roundId, [this.eventFromRow(row)]);
+      else if (bucket.length < ROUND_SPECIALIST_START_LIMIT) bucket.push(this.eventFromRow(row));
+    }
+    return byRound;
   }
 
   /** Source-byte receipts for settled attempts; a rewritten artifact cannot
@@ -2117,7 +2165,7 @@ export class LedgerApi {
         const state = latest(events);
         return state === 'accepted' || state === 'queued' || state === 'admitted' || state === 'custody-unknown';
       });
-      const job = this.getJob(input.jobId);
+      const job = this.getJobWithBriefing(input.jobId);
       const handoffRows = this.db.prepare("SELECT * FROM events WHERE job_id = ? AND kind = 'job.handoff' ORDER BY seq ASC").all(input.jobId) as Row[];
       const handoff = handoffRows.length === 1 ? this.eventFromRow(handoffRows[0]!) : null;
       const handoffPayload = handoff?.payload as Record<string, unknown> | undefined;
@@ -2446,6 +2494,24 @@ export class LedgerApi {
    *  migration prefixes; the API must keep working there). */
   private jobsColumnCache: Set<string> | null = null;
 
+  /** The shared `jobs` projection as THIS connection can read it: every
+   * {@link JOB_COLUMNS} entry the table actually carries, never `briefing`.
+   * A ledger older than one of those migrations returns the columns it has
+   * (the missing ones map to null, exactly as `SELECT *` did before this
+   * narrowing), and the resolved list is cached for the connection's life. */
+  private sharedJobProjection(): string {
+    if (this.jobProjectionCache === null) {
+      const present = this.jobsColumns();
+      this.jobProjectionCache = JOB_COLUMNS.filter((column) => present.has(column)).join(', ');
+    }
+    return this.jobProjectionCache;
+  }
+
+  /** {@link sharedJobProjection} qualified for a joined `jobs` alias. */
+  private sharedJobProjectionFor(alias: string): string {
+    return this.sharedJobProjection().split(', ').map((column) => `${alias}.${column}`).join(', ');
+  }
+
   private jobsColumns(): Set<string> {
     if (this.jobsColumnCache === null) {
       const rows = this.db.prepare('PRAGMA table_info(jobs)').all() as Array<{ name?: unknown }>;
@@ -2632,16 +2698,48 @@ export class LedgerApi {
         const amendment = this.composeDispatchCorrection(input.id, input.briefing ?? null, input.correction, ts);
         this.insertAcceptedAmendment(amendment, [amendment], true);
       }
-      return this.getJob(input.id) as JobRecord;
+      return this.getJobWithBriefing(input.id) as JobRecord;
     });
   }
 
-  getJob(id: string): JobRecord | null {
+  /** One job's shared row — no briefing (see {@link JobSummary}). */
+  getJob(id: string): JobSummary | null {
+    const row = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE id = ?`).get(id) as Row | undefined;
+    return row === undefined ? null : this.jobSummaryFromRow(row);
+  }
+
+  /** ONE job's full row, briefing included: the explicit read for the paths
+   * that genuinely need the text (rebrief identity, effective contract,
+   * dispatch continuity). Never call it from a per-pass loop. */
+  getJobWithBriefing(id: string): JobRecord | null {
     const row = this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as Row | undefined;
     return row === undefined ? null : this.jobFromRow(row);
   }
 
-  listJobs(repo?: string): readonly JobRecord[] {
+  /** {@link getJobWithBriefing} for a job that must exist: the whole record an
+   * HTTP job write answers with, as it always has (the write's own result is
+   * the narrow shared row). One row, never a loop pass. */
+  requireJobWithBriefing(id: string): JobRecord {
+    const job = this.getJobWithBriefing(id);
+    if (job === null) throw new RecordNotFound(`job "${id}" not found`);
+    return job;
+  }
+
+  /** Every job row without its briefing, newest first — the board, pollers,
+   * mailbox and digests share this read. Callers that need briefings use
+   * {@link listJobsWithBriefings}. */
+  listJobs(repo?: string): readonly JobSummary[] {
+    const rows =
+      repo === undefined
+        ? (this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs ORDER BY updated_at DESC, id`).all() as Row[])
+        : (this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE repo = ? ORDER BY updated_at DESC, id`).all(repo) as Row[]);
+    return rows.map((row) => this.jobSummaryFromRow(row));
+  }
+
+  /** Every job row WITH its briefing: the explicit full read (legacy report
+   * classification). It carries the whole briefing column, so it belongs to
+   * one-shot planning, never to a loop that repeats. */
+  listJobsWithBriefings(repo?: string): readonly JobRecord[] {
     const rows =
       repo === undefined
         ? (this.db.prepare('SELECT * FROM jobs ORDER BY updated_at DESC, id').all() as Row[])
@@ -2653,20 +2751,20 @@ export class LedgerApi {
    * adoption candidate set. Already-adopted lanes are excluded BY the
    * query, so a fixed window can never keep re-scanning the adopted
    * prefix while the tail starves (N3). */
-  listBlockedJobsWithoutObligations(limit: number): readonly JobRecord[] {
+  listBlockedJobsWithoutObligations(limit: number): readonly JobSummary[] {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(`listBlockedJobsWithoutObligations requires a positive integer limit, got ${String(limit)}`);
     }
     const rows = this.db
       .prepare(
-        `SELECT j.* FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'blocked'
             AND NOT EXISTS (SELECT 1 FROM job_obligations o WHERE o.job_id = j.id)
           ORDER BY j.updated_at DESC, j.id
           LIMIT ?`,
       )
       .all(limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** The one jobs-row status write + `job.status` event. Callers assert
@@ -2677,7 +2775,7 @@ export class LedgerApi {
     return this.appendEvent({ kind: 'job.status', jobId: id, payload: { ...extra, from, to } });
   }
 
-  setJobStatus(id: string, status: string, context?: BlockerContext): JobRecord {
+  setJobStatus(id: string, status: string, context?: BlockerContext): JobSummary {
     if (!isJobStatus(status)) throw new Error(`unknown job status "${status}"`);
     if (context !== undefined && status !== 'blocked') {
       throw new Error('a blocker context may only accompany a blocked transition');
@@ -2729,7 +2827,7 @@ export class LedgerApi {
         });
         this.applyBlockedObservation(id, context ?? { logicalStep: 'operation', category: { kind: 'unknown' }, observedAtSeq: event.seq });
       }
-      return this.getJob(id) as JobRecord;
+      return this.getJob(id) as JobSummary;
     });
   }
 
@@ -2993,7 +3091,7 @@ export class LedgerApi {
       });
       this.writeJobStatus(job.id, 'parked', 'done');
       this.closeApplicableObligations(job.id, 'done');
-      return { job: this.getJob(job.id) as JobRecord, event, idempotent: false };
+      return { job: this.getJob(job.id) as JobSummary, event, idempotent: false };
     });
   }
 
@@ -3049,23 +3147,23 @@ export class LedgerApi {
     return blockers;
   }
 
-  noteJob(id: string, note: string): JobRecord {
+  noteJob(id: string, note: string): JobSummary {
     return this.transaction(() => {
       const current = this.getJob(id);
       if (current === null) throw new RecordNotFound(`job "${id}" not found`);
       this.db.prepare('UPDATE jobs SET note = ?, updated_at = ? WHERE id = ?').run(note, nowIso(), id);
       this.appendEvent({ kind: 'job.note', jobId: id, payload: { note } });
-      return this.getJob(id) as JobRecord;
+      return this.getJob(id) as JobSummary;
     });
   }
 
-  setJobPr(id: string, url: string): JobRecord {
+  setJobPr(id: string, url: string): JobSummary {
     return this.transaction(() => {
       const current = this.getJob(id);
       if (current === null) throw new RecordNotFound(`job "${id}" not found`);
       this.db.prepare('UPDATE jobs SET pr_url = ?, updated_at = ? WHERE id = ?').run(url, nowIso(), id);
       this.appendEvent({ kind: 'job.pr', jobId: id, payload: { url } });
-      return this.getJob(id) as JobRecord;
+      return this.getJob(id) as JobSummary;
     });
   }
 
@@ -3082,7 +3180,7 @@ export class LedgerApi {
       }
       this.db.prepare('UPDATE jobs SET briefing = ?, updated_at = ? WHERE id = ?').run(briefing, nowIso(), id);
       this.appendEvent({ kind: 'job.briefing', jobId: id, payload: { bytes: briefing.length } });
-      return this.getJob(id) as JobRecord;
+      return this.getJobWithBriefing(id) as JobRecord;
     });
   }
 
@@ -3100,7 +3198,7 @@ export class LedgerApi {
 
   /** The job's effective acceptance: original briefing + accepted amendments. */
   effectiveContract(jobId: string): EffectiveContract | null {
-    const job = this.getJob(jobId);
+    const job = this.getJobWithBriefing(jobId);
     if (job === null) return null;
     return renderEffectiveContract(job.briefing, this.listJobAmendments(jobId));
   }
@@ -3126,7 +3224,7 @@ export class LedgerApi {
     readonly effect: AmendmentEffect;
   }): AddJobAmendmentResult {
     return this.transaction(() => {
-      const job = this.getJob(input.jobId);
+      const job = this.getJobWithBriefing(input.jobId);
       if (job === null) {
         // events.job_id carries no foreign key, so the refusal stays visible
         // even when the named job never existed.
@@ -3757,6 +3855,25 @@ export class LedgerApi {
     return rows.map((row) => this.worktreeFromRow(row));
   }
 
+  /** Every job's registry rows, grouped by job id — ONE read of the registry
+   * instead of one `WHERE job_id IS ?` statement per job on every board
+   * snapshot. Order inside a job is `created_at, id`,
+   * identical to {@link listWorktrees} scoped to that job; rows with no job
+   * are not any job's lane and are omitted. */
+  listWorktreesByJob(): ReadonlyMap<string, readonly WorktreeRecord[]> {
+    const rows = this.db.prepare('SELECT * FROM worktrees ORDER BY created_at, id').all() as Row[];
+    const byJob = new Map<string, WorktreeRecord[]>();
+    for (const row of rows) {
+      const jobId = nstr(row.job_id);
+      if (jobId === null) continue;
+      const lane = this.worktreeFromRow(row);
+      const bucket = byJob.get(jobId);
+      if (bucket === undefined) byJob.set(jobId, [lane]);
+      else bucket.push(lane);
+    }
+    return byJob;
+  }
+
   setWorktreeStatus(id: string, status: string, note?: string): WorktreeRecord {
     if (!isWorktreeStatus(status)) throw new Error(`unknown worktree status "${status}"`);
     return this.transaction(() => {
@@ -4089,12 +4206,7 @@ export class LedgerApi {
     });
   }
 
-  getRound(id: string): RoundRecord | null {
-    const row = this.db.prepare('SELECT * FROM rounds WHERE id = ?').get(id) as Row | undefined;
-    if (row === undefined) return null;
-    const chips = this.db
-      .prepare('SELECT * FROM lens_states WHERE round_id = ? ORDER BY rowid')
-      .all(id) as Row[];
+  private roundFromRow(row: Row, chips: readonly Row[]): RoundRecord {
     return {
       id: str(row.id),
       jobId: str(row.job_id),
@@ -4114,11 +4226,46 @@ export class LedgerApi {
     };
   }
 
+  getRound(id: string): RoundRecord | null {
+    const row = this.db.prepare('SELECT * FROM rounds WHERE id = ?').get(id) as Row | undefined;
+    if (row === undefined) return null;
+    const chips = this.db
+      .prepare('SELECT * FROM lens_states WHERE round_id = ? ORDER BY rowid')
+      .all(id) as Row[];
+    return this.roundFromRow(row, chips);
+  }
+
   listRounds(jobId: string): readonly RoundRecord[] {
     const rows = this.db
       .prepare('SELECT id FROM rounds WHERE job_id = ? ORDER BY seq')
       .all(jobId) as Row[];
     return rows.map((row) => this.getRound(str(row.id)) as RoundRecord);
+  }
+
+  /** Every job's rounds, with their lens chips, grouped by job id — TWO
+   * statements over the two tables instead of a set per job and per round. It
+   * reads EVERY round: the board needs them all, the mailbox projection only
+   * the unfinished jobs' (see its note). It replaces one synchronous statement
+   * at a time on the event loop. Order inside a job is `seq`, identical to
+   * {@link listRounds}; a job with no rounds is absent. */
+  listRoundsByJob(): ReadonlyMap<string, readonly RoundRecord[]> {
+    const roundRows = this.db.prepare('SELECT * FROM rounds ORDER BY job_id, seq').all() as Row[];
+    const chipRows = this.db.prepare('SELECT * FROM lens_states ORDER BY round_id, rowid').all() as Row[];
+    const chipsByRound = new Map<string, Row[]>();
+    for (const chip of chipRows) {
+      const roundId = str(chip.round_id);
+      const bucket = chipsByRound.get(roundId);
+      if (bucket === undefined) chipsByRound.set(roundId, [chip]);
+      else bucket.push(chip);
+    }
+    const byJob = new Map<string, RoundRecord[]>();
+    for (const row of roundRows) {
+      const round = this.roundFromRow(row, chipsByRound.get(str(row.id)) ?? []);
+      const bucket = byJob.get(round.jobId);
+      if (bucket === undefined) byJob.set(round.jobId, [round]);
+      else bucket.push(round);
+    }
+    return byJob;
   }
 
   /**
@@ -6932,7 +7079,7 @@ export class LedgerApi {
   // Row mapping
   // ------------------------------------------------------------------
 
-  private jobFromRow(row: Row): JobRecord {
+  private jobSummaryFromRow(row: Row): JobSummary {
     return {
       id: str(row.id),
       repo: str(row.repo),
@@ -6947,10 +7094,15 @@ export class LedgerApi {
       baseBranch: nstr(row.base_branch),
       prUrl: nstr(row.pr_url),
       note: nstr(row.note),
-      briefing: nstr(row.briefing),
       createdAt: str(row.created_at),
       updatedAt: str(row.updated_at),
     };
+  }
+
+  /** The full row, briefing included — only a row selected WITH the briefing
+   * column may be mapped here (the shared reads never select it). */
+  private jobFromRow(row: Row): JobRecord {
+    return { ...this.jobSummaryFromRow(row), briefing: nstr(row.briefing) };
   }
 
   private worktreeFromRow(row: Row): WorktreeRecord {
@@ -8357,7 +8509,7 @@ export class LedgerApi {
     note?: string;
     directiveJobId?: string;
     by?: string;
-  }): { readonly job: JobRecord; readonly obligation: ObligationRecord } {
+  }): { readonly job: JobSummary; readonly obligation: ObligationRecord } {
     return this.transaction(() => {
       const job = this.getJob(input.jobId);
       if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
@@ -8440,7 +8592,7 @@ export class LedgerApi {
    * the job is not a delivered report-type job or no obligation is open —
    * a caller scanning stale candidates re-reads the row and moves on. */
   supersedeReportObligation(input: { jobId: string; reason: string }): {
-    readonly job: JobRecord;
+    readonly job: JobSummary;
     readonly obligation: ObligationRecord;
   } {
     return this.transaction(() => {
@@ -8569,7 +8721,7 @@ export class LedgerApi {
    * merge path is the machine's, not this pass's. Keyset-paged by rowid
    * (`cursor`) so a persistently unchanged prefix cannot starve the tail:
    * the caller resumes past the last examined row on its next pass. */
-  listReportClosureCandidates(limit = 200, opts: { cursor?: number } = {}): readonly JobRecord[] {
+  listReportClosureCandidates(limit = 200, opts: { cursor?: number } = {}): readonly JobSummary[] {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(`listReportClosureCandidates requires a positive integer limit, got ${String(limit)}`);
     }
@@ -8577,12 +8729,12 @@ export class LedgerApi {
     const cursorClause = opts.cursor !== undefined ? 'AND rowid > ?' : '';
     const rows = this.db
       .prepare(
-        `SELECT * FROM jobs WHERE status = 'delivered' AND deliverable IN (${placeholders})
+        `SELECT ${this.sharedJobProjection()} FROM jobs WHERE status = 'delivered' AND deliverable IN (${placeholders})
            AND target_ref IS NOT NULL ${cursorClause}
          ORDER BY rowid LIMIT ?`,
       )
       .all(...REPORT_DELIVERABLES, ...(opts.cursor !== undefined ? [opts.cursor] : []), limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Report-type jobs with recorded deliverable status or a working status
@@ -8590,7 +8742,7 @@ export class LedgerApi {
    * backstop validates each candidate's own native proof before promoting
    * working → delivered or opening commissioner debt. Legacy NULL rows stay
    * excluded; same keyset paging contract as the supersede scan. */
-  listReportHandbackRecoveryJobs(limit = 200, opts: { cursor?: number } = {}): readonly JobRecord[] {
+  listReportHandbackRecoveryJobs(limit = 200, opts: { cursor?: number } = {}): readonly JobSummary[] {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(`listReportHandbackRecoveryJobs requires a positive integer limit, got ${String(limit)}`);
     }
@@ -8598,11 +8750,11 @@ export class LedgerApi {
     const cursorClause = opts.cursor !== undefined ? 'AND rowid > ?' : '';
     const rows = this.db
       .prepare(
-        `SELECT * FROM jobs WHERE status IN ('working', 'delivered') AND deliverable IN (${placeholders}) ${cursorClause}
+        `SELECT ${this.sharedJobProjection()} FROM jobs WHERE status IN ('working', 'delivered') AND deliverable IN (${placeholders}) ${cursorClause}
          ORDER BY rowid LIMIT ?`,
       )
       .all(...REPORT_DELIVERABLES, ...(opts.cursor !== undefined ? [opts.cursor] : []), limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Issue #560: `working` jobs whose initial dispatch was interrupted
@@ -8617,13 +8769,13 @@ export class LedgerApi {
    * durable cursor, because a blocked row leaves the set and a row that
    * cannot be written keeps its place at the head, so the next pass retries
    * it instead of rotating past it. */
-  listInterruptedDispatchCandidates(limit = 200): readonly JobRecord[] {
+  listInterruptedDispatchCandidates(limit = 200): readonly JobSummary[] {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(`listInterruptedDispatchCandidates requires a positive integer limit, got ${String(limit)}`);
     }
     const rows = this.db
       .prepare(
-        `SELECT j.* FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'working'
             AND EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.handoff')
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.minion-spawned')
@@ -8632,7 +8784,7 @@ export class LedgerApi {
           ORDER BY j.rowid LIMIT ?`,
       )
       .all(limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Issue #583: `working` jobs whose dispatch was interrupted BEFORE its
@@ -8654,7 +8806,7 @@ export class LedgerApi {
    * this exact durable shape until its lane row lands. Only a fresh process
    * — which holds no in-memory admission — can tell the crash from the live
    * window, and only while one service process owns the `data_dir`. */
-  listInterruptedLaneLessDispatchCandidates(limit = 200): readonly JobRecord[] {
+  listInterruptedLaneLessDispatchCandidates(limit = 200): readonly JobSummary[] {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error(
         `listInterruptedLaneLessDispatchCandidates requires a positive integer limit, got ${String(limit)}`,
@@ -8662,7 +8814,7 @@ export class LedgerApi {
     }
     const rows = this.db
       .prepare(
-        `SELECT j.* FROM jobs j
+        `SELECT ${this.sharedJobProjectionFor('j')} FROM jobs j
           WHERE j.status = 'working'
             AND EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.handoff')
             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.job_id = j.id AND e.kind = 'job.minion-spawned')
@@ -8671,7 +8823,7 @@ export class LedgerApi {
           ORDER BY j.rowid LIMIT ?`,
       )
       .all(limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Whether this job owns a live job lane (`active` only — a `paused` lane
@@ -8696,10 +8848,10 @@ export class LedgerApi {
 
   /** The job that owns a PR url — the merge/head signals land THERE, and
    * a report's auto-supersede reads them through this lookup. */
-  findJobByPrUrl(url: string): JobRecord | null {
+  findJobByPrUrl(url: string): JobSummary | null {
     if (url.trim() === '') return null;
-    const row = this.db.prepare('SELECT * FROM jobs WHERE pr_url = ? ORDER BY updated_at DESC, id LIMIT 1').get(url) as Row | undefined;
-    return row === undefined ? null : this.jobFromRow(row);
+    const row = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE pr_url = ? ORDER BY updated_at DESC, id LIMIT 1`).get(url) as Row | undefined;
+    return row === undefined ? null : this.jobSummaryFromRow(row);
   }
 
   /** Legacy backfill (issue #220): the delivered, PR-less rows whose
@@ -8738,16 +8890,16 @@ export class LedgerApi {
     return this.transaction(() => {
       const job = this.getJob(input.jobId);
       if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
-      if (job.status !== 'delivered') return { job, applied: false }; // already closed — idempotent replay
+      if (job.status !== 'delivered') return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false }; // already closed — idempotent replay
       // This row was already backfilled (the whole apply is one transaction:
       // stamp + obligation + report.backfilled + optional supersede commit
       // together), so a replayed stale plan is a true no-op — no duplicate
       // audit event, no second obligation.
-      if (this.latestJobEvent(job.id, REPORT_BACKFILL_EVENT) !== null) return { job, applied: false };
+      if (this.latestJobEvent(job.id, REPORT_BACKFILL_EVENT) !== null) return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false };
       // The plan was computed on a changed row: a PR link or an explicit
       // deliverable stamp (another actor got there first) means this is no
       // longer a legacy row — never stamp over live truth with a stale plan.
-      if (job.prUrl !== null || job.deliverable !== null) return { job, applied: false };
+      if (job.prUrl !== null || job.deliverable !== null) return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: false };
       const stamp = (column: 'deliverable' | 'commissioner' | 'target_ref' | 'target_sha', value: string | null): void => {
         this.db.prepare(`UPDATE jobs SET ${column} = ?, updated_at = ? WHERE id = ? AND ${column} IS NULL`).run(value, nowIso(), job.id);
       };
@@ -8755,7 +8907,7 @@ export class LedgerApi {
       stamp('commissioner', input.commissioner ?? null);
       stamp('target_ref', input.targetRef ?? null);
       stamp('target_sha', input.targetSha ?? null);
-      const current = this.getJob(job.id) as JobRecord;
+      const current = this.getJobWithBriefing(job.id) as JobRecord;
       // A delivered legacy row whose delivery event is missing has no
       // handback to open an obligation from: fail loud and leave the row in
       // the scan for the owner instead of stamping it into invisible debt.
@@ -8781,7 +8933,7 @@ export class LedgerApi {
       if (input.outcome === 'superseded') {
         this.supersedeReportObligation({ jobId: job.id, reason: input.reason });
       }
-      return { job: this.getJob(job.id) as JobRecord, applied: true };
+      return { job: this.getJobWithBriefing(job.id) as JobRecord, applied: true };
     });
   }
 
@@ -11539,7 +11691,7 @@ export class LedgerApi {
       }
       const blockers = input.evaluate();
       if (blockers.length > 0) return { kind: 'refused' as const, blockers };
-      const job = this.getJob(input.jobId) as JobRecord;
+      const job = this.getJob(input.jobId) as JobSummary;
       const mode = input.mode ?? 'bin';
       const generation = nextCloseoutGeneration(this.db, input.requestId);
       const closeoutId = randomUUID();
@@ -11637,7 +11789,7 @@ export class LedgerApi {
    * Ack — and complete the intent, in one transaction. Live work that
    * appeared after S2 makes `setJobStatus` refuse (`TerminalLiveWorkError`);
    * the whole step rolls back and the caller records the intent stopped. */
-  completeCloseout(closeoutId: string): { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord } | { readonly kind: 'superseded'; readonly intent: CloseoutIntent } {
+  completeCloseout(closeoutId: string): { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary } | { readonly kind: 'superseded'; readonly intent: CloseoutIntent } {
     return this.transaction(() => {
       const intent = this.activeCloseoutOrThrow(closeoutId);
       const stale = this.closeoutStaleReason(intent, 'bin');
@@ -11688,7 +11840,7 @@ export class LedgerApi {
    * gate duty refuses (blockers, nothing written) instead of closing a duty
    * only its own resolution or a terminal status may discharge. */
   completeCloseoutKeepParked(closeoutId: string):
-    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobRecord }
+    | { readonly kind: 'complete'; readonly intent: CloseoutIntent; readonly job: JobSummary }
     | { readonly kind: 'superseded'; readonly intent: CloseoutIntent }
     | { readonly kind: 'refused'; readonly intent: CloseoutIntent; readonly blockers: readonly CloseoutBlocker[] } {
     return this.transaction(() => {
@@ -12684,7 +12836,7 @@ export class LedgerApi {
       if (row.state !== 'admitting') {
         throw new Error(`pipeline entry "${input.id}" is ${row.state} — admission requires an admitting claim`);
       }
-      const job = this.getJob(input.jobId);
+      const job = this.getJobWithBriefing(input.jobId);
       if (job === null) throw new Error(`pipeline admission for "${input.id}" requires job "${input.jobId}" to exist`);
       if (job.briefing !== row.briefing || job.repo !== row.repo) {
         throw new Error(

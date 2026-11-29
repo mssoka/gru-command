@@ -1,0 +1,498 @@
+# Event-loop stalls: the job table read the briefing onto the loop
+
+Diagnosis of the 30 s – 5 min freezes the owner sees on the board and in the
+chat (job `gc-stall-job-read`). Every number below names the artifact and the
+command it was derived from.
+
+**Read this first.** The change this document ships with stops the shared job
+reads copying every briefing into the process. It does **not** stop SQLite
+reading the briefing's pages for most jobs: see *What narrowing the read
+removes, and what it does not*. Removing those reads needs the briefing moved
+out of the `jobs` row, which is the follow-up.
+
+Where each kind of number comes from:
+
+* **Fixture numbers** are printed by committed code (the regression test and
+  `tools/measure-board-snapshot.mjs --fixture`). Run them again at any commit.
+* **Record, capture and live-ledger numbers** come from the live instance's
+  logs and ledger. They were read while this change was built and are a
+  snapshot of that time: later merges of `main` did not re-derive them, and
+  reproducing them needs those files.
+* **Page-read numbers** on the fixture come from the `sqlite3` commands in the
+  page-read section. Those on a copy of the live ledger were measured by the
+  review of this change and are not re-run here.
+
+## The record
+
+`event-loop stall detected` lines in `~/.gru-command/logs/launchd.err.log` (one
+JSON line per supervisor stall, emitted by `Supervisor.recordStall` in
+`src/supervision/supervisor.ts`). The exact filter used for every count here:
+
+```sh
+grep "event-loop stall detected" ~/.gru-command/logs/launchd.err.log \
+  | jq -c 'select(.ts[0:10] >= "2026-11-22" and .ts[0:10] <= "2026-11-28")' > /tmp/stalls-22-28.jsonl
+wc -l < /tmp/stalls-22-28.jsonl                      # 33
+jq -r '.ts[0:10]' /tmp/stalls-22-28.jsonl | sort | uniq -c
+#   1 2026-11-22   7 2026-11-25  17 2026-11-26   7 2026-11-27   1 2026-11-28   = 33
+jq -r '.main_thread' /tmp/stalls-22-28.jsonl | sort | uniq -c
+#  32 inside-native-call   1 running-javascript   (the latter: 2026-11-25T15:39:31.636Z)
+jq -r '.gap_ms'          /tmp/stalls-22-28.jsonl | sort -n | tail -1        # 310760
+jq -r 'select(.gap_ms == 310760) | .ts'  /tmp/stalls-22-28.jsonl            # 2026-11-27T18:19:59.210Z
+jq -r 'select(.gap_ms == 310760) | [.silent_ms, .cpu_ms] | @tsv' …          # 311251  5279
+jq -r 'select(.ts >= "2026-11-26T14:10" and .ts < "2026-11-26T14:26") | .gap_ms' … \
+  | awk '{n++; if ($1 > 60000) big++; else if ($1 >= 30000) mid++} END {print n, mid, big}'
+#  14 records: 11 between 30 s and 60 s, 3 above 60 s
+```
+
+Each record carries up to three JavaScript stacks. Counting the literal
+innermost frame of every captured stack (60 stacks over the 33 records):
+
+```sh
+jq -r '.stacks[].frames[0]' /tmp/stalls-22-28.jsonl | sed 's/ (.*//' | sort | uniq -c | sort -rn
+#  20 jobFromRow   11 (anonymous)   4 projectMailbox   3 toString   3 listRounds
+#   2 agentFromRow  2 currentPhaseStart  2 isJobTerminal  2 worktreeFromRow
+#   1 each: notificationFromRow, decisionFromRow, nextTick, rememberManagedLane,
+#           listOnTimeout, eventFromRow, snapshot, slimJob, transaction, str,
+#           computeSilasDigest                     (20+11+4+3+3+2·4+11 = 60)
+```
+
+`(anonymous)` is V8's name for an inline frame inside an async continuation, not
+a function; the named frames around it are the ones above and below it in the
+record. `20 + 11 + 4 + 3 + 3 + 2 + 2 + 2 + 2 + 11 = 60`, i.e. the table accounts
+for every stack.
+
+**Which of these this change addresses.** The 20 `jobFromRow` stacks come from
+the read that is narrowed. That read no longer copies the briefing into the
+process, but for most rows it still reads the briefing's pages, so these stacks
+are addressed only in part. `listRounds` (3) and `worktreeFromRow` (2) frames can
+come from the board snapshot, whose per-job reads are now batched, or from
+paths that still read per job (below); the innermost frame alone does not say
+which. The other families are left. The counts are of stacks: this document
+does not map them back to individual records. To list the records that have a
+`jobFromRow` stack:
+
+```sh
+jq -r 'select(any(.stacks[]; (.frames[0] | split(" (")[0]) == "jobFromRow")) | .ts' /tmp/stalls-22-28.jsonl
+```
+
+The largest family in the record is a synchronous SQLite read on the service's
+single `DatabaseSync` connection (`src/ledger/db.ts`), issued on the event loop:
+
+```sql
+SELECT * FROM jobs ORDER BY updated_at DESC, id            -- LedgerApi.listJobs
+SELECT * FROM jobs WHERE id = ?                            -- LedgerApi.getJob
+```
+
+A sampled native stack of the stalled process catches the main thread inside a
+statement that is paging in overflow data. Artifact: `~/.gru-command/logs/thread-capture-2026-11-26T14-12-10-636Z.txt`
+(`sample`, 1 ms interval). Recount from the file itself:
+
+```sh
+python3 - "$HOME/.gru-command/logs/thread-capture-2026-11-26T14-12-10-636Z.txt" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split('\n')
+start = next(i for i, l in enumerate(lines) if 'com.apple.main-thread' in l)
+end   = next(i for i, l in enumerate(lines[start+1:], start+1) if 'Thread_' in l)
+block = lines[start:end]
+import re
+print(block[0].strip())                                  # 13 samples on the main thread
+print(sum(int(m) for l in block if (m := re.search(r'(\d+) node::sqlite::StatementSync::All', l))))
+print(sum(int(m) for l in block if (m := re.search(r'(\d+) pread ', l))))
+print(sum(int(m) for l in block if (m := re.search(r'(\d+) pwrite ', l))))
+PY
+#  13 Thread_… com.apple.main-thread          (13)
+#  13  samples inside node::sqlite::StatementSync::All  (10 in one branch, 3 in the other)
+#   3  samples in pread   (2 + 1)
+#   5  samples in pwrite  (3 + 2)
+```
+
+So **all 13** main-thread samples of that capture are inside
+`node::sqlite::StatementSync::All`, **3** of them in `pread` under
+`sqlite3_step → sqlite3VdbeExec → vdbeColumnFromOverflow → accessPayload →
+unixRead` (reading a column stored on overflow pages) and **5** in
+`pwrite` (the WAL write of an unrelated statement on the same connection). The
+process footprint in the same header is 248.3 MB (peak 910.1 MB).
+
+## Why it waits — and why a separate process does not
+
+`inside-native-call` is the watchdog's name for exactly this: the main thread did
+not serve the inspector's pause request until a native call returned
+(`src/supervision/loop-stall-watchdog.ts`, `classifyMainThread`), and `cpu_ms`
+far below `silent_ms` says the loop was waiting, not computing (311 251 ms
+silent, 5 279 ms CPU on the worst record; the same ratio holds on 32 of the 33
+records). A synchronous `node:sqlite` statement cannot be interrupted: SQLite
+steps the payload through `accessPayload` → `pread`, V8 runs no JavaScript — and
+serves no debugger pause — until the statement returns. The stack the watchdog
+records is the JavaScript that resumes when it finally returns, which is why the
+top frame is `jobFromRow` and not an "inside native call" marker.
+
+On the live ledger at the time of writing
+(`~/.gru-command/ledger/ledger.db`; `node tools/measure-table-payloads.mjs`):
+
+```
+jobs                rows   1290  bytes    14.10 MiB  per row  11462  top: briefing=14075KiB, title=79KiB, target_ref=54KiB
+worktrees           rows   1321  bytes     0.48 MiB  per row    379  top: path=116KiB, sha=52KiB, branch=49KiB
+rounds              rows     46  bytes     0.01 MiB  per row    258
+lens_states         rows    414  bytes     0.04 MiB  per row    110
+agents              rows   1467  bytes     0.53 MiB  per row    380  top: session_file=299KiB
+decisions           rows   1285  bytes     0.89 MiB  per row    726  top: reason=448KiB
+notifications       rows   2810  bytes     1.43 MiB  per row    535  top: detail=823KiB
+events              rows 109633  bytes   155.89 MiB  per row   1491  top: payload=152328KiB
+job_obligations     rows   1285  bytes     1.08 MiB  per row    884
+pending_directives  rows     80  bytes     1.18 MiB  per row  15484  top: contract_snapshot=1007KiB
+events round.specialist-started   rows 94  payload 7 KiB  max 87 B
+```
+
+`briefing` is 14 075 KiB of the jobs table's 14.10 MiB — 97 % of the table's
+bytes in one column, 11 462 bytes per row on average. Read cost, same ledger,
+warm page cache (`node tools/measure-board-snapshot.mjs`):
+
+```
+  SELECT *              57.3 ms   1290 rows  14.6 MB of JS rows
+  without briefing       5.4 ms   1290 rows   0.6 MB of JS rows
+```
+
+24× the bytes and ~10× the time, for a column none of these callers reads. That
+is what it costs to copy the rows into the process from a warm cache. It is not
+a count of the pages SQLite reads: see the page-read section below.
+
+The out-of-process read is fast because it is a *different read*: one fresh
+process, one pass, a warm unified buffer cache, no repeated re-read and no
+248 MB (peak 910 MB) footprint of its own. The two measurements do not
+contradict each other; they measure different loads on the same bytes. What the
+service did to itself at base was the load: every pass re-materialised the whole
+`briefing` column through overflow pages, on the loop, on every board push (a
+snapshot is scheduled on **every bus event**, 150 ms debounce,
+`src/board/server.ts` `schedulePush`).
+
+**What is and is not shown.** The capture shows where the main thread was: in
+`StatementSync::All`, partly paging in overflow data. That the briefing is most
+of the table's bytes, and that `SELECT *` copied all of it into the process, is
+measured. Why one such read could take minutes on the busy host is inferred, not
+reproduced: no test here, and no fixture run on an idle host, produces a 30 s
+wait. How much of that time went to reading pages and how much to copying is not
+measured, and this change removes only the copying. The records are a reason for
+caution: where the process was silent it used far less CPU than the silence, so
+it was mostly waiting, and what this change removes is work (copying, and the
+memory that holds the copies). Whether that is enough to stop the stalls is for
+the live record to show after a deploy; the page reads remain until the briefing
+leaves the row.
+
+## What narrowing the read removes, and what it does not
+
+SQLite stores a row as one record, with the values in the table's column order.
+What does not fit the page goes to a chain of overflow pages, each pointing to
+the next, so reading a value stored beyond the briefing means walking that
+chain. `briefing` was added by `ALTER TABLE` **before** `display_name`,
+`deliverable`, `commissioner`, `target_ref`, `target_sha` and `parent_job_id`
+(`src/ledger/db.ts`), so those six sit behind it. A NULL takes no bytes and is
+known from the record's header; only a value that is not NULL forces the walk.
+
+So, with the shared projection:
+
+* **removed:** copying the briefing text into the process. One `listJobs` over
+  the fixture materialises 414 256 characters of JSON instead of 13 391 168;
+* **not removed:** reading the briefing's overflow pages, for every row with any
+  of those six set. It is the same `vdbeColumnFromOverflow → accessPayload →
+  pread` path the capture shows.
+
+Page-cache misses for one read of the whole table, ordered as `listJobs` orders
+it (`sqlite3`, `.stats on`, a new process for each query):
+
+| columns selected | copy of the live ledger (1 290 jobs; 1 235 of them have one of the six set) | fixture as seeded (every row has `deliverable` set) | same fixture, all six NULL |
+|---|---|---|---|
+| `*` | 3 870 | 3 487 | 3 486 |
+| the shared projection | 3 809 | **3 487** | 1 172 |
+| only the nine columns stored before `briefing` | 842 | 1 173 | 1 172 |
+
+On the fixture:
+
+```sh
+npm run build
+node tools/measure-board-snapshot.mjs --fixture --keep   # its last line is: kept <dir>
+COLUMNS_BEFORE='id, repo, title, status, base_branch, pr_url, note, created_at, updated_at'
+printf '.stats on\nSELECT %s FROM jobs ORDER BY updated_at DESC, id;\n' "$COLUMNS_BEFORE" \
+  | sqlite3 <dir>/ledger/ledger.db | grep -a 'Page cache misses'
+```
+
+Run it again with `*`, and with the nine columns followed by `display_name,
+deliverable, commissioner, target_ref, target_sha, parent_job_id`. For the last
+column of the table, copy the database, set those six to NULL in the copy, and
+`VACUUM` it. Page counts can differ by a page or so between SQLite versions.
+
+This change adds no ledger migration. Removing the page reads needs one: moving
+the briefing into its own table, so that no `jobs` row carries it.
+
+## Candidates, ruled in or out
+
+**In — the briefing payload on every shared job read.** From the evidence
+above: the sampled native stack is `StatementSync::All` / `vdbeColumnFromOverflow` /
+`pread`, the resumed JS frame is `jobFromRow`, and the column the callers never
+use is 97 % of the table's bytes. This change narrows these reads
+(`JobSummary`), so they no longer copy the text; a caller that needs it asks for
+`getJobWithBriefing` / `listJobsWithBriefings` / `listLegacyDeliveredJobs`. A
+narrowed read still pages through it wherever a later column is set (above).
+
+**In — the board snapshot's per-job statement fan-out.** On the live ledger at
+base `8151ff2a`, one steady-state snapshot issued 4 140 statements; the shapes
+that account for 4 100 of them are per-job or per-round
+(`SELECT id FROM rounds WHERE job_id = ?` 2 580 = 2 × 1 290 jobs;
+`SELECT * FROM worktrees WHERE job_id IS ?` 1 290; `SELECT * FROM rounds WHERE
+id = ?` 92; `SELECT * FROM lens_states WHERE round_id = ?` 92;
+`SELECT * FROM events WHERE round_id = ? AND kind = 'round.specialist-started'`
+46). Every one is a synchronous native call on the loop. The board renders every
+job, so these reads now run once per relation, batched.
+
+**Out — a SQLite lock or busy wait inside `node:sqlite`.** `src/ledger/db.ts`
+builds one `DatabaseSync` with no `timeout`, so the connection's busy handler is
+0 ms: it does not wait for a lock, it throws.
+
+```
+PRAGMA busy_timeout                                →  { timeout: 0 }
+read while another process holds BEGIN IMMEDIATE   →  0.2 ms, ok (WAL reader)
+write while another process holds BEGIN IMMEDIATE  →  0.1 ms, ERR_SQLITE_ERROR "database is locked"
+```
+
+A write transaction on *this* connection also cannot hold *this* connection's
+reader: the ledger's reads and writes are the same thread on the same handle.
+And the log holds no `database is locked` line at all
+(`grep -c "database is locked" ~/.gru-command/logs/launchd.err.log` → 0), so no
+stall in the window was a lock conflict swallowed somewhere.
+
+**Out as the cause, in as an amplifier — disk contention from lane slimming.**
+Three stacks in the 2026-11-27T18:19–18:20Z record do show `slimJob`/`drain`
+(`src/worktrees/slimming.ts`) alongside the reads, so deleting `node_modules`
+trees on the same device does make those `pread`s slower. But slimming cannot
+account for the 14 records in the 2026-11-26 14:10–14:25Z window — no
+`slimJob`/`drain` frame appears in any of them — and slimming is itself one of
+the `getJob`/`listJobs` callers this change narrows.
+
+**Out — a bigger cache, a longer timer, a retry.** None of them removes the
+read; each moves the same 14 MB somewhere else.
+
+## The reproduction a reviewer can run
+
+```sh
+npm run build                                            # the reports run against dist/, like the service
+node tools/measure-board-snapshot.mjs --fixture          # the regression test's 1 157-job fixture
+node tools/measure-board-snapshot.mjs --fixture --rounds 5 --lanes 5
+npx vitest run test/ledger-shared-reads.test.ts          # the pinned regression (fails on base by assertion)
+```
+
+For a real ledger, leave `--fixture` off: the tool copies
+`~/.gru-command/ledger/ledger.db` (or `--db <path>`) with `VACUUM INTO` and
+measures the copy. `node tools/measure-table-payloads.mjs [--db <path>]` reads a
+ledger read-only and prints which table owes the bytes.
+
+To measure a base commit, build that tree and run this copy of the tool in it.
+
+`test/ledger-shared-reads.test.ts` seeds 1 157 jobs with ≈11 KB briefings
+(≈13 MB, the live shape), spies the SQL `node:sqlite` actually runs, and asserts
+
+* no on-loop path it drives (board snapshot, mailbox projection, the GitHub
+  poll's tracked-lane read, one Silas digest, the two shared candidate scans,
+  `listJobs` and `getJob`) issues a statement that selects `briefing` — by name
+  or by `*` — and each candidate scan returns the fixture job of its shape
+  without that field. The other pollers and passes read through `listJobs` /
+  `getJob`, whose result type has no `briefing`, so the type check covers them;
+* the shared projection is every `jobs` column but `briefing` (a later column
+  cannot silently drop out);
+* a shared read materialises < 1 MiB over the same 1 157 jobs whose stored
+  briefings are > 12 MB (the text it no longer copies);
+* `getJobWithBriefing` still selects the text, and `planLegacyReportBackfill`
+  still classifies a legacy lane by its briefing text;
+* a steady-state board snapshot is 37 statements and stays 37 whether each job
+  carries one round and one lane or five of each;
+* a cold pass stays ≤ 6 statements per job plus 40, none of them a briefing read;
+* the board shows all 1 157 jobs with the fields it shows today, and the
+  poller's tracked-lane set is complete at that scale.
+
+A timing bound is deliberately **not** part of it: on an idle host the base
+commit reads the fixture's briefings in tens of milliseconds, so no honest
+wall-clock assertion could fail before the fix or prove anything after it. The
+SQL shape and the materialised payload are what changed. No test asserts
+anything about pages read.
+
+Overlaid on base `8151ff2a` (the `gc-stall-job-read-red` verify scope), the
+three named cases fail with `AssertionError`: 8 statements selecting `briefing`
+where the test requires none; 9 289 steady statements where it pins 37;
+13 391 168 characters materialised where it bounds 1 048 576. Three more cases
+fail there too (the shared projection is `*`, the cold pass is 18 551
+statements, and `getJobWithBriefing` does not exist yet); the board-fields and
+backfill cases pass on both sides, as guards should.
+
+## The numbers, each with its derivation
+
+SQL is counted by wrapping `DatabaseSync.prototype.prepare`/`exec`.
+**Steady-state** = the board snapshot after a first one; **cold** = the first
+snapshot on a new connection, which also runs the first mailbox projection.
+They are different measurements and are never added together.
+
+### The fixture
+
+1 157 jobs, every row `working` with a GitHub PR, an 11 200-character briefing,
+and one round and one lane unless the row says five. `node
+tools/measure-board-snapshot.mjs --fixture [--rounds 5 --lanes 5]` prints each
+line. Base is `8151ff2a`; `main` at `99cab981`, merged into this change, prints
+the same base counts.
+
+| pass | base statements | this change | briefing-selecting, base → this change |
+|---|---|---|---|
+| steady-state board snapshot | 9 289 | **37** | 1 → **0** |
+| … five rounds and lanes per job | 32 429 | **37** | 1 → **0** |
+| cold board snapshot | 18 551 | **5 831** | 2 → **0** |
+| … five rounds and lanes per job | 50 947 | **5 831** | 2 → **0** |
+| one mailbox projection on its own | 9 262 | **5 793** | 1 → **0** |
+| the GitHub poll's tracked-lane read | 1 158 | 1 158 | 1 → **0** |
+| one Silas digest | 33 557 | 33 557 | 1 → **0** |
+
+How the counts add up (one round and one lane):
+
+* base steady 9 289 = 33 other statements + 9 256 of fan-out: 2 314 round-id
+  reads, 2 314 round rows and 2 314 lens reads (`listRounds` twice per job),
+  1 157 lane reads and 1 157 specialist-start reads (one per round);
+* this change's steady 37 = the same 33 + 4 batched reads (`rounds`,
+  `lens_states`, `worktrees`, specialist starts);
+* cold 5 831 = 37 + 5 793 for the first mailbox projection + 1
+  `PRAGMA table_info(jobs)`, run once per connection to resolve the projection.
+  Base cold 18 551 = 9 289 + 9 262;
+* mailbox projection 5 793 = 5 reads for each of the 1 157 non-terminal jobs
+  (5 785) + 8. Base has 3 more per job, for that job's newest round;
+* tracked-lane read 1 158 = 1 `listJobs` + 1 `listWorktrees` per job;
+* Silas digest 33 557 = 29 per job + 4. This change does not lower the count;
+  it removes the briefing from the one job read.
+
+The payload moves with it: one `listJobs` over the fixture materialises 414 256 characters of JSON here and
+13 391 168 at base.
+
+### The live ledger, at the time the change was built
+
+Measured on a copy of the live ledger (1 290 jobs, most of them terminal) while
+the change was built; not re-derived since (see the note at the top). Base is
+`8151ff2a`.
+
+| pass | base | the change as then built | derivation |
+|---|---|---|---|
+| steady-state statements | 4 140 | **44** | `node tools/measure-board-snapshot.mjs` on each tree |
+| … of which per-job/per-round fan-out | 4 100 | **0** | 2 580 + 1 290 + 92 + 92 + 46 = 4 100 (shapes the tool printed at base) |
+| … of which select `briefing` | 1 | **0** | the tool's `statement(s) selecting briefing` count |
+| cold statements | 6 166 | **1 790** | the tool's `first snapshot` line |
+| … of which select `briefing` | 5 | **0** | same |
+
+Its steady-state count, 44, was above the fixture's 37 because the live ledger
+pages a longer event history. The pinned number is the fixture's, which depends
+on the fixture alone.
+
+## Who still reads the briefing, and why
+
+The rule the change enforces is *no briefing a caller does not use*, not "no
+briefing at all". It is about what a read returns: no caller is handed, and no
+read copies, text it does not use. It says nothing about pages read (above). Each read below asks for it by name, for one job on one
+request or step, or in the one-shot backfill CLI. None is part of a board,
+mailbox, poll or digest pass. The Silas deterministic pass also acts on pending
+work (review handoffs, directive and re-brief requests, open closeouts), and
+acting on one can reach some of these reads, for that one job. Line numbers are
+those of this commit.
+
+| read | line that uses the text |
+|---|---|
+| `src/ledger/api.ts` accepting a creation continuation (2168) | 422 — refuses a continuation with no original briefing; 2173 — compares its hash with the request's |
+| `src/ledger/api.ts` `effectiveContract` (3201) | 3203 — `renderEffectiveContract(job.briefing, …)`. Its callers (directive admission and authority checks, the contract readback, resume, blind admission) each ask about one job |
+| `src/ledger/api.ts` `addJobAmendment` (3227) | 3236 — no briefing, no amendment; 3239 — the accepted text renders from the original bytes |
+| `src/ledger/api.ts` pipeline commitment (12839) | 12841 — the committed job must carry the accepted entry's exact briefing |
+| `src/ledger/api.ts` writes (`addJob`, `setJobBriefing`, `applyReportBackfill`) | the written row is returned with its briefing |
+| `src/dispatch/blind-review.ts` (227) | 232 — `deriveBlindIsolationRule({ briefing: parent.briefing, … })` |
+| `src/dispatch/fix-directive.ts` (575) | 576 — `input.contract ?? job?.briefing` when a resumed session has no contract |
+| `src/dispatch/perkins.ts` (5658) | 5669 — a complete review refuses without a briefing/spec; 5707 — the frozen review inputs render it |
+| `src/dispatch/pipeline.ts` (378, 630) | 320 — adoption only when the committed row carries the accepted briefing |
+| `src/dispatch/service.ts` (417) | 425 — the continuation identity hashes it; 507 — the continuation re-dispatches that text |
+| `src/provider-recovery/resume.ts` (185) | 379-380 — the interrupted session's re-brief |
+| `src/briefing-review/service.ts` (477) | 485 — the lens job's briefing must carry the review markers |
+| `src/ledger/report-backfill.ts` (161 `listJobsWithBriefings`, 196 `listLegacyDeliveredJobs`) | 139, 207 — classify a legacy lane by its text (CLI only) |
+| HTTP job writes: `src/board/server.ts` (549, 611), `src/dispatch/server.ts` (1061), `src/dispatch/canceled-request-closeout.ts` (262, 268, 337) | the response is the whole job record, as before this change (`requireJobWithBriefing`) |
+
+`listLegacyDeliveredJobs` is the one *candidate* scan that still selects the
+text. The other candidate scans, `listInterruptedDispatchCandidates` and
+`listInterruptedLaneLessDispatchCandidates` among them, read the shared row and
+map it with the summary mapper — the regression test drives those two.
+
+## The wider on-loop inventory: what changed, what was left
+
+Row payloads are the live-ledger table above.
+
+| family (top frames in the 33 records) | measured row payload | this change |
+|---|---|---|
+| `jobFromRow` (20) — `SELECT * FROM jobs` | 14 075 KiB of `briefing` in a 14.10 MiB table, 11 462 B per row | **changed in part**: the shared read no longer copies the briefing (the test pins <1 MiB materialised over the fixture); it still reads the briefing's overflow pages for every row with a later column set |
+| `worktreeFromRow` (2) — `listWorktrees({ jobId })` per job | 0.48 MiB over 1 321 rows, 379 B each | **changed for the board only (statements, not bytes)**: one `listWorktreesByJob()` read per snapshot replaces one statement per job; the pollers and the digest still read per job (below) |
+| `listRounds` (3) — `listRounds(jobId)` per job | 46 rounds × 258 B + 414 chips × 110 B | **changed for the board and the mailbox projection (statements)**: `listRoundsByJob()` and, on the board, `specialistStartsByRound()`. The projection now also reads finished jobs' rounds, which its loop skips. The digest still reads per job (below) |
+| `projectMailbox` (4) — per-job evidence reads | obligations 1.08 MiB/1 285 rows, decisions 0.89 MiB/1 285, directives 1.18 MiB/80 rows at 15 484 B each | **left, named**: 5 indexed reads per non-terminal job on the fixture, none a briefing read; the board caches the projection between writes |
+| `agentFromRow` (2) — `listAgents()` | 0.53 MiB over 1 467 rows, 380 B each | **left**: the board renders every agent row; one row is 30× smaller than one briefing |
+| `decisionFromRow` (1) — `listDecisions()` | 0.89 MiB over 1 285 rows, 726 B each | **left**: the board asks for at most 50 active decisions and renders them |
+| `notificationFromRow` (1) — `findNotificationByKind` | 1.43 MiB over 2 810 rows, 535 B each | **left**: one row per call, found through an index |
+| `eventFromRow` (1) — `latestJobEvent` / `currentPhaseStart` | 155.89 MiB over 109 633 rows, 1 491 B per row | **left**: the table is large, but each read walks one job's events through `idx_events_job` |
+| `SilasDriver.trigger` → the deterministic pass | `listJobs()` (now the shared row) + the per-job reads below | **changed by the narrowing only**: its reads over every job carry no briefing text, and the narrowing changes which columns they select, not how many statements run. Acting on one pending request, handoff or closeout can still read that job's full row (above) |
+
+## What this fixes, and what it does not
+
+Removed from the loop: copying the briefing text into the process on every
+shared and candidate job read except the backfill's, and the board snapshot's
+per-job rounds/lanes/specialist-start fan-out.
+
+**Not removed:** reading the briefing's overflow pages on those same reads, for
+every job with a later column set (1 235 of 1 290 on the live copy above). That
+takes moving the briefing out of the `jobs` row, with a ledger migration: the
+follow-up.
+
+Still issued per job, named so they are not mistaken for solved:
+
+* the GitHub poll's `trackedLanes` (`src/dispatch/github-poll.ts:474`) — one
+  `listWorktrees({ jobId })` per job in a trackable status: **1 157
+  statements** over the fixture. The GitLab poll's
+  (`src/dispatch/gitlab-poll.ts:390`) does the same for each such job whose PR
+  link is a supported GitLab merge request. Each is an index read of that job's
+  lanes (`idx_worktrees_job`), with no `briefing`;
+* `computeSilasDigest` (`src/dispatch/silas-driver.ts:1519`) — on the fixture,
+  29 statements per non-terminal job: 22 that read `events`, 3 for
+  `listRounds` with one round (2 more for each further round), 2 on
+  directives, 1 on amendments and 1 on agents. For every finished job it also
+  issues one `listWorktrees({ jobId })`, and more only while that job still
+  holds a lane;
+* `projectMailbox` — 5 per non-terminal job on the fixture (implementer,
+  latest delivery event, obligations, active decisions, directives), more for
+  a job whose state adds evidence;
+* lane slimming (`src/worktrees/slimming.ts`) — for each delivered report job,
+  a lane read and an event read, then for each lane still to slim the idle
+  checks, a narrow `getJob` among them.
+
+None of these selects `briefing` and none is inside the board-snapshot pin. The
+mailbox and digest reads counted on the fixture all go through an index. They
+are further costs on these paths. The chat-turn settle path (#597) and
+the shutdown/session-lock path are other heists' scopes.
+
+## What the review rounds changed here
+
+Reviewers read earlier heads of this change. What they found, all fixed:
+
+* two shared candidate scans (`listInterruptedDispatchCandidates`,
+  `listInterruptedLaneLessDispatchCandidates`) still mapped a full job row —
+  they now map the shared row. The test's checks of what they return ran over
+  empty lists until a later review: its fixture had no job of either shape. It
+  has one of each now;
+* this document said the narrowed read no longer paged through the briefing.
+  The same review measured page reads on a copy of the live ledger and showed
+  that it still does wherever a later column is set;
+* the native capture was quoted as six `pread` samples; it is **3** (of 13
+  main-thread samples, all inside `StatementSync::All`), and the recount script
+  is above;
+* "the per-job fan-out is gone" was broader than the code — it is the board
+  snapshot's fan-out and the payload that are gone, and the remaining per-job
+  reads are named above;
+* steady-state and cold passes were presented as one column — they are separate
+  measurements on separate rows;
+* the split heavy verification groups did not cover the heavy phase — they now
+  name every file of `heavyTestPaths()` once each and provision the locked
+  property fixture as CI does;
+* HTTP job-write responses had quietly lost `briefing`. The status and PR-link
+  answers were restored in that round, but the administrative closeout answer
+  was still missing it until a later pass; all of them now take the full read,
+  and the board and dispatch server tests assert the field.
