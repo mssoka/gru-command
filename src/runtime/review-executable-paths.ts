@@ -2532,6 +2532,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/ledger/closeouts.js",
   "dist/ledger/mailbox.js",
   "dist/ledger/db.js",
+  "dist/ledger/migration-copy.js",
   "dist/ledger/decision-memory.js",
   "dist/ledger/directives.js",
   "dist/ledger/notification-decision.js",

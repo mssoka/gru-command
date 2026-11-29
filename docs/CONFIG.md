@@ -258,7 +258,10 @@ in a file that never changed it.
   is removed at the next one; backups are never removed.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
-  first.
+  first. The same holds for a `[ledger]` table and a build from before it
+  existed; an existing file gains no `[ledger]` table from an update. Going
+  back after an update that migrated the ledger also needs the ledger's copy
+  ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
 
 ## Schema
 
@@ -721,6 +724,15 @@ mode = "proposed"
 # 0 = snapshot the in-flight work and swap now (recovery marks
 # interrupted rounds INCOMPLETE and resumes sessions).
 drain_timeout_ms = 900000
+
+[ledger]
+# Before an update migrates the ledger, GC copies it beside itself
+# (ledger/ledger.db.before-migration-<from>-to-<to>-<time>), because the
+# previous build refuses a migrated ledger; the copy is how you go back
+# (docs/LEDGER.md). It keeps the copies of the two newest schema versions.
+# A copy that cannot be made (no space, no permission) stops the start
+# with nothing migrated. false migrates without a copy.
+copy_before_migration = true
 
 [concurrency]
 # Service-wide resident worker sessions (including idle minions, review

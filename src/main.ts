@@ -12,6 +12,7 @@ import { thisProcessIdentity } from './runtime/review-host-exit.js';
 import { resolvePacingPolicy } from './runtime/pacing.js';
 import { SessionStore } from './sessions/store.js';
 import { LedgerDb } from './ledger/db.js';
+import { LedgerMigrationCopyError, recordMigrationCopy } from './ledger/migration-copy.js';
 import { LedgerApi, type NotificationRecord } from './ledger/api.js';
 import { EventBus } from './events/bus.js';
 import { BoardEngine } from './board/engine.js';
@@ -478,11 +479,34 @@ async function main(): Promise<number> {
   // the HTTP server so a schema failure refuses boot loudly. The board
   // engine feeds on the registry tap; the transcript service reads the
   // session store.
-  const ledgerDb = new LedgerDb(config.dataDir, { log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // An update that migrates copies the ledger first (docs/LEDGER.md, "Going
+  // back to the previous build"); a copy that cannot be made leaves the
+  // ledger unmigrated and stops the boot, named in the service log.
+  let ledgerDb: LedgerDb;
+  try {
+    ledgerDb = new LedgerDb(config.dataDir, {
+      log: (level, msg, fields) => logger.log(level, msg, fields),
+      copyBeforeMigration: config.ledger.copyBeforeMigration,
+    });
+  } catch (error) {
+    if (error instanceof LedgerMigrationCopyError) {
+      logger.error('ledger copy before migration failed — nothing migrated, refusing to start', {
+        error: error.name,
+        detail: error.message,
+        ledger: error.ledger,
+        copy: error.copy,
+        needed_bytes: error.neededBytes,
+        free_bytes: error.freeBytes,
+      });
+      return 1;
+    }
+    throw error;
+  }
   const bus = new EventBus({
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  if (ledgerDb.migrationCopy !== null) recordMigrationCopy(ledger, ledgerDb.migrationCopy);
   // Restart forensics: a previous process whose shutdown began and never
   // reached a terminal record left its session lock behind and died without a
   // trace. Say so once — one log line and one durable service event naming the

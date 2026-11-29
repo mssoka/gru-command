@@ -2,6 +2,14 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { LogLevel } from '../logger.js';
+import {
+  copyLedgerBeforeMigration,
+  MIGRATION_COPY_SETTING,
+  pruneMigrationCopies,
+  type MigrationCopy,
+  type MigrationCopyPorts,
+  type MigrationCopyPrune,
+} from './migration-copy.js';
 import { RESET_LOCK_FILE } from './reset-lock.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -63,12 +71,27 @@ function refuseUnderReset(dataDir: string): void {
  */
 export class LedgerDb {
   readonly dbPath: string;
+  /** The copy this open took before migrating (src/ledger/migration-copy.ts),
+   * with the older copies it then removed; null when it migrated nothing,
+   * the ledger was new, or the copy is turned off. */
+  readonly migrationCopy: (MigrationCopy & { readonly prune: MigrationCopyPrune }) | null;
   private readonly db: DatabaseSync;
   private readonly log: Log;
   /** Set once `dispose()` runs — every later statement use throws loudly. */
   private disposed = false;
 
-  constructor(dataDir: string, opts: { log?: Log; migrations?: readonly Migration[] } = {}) {
+  constructor(
+    dataDir: string,
+    opts: {
+      log?: Log;
+      migrations?: readonly Migration[];
+      /** `[ledger] copy_before_migration`: on unless false, so a caller
+       * that does not pass it gets the copy. */
+      copyBeforeMigration?: boolean;
+      /** Test seams for the copy's clock and free-space read. */
+      copyPorts?: Partial<MigrationCopyPorts>;
+    } = {},
+  ) {
     this.log = opts.log ?? (() => {});
     refuseUnderReset(dataDir);
     const dir = join(dataDir, 'ledger');
@@ -80,7 +103,10 @@ export class LedgerDb {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     try {
-      this.migrate(opts.migrations ?? MIGRATIONS);
+      this.migrationCopy = this.migrate(opts.migrations ?? MIGRATIONS, {
+        copy: opts.copyBeforeMigration !== false,
+        ...(opts.copyPorts === undefined ? {} : { ports: opts.copyPorts }),
+      });
     } catch (error) {
       // A failed boot must not leak the handle: whatever committed before
       // the failure stays durable in the file, the connection closes.
@@ -96,7 +122,10 @@ export class LedgerDb {
     return this.db;
   }
 
-  private migrate(migrations: readonly Migration[]): void {
+  private migrate(
+    migrations: readonly Migration[],
+    copyPolicy: { readonly copy: boolean; readonly ports?: Partial<MigrationCopyPorts> },
+  ): (MigrationCopy & { readonly prune: MigrationCopyPrune }) | null {
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          id INTEGER PRIMARY KEY,
@@ -140,6 +169,41 @@ export class LedgerDb {
         throw new Error(`ledger migrations are not contiguous from 1 (entry ${index + 1} has id ${id})`);
       }
     });
+
+    // Copy first (docs/LEDGER.md, "Going back to the previous build"): an
+    // existing ledger with a migration pending is copied before the first
+    // one runs, because the build it came from refuses it once migrated. A
+    // new ledger (nothing applied yet) has nothing to go back to. A copy that
+    // cannot be made throws here, before anything is migrated.
+    const pending = migrations.filter((m) => !applied.has(m.id));
+    let copy: MigrationCopy | null = null;
+    if (pending.length > 0 && applied.size > 0) {
+      const fromVersion = Math.max(...applied.keys());
+      const toVersion = Math.max(...ids);
+      if (copyPolicy.copy) {
+        copy = copyLedgerBeforeMigration(this.db, {
+          ledgerPath: this.dbPath,
+          fromVersion,
+          toVersion,
+          applied: applied.size,
+          ...(copyPolicy.ports === undefined ? {} : { ports: copyPolicy.ports }),
+        });
+        this.log('info', 'ledger copied before migration', {
+          copy: copy.path,
+          from_version: copy.fromVersion,
+          to_version: copy.toVersion,
+          bytes: copy.bytes,
+          duration_ms: copy.durationMs,
+        });
+      } else {
+        this.log('warn', 'ledger migrating without a copy', {
+          from_version: fromVersion,
+          to_version: toVersion,
+          setting: MIGRATION_COPY_SETTING,
+          note: 'the previous build refuses the migrated ledger; going back needs a copy made by hand',
+        });
+      }
+    }
 
     let ran = 0;
     // Apply in ID order regardless of array order — contiguity alone does
@@ -187,6 +251,15 @@ export class LedgerDb {
         applied: applied.size,
       });
     }
+    if (copy === null) return null;
+    // Retention only after a boot that copied and then migrated every
+    // pending step: the newest copies stay, older ones this mechanism wrote go.
+    const prune = pruneMigrationCopies(this.dbPath, copy.path);
+    if (prune.removed.length > 0) this.log('info', 'older ledger copies removed', { removed: prune.removed });
+    for (const failure of prune.failed) {
+      this.log('warn', 'an older ledger copy could not be removed', { file: failure.file, error: failure.error });
+    }
+    return { ...copy, prune };
   }
 
   close(): void {

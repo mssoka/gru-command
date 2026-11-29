@@ -1,0 +1,106 @@
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, describe, expect, it } from 'vitest';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
+import { LEDGER_COPY_EVENT } from '../src/ledger/migration-copy.js';
+import { startRealService } from './helpers/real-service.mjs';
+
+/**
+ * The ledger copy taken before a migration, through the compiled service
+ * boot (dist/main.js): a ledger one version behind is copied, migrated, and
+ * the copy is logged and recorded; a copy that cannot be made stops the boot
+ * before it listens, named in the service log, with nothing migrated.
+ */
+
+const LATEST = MIGRATIONS.length;
+const runAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+const cleanupDirs: string[] = [];
+afterAll(() => {
+  for (const dir of cleanupDirs) {
+    try { chmodSync(join(dir, 'home', 'ledger'), 0o700); } catch { /* no ledger folder */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A data directory whose ledger the previous build wrote, with one job. */
+function previousInstance(): { readonly root: string; readonly home: string; readonly workspace: string; readonly ledger: string } {
+  const root = mkdtempSync(join(tmpdir(), 'gru-command-ledger-copy-service-'));
+  cleanupDirs.push(root);
+  const home = join(root, 'home');
+  const workspace = join(root, 'workspace');
+  mkdirSync(home);
+  mkdirSync(workspace);
+  const previous = new LedgerDb(home, { migrations: MIGRATIONS.slice(0, LATEST - 1) });
+  new LedgerApi(previous.handle, {}).addJob({ id: 'job-kept', repo: 'fixture-app', title: 'Kept heist', briefing: 'Keep me.' });
+  previous.close();
+  return { root, home, workspace, ledger: join(home, 'ledger', 'ledger.db') };
+}
+
+function serviceLog(home: string): Record<string, unknown>[] {
+  return readFileSync(join(home, 'logs', 'service.log'), 'utf8')
+    .split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+function schemaVersion(path: string): number {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return (db.prepare('SELECT max(id) AS v FROM schema_migrations').get() as { v: number }).v;
+  } finally {
+    db.close();
+  }
+}
+
+describe('the ledger copy before a migration, in the compiled service boot', () => {
+  it('a service started on a ledger one version behind copies it, migrates, logs where the copy is and records it', async () => {
+    const { home, workspace, ledger } = previousInstance();
+    const service = await startRealService({ port: 0, home, workspace, requireWebDist: false });
+    try {
+      const copies = readdirSync(join(home, 'ledger')).filter((name) => name.startsWith(`ledger.db.before-migration-${LATEST - 1}-to-${LATEST}-`));
+      expect(copies).toHaveLength(1);
+      const copy = join(home, 'ledger', copies[0]!);
+      expect(schemaVersion(copy)).toBe(LATEST - 1);
+      expect(schemaVersion(ledger)).toBe(LATEST);
+      const logged = serviceLog(home).find((line) => line['msg'] === 'ledger copied before migration');
+      expect(logged).toMatchObject({ level: 'info', copy, from_version: LATEST - 1, to_version: LATEST });
+      const db = new DatabaseSync(ledger, { readOnly: true });
+      try {
+        const events = db.prepare('SELECT payload FROM events WHERE kind = ?').all(LEDGER_COPY_EVENT) as { payload: string }[];
+        expect(events.map((event) => JSON.parse(event.payload) as unknown)).toEqual([expect.objectContaining({ copy, from_version: LATEST - 1, to_version: LATEST })]);
+      } finally {
+        db.close();
+      }
+    } finally {
+      await service.stop();
+    }
+  }, 90_000);
+
+  it.skipIf(runAsRoot)('a service whose ledger copy cannot be written exits 1 before it listens, names the error in its log, and migrates nothing', async () => {
+    const { home, workspace, ledger } = previousInstance();
+    const ledgerDir = join(home, 'ledger');
+    // An open reader keeps the WAL files, so the service still opens its
+    // ledger in a folder where the copy cannot be created.
+    const holder = new DatabaseSync(ledger);
+    holder.prepare('SELECT count(*) FROM jobs').get();
+    chmodSync(ledgerDir, 0o500);
+    let refused: unknown = null;
+    try {
+      await startRealService({ port: 0, home, workspace, requireWebDist: false });
+    } catch (error) {
+      refused = error;
+    } finally {
+      chmodSync(ledgerDir, 0o700);
+      holder.close();
+    }
+    expect(String(refused)).toContain('service exited before listening (code 1)');
+    const line = serviceLog(home).find((entry) => entry['msg'] === 'ledger copy before migration failed — nothing migrated, refusing to start');
+    expect(line).toMatchObject({ level: 'error', error: 'LedgerMigrationCopyError', ledger, needed_bytes: expect.any(Number) as unknown });
+    expect(String(line?.['detail'])).toContain(`cannot copy the ledger before migrating it from schema version ${LATEST - 1} to ${LATEST}`);
+    expect(String(line?.['detail'])).toContain('copy_before_migration = false under [ledger] in config.toml');
+    expect(readdirSync(ledgerDir).filter((name) => name.includes('.before-migration-'))).toEqual([]);
+    expect(schemaVersion(ledger)).toBe(LATEST - 1);
+  }, 90_000);
+});

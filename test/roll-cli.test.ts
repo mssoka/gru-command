@@ -445,6 +445,8 @@ describe('gru roll follow loop', () => {
     expect(h.stderr.join('\n')).toContain('bail:');
     expect(h.stderr.join('\n')).toContain('gru restart --now; or launchctl kickstart -k');
     expect(h.stderr.join('\n')).toContain('systemctl --user restart gru-command on Linux');
+    // A migrated ledger is refused by the restored build until its copy is back.
+    expect(h.stderr.join('\n')).toContain('put back the copy it took first (<data_dir>/ledger/ledger.db.before-migration-*');
   });
 
   it('REFUSES a foreign listener answering /health even when the build sha matches (pid evidence, not a 200)', async () => {
