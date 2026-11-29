@@ -63,7 +63,23 @@ export interface DefaultUpgrade {
 
 /** The shipped registry. A release that changes a default adds an entry here
  * with the next version; a shipped entry is never edited or renumbered. */
-export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [];
+export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
+  {
+    // #653: the autopilot ships on and enforcing. A rule's built-in mode
+    // (verification repair, off) needs no entry in the file.
+    version: 1,
+    description: "Silas's routine follow-through now runs in code by default",
+    when: [
+      { key: 'silas.autopilot.enabled', oldDefault: false },
+      { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
+      { key: 'silas.autopilot.rules', oldDefault: {} },
+    ],
+    set: [
+      { key: 'silas.autopilot.enabled', newValue: true },
+      { key: 'silas.autopilot.default_mode', newValue: 'enforce' },
+    ],
+  },
+];
 
 export const STAMP_KEY = 'defaults_version';
 const STAMP_COMMENT = 'checked for new default settings up to this version; leave this line as it is';

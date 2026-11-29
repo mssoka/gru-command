@@ -94,6 +94,36 @@ describe('new default settings at the compiled service start', () => {
     expect(readFileSync(join(home, 'logs', 'service.log'), 'utf8')).not.toContain('defaults-service-token');
   }, 180_000);
 
+  it('switches the old generated autopilot block over at a real start, and tells the owner once', async () => {
+    const { home, workspace } = instanceDirs();
+    // The shipped registry: no preload.
+    const options = {
+      port: await pickFreePort(),
+      token: 'defaults-service-token',
+      home,
+      workspace,
+      reviewEnabled: false,
+      requireWebDist: false,
+      extraConfig: ['[silas.autopilot]', 'enabled = false', 'default_mode = "dry-run"', '[silas.autopilot.rules]'],
+    };
+    const first = await startRealService(options);
+    await first.stop();
+    const upgraded = readFileSync(join(home, 'config.toml'), 'utf8');
+    expect(upgraded).toContain('[silas.autopilot]\nenabled = true\ndefault_mode = "enforce"\n[silas.autopilot.rules]\n');
+    expect(upgraded).toContain('defaults_version = 1');
+    const second = await startRealService({ ...options, keepConfig: true });
+    await second.stop();
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(upgraded);
+    expect(backups(home)).toHaveLength(1);
+    expect(told(home).events).toHaveLength(1);
+    expect(JSON.parse(told(home).events[0] as string)).toMatchObject({
+      version: 1,
+      changes: [{ key: 'silas.autopilot.enabled', old: false, new: true }, { key: 'silas.autopilot.default_mode', old: 'dry-run', new: 'enforce' }],
+    });
+    expect(told(home).notices).toEqual([{ routing: 'fyi', title: expect.stringContaining('new recommended values') }]);
+    expect(pendingRecords(home)).toEqual([]);
+  }, 180_000);
+
   it('still tells the owner at the next start when a start died after the rewrite and before telling them', async () => {
     const { home, workspace, moved } = instanceDirs();
     const options = {

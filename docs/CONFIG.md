@@ -181,7 +181,9 @@ The section is optional. Without it, nothing changes.
   the field, never its value. TOML syntax errors give the line and column
   without quoting the file. Neither the API nor `gru status` shows them.
 - **Updates keep it.** `gru update` (`install.sh --update`) never rewrites
-  `config.toml`. Re-running the setup wizard writes `[env]` back, with its
+  `config.toml`, and the one change a following start may make (a
+  [default upgrade](#new-defaults-for-existing-installs)) leaves `[env]`
+  byte for byte. Re-running the setup wizard writes `[env]` back, with its
   values, and keeps a private backup of the previous file. A variable that a
   past update already removed from the unit cannot be recovered by this
   feature: add it to `[env]` again.
@@ -211,7 +213,8 @@ every key out. So a release that changes a default ships a **default
 upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
-it.
+it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
+in a file that never changed it.
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds its old default** (a key the file does
@@ -282,7 +285,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 0
+defaults_version = 1
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -570,9 +573,9 @@ escalate_at = 4
 # A step that did not finish is not repeated on every pass: a paused release
 # waits for its FOR YOU card; a call that failed, a deferred review and a
 # failed directive wait for news from the job, or an hour.
-# An update never rewrites an existing config file. If yours says
-# `enabled = false` or `default_mode = "dry-run"`, set `enabled = true` and
-# `default_mode = "enforce"` to turn it on.
+# A file generated before this was the default is switched over once, at a
+# service start, if it still says `enabled = false` and
+# `default_mode = "dry-run"` and sets no rule below. Other choices are kept.
 enabled = true
 # Issue #443: the mode of every rule without its own entry below, including
 # rules added by later releases. One rule is the exception: verification-repair
@@ -1128,10 +1131,13 @@ entry, `"enforce"` or `"dry-run"`:
 verification-repair = "enforce"
 ```
 
-**After an update.** `gru update` (`install.sh --update`) never rewrites your
-`config.toml`, and a generated file states `enabled = false` and
-`default_mode = "dry-run"`, so your instance keeps those until you change
-them. To opt in, set these two lines under `[silas.autopilot]` and restart:
+**After an update.** A file generated before this was the default states
+`enabled = false` and `default_mode = "dry-run"`. The first service start of
+a build with this default switches it over once
+([default upgrade 1](#new-defaults-for-existing-installs)), as long as it
+still holds both values and has no rule under `[silas.autopilot.rules]`. If
+you changed any of the three, all of them stay as you set them. To opt in
+yourself then, set these two lines under `[silas.autopilot]` and restart:
 
 ```toml
 [silas.autopilot]

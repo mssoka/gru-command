@@ -40,6 +40,8 @@ import {
   type DefaultUpgrade,
 } from '../src/config-defaults.js';
 import { renderReferenceConfig, type CompleteConfigValues } from '../src/config-reference.js';
+import { autopilotRuleMode } from '../src/dispatch/silas-autopilot.js';
+import { SILAS_AUTOPILOT_RULE_IDS } from '../src/dispatch/silas-rules.js';
 import { loadConfig } from '../src/config.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -66,7 +68,7 @@ const FAKE_TOKEN = 'fake-pairing-token';
 
 const AUTOPILOT: DefaultUpgrade = {
   version: 1,
-  description: 'Silas’s routine follow-through now runs in code by default',
+  description: "Silas's routine follow-through now runs in code by default",
   when: [
     { key: 'silas.autopilot.enabled', oldDefault: false },
     { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
@@ -861,6 +863,96 @@ describe('new defaults for an existing config: telling the owner', () => {
   });
 });
 
+describe('the first default upgrade: the autopilot is on by default', () => {
+  const values: CompleteConfigValues = {
+    instanceDir: '/srv/fixture/instance', workspaceRoot: '/srv/fixture/code', managedRepos: [], host: '127.0.0.1',
+    port: 7665, token: FAKE_TOKEN, runtime: 'claude-code', model: 'default', thinkingLevel: 'default', roles: {},
+  };
+
+  /** The autopilot block as it was generated before it shipped on. */
+  const OLD_BLOCK = [
+    '[silas.autopilot]',
+    '# Issue #243: the unambiguous rule families executed in code, BEFORE any',
+    '# LLM wake. `enabled` is the global kill switch (default off). Issue #443:',
+    '# `default_mode` applies to EVERY family without an explicit entry below —',
+    '# including families added by later releases — and defaults to `dry-run`,',
+    '# so enabling the autopilot never enforces a family by itself.',
+    'enabled = false',
+    'default_mode = "dry-run"',
+    '',
+    '[silas.autopilot.rules]',
+    '# Per-family mode: "off" (records nothing, calls nothing), "dry-run"',
+    '# (records the would-call), or "enforce" (performs exactly one call).',
+    '# A family listed here always overrides `default_mode`.',
+    '',
+    '',
+  ].join('\n');
+
+  /** A whole generated file of that time: no stamp, and the old block. */
+  function oldGeneratedFile(): string {
+    const fresh = renderReferenceConfig(values);
+    const from = fresh.indexOf('[silas.autopilot]\n');
+    const to = fresh.indexOf('[provider_recovery]\n');
+    const unstamped = fresh.slice(0, from).replace(/# New default settings this file[^\n]*\ndefaults_version = \d+\n/u, '');
+    return `${unstamped}${OLD_BLOCK}${fresh.slice(to)}`;
+  }
+
+  /** `text` with the stamp line added after the last top-level key. */
+  const stamped = (text: string): string => text.replace(/^data_dir = [^\n]*\n/mu, (line) => `${line}${STAMP_LINE}\n`);
+
+  it('ships exactly the one upgrade', () => {
+    expect(DEFAULT_UPGRADES).toEqual([AUTOPILOT]);
+    expect(latestDefaultsVersion()).toBe(1);
+  });
+
+  it('rewrites the old generated block to the two new values, every comment byte for byte, and enforces seven rules', () => {
+    const before = oldGeneratedFile();
+    expect(before).not.toContain('defaults_version');
+    expect(before).toContain(OLD_BLOCK);
+    const at = instance(before);
+    const outcome = runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW });
+    expect(applied(outcome).changes.map(({ key, oldValue, newValue }) => [key, oldValue, newValue])).toEqual([
+      ['silas.autopilot.enabled', false, true],
+      ['silas.autopilot.default_mode', 'dry-run', 'enforce'],
+    ]);
+    expect(readFileSync(at.file, 'utf-8')).toBe(
+      stamped(before).replace('\nenabled = false\ndefault_mode = "dry-run"\n', '\nenabled = true\ndefault_mode = "enforce"\n'),
+    );
+    const autopilot = loadConfig(at.env, '/home/tester').silas.autopilot;
+    expect(autopilot).toEqual({ enabled: true, defaultMode: 'enforce', rules: {} });
+    expect(SILAS_AUTOPILOT_RULE_IDS.filter((rule) => autopilotRuleMode(autopilot, rule) === 'enforce')).toHaveLength(7);
+    expect(autopilotRuleMode(autopilot, 'verification-repair')).toBe('off');
+
+    const rig = ledgerRig();
+    rig.tell(at, outcome);
+    expect(rig.events()).toHaveLength(1);
+    expect(rig.notices()[0]?.detail).toContain("What changed: Silas's routine follow-through now runs in code by default.");
+    expect(rig.notices()[0]?.detail).toContain('- Under [silas.autopilot]: enabled = false\n- Under [silas.autopilot]: default_mode = "dry-run"');
+  });
+
+  it('leaves alone a file whose owner turned it on, changed the default mode or set a rule, and still moves the stamp', () => {
+    const rule = (line: string) => (text: string): string => text.replace('overrides `default_mode`.\n', `overrides \`default_mode\`.\n${line}\n`);
+    const owners: Record<string, (text: string) => string> = {
+      'turned it on': (text) => text.replace('\nenabled = false\ndefault_mode', '\nenabled = true\ndefault_mode'),
+      'turned every rule off': (text) => text.replace('default_mode = "dry-run"', 'default_mode = "off"'),
+      'enforced every rule while off': (text) => text.replace('default_mode = "dry-run"', 'default_mode = "enforce"'),
+      'set one rule': rule('sweep-ack = "enforce"'),
+      'turned verification repair on': rule('verification-repair = "enforce"'),
+    };
+    for (const [name, change] of Object.entries(owners)) {
+      const before = change(oldGeneratedFile());
+      expect(before, name).not.toBe(oldGeneratedFile());
+      const at = instance(before);
+      const chosen = loadConfig(at.env, '/home/tester').silas.autopilot;
+      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      expect(report.changes, name).toEqual([]);
+      expect(report.skipped, name).toMatchObject([{ version: 1, byHand: [] }]);
+      expect(readFileSync(at.file, 'utf-8'), name).toBe(stamped(before));
+      expect(loadConfig(at.env, '/home/tester').silas.autopilot, name).toEqual(chosen);
+    }
+  });
+});
+
 describe('the defaults_version stamp', () => {
   const values: CompleteConfigValues = {
     instanceDir: '/srv/fixture/instance', workspaceRoot: '/srv/fixture/code', managedRepos: [], host: '127.0.0.1',
@@ -870,6 +962,8 @@ describe('the defaults_version stamp', () => {
   it('generates a fresh config at the latest version, which the shipped step leaves alone', () => {
     const text = renderReferenceConfig(values);
     expect(parse(text)['defaults_version']).toBe(latestDefaultsVersion());
+    // A new install is stamped past the first upgrade, so it is never "upgraded".
+    expect(parse(text)['defaults_version']).toBe(1);
     const at = instance(text);
     expect(runConfigDefaultsStep({ upgrades: DEFAULT_UPGRADES, env: at.env, home: '/home/tester' })).toEqual({ status: 'nothing-to-do' });
     expectUntouched(at, text);
