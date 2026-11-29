@@ -410,6 +410,16 @@ export interface RollConfig {
 
 export const DEFAULT_ROLL_CONFIG: RollConfig = { drainTimeoutMs: 900_000 };
 
+/** `[ledger]`: the copy taken before a migration (docs/LEDGER.md, "Going
+ * back to the previous build"). */
+export interface LedgerConfig {
+  /** Copy the ledger beside itself before a pending migration runs; a copy
+   * that cannot be made stops the boot unmigrated. false migrates without one. */
+  readonly copyBeforeMigration: boolean;
+}
+
+export const DEFAULT_LEDGER_CONFIG: LedgerConfig = { copyBeforeMigration: true };
+
 /** Silas ops-hosting policy (E8 follow-through; owner ruling 2026-09-21).
  * Silas closes the delivered→PR→review loop himself and breaks recurring
  * blocker loops; this section tunes his watchtower, never his authority. */
@@ -854,6 +864,8 @@ export interface GruCommandConfig {
   readonly prMedia: PrMediaConfig;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
+  /** `[ledger]`: the copy taken before a migration. */
+  readonly ledger: LedgerConfig;
   readonly concurrency: ConcurrencyConfig;
   readonly review: ReviewConfig;
   readonly verify: VerifyConfig;
@@ -1067,6 +1079,7 @@ const TOP_LEVEL_KEYS = [
   'pr_media',
   'onboarding',
   'roll',
+  'ledger',
   'concurrency',
   'review',
   'verify',
@@ -1394,6 +1407,7 @@ export function loadConfig(
   let prMedia: PrMediaConfig = DEFAULT_PR_MEDIA_CONFIG;
   let onboarding: OnboardingConfig = DEFAULT_ONBOARDING_CONFIG;
   let roll: RollConfig = DEFAULT_ROLL_CONFIG;
+  let ledger: LedgerConfig = DEFAULT_LEDGER_CONFIG;
   let concurrency: ConcurrencyConfig = DEFAULT_CONCURRENCY_CONFIG;
   let review: ReviewConfig = { enabled: true, maxConcurrentChildren: DEFAULT_REVIEW_CHILDREN };
   let verify: VerifyConfig = DEFAULT_VERIFY_CONFIG;
@@ -1959,6 +1973,19 @@ export function loadConfig(
             : roll.drainTimeoutMs,
       };
     }
+    if (raw['ledger'] !== undefined) {
+      const table = requireTable(raw['ledger'], file, 'ledger');
+      for (const key of Object.keys(table)) {
+        if (key !== 'copy_before_migration') {
+          throw new ConfigError(`unknown key \`${key}\` in [ledger] (valid key: copy_before_migration)`, file, `ledger.${key}`);
+        }
+      }
+      ledger = {
+        copyBeforeMigration: table['copy_before_migration'] !== undefined
+          ? requireBool(table['copy_before_migration'], file, 'ledger.copy_before_migration')
+          : ledger.copyBeforeMigration,
+      };
+    }
     if (raw['concurrency'] !== undefined) {
       const table = requireTable(raw['concurrency'], file, 'concurrency');
       for (const key of Object.keys(table)) {
@@ -2135,6 +2162,7 @@ export function loadConfig(
     prMedia,
     onboarding,
     roll,
+    ledger,
     concurrency,
     review,
     verify,

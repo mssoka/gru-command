@@ -1592,7 +1592,10 @@ launchd throttles (5 s `ThrottleInterval`) and systemd backs off
 (`RestartSec`) while the existing alerts fire; the operator bails
 manually — the old dist is git, so re-pulling/rebuilding and restarting
 the unit restores service. The bail command is printed by the CLI on
-failure. An in-service trigger (an agent running the roll as a tool call)
+failure. A new build that migrated the ledger before failing leaves a ledger
+the old build refuses: put back the copy it took before migrating
+([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)), which the bail
+names. An in-service trigger (an agent running the roll as a tool call)
 counts its own open turn as in-flight work; run the CLI from a terminal
 or an outside shell to avoid waiting out the drain bound.
 

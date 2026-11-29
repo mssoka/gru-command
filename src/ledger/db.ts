@@ -2,6 +2,23 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { LogLevel } from '../logger.js';
+import {
+  applyMigrationRetention,
+  copyLedgerBeforeMigration,
+  insertMigrationRecord,
+  LedgerMigrationError,
+  MIGRATION_COMPLETED_EVENT,
+  MIGRATION_COPY_SETTING,
+  MIGRATION_STARTED_EVENT,
+  planMigrationRetention,
+  readLastCompletedRun,
+  readOpenMigrationRun,
+  replaceSameVersionCopies,
+  type MigrationCopy,
+  type MigrationCopyPorts,
+  type MigrationCopyPrune,
+  type MigrationRetentionPlan,
+} from './migration-copy.js';
 import { RESET_LOCK_FILE } from './reset-lock.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -55,6 +72,17 @@ function refuseUnderReset(dataDir: string): void {
   }
 }
 
+/** What an open that migrated an existing ledger copied first, and which
+ * copies it then removed (src/ledger/migration-copy.ts). */
+export interface LedgerMigrationCopyReport extends MigrationCopy {
+  /** Older copies of the same schema version, replaced once this copy was read back. */
+  readonly replaced: MigrationCopyPrune;
+  /** The copy the completed update keeps for the build that ran before it, and the previous update's. */
+  readonly kept: readonly string[];
+  /** Retention's removals once the update completed. */
+  readonly prune: MigrationCopyPrune;
+}
+
 /**
  * SQLite ledger storage (EPICS E6 story 1): the durable operational record
  * in the instance data dir (`<data_dir>/ledger/ledger.db`). WAL mode so
@@ -63,12 +91,27 @@ function refuseUnderReset(dataDir: string): void {
  */
 export class LedgerDb {
   readonly dbPath: string;
+  /** The copy this open took before migrating, with the copies it then
+   * removed; null when it migrated nothing, the ledger was new, or the copy
+   * is turned off. */
+  readonly migrationCopy: LedgerMigrationCopyReport | null;
   private readonly db: DatabaseSync;
   private readonly log: Log;
   /** Set once `dispose()` runs — every later statement use throws loudly. */
   private disposed = false;
 
-  constructor(dataDir: string, opts: { log?: Log; migrations?: readonly Migration[] } = {}) {
+  constructor(
+    dataDir: string,
+    opts: {
+      log?: Log;
+      migrations?: readonly Migration[];
+      /** `[ledger] copy_before_migration`: on unless false, so a caller
+       * that does not pass it gets the copy. */
+      copyBeforeMigration?: boolean;
+      /** Test seams for the copy's clock and free-space read. */
+      copyPorts?: Partial<MigrationCopyPorts>;
+    } = {},
+  ) {
     this.log = opts.log ?? (() => {});
     refuseUnderReset(dataDir);
     const dir = join(dataDir, 'ledger');
@@ -80,7 +123,10 @@ export class LedgerDb {
     this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     try {
-      this.migrate(opts.migrations ?? MIGRATIONS);
+      this.migrationCopy = this.migrate(opts.migrations ?? MIGRATIONS, {
+        copy: opts.copyBeforeMigration !== false,
+        ...(opts.copyPorts === undefined ? {} : { ports: opts.copyPorts }),
+      });
     } catch (error) {
       // A failed boot must not leak the handle: whatever committed before
       // the failure stays durable in the file, the connection closes.
@@ -96,7 +142,10 @@ export class LedgerDb {
     return this.db;
   }
 
-  private migrate(migrations: readonly Migration[]): void {
+  private migrate(
+    migrations: readonly Migration[],
+    copyPolicy: { readonly copy: boolean; readonly ports?: Partial<MigrationCopyPorts> },
+  ): LedgerMigrationCopyReport | null {
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          id INTEGER PRIMARY KEY,
@@ -141,12 +190,61 @@ export class LedgerDb {
       }
     });
 
+    // Copy first (docs/LEDGER.md, "Copy before a migration"): an existing
+    // ledger with a migration pending is copied before the first one runs,
+    // because the build it came from refuses it once migrated. A new ledger
+    // (nothing applied yet) has nothing to go back to. A copy that cannot be
+    // made throws here, before anything is migrated.
+    const ordered = [...migrations].sort((a, b) => a.id - b.id);
+    const pending = ordered.filter((m) => !applied.has(m.id));
+    const existing = applied.size > 0 && pending.length > 0;
+    const fromVersion = applied.size > 0 ? Math.max(...applied.keys()) : 0;
+    const toVersion = Math.max(...ids);
+    // The update this start belongs to: one already started by an earlier
+    // start that committed part of it, or a new one starting here.
+    const completed = existing ? readLastCompletedRun(this.db) : null;
+    const run = existing ? readOpenMigrationRun(this.db, completed) : null;
+    let copy: MigrationCopy | null = null;
+    let replaced: MigrationCopyPrune = { removed: [], failed: [] };
+    if (existing && copyPolicy.copy) {
+      copy = copyLedgerBeforeMigration(this.db, {
+        ledgerPath: this.dbPath,
+        fromVersion,
+        toVersion,
+        applied: applied.size,
+        run,
+        previous: completed,
+        ...(copyPolicy.ports === undefined ? {} : { ports: copyPolicy.ports }),
+      });
+      this.log('info', 'ledger copied before migration', {
+        copy: copy.path,
+        from_version: copy.fromVersion,
+        to_version: copy.toVersion,
+        bytes: copy.bytes,
+        duration_ms: copy.durationMs,
+      });
+      // A later snapshot of the same schema replaces the earlier ones, so a
+      // migration that fails at every start keeps one copy per version.
+      replaced = replaceSameVersionCopies(this.dbPath, copy, [run?.copy ?? null, completed?.copy ?? null]);
+      this.logRemovals(replaced, 'older ledger copies of the same schema version removed');
+    } else if (existing) {
+      this.log('warn', 'ledger migrating without a copy', {
+        from_version: fromVersion,
+        to_version: toVersion,
+        setting: MIGRATION_COPY_SETTING,
+        note: 'the previous build refuses the migrated ledger; going back needs a copy made by hand',
+      });
+    }
+    // What the build that ran before this update opens once it is migrated.
+    const previousBuildOpens = run !== null ? run.copy : (copy?.path ?? null);
+    let retention: MigrationRetentionPlan | null = null;
+
     let ran = 0;
+    const last = pending.at(-1);
     // Apply in ID order regardless of array order — contiguity alone does
     // not pin application order (an out-of-order array must not reorder
     // history).
-    for (const migration of [...migrations].sort((a, b) => a.id - b.id)) {
-      if (applied.has(migration.id)) continue;
+    for (const migration of pending) {
       this.log('info', 'ledger migration applying', { id: migration.id, name: migration.name });
       // foreign_keys is a no-op mid-transaction: the rebuild flag must be
       // applied BEFORE BEGIN and restored after COMMIT/ROLLBACK.
@@ -164,9 +262,27 @@ export class LedgerDb {
               );
             }
           }
+          const at = new Date();
           this.db
             .prepare('INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)')
-            .run(migration.id, migration.name, new Date().toISOString());
+            .run(migration.id, migration.name, at.toISOString());
+          // The update's records commit with its migrations: started with
+          // the first one an update commits, completed with its last.
+          if (existing && ran === 0 && run === null) {
+            insertMigrationRecord(this.db, MIGRATION_STARTED_EVENT, { copy: copy?.path ?? null, from_version: fromVersion, to_version: toVersion }, at);
+          }
+          if (existing && migration === last) {
+            retention = copy === null ? null : planMigrationRetention(this.dbPath, [previousBuildOpens, completed?.copy ?? null]);
+            insertMigrationRecord(this.db, MIGRATION_COMPLETED_EVENT, {
+              copy: previousBuildOpens,
+              previous_copy: completed?.copy ?? null,
+              from_version: run?.fromVersion ?? fromVersion,
+              to_version: toVersion,
+              start_copy: copy?.path ?? null,
+              kept: retention?.keep ?? [],
+              to_remove: retention?.remove.map((entry) => entry.file) ?? [],
+            }, at);
+          }
           this.db.exec('COMMIT');
           ran += 1;
         } catch (error) {
@@ -174,9 +290,7 @@ export class LedgerDb {
           throw error;
         }
       } catch (error) {
-        throw new Error(
-          `ledger migration ${migration.id} (${migration.name}) failed: ${String(error)} — rolled back, nothing applied`,
-        );
+        throw new LedgerMigrationError({ migration, cause: error, copy: copy?.path ?? null, previousBuildOpens });
       } finally {
         if (foreignKeysOff) this.db.exec('PRAGMA foreign_keys = ON');
       }
@@ -186,6 +300,20 @@ export class LedgerDb {
         migrations: migrations.length,
         applied: applied.size,
       });
+    }
+    if (copy === null) return null;
+    // Retention once the update completed: the copy for the build that ran
+    // before it and the previous update's stay, every other copy goes.
+    const plan: MigrationRetentionPlan = retention ?? { keep: [], remove: [] };
+    const prune = applyMigrationRetention(plan);
+    this.logRemovals(prune, 'older ledger copies removed');
+    return { ...copy, replaced, kept: plan.keep, prune };
+  }
+
+  private logRemovals(prune: MigrationCopyPrune, msg: string): void {
+    if (prune.removed.length > 0) this.log('info', msg, { removed: prune.removed });
+    for (const failure of prune.failed) {
+      this.log('warn', 'an older ledger copy could not be removed', { file: failure.file, error: failure.error });
     }
   }
 

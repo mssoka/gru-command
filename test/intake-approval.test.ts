@@ -10,6 +10,7 @@ import { resolvedIntakePlan } from './helpers/intake-plan.js';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
+import { MIGRATION_COMPLETED_EVENT, MIGRATION_STARTED_EVENT } from '../src/ledger/migration-copy.js';
 import { canonical, digest, type IntakeReviewRecord } from '../src/intake/types.js';
 
 const cleanups: (() => void)[] = [];
@@ -120,7 +121,11 @@ describe('intake durable recovery integrity', () => {
     const upgraded = new LedgerDb(dir);
     try {
       expect(upgraded.handle.prepare('SELECT * FROM intake_reviews ORDER BY token').all()).toEqual(records);
-      expect(upgraded.handle.prepare('SELECT * FROM events ORDER BY seq').all()).toEqual(events);
+      // Existing events are untouched; the upgrade only appends its own two
+      // records (docs/LEDGER.md, "Copy before a migration").
+      expect(upgraded.handle.prepare('SELECT * FROM events WHERE seq <= ? ORDER BY seq').all(events.length)).toEqual(events);
+      expect(upgraded.handle.prepare('SELECT kind FROM events WHERE seq > ? ORDER BY seq').all(events.length).map((row) => row.kind))
+        .toEqual([MIGRATION_STARTED_EVENT, MIGRATION_COMPLETED_EVENT]);
       const historyPlan = upgraded.handle.prepare('EXPLAIN QUERY PLAN SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(record AS BLOB))), 0) AS bytes FROM intake_reviews WHERE repo_path = ? AND intake_id = ?').all(h.repoPath, 'feature');
       expect(historyPlan.map((row) => String(row.detail)).join('\n')).toContain('idx_intake_reviews_scope');
       const enqueuePlan = upgraded.handle.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE kind = 'pipeline.enqueued' AND json_valid(payload) AND json_extract(payload, '$.entry_id') = ? LIMIT 1").all('legacy-accepted');
