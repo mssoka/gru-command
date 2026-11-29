@@ -379,6 +379,7 @@ const PINS: Record<string, number> = {
   'review-source-preflight.test.ts': 17,
   'review-delta.test.ts': 10,
   'review-coverage-carry.test.ts': 36,
+  'review-diff-git-settings.test.ts': 18,
   'review-supersession.test.ts': 72,
   'review-owner-cessation.test.ts': 27,
   'review-path.test.ts': 26,

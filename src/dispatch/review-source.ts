@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { repositoryGitEnv } from '../git-env.js';
+import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
 import { isGitHubRemote } from './review-path.js';
 import { RecordNotFound, type LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
@@ -207,9 +207,12 @@ export function isAncestorCommit(storeDir: string, base: string, target: string)
 }
 
 /** Every path `base..target` changes (renames as a deletion plus an
- * addition), or null when the range cannot be read. */
+ * addition, a moved submodule pointer included whatever the machine's or the
+ * change's git settings say), or null when the range cannot be read. */
 export function changedPaths(storeDir: string, base: string, target: string): ReadonlySet<string> | null {
-  const result = spawnSync('git', ['diff', '--name-only', '--no-renames', '-z', base, target], { cwd: storeDir, encoding: 'utf-8', env: cleanGitEnv(), maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync('git', reviewDiffArgv(['--name-only', '--no-renames', '-z', base, target]), {
+    cwd: storeDir, encoding: 'utf-8', env: reviewDiffEnv(cleanGitEnv()), maxBuffer: 64 * 1024 * 1024,
+  });
   if (result.error !== undefined || result.status !== 0) return null;
   return new Set((result.stdout ?? '').split('\0').filter((path) => path !== ''));
 }
