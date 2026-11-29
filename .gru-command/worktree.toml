@@ -1972,3 +1972,7 @@ gc-stall-job-read-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39be
 # Repair leg: the older-ledger migrations and job-family shapes (the shared
 # projection resolves against the schema the connection actually has).
 gc-stall-job-read-migrations = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/ledger-job-parent.test.ts test/ledger-pipeline.test.ts test/child-workers.test.ts"
+# `npm test` split into its two phases so each fits one verification window when
+# the host is contended (the literal `full` scope still runs the whole chain).
+gc-stall-job-read-gate-fast = "npm run lint && npm run typecheck && npm run build && npm run test:backend"
+gc-stall-job-read-gate-tail = "node tools/patch-vitest-rpc-timeout.mjs && npm run test:backend:heavy && npm run test:web"
