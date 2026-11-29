@@ -2268,6 +2268,10 @@ export class ClaudeCodeHandle implements AgentHandle {
       let exitTimer: ReturnType<typeof setTimeout> | null = null;
       /** When the ordinary turn's CLI exited, and the last stdio arrival. */
       let exitedAt: number | null = null;
+      /** True while the exit-edge drain reads its own chunks. `read()` emits
+       * `'data'` to the attached handlers too, so the handlers stand aside and
+       * the drain's take() is the ONE consumer of each chunk (amendment 8). */
+      let drainingStdio = false;
       let exitedCode: number | null = null;
       let exitedSignal: NodeJS.Signals | null = null;
       let lastDataAt = 0;
@@ -2612,8 +2616,13 @@ export class ClaudeCodeHandle implements AgentHandle {
       this.live = child;
       if (turn === null) this.backgroundWait = wait;
 
-      child.stdout?.on('data', (chunk: Buffer) => { parser.push(chunk); noteExitData(); });
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (drainingStdio) return;
+        parser.push(chunk);
+        noteExitData();
+      });
       child.stderr?.on('data', (chunk: Buffer) => {
+        if (drainingStdio) return;
         stderrTail = (stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL_BYTES);
         noteExitData();
       });
@@ -2655,14 +2664,21 @@ export class ClaudeCodeHandle implements AgentHandle {
       const drainStdio = (): void => {
         const drain = (stream: Readable | null, take: (chunk: Buffer | string) => void): void => {
           if (stream === null) return;
-          stream.pause();
-          for (;;) {
-            const chunk = stream.read() as Buffer | string | null;
-            if (chunk === null) break;
-            take(chunk);
-            lastDataAt = performance.now();
+          drainingStdio = true;
+          try {
+            stream.pause();
+            for (;;) {
+              // read() also emits this chunk to the (now standing-aside)
+              // data handler; take() is the single consumer of the bytes.
+              const chunk = stream.read() as Buffer | string | null;
+              if (chunk === null) break;
+              take(chunk);
+              lastDataAt = performance.now();
+            }
+            stream.resume();
+          } finally {
+            drainingStdio = false;
           }
-          stream.resume();
         };
         drain(child.stdout, (chunk) => parser.push(chunk));
         drain(child.stderr, (chunk) => {

@@ -6381,7 +6381,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
    * tick as the frames, so a test can schedule its exit or a late frame against
    * the adapter's own timers. The first spawn is this child; later prompts use
    * the real double, so the next prompt's notice can be read. */
-  function scriptedTurn(options: { readonly withResult?: boolean; readonly after?: (turn: { readonly child: ChildProcess; readonly write: (frame: Record<string, unknown>) => void; readonly raw: (text: string) => void; readonly sessionId: string }) => void } = {}): typeof spawn {
+  function scriptedTurn(options: { readonly withResult?: boolean; readonly after?: (turn: { readonly child: ChildProcess; readonly stdout: PassThrough; readonly write: (frame: Record<string, unknown>) => void; readonly raw: (text: string) => void; readonly sessionId: string }) => void } = {}): typeof spawn {
     const { withResult = true, after } = options;
     let first = true;
     return ((binary: string, args: readonly string[], spawnOptions: object) => {
@@ -6400,7 +6400,7 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
         write({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId, tasks: [{ task_id: 't1', run_id: 'r1', task_type: 'local_bash', description: 'npm run dev' }] });
         write({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'started it' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
         if (withResult) write({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'started it', usage: { input_tokens: 1, output_tokens: 1 } });
-        after?.({ child, write, raw, sessionId });
+        after?.({ child, stdout, write, raw, sessionId });
       });
       return child;
     }) as unknown as typeof spawn;
@@ -6527,38 +6527,35 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   });
 
-  it('drains a result still buffered at the exit grace before it destroys the streams (#597 amendment M1)', async () => {
-    // The CLI's own result sits in a paused pipe when the grace expires: only a
-    // drain before the teardown can deliver it. Without the drain this turn
-    // settles as "without a result frame" and the reply is lost.
-    const stdout = new PassThrough();
-    const child = Object.assign(new EventEmitter(), {
-      pid: 4343, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
-      stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: () => true,
-    }) as unknown as ChildProcess;
-    const spawnProcess = ((_binary: string, args: readonly string[]) => {
-      const sessionId = args[args.indexOf('--session-id') + 1]!;
-      const write = (frame: Record<string, unknown>): void => { stdout.write(`${JSON.stringify(frame)}\n`); };
-      setImmediate(() => {
-        write({ type: 'system', subtype: 'init', session_id: sessionId });
-        write({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'held reply' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+  it('drains a buffered reply and result exactly once before the exit grace destroys the streams (#597 amendment M1/8)', async () => {
+    // A buffered assistant frame plus the result sit in a paused pipe when the
+    // grace expires. Only a drain before the teardown delivers them — and the
+    // drain must be the ONE consumer: read() also emits to the data handler, so
+    // a second consumer would duplicate the reply text and the transcript line.
+    const spawnProcess = scriptedTurn({
+      withResult: false,
+      after: ({ child, stdout, raw, sessionId }) => {
         Object.assign(child, { exitCode: 0, signalCode: null });
         child.emit('exit', 0, null);
+        const assistant = JSON.stringify({ type: 'assistant', uuid: 'a2', session_id: sessionId, message: { id: 'm2', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'drained reply' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+        const result = JSON.stringify({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'drained reply', usage: { input_tokens: 1, output_tokens: 1 } });
         // Past the adapter's exit handler, still before its 1 s grace: the
-        // result lands in a paused stream and stays buffered at the edge.
+        // frames land in a paused stream and stay buffered at the edge.
         setTimeout(() => {
           stdout.pause();
-          write({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'held reply', usage: { input_tokens: 1, output_tokens: 1 } });
+          raw(`${assistant}\n${result}\n`);
         }, 900);
-      });
-      return child;
-    }) as unknown as typeof spawn;
+      },
+    });
     const fx = fixture({ spawnProcess });
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
     const events = collect(handle);
     try {
       expect(await settledWithin(handle.prompt('answer plainly'), 10_000)).toBe(true);
-      expect(deltas(events, 'text_delta').join('')).toBe('held reply');
+      // One copy of the reply: the pre-exit reply once, the drained one once.
+      expect(deltas(events, 'text_delta').join('')).toBe('started itdrained reply');
+      const transcript = readFileSync(handle.sessionFile!, 'utf-8');
+      expect(transcript.split('\n').filter((line) => line.includes('"text":"drained reply"'))).toHaveLength(1);
       expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
       expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
       expect(events.some((event) => event.type === 'error')).toBe(false);
