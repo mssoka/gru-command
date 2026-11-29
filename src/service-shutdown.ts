@@ -317,6 +317,17 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     });
   };
 
+  /** The same predecessor recorded in both the carried copy and the main
+   * record is reported ONCE. */
+  const sameRecord = (left: ShutdownRecord, right: ShutdownRecord): boolean =>
+    left.pid === right.pid &&
+    left.startedAt === right.startedAt &&
+    left.stage === right.stage &&
+    left.stages.length === right.stages.length &&
+    left.stages.every((entry, index) => entry.name === right.stages[index]?.name) &&
+    JSON.stringify(left.terminal) === JSON.stringify(right.terminal);
+  let reportedFromDeferred: ShutdownRecord | null = null;
+
   // 1. A carried-forward (declined) record is older than whatever the main
   // record holds now: check it first (amendment #7 / S1).
   const deferred = store.readDeferredShutdownRecord();
@@ -325,6 +336,7 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     const decision = decide(record);
     if (decision.kind === 'report') {
       if (emit(record, decision)) {
+        reportedFromDeferred = record;
         try {
           store.clearDeferredShutdownRecord();
         } catch (error) {
@@ -353,6 +365,9 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   }
   const record = read.record;
   if (record.reported !== null) return;
+  // A predecessor carried forward AND still present as the main record is one
+  // predecessor: never report it twice.
+  if (reportedFromDeferred !== null && sameRecord(record, reportedFromDeferred)) return;
   const decision = decide(record);
   if (decision.kind === 'settle') return;
   if (decision.kind === 'no-evidence') {
