@@ -79,6 +79,20 @@ client — named, or only the happy path? Does "done" name an observable result,
 or a state of mind? A criterion nobody can evaluate is blocking; a criterion
 that is merely thin is advisory.
 
+The briefing canon adds two tests a criterion must pass; cite them by code:
+
+- `mechanism-unnamed`: a universal or absence-shaped criterion ("never lost",
+  "never twice", "always settles", "no path does X", "every caller sees Y")
+  that names no mechanism making it true (one consumer of a stream, one
+  authoritative copy of a fact, one eligibility predicate, one marker every
+  decider reads) and no test that fails when that mechanism is removed. A
+  patch to the one case in view would satisfy it once; that is blocking.
+- `wrong-rule-passes`: a criterion whose check would still pass with an
+  adjacent predicate or a stale copy of the fact. Name the input that would
+  tell the right rule from the plausible wrong one (a kind outside this route,
+  a writer that never goes quiet, a predecessor that moves on, a writer that
+  skips its own report). Blocking when the wrong rule is the likely one.
+
 ## Lens: verification
 
 Read the briefing as the person who runs the suite and reads the failure.

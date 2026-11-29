@@ -29,6 +29,24 @@ describe('gru role definition', () => {
     expect(ROLE_DEFINITIONS.gru.systemPrompt).toBe(onDisk);
   });
 
+  it('the briefing canon makes universal criteria name their mechanism, and the acceptance lens can cite it (#639)', async () => {
+    const prompt = readFileSync(GRU_MD, 'utf-8');
+    const canon = prompt.slice(prompt.indexOf('- **Writing briefings.**'));
+    expect(canon).toContain('- **A universal or absence-shaped criterion names its mechanism.**');
+    expect(canon).toContain('one consumer of a stream,\n  one authoritative copy of a fact with every other copy derived from it, one\n  predicate deciding eligibility, every decider reading the same marker');
+    expect(canon).toContain('require a test that fails when that mechanism is removed.');
+    expect(canon).toContain('- **A test separates the right rule from the plausible wrong one.**');
+    expect(canon).toContain('Name the input that\n  tells them apart');
+    expect(canon).toContain('- **A recurring finding is not routed as another instance.**');
+    expect(canon).toContain('turn the class into a deterministic check so it cannot\n  come back a third time.');
+    // The clauses sit in the briefing-writing guidance, before the provenance rule.
+    expect(canon.indexOf('names its mechanism')).toBeLessThan(canon.indexOf('- **Provenance.**'));
+    const { loadBriefingReviewHelper } = await import('../src/briefing-review/helper.js');
+    const acceptance = loadBriefingReviewHelper().lensSection('acceptance');
+    expect(acceptance).toContain('`mechanism-unnamed`: a universal or absence-shaped criterion');
+    expect(acceptance).toContain('`wrong-rule-passes`: a criterion whose check would still pass with an\n  adjacent predicate or a stale copy of the fact.');
+  });
+
   it('the persona carries the CEO-interface + plan-before-heist standing orders', () => {
     const prompt = ROLE_DEFINITIONS.gru.systemPrompt;
     expect(prompt).toContain('single chief agent');
