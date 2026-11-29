@@ -656,6 +656,17 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             const id = `owner-escalation:${rawKey}`;
             const existing = ledger.getNotification(id);
             if (existing !== null) {
+              // A withdrawn card is a retraction, not an answer. Replaying
+              // its idempotency key must never silently swallow a newer
+              // question: the caller is told to re-post under a new key.
+              if (existing.resolvedBy === 'producer-withdrawn') {
+                json(res, 409, {
+                  error: 'idempotency_conflict',
+                  code: 'withdrawn',
+                  detail: `idempotencyKey "${rawKey}": the earlier card was withdrawn; re-post with a new key to ask the owner again`,
+                });
+                return;
+              }
               if (existing.title === title && existing.detail === detail && existing.decision === null) {
                 // A row written before typed decisions were required (#395):
                 // an identical replay upgrades it in place when it is still

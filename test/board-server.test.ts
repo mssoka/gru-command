@@ -764,6 +764,39 @@ describe('board server — HTTP API', () => {
     }
   });
 
+  it('a withdrawn escalation does not swallow a later re-post under the same idempotency key', async () => {
+    const isolated = await boot('withdraw-replay-token');
+    try {
+      const path = '/api/notifications/needs-owner';
+      const decision = ownerMergeDecision();
+      const body = { title: 'Retry after withdrawal?', detail: 'evidence', idempotencyKey: 'withdrawn-key', decision };
+      const first = await postJson(isolated.port, path, 'withdraw-replay-token', body);
+      expect(first.status).toBe(201);
+      const id = (first.body as { id: string }).id;
+      expect(isolated.api.countPendingNeedsOwner()).toBe(1);
+      expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-replay-token', {
+        by: 'gru', reason: 'The condition healed before the owner answered.',
+      })).toMatchObject({ status: 200, body: { id, resolvedBy: 'producer-withdrawn' } });
+      expect(isolated.api.countPendingNeedsOwner()).toBe(0);
+      // U1: the same key, same content is a typed refusal naming the
+      // withdrawal and the new-key path, never a silent 200.
+      const replay = await postJson(isolated.port, path, 'withdraw-replay-token', body);
+      expect(replay).toMatchObject({
+        status: 409,
+        body: { error: 'idempotency_conflict', code: 'withdrawn' },
+      });
+      expect((replay.body as { detail: string }).detail).toContain('re-post with a new key');
+      expect(isolated.api.countPendingNeedsOwner()).toBe(0);
+      // A new key is a new question, and the owner is asked again.
+      const fresh = await postJson(isolated.port, path, 'withdraw-replay-token', { ...body, idempotencyKey: 'withdrawn-key-2' });
+      expect(fresh.status).toBe(201);
+      expect((fresh.body as { id: string }).id).not.toBe(id);
+      expect(isolated.api.countPendingNeedsOwner()).toBe(1);
+    } finally {
+      await isolated.close();
+    }
+  });
+
   it('needs-owner escalation retries with the same idempotency key yield one row; distinct escalations stay distinct (#100)', async () => {
     const { api, port } = harness;
     const path = '/api/notifications/needs-owner';
