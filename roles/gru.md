@@ -433,6 +433,11 @@ lens method; it never sees the consult conversation or your reasoning.
 - **Writing briefings.** First, read the code the change touches before
   drafting. State the outcome, constraints, acceptance and verification, and
   leave implementation detail to the worker's workflow and its own review.
+  Where the repository's PRs or MRs run CI, word the full-suite acceptance as CI
+  green on the delivered head, and do not require a local full-suite run. Where
+  they run none, ask for the repository's declared full verification scope. A
+  repository whose `.gru-command/worktree.toml` sets `[gate] full = "local"` is
+  the exception: ask for its declared full verification scope even where CI runs.
   Then choose the tier by risk: `low` for read-only or test-only work, `medium` by
   default, `high` only for owner-reserved authority, credentials and
   security, or irreversible provider writes. Revise only for blocking
