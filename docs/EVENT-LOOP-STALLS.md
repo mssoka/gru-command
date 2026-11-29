@@ -192,7 +192,8 @@ one.
 
 ```sh
 npm run build                       # the report runs against dist/, like the service does
-node tools/measure-board-snapshot.mjs            # add --db <copy> to point elsewhere
+node tools/measure-board-snapshot.mjs            # what a board snapshot reads and issues
+node tools/measure-table-payloads.mjs            # which table owes the bytes (per row)
 
 # The pinned regression: it fails on the base commit by assertion, not by a
 # timing bound. See the table below for what it pins.
@@ -247,6 +248,47 @@ A timing bound is deliberately **not** part of it: on an idle host the base
 commit reads 13 MB in tens of milliseconds, so no honest wall-clock assertion
 could fail before the fix or prove anything after it. The SQL shape is what
 changed.
+
+## Who still reads the briefing, and why
+
+The rule the change enforces is *no briefing a caller does not use*, not "no
+briefing at all". These reads keep it, and each is an explicit
+`getJobWithBriefing` / `listJobsWithBriefings` / `listLegacyDeliveredJobs` call
+off the per-pass loop:
+
+| read | line that uses the text |
+|---|---|
+| `src/ledger/api.ts` `creationContinuation` (2135) | 419 — refuses a continuation with no original briefing to reuse; 2139 — hashes it and compares the request's `briefing_sha256` |
+| `src/ledger/api.ts` `effectiveContract` (3151) | 3153 — `renderEffectiveContract(job.briefing, …)`, the contract a review and every directive are handed |
+| `src/ledger/api.ts` `addJobAmendment` (3176) | 3185-3188 — no briefing, no amendment; the accepted text is rendered from the original bytes |
+| `src/ledger/api.ts` pipeline commitment (12699) | 12701 — the committed job must carry the accepted entry's exact briefing |
+| `src/ledger/api.ts` writes (`addJob` 2660, `setJobBriefing` 3133, `applyReportBackfill` 8807+) | the written row is returned with its briefing |
+| `src/dispatch/blind-review.ts` (223) | 228 — `deriveBlindIsolationRule({ briefing: parent.briefing, … })` |
+| `src/dispatch/fix-directive.ts` (562) | 563 — `input.contract ?? job?.briefing`: a resumed session with no contract is re-briefed from the original |
+| `src/dispatch/perkins.ts` (5652) | 5663 — a complete review refuses without a briefing/spec; 5701 — the frozen review inputs render it |
+| `src/dispatch/pipeline.ts` (369, 618) | 311 — adoption only when the committed row carries the accepted briefing |
+| `src/dispatch/service.ts` (388) | 396 — the creation-continuation identity hashes it; 478 — the continuation re-dispatches that same text |
+| `src/provider-recovery/resume.ts` (185) | 379-380 — the interrupted session's re-brief |
+| `src/briefing-review/service.ts` (479) | 487 — the lens job's briefing must carry the review markers |
+| `src/ledger/report-backfill.ts` (161, 196) | 139, 207 — `classifyLegacyReportJob(job.id, job.briefing)`; a legacy lane's kind is its text |
+
+## The wider on-loop inventory: what changed, what was left
+
+The record's top-frame table is not only `listJobs`. Each other family, its
+measured weight on the live ledger (1 187–1 223 rows at capture time), and what
+this change does about it:
+
+| family (top frames in the 33 records) | row payload now | this change |
+|---|---|---|
+| `jobFromRow` (20) — `SELECT * FROM jobs` | **13 328 KiB of `briefing` in a 13.6 MiB table, ≈11.4 KB per row** | **changed**: the shared read is the narrowed `JobSummary`, and the payload test pins a <1 MiB materialisation over the same fixture |
+| `worktreeFromRow` (2) — `listWorktrees({ jobId })` per job | 0.45 MiB over 1 254 rows, 380 B each (largest column `path`, 110 KiB across the whole table) | **changed (statements, not bytes)**: one `listWorktreesByJob()` read replaces 1 187 per-job statements per snapshot; the payload was never the cost |
+| `listRounds` (3) — `listRounds(jobId)` twice per job | 46 rounds × 258 B + 414 lens chips × 110 B | **changed (statements)**: one `listRoundsByJob()` pair per snapshot, and one `specialistStartsByRound()` read instead of one per round |
+| `projectMailbox` (4) — per-job evidence reads | obligations 1.00 MiB/1 211 rows, decisions 0.83 MiB/1 197 rows (728 B), directives 0.93 MiB/70 rows | **left, named**: ≈5 small indexed reads per *non-terminal* job stay; no briefing text, cached between writes, and the screen's numbers are in the PR |
+| `agentFromRow` (2) — `listAgents()` | 0.51 MiB over 1 399 rows, 380 B each (`session_file` is the largest, 285 KiB across the table) | **left**: the board renders every agent row, so the whole-table read is the data it needs, and one row is 380 B — 30× smaller than one briefing |
+| `decisionFromRow` (1) — `listDecisions()` | 0.83 MiB over 1 197 rows, 728 B each | **left**: same reason; the read is bounded to active decisions and rendered in full |
+| `notificationFromRow` (1) — `findNotificationByKind` | notifications 1.35 MiB over 2 705 rows, 525 B each (`detail` 766 KiB across the table) | **left**: one indexed row per call; no large unused column |
+| `eventFromRow` (1) — `latestJobEvent` / `currentPhaseStart` | events 151 MiB over 103 143 rows — **but 1.5 KB per row**, and every call is an indexed point read (`idx_events_job` + kind); `round.specialist-started` payloads are 87 B max | **left**: the total is large, the read is one row; nothing here carries an unused multi-KB column |
+| `SilasDriver.trigger` → the deterministic pass | calls `listJobs()` (now the shared row) plus ~10 indexed point reads per job | **changed by the narrowing**: its `listJobs()` is the same narrowed read; its per-job event reads are the row above |
 
 ## What this fixes, and what it does not
 

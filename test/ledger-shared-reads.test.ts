@@ -151,6 +151,26 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
     }
   });
 
+  it('materialises a bounded payload over the stored briefing text — the payload the pass used to step', () => {
+    // The diagnosed mechanism is volume: 13.3 MB of `briefing` text over 1 157
+    // rows, read through SQLite's overflow pages inside an uninterruptible
+    // native call. A shared read may carry the rows, never that payload.
+    const db = new DatabaseSync(join(live.dataDir, 'ledger', 'ledger.db'), { readOnly: true });
+    let stored: number;
+    try {
+      stored = Number((db.prepare('SELECT sum(length(briefing)) AS bytes FROM jobs').get() as { bytes: number }).bytes);
+    } finally {
+      db.close();
+    }
+    expect(stored).toBeGreaterThan(12_000_000); // the fixture really is the live shape
+    const jobs = live.api.listJobs();
+    const materialised = jobs.reduce((total, job) => total + JSON.stringify(job).length, 0);
+    // Base commit: ≈13.4 MB, because every row carried its briefing. The
+    // shared row is ≈0.6 MiB over the same 1 157 jobs.
+    expect(materialised).toBeLessThan(1_048_576);
+    expect(jobs).toHaveLength(JOB_COUNT);
+  });
+
   it('the explicit full read still carries the briefing — the narrowing is a choice, not a dropped column', () => {
     const spy = spyOnSql();
     try {
