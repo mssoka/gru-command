@@ -23,6 +23,7 @@ import {
   ONBOARDING_RECONCILE_INTERVAL_MS,
   OnboardingRefusal,
   OnboardingService,
+  proposalTitle,
   shownOwner,
   type OnboardingDispatchInput,
 } from '../src/onboarding/service.js';
@@ -225,18 +226,25 @@ describe('onboarding scan and cards (#427)', () => {
     expect(card).toBeDefined();
     // decision.context (600) and ifNothing (300) are bounded; the capped
     // name keeps both lines legal for a valid long repository name.
+    expect(shownOwner(longName).length).toBe(64);
     expect(card!.decision?.context.length).toBeLessThanOrEqual(600);
-    expect(card!.decision?.ifNothing?.length).toBeLessThanOrEqual(300);
-    expect(card!.decision?.ifNothing).toContain('sender withdraws it');
+    // The exact rendered do-nothing line: a 180-character name overflows the
+    // 300 cap if the interpolation is not capped.
+    expect(card!.decision?.ifNothing).toBe(
+      `If you do nothing, ${shownOwner(longName)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
+    );
+    expect(card!.decision!.ifNothing!.length).toBeLessThanOrEqual(300);
     // The face shows the capped name; the full name stays in evidence.
     expect(card!.decision?.question).toContain('r'.repeat(63));
     expect(card!.decision?.question).toContain('…');
     expect(card!.detail).toContain(longName);
-    // The title quoted on the card is the title the dispatch actually uses.
+    // The title quoted on the card is the title the dispatch and briefing use.
     const quoted = /titled "([^"]+)"/u.exec(card!.decision!.context)?.[1];
+    expect(quoted).toBe(proposalTitle(longName));
     expect(quoted).toContain('…');
     await decide(h, service, card!.id, 'accept');
     expect(h.dispatched[0]?.title).toBe(quoted);
+    expect(h.dispatched[0]?.briefing).toContain(`titled "${quoted}"`);
   });
 
   it('caps the owner-facing display name without splitting an escape or a surrogate', () => {

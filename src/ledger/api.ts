@@ -63,6 +63,7 @@ import {
 import {
   parseDecisionOptions,
   parseStoredNotificationDecision,
+  notificationIsDecided,
   producerWithdrawable,
   serializeNotificationDecision,
   type NotificationDecision,
@@ -6464,7 +6465,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
-      if (current.routing === 'needs-owner' && current.decision !== null && current.decidedAt === null) {
+      if (current.routing === 'needs-owner' && current.decision !== null && !notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" is an unanswered owner decision and cannot be resolved by a generic producer`,
@@ -6497,8 +6498,8 @@ export class LedgerApi {
             : `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`,
         );
       }
-      if (current.decidedAt !== null) {
-        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);
+      if (notificationIsDecided(current)) {
+        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records an owner decision; it is carried out, never withdrawn`);
       }
       this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
       this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
@@ -6565,7 +6566,7 @@ export class LedgerApi {
           `notification "${id}" is ${current.routing}; use the disposition route for machine attention`,
         );
       }
-      if (current.decidedAt === null) {
+      if (!notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" has no recorded owner decision — it cannot be resolved by follow-through`,
@@ -6691,7 +6692,7 @@ export class LedgerApi {
           `notification "${id}" no longer carries the decision that was displayed; refresh before choosing`,
         );
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         // Same option: an idempotent replay (a retried click confirms the
         // recorded choice), even when follow-through has since resolved the
         // row. An unknown option remains a typed input error; a different
@@ -6705,7 +6706,7 @@ export class LedgerApi {
         }
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}"; it is not replaced`,
+          `notification "${id}" already records an owner decision; it is not replaced`,
         );
       }
       if (current.resolvedAt !== null) {
@@ -6766,10 +6767,10 @@ export class LedgerApi {
       if (current.resolvedAt !== null) {
         throw new NotificationDecisionRefusal('not_open', `notification "${id}" is already resolved`);
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}" — its options are not replaced`,
+          `notification "${id}" already records an owner decision — its options are not replaced`,
         );
       }
       if (current.decision.discussion !== true) {
@@ -6829,7 +6830,7 @@ export class LedgerApi {
       // Legacy means the STORED column is empty — never a stored decision
       // that merely failed to parse — and nothing was ever decided on it.
       const storedDecision = stored.decision_json !== null;
-      const alreadyDecided = current.decidedOption !== null;
+      const alreadyDecided = notificationIsDecided(current);
       if (current.decision !== null || storedDecision || alreadyDecided) {
         throw new NotificationDecisionRefusal(
           'decision_present',

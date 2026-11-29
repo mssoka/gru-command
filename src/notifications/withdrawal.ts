@@ -22,6 +22,7 @@
  * See docs/FOR-YOU.md for the written standard.
  */
 
+import { notificationIsDecided } from '../ledger/notification-decision.js';
 import { isRefusedReasonCharacter } from './owner-language.js';
 
 export const WITHDRAWAL_ROUTE_KIND = 'gru.owner-escalation';
@@ -68,10 +69,10 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
       `notification "${id}" is ${card.routing}; only a needs-owner card is on the owner surface this route can withdraw`,
     );
   }
-  if (card.decidedAt !== null) {
+  if (notificationIsDecided(card)) {
     return refused(
       'decision_recorded',
-      `notification "${id}" already records decision "${card.decidedOption ?? ''}"; it is follow-through debt and goes through /disposition, never withdrawn`,
+      `notification "${id}" already records an owner decision; it is follow-through debt and goes through /disposition, never withdrawn`,
     );
   }
   if (card.resolvedAt !== null) {

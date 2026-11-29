@@ -283,6 +283,17 @@ export const shownOwner = (repo: string): string => {
   return `${shown(raw.slice(0, low).join(''))}…`;
 };
 
+/** The provider's maximum pull-request title length. */
+const PR_TITLE_MAX = 256;
+
+/** The exact PR title: computed once from the capped owner-facing display
+ * name and capped once at the provider's limit. The dispatch, the briefing and
+ * the card face all use this one value. */
+export const proposalTitle = (repo: string): string => {
+  const title = onboardingTitle(shownOwner(repo));
+  return title.length <= PR_TITLE_MAX ? title : `${title.slice(0, PR_TITLE_MAX - 1)}…`;
+};
+
 const result = (repo: string, action: OnboardingAction, fields: Partial<Omit<RepoScan, 'repo' | 'action'>> = {}): RepoScan => ({
   repo,
   origin: fields.origin ?? null,
@@ -621,7 +632,7 @@ export class OnboardingService {
       question: `Set up ${shownOwner(repo)} for Gru Command?`,
       context: [
         `Right now nothing in ${shownOwner(repo)} has the settings file Gru Command reads, so jobs there get no setup and verification has no command to run.`,
-        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${onboardingTitle(shownOwner(repo))}".`,
+        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${proposalTitle(repo)}".`,
         'The pull request changes no other file. Normal review applies, and merging it stays your call.',
       ].join('\n'),
       recommendation: `Setting it up now. Until ${shownOwner(repo)} has that settings file, its jobs get no setup and verification has no command.`,
@@ -704,7 +715,7 @@ export class OnboardingService {
       if (this.abort.signal.aborted) return result(repo, 'none', { origin: probe?.state ?? null, detail: 'the service is stopping; nothing dispatched' });
       try {
         if (this.opts.dispatch === undefined) throw new Error('no onboarding dispatch path is wired on this service');
-        await this.opts.dispatch({ jobId, repoPath, title: onboardingTitle(shownOwner(repo)), briefing: renderOnboardingBriefing({ repo, origin }) });
+        await this.opts.dispatch({ jobId, repoPath, title: proposalTitle(repo), briefing: renderOnboardingBriefing({ repo, origin, title: proposalTitle(repo) }) });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (this.opts.ledger.getJob(jobId) === null) return this.dispatchFailed(repo, jobId, detail, probe?.state ?? null);
@@ -731,7 +742,7 @@ export class OnboardingService {
       severity: blocked === null ? 'info' : 'error',
       title: blocked === null ? `Onboarding heist dispatched: ${shown(repo)}` : `Onboarding heist blocked at dispatch: ${shown(repo)}`,
       detail: blocked === null
-        ? `${how}; job ${jobId} opens the PR "${onboardingTitle(shown(repo))}".`
+        ? `${how}; job ${jobId} opens the PR "${proposalTitle(repo)}".`
         : `${how}; job ${jobId} exists but is blocked: ${blocked}\nSilas owns the blocked job.`,
     });
     return result(repo, 'dispatched', { origin: probe?.state ?? null, jobId });

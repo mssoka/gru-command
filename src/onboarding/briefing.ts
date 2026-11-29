@@ -45,9 +45,13 @@ export const onboardingTitle = (repo: string): string => `Onboard ${repo} to GC`
 
 export function renderOnboardingBriefing(input: {
   readonly repo: string;
+  /** The exact PR title the dispatch uses. Omitted by older callers, which
+   * then derive the historical title from the repository name. */
+  readonly title?: string;
   /** What the dispatching scan saw; null when the owner accepted while origin could not be read. */
   readonly origin: { readonly defaultBranch: string; readonly headSha: string } | null;
 }): string {
+  const title = input.title ?? onboardingTitle(input.repo);
   return [
     `Onboarding heist (#427): give the repository ${lineSafeLiteral(input.repo)} its GC manifest, ${MANIFEST_PATH}, so GC lanes can set themselves up and verify changes.`,
     input.origin === null
@@ -66,7 +70,7 @@ export function renderOnboardingBriefing(input: {
     '  full = "<the command the project\'s CI runs>"',
     'Run every setup command and the full verify command (when there is one) in your lane before you open the PR, and run setup twice to show it is idempotent.',
     `Change no other files: the PR adds ${MANIFEST_PATH} and nothing else.`,
-    `Before opening a PR, look for an open PR titled ${lineSafeLiteral(onboardingTitle(input.repo))} from an earlier onboarding heist; if there is one, update it instead of opening a duplicate.`,
-    `Otherwise open a pull request titled ${lineSafeLiteral(onboardingTitle(input.repo))}. In its body, name the file each command came from and what running it in your lane showed.`,
+    `Before opening a PR, look for an open PR titled ${lineSafeLiteral(title)} from an earlier onboarding heist; if there is one, update it instead of opening a duplicate.`,
+    `Otherwise open a pull request titled ${lineSafeLiteral(title)}. In its body, name the file each command came from and what running it in your lane showed.`,
   ].join('\n');
 }

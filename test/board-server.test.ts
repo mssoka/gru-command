@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server as HttpServer } from 'node:http';
@@ -725,6 +725,19 @@ describe('board server — HTTP API', () => {
       } finally {
         spy.mockRestore();
       }
+      // U1: either recorded field alone is an owner decision. A partial row
+      // must not be closable by the withdrawal route.
+      const db = (isolated.api as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db;
+      const optionOnly = await postJson(isolated.port, path, 'withdraw-token', { title: 'An option-only question?', detail: 'evidence', decision });
+      const optionOnlyId = (optionOnly.body as { id: string }).id;
+      db.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(optionOnlyId);
+      expect(await postJson(isolated.port, `/api/notifications/${optionOnlyId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
+      const timeOnly = await postJson(isolated.port, path, 'withdraw-token', { title: 'A time-only question?', detail: 'evidence', decision });
+      const timeOnlyId = (timeOnly.body as { id: string }).id;
+      db.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(timeOnlyId);
+      expect(await postJson(isolated.port, `/api/notifications/${timeOnlyId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
       // A decided card is refused, open or already resolved through /disposition.
       const openDecided = await postJson(isolated.port, path, 'withdraw-token', { title: 'Another merge question?', detail: 'evidence', decision });
       const openDecidedId = (openDecided.body as { id: string }).id;
@@ -790,6 +803,20 @@ describe('board server — HTTP API', () => {
       });
       expect((replay.body as { detail: string }).detail).toContain('re-post with a new key');
       expect(isolated.api.countPendingNeedsOwner()).toBe(0);
+      // A withdrawn legacy row answers the same withdrawn code (the docs say so).
+      const legacy = isolated.api.recordNotification({
+        id: 'owner-escalation:legacy-withdrawn', kind: 'gru.owner-escalation', routing: 'needs-owner',
+        severity: 'error', title: 'Legacy retraction', detail: 'evidence',
+      });
+      isolated.api.withdrawOwnerProposal(legacy.id, 'The condition healed.');
+      const legacyReplay = await postJson(isolated.port, path, 'withdraw-replay-token', {
+        title: 'Legacy retraction', detail: 'evidence', idempotencyKey: 'legacy-withdrawn', decision,
+      });
+      expect(legacyReplay).toMatchObject({ status: 409, body: { error: 'idempotency_conflict', code: 'withdrawn' } });
+      // The documented remedy is the route's actual remedy.
+      const boardDoc = readFileSync(join(import.meta.dirname, '..', 'docs', 'BOARD.md'), 'utf-8').replace(/\s+/gu, ' ');
+      expect(boardDoc).toContain('code: "withdrawn"');
+      expect(boardDoc).toContain('re-post with a new key');
       // A new key is a new question, and the owner is asked again.
       const fresh = await postJson(isolated.port, path, 'withdraw-replay-token', { ...body, idempotencyKey: 'withdrawn-key-2' });
       expect(fresh.status).toBe(201);

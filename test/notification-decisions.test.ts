@@ -23,6 +23,7 @@ import {
   requiresTypedDecision,
   resolveNotificationRouting,
 } from '../src/notifications/attention.js';
+import { producerWithdrawable } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { withdrawalVerdict } from '../src/notifications/withdrawal.js';
 import { assertOwnerFacingText, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
@@ -1183,11 +1184,41 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     expect(withdrawalEvents(rig.api, row.id).filter((event) => (event.payload as { withdrawn?: boolean }).withdrawn === true)).toEqual([]);
   });
 
+  it('treats either recorded field alone as an owner decision, never a withdrawal', () => {
+    const rig = boot();
+    // A partial row may carry only the recorded option...
+    const optionOnly = postDecisionCard(rig).id;
+    rig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(optionOnly);
+    expect(rig.api.getNotification(optionOnly)).toMatchObject({ decidedAt: null, decidedOption: 'approve' });
+    expect(withdrawalVerdict(optionOnly, rig.api.getNotification(optionOnly)!)).toMatchObject({
+      kind: 'refused',
+      code: 'decision_recorded',
+    });
+    expect(() => rig.api.withdrawOwnerProposal(optionOnly, 'stale')).toThrow(/already records an owner decision/u);
+
+    // ...or only the recorded time.
+    const timeOnly = postDecisionCard(rig).id;
+    rig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(timeOnly);
+    expect(rig.api.getNotification(timeOnly)).toMatchObject({
+      decidedAt: '2026-01-01T00:00:00.000Z',
+      decidedOption: null,
+    });
+    expect(withdrawalVerdict(timeOnly, rig.api.getNotification(timeOnly)!)).toMatchObject({
+      kind: 'refused',
+      code: 'decision_recorded',
+    });
+    expect(() => rig.api.withdrawOwnerProposal(timeOnly, 'stale')).toThrow(/already records an owner decision/u);
+
+    // The producer-withdrawable registry still owns the disk path; the route
+    // scope is a separate, narrower predicate.
+    expect(producerWithdrawable('disk.reclaim-proposal')).toBe(true);
+  });
+
   it('a recorded owner decision is follow-through debt, never withdrawn', () => {
     const rig = boot();
     const id = postDecisionCard(rig).id;
     rig.center.decide(id, 'approve', 'web');
-    expect(() => rig.api.withdrawOwnerProposal(id, 'stale')).toThrow(/already records decision "approve"; it is carried out, never withdrawn/u);
+    expect(() => rig.api.withdrawOwnerProposal(id, 'stale')).toThrow(/already records an owner decision; it is carried out, never withdrawn/u);
     expect(rig.api.getNotification(id)).toMatchObject({ resolvedAt: null, decidedOption: 'approve' });
     expect(withdrawalEvents(rig.api, id)).toEqual([]);
     // The follow-through path is unchanged.

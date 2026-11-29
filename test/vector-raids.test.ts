@@ -384,7 +384,7 @@ describe('planning and picks (#351 §2)', () => {
     const service = h.service();
     const [raid] = service.pick({ picks: [pickRefunds()], digest: null, requestedBy: 'gru' }).raids;
     h.ledger.recordNotificationDecision(raid!.notificationId!, 'accept', 'web');
-    expect(() => h.ledger.withdrawOwnerProposal(raid!.notificationId!, 'stale')).toThrow(/already records decision "accept"; it is carried out, never withdrawn/u);
+    expect(() => h.ledger.withdrawOwnerProposal(raid!.notificationId!, 'stale')).toThrow(/already records an owner decision; it is carried out, never withdrawn/u);
   });
 
   it('pending proposals survive a restart, and a decision recorded while down is carried out at boot', () => {

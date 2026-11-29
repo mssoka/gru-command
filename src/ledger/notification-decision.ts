@@ -95,6 +95,18 @@ const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['gru.owner-escalation', 
  * the lane asks about what is running now. */
 const PRODUCER_WITHDRAWABLE_PREFIXES: readonly string[] = ['worktree-sweep-paused:'];
 
+/** True when the row records an owner decision: the recorded time OR the
+ * recorded option is present. Both are written together today, but a
+ * pre-upgrade/partial row can carry only one, and a recorded choice must never
+ * be overwritten, withdrawn or replayed as undecided. Every closing,
+ * withdrawing and replaying path uses this one predicate. */
+export function notificationIsDecided(row: {
+  readonly decidedAt: string | null;
+  readonly decidedOption: string | null;
+}): boolean {
+  return row.decidedAt !== null || row.decidedOption !== null;
+}
+
 export function producerWithdrawable(kind: string): boolean {
   return PRODUCER_WITHDRAWABLE_KINDS.includes(kind) || PRODUCER_WITHDRAWABLE_PREFIXES.some((prefix) => kind.startsWith(prefix));
 }
