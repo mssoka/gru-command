@@ -6406,24 +6406,28 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }) as unknown as typeof spawn;
   }
 
-  it('a CLI that exited before the background limit gets no stop notice (#597 amendment 5)', async () => {
-    // The CLI exits right after its reply while a descendant holds the pipes:
-    // the turn is still settling when the 200 ms limit fires, and the limit
-    // must see the exit rather than attribute a stop GC never made.
-    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 200\n' });
-    const release = join(fx.home, 'release-notice-pipes');
-    process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = 'stdout';
-    process.env['CLAUDE_DOUBLE_HOLD_FILE'] = release;
-    process.env['CLAUDE_DOUBLE_BACKGROUND_DIE_AFTER_REPLY'] = '1';
+  it('a CLI whose exit is pending when a stop is asked gets no stop notice (#597 amendment 5)', async () => {
+    // The exit is still pending (timers run before poll) when a message stops
+    // the wait: the stop must let it land before it attributes a stop to GC.
+    let fake: ChildProcess | null = null;
+    const spawnProcess = scriptedTurn({ after: ({ child }) => { fake = child; } });
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 60000\n', spawnProcess });
     const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
     try {
-      expect(await settledWithin(handle.prompt('background:60000 start the server'), 10_000)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      const turn = handle.prompt('start the server');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      await waitFor(() => waits(events).length > 0);
+      setImmediate(() => {
+        Object.assign(fake!, { exitCode: 143, signalCode: null });
+        fake!.emit('exit', 143, null);
+      });
+      void handle.endBackgroundWait!();
+      expect(await settledWithin(turn, 10_000)).toBe(true);
       expect(fx.logs.some((line) => line.msg === 'stopping a claude turn that has replied and only waits on background work')).toBe(false);
       await handle.prompt('answer plainly');
       expect(doubleInvocations(fx).at(-1)!.prompt).toBe('answer plainly');
     } finally {
-      writeFileSync(release, '');
       await handle.dispose();
     }
   });
