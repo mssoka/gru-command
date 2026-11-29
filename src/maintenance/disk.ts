@@ -1640,6 +1640,21 @@ export class DiskService {
     return cached?.bytes ?? (await this.usage(lane.path)).bytes;
   }
 
+  /** Live lanes of finished jobs, the longest finished first; one whose
+   * finish time cannot be read comes last (its release is skipped). */
+  private longestFinishedFirst(ctx: PassContext): readonly WorktreeRecord[] {
+    return this.terminalLanes(ctx)
+      .map((lane) => ({ lane, since: this.terminalSince(this.opts.ledger.getJob(this.jobOf(lane)!)!) ?? Number.MAX_SAFE_INTEGER }))
+      .sort((a, b) => a.since - b.since || a.lane.id.localeCompare(b.lane.id))
+      .map((entry) => entry.lane);
+  }
+
+  /** The release of a finished job's lane, as a plan lists it. */
+  private releaseStep(lane: WorktreeRecord, bytes: number | null): ReclaimStep {
+    const jobId = this.jobOf(lane)!;
+    return { step: 'release', lane: lane.id, jobId, bytes, detail: `Release lane ${lane.id} (${lane.kind} lane of job ${jobId}, ${this.jobStatus(jobId)}, in ${lane.repoName})` };
+  }
+
   /** Live lanes of finished jobs, largest first. */
   private terminalLanes(ctx: PassContext): readonly WorktreeRecord[] {
     const sizes = new Map(this.cache?.usage.lanes.map((lane) => [lane.id, lane.bytes]) ?? []);
@@ -1656,21 +1671,6 @@ export class DiskService {
    * it is open or the time cannot be read. */
   private terminalSince(job: JobRecord): number | null {
     return jobTerminalSince(this.opts.ledger, job);
-  }
-
-  /** Live lanes of finished jobs, the longest finished first; one whose
-   * finish time cannot be read comes last (its release is skipped). */
-  private longestFinishedFirst(ctx: PassContext): readonly WorktreeRecord[] {
-    return this.terminalLanes(ctx)
-      .map((lane) => ({ lane, since: this.terminalSince(this.opts.ledger.getJob(this.jobOf(lane)!)!) ?? Number.MAX_SAFE_INTEGER }))
-      .sort((a, b) => a.since - b.since || a.lane.id.localeCompare(b.lane.id))
-      .map((entry) => entry.lane);
-  }
-
-  /** The release of a finished job's lane, as a plan lists it. */
-  private releaseStep(lane: WorktreeRecord, bytes: number | null): ReclaimStep {
-    const jobId = this.jobOf(lane)!;
-    return { step: 'release', lane: lane.id, jobId, bytes, detail: `Release lane ${lane.id} (${lane.kind} lane of job ${jobId}, ${this.jobStatus(jobId)}, in ${lane.repoName})` };
   }
 
   /** Why GC will not release a finished job's lane now, or null: it is

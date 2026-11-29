@@ -734,7 +734,7 @@ describe('disk budget, automatic (#427 PR 3)', () => {
 
   it('checks again after each lane is created, once the cached walk can see the new lane', async () => {
     const h = harness();
-    const old = await laneOf(h, 'job-old', 'done');
+    const old = await laneOf(h, 'job-old', 'working');
     h.laneBase.set(old, 4 * GIB);
     h.fixed.set(join(h.dataDir, 'ledger'), 20 * GIB);
     const { disk, timers } = service(h, { budgetGb: 30, floorGb: 0 });
@@ -749,6 +749,8 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     await disk.idle();
     expect(events(h, DISK_EVENTS.step)).toEqual([]);
     const soon = pending(timers.timeouts, DISK_VIEW_MAX_AGE_MS - 10_000);
+    // job-old finishes only now: with no pressure, housekeeping would have released it above.
+    at(h.clock - HOUR, () => h.ledger.setJobStatus('job-old', 'done'));
 
     h.clock += DISK_VIEW_MAX_AGE_MS;
     soon.run();
@@ -1682,9 +1684,11 @@ describe('disk floor (#427 PR 3)', () => {
     await disk.idle();
     // At start: under the floor, so GC already frees space; put it back to wait.
     expect(existsSync(old)).toBe(false);
-    const older = await laneOf(h, 'job-older', 'done');
+    const older = await laneOf(h, 'job-older', 'working');
     await disk.idle();
     h.free = () => (existsSync(older) ? 6 : 11) * GIB;
+    // It finishes only now: with the floor met, housekeeping would release it before any lane waits.
+    h.ledger.setJobStatus('job-older', 'done');
 
     const outcome = await dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' });
     await outcome.settled;
