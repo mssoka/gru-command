@@ -62,6 +62,8 @@ export declare function startRealService(options?: {
   reviewEnabled?: boolean;
   /** Config lines appended after the generated tables (e.g. an [env] table). */
   extraConfig?: readonly string[];
+  /** Restart on the config.toml the home already holds, writing none. */
+  keepConfig?: boolean;
   /** Keep the service's full stdout and stderr for output(). */
   captureOutput?: boolean;
   /** Additional non-secret test controls for the child process. */

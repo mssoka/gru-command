@@ -232,6 +232,8 @@ const PINS: Record<string, number> = {
   'claude-adapter.test.ts': 313,
   'claude-directive.test.ts': 27,
   'claude-review-isolation.test.ts': 4,
+  'config-defaults-service.test.ts': 4,
+  'config-defaults.test.ts': 37,
   'config-env-service.test.ts': 2,
   'config-env.test.ts': 25,
   'config-generate.test.ts': 28,

@@ -128,6 +128,12 @@ whose commits change `install/launchd` or `install/systemd` is refused
 before anything is pulled, with a note to run `gru update` in a terminal.
 That refusal applies to `gru roll` and `POST /api/roll` too.
 
+Every update path ends by starting the new build, and that start is when
+new shipped defaults reach an existing `config.toml`: only settings you
+never changed, with the previous file kept beside it, and the board lists
+what changed. Updating never rewrites the rest of the file. See
+[CONFIG.md](./CONFIG.md#new-defaults-for-existing-installs).
+
 macOS (launchd):
 
 ```bash
