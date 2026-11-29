@@ -40,12 +40,17 @@ export const AMENDMENT_CONTRACT_MAX_BYTES = 192 * 1024;
  * What an accepted amendment asks of the lane (owner rule 1, 2026-10-08).
  * `material`: the approved change requires implementation — the delivered
  * candidate is outdated until a continuation carrying this revision
- * delivers, and a review of the old candidate is superseded. `administrative`:
- * a clarification, typo or bookkeeping update — it never restarts work and
- * never blocks review. Rows accepted before the field existed are `null`
- * (unclassified) and never gate anything: history is not re-decided.
+ * delivers, and a review of the old candidate is superseded. `evidence`
+ * (#633): the change corrects only the record — the PR body, docs, a
+ * diagnosis, a cited test name or count — never code or behaviour: it updates
+ * the contract reviewers judge against, raises no work revision, supersedes
+ * no review and wakes no continuation; a directive or re-brief carries it in
+ * the effective contract it is composed with. `administrative`: a clarification, typo or
+ * bookkeeping update — it never restarts work and never blocks review. Rows
+ * accepted before the field existed are `null` (unclassified) and never gate
+ * anything: history is not re-decided.
  */
-export const AMENDMENT_EFFECTS = ['material', 'administrative'] as const;
+export const AMENDMENT_EFFECTS = ['material', 'evidence', 'administrative'] as const;
 export type AmendmentEffect = (typeof AMENDMENT_EFFECTS)[number];
 
 export function isAmendmentEffect(value: unknown): value is AmendmentEffect {
@@ -225,6 +230,84 @@ export function validateAmendmentDraft(input: {
   return null;
 }
 
+/** A dispatch correction (#640): one MATERIAL amendment that travels with a
+ * dispatch. It is committed as the job's first amendment in the transaction
+ * that creates the job, so the minion's first prompt carries it. */
+export interface DispatchCorrection {
+  readonly body: string;
+  /** Omitted = supersedes nothing. */
+  readonly supersedes?: readonly string[];
+  readonly approval: JobAmendmentApproval;
+}
+
+export type CorrectionRefusalCode =
+  | 'correction_invalid'
+  | 'correction_unsupported_lane'
+  | 'pipeline_correction_too_late'
+  | 'pipeline_correction_conflict';
+
+/** A refused dispatch correction: named, and nothing was written. */
+export class CorrectionRefusedError extends Error {
+  override readonly name = 'CorrectionRefusedError';
+  readonly code: CorrectionRefusalCode;
+
+  constructor(code: CorrectionRefusalCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export type AmendmentComposition =
+  | { readonly ok: true; readonly amendment: JobAmendmentRecord; readonly contract: EffectiveContract }
+  | { readonly ok: false; readonly reason: string };
+
+/** The next amendment of a contract, under the content rules every accepted
+ * amendment passes, in one place: the draft's shape, every `original:`
+ * anchor occurring in the briefing, and the rendered contract staying within
+ * its bound. Records nothing. The verdict does not depend on the id or the
+ * creation time (an ISO stamp has one length and the id is not rendered), so
+ * content accepted once is accepted again. */
+export function composeAmendment(
+  briefing: string,
+  existing: readonly JobAmendmentRecord[],
+  draft: Omit<JobAmendmentRecord, 'version' | 'bodySha256' | 'previousContractSha256' | 'contractSha256'> & {
+    readonly effect: AmendmentEffect;
+  },
+): AmendmentComposition {
+  const draftError = validateAmendmentDraft({
+    body: draft.body,
+    supersedes: draft.supersedes,
+    approval: draft.approval,
+    existingAmendmentIds: existing.map((amendment) => amendment.id),
+  });
+  if (draftError !== null) return { ok: false, reason: draftError };
+  // An original:<anchor> supersession is a claim about the briefing: the
+  // anchor must actually occur there, or the recorded provenance is false.
+  const missingAnchor = draft.supersedes.find(
+    (entry) => entry.startsWith('original:') && !briefing.includes(entry.slice('original:'.length)),
+  );
+  if (missingAnchor !== undefined) {
+    return {
+      ok: false,
+      reason: `supersedes anchor "${missingAnchor.slice('original:'.length)}" does not occur in the original briefing`,
+    };
+  }
+  const provisional: JobAmendmentRecord = {
+    ...draft,
+    version: existing.length + 1,
+    bodySha256: amendmentBodySha256(draft.body),
+    supersedes: [...draft.supersedes],
+    approval: { by: draft.approval.by, reference: draft.approval.reference },
+    previousContractSha256: renderEffectiveContract(briefing, existing).contractSha256,
+    contractSha256: '',
+  };
+  const contract = renderEffectiveContract(briefing, [...existing, provisional]);
+  if (Buffer.byteLength(contract.text ?? '', 'utf8') > AMENDMENT_CONTRACT_MAX_BYTES) {
+    return { ok: false, reason: `the rendered effective contract would exceed ${AMENDMENT_CONTRACT_MAX_BYTES} UTF-8 bytes` };
+  }
+  return { ok: true, amendment: { ...provisional, contractSha256: contract.contractSha256 }, contract };
+}
+
 /** Which accepted amendments a later one superseded: amendment id → the
  * version of the FIRST later amendment naming `amendment:<id>`. One rule
  * for the rendered contract and the revision continuation. */
@@ -240,6 +323,15 @@ export function amendmentSupersessions(amendments: readonly JobAmendmentRecord[]
   }
   return supersededBy;
 }
+
+/** The contract line each effect renders. The material and administrative
+ * lines are byte-identical to before evidence existed, so already-frozen
+ * contract hashes never move. */
+const AMENDMENT_EFFECT_LINES: Readonly<Record<AmendmentEffect, string>> = {
+  material: 'effect: MATERIAL — requires implementation; the candidate must carry this revision before review',
+  evidence: 'effect: EVIDENCE — corrects the record only (PR body, docs, diagnosis, cited names or counts); no new work revision; review checks the record against it',
+  administrative: 'effect: ADMINISTRATIVE — no implementation required',
+};
 
 /** Render the effective acceptance. Zero amendments return the original
  * briefing bytes EXACTLY (backward compatibility: existing jobs freeze
@@ -283,9 +375,7 @@ export function renderEffectiveContract(
       `body_sha256: ${amendment.bodySha256}`,
       // Unclassified (pre-effect) rows render byte-identically to before, so
       // already-frozen contract hashes never move.
-      ...(amendment.effect === null ? [] : [amendment.effect === 'material'
-        ? 'effect: MATERIAL — requires implementation; the candidate must carry this revision before review'
-        : 'effect: ADMINISTRATIVE — no implementation required']),
+      ...(amendment.effect === null ? [] : [AMENDMENT_EFFECT_LINES[amendment.effect]]),
       superseder === undefined
         ? 'status: EFFECTIVE'
         : `status: NOT EFFECTIVE — superseded by amendment #${superseder}`,

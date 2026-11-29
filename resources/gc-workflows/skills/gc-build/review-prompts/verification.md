@@ -31,6 +31,16 @@ Gap shapes:
 - Never assert what you did not verify; drop a finding you cannot ground. Say
   what you actually checked and how far you looked.
 - Do not claim a check ran without its recorded command evidence.
+- A recorded CI result bound to the exact reviewed head counts as executed
+  evidence for the suite it ran: its check names, conclusions, run link and head
+  SHA are the record. Where the code host ran CI on the reviewed head, that
+  result is the full-suite gate, and the absence of a local full-suite run is not
+  a gap, unless the repository's `.gru-command/worktree.toml` sets
+  `[gate] full = "local"` (next rule). CI for a different head is still a gap,
+  and a red or missing result is never a pass.
+- When the repository's `.gru-command/worktree.toml` sets `[gate] full = "local"`,
+  a missing local full-suite run on the reviewed head is a gap, even where
+  exact-head CI passed.
 
 ## Sequence
 

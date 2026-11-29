@@ -106,6 +106,11 @@ const DOUBLE_ENV_KEYS = [
   'CLAUDE_DOUBLE_API_ERROR_HOLD',
   'CLAUDE_DOUBLE_TERM_RESULT',
   'CLAUDE_DOUBLE_REPLAY_AFTER_TOOL',
+  'CLAUDE_DOUBLE_HOLD_STDIO',
+  'CLAUDE_DOUBLE_HOLD_FILE',
+  'CLAUDE_DOUBLE_EXIT_MARKER',
+  'CLAUDE_DOUBLE_EXIT_AFTER_RESULT',
+  'CLAUDE_DOUBLE_EXIT_ON_TERM_MS',
 ] as const;
 
 const cleanupDirs: string[] = [];
@@ -4119,6 +4124,165 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       await handle.dispose();
     });
 
+    /** #638: the directive CLI writes its result and exits while a detached
+     * descendant holds one of its pipes open, so its `close` never comes. */
+    function heldDirectivePipe(held: 'stdout' | 'stderr') {
+      const fx = fixture();
+      const releaseFile = join(fx.home, 'release-directive-pipe');
+      const exitMarker = join(fx.home, 'directive-exit-marker');
+      process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = held;
+      process.env['CLAUDE_DOUBLE_HOLD_FILE'] = releaseFile;
+      process.env['CLAUDE_DOUBLE_EXIT_MARKER'] = exitMarker;
+      process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] = '1';
+      const exitedAt = (): number => Number(readFileSync(exitMarker, 'utf-8').trim().split('\n').at(-1));
+      return { fx, release: () => writeFileSync(releaseFile, ''), exitMarker, exitedAt };
+    }
+    /** Whether `promise` settles within `ms` (a false outcome fails as an assertion). */
+    async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        return await Promise.race([promise.then(() => true, () => true),
+          new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); timer.unref(); })]);
+      } finally { if (timer !== null) clearTimeout(timer); }
+    }
+    async function directiveSettlesWithHeldPipe(held: 'stdout' | 'stderr'): Promise<void> {
+      const { fx, release, exitMarker, exitedAt } = heldDirectivePipe(held);
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const identity = identityFor(`claude-directive-held-${held}`);
+      const events = collect(handle);
+      let admitted = 0;
+      let completionAtTurnEnd: boolean | null = null;
+      handle.subscribe((event) => {
+        if (event.type !== 'turn_end') return;
+        const result = frames(handle.sessionFile!).find((frame) => frame['type'] === 'result');
+        completionAtTurnEnd = result !== undefined && readDirectiveCompletion(handle.sessionFile!, identity, result['uuid'] as string) !== null;
+      });
+      try {
+        const turn = handle.prompt('follow it', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => { admitted += 1; } } });
+        void turn.catch(() => { /* settled by dispose if the bound failed */ });
+        expect(await settlesWithin(turn, 15_000)).toBe(true);
+        await turn; // a success, not a refusal
+        // Settled from the exit's quiet grace, well before the drain cap — not by the held pipe's release.
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
+        expect(existsSync(exitMarker)).toBe(true);
+        // Admission and completion ran before the one terminal event.
+        expect(admitted).toBe(1);
+        expect(completionAtTurnEnd).toBe(true);
+        expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+        expect(events.some((event) => event.type === 'error')).toBe(false);
+        const result = frames(handle.sessionFile!).find((frame) => frame['type'] === 'result')!;
+        expect(handle.inspectDirective!(identity)).toMatchObject({ state: 'terminal', ok: true, checkpointId: result['uuid'] });
+        // Each frame was parsed once: one copy of the reply, one result line.
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('"type":"result"'))).toHaveLength(1);
+        expect(deltas(events, 'text_delta').join('')).toBe('echo: follow it');
+        // The session is usable again: a later prompt is accepted and answered.
+        delete process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'];
+        expect(await settlesWithin(handle.prompt('and after'), 15_000)).toBe(true);
+        expect(deltas(events, 'text_delta').join('')).toBe('echo: follow itecho: and after');
+        // Owner ruling 2026-11-29: the CLI's exit is the producer's end, even
+        // while the descendant still holds the pipe (it is not released yet).
+        await handle.dispose();
+        expect(handle.cessationEvidence?.()).toBe('ceased');
+        expect(inspectDirectiveProducers(handle.sessionFile!, identity).map(({ evidence }) => evidence)).toEqual(['ceased']);
+      } finally {
+        release();
+        await handle.dispose();
+      }
+    }
+
+    it('a directive turn settles a grace after its CLI exits while a descendant holds stdout, admission and completion first, exactly once (#638)', () => directiveSettlesWithHeldPipe('stdout'));
+    it('a directive turn settles a grace after its CLI exits while a descendant holds stderr, admission and completion first, exactly once (#638)', () => directiveSettlesWithHeldPipe('stderr'));
+
+    it('a directive CLI that exits with no result while a descendant holds stdout settles as a failure at the bound (#638)', async () => {
+      const { fx, release, exitedAt } = heldDirectivePipe('stdout');
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const identity = identityFor('claude-directive-held-no-result');
+      const events = collect(handle);
+      try {
+        let failure: unknown = null;
+        const turn = handle.prompt('crash', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } }).catch((error: unknown) => { failure = error; });
+        expect(await settlesWithin(turn, 15_000)).toBe(true);
+        expect(String(failure)).toMatch(/^Error: claude ended via exit 2 without a result frame: double crash requested$/u);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
+        expect(events.some((event) => event.type === 'turn_end')).toBe(false);
+        expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+      } finally {
+        release();
+        await handle.dispose();
+      }
+    });
+
+    it('a /compact whose CLI exits while a descendant holds its pipe settles successfully, and the session works after it (#638)', async () => {
+      const { fx, release, exitedAt } = heldDirectivePipe('stdout');
+      delete process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'];
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const events = collect(handle);
+      try {
+        expect(await settlesWithin(handle.prompt('first'), 15_000)).toBe(true);
+        const compaction = handle.compact!();
+        void compaction.catch(() => { /* settled by dispose if the bound failed */ });
+        expect(await settlesWithin(compaction, 15_000)).toBe(true);
+        await compaction;
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
+        expect(events).toContainEqual(expect.objectContaining({ type: 'compaction_end', success: true }));
+        // Its status frame was parsed and recorded once.
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('"compact_result":"success"'))).toHaveLength(1);
+        // A later prompt and a later compact both work.
+        expect(await settlesWithin(handle.prompt('after compact'), 15_000)).toBe(true);
+        expect(deltas(events, 'text_delta').join('')).toContain('echo: after compact');
+        expect(await settlesWithin(handle.compact!(), 15_000)).toBe(true);
+        expect(events.filter((event) => event.type === 'compaction_end' && event.success)).toHaveLength(2);
+      } finally {
+        release();
+        await handle.dispose();
+      }
+    });
+
+    it('a /compact whose status and result are still buffered when its exit grace expires drains them exactly once (#638)', async () => {
+      // The compaction's own drain is the ONE consumer: read() also emits to the
+      // data handler, so a second consumer would record the status twice.
+      let spawns = 0;
+      const spawnProcess = ((binary: string, args: readonly string[], options: object) => {
+        spawns += 1;
+        if (spawns === 1) return spawn(binary, args, options);
+        const stdout = new PassThrough();
+        const child = Object.assign(new EventEmitter(), {
+          pid: 6161, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+          stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: () => true,
+        }) as unknown as ChildProcess;
+        const sessionId = args[args.indexOf('--resume') + 1] ?? args[args.indexOf('--session-id') + 1]!;
+        setImmediate(() => {
+          stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId })}\n`);
+          Object.assign(child, { exitCode: 0, signalCode: null });
+          child.emit('exit', 0, null);
+          setTimeout(() => {
+            stdout.pause();
+            stdout.write(`${JSON.stringify({ type: 'system', subtype: 'status', status: null, compact_result: 'success', session_id: sessionId })}\n` +
+              `${JSON.stringify({ type: 'result', uuid: 'cr1', subtype: 'success', is_error: false, session_id: sessionId, result: '' })}\n`);
+          }, 600);
+        });
+        return child;
+      }) as unknown as typeof spawn;
+      const fx = fixture({ spawnProcess });
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+      const events = collect(handle);
+      try {
+        await handle.prompt('first');
+        let compactError: unknown = null;
+        const compaction = handle.compact!().catch((error: unknown) => { compactError = error; });
+        expect(await settlesWithin(compaction, 10_000)).toBe(true);
+        expect(compactError).toBeNull();
+        expect(events.filter((event) => event.type === 'compaction_end' && event.success)).toHaveLength(1);
+        const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');
+        expect(transcript.filter((line) => line.includes('"compact_result":"success"'))).toHaveLength(1);
+        expect(transcript.filter((line) => line.includes('"uuid":"cr1"'))).toHaveLength(1);
+      } finally {
+        await handle.dispose();
+      }
+    });
+
     it('a directive whose authority fails before the binding leaves no association and runs no CLI', async () => {
       const fx = fixture();
       const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
@@ -6196,5 +6360,356 @@ describe('a replied Claude turn waiting on background work (#471 follow-up)', ()
       'had to force-stop the Claude Code process running background work you had left running: `npm test`. ' +
         'It was still running 15 min after that reply. That work may still be running: check before you start it again.',
     );
+  });
+});
+
+describe('an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597)', () => {
+  const LONG_WAIT = '[runtimes.claude-code]\nbackground_wait_ms = 60000\n';
+  const waits = (events: RuntimeEvent[]) => events.flatMap((event) => (event.type === 'background_wait' ? [[...event.tasks]] : []));
+
+  /** The #597 shape: the CLI writes its frames and exits while a detached
+   * descendant inherits and keeps one (or both) of its stdio pipes open, so
+   * Node's `close` — which waits for every stream — never arrives. */
+  function heldStdioFixture(
+    held: 'stdout' | 'stderr' | 'both',
+    knobs: Parameters<typeof fixture>[0] = {},
+  ): { fx: Fixture; release: () => void; exitMarker: string } {
+    const fx = fixture({ ...knobs, configToml: knobs.configToml ?? LONG_WAIT });
+    const releaseFile = join(fx.home, 'release-pipes');
+    const exitMarker = join(fx.home, 'cli-exit-marker');
+    process.env['CLAUDE_DOUBLE_HOLD_STDIO'] = held;
+    process.env['CLAUDE_DOUBLE_HOLD_FILE'] = releaseFile;
+    process.env['CLAUDE_DOUBLE_EXIT_MARKER'] = exitMarker;
+    return { fx, release: () => writeFileSync(releaseFile, ''), exitMarker };
+  }
+
+  /** The CLI's own exit time, stamped by the double's process 'exit' hook. */
+  function exitTime(file: string): number {
+    return Number(readFileSync(file, 'utf-8').trim().split('\n').at(-1));
+  }
+
+  /** Resolve to whether the turn settled within the bound. The base never
+   * settles with a held pipe, and a false outcome fails as an assertion (a
+   * plain timeout would evade the repo's behavioral-RED classifier). */
+  async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise.then(() => true, () => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  async function repliedTurnSettles(held: 'stdout' | 'stderr' | 'both'): Promise<void> {
+    // Destroying the child's streams is what lets its own `close` arrive at
+    // all; without it the descendant's inherited pipes keep it away forever.
+    const closed: string[] = [];
+    const spawnProcess = ((binary: string, args: readonly string[], options: object) => {
+      const child = spawn(binary, args, options);
+      child.once('close', () => closed.push('close'));
+      return child;
+    }) as unknown as typeof spawn;
+    const { fx, release, exitMarker } = heldStdioFixture(held, { spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('answer plainly');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      expect(await settledWithin(turn, 15_000)).toBe(true);
+      // The 60 s background limit could not have settled it: the CLI itself
+      // exited long before, and only the open descendant pipe was left.
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      // The exit-settle destroyed the held streams, so the child's own close
+      // arrived after it (one close, and the terminal events below once).
+      await waitFor(() => closed.length === 1);
+      expect(deltas(events, 'text_delta').join('')).toBe('echo: answer plainly');
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      // The persisted record the turn received survives the exit settle too.
+      const transcript = readFileSync(handle.sessionFile!, 'utf-8');
+      expect(transcript).toContain('"type":"result"');
+      expect(transcript).toContain('echo: answer plainly');
+    } finally {
+      release();
+      await handle.dispose();
+    }
+  }
+
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds stdout open, exactly once', () => repliedTurnSettles('stdout'));
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds stderr open, exactly once', () => repliedTurnSettles('stderr'));
+  it('settles a replied turn within seconds of its CLI exiting while a descendant holds both pipes open, exactly once', () => repliedTurnSettles('both'));
+
+  it('settles a CLI stopped at the background limit whose exit leaves a descendant holding stdout open, keeping the ordinary stop notice', async () => {
+    const { fx, release, exitMarker } = heldStdioFixture('stdout', {
+      configToml: '[runtimes.claude-code]\nbackground_wait_ms = 300\n',
+      killGraceMs: 50,
+      backgroundStopGraceMs: 800,
+    });
+    const stopped = join(fx.home, 'stopped.txt');
+    process.env['CLAUDE_DOUBLE_BACKGROUND_STOPPED'] = stopped;
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('background:60000 start the server');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      expect(await settledWithin(turn, 20_000)).toBe(true);
+      expect(readFileSync(stopped, 'utf-8')).toBe('npm run dev\n');
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      expect(waits(events)).toEqual([['npm run dev'], []]);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      // The stop's 800 ms SIGKILL escalation window is shorter than the 1 s
+      // exit grace, so a timer that was not cleared when the CLI exited will
+      // already have fired and overwritten the ordinary notice by now.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 300)}\n\nanswer plainly`);
+    } finally {
+      release();
+      await handle.dispose();
+    }
+  });
+
+  it('a CLI that exits just before the stop deadline is never reported as a forced kill (5 runs)', async () => {
+    // The double arms its exit 30 ms after SIGTERM inside its SIGTERM handler,
+    // the same phase the adapter arms the 300 ms SIGKILL escalation after
+    // kill() returns: the expiry order is fixed, with a 270 ms margin. Its exit
+    // clears the escalation, so nothing ever words a forced kill and the next
+    // prompt carries the ordinary stop notice.
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 100\n', killGraceMs: 20, backgroundStopGraceMs: 300 });
+    const stopped = join(fx.home, 'stopped.txt');
+    process.env['CLAUDE_DOUBLE_BACKGROUND_STOPPED'] = stopped;
+    process.env['CLAUDE_DOUBLE_EXIT_ON_TERM_MS'] = '30';
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      for (let round = 0; round < 5; round += 1) {
+        await handle.prompt('background:60000 start the server');
+        expect(readFileSync(stopped, 'utf-8').trim().split('\n'), `round ${round}`).toHaveLength(round + 1);
+        // Past the deadline the forced notice would have been written: none was.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg)), `round ${round}`).toBe(false);
+        await handle.prompt('answer plainly');
+        expect(doubleInvocations(fx).at(-1)!.prompt, `round ${round}`)
+          .toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 100)}\n\nanswer plainly`);
+      }
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  /** A scripted ordinary turn: init, one listed background task and a reply,
+   * then (unless the test writes its own) a result. `after` runs in the same
+   * tick as the frames, so a test can schedule its exit or a late frame against
+   * the adapter's own timers. The first spawn is this child; later prompts use
+   * the real double, so the next prompt's notice can be read. */
+  function scriptedTurn(options: { readonly withResult?: boolean; readonly after?: (turn: { readonly child: ChildProcess; readonly stdout: PassThrough; readonly write: (frame: Record<string, unknown>) => void; readonly raw: (text: string) => void; readonly sessionId: string }) => void } = {}): typeof spawn {
+    const { withResult = true, after } = options;
+    let first = true;
+    return ((binary: string, args: readonly string[], spawnOptions: object) => {
+      if (!first) return spawn(binary, args, spawnOptions);
+      first = false;
+      const stdout = new PassThrough();
+      const child = Object.assign(new EventEmitter(), {
+        pid: 5151, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+        stdin: new PassThrough(), stdout, stderr: new PassThrough(), kill: () => true,
+      }) as unknown as ChildProcess;
+      const sessionId = args[args.indexOf('--session-id') + 1]!;
+      const raw = (text: string): void => { stdout.write(text); };
+      const write = (frame: Record<string, unknown>): void => raw(`${JSON.stringify(frame)}\n`);
+      setImmediate(() => {
+        write({ type: 'system', subtype: 'init', session_id: sessionId });
+        write({ type: 'system', subtype: 'background_tasks_changed', session_id: sessionId, tasks: [{ task_id: 't1', run_id: 'r1', task_type: 'local_bash', description: 'npm run dev' }] });
+        write({ type: 'assistant', uuid: 'a1', session_id: sessionId, message: { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'started it' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+        if (withResult) write({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'started it', usage: { input_tokens: 1, output_tokens: 1 } });
+        after?.({ child, stdout, write, raw, sessionId });
+      });
+      return child;
+    }) as unknown as typeof spawn;
+  }
+
+  it('a CLI whose exit is pending when a stop is asked gets no stop notice (#597 amendment 5)', async () => {
+    // The exit is still pending (timers run before poll) when a message stops
+    // the wait: the stop must let it land before it attributes a stop to GC.
+    let fake: ChildProcess | null = null;
+    const spawnProcess = scriptedTurn({ after: ({ child }) => { fake = child; } });
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 60000\n', spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      const turn = handle.prompt('start the server');
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      await waitFor(() => waits(events).length > 0);
+      setImmediate(() => {
+        Object.assign(fake!, { exitCode: 143, signalCode: null });
+        fake!.emit('exit', 143, null);
+      });
+      void handle.endBackgroundWait!();
+      expect(await settledWithin(turn, 10_000)).toBe(true);
+      expect(fx.logs.some((line) => line.msg === 'stopping a claude turn that has replied and only waits on background work')).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe('answer plainly');
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('the SIGKILL escalation skips a child whose exit already landed (#597 amendment 6 G1)', async () => {
+    // Both timers are armed in the same loop phase: the child arms its exit
+    // inside its SIGTERM handler, before the adapter arms the escalation timer
+    // after kill() returns. Its timer is first, so the exit lands before the
+    // escalation's deferred re-check. Without that re-check the ordinary notice
+    // is overwritten by the forced-kill wording.
+    const graceMs = 200;
+    const signals: string[] = [];
+    const spawnProcess = scriptedTurn({
+      after: ({ child }) => {
+        child.kill = (signal?: NodeJS.Signals | number) => {
+          signals.push(String(signal));
+          if (signal === 'SIGTERM') {
+            setTimeout(() => {
+              setImmediate(() => {
+                Object.assign(child, { exitCode: 143, signalCode: null });
+                child.emit('exit', 143, null);
+              });
+            }, graceMs);
+          }
+          return true;
+        };
+      },
+    });
+    const fx = fixture({ configToml: '[runtimes.claude-code]\nbackground_wait_ms = 50\n', killGraceMs: 20, backgroundStopGraceMs: graceMs, spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    try {
+      expect(await settledWithin(handle.prompt('start the server'), 10_000)).toBe(true);
+      expect(signals).toEqual(['SIGTERM']);
+      expect(fx.logs.some((line) => line.level === 'warn' && /ignored SIGTERM and was killed/u.test(line.msg))).toBe(false);
+      await handle.prompt('answer plainly');
+      expect(doubleInvocations(fx).at(-1)!.prompt).toBe(`${backgroundStopNotice(['npm run dev'], 'limit', 50)}\n\nanswer plainly`);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('a result frame still arriving after the grace re-arms the settle (#597 amendment 6 G2)', async () => {
+    // The result is split: the first half arrives before the 1 s grace and the
+    // rest after it. Without the post-exit re-arm the first timer tears the
+    // stream down on a half frame and the turn fails as "without a result".
+    const spawnProcess = scriptedTurn({
+      withResult: false,
+      after: ({ child, raw, sessionId }) => {
+        Object.assign(child, { exitCode: 0, signalCode: null });
+        child.emit('exit', 0, null);
+        const result = JSON.stringify({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
+          session_id: sessionId, total_cost_usd: 0, result: 'late reply', usage: { input_tokens: 1, output_tokens: 1 } });
+        const half = Math.floor(result.length / 2);
+        setTimeout(() => raw(result.slice(0, half)), 900);
+        setTimeout(() => raw(`${result.slice(half)}\n`), 1_500);
+      },
+    });
+    const fx = fixture({ spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      expect(await settledWithin(handle.prompt('answer plainly'), 15_000)).toBe(true);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('settles at the drain cap while a writer keeps producing, exactly once (#597 amendment 7)', async () => {
+    // Every blank chunk re-arms the 1 s quiet grace; the 5 s cap from the exit
+    // is the absolute bound. The already-parsed result must stay a success.
+    let exitAt = 0;
+    let writer: ReturnType<typeof setInterval> | null = null;
+    const spawnProcess = scriptedTurn({
+      after: ({ child, raw }) => {
+        Object.assign(child, { exitCode: 0, signalCode: null });
+        exitAt = Date.now();
+        child.emit('exit', 0, null);
+        writer = setInterval(() => raw('\n'), 700);
+      },
+    });
+    const fx = fixture({ spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      expect(await settledWithin(handle.prompt('answer plainly'), 15_000)).toBe(true);
+      expect(Date.now() - exitAt).toBeGreaterThanOrEqual(4_500);
+      expect(Date.now() - exitAt).toBeLessThan(7_000);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+    } finally {
+      if (writer !== null) clearInterval(writer);
+      await handle.dispose();
+    }
+  });
+
+  it('drains a buffered reply and result exactly once before the exit grace destroys the streams (#597 amendment M1/8)', async () => {
+    // A buffered assistant frame plus the result sit in a paused pipe when the
+    // grace expires. Only a drain before the teardown delivers them — and the
+    // drain must be the ONE consumer: read() also emits to the data handler, so
+    // a second consumer would duplicate the reply text and the transcript line.
+    const spawnProcess = scriptedTurn({
+      withResult: false,
+      after: ({ child, stdout, raw, sessionId }) => {
+        Object.assign(child, { exitCode: 0, signalCode: null });
+        child.emit('exit', 0, null);
+        const assistant = JSON.stringify({ type: 'assistant', uuid: 'a2', session_id: sessionId, message: { id: 'm2', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'drained reply' }], model: 'm', stop_reason: 'end_turn', usage: {} } });
+        const result = JSON.stringify({ type: 'result', uuid: 'r1', subtype: 'success', is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, session_id: sessionId, total_cost_usd: 0, result: 'drained reply', usage: { input_tokens: 1, output_tokens: 1 } });
+        // Past the adapter's exit handler, still before its 1 s grace: the
+        // frames land in a paused stream and stay buffered at the edge.
+        setTimeout(() => {
+          stdout.pause();
+          raw(`${assistant}\n${result}\n`);
+        }, 900);
+      },
+    });
+    const fx = fixture({ spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      expect(await settledWithin(handle.prompt('answer plainly'), 10_000)).toBe(true);
+      // One copy of the reply: the pre-exit reply once, the drained one once.
+      expect(deltas(events, 'text_delta').join('')).toBe('started itdrained reply');
+      const transcript = readFileSync(handle.sessionFile!, 'utf-8');
+      expect(transcript.split('\n').filter((line) => line.includes('"text":"drained reply"'))).toHaveLength(1);
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('settles as a failure a CLI that exits with no result frame while a descendant holds stdout open', async () => {
+    const { fx, release, exitMarker } = heldStdioFixture('stdout');
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      let failure: unknown = null;
+      const turn = handle.prompt('crash').catch((error: unknown) => { failure = error; });
+      void turn.catch(() => { /* settled by dispose if the bound failed */ });
+      expect(await settledWithin(turn, 15_000)).toBe(true);
+      // The exit path's own wording and the stderr tail it reports, not merely
+      // "it settled" (amendment 7 R2).
+      expect(String(failure)).toMatch(/^Error: claude ended via exit 2 without a result frame: double crash requested$/u);
+      expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
+      expect(events.some((event) => event.type === 'error')).toBe(true);
+      expect(events.some((event) => event.type === 'turn_end')).toBe(false);
+    } finally {
+      release();
+      await handle.dispose();
+    }
   });
 });

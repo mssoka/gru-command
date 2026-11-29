@@ -255,6 +255,68 @@ iid and head sha; an `UNAVAILABLE` record from a GitLab event carries only the
 event provenance and a reason. Local scheduled verification never satisfies this
 block, and no `github.*` event is ever synthesized for a merge request.
 
+### PR-body evidence at admission (#635)
+
+The same live head probe that names the freeze's head also reads the pull
+request's description (one `gh api` call; the GitLab merge request's
+`description`). Admission then checks two claims that have a recorded source,
+before any lens starts:
+
+- `pr-body-ci-count`: an explicit check-count claim ("all 16 checks",
+  "16/16 checks", "16 checks passed") whose sentence names CI, GitHub or "at the
+  head", or that sits on a line starting `CI:`, is compared with the frozen
+  GREEN GitHub check-run record above. Only the last such claim is judged; a
+  sentence about a round, an earlier, previous or local run is history, not a
+  claim. Green runs may be skipped or neutral and the record does not say
+  which, so a claim at or below the recorded total passes. GitHub's own "All
+  N checks" also counts legacy commit statuses (Vercel, codecov), which the
+  record does not hold: only for a claim above the check runs does GC read the
+  head's status count (`gh api repos/{o}/{r}/commits/{sha}/status`, one short
+  call), and it refuses only a claim above check runs plus statuses — a failed
+  read leaves the claim noted, never refused. No
+  green GitHub record (a GitLab record holds one pipeline entry; a record cut at
+  its 50-check bound): not checked. A test count ("302 tests") has no recorded
+  source and is not checked.
+- `pr-body-cited-test`: a test file cited with a test name right after it
+  (`` `name.test.ts` › **test name** ``, `test/x.test.ts:12 "test name"`,
+  `` `test/x.test.ts > test name` ``) must exist at the frozen head (a path
+  missing there is looked up by suffix first), the line must exist, and the
+  name must occur in a file the paragraph cites. Curly and straight quotes
+  compare equal, `%s`/`$var`/`${…}` placeholders in a declared title match
+  anything, and a file that builds titles at run time (`.each`, template or
+  non-literal titles) is never judged for a missing name.
+
+Quotations, code, fenced blocks (at any indentation), blockquotes, and
+paragraphs about moving, removing, renaming, replacing, splitting or follow-up
+work are never read as claims (the rules are in
+`src/review-inputs/pr-evidence.ts`). A finding refuses admission naming the
+check and the body line; it is never retried automatically, because only an
+edited body (`gh pr edit`) changes it. An operational git failure never
+refuses: the check passes with a "not checked" note in the admission record.
+
+**Opt-out.** A body carrying `<!-- gru-command: evidence-checks off -->`
+skips both checks (recorded as "not checked"), so a false positive is never a
+dead end; every refusal names this marker.
+
+**Development-review lenses.** A `POST /api/dispatch` review job
+(`deliverable: "review"`) whose `target_ref` is the PR (or whose parent job
+has a registered PR) gets the same checks against its proven `target_sha`,
+before any job row exists: a finding answers `422 review_evidence_refused`
+with `checks`, `findings` (check, line, detail) and `opt_out`. That gate fails
+open: no PR, a body that cannot be read (only GitHub bodies are read, through
+`gh`), the marker, a replay of a job id that already exists, or any unexpected
+error admits the dispatch with a logged note. An admitted outcome is reused
+for ten minutes for the same PR, target and body, so a round's later lenses
+skip the git and status reads (each still reads the body); a refusal is judged
+again on the next dispatch. Its git reads share a 5-second budget (past it,
+citations are noted "not fully checked").
+
+Run `node tools/check-pr-evidence.mjs --body <file> --repo . [--rev <sha>]
+[--rollup <json>] [--statuses <n>]` to check a body before requesting a
+review. The checks are
+built for GitHub pull requests on npm/vitest repositories (GC's own). A round
+without a pull request (a local pin) has no body and runs neither check.
+
 ## 3. Approved canonical amendments
 
 Amendments are append-only and versioned. The original briefing is never
@@ -289,13 +351,64 @@ Authorization: Bearer <pairing token>
 }
 ```
 
-**Round-cap corrective amendment (owner ruling journal j-1200).** When a
+`effect` is required and names what the approved change asks of the lane:
+
+- `material` — it changes code or behaviour. The required contract revision
+  rises to this version, the delivered candidate is outdated until a delivery
+  carries it, and any running review of the old candidate is superseded.
+- `evidence` (#633) — it corrects only the record: the PR body, docs, a
+  diagnosis, a cited test name or count. The effective contract carries it
+  (`effect: EVIDENCE`), but the required revision does not move, no review
+  is superseded, no continuation is owed for it and nothing wakes for it.
+  It prompts no turn by itself: whoever owns the record corrects it — Gru
+  edits a PR body it owns, or sends the minion a directive naming the
+  correction. A directive or re-brief continuation carries it, because it
+  carries the whole effective contract; a resumed provider-recovery turn
+  carries only pending material amendments, so it does not. A round armed
+  after it freezes the new acceptance and reviews the whole change rather
+  than reusing earlier coverage, and an approval frozen before it no longer
+  settles a current-gate duty (its frozen acceptance differs). Nothing
+  re-reviews the head by itself: ask for a review when the corrected record
+  should be judged — on the same head, with no new delivery and no new
+  revision.
+- `administrative` — a clarification, typo or bookkeeping update. It asks
+  the lane for nothing.
+
+**A dispatch may carry its correction (owner ruling 2026-11-29, #640).**
+`POST /api/dispatch` takes an optional
+`correction: { "body", "supersedes"?, "approval": { "by", "reference" } }`, and a
+pipeline entry takes the same through
+`POST /api/pipeline/entries/<id>/correction` before it is admitted
+([PIPELINE.md](./PIPELINE.md#correction)). It is an ordinary `material`
+amendment under every rule below, except that it is written before there is a
+contract to read, so it names no `expected_contract_sha256` and no
+`idempotency_key`. It is the job's amendment #1, with the same row, approval
+fields and contract hash chain an amendment request writes, committed in the
+transaction that creates the job: a job created by a corrected dispatch never
+exists without it, and a refused correction creates no job
+(`400 correction_invalid`). Only an ordinary implementation dispatch takes one
+(`400 correction_unsupported_lane` for a `review`, `investigation` or `artifact`
+deliverable, a read-only lane, a child lane or a pre-bootstrap patch lane). Its
+`job.amendment-accepted` event adds `carried_by_dispatch: true`. It owes no
+continuation, so unlike a later material amendment that event triggers nothing in
+Silas.
+
+The minion's first prompt then carries the job's effective contract (what the
+contract read above returns) and the `CONTRACT REVISION` note, as a fresh
+session's does, and the dispatch delivery records that revision (§4). A
+same-job creation continuation reads the same stored contract, so it sends the
+same text; an amendment accepted after the dispatch still refuses one. An
+amendment accepted after the first prompt was sent behaves like any other.
+
+**Round-cap corrective amendment (owner ruling journal j-1200; #640).** When a
 heist reaches the briefing-review round cap (three trailing CHANGES-NEEDED
-rounds), Gru records a push-back on the last reviewed text, dispatches that
-exact text without the `briefing_review` block, and appends one
-`effect: "material"` amendment through
-`POST /api/dispatch/amendment` that fixes that round's blocking findings. That
-amendment's `approval.reference` cites owner ruling journal j-1200. A round cap
+rounds), Gru records a push-back on the last reviewed text and dispatches that
+exact text without the `briefing_review` block and WITH one correction that
+fixes that round's blocking findings: the dispatch's `correction`, or, for a
+pipeline entry, held or not, a correction attached before the push-back is
+recorded. Only when the entry was already admitted does Gru append it afterwards as one
+`effect: "material"` amendment through `POST /api/dispatch/amendment`. Either
+way its `approval.reference` cites owner ruling journal j-1200. A round cap
 never escalates to the owner, except for a finding whose content says the
 owner's requested outcome cannot be met as stated: that finding cannot be
 repaired by an amendment without changing the owner's scope, so it takes the
@@ -349,11 +462,16 @@ accepted during review becomes: supersede the review → confirm it stopped → 
 latest revision → verify → fresh review. The service enforces it centrally.
 
 - **Work revision.** The *required* revision is the highest material amendment version.
-  Every continuation request records the required revision it was composed with: the
-  directive intent (`work_revision`, echoed on the 202 and the readback), the re-brief
-  marker, and the dispatch turn (always 0). The `job.delivered` that settles the request
-  carries `work_revision`. That delivery is the revision's acknowledgement. The prompt also
-  names the revision, but a text echo alone never counts.
+  **A delivery counts for a revision only when its turn was given that revision's text**
+  (owner rule 2, 2026-10-08, as adjusted by the 2026-11-29 ruling on #640). Every request
+  records the revision it was composed with: the directive intent (`work_revision`, echoed
+  on the 202 and the readback), the re-brief marker, and the dispatch turn. The dispatch
+  turn's is 0, the original contract only, unless the dispatch carried a correction (§3):
+  then its first prompt holds the effective contract, so it is the revision that prompt
+  carried, captured when the prompt was composed and never re-read at delivery. An
+  amendment accepted while that turn ran stays pending. The `job.delivered` that settles
+  the request carries `work_revision`. That delivery is the revision's acknowledgement.
+  The prompt also names the revision, but a text echo alone never counts.
 - **One continuation.** While delivered < required, the next directive or re-brief carries
   every pending material amendment's canonical text once, in version order. Each request
   is stamped with its revision. A fresh minion (re-brief, or the resume fallback) is briefed
@@ -374,7 +492,9 @@ latest revision → verify → fresh review. The service enforces it centrally.
   boundaries.
 - **Corrective deliveries are verified before review (owner decision 2026-10-09, option A).**
   The first delivery that carries a new work revision owes a passing scheduler verification
-  (`verification.completed` with `ok: true`) on its exact delivered head. Any scope the lane
+  (`verification.completed` with `ok: true`) on its exact delivered head. A dispatch that
+  carried a correction is such a delivery; a passing run its own turn made on that head already
+  counts, because it follows the correction. Any scope the lane
   declares counts. Until that pass exists, the lane stays busy: the blocker carries
   `verification_required_head`, and the digest offers `verificationsOwed` instead of a
   review row. A repair after a failed run owes its own pass. Once a review round has

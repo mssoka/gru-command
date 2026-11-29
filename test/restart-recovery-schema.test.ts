@@ -27,7 +27,7 @@ function assertShape(db: LedgerDb): void {
     'contract_sha256', 'dispatch_started_at', 'native_target', 'native_binding', 'recovery_checkpoint', 'recovery_decision']));
   const objects = db.handle.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','index')").all().map((row) => row['name']);
   const pipelineColumns = db.handle.prepare('PRAGMA table_info(pipeline_entries)').all().map((row) => row['name']);
-  expect(pipelineColumns).toEqual(expect.arrayContaining(['defer_reason']));
+  expect(pipelineColumns).toEqual(expect.arrayContaining(['defer_reason', 'correction']));
   expect(objects).toEqual(expect.arrayContaining(['gru_mailbox', 'intake_reviews', 'intake_review_heads', 'intake_one_approval',
     'idx_intake_reviews_scope', 'idx_pipeline_enqueued_entry', 'rebrief_recovery_decisions', 'directive_recovery_generation',
     'rebrief_recovery_generation', 'recovery_owner_resolution_identity', 'recovery_owner_confirmation_identity',
@@ -48,9 +48,9 @@ function assertShape(db: LedgerDb): void {
 }
 
 describe('GH286 approved integration schema', () => {
-  it('preserves every landed migration and the exact original native SQL with unique contiguous ids through39', () => {
-    expect(MIGRATIONS.map(({ id }) => id)).toEqual(Array.from({ length: 39 }, (_, index) => index + 1));
-    expect(new Set(MIGRATIONS.map(({ id }) => id)).size).toBe(39);
+  it('preserves every landed migration and the exact original native SQL with unique contiguous ids through41', () => {
+    expect(MIGRATIONS.map(({ id }) => id)).toEqual(Array.from({ length: 41 }, (_, index) => index + 1));
+    expect(new Set(MIGRATIONS.map(({ id }) => id)).size).toBe(41);
     expect(hash(JSON.stringify(MIGRATIONS.slice(0, 27)))).toBe('3771e4175b5a3080bdff216886e4cc00722083af185eddec184f15f5281400d2');
     expect(MIGRATIONS[27]).toMatchObject({ id: 28, name: 'directive-native-progress' });
     expect(MIGRATIONS[28]).toMatchObject({ id: 29, name: 'notification-owner-decisions' });
@@ -64,10 +64,13 @@ describe('GH286 approved integration schema', () => {
     expect(MIGRATIONS[36]).toMatchObject({ id: 37, name: 'request-closeout-mode' });
     expect(MIGRATIONS[37]).toMatchObject({ id: 38, name: 'pipeline-defer-reason' });
     expect(MIGRATIONS[38]).toMatchObject({ id: 39, name: 'owner-approvals-subject-kind' });
+    expect(MIGRATIONS[39]).toMatchObject({ id: 40, name: 'amendment-evidence-effect' });
+    expect(MIGRATIONS[40]).toMatchObject({ id: 41, name: 'pipeline-correction' });
     // A landed table rebuild is immutable: its exact SQL is pinned (#464).
     expect(hash(MIGRATIONS[29]!.sql)).toBe('c565137621d2940683321d684c746a2a5fef27690f15340c38248f3378e9d1c8');
     expect(hash(MIGRATIONS[30]!.sql)).toBe('2a8faa5918ef35a11fecee2464363f39eb2471059352536670ad66cb0ff4b9de');
     expect(hash(MIGRATIONS[27]!.sql)).toBe('3fe446722711a74bcb5ae577b7b47ed8f65f243ea5f059fbc3ebff1250ea546e');
+    expect(hash(MIGRATIONS[39]!.sql)).toBe('944cccd8ab110258ac5d5f3f86eb29db44a6631e476ec9cbd6ce11b2986ec4ed');
   });
 
   it('the ledger docs name each migration by its real id: every `Migration N (name)` is MIGRATIONS[N - 1] (#363)', () => {
