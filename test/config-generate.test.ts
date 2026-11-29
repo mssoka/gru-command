@@ -83,6 +83,7 @@ describe('config-generate CLI', () => {
       'workspace_root',
       'managed_repos',
       'data_dir',
+      'defaults_version',
       'server',
       'auth',
       'runtimes',

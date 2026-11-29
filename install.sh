@@ -1001,6 +1001,7 @@ run_setup() {
       owned) restart_owned_service ;;
     esac
     echo "update complete; existing config preserved: $INSTANCE_DIR/config.toml"
+    echo "new defaults for settings you never changed are applied when the service starts; the board lists them"
     # Completion honesty: after a decline nothing is installed or running.
     # The hint must work from the directory the OPERATOR launched from —
     # build_product has already cd'd into the checkout, so compare against

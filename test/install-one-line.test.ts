@@ -500,7 +500,12 @@ describe('install.sh setup mode (one-line path)', () => {
       ...seam.env,
     });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain('update complete; existing config preserved');
+    // The kept line, then where new defaults come from (src/config-defaults.ts):
+    // the installer itself never rewrites the file.
+    expect(result.stdout).toContain(
+      `update complete; existing config preserved: ${join(instance, 'config.toml')}\n` +
+        'new defaults for settings you never changed are applied when the service starts; the board lists them\n',
+    );
     expect(result.stdout).not.toContain('WIZARD-RAN');
     expect(readFileSync(join(instance, 'config.toml'), 'utf-8')).toBe('retained-user-config\n');
     expectRegisteredUnit(seam.managerLog, seam.unit, join(home, 'gru-command'), instance);

@@ -139,6 +139,7 @@ export async function startRealService({
   extraEnv = {},
   extraConfig = [],
   captureOutput = false,
+  keepConfig = false,
 } = {}) {
   // Port-squat prevention: ephemeral or an explicit high-range override —
   // never the instance port, never privileged.
@@ -164,7 +165,9 @@ export async function startRealService({
   rmSync(join(binDir, 'claude'), { force: true });
   symlinkSync(join(HERE, 'claude-double.mjs'), join(binDir, 'claude'));
 
-  writeFileSync(
+  // A restart with `keepConfig` boots on the file exactly as the previous
+  // boot left it.
+  if (!keepConfig) writeFileSync(
     join(home, 'config.toml'),
     [
       `workspace_root = "${workspace}"`,
