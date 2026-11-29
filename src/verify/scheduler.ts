@@ -1118,12 +1118,16 @@ export class VerificationScheduler {
     if (read === undefined || this.disposed) return [];
     const heads = new Map<string, string | null>();
     const superseded: string[] = [];
+    // The reads are synchronous: one pass spends at most this long on them,
+    // and the waiters it did not reach are judged on the next sweep.
+    const budgetEnds = Date.now() + SUPERSEDE_READ_BUDGET_MS;
     for (const waiter of [...this.waiters]) {
       const requested = waiter.spec.head ?? null;
       // Only a full object id is compared: an abbreviated head or a ref name
       // would read as "moved" on every sweep.
       if (waiter.settled || requested === null || !FULL_OBJECT_ID.test(requested)) continue;
       if (!heads.has(waiter.spec.cwd)) {
+        if (Date.now() >= budgetEnds) break;
         let head: string | null = null;
         try { head = read(waiter.spec.cwd); } catch (error) {
           this.log('warn', 'queued verification lane HEAD could not be read; the run stays queued', { run: waiter.runId, cwd: waiter.spec.cwd, error: String(error) });
@@ -3155,6 +3159,9 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
     ...(outcome.checks === undefined ? {} : { checks: outcome.checks }),
   };
 }
+
+/** How long one stale-sweep pass may spend reading queued checkouts' HEADs. */
+const SUPERSEDE_READ_BUDGET_MS = 2_000;
 
 /** A full SHA-1 or SHA-256 object id. */
 const FULL_OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;

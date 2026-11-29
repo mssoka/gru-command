@@ -3011,8 +3011,6 @@ export class LedgerApi {
   /** Producers the service can see running: open worker turns, in-flight
    * admissions, non-terminal tracked children, live review rounds and
    * unsettled verification runs. */
-  /** The job's live producers (open worker turns, in-flight admissions,
-   * non-terminal child workers, live review rounds, unsettled verification). */
   liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
     const openTurns = this.listAgents().filter(

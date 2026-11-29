@@ -4944,9 +4944,10 @@ export class Supervisor {
   /**
    * Open turn/tool/control bookkeeping that outlived the turn it described
    * (#637): the record still says a turn, tool or compaction is open, but its
-   * handle is gone or reports `idle`, `disposed` or `error` with no prompt
-   * pending in the runtime, no live process, no background task and no event
-   * for STALE_OPEN_STATE_GRACE_MS. A refused directive turn leaves exactly
+   * handle is gone or reports `idle` or `disposed` with no prompt pending in
+   * the runtime, no live process, no background task and no event for
+   * STALE_OPEN_STATE_GRACE_MS (an errored handle keeps it: the hang ladder
+   * restarts from it). A refused directive turn leaves exactly
    * this (its refused tool never sees a `tool_end`), and it fenced the job's
    * writers, bin and recovery until a restart. The stale state is released
    * with a recorded event naming its basis. The caller never asks while a
@@ -4975,7 +4976,9 @@ export class Supervisor {
       this.log('warn', 'supervised producer health could not be read; its fence stands', { agent_id: agent.agentId, error: String(error) });
       return false;
     }
-    if ((state !== 'idle' && state !== 'disposed' && state !== 'error') || pending || live) return false;
+    // An errored handle keeps its open turn: the hang ladder restarts it from
+    // exactly that state once it has been silent long enough.
+    if ((state !== 'idle' && state !== 'disposed') || pending || live) return false;
     // A compaction runs while its session otherwise reads idle: an open
     // control is stale only once the handle itself is gone.
     if (agent.openControl && state !== 'disposed') return false;

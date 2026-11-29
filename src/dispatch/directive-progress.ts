@@ -242,14 +242,14 @@ export function jobFenceInventory(deps: {
     if (deps.workerGate === undefined) return;
     const agents = new Set(ledger.listAgents().filter((agent) => agent.jobId === jobId).map((agent) => agent.id));
     for (const entry of deps.workerGate.view().worker.queued.filter((queued) => queued.id === jobId || agents.has(queued.id))) {
-      push({ kind: 'queued-turn', subject: entry.id, since: null, detail: `a worker turn waits for a pacing slot: ${entry.label}`,
+      push({ kind: 'queued-turn', subject: entry.id, since: entry.queuedAt, detail: `a worker turn waits for a pacing slot: ${entry.label}`,
         release: 'released when the turn gets its slot and runs, or is withdrawn' });
     }
   });
   read('supervised producers', () => {
     for (const text of deps.pendingProducerBlockers(jobId)) {
       push({ kind: 'supervised-producer', subject: text, since: null, detail: text,
-        release: 'released when the minion\'s turn, retry or restart settles; open-turn state left on a quiet idle, errored or disposed handle is released when read' });
+        release: 'released when the minion\'s turn, retry or restart settles; open-turn state left on a quiet idle or disposed handle is released when read' });
     }
   });
   read('cleanup custody', () => {

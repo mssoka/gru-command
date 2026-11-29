@@ -375,10 +375,11 @@ Open turn, tool and compaction state never outlives the turn it describes
 keep saying `open turn/control/tool` after the minion read `idle` or
 `disposed`, and that ghost fenced the job's writers, bin and recovery until
 a restart. Disposal now clears the open tools too, and the producer read
-releases open turn and tool state whose handle reports `idle`, `error` or
+releases open turn and tool state whose handle reports `idle` or
 `disposed` with no prompt pending in the runtime, no live process, no
 background task and no event for 5 seconds (an open compaction only once the
-handle is disposed). It never judges a record while a restart, retry or
+handle is disposed). An errored handle keeps its open turn: the hang ladder
+restarts it from that state. It never judges a record while a restart, retry or
 recovery is pending for it, nor one whose replacement handle the registry is
 still adopting. Each release records `supervision.producer-fence-released`
 with `job_id` and its `basis` (handle held or disposed, handle state, row

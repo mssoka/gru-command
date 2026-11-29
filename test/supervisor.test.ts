@@ -1092,17 +1092,17 @@ it('#637 an open tool a refused turn never closed stops fencing its job once the
     await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
     quiet();
     expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
-    // An errored handle whose turn ended the same way is released once quiet.
+    // An errored handle keeps its open turn, however quiet: the hang ladder restarts from it.
     handle.emit({ type: 'turn_end' });
     handle.emit({ type: 'turn_start' });
     handle.emit({ type: 'tool_start', callId: 'errored-call', tool: 'bash' });
     handle.state = 'error';
+    await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
     quiet();
-    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual([]);
-    expect(released()).toHaveLength(2);
-    expect(released()).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({
-      basis: expect.objectContaining({ handle_state: 'error', open_tool_calls: ['errored-call'] }) }) }));
+    expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence);
+    expect(released()).toHaveLength(1);
     // A compaction runs while the session otherwise reads idle: it keeps the fence until the handle is gone.
+    handle.emit({ type: 'turn_end' });
     handle.state = 'idle';
     handle.emit({ type: 'compaction_start' });
     await vi.waitFor(() => expect(h.supervisor.pendingProducerBlockers(jobId)).toEqual(fence));
