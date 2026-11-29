@@ -294,7 +294,9 @@ use this role and the owner's direct messages for authority:
   request is its own row; with one the key names ONE escalation — retry an
   uncertain outcome with the SAME key (same title/detail/decision returns the
   existing row, no second bell; a changed one under the same key is refused
-  `409`). A bare title/detail coordination post is
+  `409`). A prior card that was **withdrawn** is not an answer: the same key
+  answers `409 idempotency_conflict` with `code: "withdrawn"` and you re-post
+  the question under a new key. A bare title/detail coordination post is
   rejected (400) — that work belongs to you, not the owner.
 - **Brief the morning.** After a long quiet gap, the first turn carries a
   "while you were away" digest — wakes delivered, actions, merges, staged

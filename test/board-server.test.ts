@@ -657,7 +657,7 @@ describe('board server — HTTP API', () => {
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed\nnow' }))
         .toMatchObject({ status: 400, body: { error: 'bad_request' } });
-      for (const reason of ['healed\u0085now', 'healed\u2028now', 'healed\u202enow']) {
+      for (const reason of ['healed\tnow', 'healed\u0085now', 'healed\u2028now', 'healed\u202enow']) {
         expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason }), JSON.stringify(reason))
           .toMatchObject({ status: 400, body: { error: 'bad_request' } });
       }
@@ -750,11 +750,14 @@ describe('board server — HTTP API', () => {
       isolated.api.resolveNotificationById(resolvedElsewhere.id, 'producer');
       expect(await postJson(isolated.port, `/api/notifications/${resolvedElsewhere.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_open' } });
-      // The pre-existing in-process path for another withdrawable kind is unchanged.
+      // A producer-withdrawable kind that is outside this route is refused at
+      // the HTTP boundary; the pre-existing in-process path still works.
       const disk = isolated.notifications.post({
         kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error',
         title: 'Free disk space?', detail: 'reclaim evidence', decision,
       });
+      expect(await postJson(isolated.port, `/api/notifications/${disk.id}/withdraw`, 'withdraw-token', { by: 'gc', reason: 'The disk is under budget again.' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_withdrawable' } });
       expect(isolated.api.withdrawOwnerProposal(disk.id, 'The disk is under budget again.')).toMatchObject({
         resolvedBy: 'producer-withdrawn',
         resolutionDetail: 'The disk is under budget again.',

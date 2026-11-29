@@ -215,6 +215,25 @@ describe('onboarding scan and cards (#427)', () => {
     expect(h.ledger.getNotification(card.id)?.resolvedAt).not.toBeNull();
   });
 
+  it('posts the proposal for a long managed-repository name without overflowing the do-nothing bound', async () => {
+    const h = harness();
+    const longName = 'r'.repeat(180);
+    h.repo(longName);
+    const service = h.service({ mode: 'proposed' });
+    expect(await service.scan()).toEqual([expect.objectContaining({ action: 'proposed' })]);
+    const [card] = h.rows(ONBOARDING_PROPOSAL_KIND);
+    expect(card).toBeDefined();
+    // decision.ifNothing is bounded at 300; the do-nothing line must not
+    // interpolate an unbounded managed-repo name.
+    expect(card!.decision?.ifNothing?.length).toBeLessThanOrEqual(300);
+    expect(card!.decision?.ifNothing).toContain('sender withdraws it');
+    // The repository is still named on the question face.
+    // The face shows the capped name; the full name stays in evidence.
+    expect(card!.decision?.question).toContain('r'.repeat(63));
+    expect(card!.decision?.question).toContain('…');
+    expect(card!.detail).toContain(longName);
+  });
+
   it('Restart: a card still waiting gets no second card', async () => {
     const h = harness();
     h.repo('swift-app');

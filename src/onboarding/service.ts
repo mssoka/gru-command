@@ -262,6 +262,15 @@ function ledgerTime(ts: string): number | null {
 
 const shown = (repo: string): string => displayManagedRepoName(repo);
 
+/** The owner-facing repository name is capped: a valid managed-repo directory
+ * name can be long, and the decision's `context` (600) and `ifNothing` (300)
+ * are bounded. Evidence keeps the full name in `detail`. */
+const OWNER_REPO_NAME_MAX = 64;
+const shownOwner = (repo: string): string => {
+  const name = shown(repo);
+  return name.length <= OWNER_REPO_NAME_MAX ? name : `${name.slice(0, OWNER_REPO_NAME_MAX - 1)}…`;
+};
+
 const result = (repo: string, action: OnboardingAction, fields: Partial<Omit<RepoScan, 'repo' | 'action'>> = {}): RepoScan => ({
   repo,
   origin: fields.origin ?? null,
@@ -597,21 +606,21 @@ export class OnboardingService {
     // Plain language (issue #570): the settings file's path and the mode name
     // are evidence, so they stay in `detail`.
     return parseNotificationDecision({
-      question: `Set up ${shown(repo)} for Gru Command?`,
+      question: `Set up ${shownOwner(repo)} for Gru Command?`,
       context: [
-        `Right now nothing in ${shown(repo)} has the settings file Gru Command reads, so jobs there get no setup and verification has no command to run.`,
-        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${onboardingTitle(shown(repo))}".`,
+        `Right now nothing in ${shownOwner(repo)} has the settings file Gru Command reads, so jobs there get no setup and verification has no command to run.`,
+        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${onboardingTitle(shownOwner(repo))}".`,
         'The pull request changes no other file. Normal review applies, and merging it stays your call.',
       ].join('\n'),
-      recommendation: `Setting it up now. Until ${shown(repo)} has that settings file, its jobs get no setup and verification has no command.`,
+      recommendation: `Setting it up now. Until ${shownOwner(repo)} has that settings file, its jobs get no setup and verification has no command.`,
       recommendedOption: 'accept',
       reservedClass: 'authority-cost',
       whyNotDelegable: 'Setting a repository up spends quota and opens a pull request on your repository, so the app does it only when you accept.',
       options: [
         { id: 'accept', label: 'Accept: set the repository up', consequence: 'Gru starts it through the normal path; the pull request waits for review and your merge.' },
-        { id: 'decline', label: 'Decline', consequence: `Recorded. ${shown(repo)} is not proposed again until you ask Gru to propose it.` },
+        { id: 'decline', label: 'Decline', consequence: `Recorded. ${shownOwner(repo)} is not proposed again until you ask Gru to propose it.` },
       ],
-      ifNothing: `If you do nothing, ${shown(repo)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
+      ifNothing: `If you do nothing, ${shownOwner(repo)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
       discussion: false,
     });
   }
@@ -623,7 +632,7 @@ export class OnboardingService {
       kind: ONBOARDING_PROPOSAL_KIND,
       routing: 'needs-owner',
       severity: 'info',
-      title: `Set up ${shown(repo)} for Gru Command`,
+      title: `Set up ${shownOwner(repo)} for Gru Command`,
       detail: [
         `origin/${probe.defaultBranch} at ${probe.headSha.slice(0, 12)} has no ${MANIFEST_PATH}.`,
         `Without it, GC lanes in ${shown(repo)} get no setup, verification has no command, and GC cannot tell which folders it may regenerate.`,

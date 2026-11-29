@@ -12,7 +12,8 @@ import { OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications
  * doc read there would turn the named assertions into a collection failure.
  */
 describe('FOR YOU withdrawal standard', () => {
-  const doc = readFileSync(join(import.meta.dirname, '..', 'docs', 'FOR-YOU.md'), 'utf-8').replace(/\s+/gu, ' ');
+  const read = (path: string): string => readFileSync(join(import.meta.dirname, '..', path), 'utf-8').replace(/\s+/gu, ' ');
+  const doc = read('docs/FOR-YOU.md');
 
   it('names the route, its kind guard and its durable shape, and keeps the default line true', () => {
     // The sweep pause is producer-withdrawable; its guidance says so.
@@ -25,6 +26,14 @@ describe('FOR YOU withdrawal standard', () => {
     expect(doc).toContain('shared bearer proves a paired caller, not an actor');
     expect(doc).toContain('the same language boundary as the question');
     expect(doc).toContain('this route settles no stop');
+    // A withdrawn card's idempotency key is a typed refusal, and the sibling
+    // route/role documents say so too.
+    const board = read('docs/BOARD.md');
+    const role = read('roles/gru.md');
+    for (const text of [board, role]) {
+      expect(text).toContain('code: "withdrawn"');
+      expect(text).toContain('new key');
+    }
     for (const code of ['not_withdrawable', 'decision_recorded', 'not_open']) {
       expect(doc, code).toContain(code);
     }
