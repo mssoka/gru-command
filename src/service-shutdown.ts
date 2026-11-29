@@ -169,6 +169,7 @@ export interface PredecessorShutdownReportOptions {
     | 'readDeferredShutdownRecords'
     | 'deferShutdownRecord'
     | 'clearDeferredShutdownRecord'
+    | 'markDeferredShutdownRecordReported'
   >;
   /** The boot's logger; the report is a warning-level line by contract. */
   readonly logger: ServiceShutdownLogger & {
@@ -324,13 +325,26 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   const handledByDeferredPass = new Set<string>();
   const identityKey = (record: ShutdownRecord): string =>
     `${String(record.pid)}\u0000${record.startedAt}\u0000${record.bootId}`;
-  const markReported = (record: ShutdownRecord): void => {
+  const markReported = (record: ShutdownRecord): boolean => {
     try {
       store.markShutdownRecordReported(process.pid, record);
+      return true;
     } catch (error) {
       logger.error('shutdown record could not be marked reported — the next boot reports it again', {
         error: String(error),
       });
+      return false;
+    }
+  };
+  const clearCarried = (record: ShutdownRecord): boolean => {
+    try {
+      store.clearDeferredShutdownRecord(record);
+      return true;
+    } catch (error) {
+      logger.error('carried-forward shutdown record could not be cleared — its report marker prevents a second event', {
+        error: String(error),
+      });
+      return false;
     }
   };
 
@@ -340,7 +354,15 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
 
   // 1. Carried-forward (declined) predecessors, oldest first.
   if (deferredRead.state === 'ok') {
-    for (const { record: snapshot } of deferredRead.entries) {
+    for (const entry of deferredRead.entries) {
+      const snapshot = entry.record;
+      // Amendment #13 / Z2: EVERY path that can decide to report consults the
+      // marker first. An entry (or the authoritative record) already reported
+      // is never re-emitted when its cleanup failed.
+      if (entry.reported_at !== undefined) {
+        clearCarried(snapshot);
+        continue;
+      }
       // The authoritative main record wins whenever it is the SAME
       // predecessor: the snapshot may be stale (that predecessor advanced or
       // finished after the deferral). Decide — and report — only the main
@@ -348,23 +370,22 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       const authoritative = mainRecord !== null && sameShutdownPredecessor(mainRecord, snapshot) ? mainRecord : null;
       if (authoritative !== null) {
         handledByDeferredPass.add(identityKey(authoritative));
+        if (authoritative.reported !== null) {
+          // Already reported, and the cleanup failed once: clear it now and
+          // emit nothing.
+          clearCarried(snapshot);
+          continue;
+        }
         const decision = decide(authoritative);
         if (decision.kind === 'report') {
           if (emit(authoritative, decision)) {
             reportedPredecessor = authoritative;
-            try {
-              store.clearDeferredShutdownRecord(snapshot);
-            } catch (error) {
-              logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
-                error: String(error),
-              });
-            }
-            markReported(authoritative);
+            // Mark FIRST: the marker is the idempotence anchor, so a failed
+            // entry cleanup can never produce a second event.
+            if (markReported(authoritative)) clearCarried(snapshot);
           }
         } else if (decision.kind === 'settle') {
-          try { store.clearDeferredShutdownRecord(snapshot); } catch (error) {
-            logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
-          }
+          clearCarried(snapshot);
         } else if (decision.kind === 'defer') {
           // Still draining: refresh the snapshot with the CURRENT state so a
           // later boot sees the latest known stage, not the deferral's.
@@ -385,18 +406,20 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
       if (decision.kind === 'report') {
         if (emit(snapshot, decision)) {
           reportedPredecessor = snapshot;
+          // The entry's own report marker is the idempotence anchor on this
+          // path: write it before the cleanup, so a failed cleanup cannot
+          // re-emit the event on a later boot.
           try {
-            store.clearDeferredShutdownRecord(snapshot);
+            store.markDeferredShutdownRecordReported(snapshot, process.pid);
+            clearCarried(snapshot);
           } catch (error) {
-            logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
+            logger.error('carried-forward shutdown record could not be marked reported — the next boot may report it again', {
               error: String(error),
             });
           }
         }
       } else if (decision.kind === 'settle') {
-        try { store.clearDeferredShutdownRecord(snapshot); } catch (error) {
-          logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
-        }
+        clearCarried(snapshot);
       } else if (decision.kind === 'no-evidence') {
         debugNoEvidence('unprobeable', decision.detail, snapshot.pid);
       }
@@ -456,14 +479,22 @@ export interface FatalExitHandlerOptions {
 }
 
 /**
- * The process's fatal exit handlers (owner amendment #2 / S2). A fatal error
- * after the shutdown record exists used to leave `terminal: null` and exit —
- * indistinguishable to the next boot from an external kill, while the real
- * cause sat in the same log. Each handler logs the fatal line, writes the
- * shutdown record's terminal `fatal` entry NAMING the failure, leaves the size
- * snapshot honest (best effort), and exits 1. The next boot reads the fatal
- * terminal and reports it with its reason. It is extracted from `main.ts` so
- * these writes execute in tests rather than being asserted from source text.
+ * The process's fatal exit handlers (owner amendment #2 / S2, corrected by
+ * amendment #13 / Z1). A fatal error after the shutdown record exists used to
+ * leave `terminal: null` and exit — indistinguishable to the next boot from an
+ * external kill, while the real cause sat in the same log. Each handler logs
+ * the fatal line, writes the shutdown record's terminal `fatal` entry NAMING
+ * the failure WHEN THE RECORD IS WRITABLE, leaves the size snapshot honest
+ * (best effort), and exits 1.
+ *
+ * A write failure on this path CANNOT leave a terminal entry: the durable file
+ * is exactly what could not be written. That is stated rather than papered
+ * over — the handler logs `fatal exit shutdown record write failed`, still
+ * exits (a dying process is never kept alive by bookkeeping), and the record
+ * stays readable at its last stage, so the next boot reports that unfinished
+ * shutdown and the fatal log line names the cause. It is extracted from
+ * `main.ts` so these writes execute in tests rather than being asserted from
+ * source text.
  */
 export function registerFatalExitHandlers(options: FatalExitHandlerOptions): void {
   const recordFatal = (label: string, value: unknown): void => {

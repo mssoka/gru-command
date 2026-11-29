@@ -224,7 +224,10 @@ To talk to the Gru brain directly with a runtime CLI (pi or claude):
   process that began a shutdown, every teardown stage it entered, and the
   terminal entry its own process wrote: `complete`, `failed`, a forced exit,
   or a fatal exit naming the error the crash-forensics handler caught (written
-  before that process exits). A record with no terminal entry means the
+  before that process exits, when the record is writable). A fatal exit whose
+  record write fails leaves no terminal entry: the record stays readable at its
+  last stage, the human-readable fatal line in `logs/service.log` names the
+  cause, and the next boot reports that unfinished shutdown. A record with no terminal entry means the
   process did not finish its shutdown through its own seam — it was killed
   outright (SIGKILL, OOM, a kill no handler ran for) or it is still shutting
   down (a normal service-manager `SIGTERM` goes through the seam and does

@@ -1643,7 +1643,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
-  it('a fatal handler whose record write fails for real still logs, exits, and leaves a readable record (amendment #9)', () => {
+  it('a fatal handler whose record write fails for real logs, exits, and leaves the record readable at its last stage — no terminal entry is claimed (amendment #13)', () => {
     const dataDir = tempDataDir();
     const sessionsDir = join(dataDir, 'sessions');
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1691,6 +1691,123 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     } finally {
       chmodSync(sessionsDir, 0o700);
       store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a reported predecessor is never re-emitted when its carried-copy cleanup fails (amendment #13)', () => {
+    const dataDir = tempDataDir();
+    const real = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    const forged = (pid: number, bootId: string, overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid,
+      host: hostname(),
+      bootId,
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+      ...overrides,
+    });
+    // A store whose carried-entry cleanup always fails, everything else real.
+    const flaky = {
+      readShutdownRecord: () => real.readShutdownRecord(),
+      markShutdownRecordReported: (pid: number, record: Parameters<SessionStore['markShutdownRecordReported']>[1]) =>
+        real.markShutdownRecordReported(pid, record),
+      ownBootId: real.ownBootId,
+      readDeferredShutdownRecords: () => real.readDeferredShutdownRecords(),
+      deferShutdownRecord: (record: Parameters<SessionStore['deferShutdownRecord']>[0]) => real.deferShutdownRecord(record),
+      markDeferredShutdownRecordReported: (
+        record: Parameters<SessionStore['markDeferredShutdownRecordReported']>[0],
+        pid: number,
+      ) => real.markDeferredShutdownRecordReported(record, pid),
+      clearDeferredShutdownRecord: () => { throw new Error('cleanup failed'); },
+    } as unknown as Parameters<typeof reportUnfinishedPredecessorShutdown>[0]['store'];
+    try {
+      // Defer predecessor P while it is alive.
+      writeFileSync(recordPath, `${JSON.stringify(forged(999_999_979, 'carried-p'))}\n`, 'utf-8');
+      const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        reportUnfinishedPredecessorShutdown({ store: real, logger: recordingLogger(), ledger: recordingLedger([]) });
+      } finally {
+        alive.mockRestore();
+      }
+      expect(existsSync(deferredPath)).toBe(true);
+
+      // P is gone; the report succeeds (event + main marker) but the carried
+      // entry's cleanup FAILS.
+      const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: flaky, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toHaveLength(1);
+        expect(events).toHaveLength(1);
+        expect(readShutdownRecord(dataDir).reported).not.toBeNull();
+        // The cleanup failed, so the entry is still there — but the main
+        // record's marker is the idempotence anchor.
+        expect(existsSync(deferredPath)).toBe(true);
+
+        // A later boot must consult the marker and NOT emit a second event.
+        const fresh = new SessionStore(dataDir, { log: () => {} });
+        const laterLogger = recordingLogger();
+        const laterEvents: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: fresh, logger: laterLogger, ledger: recordingLedger(laterEvents) });
+        expect(laterLogger.lines).toEqual([]);
+        expect(laterEvents).toEqual([]);
+        expect(existsSync(deferredPath)).toBe(false);
+        fresh.dispose();
+
+        // Snapshot-only path: a deferred entry whose authoritative record has
+        // been replaced. A successful event + failed cleanup must be recorded
+        // on the ENTRY, so a later boot does not re-emit it either.
+        writeFileSync(recordPath, `${JSON.stringify(forged(999_999_978, 'carried-q'))}\n`, 'utf-8');
+        const aliveQ = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+          if (pid === 999_999_978) return true;
+          throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+        });
+        try {
+          reportUnfinishedPredecessorShutdown({ store: real, logger: recordingLogger(), ledger: recordingLedger([]) });
+        } finally {
+          aliveQ.mockRestore();
+        }
+        // Replace the main record with a DIFFERENT, settled predecessor so Q's
+        // snapshot is the only evidence for Q.
+        writeFileSync(recordPath, `${JSON.stringify(forged(999_999_977, 'other-predecessor', {
+          stage: 'handle',
+          terminal: { outcome: 'complete', stage: 'handle', at: '2026-11-28T19:55:29.000Z' },
+        }))}\n`, 'utf-8');
+        const snapshotLogger = recordingLogger();
+        const snapshotEvents: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: flaky, logger: snapshotLogger, ledger: recordingLedger(snapshotEvents) });
+        expect(snapshotLogger.lines).toHaveLength(1);
+        expect(snapshotEvents).toHaveLength(1);
+        const marked = real.readDeferredShutdownRecords();
+        if (marked.state !== 'ok') throw new Error(`expected the carried index, got ${marked.state}`);
+        expect(marked.entries.find((entry) => entry.record.pid === 999_999_978)?.reported_at).toBeTypeOf('string');
+        // A later boot reads the marker and emits nothing.
+        const fresh2 = new SessionStore(dataDir, { log: () => {} });
+        const afterLogger = recordingLogger();
+        const afterEvents: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: fresh2, logger: afterLogger, ledger: recordingLedger(afterEvents) });
+        expect(afterLogger.lines).toEqual([]);
+        expect(afterEvents).toEqual([]);
+        fresh2.dispose();
+      } finally {
+        gone.mockRestore();
+      }
+    } finally {
+      real.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

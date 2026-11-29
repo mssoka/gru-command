@@ -121,11 +121,15 @@ const SHUTDOWN_RECORD_VERSION = 1;
  * one per still-draining predecessor, bounded so the artifact stays tiny. */
 const DEFERRED_SHUTDOWN_RECORD_MAX = 8;
 
-/** One entry of the carried-forward index (owner amendments #7, #10). */
+/** One entry of the carried-forward index (owner amendments #7, #10).
+ * `reported_at` is the entry's idempotence marker (amendment #13 / Z2): a
+ * report whose deferred-entry cleanup fails must never emit a second event. */
 export interface DeferredShutdownRecordEntry {
   readonly deferred_at: string;
   readonly deferred_by: { readonly pid: number; readonly boot_id: string };
   readonly record: ShutdownRecord;
+  readonly reported_at?: string;
+  readonly reported_by_pid?: number;
 }
 
 /** The identity of ONE predecessor shutdown: written at its begin record and
@@ -902,10 +906,15 @@ export class SessionStore {
       });
     }
     const index = entries.findIndex((entry) => sameShutdownPredecessor(entry.record, record));
+    const previous = index >= 0 ? entries[index] : undefined;
     const entry = {
       deferred_at: new Date().toISOString(),
       deferred_by: { pid: process.pid, boot_id: this.bootId },
       record,
+      // A reported entry stays reported through a refresh: the marker is the
+      // reason a failed cleanup cannot re-emit its event (amendment #13).
+      ...(previous?.reported_at === undefined ? {} : { reported_at: previous.reported_at }),
+      ...(previous?.reported_by_pid === undefined ? {} : { reported_by_pid: previous.reported_by_pid }),
     };
     if (index >= 0) entries[index] = entry;
     else entries.push(entry);
@@ -958,11 +967,13 @@ export class SessionStore {
     }
     const entries: DeferredShutdownRecordEntry[] = [];
     for (const raw of wrapper.entries) {
-      const entry = raw as { record?: unknown; deferred_at?: unknown; deferred_by?: unknown } | null;
+      const entry = raw as { record?: unknown; deferred_at?: unknown; deferred_by?: unknown; reported_at?: unknown; reported_by_pid?: unknown } | null;
       const by = (entry?.deferred_by ?? null) as { pid?: unknown; boot_id?: unknown } | null;
       if (
         typeof entry !== 'object' || entry === null ||
         typeof entry.deferred_at !== 'string' ||
+        (entry.reported_at !== undefined && typeof entry.reported_at !== 'string') ||
+        (entry.reported_by_pid !== undefined && !Number.isSafeInteger(entry.reported_by_pid)) ||
         by === null || typeof by !== 'object' ||
         !Number.isSafeInteger(by.pid) || typeof by.boot_id !== 'string'
       ) {
@@ -976,9 +987,41 @@ export class SessionStore {
         deferred_at: entry.deferred_at,
         deferred_by: { pid: by.pid as number, boot_id: by.boot_id },
         record: validated.record,
+        ...(entry.reported_at === undefined ? {} : { reported_at: entry.reported_at }),
+        ...(entry.reported_by_pid === undefined ? {} : { reported_by_pid: entry.reported_by_pid as number }),
       });
     }
     return { state: 'ok', entries };
+  }
+
+  /**
+   * Mark ONE carried-forward entry reported (amendment #13 / Z2): the durable
+   * idempotence anchor for a snapshot-only report, so a failed cleanup after a
+   * successful event cannot re-emit it. Throws when no entry for that
+   * predecessor exists or the index cannot be rewritten.
+   */
+  markDeferredShutdownRecordReported(record: ShutdownRecord, byPid: number): void {
+    const existing = this.readDeferredShutdownRecords();
+    if (existing.state !== 'ok') {
+      throw new Error(`carried-forward shutdown record ${this.deferredRecordFile} is not readable (${existing.state})`);
+    }
+    const index = existing.entries.findIndex((entry) => sameShutdownPredecessor(entry.record, record));
+    if (index < 0) {
+      throw new Error(`carried-forward shutdown record ${this.deferredRecordFile} no longer holds that predecessor`);
+    }
+    const entries = [...existing.entries];
+    entries[index] = {
+      ...entries[index]!,
+      reported_at: new Date().toISOString(),
+      reported_by_pid: byPid,
+    };
+    const staging = `${this.deferredRecordFile}.tmp-${process.pid}`;
+    writeFileSync(
+      staging,
+      `${JSON.stringify({ version: SHUTDOWN_RECORD_VERSION, entries }, null, 2)}\n`,
+      'utf-8',
+    );
+    renameSync(staging, this.deferredRecordFile);
   }
 
   /** Remove ONE carried-forward entry (it was reported, or it is settled). */
