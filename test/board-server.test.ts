@@ -695,6 +695,23 @@ describe('board server — HTTP API', () => {
       });
       expect(legacyReplay).toMatchObject({ status: 200, body: { id: legacyId, resolvedBy: 'producer-withdrawn', resolutionDetail: 'The condition healed before the route was used.' } });
       expect(streamOf(legacyId)).toEqual(legacyBefore);
+      // Amendment 8 K2: a row that changes between the pre-check and the
+      // write (here the ledger returns a resolved-non-withdrawn row) is a
+      // conflict, never a silent 200.
+      const raced = await postJson(isolated.port, path, 'withdraw-token', { title: 'A racing merge question?', detail: 'evidence', decision });
+      const racedId = (raced.body as { id: string }).id;
+      const racedRow = isolated.api.getNotification(racedId)!;
+      const spy = vi.spyOn(isolated.api, 'withdrawOwnerProposal').mockReturnValueOnce({
+        ...racedRow,
+        resolvedAt: '2026-11-29T00:00:00.000Z',
+        resolvedBy: 'gru',
+      });
+      try {
+        expect(await postJson(isolated.port, `/api/notifications/${racedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'The condition healed.' }))
+          .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_open' } });
+      } finally {
+        spy.mockRestore();
+      }
       // A decided card is refused, open or already resolved through /disposition.
       const openDecided = await postJson(isolated.port, path, 'withdraw-token', { title: 'Another merge question?', detail: 'evidence', decision });
       const openDecidedId = (openDecided.body as { id: string }).id;
