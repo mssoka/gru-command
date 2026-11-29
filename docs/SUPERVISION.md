@@ -368,7 +368,23 @@ recovery path owns it (it disposes the handle, fails or reconciles the
 directive, and surfaces the recovery to Gru). Each skipped refusal leaves a
 `supervision.native-refusal-retained` ledger event naming the agent, with
 `error` (at most 500 characters, cut on a code-point boundary; a cut one adds
-`error_truncated: true` and the original `error_length`). A fatal or typed
+`error_truncated: true` and the original `error_length`).
+
+Open turn, tool and compaction state never outlives the turn it describes
+(#637). A refused turn's tool never sees a `tool_end`, so the record could
+keep saying `open turn/control/tool` after the minion read `idle` or
+`disposed`, and that ghost fenced the job's writers, bin and recovery until
+a restart. Disposal now clears the open tools too, and the producer read
+releases open turn and tool state whose handle reports `idle` or
+`disposed` with no prompt pending in the runtime, no live process, no
+background task and no event for 5 seconds (an open compaction only once the
+handle is disposed). An errored handle keeps its open turn: the hang ladder
+restarts it from that state. It never judges a record while a restart, retry or
+recovery is pending for it, nor one whose replacement handle the registry is
+still adopting. Each release records `supervision.producer-fence-released`
+with `job_id` and its `basis` (handle held or disposed, handle state, row
+state, the open turn, control and tool call ids). A streaming or spawning
+handle keeps the fence. A fatal or typed
 tagged error is still routed, and a tag on a turn that carries no directive
 is logged as a warning and routed. After a refusal GC reports the last
 main-thread API error it saw, even one the CLI's own result would drop (a
