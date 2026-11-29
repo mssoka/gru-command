@@ -1965,7 +1965,7 @@ gc-release-path-red-r7 = 'set -e; root="$PWD"; base=064412fe8610b9fcd6c3623a4c1d
 # repair is test-only. `admission-flake-focused` runs the scheduler file in its
 # REAL phase (fast — the file is not heavy-classified) plus the suite-shape and
 # budget guards; `admission-flake-static` is lint + the compiler.
-admission-flake-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts test/suite-shape.test.ts test/test-budgets.test.ts"
+admission-flake-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts && npx vitest run test/suite-shape.test.ts && npx vitest run test/test-budgets.test.ts"
 admission-flake-static = "npm run lint && npm run typecheck"
 # The determinism evidence, on one loaded host: the PRE-change case from
 # 8151ff2a (report-only counts, never asserted) against the candidate case in
@@ -2004,6 +2004,18 @@ while [ "$run" -lt 12 ]; do
 done
 printf 'admission-flake burners at start: %s\n' "$busy"
 ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
+# Liveness, not just cleanup: survivors=0 at the end proves the burners were
+# reaped, never that they were running. A failed fork or a killed burner would
+# otherwise let the 35 legs run on an idle host and still green.
+alive=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then alive=$((alive+1)); fi
+done
+printf 'admission-flake burners alive at start=%s of 12\n' "$alive"
+if [ "$alive" -ne 12 ]; then
+  printf 'BURNERS NOT ALL ALIVE AT START: %s of 12, the load claim is unproven\n' "$alive"
+  exit 2
+fi
 git archive "$base" | tar -x -C "$d"
 ln -s "$root/node_modules" "$d/node_modules"
 cd "$d"
@@ -2069,6 +2081,15 @@ if [ "$absent_code" -eq 0 ] || [ "$absent_code" -eq 3 ]; then
   exit 2
 fi
 printf 'admission-flake negative control: vitest exit=%d, name gate exit=3 (no-match) rejected; absent report exit=%d, also rejected\n' "$negative_code" "$absent_code"
+alive_at_end=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then alive_at_end=$((alive_at_end+1)); fi
+done
+printf 'admission-flake burners still alive before cleanup=%s of 12\n' "$alive_at_end"
+if [ "$alive_at_end" -ne 12 ]; then
+  printf 'BURNERS DIED MID-RUN: %s of 12 stayed alive, the load was not held\n' "$alive_at_end"
+  exit 2
+fi
 kill $busy 2>/dev/null || true
 wait $busy 2>/dev/null || true
 survivors=0
