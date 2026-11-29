@@ -113,9 +113,10 @@ disposition on its delivered findings. Once you have acted on them in
 your lane, settle it with authenticated
 `POST /api/jobs/<review job id>/disposition` — `{ "outcome": "acted",
 "directive_job_id": "<your job id>", "by": "<your job id>" }`, or
-`"dismissed"` with a `"note"` saying why. A head that moved past the
-reviewed sha or a merged PR retires it mechanically — never re-settle
-those.
+`"dismissed"` with a `"note"` saying why. Settle each report when you
+have acted on it; a report left unsettled for 2 hours is raised to Gru.
+A head that moved past the reviewed sha or a merged PR retires it
+mechanically — never re-settle those.
 The brief's head and diff are read from the repository's shared object
 store inside the reviewer's own tree (`git show`/`git diff` on the named
 SHAs or the frozen artifact) — never by checking out another lane. A
