@@ -140,7 +140,16 @@ disk_budget_gb = 30
 # Below this many GB free on the disk, new job and writer-child lanes wait
 # while GC frees space. 0 disables it.
 min_free_disk_gb = 10
-# "automatic" frees space on its own; "proposed" posts one FOR YOU card.
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a lane
+# cleanup has not released after 30 minutes. "proposed" opts cleanup out: it
+# frees nothing unasked (it posts one FOR YOU card), and the autopilot and
+# Silas are offered a finished lane at once (set sweep-ack = "off" under
+# [silas.autopilot.rules] to keep the autopilot from releasing it). With
+# [silas] sweep_interval_ms = 0, a lane cleanup could not release reaches them
+# at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]                        # dispatch flow (E8) — all optional

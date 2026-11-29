@@ -77,7 +77,7 @@ import { JobExecutionStop, jobStopFailedNotice, jobStopUnprovenNotice, watchPark
 import { createVerificationServer, type VerificationBudget } from './verify/server.js';
 import { laneLifecycleHooks, ReportLaneSlimmer, startLaneSlimmer } from './worktrees/slimming.js';
 import { ExpiryService, startExpiry } from './maintenance/expiry.js';
-import { createDiskServer, diskFloorFor, diskServiceFor, startDisk, type DiskBoardView } from './maintenance/disk.js';
+import { createDiskServer, diskFloorFor, diskServiceFor, silasReleaseBound, startDisk, type DiskBoardView } from './maintenance/disk.js';
 import { RepoMoveReconciler } from './maintenance/repo-moves.js';
 import type { VerificationQueueView } from './verify/scheduler.js';
 import { createService } from './server.js';
@@ -1832,12 +1832,16 @@ async function main(): Promise<number> {
     managedRepos: resolveIntakeRepos,
     uploadsDir,
   });
+  // GC's cleanup gets the first go at a finished job's lane: every Silas
+  // digest offers only what it left (see {@link silasReleaseBound}).
+  const silasRelease = silasReleaseBound(config.worktrees);
   silasActionDigest = () =>
     computeSilasDigest({
       ledger,
       worktrees: worktreeManager,
       blockersForRound: consolidatedBlockersFor(ledger),
       config: config.silas,
+      ...silasRelease,
       trigger: 'api',
       supervisionFor: supervisionLookup(() => supervisor),
     });
@@ -2001,7 +2005,8 @@ async function main(): Promise<number> {
   });
   // The disk view, budget and floor (#427 PR 3): GC's usage by category;
   // over the budget (or under the floor) GC frees space losslessly, or, with
-  // reclaim_mode = "proposed", asks the owner in FOR YOU.
+  // reclaim_mode = "proposed", asks the owner in FOR YOU. With no pressure,
+  // "automatic" still releases the lanes of finished jobs (housekeeping).
   const disk = diskServiceFor(config, {
     ledger,
     bus,
@@ -2287,6 +2292,7 @@ async function main(): Promise<number> {
           worktrees: worktreeManager,
           blockersForRound: consolidatedBlockersFor(ledger),
           config: config.silas,
+          ...silasRelease,
           trigger,
           supervisionFor: supervisionLookup(() => supervisor),
         }),
@@ -2305,6 +2311,7 @@ async function main(): Promise<number> {
       ledger,
       worktrees: worktreeManager,
       config: config.silas,
+      ...silasRelease,
       ops: {
         baseUrl: `http://${handle.host}:${handle.port}`,
         configPath: configPathFor(config.instanceDir),
