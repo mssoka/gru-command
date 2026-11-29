@@ -1939,19 +1939,43 @@ describe('Perkins admission preflight (gh-169)', () => {
     }
   });
 
-  it('a same-group writer holding stderr open and flooding past the output bound when git exits is overflow — not a drain that spins and a wedged runner (#262)', async () => {
+  it('a same-group writer holding stderr open and flooding past the output bound when git exits is overflow — not a drain that spins and a wedged runner, nor "incomplete" when the writers are starved at the exit (#262)', async () => {
     const review = branchTargetReview('stderr-flood');
     const repo = review.manifest.repoPath;
     // git prints a normal answer and exits 0, but same-group writers keep
-    // stderr non-empty past the exit: the post-exit drain can never reach
-    // end-of-file, so only the output bound can end it — and it must
-    // classify exactly as a flooded stdout does.
-    const restore = gitShim('ls-remote', `printf '%s\\trefs/heads/feature/stderr-flood\\n' "${review.manifest.targetSha}"; yes x >&2 & yes x >&2 & yes x >&2 & sleep 0.5; exit 0`);
+    // stderr open and flooding past the exit: the post-exit drain can never
+    // reach end-of-file, so only the output bound can end it — and it must
+    // classify exactly as a flooded stdout does. git itself writes 3 MiB to
+    // stderr before it exits, so the runner has counted more than the 1 MiB
+    // bound by then whatever the scheduler does: the kernel buffers at most
+    // a few hundred KiB between them. No sleep, no head start.
+    const restore = gitShim('ls-remote', `printf '%s\\trefs/heads/feature/stderr-flood\\n' "${review.manifest.targetSha}"; yes x >&2 & yes x >&2 & yes x >&2 & yes x | head -c 3145728 >&2; exit 0`);
+    // A loaded machine (seen on CI): the writers have not run since the
+    // runner's last read, so stderr reads empty at the exit observation.
+    // Stood in here by the runner's first read of git's stderr after the
+    // exit finding nothing (would-block); inherited through NODE_OPTIONS.
+    const starved = join(temp('admission-starved-writers-'), 'starved-writers.cjs');
+    writeFileSync(starved, [
+      "const fs = require('node:fs');",
+      "const { ChildProcess } = require('node:child_process');",
+      'let starved = -1;',
+      'const readSync = fs.readSync;',
+      "fs.readSync = function (fd, ...rest) { if (fd === starved) { starved = -1; throw Object.assign(new Error('EAGAIN: resource temporarily unavailable, read'), { code: 'EAGAIN' }); } return readSync.call(this, fd, ...rest); };",
+      'const emit = ChildProcess.prototype.emit;',
+      "ChildProcess.prototype.emit = function (event, ...args) { if (event === 'exit' && this.stderr && this.stderr._handle) starved = this.stderr._handle.fd; return emit.call(this, event, ...args); };",
+      '',
+    ].join('\n'));
+    const oldOptions = process.env.NODE_OPTIONS;
     try {
-      await expect(defaultProbeExec(repo, ['ls-remote', 'origin'], 5_000)).rejects.toThrow(/printed more than/);
-      expect(() => runOwnedGitSync(repo, ['ls-remote', 'origin'], 5_000)).toThrow(/printed more than/);
+      for (const writers of ['flooding', 'starved'] as const) {
+        if (writers === 'starved') process.env.NODE_OPTIONS = `--require ${starved}`;
+        await expect(defaultProbeExec(repo, ['ls-remote', 'origin'], 5_000), writers).rejects.toThrow(/printed more than/);
+        expect(() => runOwnedGitSync(repo, ['ls-remote', 'origin'], 5_000), writers).toThrow(/printed more than/);
+      }
     } finally {
       restore();
+      if (oldOptions === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = oldOptions;
     }
   });
 
