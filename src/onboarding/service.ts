@@ -611,7 +611,7 @@ export class OnboardingService {
         { id: 'accept', label: 'Accept: set the repository up', consequence: 'Gru starts it through the normal path; the pull request waits for review and your merge.' },
         { id: 'decline', label: 'Decline', consequence: `Recorded. ${shown(repo)} is not proposed again until you ask Gru to propose it.` },
       ],
-      ifNothing: `If you do nothing, ${shown(repo)} keeps running without that settings file: its jobs get no setup and verification has no command.`,
+      ifNothing: `If you do nothing, ${shown(repo)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
       discussion: false,
     });
   }

@@ -635,15 +635,15 @@ describe('board server — HTTP API', () => {
       }
       // Unknown id is 404, and a non-`gru.owner-escalation` kind is outside
       // the route even when it reached needs-owner another way.
-      expect((await postJson(isolated.port, '/api/notifications/does-not-exist/withdraw', 'withdraw-token', { by: 'gru', reason: 'x' })).status).toBe(404);
+      expect((await postJson(isolated.port, '/api/notifications/does-not-exist/withdraw', 'withdraw-token', { by: 'gru', reason: 'job-123 healed' })).status).toBe(404);
       const other = isolated.api.recordNotification({
         id: 'other-owner-card', kind: 'supervision.loop-stall', routing: 'needs-owner', severity: 'error',
         title: 'A machine stop reached the owner surface',
       });
-      expect(await postJson(isolated.port, `/api/notifications/${other.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed' }))
+      expect(await postJson(isolated.port, `/api/notifications/${other.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_withdrawable' } });
       const machine = isolated.api.recordNotification({ id: 'machine-row', kind: 'supervision.breaker', routing: 'action-required', severity: 'error', title: 'Breaker' });
-      expect(await postJson(isolated.port, `/api/notifications/${machine.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed' }))
+      expect(await postJson(isolated.port, `/api/notifications/${machine.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_withdrawable' } });
       // A reason with machine vocabulary is refused before the card closes.
       expect(await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
@@ -681,7 +681,7 @@ describe('board server — HTTP API', () => {
       await postJson(isolated.port, `/api/notifications/${openDecidedId}/decision`, 'withdraw-token', {
         optionId: 'approve', by: 'web', expectedDecision: decision,
       });
-      expect(await postJson(isolated.port, `/api/notifications/${openDecidedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
+      expect(await postJson(isolated.port, `/api/notifications/${openDecidedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
       const resolvedDecided = await postJson(isolated.port, path, 'withdraw-token', { title: 'A third merge question?', detail: 'evidence', decision });
       const resolvedDecidedId = (resolvedDecided.body as { id: string }).id;
@@ -689,7 +689,7 @@ describe('board server — HTTP API', () => {
         optionId: 'approve', by: 'web', expectedDecision: decision,
       });
       isolated.api.resolveOwnerDecision(resolvedDecidedId, 'Executed the approved work', { credential: 'internal', declaredActor: null });
-      expect(await postJson(isolated.port, `/api/notifications/${resolvedDecidedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
+      expect(await postJson(isolated.port, `/api/notifications/${resolvedDecidedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
       // A Gru escalation another producer already resolved without a decision
       // is not re-closed by the route.
@@ -698,7 +698,7 @@ describe('board server — HTTP API', () => {
         severity: 'error', title: 'Resolved elsewhere', detail: 'evidence',
       });
       isolated.api.resolveNotificationById(resolvedElsewhere.id, 'producer');
-      expect(await postJson(isolated.port, `/api/notifications/${resolvedElsewhere.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed' }))
+      expect(await postJson(isolated.port, `/api/notifications/${resolvedElsewhere.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'job-123 healed' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_open' } });
       // The pre-existing in-process path for another withdrawable kind is unchanged.
       const disk = isolated.notifications.post({

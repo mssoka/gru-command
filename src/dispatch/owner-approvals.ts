@@ -91,10 +91,10 @@ const APPROVE_CONSEQUENCE_RESOLUTION = 'Records your permission only. Nothing is
 const WHY_NOT_DELEGABLE_STOP = 'Only you may confirm this stop; no automation can confirm it for you.';
 const APPROVE_CONSEQUENCE_STOP = 'Confirms only this stop. Other holds, cards and work are unchanged, and nothing is unparked or acknowledged.';
 const RECOMMENDATION_NONE = 'No recommendation — either choice is fine, because only you can weigh the risk against the work.';
-const IF_NOTHING_DIRECTIVE = 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run.';
-const IF_NOTHING_REBRIEF = 'If you do nothing, the re-brief stays exactly as it is: nothing is closed and nothing is replayed.';
-const IF_NOTHING_RESOLUTION = 'If you do nothing, nothing changes: the recovery item stays as it is and no permission is recorded.';
-const IF_NOTHING_STOP = 'If you do nothing, the stop stays exactly as it is and nothing is confirmed.';
+const IF_NOTHING_DIRECTIVE = 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_REBRIEF = 'If you do nothing, the re-brief stays exactly as it is: nothing is closed and nothing is replayed. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_RESOLUTION = 'If you do nothing, nothing changes: the recovery item stays as it is and no permission is recorded. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_STOP = 'If you do nothing, the stop stays exactly as it is and nothing is confirmed. The sender withdraws it if it no longer needs an answer.';
 
 /** The steps a crash can follow; the test seam names them. */
 export const OWNER_APPROVAL_STEPS = [

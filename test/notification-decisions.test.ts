@@ -1196,8 +1196,27 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     });
   });
 
-  it("another kind is outside the route while its own in-process withdrawal still works", () => {
+  it("every other kind is outside the route while the withdrawable producer paths still work", () => {
     const rig = boot();
+    // F1: the route grants only gru.owner-escalation. A kind without a
+    // producer reconcile on a closed card (vector's fix proposal) and the
+    // existing producer families are all refused by the route; their own
+    // paths are unchanged.
+    const refusedKinds: readonly (readonly [string, string, boolean])[] = [
+      ['vector.fix-proposal', 'Fix the break-in?', true],
+      ['vector.raid-proposal', 'Start a raid on the billing module?', true],
+      ['lessons.proposal', 'A lesson proposal', false],
+    ];
+    for (const [kind, title, typed] of refusedKinds) {
+      const card = rig.center.post({
+        kind, routing: 'needs-owner', severity: 'error', title, detail: 'evidence',
+        ...(typed ? { decision: decision() } : {}),
+      });
+      expect(withdrawalVerdict(card.id, rig.api.getNotification(card.id)!), kind).toMatchObject({
+        kind: 'refused',
+        code: 'not_withdrawable',
+      });
+    }
     const disk = rig.center.post({
       kind: 'disk.reclaim-proposal',
       routing: 'needs-owner',

@@ -343,7 +343,7 @@ const GUIDANCE: readonly { readonly kind: string; readonly prefix: boolean; read
     prefix: true,
     guidance: {
       whyAsked: 'A workspace was about to be cleaned up while processes were still running in it, and stopping them is your call.',
-      ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed.',
+      ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed. The sender withdraws it if the cleanup no longer needs an answer.',
       howTo: 'Confirm nothing you need is running in the folder named in Details, then complete the cleanup from the card.',
     },
   },

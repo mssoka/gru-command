@@ -110,6 +110,12 @@ The default do-nothing line remains true: a card that can be withdrawn stays
 open until answered or withdrawn, and a kind that cannot be withdrawn writes
 its own do-nothing line instead.
 
+The Book of Lessons proposal's stale path is deliberately not a withdrawal:
+the lessons service resolves its card (`resolvedBy: "stale"`) on its own
+proposal surface and posts an FYI, and its kind is not producer-withdrawable.
+This route refuses it as outside the kind; the existing behaviour is
+unchanged.
+
 **The pick is stated, never inferred.** A recommendation such as "choose
 the first option" makes the owner count buttons, so a producer whose
 recommendation is one of the options names that option in

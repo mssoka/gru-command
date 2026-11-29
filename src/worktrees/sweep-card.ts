@@ -117,7 +117,7 @@ export function sweepPausedCard(worktree: WorktreeRecord, details: readonly Paus
       label: bounded(`Stop these ${processes} and finish the cleanup`, 120),
       consequence: `The app asks exactly the ${processes} listed to stop, forces the ones that do not after a short grace, then finishes the cleanup. A process that starts later is not touched: it gets its own card.`,
     }],
-    ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed.',
+    ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed. The sender withdraws it if the cleanup no longer needs an answer.',
     discussion: false,
   });
   return { title: `Cleanup paused: ${processes} still running in ${worktree.repoName}`, detail, decision };

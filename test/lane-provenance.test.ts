@@ -338,7 +338,7 @@ describe('the owner\'s card for a paused sweep', () => {
       expect(card.detail).toContain('- node ×1 (pid 1; started 2026-10-23T03:10:00Z; working directory /lanes/repo/job-b): carries no lane token');
       expect(card.detail).toContain('- node ×1 (pid 2; started 2026-10-23T03:11:00Z; working directory /lanes/repo/job-b): carries this lane\'s token, but a session GC runs in the lane was still busy');
       expect(card.decision.whyNotDelegable).toContain('no session there is busy');
-      expect(card.decision.ifNothing).toBe('If you do nothing, the cleanup stays paused and nothing in that folder is removed.');
+      expect(card.decision.ifNothing).toBe('If you do nothing, the cleanup stays paused and nothing in that folder is removed. The sender withdraws it if the cleanup no longer needs an answer.');
     } finally { h.db.close(); }
   });
 

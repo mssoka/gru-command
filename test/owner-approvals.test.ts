@@ -1477,7 +1477,7 @@ describe('owner approval — the card the owner answers', () => {
     expect(card.decision).toMatchObject({
       question: 'Give up on this directive?',
       recommendation: expect.stringMatching(/^No recommendation — either choice is fine/u),
-      ifNothing: 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run.',
+      ifNothing: 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run. The sender withdraws it if it no longer needs an answer.',
       reservedClass: 'destructive',
       whyNotDelegable: 'Only the owner may close a request when the app cannot prove what became of it.',
       discussion: false,
