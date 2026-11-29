@@ -120,6 +120,7 @@ runtime's own behaviour with no counterpart on the other runtime.
 | `test/claude-adapter.test.ts` | ReviewMcpBridge fail-closed guards | review-native-tools |
 | `test/claude-adapter.test.ts` | scheduled verification ordinary Claude Bash | scheduled-verification |
 | `test/claude-adapter.test.ts` | a replied Claude turn waiting on background work (#471 follow-up) | adapter-internal |
+| `test/claude-adapter.test.ts` | an ordinary Claude turn settles when its CLI exits, even with stdio held open (#597) | adapter-internal |
 <!-- adapter-blocks:end -->
 
 ## Above the adapter layer

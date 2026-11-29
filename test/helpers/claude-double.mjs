@@ -103,6 +103,16 @@
  *                               then a tool that asks the host before the echo;
  *                               or, after the echo, a replayed prompt that is
  *                               no notification
+ *   CLAUDE_DOUBLE_HOLD_STDIO=stdout|stderr|both  a detached descendant inherits
+ *                               those pipes and holds them open after this CLI
+ *                               exits, so Node's 'close' never comes (#597);
+ *                               it exits once CLAUDE_DOUBLE_HOLD_FILE exists
+ *   CLAUDE_DOUBLE_HOLD_FILE=<file> release marker for that descendant
+ *   CLAUDE_DOUBLE_EXIT_MARKER=<file> append this CLI's exit time (epoch ms)
+ *   CLAUDE_DOUBLE_EXIT_AFTER_RESULT=1 exit after the turn's own result even
+ *                               when stdin is kept open (a directive turn)
+ *   CLAUDE_DOUBLE_EXIT_ON_TERM_MS=<ms> exit this long after a background-stop
+ *                               SIGTERM (before the stop grace deadline)
  * The invocation record's `backgroundTasks` is CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
  * as the real CLI resolves it (probed on 2.1.306): the --settings env, then the
  * cwd's .claude/settings.local.json and .claude/settings.json env, then the
@@ -136,6 +146,28 @@ if (process.env['CLAUDE_DOUBLE_IGNORE_TERM'] === '1') {
   setInterval(() => {}, 60_000); // stay alive until SIGKILL
 }
 
+// #597 shape: a descendant inherits the CLI's stdout and/or stderr pipe and
+// keeps it open after this process exits, so the adapter's 'close' (which
+// waits for every stdio stream) never arrives. The descendant exits when the
+// test writes the release marker.
+const holdStdio = process.env['CLAUDE_DOUBLE_HOLD_STDIO'];
+const holdFile = process.env['CLAUDE_DOUBLE_HOLD_FILE'];
+if ((holdStdio === 'stdout' || holdStdio === 'stderr' || holdStdio === 'both') && holdFile !== undefined && holdFile !== '') {
+  const hold = `const fs = require('node:fs'); setInterval(() => { if (fs.existsSync(${JSON.stringify(holdFile)})) process.exit(0); }, 20); setTimeout(() => process.exit(0), 120_000);`;
+  const holder = childSpawn(process.execPath, ['-e', hold], {
+    stdio: ['ignore', holdStdio === 'stdout' || holdStdio === 'both' ? 'inherit' : 'ignore', holdStdio === 'stderr' || holdStdio === 'both' ? 'inherit' : 'ignore'],
+    detached: true,
+  });
+  holder.unref();
+}
+
+const exitMarker = process.env['CLAUDE_DOUBLE_EXIT_MARKER'];
+if (exitMarker !== undefined && exitMarker !== '') {
+  process.on('exit', () => {
+    try { appendFileSync(exitMarker, `${Date.now()}\n`); } catch { /* best effort */ }
+  });
+}
+
 function flagValue(name) {
   const i = argv.indexOf(name);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
@@ -159,7 +191,11 @@ const replay = argv.includes('--replay-user-messages');
 const launch = () => {
   if (running) return;
   running = true;
-  run().catch((error) => { process.stderr.write(`double failure: ${String(error)}\n`); process.exit(2); });
+  run().then(() => {
+    // A CLI that exits after its result even though a directive keeps stdin
+    // open (the #597 held-pipe directive boundary); frames get one flush tick.
+    if (process.env['CLAUDE_DOUBLE_EXIT_AFTER_RESULT'] === '1') setTimer(() => process.exit(0), 20);
+  }).catch((error) => { process.stderr.write(`double failure: ${String(error)}\n`); process.exit(2); });
 };
 process.stdin.on('data', (chunk) => {
   stdinText += chunk;
@@ -548,7 +584,9 @@ async function emitBackgroundTurn(ms) {
       if (marker) appendFileSync(marker, `${description}\n`, 'utf8');
       out({ type: 'system', subtype: 'task_updated', task_id: task.task_id, patch: { status: 'killed' }, session_id: sessionId });
       tasksChanged([]);
-      process.exit(143);
+      const exitDelayMs = Number(process.env['CLAUDE_DOUBLE_EXIT_ON_TERM_MS'] ?? '0');
+      if (exitDelayMs > 0) setTimer(() => process.exit(143), exitDelayMs);
+      else process.exit(143);
     });
   }
   await emitTextTurn('started it');

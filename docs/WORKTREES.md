@@ -29,6 +29,9 @@ command = "npm install"
 full = "npm test"        #   see FLOW.md §4c — default scope `full`)
 quick = "npm run lint"
 
+[gate]                   # optional opt-out; without it, full = "ci"
+full = "local"           #   require the local full run even where CI runs
+
 [capture]                # PR media (PR-MEDIA.md): what owes media, and how
 paths = ["web/src/**"]   #   GC's camera starts the app to film the shot list
 serve = "npm run dev -- --port {port}"
@@ -40,6 +43,51 @@ GC's onboarding proof ([ONBOARDING.md](./ONBOARDING.md#proof-before-review))
 and `pr-media-capture` for GC's PR media camera
 ([PR-MEDIA.md](./PR-MEDIA.md#gcs-camera)); a manifest that declares either is
 refused by name.
+
+**Scope lint (#635).** `node tools/lint-verify-scopes.mjs` (after a build)
+checks `[verify]` commands for the mistakes reviews kept catching, one line per
+finding naming its check: `posix-grep-class` (a grep pattern using `\s`, `\d`
+or `\w`: not POSIX — GNU and macOS grep accept `\s` as an extension, busybox
+and other greps need `[[:space:]]`; `-P` is no portable fix, stock BSD/macOS
+grep rejects it), `report-path-cleared` (a `--outputFile` report at a fixed
+path must be removed before its producer runs, or live under a fresh `mktemp`
+directory), `producer-exit-asserted` (a `-t` named-case gate or a report writer
+must not lose its exit to a pipe without `pipefail`/`PIPESTATUS`, `|| true`, or
+`;` sequencing that nothing later asserts), `dist-needs-build` (a scope that
+spawns `dist/` must declare an `npm run build` whose failure stops it — `npm
+run build || true` does not count; build reuse only substitutes a declared
+build) and `heavy-config` (with `--heavy`/`--heavy-list`: a heavy test file
+runs only under `--config vitest.heavy.config.ts`, that config runs only heavy
+files, and a heavy path inside a command the lint cannot read must name the
+heavy config too). The rules are in `src/verify/scope-lint.ts` and follow GC's
+own npm/vitest conventions; on another toolchain only the grep, report-path and
+producer-exit checks have anything to find. The lint is a repository check, not
+a manifest rule: loading a manifest never runs it, so an existing lane's scopes
+keep working. In this repository `test/test-budgets.test.ts` lints every scope
+against a named grandfather list for scopes declared before the lint; the CLI
+does not know that list, so it reports those scopes too — lint the scopes you
+add with `--scope`.
+
+**`[gate]`** (#641) says what counts as the repository's full check. Most
+repositories leave it out.
+
+- `full = "ci"`, the default, also without the table: where the code host
+  reports CI checks for the PR or MR head, the CI result on the exact final head
+  is the full check, and no local full run is required on top. A head with no CI
+  still runs the full checks locally.
+- `full = "local"`: the declared `[verify]` `full` scope is a required local run
+  whether or not CI runs. Set it when CI does not run the whole suite, for
+  example.
+- `full` is the only key, and `"ci"` or `"local"` its only values; anything
+  else, an empty table included, fails loud.
+- The shipped guidance reads it from this file: the gc-build hand-off, the
+  verification review lens and Gru's briefing rules
+  ([GC-WORKFLOWS.md](./GC-WORKFLOWS.md#supported-delivery-paths)). No service
+  step enforces it, and the parser does not check that a `full` scope is
+  declared, so declare one whenever you set `"local"`.
+- A service older than the release that brought `[gate]` refuses the table as
+  an unknown key, so update every GC instance that works on a repository before
+  committing its first `[gate]` table.
 
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:
@@ -780,7 +828,24 @@ carries it, and so does everything that session starts
    never witness deletion; otherwise the branch is retained and noted.
    Swept-row retries and missing-tree reconciliation refresh before
    disposal too.
-6. **Return the fresh head** — follow-on work starts from now.
+
+   GC's own cleanup release ([§8](#8-disk-view-budget-and-floor-427),
+   `diskBudget`) applies the same rule with every call to origin off the event
+   loop and within the 30 s fetch bound. Its proof, before anything is
+   touched, asks origin for its default branch live and fetches it; no answer
+   in time refuses the release. After the removal it asks origin nothing: it
+   judges the branch on the default that proof fetched, in the same attempt
+   and under the same repository lock (a later fetch only brings that tracking
+   ref up to what origin holds), with a local branch or tag the only witness
+   when the proof verified no default. Where there is no proof (the lane's
+   folder already gone, or its row already swept), it first asks origin about
+   a branch that is still there; no answer in time keeps the branch, and the
+   lane is swept all the same. `worktree.swept` and `worktree.reconciled`
+   record `branch: "deleted"`, or `"retained-budget"` for a branch it kept. A
+   delete git refuses keeps the branch (`worktree.sweep-tail-failed`) and never
+   fails the release.
+6. **Return the fresh head** — follow-on work starts from now (a cleanup
+   release returns the head its proof resolved).
 
 ## 3a. Lane provenance (#486)
 
@@ -1470,6 +1535,28 @@ once a minute and is cached; a reclaim that freed space drops the cache, so
 the next numbers are walked afresh. A lane root or preserve root configured
 outside `data_dir` still counts as GC's.
 
+**Finished lanes (housekeeping).** With `reclaim_mode = "automatic"` (the
+default) GC releases a finished job's lane itself, about ten minutes after the
+job ends, whether or not the disk is over its budget. A check (at start, every
+five minutes and after each lane is created) that finds GC under its budget and
+every watched disk at or above the floor runs step 1 below and nothing else:
+the same release, under the same conditions, but the longest finished first. At
+most three releases run a pass, and while more could be released the next pass
+comes 15 seconds later. Only the lanes it releases are sized. It posts no card
+and no row, and changes nothing of the budget's or the floor's. Its steps and
+pass are recorded with the trigger `housekeeping:<what asked for the check>`
+(`housekeeping:reconcile`, say). Cleanup goes first: every Silas digest, the
+autopilot's among them, offers a finished job's lane (`releaseEligible`) only
+once the job has been finished 30 minutes, so the autopilot (`sweep-ack`) and
+Silas release only what cleanup could not; a job whose end time cannot be read
+is offered at once. With `[silas] sweep_interval_ms = 0`, a lane cleanup could
+not release reaches them at the next wake, which may be later than 30 minutes.
+`"proposed"` is cleanup's opt-out: no housekeeping, and the digests offer a
+finished lane at once, so the autopilot (unless `sweep-ack` is off or dry-run)
+or Silas releases it. Housekeeping runs with the budget and the floor both off
+too, so `reclaim_mode` is its one off switch; those checks then do nothing
+else, with no usage walk and no free-space read.
+
 **The budget** (`disk_budget_gb`, default 30) is checked at start, every five
 minutes and after each lane is created. Over it, with `reclaim_mode =
 "automatic"` (the default), GC frees space losslessly, in this order. It stops
@@ -1483,13 +1570,20 @@ again, so a lane made right after a reclaim does not start another.
    (`requireReleaseProofs`), which saves the lane's work before removing it. A
    lane is released only when all of these hold:
    - the job ended at least 10 minutes ago;
-   - no review round of the job is pending or live;
+   - no review round of the job is pending or live, and no Perkins review owns
+     the job: a bmad fallback gate running (it works in the job's own lane), a
+     review setup in progress, or a superseded round not proven stopped;
    - no verification run of the job is unsettled;
    - no child worker of the job is unfinished (for the job's lane and each
      child's lane);
    - the lane's release is not paused;
    - no active `sweep-ack` decision holds it;
-   - no process is rooted in it (one listing per pass).
+   - no process is rooted in it (one listing per pass). A listing that could not
+     read the processes' working directories releases nothing: the lane waits
+     for a later pass, with nothing copied and no refusal held against it.
+
+   The conditions the ledger answers are asked again right before the release,
+   since sizing the lane takes time.
 
    A process that appears while the release copies the lane's untracked files
    makes it refuse rather than pause: no owner card, nothing killed, and no
@@ -1517,14 +1611,18 @@ again, so a lane made right after a reclaim does not start another.
 Each step is recorded as `disk.reclaim-step { step, lane? | rounds and
 fallback_gates, job_id, outcome, freed_bytes, reason, trigger }`, and each pass
 that ran a step as `disk.reclaim-pass` (with how many releases it left for the
-next). A skip is recorded once per kind of reason: its numbers (a pid, a count)
-are left out, so a watcher that respawns under a new pid is not recorded
-again, and a different reason is. What a step freed is the walk of what it
+next). A skip is recorded once per kind of reason: the pids a live-process skip
+names, however many, and every other number are left out, so a watcher that
+respawns under a new pid, or a lane whose processes come and go, is not
+recorded again, and a different reason is. What a step freed is the walk of what it
 touched: a released lane's bytes less its preserve copy, the review folders
 before and after, a slimmed lane before and after. The service's shutdown waits up to
 five seconds for a step in flight.
 
-**`reclaim_mode = "proposed"`** does none of that. GC posts one FOR YOU card
+**`reclaim_mode = "proposed"`** does none of that, housekeeping included: GC's
+disk reclaim frees nothing until the owner accepts (the autopilot's `sweep-ack`
+is a switch of its own). Over the budget or under the floor, it
+posts one FOR YOU card
 (kind `disk.reclaim-proposal`, a typed owner decision) listing exactly the steps
 it would take, each with the space it would free, stopping the list once the
 estimates reach 90% of the budget and the floor. The card lists at most three
@@ -1587,9 +1685,10 @@ largest live lanes and how much of each watched disk is used by things that
 are not GC's. It closes itself once GC is under its budget and the disk at or
 above the floor, or when a new reclaim card shows something can be freed again.
 
-`0` turns the budget or the floor off; with both off nothing is checked (the
-next start closes GC's open disk rows and cards), and the view is still shown.
-The budget never stops or refuses a heist.
+`0` turns the budget or the floor off. With both off no limit is checked (the
+next start closes GC's open disk rows and cards) and the view is still shown;
+`"automatic"` still runs the housekeeping above, and `"proposed"` checks
+nothing. The budget never stops or refuses a heist.
 
 ## Endpoints
 
@@ -1630,5 +1729,5 @@ rules); the row stays active. The handler's log line names `worktree_id`, `check
 # setup_timeout_ms = 120000
 # disk_budget_gb = 30              # 0 disables the budget (§8)
 # min_free_disk_gb = 10            # 0 disables the floor (§8)
-# reclaim_mode = "automatic"       # or "proposed": one FOR YOU card (§8)
+# reclaim_mode = "automatic"       # GC releases finished lanes itself; "proposed" opts that cleanup out (§8)
 ```

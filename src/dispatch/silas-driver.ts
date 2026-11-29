@@ -18,7 +18,8 @@ import type {
   RoundRecord,
 } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES, type DirectiveState } from '../ledger/directives.js';
-import { isJobTerminal, type TerminalJobStatus } from '../ledger/states.js';
+import { isJobTerminal, jobTerminalSince, type TerminalJobStatus } from '../ledger/states.js';
+import { isReportDeliverable } from '../ledger/obligations.js';
 import type { LogLevel } from '../logger.js';
 import { DECISION_SURFACE_SAME_BLOCKER, fileOfLocation, sameBlockerDecisionRequest } from '../decisions/questions.js';
 import type { DecisionService } from '../decisions/types.js';
@@ -42,7 +43,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  * alarm clock — never his hand:
  *
  * - It watches the ledger event bus (job delivered, minion error, round
- *   verdict) and wakes the silas slot on the events that matter.
+ *   verdict) and wakes the silas slot on the events that matter. The
+ *   delivery of a report-type job is not one of them (issue #643): it
+ *   ticks and runs the deterministic pass, and stops there.
  * - A config-driven periodic sweep computes a compact digest of actionable
  *   states (delivered without PR; PR awaiting an up-to-date review round;
  *   a NEEDS CHANGES verdict awaiting follow-through, with same-blocker
@@ -547,7 +550,9 @@ export interface ConflictingPrRow {
  * `silas.lane-released` on the job. Fenced while non-terminal child
  * workers exist (the release would refuse, issue #161) — the fence mirrors
  * the endpoint's own durable-record check, and uncertain ledger state
- * fails closed to no row. */
+ * fails closed to no row. Where GC's cleanup releases finished lanes itself
+ * the row waits for it ({@link ComputeDigestInput.releaseEligibleAfterMs}):
+ * it names what cleanup left. */
 export interface ReleaseEligibleRow {
   readonly jobId: string;
   readonly repo: string;
@@ -1007,6 +1012,21 @@ export interface ComputeDigestInput {
    * once per same-file/same-category pair whose fingerprints differ,
    * bounded by SAME_BLOCKER_PAIR_CAP per job. */
   readonly onSameBlockerPair?: (jobId: string, pair: SameBlockerPair) => void;
+  /** GC's cleanup gets the first go at a finished job's lane: set, the
+   * `releaseEligible` row offers one only once the job has been finished
+   * longer than this many ms (main.ts: `[worktrees] reclaim_mode =
+   * "automatic"`). Unset, at once. A job whose finish time cannot be read is
+   * offered at once either way. */
+  readonly releaseEligibleAfterMs?: number;
+}
+
+/** Whether a finished job's lane is still cleanup's: the bound is set and the
+ * job finished no longer ago than it. A finish time that cannot be read is
+ * nobody's wait: Silas sees the lane. */
+function stillCleanupsTurn(ledger: DigestLedger, job: JobRecord, boundMs: number | undefined, now: number): boolean {
+  if (boundMs === undefined) return false;
+  const since = jobTerminalSince(ledger, job);
+  return since !== null && now - since <= boundMs;
 }
 
 /** The head sha a delivery event recorded (`job.delivered.payload.sha`) —
@@ -1435,7 +1455,8 @@ function stallStillEligible(
  * operation owns the lane and never a Gru wake; and the releaseEligible
  * rows (issue #117, g21) — a terminal job still holding its own lane,
  * the sweep-ack rule's digest surface, fenced while non-terminal child
- * workers make the release refuse (issue #161).
+ * workers make the release refuse (issue #161), and held back while GC's
+ * cleanup has its turn at the lane ({@link ComputeDigestInput.releaseEligibleAfterMs}).
  */
 export async function computeSilasDigest(input: ComputeDigestInput): Promise<SilasOpsDigest> {
   const now = input.now ?? Date.now;
@@ -1508,6 +1529,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       );
       if (
         lane !== undefined &&
+        !stillCleanupsTurn(input.ledger, job, input.releaseEligibleAfterMs, now()) &&
         input.ledger.listChildWorkers({ jobId: job.id }).every((child) => child.resultState !== null)
       ) {
         digest.releaseEligible.push({ jobId: job.id, repo: job.repo, status: job.status, branch: lane.branch ?? null });
@@ -2379,6 +2401,8 @@ export interface SilasDriverOptions {
     Partial<Pick<LedgerApi, 'listEventsAfter'>>;
   readonly worktrees?: WorktreeListPort;
   readonly config: SilasConfig;
+  /** The wake digest's {@link ComputeDigestInput.releaseEligibleAfterMs}. */
+  readonly releaseEligibleAfterMs?: number;
   /** The ops surface Silas acts through: base URL + where the pairing token lives. */
   readonly ops: { readonly baseUrl: string; readonly configPath: string };
   readonly bus?: EventBus;
@@ -2455,7 +2479,13 @@ const SILAS_WAKE_EVENTS: readonly string[] = ['job.delivered', 'job.minion-error
  * verification traffic only when it is a failure or a capacity timeout. A
  * routine PASS must not mint an event wake (it would prompt on every green
  * run), but a failed completed run or a dropped queue waiter is exactly
- * the dependency transition the digest must reconsider.
+ * the dependency transition the digest must reconsider. This reads the
+ * event alone: a report-type job's `job.delivered` passes here for its
+ * tick and pass, and `trigger` stops it before the wake (issue #643).
+ * A correction the dispatch carried (`carried_by_dispatch`, issue #640) is
+ * material but owes no continuation, because the first prompt holds it. Its
+ * acceptance gets no tick, pass or wake: creating a corrected job triggers
+ * nothing, like creating any other.
  */
 export function silasWakeEvent(event: { readonly kind: string; readonly payload?: unknown }): boolean {
   if (SILAS_WAKE_EVENTS.includes(event.kind)) return true;
@@ -2463,8 +2493,9 @@ export function silasWakeEvent(event: { readonly kind: string; readonly payload?
   // Owner rule 4: an accepted MATERIAL amendment owes one continuation now,
   // not at the next sweep (administrative ones owe nothing).
   if (event.kind === 'job.amendment-accepted') {
-    return typeof event.payload === 'object' && event.payload !== null &&
-      (event.payload as Record<string, unknown>)['effect'] === 'material';
+    if (typeof event.payload !== 'object' || event.payload === null) return false;
+    const payload = event.payload as Record<string, unknown>;
+    return payload['effect'] === 'material' && payload['carried_by_dispatch'] !== true;
   }
   if (event.kind === 'verification.completed') {
     const payload =
@@ -2735,6 +2766,10 @@ export class SilasDriver {
    * stacking a second) before the serialized wake path — so routine
    * follow-through keeps advancing while a long model turn is open, and
    * the health projection can tell a busy turn from a stopped scheduler.
+   *
+   * A report-type job's delivery ends after the pass (issue #643): it
+   * neither wakes nor takes the queued slot. Its digest rows wait for the
+   * next sweep or for a wake with another cause.
    */
   async trigger(trigger: SilasTrigger): Promise<void> {
     if (this.disposed) return;
@@ -2751,6 +2786,10 @@ export class SilasDriver {
     // pending-duty reconciliation never waits for a model turn.
     await this.runDeterministicPass(trigger.kind, wakeInFlight);
     if (this.disposed) return;
+    if (this.isReportDelivery(trigger)) {
+      this.log('info', 'silas report delivery is for its commissioner — no wake', { job: trigger.jobId });
+      return;
+    }
     if (this.wakeInFlight !== null) {
       // A sweep never displaces a queued EVENT trigger (issue #217): the
       // event is context Silas must see, and a sweep that then finds an
@@ -2773,6 +2812,25 @@ export class SilasDriver {
       if (queued !== null && !this.disposed) {
         void this.trigger(queued).catch(() => {});
       }
+    }
+  }
+
+  /** True for the delivery of a report-type job (review, artifact or
+   * investigation; review and briefing-review lenses among them). A
+   * PR-owing job (`pr`, or a legacy null) is not one. A job the ledger
+   * cannot give answers false and is logged: fail toward waking. */
+  private isReportDelivery(trigger: SilasTrigger): boolean {
+    if (trigger.kind !== 'job.delivered') return false;
+    const unreadable = (error: string): false => {
+      this.log('error', 'silas could not read the delivered job — waking', { job: trigger.jobId ?? null, error });
+      return false;
+    };
+    try {
+      const job = trigger.jobId === undefined ? null : this.opts.ledger.getJob(trigger.jobId);
+      if (job === null) return unreadable('the event names no job on the ledger');
+      return job.deliverable !== null && isReportDeliverable(job.deliverable);
+    } catch (error) {
+      return unreadable(String(error).slice(0, 300));
     }
   }
 
@@ -2961,6 +3019,7 @@ export class SilasDriver {
         config: this.opts.config,
         trigger: trigger.kind,
         now: this.now,
+        ...(this.opts.releaseEligibleAfterMs !== undefined ? { releaseEligibleAfterMs: this.opts.releaseEligibleAfterMs } : {}),
         ...(this.opts.supervisionFor !== undefined ? { supervisionFor: this.opts.supervisionFor } : {}),
         ...(this.opts.decisions !== undefined
           ? { onSameBlockerPair: (jobId: string, pair: SameBlockerPair) => this.recordSameBlockerShadow(jobId, pair) }

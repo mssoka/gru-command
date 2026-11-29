@@ -29,6 +29,29 @@ describe('gru role definition', () => {
     expect(ROLE_DEFINITIONS.gru.systemPrompt).toBe(onDisk);
   });
 
+  it('the briefing canon makes universal criteria name their mechanism, and the acceptance lens can cite it (#639)', async () => {
+    const flat = (text: string): string => text.replace(/\s+/g, ' ');
+    const prompt = readFileSync(GRU_MD, 'utf-8');
+    const canon = flat(prompt.slice(prompt.indexOf('- **Writing briefings.**')));
+    expect(canon).toContain('- **A universal or absence-shaped criterion names its mechanism.**');
+    expect(canon).toContain('"every caller sees Y" cannot be checked against the one case in front of you');
+    expect(canon).toContain('one consumer of a stream, one authoritative copy of a fact with every other copy derived from it, one predicate deciding eligibility, every decider reading the same marker');
+    expect(canon).toContain('require a test that fails when that mechanism is removed.');
+    expect(canon).toContain('- **A test separates the right rule from the plausible wrong one.**');
+    expect(canon).toContain('Name the input that tells them apart');
+    expect(canon).toContain('- **A recurring finding is not routed as another instance.** When the same class of finding appears a second time');
+    expect(canon).toContain('turn the class into a deterministic check so it cannot come back a third time.');
+    expect(canon).toContain('cites the first two clauses as `mechanism-unnamed` and `wrong-rule-passes`');
+    // The clauses sit in the briefing-writing guidance, before the provenance rule.
+    expect(canon.indexOf('names its mechanism')).toBeLessThan(canon.indexOf('- **Provenance.**'));
+    const { loadBriefingReviewHelper } = await import('../src/briefing-review/helper.js');
+    const acceptance = flat(loadBriefingReviewHelper().lensSection('acceptance'));
+    expect(acceptance).toContain('`mechanism-unnamed`: a universal or absence-shaped criterion');
+    expect(acceptance).toContain('If the briefing names the seam or test that breaks when the rule is wrong, do not raise it');
+    expect(acceptance).toContain('`wrong-rule-passes`: a criterion whose check would still pass with an adjacent predicate or a stale copy of the fact.');
+    expect(acceptance).toContain('otherwise advisory; `why_it_blocks` names the adjacent predicate or the stale copy.');
+  });
+
   it('the persona carries the CEO-interface + plan-before-heist standing orders', () => {
     const prompt = ROLE_DEFINITIONS.gru.systemPrompt;
     expect(prompt).toContain('single chief agent');
@@ -79,9 +102,10 @@ describe('gru role definition', () => {
     expect(gru).toContain('holds only the step it gates');
     // Amendment 5 E1: the do-nothing guidance for Gru's own kind is honest.
     expect(gru).toContain('your kind can be withdrawn while undecided');
-    // Owner ruling j-1200: a round cap records a push-back, dispatches the
-    // last reviewed text and appends one material corrective amendment; it is
-    // never an owner escalation. Briefings are written to settle in one round.
+    // Owner ruling j-1200 as adjusted by #640: a round cap records a
+    // push-back and dispatches the last reviewed text WITH one correction; the
+    // amendment route is only for an admitted entry. It is never an owner
+    // escalation. Briefings are written to settle in one round.
     expect(gru).toContain('record a push-back on the last reviewed text');
     expect(gru).toContain('dispatch that exact text');
     expect(gru).toContain('POST /api/dispatch/amendment');
@@ -103,6 +127,12 @@ describe('gru role definition', () => {
       return raw.slice(start, end).replace(/\s+/gu, ' ');
     };
     const capBullet = bullet('**Round cap.**', '**Writing briefings.**');
+    expect(capBullet).toContain('dispatch that exact text WITH one correction that fixes that round\'s blocking findings');
+    expect(capBullet).toContain('the `correction` field of `POST /api/dispatch`');
+    expect(capBullet).toContain('`{ "body", "supersedes", "approval": { "by", "reference" } }` (`supersedes` is optional)');
+    expect(capBullet).toContain('For a pipeline entry, held or not, the order differs: attach the same correction first and record the push-back only after it');
+    expect(capBullet).toContain('Only when the entry was already admitted does the correction go as an ordinary material amendment after admission (`POST /api/dispatch/amendment`)');
+    expect(capBullet).not.toContain('immediately append');
     expect(capBullet).toContain('Never post an owner escalation for a round cap');
     expect(capBullet).not.toContain('escalate to the owner');
     const precedence = bullet('**Precedence.**', '**Three routing paths.**');
@@ -112,6 +142,18 @@ describe('gru role definition', () => {
     expect(routing).toContain('Lenses disagreeing with the briefing, or a briefing that keeps drawing findings, is not that case');
     const provenance = bullet('**Provenance.**', '## Onboarding heists');
     expect(provenance).toContain('a push-back dispatch omits the block');
+    // #641: where PRs run CI, the full-suite acceptance is CI on the delivered head, with no local full run on top.
+    const writing = bullet('**Writing briefings.**', '**Provenance.**');
+    expect(writing).toContain(
+      "Where the repository's PRs or MRs run CI, word the full-suite acceptance as CI green on the delivered head, " +
+        'and do not require a local full-suite run.',
+    );
+    expect(writing).toContain("Where they run none, ask for the repository's declared full verification scope.");
+    // The repository's opt-out: its declared full scope stays in the acceptance even where CI runs.
+    expect(writing).toContain(
+      'A repository whose `.gru-command/worktree.toml` sets `[gate] full = "local"` is the exception: ' +
+        'ask for its declared full verification scope even where CI runs.',
+    );
   });
 
   it('the chief owns a red default branch: fix heist from the current head, the repository hold is a restriction (#446)', () => {
@@ -182,8 +224,23 @@ describe('gru role definition', () => {
     expect(section).toContain('a deferral is never a failed attempt');
     expect(section).toContain('**On READY,** clear the hold when the review was its only condition');
     expect(section).toContain('When the hold also names an outside heist, keep it until that heist lands (see Dependencies)');
-    expect(section).toContain('**On CHANGES-NEEDED,** record a push-back, clear the hold, and append one corrective dispatch amendment as soon as the entry is admitted');
+    // The attach comes before the push-back, for every entry: a push-back can
+    // admit one that is not held (#640).
+    expect(section).toContain(
+      '**On CHANGES-NEEDED,** first attach the correction to the entry with ' +
+        '`POST /api/pipeline/entries/<id>/correction` `{ "body", "supersedes", "approval": { "by", "reference" }, "by": "gru" }` ' +
+        '(`supersedes` is optional), then record the push-back, and only then clear the hold.',
+    );
+    expect(section).toContain('Keep that order for every entry, held or not: a push-back can admit an entry that is not held at once, and an admitted entry refuses the attach');
+    expect(section).toContain(
+      'An entry dispatches with its `id`, repo, title and briefing, and the one other thing it can also carry is a `correction` ' +
+        'attached while it waits (On CHANGES-NEEDED): no other `POST /api/dispatch` field rides in it.',
+    );
+    expect(section).not.toContain('dispatches with only its');
     expect(section).toContain('That is the same practice as a direct dispatch at the review cap');
+    expect(section).toContain('Only when the entry was already admitted does the correction go as an ordinary amendment after admission');
+    expect(section).not.toContain('as soon as the entry is admitted');
+    expect(section).toContain("A briefing review's correction is not a change to the briefing (see On CHANGES-NEEDED)");
     expect(section).toContain("Do not cancel and re-enqueue to correct a briefing a review flagged: a cancelled entry keeps its id (a re-enqueue needs a fresh id and request id), and dependents' prerequisites are immutable");
     expect(section).toContain("If the review disagrees with the owner's intent, escalate it as `scope-design` and never release it");
     expect(section).toContain('**`/cancel` is only for an entry that is no longer owed.**');
@@ -223,6 +280,7 @@ describe('gru role definition', () => {
       'POST /api/pipeline/entries/<id>/hold',
       'POST /api/pipeline/entries/<id>/clear-hold',
       'POST /api/pipeline/entries/<id>/cancel',
+      'POST /api/pipeline/entries/<id>/correction',
     ]) {
       expect(endpoints, `docs/PIPELINE.md missing ${route}`).toContain(`| \`${route}\` |`);
     }
@@ -309,6 +367,32 @@ describe('gru role definition', () => {
     expect(gate).toContain('the pipeline has no `briefing_review` block to claim');
     expect(gate).toContain('It is not a failed attempt: `failure_count` does not move');
     expect(gate).toContain('`briefing.review-verdict` or `briefing.review-pushback` event schedules a pass');
+    // #640: the correction travels with the dispatch, in every document that
+    // states the practice.
+    expect(gate).toContain('on CHANGES-NEEDED attach the [correction](#correction) to the entry, then record the push-back, and then clear the hold');
+    expect(gate).toContain("the worker's first turn runs on the corrected contract");
+    expect(gate).toContain('Only when the entry was already admitted does the correction go as an ordinary amendment');
+    const correctionRoute = between('### Correction', '## States');
+    for (const phrase of [
+      '`409 pipeline_correction_conflict`', '`409 pipeline_correction_too_late`', 'use `POST /api/dispatch/amendment`',
+      '`400 correction_invalid`', '`404 not_found`',
+      'For every entry, held or not, attach the correction first, then record the push-back, and clear the hold last',
+    ]) {
+      expect(correctionRoute, `docs/PIPELINE.md correction section missing ${phrase}`).toContain(phrase);
+    }
+    expect(between('## Immutability and correction', '## Ledger events')).toContain("reaches the worker as the entry's [correction](#correction)");
+    expect(doc.slice(doc.indexOf('## Ledger events'))).toContain('`pipeline.correction-attached`');
+    const read = (name: string): string => readFileSync(join(REPO_ROOT, 'docs', name), 'utf-8').replace(/\s+/gu, ' ');
+    const reviewInputs = read('REVIEW-INPUTS.md');
+    expect(reviewInputs).toContain('**A delivery counts for a revision only when its turn was given that revision\'s text**');
+    expect(reviewInputs).toContain('**A dispatch may carry its correction (owner ruling 2026-11-29, #640).**');
+    expect(reviewInputs).toContain('Gru records a push-back on the last reviewed text and dispatches that exact text without the `briefing_review` block and WITH one correction');
+    expect(reviewInputs).toContain('Only when the entry was already admitted does Gru append it afterwards');
+    expect(read('BRIEFING-REVIEW.md')).toContain('dispatch that exact text without the `briefing_review` block and WITH one correction');
+    expect(read('BRIEFING-REVIEW.md')).not.toContain('immediately append');
+    expect(read('BRIEFING-REVIEW.md')).toContain('`POST /api/pipeline/entries/<id>/correction` **before the push-back is recorded**');
+    expect(reviewInputs).toContain('for a pipeline entry, held or not, a correction attached before the push-back is recorded');
+    expect(reviewInputs).not.toContain('the dispatch turn (always 0)');
     const flow = readFileSync(join(REPO_ROOT, 'docs', 'FLOW.md'), 'utf-8');
     const dispatchSection = flow.slice(flow.indexOf('## 2. Ops handoff (dispatch)'), flow.indexOf('## 3. Lifecycle on the board'));
     expect(dispatchSection).toContain('(./PIPELINE.md)');

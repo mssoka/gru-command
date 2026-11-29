@@ -45,16 +45,17 @@ import {
   type RoundVerdict,
 } from './states.js';
 import {
-  AMENDMENT_CONTRACT_MAX_BYTES,
   AMENDMENT_MAX_IDEMPOTENCY_KEY_CHARS,
   amendmentBodySha256,
   amendmentRequestSha256,
+  composeAmendment,
+  CorrectionRefusedError,
   deliveredWorkRevision,
   isAmendmentEffect,
   renderEffectiveContract,
   requiredWorkRevision,
-  validateAmendmentDraft,
   type AmendmentEffect,
+  type DispatchCorrection,
   type EffectiveContract,
   type JobAmendmentApproval,
   type JobAmendmentRecord,
@@ -139,9 +140,12 @@ import {
   isSafePipelineRecordId,
   parseExclusiveScopes,
   parsePipelineClaim,
+  parsePipelineCorrection,
   parsePipelinePrerequisites,
   pipelineOrder,
   PIPELINE_PRIORITY_DEFAULT,
+  samePipelineCorrection,
+  summarizePipelineCorrection,
   validateExclusiveScopes,
   validatePipelinePrerequisites,
   validatePipelinePriority,
@@ -1765,6 +1769,36 @@ export class LedgerApi {
     return this.unsettledVerificationRunIds(jobId, 1).length > 0;
   }
 
+  /** The runs {@link hasUnsettledVerificationRun} counts, with what was
+   * requested and whether it started (#637 fence inventory): oldest first. */
+  listUnsettledVerificationRuns(jobId: string): readonly {
+    readonly runId: string | null;
+    readonly scope: string | null;
+    readonly head: string | null;
+    readonly requestedAt: string | null;
+    readonly startedAt: string | null;
+  }[] {
+    return this.unsettledVerificationRunIds(jobId).map((runId) => {
+      const rows = this.db.prepare(`SELECT seq, kind, ts, payload FROM events WHERE job_id = ? AND kind IN ('verification.requested', 'verification.started')
+        AND json_extract(payload, '$.run_id') IS ? ORDER BY seq`).all(jobId, runId) as Row[];
+      const requested = rows.find((row) => row.kind === 'verification.requested');
+      const started = rows.find((row) => row.kind === 'verification.started');
+      const first = requested ?? started;
+      let payload: Record<string, unknown> = {};
+      try { payload = first === undefined ? {} : JSON.parse(String(first.payload)) as Record<string, unknown>; } catch { payload = {}; }
+      return {
+        order: first === undefined ? 0 : Number(first.seq),
+        run: {
+          runId,
+          scope: typeof payload['scope'] === 'string' ? payload['scope'] : null,
+          head: typeof payload['head'] === 'string' ? payload['head'] : typeof payload['sha'] === 'string' ? payload['sha'] : null,
+          requestedAt: requested === undefined ? null : String(requested.ts),
+          startedAt: started === undefined ? null : String(started.ts),
+        },
+      };
+    }).sort((left, right) => left.order - right.order).map(({ run }) => run);
+  }
+
   /** The run ids {@link hasUnsettledVerificationRun} counts (a run recorded
    * without an id is one `null` entry), at most `limit` of them. */
   private unsettledVerificationRunIds(jobId: string, limit = -1): readonly (string | null)[] {
@@ -2102,7 +2136,7 @@ export class LedgerApi {
         const jobRefusal = creationContinuationJobRefusal(job);
         if (jobRefusal !== null) return jobRefusal;
         if (!briefingMatches) return `job "${input.jobId}" has no unchanged original briefing`;
-        if (this.listJobAmendments(input.jobId).length > 0) return `job "${input.jobId}" has an amended contract outside initial-dispatch continuation`;
+        if (this.amendedAfterDispatch(input.jobId)) return `job "${input.jobId}" has an amended contract outside initial-dispatch continuation`;
         if (handoff === null || handoff.seq !== input.handoffSeq || input.handoffRepoPath === null || handoffPayload?.['repoPath'] !== input.handoffRepoPath) {
           return `job "${input.jobId}" has no unique matching original handoff`;
         }
@@ -2439,6 +2473,10 @@ export class LedgerApi {
      * the parent must exist, share the repo, and itself be top-level;
      * every refusal is a JobParentError. */
     parentJobId?: string | null;
+    /** A dispatch correction (#640): committed as the job's amendment #1 in
+     * the same transaction, so a job created by a corrected dispatch never
+     * exists without it. A refused correction creates no job. */
+    correction?: DispatchCorrection;
   }): JobRecord {
     if (input.id === '' || input.repo === '' || input.title === '') {
       throw new Error('job id, repo, and title must be non-empty');
@@ -2591,6 +2629,10 @@ export class LedgerApi {
           ...(parentJobId !== null ? { parent_job_id: parentJobId } : {}),
         },
       });
+      if (input.correction !== undefined) {
+        const amendment = this.composeDispatchCorrection(input.id, input.briefing ?? null, input.correction, ts);
+        this.insertAcceptedAmendment(amendment, [amendment], true);
+      }
       return this.getJob(input.id) as JobRecord;
     });
   }
@@ -2982,7 +3024,7 @@ export class LedgerApi {
   /** Producers the service can see running: open worker turns, in-flight
    * admissions, non-terminal tracked children, live review rounds and
    * unsettled verification runs. */
-  private liveProducerBlockers(jobId: string): readonly string[] {
+  liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
     const openTurns = this.listAgents().filter(
       (agent) => agent.jobId === jobId && (agent.state === 'spawning' || agent.state === 'streaming'),
@@ -3080,7 +3122,8 @@ export class LedgerApi {
     readonly expectedContractSha256: string;
     readonly idempotencyKey?: string | null;
     /** Required (owner rule 1, 2026-10-08): does the approved change need
-     * implementation (`material`) or not (`administrative`)? */
+     * implementation (`material`), only a record correction (`evidence`,
+     * #633), or nothing (`administrative`)? */
     readonly effect: AmendmentEffect;
   }): AddJobAmendmentResult {
     return this.transaction(() => {
@@ -3117,7 +3160,8 @@ export class LedgerApi {
         return this.rejectAmendment(
           input.jobId,
           'invalid',
-          'effect must be "material" (the change requires implementation) or "administrative" (no implementation)',
+          'effect must be "material" (the change requires implementation), "evidence" (it corrects only the record: ' +
+            'PR body, docs, diagnosis, cited names or counts) or "administrative" (no implementation)',
           input,
         );
       }
@@ -3157,100 +3201,135 @@ export class LedgerApi {
           { currentContractSha256: current.contractSha256, currentVersion: current.version },
         );
       }
-      const draftError = validateAmendmentDraft({
+      const composed = composeAmendment(briefing, existing, {
+        id: randomUUID(),
+        jobId: input.jobId,
         body: input.body,
         supersedes,
         approval: input.approval,
-        existingAmendmentIds: existing.map((amendment) => amendment.id),
-      });
-      if (draftError !== null) {
-        return this.rejectAmendment(input.jobId, 'invalid', draftError, input);
-      }
-      // An original:<anchor> supersession is a claim about the briefing: the
-      // anchor must actually occur there, or the recorded provenance is false.
-      const missingAnchor = supersedes.find(
-        (entry) => entry.startsWith('original:') && !briefing.includes(entry.slice('original:'.length)),
-      );
-      if (missingAnchor !== undefined) {
-        return this.rejectAmendment(
-          input.jobId,
-          'invalid',
-          `supersedes anchor "${missingAnchor.slice('original:'.length)}" does not occur in the original briefing`,
-          input,
-        );
-      }
-      const createdAt = nowIso();
-      const provisional: JobAmendmentRecord = {
-        id: randomUUID(),
-        jobId: input.jobId,
-        version: existing.length + 1,
-        body: input.body,
-        bodySha256: amendmentBodySha256(input.body),
-        supersedes: [...supersedes],
-        approval: { by: input.approval.by, reference: input.approval.reference },
         effect: input.effect,
-        previousContractSha256: current.contractSha256,
-        contractSha256: '',
         requestSha256: requestSha,
         idempotencyKey,
-        createdAt,
-      };
-      const rendered = renderEffectiveContract(briefing, [...existing, provisional]);
-      const contractSha256 = rendered.contractSha256;
-      if (Buffer.byteLength(rendered.text ?? '', 'utf8') > AMENDMENT_CONTRACT_MAX_BYTES) {
-        return this.rejectAmendment(
-          input.jobId,
-          'invalid',
-          `the rendered effective contract would exceed ${AMENDMENT_CONTRACT_MAX_BYTES} UTF-8 bytes`,
-          input,
-        );
-      }
-      const amendment: JobAmendmentRecord = { ...provisional, contractSha256 };
-      this.db
-        .prepare(
-          `INSERT INTO job_amendments (
-             id, job_id, version, body, body_sha256, supersedes,
-             approval_by, approval_reference, previous_contract_sha256,
-             contract_sha256, request_sha256, idempotency_key, created_at, effect
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          amendment.id,
-          amendment.jobId,
-          amendment.version,
-          amendment.body,
-          amendment.bodySha256,
-          JSON.stringify(amendment.supersedes),
-          amendment.approval.by,
-          amendment.approval.reference,
-          amendment.previousContractSha256,
-          amendment.contractSha256,
-          amendment.requestSha256,
-          amendment.idempotencyKey,
-          amendment.createdAt,
-          amendment.effect,
-        );
-      const revision = requiredWorkRevision([...existing, amendment]);
-      this.appendEvent({
-        kind: 'job.amendment-accepted',
-        jobId: input.jobId,
-        payload: {
-          amendment_id: amendment.id,
-          version: amendment.version,
-          body_sha256: amendment.bodySha256,
-          body_bytes: Buffer.byteLength(amendment.body, 'utf8'),
-          previous_contract_sha256: amendment.previousContractSha256,
-          contract_sha256: amendment.contractSha256,
-          supersedes: amendment.supersedes,
-          approval_by: amendment.approval.by,
-          approval_reference: amendment.approval.reference,
-          idempotency_key: amendment.idempotencyKey,
-          effect: amendment.effect,
-          required_work_revision: revision,
-        },
+        createdAt: nowIso(),
       });
-      return { status: 'accepted' as const, amendment, contract: rendered, idempotent: false };
+      if (!composed.ok) {
+        return this.rejectAmendment(input.jobId, 'invalid', composed.reason, input);
+      }
+      this.insertAcceptedAmendment(composed.amendment, [...existing, composed.amendment]);
+      return { status: 'accepted' as const, amendment: composed.amendment, contract: composed.contract, idempotent: false };
     });
+  }
+
+  /** Append one composed amendment and its acceptance audit, inside the
+   * caller's transaction. `carriedByDispatch` marks the correction committed
+   * with its job (#640). */
+  private insertAcceptedAmendment(
+    amendment: JobAmendmentRecord,
+    contractAmendments: readonly JobAmendmentRecord[],
+    carriedByDispatch = false,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO job_amendments (
+           id, job_id, version, body, body_sha256, supersedes,
+           approval_by, approval_reference, previous_contract_sha256,
+           contract_sha256, request_sha256, idempotency_key, created_at, effect
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        amendment.id,
+        amendment.jobId,
+        amendment.version,
+        amendment.body,
+        amendment.bodySha256,
+        JSON.stringify(amendment.supersedes),
+        amendment.approval.by,
+        amendment.approval.reference,
+        amendment.previousContractSha256,
+        amendment.contractSha256,
+        amendment.requestSha256,
+        amendment.idempotencyKey,
+        amendment.createdAt,
+        amendment.effect,
+      );
+    this.appendEvent({
+      kind: 'job.amendment-accepted',
+      jobId: amendment.jobId,
+      payload: {
+        amendment_id: amendment.id,
+        version: amendment.version,
+        body_sha256: amendment.bodySha256,
+        body_bytes: Buffer.byteLength(amendment.body, 'utf8'),
+        previous_contract_sha256: amendment.previousContractSha256,
+        contract_sha256: amendment.contractSha256,
+        supersedes: amendment.supersedes,
+        approval_by: amendment.approval.by,
+        approval_reference: amendment.approval.reference,
+        idempotency_key: amendment.idempotencyKey,
+        effect: amendment.effect,
+        required_work_revision: requiredWorkRevision(contractAmendments),
+        ...(carriedByDispatch ? { carried_by_dispatch: true } : {}),
+      },
+    });
+  }
+
+  /** A dispatch correction as the amendment #1 it would become (#640): the
+   * rules of `addJobAmendment` against this briefing. Throws the named
+   * refusal; records nothing. */
+  private composeDispatchCorrection(
+    jobId: string,
+    briefing: string | null,
+    correction: DispatchCorrection,
+    createdAt: string,
+  ): JobAmendmentRecord {
+    if (briefing === null || briefing.trim() === '') {
+      throw new CorrectionRefusedError('correction_invalid', 'correction refused: there is no recorded briefing to amend');
+    }
+    const supersedes = correction.supersedes ?? [];
+    const composed = composeAmendment(briefing, [], {
+      id: randomUUID(),
+      jobId,
+      body: correction.body,
+      supersedes,
+      approval: correction.approval,
+      effect: 'material',
+      requestSha256: amendmentRequestSha256({
+        body: correction.body,
+        supersedes,
+        approval: correction.approval,
+        expectedContractSha256: renderEffectiveContract(briefing, []).contractSha256,
+        effect: 'material',
+      }),
+      idempotencyKey: null,
+      createdAt,
+    });
+    if (!composed.ok) throw new CorrectionRefusedError('correction_invalid', `correction refused: ${composed.reason}`);
+    return composed.amendment;
+  }
+
+  /** Refuse, by name, a correction a job with this briefing could not accept
+   * — before any effect of the dispatch that would carry it. */
+  assertDispatchCorrection(briefing: string, correction: DispatchCorrection): void {
+    this.composeDispatchCorrection('dispatch-correction-check', briefing, correction, nowIso());
+  }
+
+  /** The amendments a job's dispatch carried (#640): committed in the job's
+   * creating transaction, so its first prompt holds them. */
+  dispatchCarriedAmendmentIds(jobId: string): ReadonlySet<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT json_extract(payload, '$.amendment_id') AS id FROM events
+          WHERE job_id = ? AND kind = 'job.amendment-accepted' AND json_extract(payload, '$.carried_by_dispatch') = 1`,
+      )
+      .all(jobId) as Row[];
+    return new Set(rows.map((row) => str(row.id)));
+  }
+
+  /** Whether the contract changed after the job's dispatch: an amendment
+   * its dispatch did not carry. */
+  amendedAfterDispatch(jobId: string): boolean {
+    const carried = this.dispatchCarriedAmendmentIds(jobId);
+    return this.listJobAmendments(jobId).some((amendment) => !carried.has(amendment.id));
   }
 
   private rejectAmendment(
@@ -9482,18 +9561,68 @@ export class LedgerApi {
     return { requestId, jobId: row.jobId, payloadHash: row.payloadHash, workRevision: row.workRevision, contractSha256: row.contractSha256, authorityEpoch: row.authorityEpoch };
   }
 
-  assertDirectiveAuthority(identity: DirectiveTurnIdentity): void {
+  /** What changed the job's directive authority after `identity` was
+   * accepted (#632): `none`; `amendments-only` when every control event
+   * after its epoch is an accepted amendment (no retirement, hold, status
+   * stop, owner decision or ruling); otherwise `changed`. */
+  directiveAuthorityDrift(identity: DirectiveTurnIdentity): 'none' | 'amendments-only' | 'changed' {
+    return this.directiveAuthorityView(identity).drift;
+  }
+
+  /** True when `identity`'s turn absorbs the amendments accepted since its
+   * epoch (#632). Every one must be purely additive: no `supersedes` entry
+   * (a retraction or replacement could leave the turn implementing work the
+   * contract no longer asks for, with nothing pending to correct it), and the
+   * first must amend exactly the contract the turn was accepted with (so no
+   * other contract change, such as a briefing rewrite, hides behind them).
+   * The turn must be running now: natively admitted and still held by this
+   * process's own `directive <request>` admission, so no other writer can
+   * have delivered since. A report lane never absorbs (its completion hands a
+   * report back at once). A turn that has not started, a crash continuation
+   * and a restart's reconcile of an earlier completion keep the strict rule. */
+  directiveAuthorityAbsorbed(identity: DirectiveTurnIdentity): boolean {
+    return this.directiveAuthorityView(identity).absorbable;
+  }
+
+  private directiveAuthorityView(identity: DirectiveTurnIdentity): { readonly drift: 'none' | 'amendments-only' | 'changed'; readonly absorbable: boolean } {
+    if (this.directiveRecoveryEpoch(identity.jobId) === identity.authorityEpoch) return { drift: 'none', absorbable: false };
+    const changes = this.db.prepare(`SELECT kind, payload FROM events WHERE job_id = ? AND seq > ? AND (${DIRECTIVE_CONTROL_SQL}) ORDER BY seq`)
+      .all(identity.jobId, identity.authorityEpoch) as Row[];
+    if (changes.length === 0 || changes.some((event) => event.kind !== 'job.amendment-accepted')) return { drift: 'changed', absorbable: false };
+    const amendments = changes.map((event) => JSON.parse(str(event.payload)) as { supersedes?: unknown; previous_contract_sha256?: unknown });
+    const row = this.getDirective(identity.requestId);
+    const job = this.getJob(identity.jobId);
+    const absorbable = row !== null && row.state === 'admitted' && row.nativeBinding !== null &&
+      job !== null && (job.deliverable === null || !isReportDeliverable(job.deliverable)) &&
+      amendments[0]?.previous_contract_sha256 === identity.contractSha256 &&
+      amendments.every((amendment) => Array.isArray(amendment.supersedes) && amendment.supersedes.length === 0) &&
+      this.listJobAdmissions(identity.jobId).includes(`directive ${identity.requestId}`);
+    return { drift: 'amendments-only', absorbable };
+  }
+
+  /** `absorbAmendments` (#632): a running, natively admitted turn keeps its
+   * authority across purely additive accepted amendments (see
+   * directiveAuthorityAbsorbed), so an additional requirement never errors a
+   * healthy turn. It finishes the revision it was accepted at and its
+   * delivery carries that revision, so a material amendment stays pending and
+   * reaches the lane by the one revision continuation. Every other case, and
+   * every caller that does not opt in, keeps the strict rule: an amendment
+   * refuses a turn that would deliver a superseded revision. */
+  assertDirectiveAuthority(identity: DirectiveTurnIdentity, options: { readonly absorbAmendments?: boolean } = {}): void {
     validateDirectiveIdentity(identity);
     this.assertNoPendingCloseout(identity.requestId);
     const row = this.getDirective(identity.requestId);
     const job = this.getJob(identity.jobId);
+    const view = this.directiveAuthorityView(identity);
+    const drift = view.drift;
+    const absorbed = options.absorbAmendments === true && view.absorbable;
     if (row === null || !isDeepStrictEqual(this.directiveTurnIdentity(row.requestId), identity) || isDirectiveTerminal(row.state) ||
         job === null || isJobTerminal(job.status) || job.status === 'parked' ||
-        this.hasOpenDirectiveRecoveryHold(identity.jobId) || this.directiveRecoveryEpoch(identity.jobId) !== identity.authorityEpoch) {
+        this.hasOpenDirectiveRecoveryHold(identity.jobId) || (drift !== 'none' && !absorbed)) {
       throw new DirectiveCheckpointError('directive authority is terminal, held or superseded — no work may proceed');
     }
-    if (requiredWorkRevision(this.listJobAmendments(identity.jobId)) !== identity.workRevision ||
-        (this.effectiveContract(identity.jobId)?.contractSha256 ?? createHash('sha256').update('').digest('hex')) !== identity.contractSha256) {
+    if (!absorbed && (requiredWorkRevision(this.listJobAmendments(identity.jobId)) !== identity.workRevision ||
+        (this.effectiveContract(identity.jobId)?.contractSha256 ?? createHash('sha256').update('').digest('hex')) !== identity.contractSha256)) {
       throw new DirectiveCheckpointError('accepted directive revision/contract is superseded — original continuation is forbidden');
     }
     if (row.nativeTarget !== null && !this.listImplementerMinions(identity.jobId).some((agent) =>
@@ -9608,8 +9737,10 @@ export class LedgerApi {
     });
   }
 
+  /** Completion bookkeeping of an admitted turn: amendments accepted during
+   * the turn do not refuse it (#632; see assertDirectiveAuthority). */
   appendCustomEventIfCurrentDirective(fields: { readonly kind: string; readonly jobId: string; readonly payload: unknown }, identity: DirectiveTurnIdentity): EventRecord {
-    return this.transaction(() => { this.assertDirectiveAuthority(identity); return this.appendEvent(fields); });
+    return this.transaction(() => { this.assertDirectiveAuthority(identity, { absorbAmendments: true }); return this.appendEvent(fields); });
   }
 
   startDirectiveProducer(identity: DirectiveTurnIdentity, producer: DirectiveProducer): number {
@@ -10633,7 +10764,9 @@ export class LedgerApi {
    * is established here, never by the publisher's positive flag. */
   private nativeCandidateRefusal(row: DirectiveRequestRecord, payload: Record<string, unknown>): string | null {
     try {
-      this.assertDirectiveAuthority(this.directiveTurnIdentity(row.requestId));
+      // An admitted turn's own completion: amendments it absorbed (#632) do
+      // not refuse its candidacy; its delivery carries the revision it ran.
+      this.assertDirectiveAuthority(this.directiveTurnIdentity(row.requestId), { absorbAmendments: true });
       if (payload['historical_bookkeeping_only'] === true) return 'publisher retained historical-only bookkeeping';
       const binding = row.nativeBinding!;
       const header = readDirectiveSessionHeader(binding.sessionFile);
@@ -12746,6 +12879,59 @@ export class LedgerApi {
     });
   }
 
+  /** Attach the dispatch correction an entry's admission will carry (#640):
+   * set once, only while the entry is waiting or ready, and only when the
+   * job it becomes could accept it, so admission can never refuse it. The
+   * accepted briefing is not edited. An identical replay changes nothing. */
+  attachPipelineCorrection(input: { id: string; correction: DispatchCorrection; by?: string | null }): PipelineEntryRecord {
+    return this.transaction(() => {
+      const row = this.getPipelineEntry(input.id);
+      if (row === null) throw new RecordNotFound(`pipeline entry "${input.id}" not found`);
+      const replay = row.correction !== null && samePipelineCorrection(row.correction, input.correction);
+      if (row.state !== 'waiting' && row.state !== 'ready') {
+        throw new CorrectionRefusedError(
+          'pipeline_correction_too_late',
+          `pipeline entry "${input.id}" is ${row.state} — a correction can be attached only while it is waiting or ready; ` +
+            'after admission use POST /api/dispatch/amendment' +
+            (replay && (row.state === 'admitting' || row.state === 'admitted')
+              ? ' (this exact correction is already attached and travels with the dispatch: do not append it again)'
+              : ''),
+        );
+      }
+      if (row.correction !== null) {
+        if (replay) return row;
+        throw new CorrectionRefusedError(
+          'pipeline_correction_conflict',
+          `pipeline entry "${input.id}" already carries a different correction — a correction is set once`,
+        );
+      }
+      this.assertDispatchCorrection(row.briefing, input.correction);
+      const ts = nowIso();
+      const stored = {
+        body: input.correction.body,
+        supersedes: [...(input.correction.supersedes ?? [])],
+        approval: { by: input.correction.approval.by, reference: input.correction.approval.reference },
+        attached_at: ts,
+      };
+      this.db
+        .prepare('UPDATE pipeline_entries SET correction = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(stored), ts, input.id);
+      this.appendEvent({
+        kind: 'pipeline.correction-attached',
+        payload: {
+          entry_id: input.id,
+          body_sha256: amendmentBodySha256(stored.body),
+          body_bytes: Buffer.byteLength(stored.body, 'utf8'),
+          supersedes: stored.supersedes,
+          approval_by: stored.approval.by,
+          approval_reference: stored.approval.reference,
+          by: input.by ?? null,
+        },
+      });
+      return this.getPipelineEntry(input.id) as PipelineEntryRecord;
+    });
+  }
+
   /** Explicit owner hold: the entry stays waiting with the reason; no
    * reclaim path bypasses it (only `clearPipelineHold` leaves it, and
    * that is a deliberate supported mutation, never an inferred ACK). */
@@ -12857,6 +13043,7 @@ export class LedgerApi {
           enqueueSeq: entry.enqueueSeq,
           state: evaluation.state,
           reason: evaluation.reason,
+          correction: entry.correction === null ? null : summarizePipelineCorrection(entry.correction),
           queuedAt: entry.queuedAt,
         };
       })
@@ -12911,6 +13098,7 @@ export class LedgerApi {
       failureReason: nstr(row.failure_reason),
       failureCount: Number(row.failure_count),
       deferReason: nstr(row.defer_reason),
+      correction: parsePipelineCorrection(nstr(row.correction)),
       reconcileNote: nstr(row.reconcile_note),
       queuedAt: str(row.queued_at),
       claimedAt: nstr(row.claimed_at),

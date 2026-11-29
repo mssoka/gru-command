@@ -140,7 +140,16 @@ disk_budget_gb = 30
 # Below this many GB free on the disk, new job and writer-child lanes wait
 # while GC frees space. 0 disables it.
 min_free_disk_gb = 10
-# "automatic" frees space on its own; "proposed" posts one FOR YOU card.
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a lane
+# cleanup has not released after 30 minutes. "proposed" opts cleanup out: it
+# frees nothing unasked (it posts one FOR YOU card), and the autopilot and
+# Silas are offered a finished lane at once (set sweep-ack = "off" under
+# [silas.autopilot.rules] to keep the autopilot from releasing it). With
+# [silas] sweep_interval_ms = 0, a lane cleanup could not release reaches them
+# at the next wake, which may be later than 30 minutes.
 reclaim_mode = "automatic"
 
 [dispatch]                        # dispatch flow (E8) — all optional
@@ -165,6 +174,10 @@ max_references = 3                # pointer lines injected into one briefing/dir
 # Silas closes the delivered→PR→review loop without a human ping and breaks
 # recurring blocker loops (directive → re-brief fresh minion → escalate).
 # No review-round cap: while blockers evolve, the loop continues.
+# Events wake him as they happen, with one exception: the delivery of a
+# report-type job (deliverable review, investigation or artifact) never does,
+# because the report is for whoever commissioned it. The next sweep, or a wake
+# with another cause, reads the digest.
 enabled = true                    # false hosts no silas slot and fires no wakes
 sweep_interval_ms = 300000        # periodic ops sweep; 0 disables (event wakes stay live)
 poll_interval_ms = 60000          # GitHub signal poll (POLL-ONLY): merged PRs, conflicts, CI
@@ -173,6 +186,19 @@ stall_threshold_ms = 1800000      # working lane with a silent minion for this l
 directive_at = 2                  # consecutive same-blocker rounds before a fix directive
 rebrief_at = 3                    # …before a re-brief to a fresh minion on the lane
 escalate_at = 4                   # …before escalation to the chief (always beats an endless loop)
+
+[silas.autopilot]                 # routine ops steps in code before Silas is woken: no model turn
+# On by default. An update never rewrites your config file: if yours says
+# enabled = false or default_mode = "dry-run", set the two lines below to opt in.
+enabled = true                    # false turns all of it off
+default_mode = "enforce"          # every rule without its own entry; "dry-run" records only, "off" nothing
+
+[silas.autopilot.rules]           # per rule: "off", "dry-run" or "enforce"
+# Off unless you turn it on, whatever default_mode says: it sends a repair
+# directive for every failed verification run, including runs that fail on
+# purpose, so it stays off until it can tell them apart.
+verification-repair = "off"
+# sweep-ack = "off"               # e.g. one opt-out
 
 [concurrency]
 max_workers = 4                 # service-wide resident workers, including idle sessions (<= 128)
@@ -246,7 +272,7 @@ enabled = true
 # {job_id, scope}; the scheduler owns ONE global test budget across lanes.
 # Declared commands live in the repo at .gru-command/worktree.toml ([verify]).
 max_concurrent = 1                # concurrent runs; further requests queue FIFO (except a long scope whose own cap is full)
-long_scopes = []                  # scope names that are LONG (e.g. ["full"]): at max_concurrent >= 2 one slot stays reserved for every other scope
+long_scopes = []                  # scope names that are LONG (e.g. ["full"]): at max_concurrent >= 2 one slot is kept for every other scope while one is queued, and lent to a long run when none is
 worker_budget = 0                 # total test workers across runs; 0 = auto (cores - 2)
 lock_wait_timeout_ms = 900000     # queued request: FLOOR of its wait (a longer run ahead waits longer)
 run_timeout_ms = 1800000          # per-run wall clock; expiry kills the process group

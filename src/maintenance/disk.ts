@@ -8,13 +8,13 @@ import { laneIsBusy } from '../dispatch/branch-idle.js';
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type EventRecord, type JobRecord, type LedgerApi, type NotificationRecord, type WorktreeRecord } from '../ledger/api.js';
 import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
-import { isJobTerminal } from '../ledger/states.js';
+import { isJobTerminal, jobTerminalSince } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { onboardingProbesDir } from '../onboarding/proof.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import type { JobWorkerTurns } from '../runtime/pacing.js';
-import { normalizedManifestPath, processListingAsync, type TreeProcess, type WorktreeManager } from '../worktrees/manager.js';
+import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
@@ -42,11 +42,13 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   created. Over it, in `automatic` mode, GC frees space losslessly, in
  *   order, until its usage is at most {@link BUDGET_LOW_WATER} of the
  *   budget and the disks are at or above the floor: it releases the lanes
- *   of jobs that ended at least {@link RELEASE_MIN_TERMINAL_MS} ago and
- *   have settled (the existing release, as `diskBudget`: it snapshots
+ *   of jobs that ended at least {@link RELEASE_MIN_TERMINAL_MS} ago, have
+ *   settled and have no review in use (the existing release, as
+ *   `diskBudget`: it snapshots
  *   their work, asks origin only before the removal and off the event loop,
- *   within the normal fetch bound, removes off the event loop, keeps the
- *   lane's branch for a later release, and refuses rather than pause on a
+ *   within the normal fetch bound, removes off the event loop, deletes the
+ *   lane's branch only where that fetch (or a local branch or tag) still
+ *   holds its commits, and refuses rather than pause on a
  *   live process, wait past the bound or trust a process listing that could
  *   not read working directories; at most {@link MAX_RELEASES_PER_PASS} a
  *   pass), deletes the review folders of
@@ -56,6 +58,19 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   first (2a's `slim()` with its checks). Each step is recorded
  *   (`disk.reclaim-step`; a skip once per kind of reason). The budget never
  *   stops or refuses a heist.
+ * - **Lane housekeeping** (owner ruling 2026-11-29): in `automatic` mode a
+ *   check that finds GC under its budget and no watched disk under the floor
+ *   releases the lanes of finished jobs all the same, so a finished job's
+ *   lane goes about {@link RELEASE_MIN_TERMINAL_MS} after the job ends: the
+ *   same release and checks, the longest finished first, at most
+ *   {@link MAX_RELEASES_PER_PASS} a pass (the rest follow soon), and no
+ *   other step, card, row or floor state. Cleanup goes first: every Silas
+ *   digest, the autopilot's too, offers such a lane only once its job has
+ *   been finished {@link SILAS_RELEASE_OFFER_AFTER_MS}, so the autopilot and
+ *   Silas get what cleanup could not release ({@link silasReleaseBound}). It
+ *   runs with the budget and the floor both off too (owner ruling
+ *   2026-11-29: `proposed` is its one off switch); those checks then do
+ *   nothing else, with no usage walk and no free-space read.
  * - **`proposed` mode** does none of that: one typed FOR YOU card
  *   ({@link DISK_RECLAIM_KIND}) lists each step and the space it frees,
  *   recorded first (`disk.reclaim-proposed`). Accept runs exactly those
@@ -105,6 +120,9 @@ export const BUDGET_LOW_WATER = 0.9;
 export const RELEASE_MIN_TERMINAL_MS = 10 * 60_000;
 /** Lane releases one pass runs at most: each makes synchronous git calls. */
 export const MAX_RELEASES_PER_PASS = 3;
+/** How long GC's cleanup has a finished job's lane to itself before the
+ * Silas digest offers it to Silas ({@link silasReleaseBound}). */
+export const SILAS_RELEASE_OFFER_AFTER_MS = 30 * 60_000;
 /** A lane whose release refused is asked again once its job has news, or this long after. */
 export const RELEASE_RETRY_MS = 60 * 60_000;
 /** The owner's Accept/Decline on freeing space (`reclaim_mode = "proposed"`). */
@@ -821,9 +839,10 @@ export interface DiskServiceOptions {
   readonly paths: DiskPaths;
   /** Seam: what a walk of a path finds (default {@link treeUsage}). */
   readonly usage?: (path: string) => Promise<WalkUsage>;
-  /** Seam: one process listing, answering for any lane (default `ps` and
-   * the working directories, off the event loop); read once per pass. */
-  readonly listProcesses?: () => Promise<(path: string) => readonly TreeProcess[]>;
+  /** Seam: one process listing, answering for any lane, and whether it read
+   * the processes' working directories (default `ps` and the working
+   * directories, off the event loop); read once per pass. */
+  readonly listProcesses?: () => Promise<ProcessListing>;
   readonly now?: () => number;
   readonly log?: Log;
   readonly setInterval?: typeof setInterval;
@@ -838,12 +857,19 @@ interface Proposal {
   readonly steps: readonly ReclaimStep[];
 }
 
+/** What a pass reads of one process listing. */
+type ProcessListing = Pick<ProcessTable, 'rootedIn' | 'cwdsListed'>;
+
+/** Why a lane is left for a later pass when the listing could not read the
+ * processes' working directories. */
+const CWDS_UNREAD = 'the processes\' working directories could not be read; trying again on a later pass';
+
 /** What one pass reads once and shares across its steps. */
 interface PassContext {
   /** The live lanes (active and paused), listed once. */
   readonly lanes: readonly WorktreeRecord[];
   /** The process listing, read at its first use. */
-  listing: Promise<{ readonly rootedIn: ((path: string) => readonly TreeProcess[]) | null; readonly error: string | null }> | null;
+  listing: Promise<{ readonly table: ProcessListing | null; readonly error: string | null }> | null;
   /** The finished jobs' review folders, listed at their first use. */
   reviews: readonly ExpirableReviews[] | null;
   /** Releases this pass ran (calls to `release`). */
@@ -856,10 +882,12 @@ interface PassContext {
  * open card does not cover the floor lanes wait at). */
 type NothingCause = 'exhausted' | 'accepted' | 'declined' | 'proposed-open';
 
-/** A skip's reason with its volatile details (pids, counts, sizes) left
- * out: a skip is recorded again only when this changes. */
+/** A skip's reason with its volatile details left out: the pids a
+ * live-process skip names, however many (with all that follows them, so a
+ * list cut short reads the same), and every other number (counts, sizes). A
+ * skip is recorded again only when this changes. */
 export function skipReasonKind(reason: string): string {
-  return reason.replace(/\d+(?:\.\d+)?/gu, '#');
+  return reason.replace(/\(pids [\s\S]*$/u, '(pids)').replace(/\d+(?:\.\d+)?/gu, '#');
 }
 
 export class DiskService {
@@ -908,8 +936,15 @@ export class DiskService {
     return this.opts.floor.floorBytes;
   }
 
-  private get enabled(): boolean {
+  /** Whether any limit is on: the budget or the floor. */
+  private get limited(): boolean {
     return this.budgetBytes > 0 || this.floorBytes > 0;
+  }
+
+  /** Whether checks run at all: to hold a limit, or, in `automatic` mode, to
+   * release finished jobs' lanes (with no limit on, that is all they do). */
+  private get enabled(): boolean {
+    return this.limited || this.opts.mode === 'automatic';
   }
 
   /** The budget's low-water mark: a reclaim for the budget stops at it. */
@@ -918,16 +953,18 @@ export class DiskService {
   }
 
   /** Check now, after each lane is created, on the owner's answers, and
-   * every five minutes. With the budget and the floor both off, nothing is
-   * checked; the view still is. Cards and rows a changed config leaves
-   * without a producer are closed first. */
+   * every five minutes. With the budget and the floor both off, `automatic`
+   * checks only release finished lanes and `proposed` checks nothing; the
+   * view is shown either way. Cards and rows a changed config leaves without
+   * a producer are closed first. */
   start(): void {
     if (this.unsubscribe !== null || this.stopped) return;
     this.settleConfigChange();
-    if (!this.enabled) {
-      this.log('info', 'the disk budget and floor are off ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0): nothing is checked; the view is still shown', {});
-      return;
+    if (!this.limited) {
+      const checks = this.enabled ? 'checks only release finished jobs\' lanes ([worktrees] reclaim_mode = "automatic")' : 'nothing is checked';
+      this.log('info', `the disk budget and floor are off ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0): ${checks}; the view is still shown`, {});
     }
+    if (!this.enabled) return;
     this.unsubscribe = this.opts.bus.subscribe((event) => {
       if (event.kind === 'worktree.created') {
         this.laneCreated();
@@ -1010,7 +1047,7 @@ export class DiskService {
    * the row saying it does not fit the disk. */
   private settleConfigChange(): void {
     try {
-      const why = !this.enabled
+      const why = !this.limited
         ? 'the disk budget and floor are off now ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0)'
         : this.opts.mode === 'automatic' ? '[worktrees] reclaim_mode is "automatic" now: GC frees space on its own' : null;
       if (why !== null) {
@@ -1019,7 +1056,7 @@ export class DiskService {
           else this.closeCard(card, `${why}; this card's answer is not carried out`);
         }
       }
-      if (!this.enabled) {
+      if (!this.limited) {
         for (const row of this.opts.ledger.listOpenNotificationsByKinds([DISK_FULL_KIND])) this.opts.ledger.resolveNotificationById(row.id, 'disk-checks-off');
       }
       if (this.floorBytes === 0) {
@@ -1267,6 +1304,11 @@ export class DiskService {
   private async pass(trigger: string): Promise<void> {
     const ctx = this.passContext();
     this.prune(ctx);
+    // No limit to hold, so nothing to measure: only `automatic` checks here.
+    if (!this.limited) {
+      await this.releaseFinishedLanes(null, trigger, ctx);
+      return;
+    }
     // An Accept carried out is this pass's work: no new card until one
     // interval has passed (P2).
     if (this.opts.mode === 'proposed' && await this.followCards(ctx)) return;
@@ -1293,6 +1335,7 @@ export class DiskService {
     const over = usage !== null && this.budgetBytes > 0 && usage.totalBytes > this.budgetBytes;
     if (!over && !under) {
       this.conditionCleared();
+      if (this.opts.mode === 'automatic') await this.releaseFinishedLanes(usage?.totalBytes ?? null, trigger, ctx);
       return;
     }
     if (this.opts.mode === 'proposed') {
@@ -1323,6 +1366,40 @@ export class DiskService {
       void this.check('more-releases');
     }, DISK_FOLLOW_UP_MS);
     this.followUp.unref?.();
+  }
+
+  /** Lane housekeeping, with no pressure on the budget or the floor: release
+   * the lanes of finished jobs, the longest finished first, by the same step
+   * and its checks as a reclaim ({@link runStep}), at most
+   * {@link MAX_RELEASES_PER_PASS} a pass; while more can be released, the
+   * next pass comes soon. It sizes only the lanes it releases, runs no other
+   * step, and leaves the budget and floor state alone. */
+  private async releaseFinishedLanes(usageBytes: number | null, trigger: string, ctx: PassContext): Promise<void> {
+    const named = `housekeeping:${trigger}`;
+    const outcomes: StepOutcome[] = [];
+    let recorded = 0;
+    for (const lane of this.longestFinishedFirst(ctx)) {
+      if (this.stopped) break;
+      if (this.refusedLately(lane) !== null) continue;
+      if (ctx.releases >= MAX_RELEASES_PER_PASS) {
+        // Only a lane that could be released now is worth a follow-up.
+        if ((this.whyNotReleasable(lane) ?? await this.whyProcesses(lane, ctx)) === null) ctx.deferred += 1;
+        continue;
+      }
+      const outcome = await this.runStep(this.releaseStep(lane, null), ctx);
+      // A step the stop cut short is not a skip worth recording.
+      if (this.stopped && outcome.outcome === 'skipped') break;
+      outcomes.push(outcome);
+      if (this.recordStep(outcome, named)) recorded += 1;
+      this.opts.floor.recheck();
+    }
+    const freedBytes = outcomes.reduce((sum, outcome) => sum + outcome.freedBytes, 0);
+    if (freedBytes > 0) this.cache = null;
+    if (recorded > 0) {
+      const skipped = outcomes.filter((outcome) => outcome.outcome === 'skipped').length;
+      this.recordPass(named, { usageBytes, freedBytes, satisfied: true, steps: outcomes.length, skipped, deferred: ctx.deferred });
+    }
+    if (ctx.deferred > 0) this.followUpSoon();
   }
 
   /** Whether usage is at or under `budgetTarget` (null: the budget is not
@@ -1369,11 +1446,10 @@ export class DiskService {
           continue;
         }
       }
-      const jobId = this.jobOf(lane)!;
       const bytes = await this.laneBytes(lane);
       estimated += bytes;
       releases += 1;
-      steps.push({ step: 'release', lane: lane.id, jobId, bytes: opts.estimate ? bytes : null, detail: `Release lane ${lane.id} (${lane.kind} lane of job ${jobId}, ${this.jobStatus(jobId)}, in ${lane.repoName})` });
+      steps.push(this.releaseStep(lane, opts.estimate ? bytes : null));
     }
     for (const found of this.reviewsOf(ctx)) {
       if (enough()) break;
@@ -1442,24 +1518,28 @@ export class DiskService {
     }
     const satisfied = await this.satisfied(usageBytes === null ? null : usageBytes - freed, budgetTarget);
     if (freed > 0) this.cache = null;
-    if (recorded > 0) {
-      const free = (this.lastReads ?? []).flatMap((read) => (read.space === null ? [] : [read.space.freeBytes]));
-      this.appendEvent(DISK_EVENTS.pass, null, {
-        trigger,
-        mode: this.opts.mode,
-        usage_bytes: usageBytes,
-        freed_bytes: freed,
-        budget_bytes: this.budgetBytes,
-        floor_bytes: this.floorBytes,
-        free_bytes: free.length === 0 ? null : Math.min(...free),
-        satisfied,
-        steps: ran,
-        skipped: skipped.length,
-        deferred: ctx.deferred,
-      });
-      this.log('info', 'disk reclaim pass', { trigger, freed_bytes: freed, steps: ran, skipped: skipped.length, deferred: ctx.deferred, satisfied });
-    }
+    if (recorded > 0) this.recordPass(trigger, { usageBytes, freedBytes: freed, satisfied, steps: ran, skipped: skipped.length, deferred: ctx.deferred });
     return { freedBytes: freed, satisfied, skipped };
+  }
+
+  /** The `disk.reclaim-pass` record of a pass that recorded a step. */
+  private recordPass(trigger: string, pass: { readonly usageBytes: number | null; readonly freedBytes: number; readonly satisfied: boolean; readonly steps: number; readonly skipped: number; readonly deferred: number }): void {
+    const { usageBytes, freedBytes, satisfied, steps, skipped, deferred } = pass;
+    const free = (this.lastReads ?? []).flatMap((read) => (read.space === null ? [] : [read.space.freeBytes]));
+    this.appendEvent(DISK_EVENTS.pass, null, {
+      trigger,
+      mode: this.opts.mode,
+      usage_bytes: usageBytes,
+      freed_bytes: freedBytes,
+      budget_bytes: this.budgetBytes,
+      floor_bytes: this.floorBytes,
+      free_bytes: free.length === 0 ? null : Math.min(...free),
+      satisfied,
+      steps,
+      skipped,
+      deferred,
+    });
+    this.log('info', 'disk reclaim pass', { trigger, freed_bytes: freedBytes, steps, skipped, deferred, satisfied });
   }
 
   /** Record a step: every one done, and a skip once per kind of reason
@@ -1507,12 +1587,19 @@ export class DiskService {
         if (why !== null) return skip(why);
         const before = await this.laneBytes(lane);
         if (this.stopped) return skip('the service is stopping');
+        // Sizing the lane takes time: the ledger guards are asked again, of a
+        // fresh row, right before the release.
+        const sized = this.opts.ledger.getWorktree(step.lane);
+        if (sized === null || sized.status === 'swept') return skip('the lane is gone');
+        const since = this.whyNotReleasable(sized);
+        if (since !== null) return skip(since);
         ctx.releases += 1;
         // Unattended, as the autopilot's release: fresh containment proven
         // first, off the event loop (origin not answering within the fetch
         // bound refuses it), the lane's work snapshotted before its removal,
         // which runs off the event loop, nothing asked of origin after it
-        // (the branch is kept), and a process that appeared since the
+        // (the branch goes only where that fetch, or a local branch or tag,
+        // holds its commits), and a process that appeared since the
         // listing, or a listing that could not read working directories,
         // refuses it (no pause, no card, nothing killed).
         let result: Awaited<ReturnType<WorktreeManager['release']>>;
@@ -1586,6 +1673,21 @@ export class DiskService {
     return cached?.bytes ?? (await this.usage(lane.path)).bytes;
   }
 
+  /** Live lanes of finished jobs, the longest finished first; one whose
+   * finish time cannot be read comes last (its release is skipped). */
+  private longestFinishedFirst(ctx: PassContext): readonly WorktreeRecord[] {
+    return this.terminalLanes(ctx)
+      .map((lane) => ({ lane, since: this.terminalSince(this.opts.ledger.getJob(this.jobOf(lane)!)!) ?? Number.MAX_SAFE_INTEGER }))
+      .sort((a, b) => a.since - b.since || a.lane.id.localeCompare(b.lane.id))
+      .map((entry) => entry.lane);
+  }
+
+  /** The release of a finished job's lane, as a plan lists it. */
+  private releaseStep(lane: WorktreeRecord, bytes: number | null): ReclaimStep {
+    const jobId = this.jobOf(lane)!;
+    return { step: 'release', lane: lane.id, jobId, bytes, detail: `Release lane ${lane.id} (${lane.kind} lane of job ${jobId}, ${this.jobStatus(jobId)}, in ${lane.repoName})` };
+  }
+
   /** Live lanes of finished jobs, largest first. */
   private terminalLanes(ctx: PassContext): readonly WorktreeRecord[] {
     const sizes = new Map(this.cache?.usage.lanes.map((lane) => [lane.id, lane.bytes]) ?? []);
@@ -1601,11 +1703,7 @@ export class DiskService {
   /** When the job's newest status change made it terminal, or null when
    * it is open or the time cannot be read. */
   private terminalSince(job: JobRecord): number | null {
-    if (!isJobTerminal(job.status)) return null;
-    const event = this.opts.ledger.listJobEventsByKinds(job.id, ['job.status'], { limit: 1 })[0];
-    if (event === undefined || (event.payload as { readonly to?: unknown } | null)?.to !== job.status) return null;
-    const at = Date.parse(event.ts);
-    return Number.isNaN(at) ? null : at;
+    return jobTerminalSince(this.opts.ledger, job);
   }
 
   /** Why GC will not release a finished job's lane now, or null: it is
@@ -1621,8 +1719,8 @@ export class DiskService {
     if (this.now() - since < RELEASE_MIN_TERMINAL_MS) return `the job ended less than ${String(RELEASE_MIN_TERMINAL_MS / 60_000)} minutes ago`;
     const outstanding = this.opts.ledger.listChildWorkers({ jobId }).filter((child) => child.resultState === null).length;
     if (outstanding > 0) return `the job has ${String(outstanding)} child worker(s) that have not finished`;
-    const rounds = this.opts.ledger.listRounds(jobId).filter((round) => round.status === 'pending' || round.status === 'live');
-    if (rounds.length > 0) return `the job has ${String(rounds.length)} review round(s) pending or live`;
+    const reviews = this.whyReviewsBusy(jobId);
+    if (reviews !== null) return reviews;
     if (this.opts.ledger.hasUnsettledVerificationRun(jobId)) return 'a verification run of the job has not settled';
     const covering = this.opts.ledger.coveringDecision({ subject: `job:${jobId}`, signal: 'sweep-ack', basis: `status:${job.status}` });
     if (covering !== null) return `an active decision (${covering.id}) holds the job's lane release`;
@@ -1658,28 +1756,34 @@ export class DiskService {
     return ctx.reviews;
   }
 
-  /** Why a finished job's review folders are not deleted now, or null: a
-   * review round of it still pending or live (R2), or a Perkins review that
-   * owns the job (a fallback gate running, a setup in progress, a superseded
-   * round not proven stopped). */
+  /** Why a finished job's reviews are still in use, or null: a review round
+   * of it still pending or live (R2), or a Perkins review that owns the job
+   * (a fallback gate running, a setup in progress, a superseded round not
+   * proven stopped). Meanwhile GC deletes none of its review folders and
+   * releases none of its lanes: a fallback gate works in the job's own. */
   private whyReviewsBusy(jobId: string): string | null {
     const rounds = this.opts.ledger.listRounds(jobId).filter((round) => round.status === 'pending' || round.status === 'live');
     if (rounds.length > 0) return `the job has ${String(rounds.length)} review round(s) pending or live`;
     return this.opts.expiry.reviewsInUse(jobId);
   }
 
-  /** Processes rooted in the lane, by the pass's one listing (nothing is
-   * ever killed), or null. */
+  /** Why the lane's processes keep GC from it, by the pass's one listing
+   * (nothing is ever killed), or null: one is rooted in it, or the listing
+   * could not tell. A listing without working directories misses a process
+   * tied to the lane by its own alone, and the release refuses one only after
+   * copying the lane's untracked files: GC does not ask it, and holds nothing
+   * against the lane. */
   private async whyProcesses(lane: WorktreeRecord, ctx: PassContext): Promise<string | null> {
-    ctx.listing ??= (this.opts.listProcesses ?? (() => processListingAsync({
-      onCwdError: (error) => this.log('warn', 'process working directories could not be listed; argv matches still count', { error: oneLine(error) }),
+    ctx.listing ??= (this.opts.listProcesses ?? (() => processTableAsync({
+      onCwdError: (error) => this.log('warn', 'process working directories could not be listed', { error: oneLine(error) }),
     })))().then(
-      (rootedIn) => ({ rootedIn, error: null }),
-      (error: unknown) => ({ rootedIn: null, error: oneLine(error) }),
+      (table) => ({ table, error: null }),
+      (error: unknown) => ({ table: null, error: oneLine(error) }),
     );
     const listing = await ctx.listing;
-    if (listing.rootedIn === null) return `the processes rooted in the lane could not be listed: ${listing.error ?? 'unknown'}`;
-    const rooted = listing.rootedIn(lane.path);
+    if (listing.table === null) return `the processes rooted in the lane could not be listed: ${listing.error ?? 'unknown'}`;
+    if (!listing.table.cwdsListed) return CWDS_UNREAD;
+    const rooted = listing.table.rootedIn(lane.path);
     return rooted.length === 0 ? null : `${String(rooted.length)} process(es) rooted in the lane (pids ${rooted.map((proc) => proc.pid).join(', ')})`;
   }
 
@@ -2163,6 +2267,17 @@ export function diskServiceFor(config: DiskConfig, deps: Omit<DiskServiceOptions
     mode: config.worktrees.reclaimMode,
     paths: diskPaths(config),
   });
+}
+
+/** What main.ts gives every Silas digest, the autopilot's too, so GC's
+ * cleanup gets the first go at a finished lane: where cleanup releases
+ * finished lanes itself (`automatic`, whatever the disk limits), a digest
+ * offers one only once its job has been finished
+ * {@link SILAS_RELEASE_OFFER_AFTER_MS}. In `proposed` mode cleanup releases
+ * nothing, so nothing is held back: the autopilot and Silas are offered a
+ * finished lane at once. */
+export function silasReleaseBound(worktrees: Pick<WorktreesConfig, 'reclaimMode'>): { readonly releaseEligibleAfterMs?: number } {
+  return worktrees.reclaimMode === 'automatic' ? { releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS } : {};
 }
 
 // ------------------------------------------------------------------

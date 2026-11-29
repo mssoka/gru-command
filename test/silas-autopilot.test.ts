@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,10 +14,18 @@ import {
   type AutopilotLedger,
   type SilasAutopilotOps,
 } from '../src/dispatch/silas-autopilot.js';
+import { DEFAULT_SILAS_AUTOPILOT_CONFIG, DEFAULT_SILAS_CONFIG, loadConfig } from '../src/config.js';
+import { EventBus } from '../src/events/bus.js';
+import { RELEASE_RETRY_MS } from '../src/maintenance/disk.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { WorktreeManager, type TreeProcess } from '../src/worktrees/manager.js';
+import { STOP_AND_SWEEP_OPTION, SWEEP_PAUSED_KIND_PREFIX } from '../src/worktrees/sweep-card.js';
+import { postSweepPausedCard } from '../src/worktrees/sweep-decisions.js';
 import { BranchBusyError } from '../src/dispatch/branch-idle.js';
 import { createSilasAutopilotOps, type SilasAutopilotOpsDeps } from '../src/dispatch/silas-autopilot-ops.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
-import { ReviewInProgressError, WaveRunner } from '../src/dispatch/perkins.js';
+import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, WaveRunner } from '../src/dispatch/perkins.js';
+import { preflightFailure } from '../src/dispatch/review-path.js';
 import { SILAS_AUTOPILOT_RULE_IDS } from '../src/dispatch/silas-rules.js';
 import type { AgentSpawner } from '../src/dispatch/service.js';
 import { SilasDriver } from '../src/dispatch/silas-driver.js';
@@ -28,7 +36,7 @@ import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
 import { nativeSeams } from './helpers/silas-native-seams.js';
-import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import type { SilasAutopilotConfig } from '../src/config.js';
 import {
   computeSilasDigest,
@@ -83,7 +91,7 @@ interface FakeLedgerState {
   heldDecisions: { id: string; subject: string; signal: string; basis: string | null }[];
   /** Durable FAILED directive requests, with their stored payload JSON
    * (issue #243 R2-H6: the conflict cutoff reads these, not sent receipts). */
-  failedDirectives: { jobId: string; requestId: string; payload: string; abandonedAt?: string }[];
+  failedDirectives: { jobId: string; requestId: string; payload: string; abandonedAt?: string; updatedAt?: string }[];
 }
 
 class FakeLedger {
@@ -180,7 +188,8 @@ class FakeLedger {
         .filter((record) => record.jobId === input.jobId)
         .sort((left, right) => left.requestId.localeCompare(right.requestId))
         .filter((record) => input.cursor === undefined || record.requestId > input.cursor)
-        .map((record) => ({ jobId: record.jobId, requestId: record.requestId, payload: record.payload, abandonedAt: record.abandonedAt ?? null }));
+        .map((record) => ({ jobId: record.jobId, requestId: record.requestId, payload: record.payload, abandonedAt: record.abandonedAt ?? null,
+          updatedAt: record.updatedAt ?? new Date(0).toISOString() }));
       const limit = input.limit ?? 200;
       return sorted.slice(0, limit);
     }
@@ -195,6 +204,11 @@ class FakeLedger {
 
   hasUnsettledVerificationRun(jobId: string): boolean {
     return this.state.unsettledVerificationJobs.includes(jobId);
+  }
+
+  /** No lane rows: a paused lane is driven on the real ledger. */
+  listWorktrees(): readonly never[] {
+    return [];
   }
 
   coveringDecision(opts: { subject: string; signal: string; basis: string }): { id: string } | null {
@@ -367,11 +381,14 @@ describe('autopilot mode resolution (kill switch + per-family modes)', () => {
     expect(autopilotRuleMode(enabled({ 'sweep-ack': 'off' }, 'enforce'), 'sweep-ack')).toBe('off');
   });
 
-  it('applies default_mode to every family when no rules are configured', () => {
-    for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
+  it('applies default_mode to the seven families without a built-in mode when no rules are configured', () => {
+    const followers = SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => ruleId !== 'verification-repair');
+    expect(followers).toHaveLength(7);
+    for (const ruleId of followers) {
       expect(autopilotRuleMode(enabled({}, 'enforce'), ruleId)).toBe('enforce');
       expect(autopilotRuleMode(enabled({}, 'off'), ruleId)).toBe('off');
     }
+    expect(autopilotRuleMode(enabled({}, 'enforce'), 'verification-repair')).toBe('off');
   });
 
   it('a disabled autopilot records nothing and calls nothing', async () => {
@@ -3586,4 +3603,634 @@ describe('enforce-mode writer admission gaps (PR349 independent review)', () => 
     await vi.waitFor(() => expect(ledger.listPendingDirectives({ jobId: job.id })[0]?.state).toBe('failed'));
     expect(ledger.listPendingDirectives({ jobId: job.id })[0]?.failReason).toMatch(/refused before any prompt.*verification/);
   });
+});
+
+// ------------------------------------------------------------------
+// sweep-ack never repeats a release it cannot finish (#643)
+// ------------------------------------------------------------------
+
+describe('sweep-ack leaves a release it cannot finish alone (#643)', () => {
+  /** An owner's own opt-in: the only way sweep-ack is enforced. */
+  const enforced = enabled({ 'sweep-ack': 'enforce' });
+  const passOnce = (hook: ReturnType<typeof createSilasAutopilotHook>) => hook({ trigger: 'sweep', wakeInFlight: false });
+  const leftAlone = { ok: true, autopilot: { decisions: 0, enforced: 0, refusals: 1, failures: 0 } };
+
+  /** A finished job's real lane with one untracked file and, while
+   * `live.on`, one process rooted in it that is not the lane's own; the
+   * paused-sweep card is wired as main.ts wires it. */
+  const pausableLane = async () => {
+    const repo = makeFixtureRepo('autopilot-paused');
+    repos.push(repo);
+    attachBareOrigin(repo);
+    repo.git(['push', '--quiet', 'origin', 'main']);
+    const root = mkdtempSync(join(tmpdir(), 'autopilot-paused-'));
+    dirs.push(root);
+    const bus = new EventBus({});
+    const ledger = new LedgerApi(new LedgerDb(join(root, 'data')).handle, { bus });
+    const notifications = new NotificationCenter({ ledger, bus });
+    const preserveRoot = join(root, 'preserves');
+    const live = { on: true };
+    const worktrees = new WorktreeManager({
+      ledger, root: join(root, 'lanes'), preserveRoot, setupTimeoutMs: 30_000, killGraceMs: 25,
+      enumerateProcesses: (lanePath): readonly TreeProcess[] =>
+        live.on ? [{ pid: 999_999, command: `node ${lanePath}/dev-server.js`, evidence: 'argv' }] : [],
+      onSweepPaused: ({ worktree, pauseId, details }) => {
+        postSweepPausedCard({ ledger, notifications }, { worktree, pauseId, details });
+      },
+    });
+    ledger.addJob({ id: 'job-paused', repo: 'autopilot-paused', title: 't', briefing: 'b', deliverable: 'review' });
+    ledger.setJobStatus('job-paused', 'working');
+    const lane = await worktrees.createJobWorktree({ repoPath: repo.path, jobId: 'job-paused' });
+    writeFileSync(join(lane.path, 'notes.md'), 'an untracked deliverable\n');
+    ledger.setJobStatus('job-paused', 'done');
+    const real = createSilasAutopilotOps({
+      ...nativeSeams, ledger, worktrees, wave: waveStub(), registry: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
+    });
+    const asked: string[] = [];
+    const ops: SilasAutopilotOps = {
+      ...real,
+      releaseLane: async (input) => {
+        asked.push(input.jobId);
+        await real.releaseLane(input);
+      },
+    };
+    const clock = { now: 1_750_000_000_000 };
+    /** One service lifetime's hook: a second one is a restart. */
+    const service = () => createSilasAutopilotHook({
+      ledger, config: enforced, ops, now: () => clock.now,
+      digest: (trigger) => computeSilasDigest({
+        ledger, worktrees, blockersForRound: consolidatedBlockersFor(ledger), config: DEFAULT_SILAS_CONFIG, trigger,
+      }),
+    });
+    const count = (kind: string) => ledger.listEvents({ limit: 500 }).filter((event) => event.kind === kind).length;
+    const cards = () => ledger.listNotifications({ limit: 100 }).filter((row) => row.kind.startsWith(SWEEP_PAUSED_KIND_PREFIX));
+    return { ledger, worktrees, lane, preserveRoot, live, asked, clock, service, count, cards };
+  };
+
+  it('a paused release is asked once: one pause, one preserve copy and one card across three passes', async () => {
+    const rig = await pausableLane();
+    const hook = rig.service();
+    expect(await passOnce(hook)).toMatchObject({ ok: false, autopilot: { failures: 1 } });
+    expect(rig.worktrees.getWorktree(rig.lane.id)?.status).toBe('paused');
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    const once = (): void => {
+      expect(rig.count('worktree.paused')).toBe(1);
+      expect(rig.count('worktree.preserved')).toBe(1);
+      expect(existsSync(join(rig.preserveRoot, rig.lane.id))).toBe(true);
+      expect(readdirSync(join(rig.preserveRoot, rig.lane.id))).toHaveLength(1);
+      expect(rig.cards()).toHaveLength(1);
+    };
+    once();
+    // Past the failed-release wait, and in a restarted service: the pause
+    // itself still holds the lane.
+    rig.clock.now += 2 * RELEASE_RETRY_MS;
+    expect(await passOnce(hook)).toMatchObject(leftAlone);
+    expect(await passOnce(rig.service())).toMatchObject(leftAlone);
+    once();
+    expect(rig.asked).toHaveLength(1);
+  });
+
+  it('a release that threw is not asked again until its job has news or an hour passes, and fails one pass only', async () => {
+    const ledger = new FakeLedger().job('job-release', 'done');
+    let fails = true;
+    const { ops, calls } = fakeOps({
+      releaseLane: async () => {
+        if (fails) throw new Error('the lane has an unfinished merge');
+      },
+    });
+    let clock = 1_750_000_000_000;
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enforced, ops, now: () => clock,
+      digest: async () => digest({ releaseEligible: [releaseRow()] }),
+    });
+    /** One pass: whether it was reported failed, and the calls so far. */
+    const pass = async (): Promise<readonly [boolean, number]> => {
+      const result = await passOnce(hook) as { ok: boolean };
+      return [!result.ok, calls.length];
+    };
+    expect(await pass()).toEqual([true, 1]);
+    expect(await pass()).toEqual([false, 1]);
+    expect(await pass()).toEqual([false, 1]);
+    ledger.record('job-release', 'job.note', {});
+    expect(await pass()).toEqual([false, 1]);
+    ledger.record('job-release', 'job.delivered', {});
+    expect(await pass()).toEqual([true, 2]);
+    expect(await pass()).toEqual([false, 2]);
+    clock += RELEASE_RETRY_MS - 1;
+    expect(await pass()).toEqual([false, 2]);
+    clock += 1;
+    fails = false;
+    expect(await pass()).toEqual([false, 3]);
+    // A release that worked leaves nothing waiting.
+    expect(await pass()).toEqual([false, 4]);
+  });
+
+  it('a paused lane is planned again once the owner has answered its card, or once it is no longer paused', async () => {
+    const rig = await pausableLane();
+    const hook = rig.service();
+    const passAfterTheWait = async (): Promise<number> => {
+      rig.clock.now += RELEASE_RETRY_MS;
+      await passOnce(hook);
+      return rig.asked.length;
+    };
+    await passOnce(hook);
+    expect(rig.asked).toHaveLength(1);
+    // Unanswered, the card holds the lane however long it waits.
+    expect(await passAfterTheWait()).toBe(1);
+    const [card] = rig.cards();
+    expect(rig.ledger.recordNotificationDecision(card!.id, STOP_AND_SWEEP_OPTION, 'owner')?.decidedOption).toBe(STOP_AND_SWEEP_OPTION);
+    // No follower runs here, so the answer waits and the lane stays paused:
+    // it is asked again, pauses again, and the new card holds it.
+    expect(await passAfterTheWait()).toBe(2);
+    expect(rig.count('worktree.paused')).toBe(2);
+    expect(await passAfterTheWait()).toBe(2);
+    // A lane no longer paused is planned like any other.
+    rig.live.on = false;
+    rig.ledger.setWorktreeStatus(rig.lane.id, 'active');
+    expect(await passAfterTheWait()).toBe(3);
+    expect(rig.worktrees.getWorktree(rig.lane.id)?.status).toBe('swept');
+    expect(rig.ledger.latestJobEvent('job-paused', 'silas.lane-released')).not.toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------
+// The autopilot ships on and enforcing (owner ruling 2026-11-29, #643)
+// ------------------------------------------------------------------
+
+describe('the autopilot ships on and enforcing, as an opt-out (#643)', () => {
+  const passOnce = (hook: ReturnType<typeof createSilasAutopilotHook>) => hook({ trigger: 'sweep', wakeInFlight: false });
+  /** All eight enforcing: verification repair ships off, so it needs its entry. */
+  const enforceAll = enabled({ 'verification-repair': 'enforce' }, 'enforce');
+  const count = (ledger: LedgerApi, kind: string): number =>
+    ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === kind).length;
+
+  /** What a config file with this text loads. */
+  const autopilotUnder = (toml: string): SilasAutopilotConfig => {
+    const home = mkdtempSync(join(tmpdir(), 'autopilot-defaults-'));
+    dirs.push(home);
+    writeFileSync(join(home, 'config.toml'), toml, 'utf-8');
+    return loadConfig({ GRU_COMMAND_HOME: home }, home).silas.autopilot;
+  };
+  /** One pass, under the config this text loads, over a finished lane, a
+   * conflicting PR and a failed verification. */
+  const passUnder = async (toml: string) => {
+    const ledger = new FakeLedger()
+      .job('job-release', 'done').job('job-conflict', 'delivered').job('job-verify', 'delivered');
+    const { ops, calls } = fakeOps();
+    await passOnce(createSilasAutopilotHook({
+      ledger: ledger.port, config: autopilotUnder(toml), ops,
+      digest: async () => digest({
+        releaseEligible: [releaseRow()], conflictingPrs: [conflictRow()], verificationFailures: [verificationRow()],
+      }),
+    }));
+    return {
+      called: calls.map((call) => call.method).sort(),
+      recorded: ledger.decisions().map((event) => `${String(event.payload['rule_id'])}:${String(event.payload['mode'])}`).sort(),
+    };
+  };
+  /** What the three rows get when no entry names a family: the failed
+   * verification is neither recorded nor called. */
+  const byDefault = {
+    called: ['releaseLane', 'sendDirective'],
+    recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce'],
+  };
+
+  it('an explicit enabled = false runs nothing, where an empty table enforces what ships on', async () => {
+    expect(await passUnder('[silas.autopilot]\n')).toEqual(byDefault);
+    expect(await passUnder('[silas.autopilot]\nenabled = false\n')).toEqual({ called: [], recorded: [] });
+  });
+
+  it('an explicit default_mode = "dry-run" records each decision and performs nothing', async () => {
+    expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n')).toEqual({
+      called: [], recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run'],
+    });
+  });
+
+  it('a per-family "off" beats the default mode and leaves every other family as it was', async () => {
+    expect(await passUnder('[silas.autopilot.rules]\nsweep-ack = "off"\n')).toEqual({
+      called: ['sendDirective'], recorded: ['pr-conflict-rebase:enforce'],
+    });
+  });
+
+  it('with no table seven families enforce and verification repair neither records nor calls, even under an explicit default_mode = "enforce"', async () => {
+    const seven = Object.fromEntries(SILAS_AUTOPILOT_RULE_IDS.map(
+      (ruleId) => [ruleId, ruleId === 'verification-repair' ? 'off' : 'enforce'],
+    ));
+    expect(Object.values(seven).filter((mode) => mode === 'enforce')).toHaveLength(7);
+    for (const toml of ['', '[silas.autopilot]\ndefault_mode = "enforce"\n']) {
+      const config = autopilotUnder(toml);
+      expect(Object.fromEntries(SILAS_AUTOPILOT_RULE_IDS.map((ruleId) => [ruleId, autopilotRuleMode(config, ruleId)])))
+        .toEqual(seven);
+      expect(await passUnder(toml)).toEqual(byDefault);
+    }
+  });
+
+  it('verification repair runs only as its own entry says: "enforce" calls it, "dry-run" records it and calls nothing', async () => {
+    expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n')).toEqual({
+      called: [], recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run'],
+    });
+    expect(await passUnder('[silas.autopilot.rules]\nverification-repair = "enforce"\n')).toEqual({
+      called: ['releaseLane', 'sendDirective', 'sendDirective'],
+      recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce', 'verification-repair:enforce'],
+    });
+    expect(await passUnder('[silas.autopilot]\ndefault_mode = "dry-run"\n[silas.autopilot.rules]\nverification-repair = "enforce"\n')).toEqual({
+      called: ['sendDirective'],
+      recorded: ['pr-conflict-rebase:dry-run', 'sweep-ack:dry-run', 'verification-repair:enforce'],
+    });
+    expect(await passUnder('[silas.autopilot.rules]\nverification-repair = "dry-run"\n')).toEqual({
+      called: ['releaseLane', 'sendDirective'],
+      recorded: ['pr-conflict-rebase:enforce', 'sweep-ack:enforce', 'verification-repair:dry-run'],
+    });
+  });
+
+  it('over three passes of an unchanged row each family calls again only while a call returns, and stops when its work cannot finish', async () => {
+    const sha = 'a'.repeat(40);
+    type Stuck = (ledger: FakeLedger) => Partial<SilasAutopilotOps>;
+    /** The review is deferred: the real binding records it and says so. */
+    const deferredReview: Stuck = (ledger) => ({
+      triggerReview: (async ({ jobId }: { jobId: string }) => {
+        ledger.record(jobId, 'silas.review-deferred', {});
+        return 'deferred';
+      }) as unknown as SilasAutopilotOps['triggerReview'],
+    });
+    /** The accepted request ends `failed` after the call returned. */
+    const fail = (ledger: FakeLedger, jobId: string, payload: Record<string, unknown>): void => {
+      const requestId = `request-${String(ledger.state.failedDirectives.length + 1)}`;
+      ledger.state.failedDirectives.push({ jobId, requestId, payload: JSON.stringify(payload), updatedAt: new Date().toISOString() });
+      ledger.record(jobId, 'silas.directive-failed', { request_id: requestId });
+    };
+    const failedDirective: Stuck = (ledger) => ({
+      sendDirective: async ({ jobId, blockerFingerprint }) => fail(ledger, jobId, { blocker_fingerprint: blockerFingerprint ?? null }),
+    });
+    const throws = (method: 'releaseLane' | 'registerPr'): Stuck => () => ({
+      [method]: async () => {
+        throw new Error(`${method} cannot finish`);
+      },
+    });
+    const families: readonly {
+      readonly ruleId: (typeof SILAS_AUTOPILOT_RULE_IDS)[number];
+      readonly method: keyof SilasAutopilotOps;
+      readonly ledger: () => FakeLedger;
+      readonly rows: Partial<SilasOpsDigest>;
+      readonly stuck: Stuck;
+      /** Calls over three passes, and what the stuck op left behind. */
+      readonly stuckOwes: { readonly calls: number; readonly left: number };
+    }[] = [
+      {
+        ruleId: 'clean-abort-service-restart', method: 'triggerReview',
+        ledger: () => {
+          const ledger = new FakeLedger().job('job-review', 'delivered').round('round-abort', 'job-review', sha);
+          ledger.record('job-review', 'job.delivered', { sha });
+          return ledger;
+        },
+        rows: { prWithoutReview: [prWithoutReviewRow({ cleanAbort: { roundId: 'round-abort', ruleId: 'clean-abort-service-restart' } })] },
+        stuck: deferredReview, stuckOwes: { calls: 1, left: 1 },
+      },
+      {
+        ruleId: 'verdict-rung-directive', method: 'sendDirective',
+        ledger: () => new FakeLedger().job('job-verdict', 'in-review'),
+        rows: { verdictsAwaitingDirective: [verdictRow()] },
+        stuck: failedDirective, stuckOwes: { calls: 1, left: 1 },
+      },
+      {
+        ruleId: 'verdict-rung-rebrief', method: 'sendRebrief',
+        ledger: () => new FakeLedger().job('job-verdict', 'in-review'),
+        rows: { verdictsAwaitingDirective: [verdictRow({ recurringBlockers: [blocker({ advice: 'rebrief' })] })] },
+        stuck: (ledger) => ({
+          sendRebrief: async ({ jobId, sourceRoundId }) =>
+            fail(ledger, jobId, { request_kind: 'rebrief', source_round_id: sourceRoundId, blocker_fingerprint: null }),
+        }),
+        stuckOwes: { calls: 1, left: 1 },
+      },
+      {
+        ruleId: 'verification-repair', method: 'sendDirective',
+        ledger: () => new FakeLedger().job('job-verify', 'delivered'),
+        rows: { verificationFailures: [verificationRow()] },
+        stuck: failedDirective, stuckOwes: { calls: 1, left: 1 },
+      },
+      {
+        // Its own cutoff, as before: two failed requests per head, then LLM Silas.
+        ruleId: 'pr-conflict-rebase', method: 'sendDirective',
+        ledger: () => new FakeLedger().job('job-conflict', 'delivered'),
+        rows: { conflictingPrs: [conflictRow()] },
+        stuck: failedDirective, stuckOwes: { calls: 2, left: 2 },
+      },
+      {
+        ruleId: 'sweep-ack', method: 'releaseLane',
+        ledger: () => new FakeLedger().job('job-release', 'done'),
+        rows: { releaseEligible: [releaseRow()] },
+        stuck: throws('releaseLane'), stuckOwes: { calls: 1, left: 0 },
+      },
+      {
+        ruleId: 'delivered-pr-register', method: 'registerPr',
+        ledger: () => new FakeLedger().job('job-delivered', 'delivered'),
+        rows: { deliveredWithoutPr: [deliveredRow()] },
+        stuck: throws('registerPr'), stuckOwes: { calls: 1, left: 0 },
+      },
+      {
+        ruleId: 'pr-review-trigger', method: 'triggerReview',
+        ledger: () => {
+          const ledger = new FakeLedger().job('job-review', 'delivered', 'https://github.com/mssoka/gru-command/pull/7');
+          ledger.record('job-review', 'job.delivered', { sha });
+          ledger.record('job-review', 'github.ci-green', { sha, repo: 'mssoka/gru-command', pr: 7 });
+          return ledger;
+        },
+        rows: { prWithoutReview: [prWithoutReviewRow()] },
+        stuck: deferredReview, stuckOwes: { calls: 1, left: 1 },
+      },
+    ];
+    // Every family the autopilot has, and only those.
+    expect(families.map((family) => family.ruleId).sort()).toEqual([...SILAS_AUTOPILOT_RULE_IDS].sort());
+    for (const family of families) {
+      const threePasses = async (stuck: Stuck | null) => {
+        const ledger = family.ledger();
+        const before = ledger.state.events.length;
+        const overrides: Partial<SilasAutopilotOps> = {
+          listOpenPrsForHead: async () => [{ number: 7, url: 'https://github.com/mssoka/gru-command/pull/7' }],
+          ...(stuck === null ? {} : stuck(ledger)),
+        };
+        const { ops, calls } = fakeOps(overrides);
+        const hook = createSilasAutopilotHook({ ledger: ledger.port, config: enforceAll, ops, digest: async () => digest(family.rows) });
+        for (let pass = 0; pass < 3; pass += 1) await passOnce(hook);
+        const added = ledger.state.events.slice(before);
+        return {
+          calls: calls.filter((call) => call.method === family.method).length,
+          decisions: added.filter((event) => event.kind === AUTOPILOT_DECISION_EVENT).length,
+          left: added.filter((event) => event.kind !== AUTOPILOT_DECISION_EVENT).length,
+        };
+      };
+      // A call that returns is made again while the row stands: the real op
+      // must make the repeat harmless, or retire the row.
+      expect({ family: family.ruleId, ...await threePasses(null) })
+        .toEqual({ family: family.ruleId, calls: 3, decisions: 1, left: 0 });
+      expect({ family: family.ruleId, ...await threePasses(family.stuck) })
+        .toEqual({ family: family.ruleId, decisions: 1, ...family.stuckOwes });
+    }
+  });
+
+  it('two failed scopes of one job wait separately: neither is sent again on the next passes', async () => {
+    const ledger = new FakeLedger().job('job-verify', 'delivered');
+    const { ops, calls } = fakeOps({
+      sendDirective: async () => {
+        throw new Error('a live review owns this lane');
+      },
+    });
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enabled({ 'verification-repair': 'enforce' }), ops,
+      digest: async () => digest({
+        verificationFailures: [verificationRow({ scope: 'unit', runId: 'run-1' }), verificationRow({ scope: 'lint', runId: 'run-2' })],
+      }),
+    });
+    for (let pass = 0; pass < 3; pass += 1) await passOnce(hook);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a call that finishes leaves nothing waiting for its row', async () => {
+    const ledger = new FakeLedger().job('job-verify', 'delivered');
+    let fails = true;
+    const { ops, calls } = fakeOps({
+      sendDirective: async () => {
+        if (fails) throw new Error('a live review owns this lane');
+      },
+    });
+    let runId = 'run-9';
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enabled({ 'verification-repair': 'enforce' }), ops,
+      digest: async () => digest({ verificationFailures: [verificationRow({ runId })] }),
+    });
+    await passOnce(hook);
+    runId = 'run-10';
+    fails = false;
+    await passOnce(hook);
+    expect(calls).toHaveLength(2);
+    // The earlier call is not remembered once its row's call has finished.
+    runId = 'run-9';
+    await passOnce(hook);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('a call that threw does not hold back a different call for the same job', async () => {
+    const ledger = new FakeLedger().job('job-verify', 'delivered');
+    const { ops, calls } = fakeOps({
+      sendDirective: async () => {
+        throw new Error('a live review owns this lane');
+      },
+    });
+    let runId = 'run-9';
+    const hook = createSilasAutopilotHook({
+      ledger: ledger.port, config: enforceAll, ops,
+      digest: async () => digest({ verificationFailures: [verificationRow({ runId })] }),
+    });
+    await passOnce(hook);
+    await passOnce(hook);
+    expect(calls).toHaveLength(1);
+    // A new failed run is a new repair: it does not wait out the old one.
+    runId = 'run-10';
+    await passOnce(hook);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a directive or re-brief that ends failed is sent again only after job news or an hour, on the real ledger', async () => {
+    for (const family of [
+      { requestKind: 'directive', recurrence: {} },
+      { requestKind: 'rebrief', recurrence: { directiveAt: 0, rebriefAt: 1 } },
+    ] as const) {
+      const jobId = `job-failed-${family.requestKind}`;
+      const ledger = newRealLedger();
+      ledger.addJob({ id: jobId, repo: 'gru-command', title: 't', baseBranch: 'main', briefing: 'b' });
+      ledger.setJobStatus(jobId, 'working');
+      const lanes = await nativeLanes(jobId, ledger);
+      ledger.setJobStatus(jobId, 'in-review');
+      const round = ledger.addRound({ jobId, targetRef: 'a'.repeat(40) });
+      ledger.setRoundStatus(round.id, 'live');
+      ledger.setRoundStatus(round.id, 'verdict-posted');
+      ledger.setRoundVerdict(round.id, 'changes-requested');
+      ledger.appendCustomEvent({ kind: 'round.verdict', jobId, roundId: round.id, payload: { verdict: 'changes-requested' } });
+      const ops = createSilasAutopilotOps({
+        ...nativeSeams, ledger, worktrees: lanes, registry: {} as never,
+        wave: waveStub({
+          // The refusal every pass would meet: the review's stop is unproven.
+          clearLaneForWriter: async () => {
+            throw new ReviewSupersessionUnconfirmedError(jobId, 'stop not proven');
+          },
+        }),
+        dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
+      });
+      const clock = { ahead: 0 };
+      const hook = createSilasAutopilotHook({
+        ledger, config: enforceAll, ops, now: () => Date.now() + clock.ahead,
+        digest: (trigger) => computeSilasDigest({
+          ledger, worktrees: lanes, config: { ...DEFAULT_SILAS_CONFIG, ...family.recurrence }, trigger,
+          blockersForRound: async () => ({ note: null, blockers: [{ category: 'correctness', title: 'broken', location: 'src/a.ts:1', recommendedFix: 'fix it' }] }),
+        }),
+      });
+      const requests = async (): Promise<readonly string[]> => {
+        await passOnce(hook);
+        await ops.drain();
+        return ledger.listPendingDirectives({ jobId }).map((record) => `${record.requestKind}:${record.state}`);
+      };
+      const one = [`${family.requestKind}:failed`];
+      expect(await requests()).toEqual(one);
+      expect(await requests()).toEqual(one);
+      expect(await requests()).toEqual(one);
+      clock.ahead = RELEASE_RETRY_MS;
+      expect(await requests()).toEqual([...one, ...one]);
+    }
+  }, 60_000);
+
+  /** A delivered implementation lane over real git, its PR green on the
+   * delivered head, with a real WaveRunner behind the autopilot. */
+  const reviewRig = async (jobId: string, preflightOk: boolean) => {
+    const repo = makeFixtureRepo(jobId);
+    repos.push(repo);
+    repo.git(['checkout', '-b', 'feature/green']);
+    const sha = repo.commitFile('src/a.ts', 'export const a = 1;\n');
+    const portRoot = mkdtempSync(join(tmpdir(), 'autopilot-green-port-'));
+    const artifacts = mkdtempSync(join(tmpdir(), 'autopilot-green-art-'));
+    dirs.push(portRoot, artifacts);
+    const ledger = newRealLedger();
+    const lanes = new GitReviewPort(portRoot, 'feature/green', sha, ledger);
+    ledger.addJob({ id: jobId, repo: 'fixture', title: jobId, baseBranch: 'main', briefing: 'review this' });
+    await lanes.createJobWorktree({ repoPath: repo.path, jobId });
+    ledger.setJobStatus(jobId, 'working');
+    ledger.appendCustomEvent({ kind: 'job.delivered', jobId, payload: { sha } });
+    ledger.setJobPr(jobId, 'https://github.com/o/fixture/pull/1');
+    ledger.appendCustomEvent({ kind: 'github.ci-green', jobId, payload: { sha, repo: 'o/fixture', pr: 1 } });
+    const escalate = vi.fn();
+    const wave = new WaveRunner({
+      ledger, worktrees: lanes, spawner: vi.fn() as unknown as AgentSpawner, reviewArtifactRoot: artifacts, escalate,
+      reviewPreflight: async () => preflightOk
+        ? { ok: true as const, failures: [] }
+        : { ok: false as const, failures: [preflightFailure('review-policy', 'disabled')] },
+    });
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger, worktrees: lanes, registry: {} as never, wave,
+      dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
+    });
+    /** Two hours on, so a delay on any digest row has passed. */
+    const later = (): number => Date.now() + 2 * 3_600_000;
+    const digestFor = (trigger: string) => computeSilasDigest({
+      ledger, worktrees: lanes, blockersForRound: consolidatedBlockersFor(ledger), config: DEFAULT_SILAS_CONFIG, trigger, now: later,
+    });
+    return { repo, ledger, lanes, wave, ops, escalate, digestFor, later };
+  };
+
+  it('a deferred review is not requested again on the next passes: a busy branch and an unavailable gate, on the real wave', async () => {
+    for (const cause of ['busy-branch', 'unavailable-gate'] as const) {
+      const rig = await reviewRig(`job-${cause}`, cause !== 'unavailable-gate');
+      if (cause === 'busy-branch') {
+        rig.ledger.addJob({ id: 'job-other-writer', repo: 'fixture', title: 'o', baseBranch: 'main', briefing: 'x' });
+        await rig.lanes.createJobWorktree({ repoPath: rig.repo.path, jobId: 'job-other-writer' });
+        rig.ledger.setJobStatus('job-other-writer', 'working');
+      }
+      const clock = { ahead: 0 };
+      const hook = createSilasAutopilotHook({
+        ledger: rig.ledger, config: enforceAll, ops: rig.ops, now: () => Date.now() + clock.ahead, digest: rig.digestFor,
+      });
+      const left = () => ({
+        deferred: count(rig.ledger, 'silas.review-deferred'),
+        busyRefusals: count(rig.ledger, 'branch-idle.refused'),
+        fallbackRecords: count(rig.ledger, 'job.fallback-review'),
+        escalations: rig.escalate.mock.calls.length,
+      });
+      const once = cause === 'busy-branch'
+        ? { deferred: 1, busyRefusals: 1, fallbackRecords: 0, escalations: 0 }
+        : { deferred: 1, busyRefusals: 0, fallbackRecords: 1, escalations: 1 };
+      for (let pass = 0; pass < 3; pass += 1) expect(await passOnce(hook)).toMatchObject({ ok: true });
+      expect(left(), cause).toEqual(once);
+      clock.ahead = RELEASE_RETRY_MS;
+      await passOnce(hook);
+      expect(left().deferred, cause).toBe(2);
+      await rig.wave.shutdown();
+    }
+  }, 60_000);
+
+  it('releases at most three lanes in a pass, failed calls included, and leaves the rest for later passes', async () => {
+    for (const outcome of ['released', 'threw'] as const) {
+      const ids = ['job-a', 'job-b', 'job-c', 'job-d', 'job-e'];
+      const ledger = new FakeLedger();
+      for (const id of ids) ledger.job(id, 'done');
+      const gone = new Set<string>();
+      const { ops, calls } = fakeOps({
+        releaseLane: async ({ jobId }) => {
+          if (outcome === 'threw') throw new Error('unfinished merge');
+          gone.add(jobId);
+        },
+      });
+      const hook = createSilasAutopilotHook({
+        ledger: ledger.port, config: enforceAll, ops,
+        digest: async () => digest({ releaseEligible: ids.filter((id) => !gone.has(id)).map((jobId) => releaseRow({ jobId })) }),
+      });
+      const asked = () => calls.map((call) => call.input['jobId']);
+      await passOnce(hook);
+      expect(asked(), outcome).toEqual(['job-a', 'job-b', 'job-c']);
+      await passOnce(hook);
+      expect(asked(), outcome).toEqual(ids);
+    }
+  });
+
+  it('with the defaults, the pass releases a finished job\'s lane and the sweep delivers no wake for it', async () => {
+    const repo = makeFixtureRepo('autopilot-default-release');
+    repos.push(repo);
+    const root = mkdtempSync(join(tmpdir(), 'autopilot-default-release-'));
+    dirs.push(root);
+    const ledger = new LedgerApi(new LedgerDb(join(root, 'data')).handle, {});
+    const worktrees = new WorktreeManager({
+      ledger, root: join(root, 'lanes'), preserveRoot: join(root, 'preserves'), setupTimeoutMs: 30_000, enumerateProcesses: () => [],
+    });
+    ledger.addJob({ id: 'job-finished', repo: 'autopilot-default-release', title: 't', briefing: 'b', deliverable: 'review' });
+    ledger.setJobStatus('job-finished', 'working');
+    const lane = await worktrees.createJobWorktree({ repoPath: repo.path, jobId: 'job-finished' });
+    ledger.setJobStatus('job-finished', 'done');
+    const later = (): number => Date.now() + 2 * 3_600_000;
+    const digestFor = (trigger: string) => computeSilasDigest({
+      ledger, worktrees, blockersForRound: consolidatedBlockersFor(ledger), config: DEFAULT_SILAS_CONFIG, trigger, now: later,
+    });
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger, worktrees, wave: waveStub(), registry: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
+    });
+    expect((await digestFor('sweep')).releaseEligible.map((row) => row.jobId)).toEqual(['job-finished']);
+    let slotWakes = 0;
+    const driver = new SilasDriver({
+      slot: { ensure: async () => { slotWakes += 1; throw new Error('no model wake in this composition test'); } },
+      ledger, worktrees, config: DEFAULT_SILAS_CONFIG, ops: { baseUrl: 'http://127.0.0.1:0', configPath: 'unused' },
+      skills: [], now: later,
+      onDeterministicPass: createSilasAutopilotHook({ ledger, config: DEFAULT_SILAS_AUTOPILOT_CONFIG, ops, digest: digestFor }),
+    });
+    await driver.trigger({ kind: 'sweep' });
+    expect(worktrees.getWorktree(lane.id)?.status).toBe('swept');
+    expect(ledger.latestJobEvent('job-finished', 'silas.lane-released')?.payload).toMatchObject({
+      worktree_id: lane.id, rule_id: 'sweep-ack', source: AUTOPILOT_SOURCE,
+    });
+    // The recomputed digest has no row left, so no wake is bought (#243).
+    expect((await digestFor('sweep')).releaseEligible).toEqual([]);
+    expect(slotWakes).toBe(0);
+    expect(count(ledger, 'silas.wake')).toBe(0);
+  });
+
+  it('with the defaults, the pass starts the review of a green delivered head and no wake is delivered for that row', async () => {
+    const rig = await reviewRig('job-green', true);
+    expect((await rig.digestFor('job.delivered')).prWithoutReview.map((row) => row.jobId)).toEqual(['job-green']);
+    let slotWakes = 0;
+    const driver = new SilasDriver({
+      slot: { ensure: async () => { slotWakes += 1; throw new Error('no model wake in this composition test'); } },
+      ledger: rig.ledger, worktrees: rig.lanes, config: DEFAULT_SILAS_CONFIG,
+      ops: { baseUrl: 'http://127.0.0.1:0', configPath: 'unused' }, skills: [], now: rig.later,
+      onDeterministicPass: createSilasAutopilotHook({
+        ledger: rig.ledger, config: DEFAULT_SILAS_AUTOPILOT_CONFIG, ops: rig.ops, digest: rig.digestFor,
+      }),
+    });
+    await driver.trigger({ kind: 'job.delivered', jobId: 'job-green' });
+    expect(rig.ledger.latestJobEvent('job-green', 'silas.review-triggered')?.payload).toMatchObject({
+      route: 'perkins', rule_id: 'pr-review-trigger', source: AUTOPILOT_SOURCE,
+    });
+    expect(rig.ledger.listRounds('job-green')).toHaveLength(1);
+    expect((await rig.digestFor('sweep')).prWithoutReview).toEqual([]);
+    expect(slotWakes).toBe(0);
+    expect(count(rig.ledger, 'silas.wake')).toBe(0);
+    await rig.wave.shutdown();
+  }, 60_000);
 });

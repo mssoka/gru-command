@@ -3414,6 +3414,10 @@ function makeDriver(opts: {
   readyForSurface?: (surface: string) => boolean;
   modeForSurface?: (surface: string) => 'off' | 'shadow' | 'enforce' | null;
   blockersForRound?: BlockersForRound;
+  /** The lanes the digest reads, and the bound main.ts gives it where GC's
+   * cleanup releases finished lanes itself (#427). */
+  worktrees?: InMemoryWorktreePort;
+  releaseEligibleAfterMs?: number;
   /** Reuse an existing ledger+harness (restart tests construct a second
    * driver over the SAME durable state, issue #217). */
   harness?: Harness;
@@ -3477,6 +3481,8 @@ function makeDriver(opts: {
     ...(opts.readyForSurface !== undefined ? { readyForSurface: opts.readyForSurface } : {}),
     ...(opts.modeForSurface !== undefined ? { modeForSurface: opts.modeForSurface } : {}),
     ...(opts.blockersForRound !== undefined ? { blockersForRound: opts.blockersForRound } : {}),
+    ...(opts.worktrees !== undefined ? { worktrees: opts.worktrees } : {}),
+    ...(opts.releaseEligibleAfterMs !== undefined ? { releaseEligibleAfterMs: opts.releaseEligibleAfterMs } : {}),
     log: (level, msg) => {
       opts.logs?.push(`${level} ${msg}`);
     },
@@ -3700,6 +3706,207 @@ describe('silas driver wakes', () => {
       expect(h.prompts[0]?.text).toContain('INJECTED SKILL MARKER');
       expect(h.prompts[0]?.text).not.toContain('ops-dispatch');
     } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('silas driver report-type deliveries (issue #643)', () => {
+  const eventsOf = (h: DriverHarness, kind: string): readonly EventRecord[] =>
+    h.ledger.listEvents({ limit: 200 }).filter((event) => event.kind === kind);
+
+  /** A reviewer-style lane as it looks at delivery: `delivered`, not terminal. */
+  const addDeliveredReport = (h: DriverHarness, jobId: string, deliverable: JobDeliverable): void => {
+    addJobWithDelivery(h.ledger, jobId, { deliverable });
+    h.ledger.setJobStatus(jobId, 'delivered');
+  };
+
+  const recordedDelivery = (h: DriverHarness, jobId: string): EventRecord => {
+    const event = h.ledger.latestJobEvent(jobId, 'job.delivered');
+    if (event === null) throw new Error(`fixture job "${jobId}" has no recorded delivery`);
+    return event;
+  };
+
+  /** Publish on the bus and await the whole trigger the driver started, so
+   * "nothing woke" is asserted after the path ended, never after a delay. */
+  const publishAndSettle = async (h: DriverHarness, event: EventRecord): Promise<void> => {
+    const trigger = vi.spyOn(h.driver, 'trigger');
+    try {
+      h.bus.publish(event);
+      expect(trigger).toHaveBeenCalledTimes(1);
+      await trigger.mock.results[0]?.value;
+    } finally {
+      trigger.mockRestore();
+    }
+  };
+
+  it('a report-type delivery ticks and runs the deterministic pass but buys no wake', async () => {
+    const passes: string[] = [];
+    const h = makeDriver({ onDeterministicPass: (context) => { passes.push(context.trigger); } });
+    try {
+      // Another lane keeps the digest actionable: only the delivered job's
+      // own type may decide that nothing wakes.
+      addJobWithDelivery(h.ledger, 'job-actionable');
+      const reports = ['review', 'investigation', 'artifact'] as const;
+      for (const deliverable of reports) {
+        addDeliveredReport(h, `job-${deliverable}`, deliverable);
+        await publishAndSettle(h, recordedDelivery(h, `job-${deliverable}`));
+      }
+      expect(eventsOf(h, 'silas.tick').map((event) => (event.payload as { trigger?: unknown }).trigger))
+        .toEqual(['job.delivered', 'job.delivered', 'job.delivered']);
+      expect(passes).toEqual(['job.delivered', 'job.delivered', 'job.delivered']);
+      expect(eventsOf(h, 'silas.reconcile')).toHaveLength(reports.length);
+      expect(eventsOf(h, 'silas.wake')).toHaveLength(0);
+      expect(h.prompts).toHaveLength(0);
+      // Nothing is dropped: the next sweep sees that same actionable digest.
+      await h.driver.trigger({ kind: 'sweep' });
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]?.text).toContain('job-actionable');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('an implementation delivery still wakes, with no deliverable recorded or an explicit pr', async () => {
+    for (const deliverable of [undefined, 'pr'] as const) {
+      const h = makeDriver();
+      try {
+        addJobWithDelivery(h.ledger, 'job-impl', deliverable === undefined ? {} : { deliverable });
+        expect(h.ledger.getJob('job-impl')?.deliverable).toBe(deliverable ?? null);
+        await publishAndSettle(h, recordedDelivery(h, 'job-impl'));
+        expect(h.prompts).toHaveLength(1);
+        expect(h.prompts[0]?.text).toContain('trigger: job.delivered (job job-impl)');
+        expect(eventsOf(h, 'silas.wake')).toHaveLength(1);
+      } finally {
+        h.cleanup();
+      }
+    }
+  });
+
+  it('job.minion-error on a report-type job still wakes', async () => {
+    const h = makeDriver();
+    try {
+      addJobWithDelivery(h.ledger, 'job-actionable');
+      addDeliveredReport(h, 'job-lens', 'review');
+      const failure = h.ledger.appendCustomEvent({ kind: 'job.minion-error', jobId: 'job-lens', payload: { error: 'lens crashed' } });
+      await publishAndSettle(h, failure);
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]?.text).toContain('trigger: job.minion-error (job job-lens)');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('a report-type delivery during an open wake queues nothing, and a later changed sweep still wakes', async () => {
+    const h = makeDriver();
+    try {
+      addJobWithDelivery(h.ledger, 'job-open');
+      h.hold();
+      const first = h.driver.trigger({ kind: 'sweep' });
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+      addDeliveredReport(h, 'job-lens', 'investigation');
+      await publishAndSettle(h, recordedDelivery(h, 'job-lens'));
+      expect(eventsOf(h, 'silas.tick')[0]?.payload).toMatchObject({ trigger: 'job.delivered', wake_in_flight: true });
+      // A queued trigger replays through trigger() before the open one resolves.
+      const replay = vi.spyOn(h.driver, 'trigger');
+      h.settle();
+      await first;
+      expect(replay).not.toHaveBeenCalled();
+      expect(h.prompts).toHaveLength(1);
+      // The digest changed since the delivered wake: the next sweep wakes.
+      addJobWithDelivery(h.ledger, 'job-late');
+      await h.driver.trigger({ kind: 'sweep' });
+      expect(h.prompts).toHaveLength(2);
+      expect(h.prompts[1]?.text).toContain('job-late');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('a report-type delivery never displaces a queued event trigger', async () => {
+    const h = makeDriver();
+    try {
+      addJobWithDelivery(h.ledger, 'job-open');
+      h.hold();
+      const first = h.driver.trigger({ kind: 'job.delivered', jobId: 'job-open' });
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(1));
+      await h.driver.trigger({ kind: 'round.verdict', jobId: 'job-open' });
+      addDeliveredReport(h, 'job-lens', 'review');
+      await publishAndSettle(h, recordedDelivery(h, 'job-lens'));
+      h.settle();
+      await first;
+      await vi.waitFor(() => expect(h.prompts).toHaveLength(2));
+      expect(h.prompts[1]?.text).toContain('trigger: round.verdict (job job-open)');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('a delivery whose job cannot be read wakes as before and says so', async () => {
+    const logs: string[] = [];
+    const h = makeDriver({ logs });
+    const unreadable = (): number =>
+      logs.filter((line) => line === 'error silas could not read the delivered job — waking').length;
+    try {
+      addJobWithDelivery(h.ledger, 'job-actionable');
+      // No ledger row at all.
+      await publishAndSettle(h, { ...recordedDelivery(h, 'job-actionable'), jobId: 'job-ghost' });
+      expect(h.prompts).toHaveLength(1);
+      expect(unreadable()).toBe(1);
+      // The read itself throws, even for a job that is report-type.
+      addDeliveredReport(h, 'job-lens', 'review');
+      const read = vi.spyOn(h.ledger, 'getJob').mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      await publishAndSettle(h, recordedDelivery(h, 'job-lens'));
+      read.mockRestore();
+      expect(h.prompts).toHaveLength(2);
+      expect(unreadable()).toBe(2);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('silas driver: a correction carried by the dispatch (#640)', () => {
+  it('the creation-time event of a corrected dispatch buys no tick, pass or wake; the same event unflagged buys all three', async () => {
+    const passes: string[] = [];
+    const h = makeDriver({ onDeterministicPass: (context) => { passes.push(context.trigger); } });
+    const eventsOf = (kind: string): readonly EventRecord[] =>
+      h.ledger.listEvents({ limit: 200 }).filter((event) => event.kind === kind);
+    const trigger = vi.spyOn(h.driver, 'trigger');
+    try {
+      // Another lane keeps the digest actionable: only the flag may decide.
+      addJobWithDelivery(h.ledger, 'job-actionable');
+      // The event the ledger appends when a corrected dispatch creates its job.
+      h.ledger.addJob({
+        id: 'job-corrected', repo: 'fixture-app', title: 't', briefing: 'b',
+        correction: { body: 'Cover the empty case too.', approval: { by: 'gru', reference: 'journal j-1200' } },
+      });
+      const carried = h.ledger.latestJobEvent('job-corrected', 'job.amendment-accepted')!;
+      expect(carried.payload).toMatchObject({ effect: 'material', carried_by_dispatch: true });
+
+      h.bus.publish(carried);
+      expect(trigger).not.toHaveBeenCalled();
+      expect(eventsOf('silas.tick')).toEqual([]);
+      expect(passes).toEqual([]);
+      expect(eventsOf('silas.wake')).toEqual([]);
+      expect(h.prompts).toEqual([]);
+
+      // Without the flag it is an amendment accepted after dispatch.
+      const { carried_by_dispatch: _carried, ...unflagged } = carried.payload as Record<string, unknown>;
+      h.bus.publish({ ...carried, payload: unflagged });
+      expect(trigger).toHaveBeenCalledTimes(1);
+      await trigger.mock.results[0]?.value;
+      expect(eventsOf('silas.tick').map((event) => (event.payload as { trigger?: unknown }).trigger))
+        .toEqual(['job.amendment-accepted']);
+      expect(passes).toEqual(['job.amendment-accepted']);
+      expect(eventsOf('silas.wake')).toHaveLength(1);
+      expect(h.prompts).toHaveLength(1);
+      expect(h.prompts[0]?.text).toContain('trigger: job.amendment-accepted (job job-corrected)');
+      expect(h.prompts[0]?.text).toContain('job-actionable');
+    } finally {
+      trigger.mockRestore();
       h.cleanup();
     }
   });
@@ -6106,6 +6313,77 @@ describe('silas digest releaseEligible rows (issue #117/g21)', () => {
       expect(back.resolved.map((entry) => entry.category)).toEqual(['releaseEligible']);
     } finally {
       h.cleanup();
+    }
+  });
+});
+
+describe('silas digest: GC\'s cleanup gets the first go at a finished lane (#427; owner ruling 2026-11-29)', () => {
+  const BOUND = 30 * 60_000;
+  const lanes = (h: Harness) => new InMemoryWorktreePort(mkdtempSync(join(tmpdir(), 'gru-command-silas-release-wt-')), h.ledger);
+  const finishedLane = async (h: Harness, worktrees: InMemoryWorktreePort, jobId: string): Promise<number> => {
+    h.ledger.addJob({ id: jobId, repo: 'fixture-app', title: `t-${jobId}`, briefing: 'b' });
+    h.ledger.setJobStatus(jobId, 'working');
+    h.ledger.setJobStatus(jobId, 'done');
+    await worktrees.createJobWorktree({ repoPath: mkdtempSync(join(tmpdir(), 'gru-command-silas-release-repo-')), jobId });
+    return Date.parse(h.ledger.listJobEventsByKinds(jobId, ['job.status'], { limit: 1 })[0]!.ts);
+  };
+
+  it('with the bound set, a finished job\'s lane is offered only once the job has been finished longer than it, and at once when that time cannot be read; unset, at once as before', async () => {
+    const h = makeLedger();
+    const worktrees = lanes(h);
+    try {
+      const finishedAt = await finishedLane(h, worktrees, 'job-timed');
+      await finishedLane(h, worktrees, 'job-untimed');
+      // job-untimed's finish time cannot be read.
+      const read = h.ledger.listJobEventsByKinds.bind(h.ledger);
+      vi.spyOn(h.ledger, 'listJobEventsByKinds').mockImplementation((jobId, kinds, opts) => {
+        const found = read(jobId, kinds, opts);
+        return jobId === 'job-untimed' && kinds.includes('job.status') ? found.map((event) => ({ ...event, ts: 'not a time' })) : found;
+      });
+      const offered = async (now: number, bound?: number): Promise<readonly string[]> => (await computeSilasDigest({
+        ledger: h.ledger,
+        worktrees,
+        blockersForRound: async () => ({ blockers: [], note: null }),
+        config: DEFAULT_SILAS_CONFIG,
+        trigger: 'sweep',
+        now: () => now,
+        ...(bound === undefined ? {} : { releaseEligibleAfterMs: bound }),
+      })).releaseEligible.map((row) => row.jobId).sort();
+
+      expect(await offered(finishedAt, BOUND)).toEqual(['job-untimed']);
+      expect(await offered(finishedAt + BOUND, BOUND)).toEqual(['job-untimed']);
+      expect(await offered(finishedAt + BOUND + 1, BOUND)).toEqual(['job-timed', 'job-untimed']);
+      expect(await offered(finishedAt)).toEqual(['job-timed', 'job-untimed']);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('through the driver: after cleanup has released the lane, a sweep finds no row and delivers no wake for it; a lane cleanup left is offered once the bound has passed', async () => {
+    const h = makeLedger();
+    const worktrees = lanes(h);
+    let now = 0;
+    const d = makeDriver({ harness: h, worktrees, releaseEligibleAfterMs: BOUND, now: () => now });
+    try {
+      const finishedAt = await finishedLane(h, worktrees, 'job-cleaned');
+      // A sweep before cleanup's turn buys no wake.
+      now = finishedAt + 5 * 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(0);
+      // GC's cleanup releases it; past the bound there is still nothing to wake for.
+      await worktrees.release({ worktreeId: 'job-cleaned' });
+      now = finishedAt + BOUND + 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(0);
+      // A lane cleanup could not release still reaches Silas, after the bound.
+      const leftAt = await finishedLane(h, worktrees, 'job-left');
+      now = leftAt + BOUND + 60_000;
+      await d.driver.trigger({ kind: 'sweep' });
+      expect(d.prompts).toHaveLength(1);
+      expect(d.prompts[0]!.text).toContain('job-left');
+      expect(d.prompts[0]!.text).not.toContain('job-cleaned');
+    } finally {
+      d.cleanup();
     }
   });
 });
