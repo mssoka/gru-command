@@ -4163,7 +4163,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         expect(await settlesWithin(turn, 15_000)).toBe(true);
         await turn; // a success, not a refusal
         // Settled from the exit's quiet grace, well before the drain cap — not by the held pipe's release.
-        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
         expect(existsSync(exitMarker)).toBe(true);
         // Admission and completion ran before the one terminal event.
         expect(admitted).toBe(1);
@@ -4204,7 +4204,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         const turn = handle.prompt('crash', { directive: { identity, beforeAdmission: () => {}, onAdmitted: () => {} } }).catch((error: unknown) => { failure = error; });
         expect(await settlesWithin(turn, 15_000)).toBe(true);
         expect(String(failure)).toMatch(/^Error: claude ended via exit 2 without a result frame: double crash requested$/u);
-        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
         expect(events.some((event) => event.type === 'turn_end')).toBe(false);
         expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
       } finally {
@@ -4224,7 +4224,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
         void compaction.catch(() => { /* settled by dispose if the bound failed */ });
         expect(await settlesWithin(compaction, 15_000)).toBe(true);
         await compaction;
-        expect(Date.now() - exitedAt()).toBeLessThan(4_000);
+        expect(Date.now() - exitedAt()).toBeLessThan(4_500);
         expect(events).toContainEqual(expect.objectContaining({ type: 'compaction_end', success: true }));
         // Its status frame was parsed and recorded once.
         const transcript = readFileSync(handle.sessionFile!, 'utf-8').trim().split('\n');

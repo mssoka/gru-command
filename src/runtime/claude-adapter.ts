@@ -2040,10 +2040,11 @@ export class ClaudeCodeHandle implements AgentHandle {
       });
       child.on('error', (error: Error) => {
         this.onInfraError(error);
-        fail(`claude compaction process failed to spawn: ${String(error)}`);
         // One finish: a later exit-settle or close must not end the parser
-        // and transcript a second time.
+        // and transcript a second time, and an error after the finish began
+        // must not rewrite its outcome.
         if (finished) return;
+        fail(`claude compaction process failed to spawn: ${String(error)}`);
         finished = true;
         if (exitTimer !== null) { clearTimeout(exitTimer); exitTimer = null; }
         parser.end();
