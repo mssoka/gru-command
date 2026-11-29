@@ -6498,6 +6498,35 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     }
   });
 
+  it('settles at the drain cap while a writer keeps producing, exactly once (#597 amendment 7)', async () => {
+    // Every blank chunk re-arms the 1 s quiet grace; the 5 s cap from the exit
+    // is the absolute bound. The already-parsed result must stay a success.
+    let exitAt = 0;
+    let writer: ReturnType<typeof setInterval> | null = null;
+    const spawnProcess = scriptedTurn({
+      after: ({ child, raw }) => {
+        Object.assign(child, { exitCode: 0, signalCode: null });
+        exitAt = Date.now();
+        child.emit('exit', 0, null);
+        writer = setInterval(() => raw('\n'), 700);
+      },
+    });
+    const fx = fixture({ spawnProcess });
+    const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace });
+    const events = collect(handle);
+    try {
+      expect(await settledWithin(handle.prompt('answer plainly'), 15_000)).toBe(true);
+      expect(Date.now() - exitAt).toBeGreaterThanOrEqual(4_500);
+      expect(Date.now() - exitAt).toBeLessThan(7_000);
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+      expect(events.filter((event) => event.type === 'turn_end')).toHaveLength(1);
+      expect(states(events).filter((state) => state === 'idle')).toHaveLength(1);
+    } finally {
+      if (writer !== null) clearInterval(writer);
+      await handle.dispose();
+    }
+  });
+
   it('drains a result still buffered at the exit grace before it destroys the streams (#597 amendment M1)', async () => {
     // The CLI's own result sits in a paused pipe when the grace expires: only a
     // drain before the teardown can deliver it. Without the drain this turn
@@ -6544,10 +6573,12 @@ describe('an ordinary Claude turn settles when its CLI exits, even with stdio he
     const events = collect(handle);
     try {
       let failure: unknown = null;
-      const turn = handle.prompt('no-result-ok').catch((error: unknown) => { failure = error; });
+      const turn = handle.prompt('crash').catch((error: unknown) => { failure = error; });
       void turn.catch(() => { /* settled by dispose if the bound failed */ });
       expect(await settledWithin(turn, 15_000)).toBe(true);
-      expect(String(failure)).toMatch(/without a result frame/u);
+      // The exit path's own wording and the stderr tail it reports, not merely
+      // "it settled" (amendment 7 R2).
+      expect(String(failure)).toMatch(/^Error: claude ended via exit 2 without a result frame: double crash requested$/u);
       expect(Date.now() - exitTime(exitMarker)).toBeLessThan(5_000);
       expect(events.some((event) => event.type === 'error')).toBe(true);
       expect(events.some((event) => event.type === 'turn_end')).toBe(false);
