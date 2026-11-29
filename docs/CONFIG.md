@@ -217,10 +217,11 @@ it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
 in a file that never changed it.
 
 - An upgrade covers settings that belong together. It applies only while
-  **every one of them still holds its old default** (a key the file does
-  not have counts as the default, and so does a rule line that only repeats
-  the rule's built-in mode, which every generated file writes). If you
-  changed any of them, all of them stay as they are.
+  **every one of them still holds an old default** (a key the file does not
+  have counts as one). A setting can have more than one when a generated
+  file could hold either: for upgrade 1 the rules table is untouched when it
+  is empty or holds only the generated `verification-repair = "off"` line.
+  If you changed any of them, all of them stay as they are.
 - Only the values change. Comments, order and every other line stay
   byte for byte as they were. A key the file does not have is not added:
   the new built-in default already applies to it.
@@ -586,8 +587,8 @@ escalate_at = 4
 # failed directive wait for news from the job, or an hour.
 # A file generated before this was the default is switched over once, at a
 # service start, if it still says `enabled = false` and
-# `default_mode = "dry-run"` and sets no rule of its own below (a line that
-# only repeats a rule's built-in mode does not count). Other choices are kept.
+# `default_mode = "dry-run"` and sets no rule of its own below (the generated
+# verification-repair line does not count while it says "off").
 enabled = true
 # Issue #443: the mode of every rule without its own entry below, including
 # rules added by later releases. One rule is the exception: verification-repair

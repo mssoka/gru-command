@@ -70,9 +70,10 @@ const AUTOPILOT: DefaultUpgrade = {
   version: 1,
   description: "Silas's routine follow-through now runs in code by default",
   when: [
-    { key: 'silas.autopilot.enabled', oldDefault: false },
-    { key: 'silas.autopilot.default_mode', oldDefault: 'dry-run' },
-    { key: 'silas.autopilot.rules', oldDefault: {}, builtIn: { 'verification-repair': 'off' } },
+    { key: 'silas.autopilot.enabled', oldDefaults: [false] },
+    { key: 'silas.autopilot.default_mode', oldDefaults: ['dry-run'] },
+    // Empty, or holding only the line every generated file carries.
+    { key: 'silas.autopilot.rules', oldDefaults: [{}, { 'verification-repair': 'off' }] },
   ],
   set: [
     { key: 'silas.autopilot.enabled', newValue: true },
@@ -247,8 +248,8 @@ describe('new defaults for an existing config: what is rewritten', () => {
       version: 2,
       description: 'A later default',
       when: [
-        { key: 'silas.autopilot.default_mode', oldDefault: 'enforce' },
-        { key: 'silas.sweep_interval_ms', oldDefault: 300_000 },
+        { key: 'silas.autopilot.default_mode', oldDefaults: ['enforce'] },
+        { key: 'silas.sweep_interval_ms', oldDefaults: [300_000] },
       ],
       set: [{ key: 'silas.sweep_interval_ms', newValue: 600_000 }],
     };
@@ -264,7 +265,7 @@ describe('new defaults for an existing config: what is rewritten', () => {
     const again: DefaultUpgrade = {
       version: 2,
       description: 'The same mode again',
-      when: [{ key: 'silas.autopilot.default_mode', oldDefault: 'enforce' }],
+      when: [{ key: 'silas.autopilot.default_mode', oldDefaults: ['enforce'] }],
       set: [{ key: 'silas.autopilot.default_mode', newValue: 'off' }],
     };
     const twice = planDefaultUpgrades(OLD_FILE, { upgrades: [AUTOPILOT, again], env: instance(OLD_FILE).env, home: '/home/tester', now: NOW });
@@ -399,6 +400,32 @@ describe('new defaults for an existing config: a registry that is safe to add to
     expectUntouched(at, OLD_FILE);
     // Refused even where there would be nothing to plan.
     expect(() => planDefaultUpgrades('defaults_version = 9\n', { upgrades: [blind] })).toThrow(/without naming it in `when`/u);
+
+    // A condition with no old value at all could never be held, or guard anything.
+    const empty: DefaultUpgrade = {
+      ...AUTOPILOT, when: [...AUTOPILOT.when, { key: 'silas.sweep_interval_ms', oldDefaults: [] }],
+    };
+    expect(step(at, { upgrades: [empty] })).toMatchObject({
+      status: 'failed', code: 'registry',
+      detail: expect.stringContaining('silas.sweep_interval_ms in `when` with no old value'),
+    });
+    expectUntouched(at, OLD_FILE);
+  });
+
+  it('holds a `when` with two old values for either of them, and not for a third', () => {
+    const either: DefaultUpgrade = {
+      version: 1,
+      description: 'Sweeps run less often by default',
+      when: [{ key: 'silas.sweep_interval_ms', oldDefaults: [300_000, 600_000] }],
+      set: [{ key: 'silas.sweep_interval_ms', newValue: 900_000 }],
+    };
+    for (const [value, upgraded] of [[300_000, true], [600_000, true], [1_200_000, false]] as const) {
+      const at = instance(`[silas]\nsweep_interval_ms = ${value}\n`);
+      const report = applied(step(at, { upgrades: [either] }));
+      expect(report.changes.map((change) => change.oldValue), String(value)).toEqual(upgraded ? [value] : []);
+      expect(report.skipped, String(value)).toHaveLength(upgraded ? 0 : 1);
+      expect(readFileSync(at.file, 'utf-8'), String(value)).toBe(`${STAMP_LINE}\n[silas]\nsweep_interval_ms = ${upgraded ? 900_000 : value}\n`);
+    }
   });
 
   it('takes {} as the old default of a table that is empty or absent, and of nothing else', () => {
@@ -427,7 +454,7 @@ describe('new defaults for an existing config: a registry that is safe to add to
     const sweep: DefaultUpgrade = {
       version: 2,
       description: 'Sweeps run less often by default',
-      when: [{ key: 'silas.sweep_interval_ms', oldDefault: 300_000 }],
+      when: [{ key: 'silas.sweep_interval_ms', oldDefaults: [300_000] }],
       set: [{ key: 'silas.sweep_interval_ms', newValue: 600_000 }],
     };
     const byHandReason = 'this setting is written in a form GC cannot change safely; change it by hand';
@@ -835,9 +862,9 @@ describe('new defaults for an existing config: telling the owner', () => {
       version: 1,
       description: 'Two guarded settings changed',
       when: [
-        { key: 'auth.token', oldDefault: secrets[0] as string },
-        { key: 'env.API_KEY', oldDefault: secrets[2] as string },
-        { key: 'silas.sweep_interval_ms', oldDefault: 300_000 },
+        { key: 'auth.token', oldDefaults: [secrets[0] as string] },
+        { key: 'env.API_KEY', oldDefaults: [secrets[2] as string] },
+        { key: 'silas.sweep_interval_ms', oldDefaults: [300_000] },
       ],
       set: [
         { key: 'auth.token', newValue: secrets[1] as string },
@@ -930,7 +957,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     expect(rig.notices()[0]?.detail).toContain('- Under [silas.autopilot]: enabled = false\n- Under [silas.autopilot]: default_mode = "dry-run"');
   });
 
-  it('upgrades an old file that gained only the generated verification-repair line, as a wizard re-run writes it', () => {
+  it('upgrades an old file the wizard re-rendered, and leaves it alone once the owner adds a rule of their own', () => {
     const old = instance(oldGeneratedFile());
     // What the wizard writes over an old file: the owner's values, the
     // file's own stamp, and the built-in rule line every render carries.
@@ -960,6 +987,33 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       expect(autopilot, name).toEqual({ enabled: true, defaultMode: 'enforce', rules: { 'verification-repair': 'off' } });
       expect(SILAS_AUTOPILOT_RULE_IDS.filter((ruleId) => autopilotRuleMode(autopilot, ruleId) === 'enforce'), name).toHaveLength(7);
     }
+
+    // The same re-rendered file with one more rule the owner added.
+    const theirs = rerendered.replace('\nverification-repair = "off"\n', '\nsweep-ack = "off"\nverification-repair = "off"\n');
+    expect(theirs).not.toBe(rerendered);
+    const at = instance(theirs);
+    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    expect(report.changes).toEqual([]);
+    expect(report.skipped).toMatchObject([{ reason: 'left as it is because you had changed silas.autopilot.rules' }]);
+    expect(readFileSync(at.file, 'utf-8')).toBe(theirs.replace('\ndefaults_version = 0\n', '\ndefaults_version = 1\n'));
+  });
+
+  it('changes nothing after a wizard re-run on a config that is already at stamp 1', () => {
+    // At stamp 1 the owner went back to exactly the old values: the hardest
+    // case, since every `when` condition would hold if it were looked at.
+    const fresh = renderReferenceConfig(values);
+    const from = fresh.indexOf('[silas.autopilot]\n');
+    const optedOut = fresh.slice(0, from) + fresh.slice(from)
+      .replace('\nenabled = true\n', '\nenabled = false\n')
+      .replace('\ndefault_mode = "enforce"\n', '\ndefault_mode = "dry-run"\n');
+    for (const text of [fresh, optedOut]) {
+      const rerendered = renderReferenceConfig(values, loadConfig(instance(text).env, '/home/tester'));
+      expect(rerendered).toContain('\ndefaults_version = 1\n');
+      const at = instance(rerendered);
+      expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
+      expectUntouched(at, rerendered);
+    }
+    expect(loadConfig(instance(optedOut).env, '/home/tester').silas.autopilot).toMatchObject({ enabled: false, defaultMode: 'dry-run' });
   });
 
   it('leaves alone a file whose owner turned it on, changed the default mode or set a rule, and still moves the stamp', () => {
@@ -1059,8 +1113,11 @@ describe('the shipped registry', () => {
     for (const upgrade of upgrades) {
       if (!Number.isSafeInteger(upgrade.version) || upgrade.version <= previous) problems.push(`version ${upgrade.version} does not increase`);
       previous = upgrade.version;
+      for (const { key, oldDefaults } of upgrade.when) {
+        if (oldDefaults.length === 0) problems.push(`old default of ${key}: none listed`);
+      }
       const named = [
-        ...upgrade.when.map(({ key, oldDefault }) => ({ side: 'old default', key, value: oldDefault as unknown })),
+        ...upgrade.when.flatMap(({ key, oldDefaults }) => oldDefaults.map((value) => ({ side: 'old default', key, value: value as unknown }))),
         ...upgrade.set.map(({ key, newValue }) => ({ side: 'new value', key, value: newValue as unknown })),
       ];
       for (const { side, key, value } of named) {
@@ -1081,7 +1138,7 @@ describe('the shipped registry', () => {
 
   it('catches a bad entry under each of those rules', () => {
     const entry = (key: string, oldDefault: boolean | string, newValue: boolean | string, version = 1): DefaultUpgrade => ({
-      version, description: 'A fixture entry', when: [{ key, oldDefault }], set: [{ key, newValue }],
+      version, description: 'A fixture entry', when: [{ key, oldDefaults: [oldDefault] }], set: [{ key, newValue }],
     });
     expect(registryProblems([entry('silas.autopilot.enabeld', false, true)])).toEqual([
       'old default of silas.autopilot.enabeld: not a key of the reference config',
@@ -1090,6 +1147,13 @@ describe('the shipped registry', () => {
     expect(registryProblems([entry('silas.autopilot.enabled', 'no', true)])).toEqual([
       'old default of silas.autopilot.enabled: the loader refuses it',
     ]);
+    // Each alternative is checked, not only the first.
+    const mixed = (oldDefaults: readonly (boolean | string)[]): DefaultUpgrade => ({
+      ...entry('silas.autopilot.enabled', false, true), when: [{ key: 'silas.autopilot.enabled', oldDefaults }],
+    });
+    expect(registryProblems([mixed([false, 'no'])])).toEqual(['old default of silas.autopilot.enabled: the loader refuses it']);
+    expect(registryProblems([mixed([])])).toEqual(['old default of silas.autopilot.enabled: none listed']);
+    expect(() => assertDefaultUpgrades([mixed([])])).toThrow(/with no old value/u);
     expect(registryProblems([entry('silas.autopilot.enabled', false, 'yes')])).toEqual([
       'new value of silas.autopilot.enabled: the loader refuses it',
     ]);
