@@ -1970,5 +1970,88 @@ admission-flake-static = "npm run lint && npm run typecheck"
 # The determinism evidence, on one loaded host: the PRE-change case from
 # 8151ff2a (report-only counts, never asserted) against the candidate case in
 # this lane, each case run repeatedly back to back while 12 CPU burners hold
-# the cores. The candidate leg must be zero failures.
-admission-flake-repeat = 'set -e; root="$PWD"; prep="$root/_bmad-output/gate-prep"; mkdir -p "$prep"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-admission-flake.XXXXXX"); busy=""; i=0; while [ "$i" -lt 12 ]; do i=$((i+1)); /bin/sh -c "while :; do :; done" & busy="$busy $!"; done; trap "kill $busy 2>/dev/null || true; rm -rf -- \"$d\"" EXIT; printf "admission-flake repeat base=%s candidate=%s snapshot=%s busy_loops=12\n" "$base" "$(git rev-parse HEAD)" "$d" | tee "$prep/admission-flake-repeat.last-snapshot.txt"; git archive "$base" | tar -x -C "$d"; ln -s "$root/node_modules" "$d/node_modules"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; before_runs=15; before_failures=0; i=0; while [ "$i" -lt "$before_runs" ]; do i=$((i+1)); set +e; npx vitest run test/verification-scheduler.test.ts -t "allows retrying a never-started admission failure under the SAME request_id" > "$prep/admission-flake-before.$i.log" 2>&1; a=$?; set -e; if [ "$a" -ne 0 ]; then before_failures=$((before_failures+1)); tail -25 "$prep/admission-flake-before.$i.log"; fi; printf "admission-flake before %d/%d exit=%d failures=%d\n" "$i" "$before_runs" "$a" "$before_failures"; done; cd "$root"; after_runs=20; after_failures=0; i=0; while [ "$i" -lt "$after_runs" ]; do i=$((i+1)); set +e; npx vitest run test/verification-scheduler.test.ts -t "allows retrying a never-started admission failure under the SAME request_id" > "$prep/admission-flake-after.$i.log" 2>&1; a=$?; set -e; if [ "$a" -ne 0 ]; then after_failures=$((after_failures+1)); tail -25 "$prep/admission-flake-after.$i.log"; fi; printf "admission-flake after %d/%d exit=%d failures=%d\n" "$i" "$after_runs" "$a" "$after_failures"; done; printf "admission-flake repeat base=%s candidate=%s before=%d/%d after=%d/%d\n" "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$after_failures" "$after_runs"; [ "$after_failures" -eq 0 ]'
+# the cores. Amendment 2 (edge review X1/X2): the EXIT trap expands its pid
+# list when it FIRES and reaps the burners, the scope prints a process listing
+# before and after and asserts zero survivors, and every leg is judged by the
+# named case in a JSON report (not by vitest exit 0, which a filter that
+# matches nothing also returns). A built-in negative control proves the name
+# gate rejects a filter that matched no case.
+admission-flake-repeat = '''
+set -e
+root="$PWD"
+prep="$root/_bmad-output/gate-prep"
+mkdir -p "$prep"
+base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b
+d=$(mktemp -d "${TMPDIR:-/tmp}/gru-admission-flake.XXXXXX")
+case_name='allows retrying a never-started admission failure under the SAME request_id'
+renamed='allows retrying a never-started admission failure under a RENAMED request_id'
+# The named-case gate (amendment 2 X2): vitest exits 0 when a -t filter matches
+# nothing, so every leg is judged by the JSON report, not by the exit code.
+# mode=executed requires the named case to have run (passed or failed);
+# mode=passed requires it to have run and passed.
+guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=statuses.length>0&&statuses.every((s)=>s==="passed");if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" statuses="+statuses.join(","));'
+busy=""
+run=0
+while [ "$run" -lt 12 ]; do
+  run=$((run+1))
+  /bin/sh -c 'while :; do :; done' gru-admission-flake-burner &
+  busy="$busy $!"
+done
+# The action is single-quoted so $busy and $d expand when the trap FIRES, never
+# when it is defined: every exit path (success, exit 2/3/4, a failed step) kills
+# exactly the burners this run started and reaps them before the tree goes.
+trap 'kill $busy 2>/dev/null || true; wait $busy 2>/dev/null || true; rm -rf -- "$d"' EXIT
+printf 'admission-flake burners at start: %s\n' "$busy"
+ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
+git archive "$base" | tar -x -C "$d"
+ln -s "$root/node_modules" "$d/node_modules"
+cd "$d"
+node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED at the archived base\n'; exit 2; }
+before_runs=15
+before_failures=0
+i=0
+while [ "$i" -lt "$before_runs" ]; do
+  i=$((i+1))
+  set +e
+  npx vitest run --reporter=json --outputFile="$prep/admission-flake-before.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-before.$i.log" 2>&1
+  code=$?
+  set -e
+  node -e "$guard" "$prep/admission-flake-before.$i.json" "$case_name" executed || { printf 'admission-flake before %d/%d: the named case did not execute\n' "$i" "$before_runs"; exit 3; }
+  if [ "$code" -ne 0 ]; then before_failures=$((before_failures+1)); else printf 'admission-flake before %d/%d: the pre-change case PASSED (report-only leg)\n' "$i" "$before_runs"; fi
+  printf 'admission-flake before %d/%d exit=%d failures=%d\n' "$i" "$before_runs" "$code" "$before_failures"
+done
+cd "$root"
+after_runs=20
+after_failures=0
+i=0
+while [ "$i" -lt "$after_runs" ]; do
+  i=$((i+1))
+  set +e
+  npx vitest run --reporter=json --outputFile="$prep/admission-flake-after.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-after.$i.log" 2>&1
+  code=$?
+  set -e
+  if [ "$code" -ne 0 ]; then after_failures=$((after_failures+1)); tail -25 "$prep/admission-flake-after.$i.log"; fi
+  node -e "$guard" "$prep/admission-flake-after.$i.json" "$case_name" passed || { printf 'admission-flake after %d/%d: the named case did not execute-and-pass\n' "$i" "$after_runs"; exit 4; }
+  printf 'admission-flake after %d/%d exit=%d failures=%d\n' "$i" "$after_runs" "$code" "$after_failures"
+done
+set +e
+npx vitest run --reporter=json --outputFile="$prep/admission-flake-negative.json" test/verification-scheduler.test.ts -t "$renamed" > "$prep/admission-flake-negative.log" 2>&1
+negative_code=$?
+set -e
+if node -e "$guard" "$prep/admission-flake-negative.json" "$renamed" passed 2>/dev/null; then
+  printf 'NAMED-CASE GUARD BROKEN: a filter that matched no case was accepted\n'
+  exit 2
+fi
+printf 'admission-flake negative control: vitest exit=%d, the named-case guard rejected it\n' "$negative_code"
+kill $busy 2>/dev/null || true
+wait $busy 2>/dev/null || true
+survivors=0
+for p in $busy; do
+  if kill -0 "$p" 2>/dev/null; then survivors=$((survivors+1)); fi
+done
+printf 'admission-flake burners at end (survivors=%s):\n' "$survivors"
+ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
+printf 'admission-flake repeat base=%s candidate=%s before=%d/%d after=%d/%d burners=12 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$after_failures" "$after_runs" "$survivors"
+[ "$survivors" -eq 0 ]
+[ "$after_failures" -eq 0 ]
+'''
