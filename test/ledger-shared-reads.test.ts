@@ -138,7 +138,17 @@ describe('shared job reads — the briefing never reaches the event loop', () =>
       trackedLanes({ ledger: api, resolveRemote: () => null });
       const jobs = api.listJobs();
       api.getJob(jobs[0]!.id);
+      // The two shared CANDIDATE scans (the boot adoption and the
+      // interrupted-dispatch reconciler) read the same shared shape: no
+      // briefing column, and no full-row mapping that would carry one.
+      const interrupted = api.listInterruptedDispatchCandidates(10);
+      const laneless = api.listInterruptedLaneLessDispatchCandidates(10);
+      expect(interrupted.every((job) => !('briefing' in job))).toBe(true);
+      expect(laneless.every((job) => !('briefing' in job))).toBe(true);
 
+      // The explicit full reads are the only ones that select the text:
+      // getJobWithBriefing, listJobsWithBriefings and the backfill's
+      // listLegacyDeliveredJobs — each a one-shot read, none of them here.
       // Not vacuous: these paths do read the job table.
       expect(jobReads(spy.statements).length).toBeGreaterThan(0);
       // …and not one of those reads carries the briefing, by name or by `*`.

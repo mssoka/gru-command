@@ -760,6 +760,9 @@ describe('board server — HTTP API', () => {
     });
     expect(legal.status).toBe(200);
     expect((legal.body as { status: string }).status).toBe('working');
+    // The write answers with the whole job record: the shared read is narrow,
+    // the response takes the explicit full read, so no field disappears.
+    expect(legal.body).toHaveProperty('briefing');
     const snapshot = (await getJson(harness.port, '/api/board', 'board-test-token')).body as {
       repos: { name: string; jobs: { id: string }[] }[];
     };

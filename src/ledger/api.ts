@@ -8698,7 +8698,7 @@ export class LedgerApi {
           ORDER BY j.rowid LIMIT ?`,
       )
       .all(limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Issue #583: `working` jobs whose dispatch was interrupted BEFORE its
@@ -8737,7 +8737,7 @@ export class LedgerApi {
           ORDER BY j.rowid LIMIT ?`,
       )
       .all(limit) as Row[];
-    return rows.map((row) => this.jobFromRow(row));
+    return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
   /** Whether this job owns a live job lane (`active` only — a `paused` lane

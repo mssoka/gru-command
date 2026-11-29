@@ -589,6 +589,11 @@ describe('dispatch server (E8)', () => {
       // Ruling 17: the minion spawn carried the worktree as cwd.
       expect(h.spawns[0]?.options.cwd).toBe(field<string>(res.json, 'worktree'));
       expect(h.ledger.getJobWithBriefing('http-job')).toMatchObject({ briefing: 'do the thing via http', title: 'http dispatched', displayName: 'Wake Alerts' });
+      // The whole-job write responses keep the briefing too: a caller that
+      // read the record from POST /api/dispatch/pr must not lose a field.
+      const linked = await call(h.port, 'POST', '/api/dispatch/pr', { job_id: 'http-job', url: 'https://github.com/acme/demo/pull/1' }, TOKEN);
+      expect(linked.status).toBe(200);
+      expect(linked.json).toMatchObject({ briefing: 'do the thing via http', prUrl: 'https://github.com/acme/demo/pull/1' });
       // Worktree rows are queryable through the flow API.
       const wt = await call(h.port, 'GET', '/api/dispatch/jobs/http-job/worktrees', undefined, TOKEN);
       expect(wt.status).toBe(200);

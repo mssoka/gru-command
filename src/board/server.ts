@@ -544,7 +544,11 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               return;
             }
           }
-          json(res, 200, ledger.setJobStatus(id, status));
+          const updated = ledger.setJobStatus(id, status);
+          // The board's write API answers with the whole job record, as it
+          // always has: the shared read that feeds the loop is narrow, so the
+          // response takes the explicit full read (one row, never a loop pass).
+          json(res, 200, ledger.getJobWithBriefing(updated.id) ?? updated);
           return;
         }
         // Administrative closeout (owner ruling j-1115): the guarded path for

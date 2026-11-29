@@ -978,7 +978,10 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           },
         });
       }
-      json(res, 200, job);
+      // The flow API answers with the whole job record, as it always has: the
+      // write result is the shared row, so the response takes the explicit
+      // full read (one row, never a loop pass).
+      json(res, 200, options.ledger.getJobWithBriefing(job.id) ?? job);
       return true;
     }
     // Issue #161: tracked child workers. The admission surface carries the
