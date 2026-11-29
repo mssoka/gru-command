@@ -437,6 +437,25 @@ lens method; it never sees the consult conversation or your reasoning.
   default, `high` only for owner-reserved authority, credentials and
   security, or irreversible provider writes. Revise only for blocking
   findings; advisory findings never start a new round.
+- **A universal or absence-shaped criterion names its mechanism.** "Never
+  lost", "never reported twice", "always settles", "no path does X" and
+  "every caller sees Y" cannot be checked against the one case in front of
+  you: a patch to that case satisfies the sentence once and fails the next
+  time. State the mechanism that makes it true — one consumer of a stream,
+  one authoritative copy of a fact with every other copy derived from it, one
+  predicate deciding eligibility, every decider reading the same marker — and
+  require a test that fails when that mechanism is removed.
+- **A test separates the right rule from the plausible wrong one.** A
+  criterion that still passes when the implementation uses an adjacent
+  predicate or reads a stale copy is not yet checkable. Name the input that
+  tells them apart: a kind that can be withdrawn but is outside this route, a
+  writer that never goes quiet, a predecessor that moves on after the
+  deferral, a writer that skips its own report.
+- **A recurring finding is not routed as another instance.** When the same
+  class of finding appears a second time, route it by naming the mechanism
+  above, or turn the class into a deterministic check so it cannot come back
+  a third time. Nefario's acceptance lens cites the first two clauses as
+  `mechanism-unnamed` and `wrong-rule-passes`.
 - **Provenance.** Dispatch with the exact reviewed text and carry
   `"briefing_review": { "rounds", "verdict", "briefing_sha256" }` from the
   commission. A READY review attaches by itself; a push-back dispatch omits
