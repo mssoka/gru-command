@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
+import { BoardEngine } from '../src/board/engine.js';
 import { BlankProvenanceCredentialError, LedgerApi, NotificationDecisionRefusal } from '../src/ledger/api.js';
 import { ownerDecisionFixture } from './helpers/owner-decision-fixture.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -22,8 +23,10 @@ import {
   requiresTypedDecision,
   resolveNotificationRouting,
 } from '../src/notifications/attention.js';
+import { PRODUCER_WITHDRAWABLE_KINDS, PRODUCER_WITHDRAWABLE_PREFIXES, producerWithdrawable } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { assertOwnerFacingText, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
+import { hasForbiddenControlChars, WITHDRAWAL_ROUTE_KIND, withdrawalVerdict } from '../src/notifications/withdrawal.js';
+import { assertOwnerFacingText, isRefusedReasonCharacter, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
 import { reconcileLegacyOwnerAttention } from '../src/notifications/legacy-owner.js';
 
 /** Test callers run in-process, with no paired credential. */
@@ -543,16 +546,30 @@ describe('recordNotificationDecision — the side-effect boundary', () => {
     expect(rig.center.decide('missing', 'approve', 'web')).toBeNull();
   });
 
-  it('generic prefix and exact-kind resolution preserve unanswered typed owner decisions', () => {
+  it('generic, id-prefix and exact-kind resolution treat both decided fields as answered', () => {
     const prefixRig = boot();
-    const prefixId = seedDecision(prefixRig);
-    expect(prefixRig.api.resolveNotificationsByKindPrefix('gru.owner-escalation', 'producer')).toEqual([]);
-    expect(prefixRig.api.getNotification(prefixId)).toMatchObject({ resolvedAt: null, decidedAt: null });
+    const unanswered = seedDecision(prefixRig);
+    const partialOption = seedDecision(prefixRig);
+    prefixRig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(partialOption);
+    const partialTime = seedDecision(prefixRig);
+    prefixRig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(partialTime);
+    // Both partial shapes are decided, so the generic producer path may close
+    // them; the unanswered typed decision stays open.
+    expect(prefixRig.api.resolveNotificationsByKindPrefix('gru.owner-escalation', 'producer').map((row) => row.id).sort())
+      .toEqual([partialOption, partialTime].sort());
+    expect(prefixRig.api.getNotification(unanswered)).toMatchObject({ resolvedAt: null, decidedAt: null, decidedOption: null });
+
+    const idRig = boot();
+    const idPartial = seedDecision(idRig);
+    idRig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(idPartial);
+    expect(idRig.api.resolveNotificationsByIdPrefix(idPartial, 'producer').map((row) => row.id)).toEqual([idPartial]);
 
     const exactRig = boot();
-    const exactId = seedDecision(exactRig);
-    expect(exactRig.api.resolveNotificationsByExactKind('gru.owner-escalation', 'producer')).toEqual([]);
-    expect(exactRig.api.getNotification(exactId)).toMatchObject({ resolvedAt: null, decidedAt: null });
+    const exactUnanswered = seedDecision(exactRig);
+    const exactPartial = seedDecision(exactRig);
+    exactRig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(exactPartial);
+    expect(exactRig.api.resolveNotificationsByExactKind('gru.owner-escalation', 'producer').map((row) => row.id)).toEqual([exactPartial]);
+    expect(exactRig.api.getNotification(exactUnanswered)).toMatchObject({ resolvedAt: null, decidedAt: null, decidedOption: null });
   });
 });
 
@@ -926,6 +943,10 @@ describe('updateNotificationDecisionOptions — the supported discussion bridge'
     rig.api.updateNotificationDecisionOptions(decidedId, options, 'gru');
     rig.center.decide(decidedId, 'go', 'owner');
     expect(codeOf(() => rig.api.updateNotificationDecisionOptions(decidedId, options, 'gru'))).toBe('decision_recorded');
+    const optionOnlyDiscussion = seedDiscussion(rig);
+    rig.api.updateNotificationDecisionOptions(optionOnlyDiscussion, options, 'gru');
+    rig.db.handle.prepare("UPDATE notifications SET decided_option = 'go' WHERE id = ?").run(optionOnlyDiscussion);
+    expect(codeOf(() => rig.api.updateNotificationDecisionOptions(optionOnlyDiscussion, options, 'gru'))).toBe('decision_recorded');
     const resolvedId = seedDiscussion(rig);
     rig.api.updateNotificationDecisionOptions(resolvedId, options, 'gru');
     rig.center.decide(resolvedId, 'go', 'owner');
@@ -1098,5 +1119,274 @@ describe('legacy owner-attention reconciliation', () => {
     const report = reconcileLegacyOwnerAttention({ ledger: rig.api });
     expect(report.examined).toBe(0);
     expect(rig.api.getNotification('already-acked')).toMatchObject({ routing: 'needs-owner', ackedBy: 'operator', resolvedAt: null });
+  });
+});
+
+/**
+ * Amendment 1/2 (the binding contract): the existing producer-withdrawal
+ * mechanism is extended to Gru's own `gru.owner-escalation`; the
+ * authenticated route is the narrow door Gru could not reach. There is no
+ * second withdrawal implementation, no new column, and no new event kind.
+ */
+describe('withdrawing a Gru escalation that no longer needs the owner', () => {
+  // Every `notification.resolved` for the card, not only the flagged one: a
+  // second plain event on replay must be visible.
+  const withdrawalEvents = (api: LedgerApi, id: string) =>
+    api.listEventsAfter(0, { kinds: ['notification.resolved'] })
+      .filter((event) => (event.payload as { id?: string }).id === id);
+  const postDecisionCard = (rig: ReturnType<typeof boot>, overrides: Record<string, unknown> = {}) =>
+    rig.center.post({
+      kind: 'gru.owner-escalation',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Approve the slim contract?',
+      detail: 'evidence',
+      decision: decision(),
+      ...overrides,
+    });
+
+  it('withdraws an undecided Gru escalation through the existing mechanism: it leaves the open set, keeps the durable shape, one event', () => {
+    const rig = boot();
+    const row = postDecisionCard(rig);
+    expect(rig.api.countPendingNeedsOwner()).toBe(1);
+    const reason = 'The checks are passing again, so this question no longer needs an answer.';
+    const withdrawn = rig.api.withdrawOwnerProposal(row.id, reason);
+    expect(withdrawn).toMatchObject({
+      id: row.id,
+      // The existing durable shape: no actor column, no new closure role.
+      resolvedBy: 'producer-withdrawn',
+      resolutionDetail: reason,
+      decidedAt: null,
+      // Nothing is deleted: the question and its evidence stay readable.
+      title: 'Approve the slim contract?',
+      detail: 'evidence',
+      decision: { question: 'Approve the slim contract?' },
+    });
+    expect(withdrawn?.resolvedAt).not.toBeNull();
+    expect(rig.api.countPendingNeedsOwner()).toBe(0);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' })).toEqual([]);
+    const events = withdrawalEvents(rig.api, row.id);
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toMatchObject({ id: row.id, by: 'producer-withdrawn', detail: reason, withdrawn: true });
+    expect(events[0]!.payload).not.toHaveProperty('withdrawnBy');
+  });
+
+  it('a repeated withdrawal is an idempotent replay that writes nothing', () => {
+    const rig = boot();
+    const row = postDecisionCard(rig);
+    const reason = 'The condition healed.';
+    const first = rig.api.withdrawOwnerProposal(row.id, reason);
+    expect(first).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+    // A replay with a DIFFERENT reason still returns the SAME row: no
+    // timestamp, reason or closure rewrite.
+    const replay = rig.api.withdrawOwnerProposal(row.id, 'A different reason that must not overwrite.');
+    expect(replay).toEqual(first);
+    expect(withdrawalEvents(rig.api, row.id)).toHaveLength(1);
+  });
+
+  it('refuses a Gru escalation another producer already resolved without a decision', () => {
+    const rig = boot();
+    // A bare row (no typed decision) can be closed by the generic producer
+    // path; the withdraw route must not overwrite that closure.
+    const row = rig.api.recordNotification({
+      id: 'resolved-elsewhere', kind: 'gru.owner-escalation', routing: 'needs-owner',
+      severity: 'error', title: 'Resolved elsewhere', detail: 'evidence',
+    });
+    rig.api.resolveNotificationById(row.id, 'producer');
+    expect(withdrawalVerdict(row.id, rig.api.getNotification(row.id)!)).toMatchObject({
+      kind: 'refused',
+      code: 'not_open',
+    });
+    expect(rig.api.getNotification(row.id)).toMatchObject({ resolvedBy: 'producer', resolutionDetail: null });
+    // The generic producer resolution is not a withdrawal event.
+    expect(withdrawalEvents(rig.api, row.id).filter((event) => (event.payload as { withdrawn?: boolean }).withdrawn === true)).toEqual([]);
+  });
+
+  it('refuses every Unicode format character in a withdrawal reason, on top of a shared owner-reason class it leaves alone', () => {
+    // The explicit marks the media caption guard names, plus peers of the Cf class.
+    const formatMarks = [0x00ad, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x2060, 0xfeff, 0x061c, 0x180e];
+    for (const code of formatMarks) {
+      expect(hasForbiddenControlChars(`healed${String.fromCodePoint(code)}now`), code.toString(16)).toBe(true);
+    }
+    // The reason is one line.
+    expect(hasForbiddenControlChars('healed\tnow')).toBe(true);
+    expect(hasForbiddenControlChars('healed\nnow')).toBe(true);
+    expect(hasForbiddenControlChars('Healed after 12 minutes: caf\u00e9 \u2014 ok')).toBe(false);
+    // The shared class, which the owner-approval proposal uses, still takes tab,
+    // line feed, the zero-width marks (emoji sequences use the joiner) and the
+    // soft hyphen, as it always has.
+    for (const code of [0x09, 0x0a, ...formatMarks]) expect(isRefusedReasonCharacter(code), code.toString(16)).toBe(false);
+    // Whatever the shared class refuses, a withdrawal refuses too: one base
+    // list, not two that can drift.
+    let shared = 0;
+    for (let code = 0; code <= 0xffff; code += 1) {
+      if (!isRefusedReasonCharacter(code)) continue;
+      shared += 1;
+      expect(hasForbiddenControlChars(String.fromCharCode(code)), code.toString(16)).toBe(true);
+    }
+    expect(shared).toBeGreaterThan(60);
+  });
+
+  it('treats either recorded field alone as an owner decision, never a withdrawal', () => {
+    const rig = boot();
+    // A partial row may carry only the recorded option...
+    const optionOnly = postDecisionCard(rig).id;
+    rig.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(optionOnly);
+    expect(rig.api.getNotification(optionOnly)).toMatchObject({ decidedAt: null, decidedOption: 'approve' });
+    expect(withdrawalVerdict(optionOnly, rig.api.getNotification(optionOnly)!)).toMatchObject({
+      kind: 'refused',
+      code: 'decision_recorded',
+    });
+    expect(() => rig.api.withdrawOwnerProposal(optionOnly, 'stale')).toThrow(/already records an owner decision/u);
+    // The follow-through path treats the option-only row as decided.
+    expect(rig.api.resolveOwnerDecision(optionOnly, 'followed the option-only choice', INTERNAL)).toMatchObject({
+      resolvedBy: 'gru',
+      resolutionDetail: 'followed the option-only choice',
+      decidedOption: 'approve',
+    });
+    // The idempotent same-option replay repairs the missing audit fields;
+    // the choice itself is unchanged, and the repair is audited once.
+    expect(rig.center.decide(optionOnly, 'approve', 'web')).toMatchObject({
+      decidedOption: 'approve',
+      decidedAt: expect.any(String),
+      decidedBy: 'web',
+    });
+    const repairEvents = rig.api.listEventsAfter(0, { kinds: ['notification.decision'] })
+      .filter((event) => (event.payload as { id?: string }).id === optionOnly);
+    expect(repairEvents).toMatchObject([{ payload: { id: optionOnly, optionId: 'approve', by: 'web' } }]);
+    expect(repairEvents).toHaveLength(1);
+
+    // ...or only the recorded time.
+    const timeOnly = postDecisionCard(rig).id;
+    rig.db.handle.prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(timeOnly);
+    expect(rig.api.getNotification(timeOnly)).toMatchObject({
+      decidedAt: '2026-01-01T00:00:00.000Z',
+      decidedOption: null,
+    });
+    expect(withdrawalVerdict(timeOnly, rig.api.getNotification(timeOnly)!)).toMatchObject({
+      kind: 'refused',
+      code: 'decision_recorded',
+    });
+    expect(() => rig.api.withdrawOwnerProposal(timeOnly, 'stale')).toThrow(/already records an owner decision/u);
+
+    // The producer-withdrawable registry still owns the disk path; the route
+    // scope is a separate, narrower predicate.
+    expect(producerWithdrawable('disk.reclaim-proposal')).toBe(true);
+  });
+
+  it('a recorded owner decision is follow-through debt, never withdrawn', () => {
+    const rig = boot();
+    const id = postDecisionCard(rig).id;
+    rig.center.decide(id, 'approve', 'web');
+    expect(() => rig.api.withdrawOwnerProposal(id, 'stale')).toThrow(/already records an owner decision; it is carried out, never withdrawn/u);
+    expect(rig.api.getNotification(id)).toMatchObject({ resolvedAt: null, decidedOption: 'approve' });
+    expect(withdrawalEvents(rig.api, id)).toEqual([]);
+    // The follow-through path is unchanged.
+    expect(rig.api.resolveOwnerDecision(id, 'Executed the approved work', INTERNAL)).toMatchObject({
+      resolvedBy: 'gru',
+      resolutionDetail: 'Executed the approved work',
+    });
+  });
+
+  it("every other kind is outside the route while the withdrawable producer paths still work", () => {
+    const rig = boot();
+    // F1: the route grants only gru.owner-escalation. A kind without a
+    // producer reconcile on a closed card (vector's fix proposal) and the
+    // existing producer families are all refused by the route; their own
+    // paths are unchanged.
+    const refusedKinds: readonly (readonly [string, string, boolean])[] = [
+      ['vector.fix-proposal', 'Fix the break-in?', true],
+      ['vector.raid-proposal', 'Start a raid on the billing module?', true],
+      ['lessons.proposal', 'A lesson proposal', false],
+    ];
+    for (const [kind, title, typed] of refusedKinds) {
+      const card = rig.center.post({
+        kind, routing: 'needs-owner', severity: 'error', title, detail: 'evidence',
+        ...(typed ? { decision: decision() } : {}),
+      });
+      expect(withdrawalVerdict(card.id, rig.api.getNotification(card.id)!), kind).toMatchObject({
+        kind: 'refused',
+        code: 'not_withdrawable',
+      });
+    }
+    // A legacy Gru escalation the boot re-triaged off the owner surface is
+    // not withdrawable through the owner route, and the pre-check says so.
+    const legacy = rig.api.recordNotification({
+      id: 'legacy-gru-escalation', kind: 'gru.owner-escalation', routing: 'needs-owner',
+      severity: 'error', title: 'Legacy coordination note', detail: 'old',
+    });
+    reconcileLegacyOwnerAttention({ ledger: rig.api });
+    expect(rig.api.getNotification(legacy.id)?.routing).toBe('action-required');
+    expect(withdrawalVerdict(legacy.id, rig.api.getNotification(legacy.id)!)).toMatchObject({
+      kind: 'refused',
+      code: 'not_withdrawable',
+    });
+    // The ledger's own guard agrees on the cause, not just the code.
+    expect(() => rig.api.withdrawOwnerProposal(legacy.id, 'stale')).toThrow(/only a needs-owner card is on the owner surface/u);
+    const disk = rig.center.post({
+      kind: 'disk.reclaim-proposal',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Free disk space?',
+      detail: 'reclaim evidence',
+      decision: decision(),
+    });
+    expect(withdrawalVerdict(disk.id, rig.api.getNotification(disk.id)!)).toMatchObject({
+      kind: 'refused',
+      code: 'not_withdrawable',
+    });
+    // Its existing producer path is untouched.
+    expect(rig.api.withdrawOwnerProposal(disk.id, 'The disk is under budget again.')).toMatchObject({
+      resolvedBy: 'producer-withdrawn',
+      resolutionDetail: 'The disk is under budget again.',
+    });
+    expect(withdrawalEvents(rig.api, disk.id)).toHaveLength(1);
+  });
+
+  it("pins which kinds may be withdrawn and by which door: the producers' own call for the listed kinds, the route for Gru's escalation alone", () => {
+    // The whole in-process registry. A change here changes which owner
+    // questions an agent may close, and docs/FOR-YOU.md names these families.
+    // The owner stop stays on it: the owner-approval service withdraws an
+    // undecided approval card whose subject ended.
+    expect(PRODUCER_WITHDRAWABLE_KINDS).toEqual([
+      'gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch', 'disk.reclaim-proposal',
+      'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
+      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop',
+    ]);
+    expect(PRODUCER_WITHDRAWABLE_PREFIXES).toEqual(['worktree-sweep-paused:']);
+    // The route's door is narrower than the registry: one kind.
+    const open = { routing: 'needs-owner', ackedAt: null, decidedAt: null, decidedOption: null, resolvedAt: null, resolvedBy: null } as const;
+    const everyKind = [...PRODUCER_WITHDRAWABLE_KINDS, 'worktree-sweep-paused:lane:1', 'vector.fix-proposal', 'worktree.preserve-expiry', 'lessons.proposal'];
+    expect(everyKind.filter((kind) => withdrawalVerdict('card', { ...open, kind }).kind === 'allowed')).toEqual([WITHDRAWAL_ROUTE_KIND]);
+    expect(producerWithdrawable(WITHDRAWAL_ROUTE_KIND)).toBe(true);
+    // A typed owner question off the registry stays open until answered, even in process.
+    const rig = boot();
+    for (const kind of ['vector.fix-proposal', 'worktree.preserve-expiry']) {
+      const card = rig.center.post({ kind, routing: 'needs-owner', severity: 'error', title: 'A question that waits?', detail: 'evidence', decision: decision() });
+      expect(() => rig.api.withdrawOwnerProposal(card.id, 'stale'), kind).toThrow(/not a producer-withdrawable owner proposal/u);
+      expect(rig.api.getNotification(card.id)?.resolvedAt, kind).toBeNull();
+    }
+  });
+
+  it('a withdrawn card leaves the owner queue; a still-undecided card still raises one', () => {
+    const rig = boot();
+    const withdrawn = rig.center.post({
+      kind: 'port-squat',
+      routing: 'needs-owner',
+      severity: 'error',
+      title: 'Another program is using the port Gru Command needs',
+      detail: 'port 7665 is held',
+    });
+    const open = postDecisionCard(rig);
+    expect(rig.api.countPendingNeedsOwner()).toBe(2);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' }).map((row) => row.id).sort())
+      .toEqual([withdrawn.id, open.id].sort());
+    rig.api.withdrawOwnerProposal(open.id, 'The merge no longer needs your answer.');
+    expect(rig.api.countPendingNeedsOwner()).toBe(1);
+    expect(rig.api.listNotifications({ unackedOnly: true, routing: 'needs-owner' }).map((row) => row.id))
+      .toEqual([withdrawn.id]);
+    // The board's FOR YOU count rides the same live rows.
+    const snapshot = new BoardEngine({ ledger: rig.api, bus: rig.bus }).snapshot();
+    expect(snapshot.unackedNeedsOwner).toBe(1);
   });
 });

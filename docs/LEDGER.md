@@ -244,7 +244,13 @@ nothing (issue #570): required when a card is written, optional when read so
 a pre-upgrade row still renders. No new column: the standard lives inside
 the existing decision body ([FOR-YOU.md](./FOR-YOU.md)).
 `shown_at`/`shown_by` are display receipts (one per surface, idempotent);
-`acked_at`/`acked_by` is the feed/notice clearance. Every mutation appends
+`acked_at`/`acked_by` is the feed/notice clearance. A producer withdrawal
+(the older `withdrawOwnerProposal` for its proposals, and the authenticated
+`POST /api/notifications/:id/withdraw` for Gru's own `gru.owner-escalation`)
+sets `resolved_at`, `resolved_by = 'producer-withdrawn'` and the reason in
+`resolution_detail`, and appends exactly one `notification.resolved` event
+with `by: "producer-withdrawn"` and `withdrawn: true`; the question, its
+decision and its ack history stay readable. No new column. Every mutation appends
 a `notification.created` / `notification.shown` / `notification.acked` /
 `notification.decision` / `notification.resolved` event and publishes on
 the bus — the board pushes, machine-attention rows wake Gru, owner rows
@@ -253,9 +259,13 @@ surface in chat, a recorded owner decision opens its follow-through wake
 disposition. Legacy
 owner rows are re-triaged to Gru at boot with a recorded note — never by
 age or display; `notification.resolved` with Gru's action detail closes
-machine work and a decided owner row's follow-through, while only a
-registered `needs-owner` kind creates a human decision stop. The
-board's notification center renders this table directly; nothing is
+machine work and a decided owner row's follow-through, and the same event
+with `by: "producer-withdrawn"`/`withdrawn: true` closes an undecided owner
+question its producer withdrew (a decision that no longer needs to be made) —
+the existing proposals' path and, through the authenticated route, Gru's own
+`gru.owner-escalation` — while only a registered `needs-owner` kind creates a
+human decision stop.
+The board's notification center renders this table directly; nothing is
 derived per-snapshot.
 
 ### E8: pending re-briefs (migration 8)
@@ -926,8 +936,10 @@ the `200` replay a post-migration proposal gets.
 
 Migration 36 (`notification-resolution-detail`) adds the nullable
 `notifications.resolution_detail`: the result a follow-through
-(`resolveOwnerDecision`) or a producer's withdrawal (`withdrawOwnerProposal`)
-closed the card with, kept on the row so the board shows it on the card and
+(`resolveOwnerDecision`) or a producer's withdrawal (`withdrawOwnerProposal`,
+including the authenticated `gru.owner-escalation` route that delegates to it)
+closed the card with, kept on
+the row so the board shows it on the card and
 not only in the `notification.resolved` event. A row resolved before the
 migration, or by a path that gives no detail, reads null. The migration also
 adds the partial index `idx_notifications_resolved_at`, which the board's

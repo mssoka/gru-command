@@ -72,6 +72,10 @@ describe('gru role definition', () => {
     expect(prompt).toContain('POST /api/notifications/:id/decision');
     expect(prompt).toContain('POST /api/notifications/:id/decision-options');
     expect(prompt).toContain('POST /api/notifications/:id/disposition');
+    // Amendment 2 A8: Gru can find the withdrawal route and its boundary.
+    expect(prompt).toContain('POST /api/notifications/:id/withdraw');
+    expect(prompt).toContain('gru.owner-escalation');
+    expect(prompt).toContain('producer-withdrawn');
     expect(prompt).toContain('exact-final-head native Perkins READY');
     expect(prompt).toContain('The owner holds every final PR merge, everywhere');
     expect(prompt).toContain('no agent merges a PR');
@@ -96,6 +100,8 @@ describe('gru role definition', () => {
     expect(gru).toContain('never by itself justifies replacing a worktree, branch or PR');
     expect(gru).toContain('Ask the question, not your workaround');
     expect(gru).toContain('holds only the step it gates');
+    // Amendment 5 E1: the do-nothing guidance for Gru's own kind is honest.
+    expect(gru).toContain('your kind can be withdrawn while undecided');
     // Owner ruling j-1200 as adjusted by #640: a round cap records a
     // push-back and dispatches the last reviewed text WITH one correction; the
     // amendment route is only for an admitted entry. It is never an owner

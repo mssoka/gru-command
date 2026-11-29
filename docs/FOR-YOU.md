@@ -41,7 +41,9 @@ say so deliberately with `OWNER_NOTHING_DEFAULT` ("If you do nothing,
 nothing changes and this request stays open until it is answered or
 withdrawn."). When inaction has a specific consequence, state that one
 instead: GC asks again in 30 days, the sweep stays paused, the disk keeps
-filling, the job stays parked.
+filling, the job stays parked. The line has to be true for the kind in front
+of the owner: a card that can be withdrawn may say so; a kind that stays open
+until answered writes that instead.
 
 **No silent missing recommendation.** A producer with no preference writes
 the explicit form, which the card renders without the "Gru recommends:"
@@ -55,6 +57,76 @@ one).
 
 `ifNothing` is **required on write and optional on read**: a row written
 before this standard renders its choices with no invented do-nothing line.
+
+## Withdrawal: taking back a question that no longer needs an answer
+
+A question can stop needing an answer before the owner gets to it: the
+condition healed, the proposal went stale, the work it asked about ended.
+The sender then withdraws the card — it is **not** a decision, **not** a
+claim that the underlying condition was resolved, and **never** a deletion.
+The card keeps its question, its evidence, its decision and its ack history;
+it only leaves the tray.
+
+Withdrawal already existed for producer proposals — Vector's raids,
+onboarding, GC's reclaims and discards, worktree sweep pauses and owner
+approvals — through their in-process producer path. This standard adds the
+one door they did not need and Gru did: an authenticated route for **Gru's
+own `gru.owner-escalation` cards**.
+
+`POST /api/notifications/{id}/withdraw` with
+`{ "by": "gru", "reason": "<non-blank>" }` answers the updated row. The rules:
+
+- **The route covers `gru.owner-escalation` only.** Every other kind is
+  refused as `not_withdrawable` (409); its producer keeps its own path. That
+  includes the owner-approval cards: the owner-approval service still
+  withdraws an undecided approval card when its subject itself ended, and
+  records that as a withdrawal of the question, never a decision — this route
+  settles no stop; `/disposition` and the owner-approval paths own their own
+  stops.
+- **Only `"gru"` may be declared.** This route withdraws Gru's own
+  escalations and nothing else, so any other `by` is `400`. The declaration
+  is not proof: the board's shared bearer proves a paired caller, not an
+  actor, so the route records `by` on its own log line, with the outcome
+  (`withdrawn` or `replayed`), once the card has passed its checks, and never
+  as the withdrawal's author; the kind is the boundary.
+- **Only an open, undecided `gru.owner-escalation`.** A card with a recorded
+  decision is follow-through debt: refused `decision_recorded` whether it is
+  still open or already resolved through `/disposition`. An already withdrawn
+  card replays idempotently with no second event; another resolved card is
+  `not_open`.
+- **An acknowledged card stays as it is.** A card the owner already
+  acknowledged is refused as `acknowledged` and its row is not touched: that
+  acknowledgement is the record that closed it for the owner. Only an
+  escalation written before typed decisions were required can be one, because
+  a typed decision cannot be acknowledged.
+- **Nothing is deleted.** The row keeps its question, evidence and decision,
+  and closes in the same durable shape every existing producer
+  withdrawal uses: `resolvedBy` reads `producer-withdrawn`, `resolvedAt`
+  records the time, the reason sits in `resolutionDetail`, and exactly one
+  `notification.resolved` event carries `by: "producer-withdrawn"` and
+  `withdrawn: true`. There is no new column.
+- **It ends the FOR YOU obligation.** The withdrawn card leaves the tray and
+  no longer counts as an owner row, exactly as a resolved card does, without
+  claiming the condition itself was resolved. The reason is owner-facing text
+  — it is the card's `Result:` line — so the route checks it with the same
+  language boundary as the question; evidence such as ids, paths and logs
+  belongs in `detail`. It is also one line of plain text: no tab or line
+  break, no control character, no line or paragraph separator and no
+  invisible formatting character.
+- **Malformed input is loud.** A blank `by` or `reason`, or a `by` other than
+  `"gru"`, is `400`; an unknown id is `404`; a decided card, another kind, an
+  acknowledged card or an already resolved non-withdrawn card is a typed
+  `409 decision_refused`.
+
+The default do-nothing line remains true: a card that can be withdrawn stays
+open until answered or withdrawn, and a kind that cannot be withdrawn writes
+its own do-nothing line instead.
+
+The Book of Lessons proposal's stale path is deliberately not a withdrawal:
+the lessons service resolves its card (`resolvedBy: "stale"`) on its own
+proposal surface and posts an FYI, and its kind is not producer-withdrawable.
+This route refuses it as outside the kind; the existing behaviour is
+unchanged.
 
 **The pick is stated, never inferred.** A recommendation such as "choose
 the first option" makes the owner count buttons, so a producer whose
@@ -99,7 +171,9 @@ for the decision face: the arrival toast and the browser notification body
 carry the row's `detail`; the Book of Lessons proposal row renders its
 proposal summary line; and a card's `Result:` line shows the producer's own
 resolution text. They are evidence readers, not the owner's question, and
-this boundary does not inspect them.
+this boundary does not inspect them — except the reason of a withdrawal,
+which the route checks like the question before it stores it, and evidence
+belongs in `detail`.
 
 ## Refused vocabulary
 
@@ -144,6 +218,8 @@ routing is `needs-owner`:
    row's stored legacy title is not rewritten, so it is not re-judged
 5. `LedgerApi.updateNotificationDetail` when the row's effective routing is
    `needs-owner` and the title changes
+6. The `POST /api/notifications/{id}/withdraw` route — the withdrawal reason
+   (the card's `Result:` line); evidence belongs in `detail`
 
 **Fail-forward for swallowing or retrying producers.** A producer that
 retries or swallows its post (the Gru wake stops, the lessons conflict
