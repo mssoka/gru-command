@@ -117,7 +117,7 @@ try {
   console.log(`open + copy + migrate:        median ${median(withCopy).toFixed(0)} ms  (runs: ${withCopy.map((ms) => ms.toFixed(0)).join(', ')})`);
   console.log(`the copy alone (as recorded): median ${median(copyTimes)} ms  (runs: ${copyTimes.join(', ')})`);
   console.log(`extra disk: the copy is ${mib(copyBytes)} (${copyBytes} bytes); the ledger is ${mib(before)} before and ${mib(after)} after the migration`);
-  console.log('retention keeps at most two such copies (the two newest schema versions)');
+  console.log('once an update completes, two such copies are kept (for the two builds before the current one)');
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
