@@ -56,8 +56,9 @@ that read. Artifact: `~/.gru-command/logs/thread-capture-2026-11-26T14-12-10-636
 (`sample`, 1 ms interval). Recount from the file itself:
 
 ```sh
-python3 - <<'PY'
-lines = open('/Users/moses/.gru-command/logs/thread-capture-2026-11-26T14-12-10-636Z.txt').read().split('\n')
+python3 - "$HOME/.gru-command/logs/thread-capture-2026-11-26T14-12-10-636Z.txt" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split('\n')
 start = next(i for i, l in enumerate(lines) if 'com.apple.main-thread' in l)
 end   = next(i for i, l in enumerate(lines[start+1:], start+1) if 'Thread_' in l)
 block = lines[start:end]

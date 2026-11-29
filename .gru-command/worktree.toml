@@ -1994,3 +1994,6 @@ gc-stall-job-read-heavy-repair = "node tools/patch-vitest-rpc-timeout.mjs && npx
 gc-stall-job-read-scheduler = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts"
 # Contention check: the lane-repair slice case (5 100 lanes) on its own.
 gc-stall-job-read-cleanup = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/cleanup-repair.test.ts"
+# Contention check: the review git-environment file on its own (its 300 s cases
+# exceed the ceiling when the host is carrying other verification runs).
+gc-stall-job-read-revgit = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/review-git-environment.test.ts test/rehearsal.test.ts"
