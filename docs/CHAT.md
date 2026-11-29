@@ -464,6 +464,9 @@ the first reconciliation at or after that bound; restart preserves the bound.
 Waiting/delegated/resolved exact-basis dispositions stay quiet until changed
 head/round/control/failure evidence or a due follow-up restores attention.
 Unresolved items remain visible in passive context and on the board.
+A report commissioned by another unfinished job is that job's for two hours
+(#642): until then it has no card and Gru owes it nothing
+([Report closure](./LEDGER.md#report-closure-and-the-commissioners-hold-issues-220-642)).
 Report-handback custody (GH-313) follows the producer's report/job identity and
 actual report/obligation evidence, not replacement notification IDs. Re-posting
 an unchanged `silas.report-handback.<job>` card preserves its recorded owner,

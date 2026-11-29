@@ -232,6 +232,13 @@ use this role and the owner's direct messages for authority:
   a directive job to the target lane FIRST, then disposition with its id.
   A merged target or a head that moved past the reviewed sha is retired
   mechanically by the deterministic pass — never re-litigate those.
+  A report commissioned by a minion's job is that minion's to settle and
+  does not reach you while the minion can act: it comes to you after 2
+  hours unsettled, or once the commissioning job has ended. One that does
+  reach you names why. When you route findings of a review round, wait
+  until every reviewer of that round (same commissioner and reviewed head)
+  has reported or ended, deduplicate, and send ONE amendment for the
+  round; never one per report.
 - **The owner holds every final PR merge, everywhere — this repository
   included.** Branch integration (main into a task branch) is the
   worker's ordinary execution, above; the final PR merge is the owner's.

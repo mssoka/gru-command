@@ -832,3 +832,28 @@ export function isReportDispositionOutcome(value: string): value is ReportDispos
 export const REPORT_DISPOSITION_EVENT = 'job.report-disposition';
 export const REPORT_SUPERSEDED_EVENT = 'report.superseded';
 export const REPORT_BACKFILL_EVENT = 'report.backfilled';
+/** A report debt held for its commissioner became Gru's before its due time
+ * (issue #642); the payload names the obligation and why. */
+export const REPORT_RAISED_EVENT = 'job.obligation-raised';
+
+/** How long a delivered report's debt stays with the job that commissioned it
+ * before it is Gru's (issue #642). While it is held the obligation's `dueAt`
+ * is in the future: the mailbox owes Gru nothing and no handback card is
+ * posted. Measured on one instance's ledger, 3 to 29 November 2026: of 896
+ * report handbacks with a job as commissioner, the commissioner settled 444
+ * itself — median 8.8 min after the handback, 93% within 60 min, 97% within
+ * 90 min, 99% within 120 min. Besides the bound, only the commissioning job
+ * ending raises the debt early. Its status at the handback does not tell
+ * whether its minion will act (`working` 344, `in-review` 307, `blocked`
+ * 210, of which 205 were settled or retired within 120 min, `delivered` 31,
+ * `merged` 4), and neither does its agent being idle (278 cases, nearly all
+ * settled by the minion). */
+export const REPORT_COMMISSIONER_GRACE_MS = 2 * 60 * 60 * 1000;
+
+/** The job a report's debt can be held for: the commissioner when it names
+ * something other than the chief or the report job itself, else null. The
+ * caller still proves that name is a job. */
+export function reportHoldingCommissioner(job: { readonly id: string; readonly commissioner: string | null }): string | null {
+  const name = job.commissioner;
+  return name === null || name === 'gru' || name === job.id ? null : name;
+}

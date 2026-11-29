@@ -187,6 +187,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `briefing.review-pushback` | Gru's recorded override of a non-READY review: `review_id`, `briefing_sha_256`, `generation`, `reason`, `by`. Idempotent by reason; it admits the exact sha at an enforced stage and never changes the review's findings |
 | `briefing.review-dispatched` | the provenance a dispatched lane carries: `job_id`, `review_id`, `briefing_sha_256`, `round`, `generation`, `verdict` (`READY` \| `CHANGES-NEEDED` \| `PUSHED-BACK`), `tier`, and `pushback_reason` when pushed back |
 | `pipeline.correction-attached` | a pipeline entry took its one dispatch correction (#640, docs/PIPELINE.md): `entry_id`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never the body |
+| `job.obligation-raised` | a report debt held for its commissioning job became Gru's before its due time (#642): `id` (the obligation), `reason` (that job ended or no longer exists), `due_at`, `was_due_at`; next action, plan revision and claim are unchanged. A held debt's `job.obligation-recorded` carries the future `due_at` |
 
 Events are appended for **state changes**; idempotent enrichment writes
 (re-registering an agent, same-state activity refreshes) update rows
@@ -461,6 +462,46 @@ physical generation. A same-id successor's clean disposal mints its own
 generation and never releases the predecessor; an ACK, a restart or a
 successor cleanup are not proof, and a hard crash that loses the original
 owner leaves the debt fenced (fail closed).
+
+### Report closure and the commissioner's hold (issues #220, #642)
+
+A delivered report job (`deliverable` `review`, `artifact` or
+`investigation`) owes its commissioner ONE disposition: a `job_obligations`
+row with incident key `report:<jobId>` and a `gru-decision` next action.
+`POST /api/jobs/<jobId>/disposition` settles it (`acted` with the job the
+findings were routed to, or `dismissed`/`superseded` with a reason) and moves
+the job delivered → done; only the commissioner or Gru may settle. The
+deterministic pass retires it as `superseded` when the ledger proves the
+target PR merged or its head moved past the reviewed sha. A Nefario lens's
+debt is settled by its accepted result.
+
+The obligation's `dueAt` says when the debt becomes Gru's:
+
+- **Held for the commissioner.** The commissioner names another job that has
+  not finished. `dueAt` is two hours after the debt opens
+  (`REPORT_COMMISSIONER_GRACE_MS`). Until then the FOR GRU mailbox owes Gru
+  nothing (it rechecks at that time) and no handback card is posted.
+- **Gru's at once.** Everything else has no `dueAt`: commissioner `gru`, no
+  commissioner, a name that is not a job, the report job itself, a
+  commissioning job already finished, and a backfilled debt. A debt opened
+  before the hold existed keeps no `dueAt`; nothing is migrated.
+
+The deterministic pass makes a held debt due early only once the
+commissioning job is terminal or no longer exists: `dueAt` moves to now and
+one `job.obligation-raised` event records why, leaving the next action, plan
+revision and any claim as they are. A commissioning job that is `blocked` or
+`in-review`, or whose minion is idle, keeps the debt: neither says whether the
+minion will act on it. A due debt gets one stable-kind
+`silas.report-handback.<jobId>` card, and when the debt was held first the
+card says why it is now Gru's. A held debt whose target is already provably
+dead is retired instead, with no card; that is the usual case when a
+commissioning job ends because its own reviewed PR merged.
+
+The early raise and the card belong to the deterministic pass, which runs
+with the Silas driver (`[silas] enabled`). Without it the mailbox still owes
+Gru a held debt from its `dueAt`. The board's Silas "next owed" line shows
+the oldest live obligation whatever its due time; its text names the
+commissioner first.
 
 ### Explicit phase-completion handoffs (migration 12, pr136-chief-handoff)
 
@@ -1100,4 +1141,6 @@ Obligation-only admission is restricted to live `gru-decision` debt: an open
 unscheduled/due decision or an actually due waiting receipt/dependency with
 recorded Gru follow-up. Healthy Silas-mechanical, owner-decision and
 external-wait debt alone do not widen FOR GRU. Independently eligible threads
-retain all applicable obligations and their follow-up clocks.
+retain all applicable obligations and their follow-up clocks. A report debt
+held for its commissioning job is scheduled, not yet due
+([Report closure](#report-closure-and-the-commissioners-hold-issues-220-642)).
