@@ -456,15 +456,27 @@ describe('SessionStore', () => {
     store.dispose();
   });
 
-  it('a store instance\'s own boot identity is unique and is the id its lock carries (amendment #9)', () => {
+  it('a store instance\'s own boot identity is unique in the SAME millisecond and is the id its lock carries (amendment #12)', () => {
     const dataDir = tmpDataDir();
-    const first = new SessionStore(dataDir, { log: () => {} });
-    const second = new SessionStore(dataDir, { log: () => {} });
+    // Owner amendment #12 / W2: freeze the clock so both instances are built
+    // in the same millisecond deterministically. Without the identity's random
+    // suffix the two ids would then be identical and this test would fail —
+    // it proves the guard, not the clock.
+    const frozenNow = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    let first!: SessionStore;
+    let second!: SessionStore;
     try {
-      // Two instances created in the same millisecond must not collide: the
-      // boot report compares a record's boot id with its own to tell a
-      // predecessor's record from this process's.
+      first = new SessionStore(dataDir, { log: () => {} });
+      second = new SessionStore(dataDir, { log: () => {} });
+    } finally {
+      frozenNow.mockRestore();
+    }
+    try {
       expect(first.ownBootId).not.toBe(second.ownBootId);
+      // Both were built in the frozen millisecond: the only difference is the
+      // identity suffix.
+      expect(first.ownBootId.startsWith(`${String(process.pid)}-1700000000000-`)).toBe(true);
+      expect(first.ownBootId.slice(`${String(process.pid)}-1700000000000-`.length)).not.toBe('');
       const file = seedSession(first);
       first.acquireLock(file);
       const lock = JSON.parse(readFileSync(first.lockFileFor(file), 'utf-8')) as { bootId: string };

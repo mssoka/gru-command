@@ -884,6 +884,184 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     }
   });
 
+  it('a predecessor that advances or finishes after the deferral is reported once with its CURRENT state, never as unfinished (amendment #10)', () => {
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    const drainingPid = 999_999_992;
+    const record = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid: drainingPid,
+      host: hostname(),
+      bootId: 'draining-predecessor',
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+      ...overrides,
+    });
+    const deferredPath = (dataDir: string): string => join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+
+    // Phase 1: a predecessor deferred at 'chat' that then ADVANCES to 'wave'
+    // and dies without a terminal. The main record is authoritative.
+    const dataDir = tempDataDir();
+    const writer = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    try {
+      writeFileSync(recordPath, `${JSON.stringify(record())}\n`, 'utf-8');
+      const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        reportUnfinishedPredecessorShutdown({
+          store: writer,
+          logger: recordingLogger(),
+          ledger: recordingLedger([]),
+        });
+      } finally {
+        alive.mockRestore();
+      }
+      expect(existsSync(deferredPath(dataDir))).toBe(true);
+      // The predecessor advanced after the deferral and died at 'wave'.
+      writeFileSync(recordPath, `${JSON.stringify(record({
+        stage: 'wave',
+        stages: [
+          { name: 'shutdown-begin', at: startedAt },
+          { name: 'chat', at: startedAt },
+          { name: 'wave', at: '2026-11-28T19:55:27.000Z' },
+        ],
+      }))}\n`, 'utf-8');
+      const nextBoot = new SessionStore(dataDir, { log: () => {} });
+      const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
+        // One line, with the CURRENT stage (never the stale snapshot's 'chat').
+        expect(logger.lines).toHaveLength(1);
+        expect(logger.lines[0]?.fields).toMatchObject({ predecessor_pid: drainingPid, stage: 'wave' });
+        expect(events).toEqual([expect.objectContaining({ kind: UNFINISHED_SHUTDOWN_EVENT })]);
+        expect(existsSync(deferredPath(dataDir))).toBe(false);
+        // A second boot reports nothing more: never twice.
+        const againLogger = recordingLogger();
+        const againEvents: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger: againLogger, ledger: recordingLedger(againEvents) });
+        expect(againLogger.lines).toEqual([]);
+        expect(againEvents).toEqual([]);
+      } finally {
+        gone.mockRestore();
+        nextBoot.dispose();
+      }
+    } finally {
+      writer.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+
+    // Phase 2: the predecessor FINISHES after the deferral. The snapshot must
+    // not be reported as an unfinished shutdown.
+    const finishedDir = tempDataDir();
+    const finishedWriter = new SessionStore(finishedDir, { log: () => {} });
+    const finishedRecordPath = shutdownRecordPath(finishedDir);
+    try {
+      writeFileSync(finishedRecordPath, `${JSON.stringify(record())}\n`, 'utf-8');
+      const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+      try {
+        reportUnfinishedPredecessorShutdown({
+          store: finishedWriter,
+          logger: recordingLogger(),
+          ledger: recordingLedger([]),
+        });
+      } finally {
+        alive.mockRestore();
+      }
+      expect(existsSync(deferredPath(finishedDir))).toBe(true);
+      writeFileSync(finishedRecordPath, `${JSON.stringify(record({
+        stage: 'handle',
+        stages: [
+          { name: 'shutdown-begin', at: startedAt },
+          { name: 'chat', at: startedAt },
+          { name: 'handle', at: '2026-11-28T19:55:29.000Z' },
+        ],
+        terminal: { outcome: 'complete', stage: 'handle', at: '2026-11-28T19:55:29.500Z' },
+      }))}\n`, 'utf-8');
+      const nextBoot = new SessionStore(finishedDir, { log: () => {} });
+      const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+      });
+      try {
+        const logger = recordingLogger();
+        const events: { kind: string }[] = [];
+        reportUnfinishedPredecessorShutdown({ store: nextBoot, logger, ledger: recordingLedger(events) });
+        expect(logger.lines).toEqual([]);
+        expect(events).toEqual([]);
+        expect(existsSync(deferredPath(finishedDir))).toBe(false);
+      } finally {
+        gone.mockRestore();
+        nextBoot.dispose();
+      }
+    } finally {
+      finishedWriter.dispose();
+      rmSync(finishedDir, { recursive: true, force: true });
+    }
+  });
+
+  it('a second deferral of a DIFFERENT predecessor never destroys the first (amendment #10)', () => {
+    const dataDir = tempDataDir();
+    const store = new SessionStore(dataDir, { log: () => {} });
+    const recordPath = shutdownRecordPath(dataDir);
+    const deferredPath = join(dataDir, 'sessions', 'store-shutdown-deferred.json');
+    const startedAt = '2026-11-28T19:55:26.205Z';
+    const forged = (pid: number, bootId: string): Record<string, unknown> => ({
+      version: 1,
+      phase: 'shutdown-checkpoint',
+      pid,
+      host: hostname(),
+      bootId,
+      printedAt: startedAt,
+      startedAt,
+      stage: 'chat',
+      stages: [{ name: 'shutdown-begin', at: startedAt }, { name: 'chat', at: startedAt }],
+      terminal: null,
+      reported: null,
+      sessions: {},
+      pendingWork: [],
+    });
+    const alive = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      // Predecessor A is declined and carried forward...
+      writeFileSync(recordPath, `${JSON.stringify(forged(999_999_980, 'predecessor-a'))}\n`, 'utf-8');
+      reportUnfinishedPredecessorShutdown({ store, logger: recordingLogger(), ledger: recordingLedger([]) });
+      // ...then predecessor B is declined too: A's entry must survive.
+      writeFileSync(recordPath, `${JSON.stringify(forged(999_999_981, 'predecessor-b'))}\n`, 'utf-8');
+      reportUnfinishedPredecessorShutdown({ store, logger: recordingLogger(), ledger: recordingLedger([]) });
+      const deferred = store.readDeferredShutdownRecords();
+      if (deferred.state !== 'ok') throw new Error(`expected a carried-forward index, got ${deferred.state}`);
+      expect(deferred.entries.map((entry) => entry.record.bootId).sort()).toEqual(['predecessor-a', 'predecessor-b']);
+    } finally {
+      alive.mockRestore();
+    }
+    // Both are reported once each when both pids are gone.
+    const gone = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('process gone'), { code: 'ESRCH' });
+    });
+    try {
+      const logger = recordingLogger();
+      const events: { kind: string }[] = [];
+      reportUnfinishedPredecessorShutdown({ store, logger, ledger: recordingLedger(events) });
+      expect(logger.lines).toHaveLength(2);
+      expect(logger.lines.map((line) => line.fields?.['predecessor_pid']).sort()).toEqual([999_999_980, 999_999_981]);
+      expect(events).toHaveLength(2);
+      expect(existsSync(deferredPath)).toBe(false);
+    } finally {
+      gone.mockRestore();
+      store.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('a boot says nothing for a terminal record, and logs absent or unparseable evidence only at debug', () => {
     const dataDir = tempDataDir();
     const store = new SessionStore(dataDir, { log: () => {} });
@@ -1039,7 +1217,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       readShutdownRecord: () => read,
       markShutdownRecordReported: () => { throw new Error('sessions dir is read-only'); },
       ownBootId: 'next-boot-identity',
-      readDeferredShutdownRecord: () => ({ state: 'missing' as const }),
+      readDeferredShutdownRecords: () => ({ state: 'missing' as const }),
       deferShutdownRecord: () => {},
       clearDeferredShutdownRecord: () => {},
     } as unknown as Pick<
@@ -1047,7 +1225,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
       | 'readShutdownRecord'
       | 'markShutdownRecordReported'
       | 'ownBootId'
-      | 'readDeferredShutdownRecord'
+      | 'readDeferredShutdownRecords'
       | 'deferShutdownRecord'
       | 'clearDeferredShutdownRecord'
     >;
@@ -1538,7 +1716,10 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     // Restart forensics (amendment #1): main.ts is the caller, the boot store
     // and the ledger are its seams, and the check runs before the service
     // reports listening. Removing the call fails this test.
-    expect(mainSource).toMatch(/reportUnfinishedPredecessorShutdown\(\{\s*store,\s*logger,\s*ledger\s*\}\)/);
+    // Amendment #12 / W1: the BOOT call is a bare statement, matched by its
+    // own shape — the shutdown-time arrow that calls the same function must
+    // not satisfy this alarm.
+    expect(mainSource).toContain('\n  reportUnfinishedPredecessorShutdown({ store, logger, ledger });');
     expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeGreaterThan(-1);
     expect(mainSource.indexOf('reportUnfinishedPredecessorShutdown({')).toBeLessThan(
       mainSource.indexOf("logger.info('listening'"),

@@ -117,6 +117,19 @@ export interface BackupBaselineEntry {
  * release's record (no version) is then read as legacy, never as progress. */
 const SHUTDOWN_RECORD_VERSION = 1;
 
+/** How many declined predecessor records the carried-forward index keeps:
+ * one per still-draining predecessor, bounded so the artifact stays tiny. */
+const DEFERRED_SHUTDOWN_RECORD_MAX = 8;
+
+/** The identity of ONE predecessor shutdown: written at its begin record and
+ * never changed by its later stage/terminal writes (amendment #10 / C2). */
+export function sameShutdownPredecessor(
+  left: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'bootId'>,
+  right: Pick<ShutdownRecord, 'pid' | 'startedAt' | 'bootId'>,
+): boolean {
+  return left.pid === right.pid && left.startedAt === right.startedAt && left.bootId === right.bootId;
+}
+
 /** The stage name a shutdown record begins with: the record's own creation at
  * `shutdown begin` (the pre-first-await checkpoint). */
 export const SHUTDOWN_BEGIN_STAGE = 'shutdown-begin';
@@ -857,30 +870,65 @@ export class SessionStore {
   }
 
   /**
-   * Carry a DECLINED predecessor record forward (owner amendment #7 / S1). The
-   * boot report declines to report a record whose pid is alive on this host
-   * because that shutdown may still be finishing; this process's own shutdown
-   * checkpoint would then replace the main record. The copy lives in its own
-   * artifact (a sibling under the same store ownership) until a later boot can
-   * report it, and is cleared once that happens.
+   * Carry a DECLINED predecessor record forward (owner amendments #7 / S1,
+   * #10 / C1-C3, #11 / V1). The boot report declines to report a record whose
+   * pid is alive on this host because that shutdown may still be finishing;
+   * this process's own shutdown checkpoint would then replace the main record.
+   *
+   * The artifact is INDEXED BY PREDECESSOR IDENTITY (`pid` + `startedAt` +
+   * `bootId`, written once at that predecessor's begin record and never
+   * changed by its later stage/terminal writes), so:
+   *  - a refresh of the same predecessor replaces its entry in place (the
+   *    current state, never a stale snapshot alongside it);
+   *  - a second, DIFFERENT predecessor gets its own entry — it never destroys
+   *    the first one's forensics claim;
+   *  - the index is bounded: the oldest entry is evicted, with the store log
+   *    naming what was dropped, only when the cap is reached.
    */
   deferShutdownRecord(record: ShutdownRecord): void {
+    const existing = this.readDeferredShutdownRecords();
+    const entries = existing.state === 'ok' ? [...existing.entries] : [];
+    if (existing.state === 'corrupt' || existing.state === 'legacy') {
+      this.log('warn', 'carried-forward shutdown record was unreadable and is replaced', {
+        file: this.deferredRecordFile,
+        detail: existing.detail,
+      });
+    }
+    const index = entries.findIndex((entry) => sameShutdownPredecessor(entry.record, record));
+    const entry = {
+      deferred_at: new Date().toISOString(),
+      deferred_by: { pid: process.pid, boot_id: this.bootId },
+      record,
+    };
+    if (index >= 0) entries[index] = entry;
+    else entries.push(entry);
+    while (entries.length > DEFERRED_SHUTDOWN_RECORD_MAX) {
+      const [dropped] = entries.splice(0, 1);
+      this.log('warn', 'carried-forward shutdown record evicted at the artifact cap', {
+        file: this.deferredRecordFile,
+        cap: DEFERRED_SHUTDOWN_RECORD_MAX,
+        dropped_pid: dropped?.record.pid ?? null,
+        dropped_started_at: dropped?.record.startedAt ?? null,
+        dropped_stage: dropped?.record.stage ?? null,
+      });
+    }
     const staging = `${this.deferredRecordFile}.tmp-${process.pid}`;
     writeFileSync(
       staging,
-      `${JSON.stringify({
-        version: SHUTDOWN_RECORD_VERSION,
-        deferred_at: new Date().toISOString(),
-        deferred_by: { pid: process.pid, boot_id: this.bootId },
-        record,
-      }, null, 2)}\n`,
+      `${JSON.stringify({ version: SHUTDOWN_RECORD_VERSION, entries }, null, 2)}\n`,
       'utf-8',
     );
     renameSync(staging, this.deferredRecordFile);
   }
 
-  /** Read the carried-forward (declined) record, validated like the main one. */
-  readDeferredShutdownRecord(): ShutdownRecordRead {
+  /** Read every carried-forward (declined) record, each validated like the
+   * main one. `ok` carries the entries in deferral order; an unreadable file
+   * is `corrupt` (or `legacy` for an earlier release's shape). */
+  readDeferredShutdownRecords():
+    | { readonly state: 'ok'; readonly entries: readonly { readonly record: ShutdownRecord }[] }
+    | { readonly state: 'missing' }
+    | { readonly state: 'legacy'; readonly detail: string }
+    | { readonly state: 'corrupt'; readonly detail: string } {
     let text: string;
     try {
       text = readFileSync(this.deferredRecordFile, 'utf-8');
@@ -894,24 +942,49 @@ export class SessionStore {
     } catch (error) {
       return { state: 'corrupt', detail: `${this.deferredRecordFile}: ${String(error)}` };
     }
-    const wrapper = parsed as { version?: unknown; record?: unknown; deferred_at?: unknown } | null;
-    if (typeof parsed !== 'object' || wrapper === null || Array.isArray(parsed) ||
-        wrapper.version !== SHUTDOWN_RECORD_VERSION || wrapper.record === undefined ||
-        typeof wrapper.deferred_at !== 'string') {
-      return { state: 'corrupt', detail: `${this.deferredRecordFile}: not a deferred shutdown record` };
+    const wrapper = parsed as { version?: unknown; entries?: unknown } | null;
+    if (typeof parsed !== 'object' || wrapper === null || Array.isArray(parsed) || wrapper.version !== SHUTDOWN_RECORD_VERSION) {
+      return { state: 'legacy', detail: `${this.deferredRecordFile}: not a current carried-forward record index` };
     }
-    const validated = this.validateShutdownRecord(wrapper.record, `${this.deferredRecordFile} (record)`);
-    if (validated.state === 'ok' || validated.state === 'legacy' || validated.state === 'corrupt') return validated;
-    return { state: 'corrupt', detail: `${this.deferredRecordFile} (record): record is missing` };
+    if (!Array.isArray(wrapper.entries)) {
+      return { state: 'corrupt', detail: `${this.deferredRecordFile}: entries is not an array` };
+    }
+    const entries: { record: ShutdownRecord }[] = [];
+    for (const raw of wrapper.entries) {
+      const entry = raw as { record?: unknown; deferred_at?: unknown } | null;
+      if (typeof entry !== 'object' || entry === null || typeof entry.deferred_at !== 'string') {
+        return { state: 'corrupt', detail: `${this.deferredRecordFile}: malformed entry` };
+      }
+      const validated = this.validateShutdownRecord(entry.record, `${this.deferredRecordFile} (record)`);
+      if (validated.state !== 'ok') {
+        return { state: 'corrupt', detail: `${this.deferredRecordFile}: entry ${validated.state === 'corrupt' ? validated.detail : 'is not a current record'}` };
+      }
+      entries.push({ record: validated.record });
+    }
+    return { state: 'ok', entries };
   }
 
-  /** Remove the carried-forward record (it was reported, or it is settled). */
-  clearDeferredShutdownRecord(): void {
-    try {
-      unlinkSync(this.deferredRecordFile);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  /** Remove ONE carried-forward entry (it was reported, or it is settled). */
+  clearDeferredShutdownRecord(record: ShutdownRecord): void {
+    const existing = this.readDeferredShutdownRecords();
+    if (existing.state !== 'ok') return;
+    const remaining = existing.entries.filter((entry) => !sameShutdownPredecessor(entry.record, record));
+    if (remaining.length === existing.entries.length) return;
+    if (remaining.length === 0) {
+      try {
+        unlinkSync(this.deferredRecordFile);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      return;
     }
+    const staging = `${this.deferredRecordFile}.tmp-${process.pid}`;
+    writeFileSync(
+      staging,
+      `${JSON.stringify({ version: SHUTDOWN_RECORD_VERSION, entries: remaining }, null, 2)}\n`,
+      'utf-8',
+    );
+    renameSync(staging, this.deferredRecordFile);
   }
 
   /** Atomic staging+rename write of a shutdown record. */

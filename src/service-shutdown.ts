@@ -10,7 +10,7 @@ import type { DiskService } from './maintenance/disk.js';
 import type { ServiceHandle } from './server.js';
 import type { RuntimeRegistry } from './runtime/registry.js';
 import type { SessionStore } from './sessions/store.js';
-import { SHUTDOWN_BEGIN_STAGE, type ShutdownRecord } from './sessions/store.js';
+import { SHUTDOWN_BEGIN_STAGE, sameShutdownPredecessor, type ShutdownRecord } from './sessions/store.js';
 import type { ChatServer } from './chat/server.js';
 import type { GruAwareness } from './chat/awareness.js';
 import type { createBoardServer } from './board/server.js';
@@ -166,7 +166,7 @@ export interface PredecessorShutdownReportOptions {
     | 'readShutdownRecord'
     | 'markShutdownRecordReported'
     | 'ownBootId'
-    | 'readDeferredShutdownRecord'
+    | 'readDeferredShutdownRecords'
     | 'deferShutdownRecord'
     | 'clearDeferredShutdownRecord'
   >;
@@ -317,58 +317,14 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     });
   };
 
-  /** The same predecessor recorded in both the carried copy and the main
-   * record is reported ONCE. */
-  const sameRecord = (left: ShutdownRecord, right: ShutdownRecord): boolean =>
-    left.pid === right.pid &&
-    left.startedAt === right.startedAt &&
-    left.stage === right.stage &&
-    left.stages.length === right.stages.length &&
-    left.stages.every((entry, index) => entry.name === right.stages[index]?.name) &&
-    JSON.stringify(left.terminal) === JSON.stringify(right.terminal);
-  let reportedFromDeferred: ShutdownRecord | null = null;
-
-  // 1. A carried-forward (declined) record is older than whatever the main
-  // record holds now: check it first (amendment #7 / S1).
-  const deferred = store.readDeferredShutdownRecord();
-  if (deferred.state === 'ok') {
-    const record = deferred.record;
-    const decision = decide(record);
-    if (decision.kind === 'report') {
-      if (emit(record, decision)) {
-        reportedFromDeferred = record;
-        try {
-          store.clearDeferredShutdownRecord();
-        } catch (error) {
-          logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
-            error: String(error),
-          });
-        }
-      }
-    } else if (decision.kind === 'settle') {
-      try { store.clearDeferredShutdownRecord(); } catch (error) {
-        logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
-      }
-    } else if (decision.kind === 'no-evidence') {
-      debugNoEvidence('unprobeable', decision.detail, record.pid);
-    }
-    // 'defer' leaves the copy in place for the next boot.
-  } else if (deferred.state !== 'missing') {
-    debugNoEvidence(deferred.state, deferred.detail);
-  }
-
-  // 2. The current on-disk record.
-  const read = store.readShutdownRecord();
-  if (read.state !== 'ok') {
-    debugNoEvidence(read.state, read.state === 'missing' ? undefined : read.detail);
-    return;
-  }
-  const record = read.record;
-  if (record.reported !== null) return;
-  // A predecessor carried forward AND still present as the main record is one
-  // predecessor: never report it twice — but still mark the main record, so a
-  // later boot that reads it is idempotent too.
-  if (reportedFromDeferred !== null && sameRecord(record, reportedFromDeferred)) {
+  /** One predecessor reported once: the carried copy and the main record are
+   * reconciled by IDENTITY (pid + startedAt + bootId), never by byte equality
+   * (amendments #10 / C1-C2 and #11 / V1). */
+  let reportedPredecessor: ShutdownRecord | null = null;
+  const handledByDeferredPass = new Set<string>();
+  const identityKey = (record: ShutdownRecord): string =>
+    `${String(record.pid)}\u0000${record.startedAt}\u0000${record.bootId}`;
+  const markReported = (record: ShutdownRecord): void => {
     try {
       store.markShutdownRecordReported(process.pid, record);
     } catch (error) {
@@ -376,6 +332,94 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
         error: String(error),
       });
     }
+  };
+
+  const mainRead = store.readShutdownRecord();
+  const mainRecord = mainRead.state === 'ok' ? mainRead.record : null;
+  const deferredRead = store.readDeferredShutdownRecords();
+
+  // 1. Carried-forward (declined) predecessors, oldest first.
+  if (deferredRead.state === 'ok') {
+    for (const { record: snapshot } of deferredRead.entries) {
+      // The authoritative main record wins whenever it is the SAME
+      // predecessor: the snapshot may be stale (that predecessor advanced or
+      // finished after the deferral). Decide — and report — only the main
+      // record's current state, never the snapshot's old one.
+      const authoritative = mainRecord !== null && sameShutdownPredecessor(mainRecord, snapshot) ? mainRecord : null;
+      if (authoritative !== null) {
+        handledByDeferredPass.add(identityKey(authoritative));
+        const decision = decide(authoritative);
+        if (decision.kind === 'report') {
+          if (emit(authoritative, decision)) {
+            reportedPredecessor = authoritative;
+            try {
+              store.clearDeferredShutdownRecord(snapshot);
+            } catch (error) {
+              logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
+                error: String(error),
+              });
+            }
+            markReported(authoritative);
+          }
+        } else if (decision.kind === 'settle') {
+          try { store.clearDeferredShutdownRecord(snapshot); } catch (error) {
+            logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
+          }
+        } else if (decision.kind === 'defer') {
+          // Still draining: refresh the snapshot with the CURRENT state so a
+          // later boot sees the latest known stage, not the deferral's.
+          try {
+            store.deferShutdownRecord(authoritative);
+          } catch (error) {
+            logger.error('declined predecessor shutdown record could not be refreshed', { error: String(error) });
+          }
+        } else {
+          debugNoEvidence('unprobeable', decision.detail, authoritative.pid);
+        }
+        continue;
+      }
+      // No authoritative record for this predecessor (the main file was
+      // replaced, is absent, or belongs to another predecessor): the snapshot
+      // is the only evidence, and its stage is its last recorded one.
+      const decision = decide(snapshot);
+      if (decision.kind === 'report') {
+        if (emit(snapshot, decision)) {
+          reportedPredecessor = snapshot;
+          try {
+            store.clearDeferredShutdownRecord(snapshot);
+          } catch (error) {
+            logger.error('carried-forward shutdown record could not be cleared — the next boot reports it again', {
+              error: String(error),
+            });
+          }
+        }
+      } else if (decision.kind === 'settle') {
+        try { store.clearDeferredShutdownRecord(snapshot); } catch (error) {
+          logger.error('carried-forward shutdown record could not be cleared', { error: String(error) });
+        }
+      } else if (decision.kind === 'no-evidence') {
+        debugNoEvidence('unprobeable', decision.detail, snapshot.pid);
+      }
+      // 'defer' leaves the entry in place for the next boot.
+    }
+  } else if (deferredRead.state !== 'missing') {
+    debugNoEvidence(deferredRead.state, deferredRead.detail);
+  }
+
+  // 2. The current on-disk record.
+  if (mainRead.state !== 'ok') {
+    debugNoEvidence(mainRead.state, mainRead.state === 'missing' ? undefined : mainRead.detail);
+    return;
+  }
+  const record = mainRead.record;
+  if (record.reported !== null) return;
+  // The predecessor was already decided above through its carried copy.
+  if (handledByDeferredPass.has(identityKey(record))) return;
+  // One predecessor reported from a carried copy AND still present as the main
+  // record is never reported twice — but mark the main record so a later boot
+  // that reads it is idempotent too.
+  if (reportedPredecessor !== null && sameShutdownPredecessor(record, reportedPredecessor)) {
+    markReported(record);
     return;
   }
   const decision = decide(record);
@@ -395,65 +439,7 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
     return;
   }
   if (!emit(record, decision)) return;
-  try {
-    store.markShutdownRecordReported(process.pid, record);
-  } catch (error) {
-    logger.error('shutdown record could not be marked reported — the next boot reports it again', {
-      error: String(error),
-    });
-  }
-}
-
-/** The process seams the fatal exit handlers drive (main.ts passes the real
- * `process.on` and `process.exit`; tests capture them). */
-export interface FatalExitHandlerOptions {
-  /** The live store, read lazily: handlers are registered before it exists. */
-  readonly store: () => Pick<SessionStore, 'finishShutdownRecord' | 'persistSnapshot'> | undefined;
-  readonly logger: ServiceShutdownLogger & { error(msg: string, fields?: Record<string, unknown>): void };
-  readonly exit: (code: number) => void;
-  readonly on: (
-    event: 'uncaughtException' | 'unhandledRejection',
-    handler: (value: unknown) => void,
-  ) => void;
-}
-
-/**
- * The process's fatal exit handlers (owner amendment #2 / S2). A fatal error
- * after the shutdown record exists used to leave `terminal: null` and exit —
- * indistinguishable to the next boot from an external kill, while the real
- * cause sat in the same log. Each handler logs the fatal line, writes the
- * shutdown record's terminal `fatal` entry NAMING the failure, leaves the size
- * snapshot honest (best effort), and exits 1. The next boot reads the fatal
- * terminal and reports it with its reason. It is extracted from `main.ts` so
- * these writes execute in tests rather than being asserted from source text.
- */
-export function registerFatalExitHandlers(options: FatalExitHandlerOptions): void {
-  const recordFatal = (label: string, value: unknown): void => {
-    const detail = value instanceof Error ? `${label}: ${value.message}` : `${label}: ${String(value)}`;
-    try {
-      options.store()?.finishShutdownRecord('fatal', detail);
-    } catch (error) {
-      options.logger.error('fatal exit shutdown record write failed', { error: String(error) });
-    }
-    try {
-      options.store()?.persistSnapshot();
-    } catch {
-      /* dying anyway */
-    }
-  };
-  options.on('uncaughtException', (error) => {
-    options.logger.error('uncaught exception', {
-      error: String(error),
-      stack: error instanceof Error ? error.stack : undefined,
-    });
-    recordFatal('uncaught exception', error);
-    options.exit(1);
-  });
-  options.on('unhandledRejection', (reason) => {
-    options.logger.error('unhandled rejection', { reason: String(reason) });
-    recordFatal('unhandled rejection', reason);
-    options.exit(1);
-  });
+  markReported(record);
 }
 
 /**
