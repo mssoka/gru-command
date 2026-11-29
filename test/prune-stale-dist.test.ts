@@ -116,10 +116,11 @@ describe('prune-stale-dist', () => {
     // guard (dist/runtime/session-tree.js).
     // #635's deterministic review checks: the verify-scope lint
     // (dist/verify/scope-lint.js) and the PR-body evidence checks
-    // (dist/review-inputs/pr-evidence.js).
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5322);
+    // (dist/review-inputs/pr-evidence.js), then the new-defaults step for
+    // existing configs (dist/config-defaults.js).
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5323);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('78198d6140685d120c5e966902b943a90334db8f1b1bd465ff794f986e2f9b93');
+      .toBe('98c0c38fc55d16a828946219aa6be5c39e5dd95a951d2387aab64a252b31734a');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));

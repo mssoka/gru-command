@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { configPathFor, loadConfig, ConfigError } from './config.js';
+import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
 import { registerFatalExitHandlers, reportUnfinishedPredecessorShutdown, startServiceShutdown, type ServiceShutdownState } from './service-shutdown.js';
@@ -261,6 +262,17 @@ function claudeSettingsOverridesPresent(): boolean {
 
 async function main(): Promise<number> {
   const bootHr = process.hrtime.bigint();
+  // New shipped defaults for settings the owner never changed
+  // (src/config-defaults.ts), applied before the first config load. It never
+  // stops the boot, and it writes nothing where the worktree listen guard
+  // below would refuse this process.
+  const configDefaults = runConfigDefaultsStep({
+    guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),
+  });
+  /** A boot refused before the logger exists still reports a failed step. */
+  const reportConfigDefaultsEarly = (): void => logConfigDefaultsOutcome(configDefaults, (level, msg, fields) => {
+    process.stderr.write(`${JSON.stringify({ ts: new Date().toISOString(), level, msg, ...fields })}\n`);
+  });
   // Capture once, then remove the provider key from the ambient process
   // environment before probes, agents, setup hooks, git, or gh can spawn;
   // then load the config and supply its [env] (#494) the same way.
@@ -269,6 +281,7 @@ async function main(): Promise<number> {
     boot = bootServiceEnvironment();
   } catch (error) {
     if (error instanceof ConfigError) {
+      reportConfigDefaultsEarly();
       process.stderr.write(
         `${JSON.stringify({
           ts: new Date().toISOString(),
@@ -295,6 +308,7 @@ async function main(): Promise<number> {
     });
   } catch (error) {
     if (error instanceof WorktreePortSquatRefused) {
+      reportConfigDefaultsEarly();
       process.stderr.write(
         `${JSON.stringify({
           ts: new Date().toISOString(),
@@ -329,6 +343,7 @@ async function main(): Promise<number> {
     // [env] names only: its values are secrets and never reach the log.
     ...(config.env.names.length > 0 ? { config_env: { supplied: boot.supplied, inherited: boot.inherited } } : {}),
   });
+  logConfigDefaultsOutcome(configDefaults, (level, msg, fields) => logger.log(level, msg, fields));
   // Self-roll adoption (issue #34): the previous process wrote the swap
   // marker and exited for relaunch; this boot consumes it — logs
   // "rolled to <sha>", marks the record done, clears the marker. Sessions
@@ -670,6 +685,12 @@ async function main(): Promise<number> {
     onNeedsOwner: (notification) => surfaceInChat(notification),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // What the default-upgrade step rewrote, now that it can be recorded: this
+  // start's, and any an earlier start ended without telling.
+  announceConfigDefaults(
+    { instanceDir: config.instanceDir, stamp: config.defaultsVersion },
+    { ledger, notifications, log: (level, msg, fields) => logger.log(level, msg, fields) },
+  );
   // Default-branch CI alert (#446): a managed repo's default-branch
   // workflow turning red wakes Gru; a newer passing run resolves it.
   const defaultBranchCi = new DefaultBranchCiWatch({

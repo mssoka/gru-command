@@ -181,7 +181,9 @@ The section is optional. Without it, nothing changes.
   the field, never its value. TOML syntax errors give the line and column
   without quoting the file. Neither the API nor `gru status` shows them.
 - **Updates keep it.** `gru update` (`install.sh --update`) never rewrites
-  `config.toml`. Re-running the setup wizard writes `[env]` back, with its
+  `config.toml`, and the one change a following start may make (a
+  [default upgrade](#new-defaults-for-existing-installs)) leaves `[env]`
+  byte for byte. Re-running the setup wizard writes `[env]` back, with its
   values, and keeps a private backup of the previous file. A variable that a
   past update already removed from the unit cannot be recovered by this
   feature: add it to `[env]` again.
@@ -203,6 +205,60 @@ The section is optional. Without it, nothing changes.
   16); any `[models.roles]` / `[thinking.roles]` override must be a
   non-empty string when present — an empty override is meaningless; omit
   it instead.
+
+## New defaults for existing installs
+
+An update never regenerates `config.toml`, and a generated file writes
+every key out. So a release that changes a default ships a **default
+upgrade** with it, and the service applies it to your file at its next
+start, before it loads the config. `gru update`, `gru roll` and the
+board's Update Now button all end in that start. No `gru` command applies
+it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
+in a file that never changed it.
+
+- An upgrade covers settings that belong together. It applies only while
+  **every one of them still holds an old default** (a key the file does not
+  have counts as one). A setting can have more than one when a generated
+  file could hold either: for upgrade 1 the rules table is untouched when it
+  is empty or holds only the generated `verification-repair = "off"` line.
+  If you changed any of them, all of them stay as they are.
+- Only the values change. Comments, order and every other line stay
+  byte for byte as they were. A key the file does not have is not added:
+  the new built-in default already applies to it.
+- **The stamp.** `defaults_version` records the newest upgrade the file
+  has been checked against (no line means 0). It moves even when an upgrade
+  was skipped, so each one is considered once: set a value back afterwards
+  and no later start touches it. A new install is generated with the newest
+  version. Leave the line as it is.
+- **The backup.** Before anything is written, the previous file is copied
+  beside `config.toml` as `config.toml.before-defaults-<version>-<UTC time>`,
+  with the same permissions (it holds your pairing token). The new file
+  then replaces the old one in one atomic rename.
+- **A setting that cannot be changed safely.** A value is rewritten only
+  where it is a plain `key = value` line. If one of an upgrade's settings is
+  written inside an inline table or spread over several lines, that whole
+  upgrade is skipped and named for you to change by hand. Later upgrades
+  still apply, and the stamp moves.
+- **What you see.** The service log and a `config.defaults-applied` ledger
+  event name each change with its old and new value, each skipped upgrade
+  with its reason, and the backup. Values of keys whose names look secret
+  are hidden. When a value changed, or a setting is yours to change by
+  hand, the board's FEED carries one notice with the lines to use. What is
+  still to be told waits beside the config in an owner-only record
+  (`config.toml.defaults-pending-*.json`) from before the file is replaced
+  until it is posted, so a start that ends early tells you at the next one.
+- **Undo** by putting those lines back, leaving `defaults_version` as it
+  is, then `gru restart`. Copying the whole backup over `config.toml` also
+  restores the old stamp, so the next start applies the upgrade again.
+- **It never stops the service.** The new text must differ from the old in
+  exactly the intended values and the stamp, and must load. On any failure
+  the file is left as it was, the log names the error
+  (`ConfigDefaultsError`), the service starts on the unchanged file, and
+  the next start tries again. A temporary file a killed start left behind
+  is removed at the next one; backups are never removed.
+- **Rolling back** to a build from before `defaults_version` existed: that
+  build refuses the unknown key, so delete the line (or restore the backup)
+  first.
 
 ## Schema
 
@@ -230,6 +286,8 @@ managed_repos = ["project-a", "project-c"]
 # redirect all state to the old machine on restore. Explicit
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
+# New default settings this file has been checked against, applied at service start; leave this line as it is.
+defaults_version = 1
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -527,9 +585,10 @@ escalate_at = 4
 # A step that did not finish is not repeated on every pass: a paused release
 # waits for its FOR YOU card; a call that failed, a deferred review and a
 # failed directive wait for news from the job, or an hour.
-# An update never rewrites an existing config file. If yours says
-# `enabled = false` or `default_mode = "dry-run"`, set `enabled = true` and
-# `default_mode = "enforce"` to turn it on.
+# A file generated before this was the default is switched over once, at a
+# service start, if it still says `enabled = false` and
+# `default_mode = "dry-run"` and sets no rule of its own below (the generated
+# verification-repair line does not count while it says "off").
 enabled = true
 # Issue #443: the mode of every rule without its own entry below, including
 # rules added by later releases. One rule is the exception: verification-repair
@@ -889,6 +948,7 @@ example.
 | Unknown top-level key | `unknown top-level key \`x\` (valid keys: …)` |
 | Unknown key in a table | `unknown key \`x\` in [server] (valid keys: …)` |
 | Wrong type | `workspace_root must be a string, got number` |
+| Bad defaults stamp | `defaults_version must be a non-negative integer, got: -1` |
 | Wrong managed list type | `managed_repos must be an array of repository names` |
 | Invalid managed name | `managed_repos[0] must be a plain directory name under workspace_root` |
 | Duplicate managed name | `managed_repos must not contain duplicate repository names` |
@@ -1098,10 +1158,15 @@ entry, `"enforce"` or `"dry-run"`:
 verification-repair = "enforce"
 ```
 
-**After an update.** `gru update` (`install.sh --update`) never rewrites your
-`config.toml`, and a generated file states `enabled = false` and
-`default_mode = "dry-run"`, so your instance keeps those until you change
-them. To opt in, set these two lines under `[silas.autopilot]` and restart:
+**After an update.** A file generated before this was the default states
+`enabled = false` and `default_mode = "dry-run"`. The first service start of
+a build with this default switches it over once
+([default upgrade 1](#new-defaults-for-existing-installs)), as long as it
+still holds both values and has no rule of your own under
+`[silas.autopilot.rules]`. The generated `verification-repair = "off"` line,
+which a re-run of the setup wizard adds, does not count. If you changed any
+of the three, all of them stay as you set them. To opt in yourself then, set
+these two lines under `[silas.autopilot]` and restart:
 
 ```toml
 [silas.autopilot]

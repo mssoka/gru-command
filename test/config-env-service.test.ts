@@ -1,7 +1,7 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { pickFreePort, startRealService } from './helpers/real-service.mjs';
 
@@ -51,13 +51,16 @@ function recordingGit(binDir: string, record: string): void {
   );
 }
 
+/** The copy of config.toml the default-upgrade step keeps beside it. */
+const isConfigBackup = (path: string): boolean => basename(path).startsWith('config.toml.before-defaults-');
+
 /** Every file under `dir` but the ones a test owns (the config itself and
- * the PATH doubles). */
+ * the PATH doubles) and the config's own backups, which are copies of it. */
 function instanceFiles(dir: string): string[] {
   return readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name))
-    .filter((path) => path !== join(dir, 'config.toml') && !path.startsWith(join(dir, 'bin')));
+    .filter((path) => path !== join(dir, 'config.toml') && !isConfigBackup(path) && !path.startsWith(join(dir, 'bin')));
 }
 
 describe('[env] in the compiled service boot (#494)', () => {
@@ -124,7 +127,12 @@ describe('[env] in the compiled service boot (#494)', () => {
       supplied: ['SYNTH_ENV_SUPPLIED', 'OPENROUTER_API_KEY'],
       inherited: ['SYNTH_ENV_INHERITED', 'SYNTH_ENV_EMPTY'],
     });
-    // Nothing the service wrote — logs, ledger, sessions — holds a value.
+    // This start switched a default over: its copy of the config, which holds
+    // the values by design, is as private as the config.
+    const backups = readdirSync(home).filter(isConfigBackup);
+    expect(backups).toHaveLength(1);
+    expect(statSync(join(home, backups[0] as string)).mode & 0o777).toBe(0o600);
+    // Nothing else the service wrote — logs, ledger, sessions — holds a value.
     const written = instanceFiles(home);
     expect(written).toContain(join(home, 'logs', 'service.log'));
     for (const file of written) {
