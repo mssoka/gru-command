@@ -312,6 +312,19 @@ describe('GC-owned workflow resources', () => {
     expect(claims).toContain('Stale head, skipped checks, pending or red CI,');
   });
 
+  it('keeps the local full run required where the repository manifest opts out of CI as the full check (#641)', () => {
+    const invocation = renderWorkflow(runtime(), fixture());
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    expect(flat('present.md')).toContain(
+      'Before choosing the full check, read the repository\'s `.gru-command/worktree.toml`; when it sets `[gate] full = "local"`, ' +
+        'run the declared full verification scope locally as a required check even where CI runs, whatever the first case below says.',
+    );
+    expect(flat('review-prompts/verification.md')).toContain(
+      'When the repository\'s `.gru-command/worktree.toml` sets `[gate] full = "local"`, a missing local full-suite run on the ' +
+        'reviewed head is a gap, even where exact-head CI passed.',
+    );
+  });
+
   it('a lane bound to the shipped @1 package keeps its retained copy after @2 replaces the package in place, while a new lane binds @2', () => {
     // Exact bytes of gru-command-workflows@1 as shipped at 408250ac; live lanes are bound to these.
     const shippedRoot = join(repoRoot, 'test/fixtures/gc-workflows-v1');

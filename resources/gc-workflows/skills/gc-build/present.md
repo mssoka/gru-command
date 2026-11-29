@@ -7,9 +7,12 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
 1. Confirm every acceptance/task/edge case is implemented, independently reviewed
    and verified. Run applicable affected regressions and repository lint,
    typecheck and build as local checks. Capture exact commands, exit codes,
-   outcomes and full canonical tested commit. For the full check, when
-   publication is authorized, first publish the final head on its PR or MR
-   (step 2) so the code host can run its checks. Then:
+   outcomes and full canonical tested commit. Before choosing the full check, read
+   the repository's `.gru-command/worktree.toml`; when it sets
+   `[gate] full = "local"`, run the declared full verification scope locally as a
+   required check even where CI runs, whatever the first case below says. For the
+   full check, when publication is authorized, first publish the final head on its
+   PR or MR (step 2) so the code host can run its checks. Then:
    - When the code host reports CI checks for the PR or MR head, the CI result on
      the exact final head is the full check. Wait for it, and record the check
      names, their conclusions, the run link and the head SHA as the evidence. Do

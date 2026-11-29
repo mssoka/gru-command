@@ -36,6 +36,9 @@ Gap shapes:
   SHA are the record. When exact-head CI is the declared full-suite gate, the
   absence of a local full-suite run is not a gap. CI for a different head is
   still a gap, and a red or missing result is never a pass.
+- When the repository's `.gru-command/worktree.toml` sets `[gate] full = "local"`,
+  a missing local full-suite run on the reviewed head is a gap, even where
+  exact-head CI passed.
 
 ## Sequence
 

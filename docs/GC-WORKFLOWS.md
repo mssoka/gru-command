@@ -72,7 +72,12 @@ this is routing compatibility, not an external BMAD dependency.
   host reports CI checks for the PR or MR head, with no local full-suite run on
   top; with no CI, the repository's full checks still run locally. The
   verification lens and the claims check accept that recorded CI result as
-  evidence for the suite it ran (#641).
+  evidence for the suite it ran (#641). This is the default for every repository.
+  One that needs its local full run (when its CI does not run the whole suite,
+  say) opts out with `[gate] full = "local"` in `.gru-command/worktree.toml`
+  ([WORKTREES.md](WORKTREES.md#1-bootstrap-manifest-18a)): the hand-off then
+  requires the declared full verification scope locally even where CI runs, and
+  the verification lens counts a missing local run as a gap.
 - Since `gru-command-workflows@5`, `skills/gc-build/review.md` sends a failed
   blind report that was delivered or dismissed to the coverage release
   (`POST /api/dispatch/jobs/<job>/blind-coverage/release`, #513, documented in

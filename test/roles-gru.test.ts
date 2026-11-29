@@ -113,6 +113,11 @@ describe('gru role definition', () => {
         'and do not require a local full-suite run.',
     );
     expect(writing).toContain("Where they run none, ask for the repository's declared full verification scope.");
+    // The repository's opt-out: its declared full scope stays in the acceptance even where CI runs.
+    expect(writing).toContain(
+      'A repository whose `.gru-command/worktree.toml` sets `[gate] full = "local"` is the exception: ' +
+        'ask for its declared full verification scope even where CI runs.',
+    );
   });
 
   it('the chief owns a red default branch: fix heist from the current head, the repository hold is a restriction (#446)', () => {
