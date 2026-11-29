@@ -3,7 +3,7 @@ import { ghHttpStatus, ghRateLimited, parseGitHubPrUrl, type GhApiPort, type GhI
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type LedgerApi, type NotificationRecord, type OnboardingProofDebt } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
-import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobStatus, isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -262,6 +262,38 @@ function ledgerTime(ts: string): number | null {
 
 const shown = (repo: string): string => displayManagedRepoName(repo);
 
+/** The owner-facing repository name is capped: a valid managed-repo directory
+ * name can be long, and the decision's `context` (600) and `ifNothing` (300)
+ * are bounded. Evidence keeps the full name in `detail`. */
+const OWNER_REPO_NAME_MAX = 64;
+export const shownOwner = (repo: string): string => {
+  const displayed = shown(repo);
+  if (displayed.length <= OWNER_REPO_NAME_MAX) return displayed;
+  // Cap the DISPLAYED name, but cut only between the display tokens of whole
+  // source code points: a UTF-16 slice could split an astral character or a
+  // `\u{...}` escape the display function emits for a mark/control.
+  const raw = [...repo];
+  let low = 0;
+  let high = raw.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (shown(raw.slice(0, mid).join('')).length <= OWNER_REPO_NAME_MAX - 1) low = mid;
+    else high = mid - 1;
+  }
+  return `${shown(raw.slice(0, low).join(''))}…`;
+};
+
+/** The provider's maximum pull-request title length. */
+const PR_TITLE_MAX = 256;
+
+/** The exact PR title: computed once from the capped owner-facing display
+ * name and capped once at the provider's limit. The dispatch, the briefing and
+ * the card face all use this one value. */
+export const proposalTitle = (repo: string): string => {
+  const title = onboardingTitle(shownOwner(repo));
+  return title.length <= PR_TITLE_MAX ? title : `${title.slice(0, PR_TITLE_MAX - 1)}…`;
+};
+
 const result = (repo: string, action: OnboardingAction, fields: Partial<Omit<RepoScan, 'repo' | 'action'>> = {}): RepoScan => ({
   repo,
   origin: fields.origin ?? null,
@@ -501,7 +533,7 @@ export class OnboardingService {
    * decided one is closed with nothing dispatched. */
   private closeRepoRows(repo: string, why: string): void {
     const card = this.openCard(repo);
-    if (card !== null && card.decidedOption === null) this.opts.ledger.withdrawOwnerProposal(card.id, why);
+    if (card !== null && !notificationIsDecided(card)) this.opts.ledger.withdrawOwnerProposal(card.id, why);
     else if (card !== null) this.closeCard(card, why);
     this.settleFailure(repo, 'onboarding-scan', why);
   }
@@ -597,21 +629,21 @@ export class OnboardingService {
     // Plain language (issue #570): the settings file's path and the mode name
     // are evidence, so they stay in `detail`.
     return parseNotificationDecision({
-      question: `Set up ${shown(repo)} for Gru Command?`,
+      question: `Set up ${shownOwner(repo)} for Gru Command?`,
       context: [
-        `Right now nothing in ${shown(repo)} has the settings file Gru Command reads, so jobs there get no setup and verification has no command to run.`,
-        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${onboardingTitle(shown(repo))}".`,
+        `Right now nothing in ${shownOwner(repo)} has the settings file Gru Command reads, so jobs there get no setup and verification has no command to run.`,
+        `A minion would read the repository's CI, build files and README, write that one settings file${MANIFEST_HINT} and open a pull request titled "${proposalTitle(repo)}".`,
         'The pull request changes no other file. Normal review applies, and merging it stays your call.',
       ].join('\n'),
-      recommendation: `Setting it up now. Until ${shown(repo)} has that settings file, its jobs get no setup and verification has no command.`,
+      recommendation: `Setting it up now. Until ${shownOwner(repo)} has that settings file, its jobs get no setup and verification has no command.`,
       recommendedOption: 'accept',
       reservedClass: 'authority-cost',
       whyNotDelegable: 'Setting a repository up spends quota and opens a pull request on your repository, so the app does it only when you accept.',
       options: [
         { id: 'accept', label: 'Accept: set the repository up', consequence: 'Gru starts it through the normal path; the pull request waits for review and your merge.' },
-        { id: 'decline', label: 'Decline', consequence: `Recorded. ${shown(repo)} is not proposed again until you ask Gru to propose it.` },
+        { id: 'decline', label: 'Decline', consequence: `Recorded. ${shownOwner(repo)} is not proposed again until you ask Gru to propose it.` },
       ],
-      ifNothing: `If you do nothing, ${shown(repo)} keeps running without that settings file: its jobs get no setup and verification has no command.`,
+      ifNothing: `If you do nothing, ${shownOwner(repo)} keeps running without that settings file: its jobs get no setup and verification has no command. The sender withdraws it if it no longer needs an answer.`,
       discussion: false,
     });
   }
@@ -623,7 +655,7 @@ export class OnboardingService {
       kind: ONBOARDING_PROPOSAL_KIND,
       routing: 'needs-owner',
       severity: 'info',
-      title: `Set up ${shown(repo)} for Gru Command`,
+      title: `Set up ${shownOwner(repo)} for Gru Command`,
       detail: [
         `origin/${probe.defaultBranch} at ${probe.headSha.slice(0, 12)} has no ${MANIFEST_PATH}.`,
         `Without it, GC lanes in ${shown(repo)} get no setup, verification has no command, and GC cannot tell which folders it may regenerate.`,
@@ -683,7 +715,8 @@ export class OnboardingService {
       if (this.abort.signal.aborted) return result(repo, 'none', { origin: probe?.state ?? null, detail: 'the service is stopping; nothing dispatched' });
       try {
         if (this.opts.dispatch === undefined) throw new Error('no onboarding dispatch path is wired on this service');
-        await this.opts.dispatch({ jobId, repoPath, title: onboardingTitle(shown(repo)), briefing: renderOnboardingBriefing({ repo, origin }) });
+        const title = proposalTitle(repo);
+        await this.opts.dispatch({ jobId, repoPath, title, briefing: renderOnboardingBriefing({ repo, origin, title }) });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (this.opts.ledger.getJob(jobId) === null) return this.dispatchFailed(repo, jobId, detail, probe?.state ?? null);
@@ -710,7 +743,7 @@ export class OnboardingService {
       severity: blocked === null ? 'info' : 'error',
       title: blocked === null ? `Onboarding heist dispatched: ${shown(repo)}` : `Onboarding heist blocked at dispatch: ${shown(repo)}`,
       detail: blocked === null
-        ? `${how}; job ${jobId} opens the PR "${onboardingTitle(shown(repo))}".`
+        ? `${how}; job ${jobId} opens the PR "${proposalTitle(repo)}".`
         : `${how}; job ${jobId} exists but is blocked: ${blocked}\nSilas owns the blocked job.`,
     });
     return result(repo, 'dispatched', { origin: probe?.state ?? null, jobId });

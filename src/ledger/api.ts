@@ -64,6 +64,7 @@ import {
 import {
   parseDecisionOptions,
   parseStoredNotificationDecision,
+  notificationIsDecided,
   producerWithdrawable,
   serializeNotificationDecision,
   type NotificationDecision,
@@ -83,9 +84,12 @@ import {
   reportIncidentKey,
   reportLogicalStep,
   REPORT_BACKFILL_EVENT,
+  REPORT_COMMISSIONER_GRACE_MS,
   REPORT_DELIVERABLES,
   REPORT_DISPOSITION_EVENT,
+  REPORT_RAISED_EVENT,
   REPORT_SUPERSEDED_EVENT,
+  reportHoldingCommissioner,
   type ReportDeliverable,
   type ReportDispositionOutcome,
   parseAuthority,
@@ -832,7 +836,8 @@ export type NotificationDecisionRefusalCode =
   | 'not_discussion'
   | 'decision_present'
   | 'legacy_closed'
-  | 'not_withdrawable';
+  | 'not_withdrawable'
+  | 'acknowledged';
 
 export class NotificationDecisionRefusal extends Error {
   constructor(
@@ -6567,7 +6572,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6597,7 +6602,7 @@ export class LedgerApi {
       const escaped = prefix.replace(/[\\%_]/g, '\\$&');
       const rows = this.db
         .prepare(
-          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT id FROM notifications WHERE id LIKE ? ESCAPE '\\' AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(`${escaped}%`) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6639,7 +6644,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const rows = this.db
         .prepare(
-          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL) ORDER BY ts, id",
+          "SELECT * FROM notifications WHERE kind = ? AND resolved_at IS NULL AND NOT (routing = 'needs-owner' AND decision_json IS NOT NULL AND decided_at IS NULL AND decided_option IS NULL) ORDER BY ts, id",
         )
         .all(kind) as Row[];
       const resolved: NotificationRecord[] = [];
@@ -6690,7 +6695,7 @@ export class LedgerApi {
     return this.transaction(() => {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
-      if (current.routing === 'needs-owner' && current.decision !== null && current.decidedAt === null) {
+      if (current.routing === 'needs-owner' && current.decision !== null && !notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" is an unanswered owner decision and cannot be resolved by a generic producer`,
@@ -6706,9 +6711,12 @@ export class LedgerApi {
   /**
    * Producer withdrawal of a stale owner PROPOSAL (#351): the thing proposed
    * changed before the owner answered, so the question no longer exists.
-   * Only kinds the attention registry marks producer-withdrawable qualify; a
-   * decided proposal is never withdrawn (its follow-through owns it), and an
-   * already-resolved row is returned as it is. Audited with `withdrawn: true`.
+   * Only the kinds `producerWithdrawable` lists qualify (notification-decision.ts):
+   * the producer services' proposals, owner approvals included, call this in
+   * process; Gru's own `gru.owner-escalation` reaches it through the HTTP
+   * route, whose narrower guard is `withdrawalVerdict`. A decided proposal is
+   * never withdrawn (its follow-through owns it), and an already-resolved row
+   * is returned as it is. Audited with `withdrawn: true`.
    */
   withdrawOwnerProposal(id: string, detail: string): NotificationRecord | null {
     if (detail.trim() === '') throw new Error('proposal withdrawal detail must be non-empty');
@@ -6716,10 +6724,15 @@ export class LedgerApi {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
       if (current.routing !== 'needs-owner' || !producerWithdrawable(current.kind)) {
-        throw new NotificationDecisionRefusal('not_withdrawable', `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`);
+        throw new NotificationDecisionRefusal(
+          'not_withdrawable',
+          current.routing !== 'needs-owner'
+            ? `notification "${id}" (${current.kind}) is ${current.routing}; only a needs-owner card is on the owner surface a producer may withdraw`
+            : `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`,
+        );
       }
-      if (current.decidedAt !== null) {
-        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);
+      if (notificationIsDecided(current)) {
+        throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records an owner decision; it is carried out, never withdrawn`);
       }
       this.db.prepare('UPDATE notifications SET resolved_at = ?, resolved_by = ?, resolution_detail = ? WHERE id = ?').run(nowIso(), 'producer-withdrawn', detail, id);
       this.appendEvent({ kind: 'notification.resolved', agentId: current.agentId, payload: { id, by: 'producer-withdrawn', detail, withdrawn: true } });
@@ -6786,7 +6799,7 @@ export class LedgerApi {
           `notification "${id}" is ${current.routing}; use the disposition route for machine attention`,
         );
       }
-      if (current.decidedAt === null) {
+      if (!notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'undecided',
           `notification "${id}" has no recorded owner decision — it cannot be resolved by follow-through`,
@@ -6912,12 +6925,25 @@ export class LedgerApi {
           `notification "${id}" no longer carries the decision that was displayed; refresh before choosing`,
         );
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         // Same option: an idempotent replay (a retried click confirms the
         // recorded choice), even when follow-through has since resolved the
         // row. An unknown option remains a typed input error; a different
         // valid option is refused rather than silently replacing the record.
-        if (current.decidedOption === optionId) return current;
+        if (current.decidedOption === optionId) {
+          // A partial pre-upgrade row can carry the option without the time.
+          // The idempotent replay fills the missing audit fields (the choice
+          // is unchanged), so every decided reader sees one complete record.
+          if (current.decidedAt !== null) return current;
+          const at = nowIso();
+          this.db.prepare('UPDATE notifications SET decided_at = ?, decided_by = ? WHERE id = ?').run(at, by, id);
+          this.appendEvent({
+            kind: 'notification.decision',
+            agentId: current.agentId,
+            payload: { id, optionId, by },
+          });
+          return this.getNotification(id);
+        }
         if (!current.decision.options.some((candidate) => candidate.id === optionId)) {
           throw new NotificationDecisionRefusal(
             'unknown_option',
@@ -6926,7 +6952,7 @@ export class LedgerApi {
         }
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}"; it is not replaced`,
+          `notification "${id}" already records an owner decision; it is not replaced`,
         );
       }
       if (current.resolvedAt !== null) {
@@ -6987,10 +7013,10 @@ export class LedgerApi {
       if (current.resolvedAt !== null) {
         throw new NotificationDecisionRefusal('not_open', `notification "${id}" is already resolved`);
       }
-      if (current.decidedAt !== null) {
+      if (notificationIsDecided(current)) {
         throw new NotificationDecisionRefusal(
           'decision_recorded',
-          `notification "${id}" already records decision "${current.decidedOption}" — its options are not replaced`,
+          `notification "${id}" already records an owner decision — its options are not replaced`,
         );
       }
       if (current.decision.discussion !== true) {
@@ -7050,7 +7076,7 @@ export class LedgerApi {
       // Legacy means the STORED column is empty — never a stored decision
       // that merely failed to parse — and nothing was ever decided on it.
       const storedDecision = stored.decision_json !== null;
-      const alreadyDecided = current.decidedOption !== null;
+      const alreadyDecided = notificationIsDecided(current);
       if (current.decision !== null || storedDecision || alreadyDecided) {
         throw new NotificationDecisionRefusal(
           'decision_present',
@@ -8403,12 +8429,20 @@ export class LedgerApi {
    * `report:<jobId>` incident is returned unchanged (a duplicate delivery
    * or a replay opens nothing). Fails loud on a missing job, a PR-owing
    * deliverable, or a non-delivered status — a report obligation is
-   * meaningless anywhere else. */
+   * meaningless anywhere else.
+   *
+   * A debt whose commissioner is another, unfinished job is held for it
+   * (issue #642): `dueAt` is {@link REPORT_COMMISSIONER_GRACE_MS} ahead and
+   * the debt is Gru's from then. Every other debt has no `dueAt` and is
+   * Gru's at once. */
   openReportObligation(input: {
     jobId: string;
     /** The delivered handback event that proves the report exists. */
     observedAtSeq: number;
     note?: string;
+    /** False never holds the debt: the backfill's debts reach the owner
+     * through its dry-run list and open with no `dueAt`. */
+    holdForCommissioner?: boolean;
   }): { readonly obligation: ObligationRecord; readonly created: boolean } {
     return this.transaction(() => {
       const job = this.getJob(input.jobId);
@@ -8425,6 +8459,15 @@ export class LedgerApi {
       const active = this.activeIncarnation(job.id, reportLogicalStep(job.deliverable), incidentKey);
       if (active !== null) return { obligation: active, created: false };
       const step = reportLogicalStep(job.deliverable);
+      const now = nowIso();
+      const holder = input.holdForCommissioner === false ? null : reportHoldingCommissioner(job);
+      const holderJob = holder === null ? null : this.getJob(holder);
+      const dueAt = holderJob === null || isJobTerminal(holderJob.status)
+        ? null
+        : new Date(Date.parse(now) + REPORT_COMMISSIONER_GRACE_MS).toISOString();
+      const holdNote = dueAt === null
+        ? ''
+        : `; the commissioner holds it, and it is raised to Gru if still unsettled at ${dueAt} or once the commissioning job has ended`;
       const resolved = resolveObligation(
         {
           logicalStep: step,
@@ -8435,12 +8478,13 @@ export class LedgerApi {
             kind: 'gru-decision',
             decision:
               `commissioner ${job.commissioner ?? 'gru'} owes the ${job.deliverable} report disposition: ` +
-              'acted (route findings as a directive), dismissed (with a reason), or superseded',
+              `acted (route findings as a directive), dismissed (with a reason), or superseded${holdNote}`,
           },
           description:
             input.note ??
             `report handback delivered — commissioner ${job.commissioner ?? 'gru'} owes one disposition ` +
-            `(job ${job.id}${job.targetRef === null ? '' : `, target ${job.targetRef}`})`,
+            `(job ${job.id}${job.targetRef === null ? '' : `, target ${job.targetRef}`})${holdNote}`,
+          dueAt,
         },
         job.id,
       );
@@ -8452,7 +8496,7 @@ export class LedgerApi {
         resolved,
         generation,
         observedAtSeq: input.observedAtSeq,
-        now: nowIso(),
+        now,
       });
       this.appendEvent({
         kind: 'job.obligation-recorded',
@@ -8466,9 +8510,41 @@ export class LedgerApi {
           authority: null,
           commissioner: job.commissioner ?? 'gru',
           description: resolved.description,
+          due_at: resolved.dueAt,
         },
       });
       return { obligation: this.getObligation(id) as ObligationRecord, created: true };
+    });
+  }
+
+  /** Make a report debt held for its commissioner Gru's now (issue #642):
+   * its `dueAt` moves to now and one event records why. The next action, so
+   * the plan revision and any claim, stay as they are. Idempotent: a debt
+   * already due records nothing. Fails loud when no report debt is live. */
+  raiseReportObligation(input: { jobId: string; reason: string }): {
+    readonly obligation: ObligationRecord;
+    readonly raised: boolean;
+  } {
+    const reason = input.reason.trim();
+    if (reason === '') throw new Error('raiseReportObligation requires a non-empty reason');
+    return this.transaction(() => {
+      const obligation = this.findReportObligation(input.jobId);
+      if (obligation === null || (obligation.state !== 'open' && obligation.state !== 'waiting' && obligation.state !== 'suspended')) {
+        throw new Error(
+          `job "${input.jobId}" has no open report obligation (incident ${reportIncidentKey(input.jobId)}) — nothing to raise`,
+        );
+      }
+      const now = nowIso();
+      if (obligation.dueAt === null || obligation.dueAt <= now) return { obligation, raised: false };
+      this.db
+        .prepare('UPDATE job_obligations SET due_at = ?, updated_at = ? WHERE id = ?')
+        .run(now, now, obligation.id);
+      this.appendEvent({
+        kind: REPORT_RAISED_EVENT,
+        jobId: input.jobId,
+        payload: { id: obligation.id, reason, due_at: now, was_due_at: obligation.dueAt },
+      });
+      return { obligation: this.getObligation(obligation.id) as ObligationRecord, raised: true };
     });
   }
 
@@ -8917,7 +8993,7 @@ export class LedgerApi {
           `job "${job.id}" is delivered with no job.delivered event — its handback is not proven; refusing to backfill`,
         );
       }
-      this.openReportObligation({ jobId: job.id, observedAtSeq: latestDelivered.seq });
+      this.openReportObligation({ jobId: job.id, observedAtSeq: latestDelivered.seq, holdForCommissioner: false });
       this.appendEvent({
         kind: REPORT_BACKFILL_EVENT,
         jobId: job.id,

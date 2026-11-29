@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type LedgerApi, type NotificationRecord } from '../ledger/api.js';
-import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { resolveManagedRepoPathSync, type ManagedRepoPath } from '../repos/managed-names.js';
@@ -147,7 +147,7 @@ export class RepoMoveReconciler {
     }
     for (const card of this.opts.ledger.listOpenNotificationsByKinds([REPO_MISMATCH_KIND])) {
       const lane = this.opts.ledger.getWorktree(laneOfCard(card.id) ?? '');
-      if ((lane === null || lane.status === 'swept') && card.decidedAt === null) this.withdrawCard(card, 'the lane is gone');
+      if ((lane === null || lane.status === 'swept') && !notificationIsDecided(card)) this.withdrawCard(card, 'the lane is gone');
     }
     return outcomes;
   }
@@ -274,7 +274,7 @@ export class RepoMoveReconciler {
   /** Withdraw the undecided cards of a lane (all but `keep`). */
   private withdraw(laneId: string, keep: string | null, detail: string): void {
     for (const card of this.opts.ledger.listOpenNotificationsByKinds([REPO_MISMATCH_KIND])) {
-      if (card.id !== keep && laneOfCard(card.id) === laneId && card.decidedAt === null) this.withdrawCard(card, detail);
+      if (card.id !== keep && laneOfCard(card.id) === laneId && !notificationIsDecided(card)) this.withdrawCard(card, detail);
     }
   }
 
@@ -317,7 +317,7 @@ function repoMismatchDecision(repoName: string): NotificationDecision {
       { id: 'accept', label: 'Accept: discard the saved workspace', consequence: 'The app deletes that folder with whatever it holds and marks the workspace released, unless it reaches its repository again by then.' },
       { id: 'decline', label: 'Decline: keep the saved workspace', consequence: `Nothing is deleted. The app does not ask again while ${repoName} points elsewhere; moving the repository back, or pointing the workspace folder at it, lets the app reconnect the workspace itself.` },
     ],
-    ifNothing: 'If you do nothing, nothing is deleted: the saved workspace stays and this request stays open.',
+    ifNothing: 'If you do nothing, nothing is deleted: the saved workspace stays and this request stays open, or the sender withdraws it if it no longer needs an answer.',
     discussion: false,
   });
 }

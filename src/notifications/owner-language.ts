@@ -88,6 +88,28 @@ function refusal(field: string, what: string, token: string, instead: string): E
   return new Error(`${field}: ${what} "${token.trim()}" ${instead} (see docs/FOR-YOU.md)`);
 }
 
+/** A character an owner-facing reason may not carry: every control character
+ * (`\p{Cc}`: C0, DEL and C1) but tab and LF, the line and paragraph separators
+ * (U+2028, U+2029) and the bidi embedding, override and isolate controls
+ * (U+202A-U+202E, U+2066-U+2069), which reorder what the owner reads on the
+ * card. This is the owner-approval proposal's class and the base of the
+ * stricter, single-line one a withdrawal reason is held to
+ * (`hasForbiddenControlChars` in withdrawal.ts). No raw control range
+ * literal. */
+export function isRefusedReasonCharacter(code: number): boolean {
+  if (code === 0x09 || code === 0x0a) return false;
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
+    (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+}
+
+/** True when `value` carries a character no owner-facing reason may show. */
+export function hasRefusedReasonChars(value: string): boolean {
+  for (const char of value) {
+    if (isRefusedReasonCharacter(char.codePointAt(0) ?? 0)) return true;
+  }
+  return false;
+}
+
 /** Refuse owner-facing text that uses internal vocabulary or machine
  * tokens. The message names the field, the offending token, and what to do
  * instead, so a producer fixes the copy rather than the validator. */
@@ -343,7 +365,7 @@ const GUIDANCE: readonly { readonly kind: string; readonly prefix: boolean; read
     prefix: true,
     guidance: {
       whyAsked: 'A workspace was about to be cleaned up while processes were still running in it, and stopping them is your call.',
-      ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed.',
+      ifNothing: 'If you do nothing, the cleanup stays paused and nothing in that folder is removed. The sender withdraws it if the cleanup no longer needs an answer.',
       howTo: 'Confirm nothing you need is running in the folder named in Details, then complete the cleanup from the card.',
     },
   },

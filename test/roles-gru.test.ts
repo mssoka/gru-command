@@ -9,6 +9,7 @@ import {
   PIPELINE_PRIORITY_MIN,
   PIPELINE_STATES,
 } from '../src/ledger/pipeline.js';
+import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
 
@@ -72,6 +73,10 @@ describe('gru role definition', () => {
     expect(prompt).toContain('POST /api/notifications/:id/decision');
     expect(prompt).toContain('POST /api/notifications/:id/decision-options');
     expect(prompt).toContain('POST /api/notifications/:id/disposition');
+    // Amendment 2 A8: Gru can find the withdrawal route and its boundary.
+    expect(prompt).toContain('POST /api/notifications/:id/withdraw');
+    expect(prompt).toContain('gru.owner-escalation');
+    expect(prompt).toContain('producer-withdrawn');
     expect(prompt).toContain('exact-final-head native Perkins READY');
     expect(prompt).toContain('The owner holds every final PR merge, everywhere');
     expect(prompt).toContain('no agent merges a PR');
@@ -82,6 +87,22 @@ describe('gru role definition', () => {
     expect(gru).toContain('Hand workers the whole build');
     expect(gru).toContain('The owner holds every final PR merge, everywhere');
     expect(gru).toContain('main-into-task-branch integration');
+  });
+
+  it('leaves a minion-commissioned report with its minion and routes one amendment per review round (#642)', () => {
+    const gru = ROLE_DEFINITIONS.gru.systemPrompt.replace(/\s+/gu, ' ');
+    expect(gru).toContain(
+      "A report commissioned by a minion's job is that minion's to settle and does not reach you while the minion can act",
+    );
+    // The bound the persona states is the one the ledger holds a debt for.
+    expect(gru).toContain(
+      `it comes to you after ${REPORT_COMMISSIONER_GRACE_MS / 3_600_000} hours unsettled, or once the commissioning job has ended.`,
+    );
+    expect(gru).toContain('One that does reach you names why.');
+    expect(gru).toContain(
+      'When you route findings of a review round, wait until every reviewer of that round (same commissioner and reviewed head) ' +
+        'has reported or ended, deduplicate, and send ONE amendment for the round; never one per report.',
+    );
   });
 
   it('the chief owns the briefing, keeps acceptance on fixed targets, and lets lanes outlive a moving main', () => {
@@ -96,6 +117,8 @@ describe('gru role definition', () => {
     expect(gru).toContain('never by itself justifies replacing a worktree, branch or PR');
     expect(gru).toContain('Ask the question, not your workaround');
     expect(gru).toContain('holds only the step it gates');
+    // Amendment 5 E1: the do-nothing guidance for Gru's own kind is honest.
+    expect(gru).toContain('your kind can be withdrawn while undecided');
     // Owner ruling j-1200 as adjusted by #640: a round cap records a
     // push-back and dispatches the last reviewed text WITH one correction; the
     // amendment route is only for an admitted entry. It is never an owner

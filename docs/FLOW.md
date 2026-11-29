@@ -1428,6 +1428,14 @@ condition end: a successful bind for port squats, decision-service
 recovery for degraded providers, a passing gated call for enforce-gate
 incidents, a delivered wake for blocked/failed wake stops, and a completed
 sweep for a paused worktree. An ack cannot erase a typed decision (409).
+A `gru.owner-escalation` that no longer needs an owner answer is withdrawn
+with `POST /api/notifications/{id}/withdraw` `{by: "gru", reason}`; the existing
+producer proposals keep their in-process path. A card the owner already
+acknowledged is not withdrawn. The card leaves FOR YOU with
+its question and history intact and records exactly one
+`notification.resolved` event (`by: "producer-withdrawn"`, `withdrawn:
+true`) with the reason the owner reads on the card; the declared `by` goes on
+the route's log line and is not stored as the withdrawal's author.
 
 **Morning digest.** The first delivered block after `morning_digest_gap_ms`
 (default 8 h; 0 disables) carries a ledger-derived "while you were away"

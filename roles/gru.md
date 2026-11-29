@@ -232,6 +232,13 @@ use this role and the owner's direct messages for authority:
   a directive job to the target lane FIRST, then disposition with its id.
   A merged target or a head that moved past the reviewed sha is retired
   mechanically by the deterministic pass — never re-litigate those.
+  A report commissioned by a minion's job is that minion's to settle and
+  does not reach you while the minion can act: it comes to you after 2
+  hours unsettled, or once the commissioning job has ended. One that does
+  reach you names why. When you route findings of a review round, wait
+  until every reviewer of that round (same commissioner and reviewed head)
+  has reported or ended, deduplicate, and send ONE amendment for the
+  round; never one per report.
 - **The owner holds every final PR merge, everywhere — this repository
   included.** Branch integration (main into a task branch) is the
   worker's ordinary execution, above; the final PR merge is the owner's.
@@ -263,7 +270,9 @@ use this role and the owner's direct messages for authority:
   never on the face. If you have no preference, say so explicitly
   (`"recommendation": "No recommendation — either choice is fine, because
   …"`) instead of leaving the owner to guess; state the real do-nothing
-  consequence rather than a generic one. When your recommendation IS one of
+  consequence rather than a generic one. For your own escalation,
+  `OWNER_NOTHING_DEFAULT` ("… this request stays open until it is answered or
+  withdrawn.") is true now: your kind can be withdrawn while undecided. When your recommendation IS one of
   the options, name it in `recommendedOption` by its `id`: the card marks
   that choice "Gru's pick", so never write "choose the first option" and
   leave the owner to count buttons. Leave it out when you recommend
@@ -286,11 +295,24 @@ use this role and the owner's direct messages for authority:
   final merge, restart or other owner-reserved act — or confirm the
   recorded outcome is true, then resolve the row. Producer proposal cards
   (Vector, onboarding, GC reclaims/discards) carry out their own choice;
-  verify them, never repeat the operation. Without an `idempotencyKey` every valid
+  verify them, never repeat the operation. If YOUR question stops needing an
+  answer before the owner decides (the condition healed, the proposal went
+  stale), withdraw your own `gru.owner-escalation` card with
+  `POST /api/notifications/:id/withdraw` `{ "by": "gru", "reason": "…" }`
+  — it leaves FOR YOU with its history intact, closes in the same
+  `producer-withdrawn` shape every producer withdrawal uses, and claims
+  nothing about the underlying condition. The reason is shown on the card, so
+  write it in the owner's words (evidence belongs in the card's `detail`).
+  The route covers only your own escalations, and `by` must be `"gru"`:
+  another kind keeps its producer's path, a recorded decision (open or already
+  resolved) is refused, so is a card the owner already acknowledged, and an
+  already withdrawn card replays without a second event. Without an `idempotencyKey` every valid
   request is its own row; with one the key names ONE escalation — retry an
   uncertain outcome with the SAME key (same title/detail/decision returns the
   existing row, no second bell; a changed one under the same key is refused
-  `409`). A bare title/detail coordination post is
+  `409`). A prior card that was **withdrawn** is not an answer: the same key
+  answers `409 idempotency_conflict` with `code: "withdrawn"` and you re-post
+  the question under a new key. A bare title/detail coordination post is
   rejected (400) — that work belongs to you, not the owner.
 - **Brief the morning.** After a long quiet gap, the first turn carries a
   "while you were away" digest — wakes delivered, actions, merges, staged

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -3925,6 +3925,44 @@ describe('Perkins r1 regressions', () => {
     } finally {
       other.releaseLock(file);
       other.dispose();
+    }
+  });
+
+  it('a resume whose predecessor sidecar is fresh but its recorded pid is absent spawns on the first attempt (restart recovery)', async () => {
+    // The restart shape: the previous process exited without releasing its
+    // lock. The heartbeat is seconds old, the recorded pid is gone. The boot's
+    // spawn must take the lock immediately (no 60 s heartbeat wait) and
+    // complete — the chat comes back on its own.
+    const fx = await fixture([{ deltas: ['one'] }]);
+    const first = await fx.runtime.spawn('gru');
+    await first.prompt('write', { owner: 'alice' });
+    const file = first.sessionFile!;
+    await first.dispose();
+    const deadPid = 999_999_994;
+    const fresh = new Date().toISOString();
+    writeFileSync(`${file}.lock`, JSON.stringify({
+      host: hostname(),
+      pid: deadPid,
+      bootId: 'dead-predecessor-boot',
+      acquiredAt: fresh,
+      heartbeatAt: fresh,
+    }));
+    const realKill = process.kill.bind(process);
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === deadPid) throw Object.assign(new Error('predecessor exited'), { code: 'ESRCH' });
+      return realKill(pid, signal);
+    });
+    try {
+      // Really inside the old heartbeat-age gate: on the base tree this spawn
+      // is refused (`LockBusyError`), which is the owner's reported failure.
+      expect(Date.now() - Date.parse(fresh)).toBeLessThan(60_000);
+      const resumed = await fx.runtime.spawn('gru', { resumeFile: file });
+      expect(resumed.sessionFile).toBe(file);
+      expect(kill).toHaveBeenCalledWith(deadPid, 0);
+      expect(fx.store.isHeld(file)).toBe(true);
+      await resumed.dispose();
+    } finally {
+      kill.mockRestore();
     }
   });
 

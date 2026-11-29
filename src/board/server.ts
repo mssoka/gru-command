@@ -12,6 +12,8 @@ import { parseDecisionOptions, parseNotificationDecision, serializeNotificationD
 import { isJobStatus, isRoundStatus, isRoundVerdict } from '../ledger/states.js';
 import { isAgentState } from '../runtime/types.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import { assertOwnerFacingText } from '../notifications/owner-language.js';
+import { hasForbiddenControlChars, withdrawalVerdict } from '../notifications/withdrawal.js';
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
@@ -654,6 +656,17 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             const id = `owner-escalation:${rawKey}`;
             const existing = ledger.getNotification(id);
             if (existing !== null) {
+              // A withdrawn card is a retraction, not an answer. Replaying
+              // its idempotency key must never silently swallow a newer
+              // question: the caller is told to re-post under a new key.
+              if (existing.resolvedBy === 'producer-withdrawn') {
+                json(res, 409, {
+                  error: 'idempotency_conflict',
+                  code: 'withdrawn',
+                  detail: `idempotencyKey "${rawKey}": the earlier card was withdrawn; re-post with a new key to ask the owner again`,
+                });
+                return;
+              }
               if (existing.title === title && existing.detail === detail && existing.decision === null) {
                 // A row written before typed decisions were required (#395):
                 // an identical replay upgrades it in place when it is still
@@ -706,7 +719,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           json(res, 201, row);
           return;
         }
-        if (req.method === 'POST' && path.startsWith('/api/notifications/') && (path.endsWith('/shown') || path.endsWith('/ack') || path.endsWith('/disposition') || path.endsWith('/decision-options') || path.endsWith('/decision'))) {
+        if (req.method === 'POST' && path.startsWith('/api/notifications/') && (path.endsWith('/shown') || path.endsWith('/ack') || path.endsWith('/disposition') || path.endsWith('/decision-options') || path.endsWith('/decision') || path.endsWith('/withdraw'))) {
           if (!authed(req, res)) return;
           const suffix = path.endsWith('/shown')
             ? '/shown'
@@ -714,9 +727,11 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               ? '/disposition'
               : path.endsWith('/decision-options')
                 ? '/decision-options'
-                : path.endsWith('/decision')
-                  ? '/decision'
-                  : '/ack';
+                : path.endsWith('/withdraw')
+                  ? '/withdraw'
+                  : path.endsWith('/decision')
+                    ? '/decision'
+                    : '/ack';
           const id = decodeURIComponent(path.slice('/api/notifications/'.length, -suffix.length));
           const body = (await readBody(req)) as Record<string, unknown>;
           if (suffix === '/decision') {
@@ -779,6 +794,72 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               }
               throw error;
             }
+            return;
+          }
+          if (suffix === '/withdraw') {
+            // Gru takes back its own open, undecided escalation because the
+            // question no longer needs an answer. Only `gru.owner-escalation`
+            // is in this route's scope; every other kind keeps its producer's
+            // own path. As on `/disposition`, the only actor a caller may
+            // declare is "gru". It is a declaration, not proof: the board's
+            // shared bearer proves a paired caller, never an actor, so `by`
+            // goes on this route's log line, written once the card has passed
+            // its checks, and never onto the durable withdrawal (which is the
+            // same `producer-withdrawn` shape the existing proposals use).
+            // The reason is owner-facing (the card's Result line), so it is
+            // checked here before the row is closed.
+            const by = strField(body, 'by').trim();
+            const reason = strField(body, 'reason').trim();
+            if (by === '' || reason === '') {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal by and reason must be non-empty' });
+              return;
+            }
+            if (by !== 'gru') {
+              json(res, 400, { error: 'bad_request', detail: `by "${by}" cannot withdraw a Gru escalation; declare "gru"` });
+              return;
+            }
+            if (reason.length > 4_000) {
+              json(res, 400, { error: 'bad_request', detail: 'withdrawal reason is at most 4000 characters' });
+              return;
+            }
+            const target = ledger.getNotification(id);
+            if (target === null) {
+              json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
+              return;
+            }
+            const verdict = withdrawalVerdict(id, target);
+            if (verdict.kind === 'refused') throw new NotificationDecisionRefusal(verdict.code, verdict.message);
+            if (verdict.kind === 'replay') {
+              log('info', 'notification withdrawal', { id, by, outcome: 'replayed' });
+              json(res, 200, target);
+              return;
+            }
+            if (hasForbiddenControlChars(reason)) {
+              json(res, 400, {
+                error: 'bad_request',
+                detail: 'withdrawal reason must be one line of plain text: no tab or line break, no other control character, no line or paragraph separator, and no invisible formatting character such as a zero-width mark, soft hyphen or bidi control',
+              });
+              return;
+            }
+            assertOwnerFacingText('withdrawal reason', reason);
+            const row = ledger.withdrawOwnerProposal(id, reason);
+            if (row === null) {
+              json(res, 404, { error: 'not_found', detail: `notification "${id}" not found` });
+              return;
+            }
+            // `withdrawOwnerProposal` returns an already-resolved row as-is.
+            // If another writer closed it between the pre-check and the write,
+            // answer the typed outcome instead of a silent 200.
+            if (row.resolvedBy !== 'producer-withdrawn') {
+              const after = ledger.getNotification(id);
+              const recheck = after === null ? null : withdrawalVerdict(id, after);
+              if (recheck !== null && recheck.kind === 'refused') {
+                throw new NotificationDecisionRefusal(recheck.code, recheck.message);
+              }
+              throw new NotificationDecisionRefusal('not_open', `notification "${id}" was resolved before the withdrawal could be recorded`);
+            }
+            log('info', 'notification withdrawal', { id, by, outcome: 'withdrawn' });
+            json(res, 200, row);
             return;
           }
           if (suffix === '/shown') {

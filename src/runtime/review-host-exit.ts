@@ -114,6 +114,32 @@ export async function processIdentity(pid: number): Promise<string | null> {
   });
 }
 
+/** How long the synchronous read may take: this process's own, read once at
+ * boot, and another process's, read while a session lock is judged and the
+ * event loop waits. */
+const OWN_IDENTITY_TIMEOUT_MS = 10_000;
+const OTHER_IDENTITY_TIMEOUT_MS = 2_000;
+
+/** What the synchronous read runs on (tests supply one). */
+export interface IdentityHost {
+  readonly platform: NodeJS.Platform;
+  readonly run: typeof execFileSync;
+}
+
+/** {@link processIdentity}, read synchronously. */
+function readIdentityNow(pid: number, timeoutMs: number, host: IdentityHost): string | null {
+  if (host.platform === 'linux') return linuxIdentity(pid);
+  if (host.platform !== 'darwin') return null;
+  try {
+    const started = String(host.run(PS, [...PS_START, String(pid)], { encoding: 'utf8', timeout: timeoutMs, env: psEnvironment() })).trim();
+    return started === '' ? null : `ps:${started}`;
+  } catch {
+    return null;
+  }
+}
+
+const thisHost = (): IdentityHost => ({ platform: process.platform, run: execFileSync });
+
 let ownIdentity: string | null | undefined;
 
 /** This process's start identity, read once, synchronously (the owner
@@ -123,20 +149,15 @@ let ownIdentity: string | null | undefined;
  * process writes then carries the same identity, or none, and is always
  * recognized as its own. */
 export function thisProcessIdentity(): string | null {
-  if (ownIdentity !== undefined) return ownIdentity;
-  if (process.platform === 'linux') {
-    ownIdentity = linuxIdentity(process.pid);
-  } else if (process.platform === 'darwin') {
-    try {
-      const started = execFileSync(PS, [...PS_START, String(process.pid)], { encoding: 'utf8', timeout: 10_000, env: psEnvironment() }).trim();
-      ownIdentity = started === '' ? null : `ps:${started}`;
-    } catch {
-      ownIdentity = null;
-    }
-  } else {
-    ownIdentity = null;
-  }
+  if (ownIdentity === undefined) ownIdentity = readIdentityNow(process.pid, OWN_IDENTITY_TIMEOUT_MS, thisHost());
   return ownIdentity;
+}
+
+/** The start identity of the process now holding `pid`, for a caller that
+ * must not yield (a session lock is judged and taken in one step). This
+ * process's own is the one it keeps. */
+export function processIdentitySync(pid: number, host: IdentityHost = thisHost()): string | null {
+  return pid === process.pid ? thisProcessIdentity() : readIdentityNow(pid, OTHER_IDENTITY_TIMEOUT_MS, host);
 }
 
 /** Whether THIS process hosts the marker's owner (its own adapter evidence

@@ -338,7 +338,7 @@ describe('the owner\'s card for a paused sweep', () => {
       expect(card.detail).toContain('- node ×1 (pid 1; started 2026-10-23T03:10:00Z; working directory /lanes/repo/job-b): carries no lane token');
       expect(card.detail).toContain('- node ×1 (pid 2; started 2026-10-23T03:11:00Z; working directory /lanes/repo/job-b): carries this lane\'s token, but a session GC runs in the lane was still busy');
       expect(card.decision.whyNotDelegable).toContain('no session there is busy');
-      expect(card.decision.ifNothing).toBe('If you do nothing, the cleanup stays paused and nothing in that folder is removed.');
+      expect(card.decision.ifNothing).toBe('If you do nothing, the cleanup stays paused and nothing in that folder is removed. The sender withdraws it if the cleanup no longer needs an answer.');
     } finally { h.db.close(); }
   });
 
@@ -357,6 +357,30 @@ describe('the owner\'s card for a paused sweep', () => {
       expect(h.ledger.getNotification(second.id)?.resolvedAt).toBeNull();
       settleSweptLaneCards(h, 'job-b');
       expect(h.ledger.getNotification(second.id)?.resolvedBy).toBe('producer-withdrawn');
+    } finally { h.db.close(); }
+  });
+
+  it('reads either decided field as an answer: neither a newer pause nor the sweep withdraws that card, and the sweep closes it', () => {
+    const h = ledgerHarness();
+    const logged: string[] = [];
+    const deps = { ...h, log: (_level: string, msg: string) => { logged.push(msg); } };
+    const mark = (sql: string, id: string): void => { h.db.handle.prepare(sql).run(id); };
+    try {
+      const optionOnly = postSweepPausedCard(deps, { worktree: h.lane, pauseId: 'p1', details });
+      mark(`UPDATE notifications SET decided_option = '${STOP_AND_SWEEP_OPTION}' WHERE id = ?`, optionOnly.id);
+      const timeOnly = postSweepPausedCard(deps, { worktree: h.lane, pauseId: 'p2', details });
+      mark("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?", timeOnly.id);
+      const unanswered = postSweepPausedCard(deps, { worktree: h.lane, pauseId: 'p3', details });
+      expect(h.ledger.getNotification(optionOnly.id)?.resolvedAt).toBeNull();
+      expect(h.ledger.getNotification(timeOnly.id)?.resolvedAt).toBeNull();
+
+      settleSweptLaneCards(deps, 'job-b');
+
+      expect(h.ledger.getNotification(unanswered.id)?.resolvedBy).toBe('producer-withdrawn');
+      expect(h.ledger.getNotification(optionOnly.id)).toMatchObject({ resolvedBy: 'gru', resolutionDetail: 'lane job-b was swept after the answer "Stop these 5 processes and finish the cleanup"' });
+      expect(h.ledger.getNotification(timeOnly.id)).toMatchObject({ resolvedBy: 'gru', resolutionDetail: 'lane job-b was swept after the answer "unknown"' });
+      // No withdrawal was even asked for, so nothing was refused and logged.
+      expect(logged).toEqual([]);
     } finally { h.db.close(); }
   });
 

@@ -9,7 +9,7 @@ import {
   type OwnerApprovalRefusal,
 } from '../ledger/api.js';
 import { DirectiveRetirementError } from '../ledger/directives.js';
-import type { NotificationDecision, NotificationDecisionOption } from '../ledger/notification-decision.js';
+import { notificationIsDecided, type NotificationDecision, type NotificationDecisionOption } from '../ledger/notification-decision.js';
 import {
   OWNER_APPROVAL_CARD_KIND,
   OWNER_APPROVAL_KINDS,
@@ -22,6 +22,7 @@ import {
 } from '../ledger/owner-approvals.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import { hasRefusedReasonChars } from '../notifications/owner-language.js';
 import { DirectiveCheckpointError } from '../runtime/directive-checkpoint.js';
 import type { PacingGate } from '../runtime/pacing.js';
 import { redactCredentials } from '../redaction.js';
@@ -91,10 +92,10 @@ const APPROVE_CONSEQUENCE_RESOLUTION = 'Records your permission only. Nothing is
 const WHY_NOT_DELEGABLE_STOP = 'Only you may confirm this stop; no automation can confirm it for you.';
 const APPROVE_CONSEQUENCE_STOP = 'Confirms only this stop. Other holds, cards and work are unchanged, and nothing is unparked or acknowledged.';
 const RECOMMENDATION_NONE = 'No recommendation — either choice is fine, because only you can weigh the risk against the work.';
-const IF_NOTHING_DIRECTIVE = 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run.';
-const IF_NOTHING_REBRIEF = 'If you do nothing, the re-brief stays exactly as it is: nothing is closed and nothing is replayed.';
-const IF_NOTHING_RESOLUTION = 'If you do nothing, nothing changes: the recovery item stays as it is and no permission is recorded.';
-const IF_NOTHING_STOP = 'If you do nothing, the stop stays exactly as it is and nothing is confirmed.';
+const IF_NOTHING_DIRECTIVE = 'If you do nothing, the request stays exactly as it is: nothing is closed and nothing is re-run. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_REBRIEF = 'If you do nothing, the re-brief stays exactly as it is: nothing is closed and nothing is replayed. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_RESOLUTION = 'If you do nothing, nothing changes: the recovery item stays as it is and no permission is recorded. The sender withdraws it if it no longer needs an answer.';
+const IF_NOTHING_STOP = 'If you do nothing, the stop stays exactly as it is and nothing is confirmed. The sender withdraws it if it no longer needs an answer.';
 
 /** The steps a crash can follow; the test seam names them. */
 export const OWNER_APPROVAL_STEPS = [
@@ -226,24 +227,6 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
-/** A character a reason may not carry: every control character (`\p{Cc}`: C0,
- * DEL and C1) but tab and LF, the line and paragraph separators (U+2028,
- * U+2029) and the bidi embedding, override and isolate controls (U+202A-U+202E,
- * U+2066-U+2069), which reorder what the owner reads on the card. No raw
- * control range literal. */
-function isRefusedReasonCharacter(code: number): boolean {
-  if (code === 0x09 || code === 0x0a) return false;
-  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
-    (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
-}
-
-function hasControlChars(value: string): boolean {
-  for (const char of value) {
-    if (isRefusedReasonCharacter(char.codePointAt(0) ?? 0)) return true;
-  }
-  return false;
-}
-
 /** A required non-empty string field of a proposal body. */
 function stringField(body: Record<string, unknown>, field: string): string {
   const value = body[field];
@@ -294,7 +277,7 @@ function parseProposal(body: Record<string, unknown>): OwnerApprovalProposalInpu
   if (typeof reason !== 'string') throw new Error('reason must be a string');
   if (reason.trim() === '') throw new Error('reason must not be blank');
   if ([...reason].length > OWNER_APPROVAL_REASON_MAX_CHARS) throw new Error(`reason must be at most ${String(OWNER_APPROVAL_REASON_MAX_CHARS)} characters`);
-  if (hasControlChars(reason)) throw new Error('reason must not contain control characters other than tab and newline, line or paragraph separators, or bidi override and isolate characters');
+  if (hasRefusedReasonChars(reason)) throw new Error('reason must not contain control characters other than tab and newline, line or paragraph separators, or bidi override and isolate characters');
   const idempotencyKey = body['idempotency_key'];
   if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
     throw new Error('idempotency_key must be 1-128 characters of A-Z, a-z, 0-9, ".", "_" or "-"');
@@ -470,6 +453,8 @@ export function withdrawUnhostedOwnerApprovals(deps: {
       const card = ledger.getNotification(record.notificationId);
       if (card !== null && card.decidedAt !== null) { kept.push(id); continue; }
       if (card !== null && card.resolvedAt === null) {
+        // An open card with either decided field is answered: it stands.
+        if (notificationIsDecided(card)) { kept.push(id); continue; }
         try {
           ledger.withdrawOwnerProposal(card.id, UNHOSTED_WITHDRAWN_DETAIL);
         } catch (error) {
@@ -777,7 +762,7 @@ export function createOwnerApprovalService(deps: OwnerApprovalServiceDeps): Owne
   const closeCard = (record: OwnerApprovalRecord, detail: string): void => {
     const card = ledger.getNotification(record.notificationId);
     if (card === null || card.resolvedAt !== null) return;
-    if (card.decidedAt === null) ledger.withdrawOwnerProposal(card.id, detail);
+    if (!notificationIsDecided(card)) ledger.withdrawOwnerProposal(card.id, detail);
     else ledger.resolveOwnerDecision(card.id, detail, OWNER_PROVENANCE);
   };
 
@@ -951,13 +936,16 @@ export function createOwnerApprovalService(deps: OwnerApprovalServiceDeps): Owne
       postCardOrRefuse(record);
       return;
     }
+    // Carrying an answer out needs the complete record. A card with only the
+    // chosen option falls through: a closed one still ends its record, and an
+    // open one is answered, so it is never withdrawn.
     if (card.decidedAt !== null) { processDecision(record, card); return; }
     if (card.resolvedAt !== null) {
       ledger.endOwnerApproval(record.id, { state: 'withdrawn', detail: 'The card was withdrawn before the owner answered.' });
       step('terminal-written');
       return;
     }
-    if (!plan.isLive(record)) withdraw(record, card);
+    if (!plan.isLive(record) && !notificationIsDecided(card)) withdraw(record, card);
   };
 
   const guarded = (what: string, id: string, work: () => void): void => {
