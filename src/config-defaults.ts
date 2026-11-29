@@ -422,7 +422,13 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
   }
   expected[STAMP_KEY] = latest;
 
-  const next = (options.edit ?? editTomlValues)(text, writes, latest);
+  let next: string;
+  try {
+    next = (options.edit ?? editTomlValues)(text, writes, latest);
+  } catch (error) {
+    if (error instanceof ConfigDefaultsError) throw error;
+    throw new ConfigDefaultsError('edit', `the editor could not rewrite the file: ${tomlErrorSummary(error)}`);
+  }
   const after = parseConfigText(next, 'proof', 'the edited file');
   if (!isDeepStrictEqual(after, expected)) {
     throw new ConfigDefaultsError(

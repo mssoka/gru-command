@@ -425,6 +425,14 @@ describe('new defaults for an existing config: writing and proof', () => {
     expect(JSON.stringify(outcome)).not.toContain(FAKE_TOKEN);
     expectUntouched(broken, `[auth]\ntoken = "${FAKE_TOKEN}" trailing\n`);
 
+    // The parser's own message quotes source lines, so an editor that threw
+    // one must not carry it into the log.
+    const quoting = instance(OLD_FILE);
+    const quoted = step(quoting, { edit: () => { parse(`token = "${FAKE_TOKEN}" trailing`); return ''; } });
+    expect(quoted).toMatchObject({ status: 'failed', error: 'ConfigDefaultsError', code: 'edit' });
+    expect(JSON.stringify(quoted)).not.toContain(FAKE_TOKEN);
+    expectUntouched(quoting, OLD_FILE);
+
     expect(runConfigDefaultsStep({ env: { GRU_COMMAND_HOME: 'relative' } })).toMatchObject({ status: 'failed', error: 'ConfigError' });
     const unordered = instance(OLD_FILE);
     expect(step(unordered, { upgrades: [AUTOPILOT, AUTOPILOT] })).toMatchObject({
