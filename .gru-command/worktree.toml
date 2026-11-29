@@ -2055,3 +2055,12 @@ printf 'admission-flake repeat base=%s candidate=%s before=%d/%d after=%d/%d bur
 [ "$survivors" -eq 0 ]
 [ "$after_failures" -eq 0 ]
 '''
+
+# `npm test` split into its two phases so each fits one verification window on
+# this contended host (the same split `gc-stall-job-read` declares): the literal
+# `full` scope still runs the whole chain, and these two are exactly it —
+# lint, typecheck, build and the fast backend in one window; the RPC patch, the
+# heavy backend and the web unit suite in the other. Together they are what
+# `npm test` runs; each phase must be green on its own.
+admission-flake-gate-fast = "npm run lint && npm run typecheck && npm run build && npm run test:backend"
+admission-flake-gate-tail = "node tools/patch-vitest-rpc-timeout.mjs && npm run test:backend:heavy && npm run test:web"
