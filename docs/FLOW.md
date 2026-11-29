@@ -892,9 +892,8 @@ it, a paused release or a `sweep-ack` hold is left, and a release that refuses
 is asked again only after news of the job or an hour. Silas is offered a
 finished lane only when cleanup has not released it after 30 minutes.
 `"proposed"` is the opt-out: GC releases nothing unasked, and Silas is offered
-a finished lane at once. With `disk_budget_gb` and `min_free_disk_gb` both 0,
-GC runs no disk check, so it releases nothing and Silas is offered the lane at
-once.
+a finished lane at once. The disk limits do not turn this off: it runs with
+`disk_budget_gb` and `min_free_disk_gb` both 0 too.
 
 `POST /api/dispatch/release` `{job_id, confirm_kill?, base_branch?}` —
 the ordered, preserve-first sweep (ruling 18c):

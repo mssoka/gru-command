@@ -1501,8 +1501,9 @@ pass are recorded with the trigger `housekeeping:<what asked for the check>`
 (`releaseEligible`) only once the job has been finished 30 minutes, so Silas
 sees what cleanup could not release; a job whose end time cannot be read is
 offered at once. `"proposed"` is the opt-out: no housekeeping, and the digest
-offers a finished lane at once. So it does with the budget and the floor both
-off, when no check runs.
+offers a finished lane at once. Housekeeping runs with the budget and the floor
+both off too, so `reclaim_mode` is its one off switch; those checks then do
+nothing else, with no usage walk and no free-space read.
 
 **The budget** (`disk_budget_gb`, default 30) is checked at start, every five
 minutes and after each lane is created. Over it, with `reclaim_mode =
@@ -1623,10 +1624,10 @@ largest live lanes and how much of each watched disk is used by things that
 are not GC's. It closes itself once GC is under its budget and the disk at or
 above the floor, or when a new reclaim card shows something can be freed again.
 
-`0` turns the budget or the floor off; with both off nothing is checked (the
-next start closes GC's open disk rows and cards; GC releases no finished lane
-itself), and the view is still shown. The budget never stops or refuses a
-heist.
+`0` turns the budget or the floor off. With both off no limit is checked (the
+next start closes GC's open disk rows and cards) and the view is still shown;
+`"automatic"` still runs the housekeeping above, and `"proposed"` checks
+nothing. The budget never stops or refuses a heist.
 
 ## Endpoints
 

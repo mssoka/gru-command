@@ -1015,8 +1015,8 @@ export interface ComputeDigestInput {
   /** GC's cleanup gets the first go at a finished job's lane: set, the
    * `releaseEligible` row offers one only once the job has been finished
    * longer than this many ms (main.ts: `[worktrees] reclaim_mode =
-   * "automatic"` with a disk check on). Unset, at once. A job whose finish
-   * time cannot be read is offered at once either way. */
+   * "automatic"`). Unset, at once. A job whose finish time cannot be read is
+   * offered at once either way. */
   readonly releaseEligibleAfterMs?: number;
 }
 

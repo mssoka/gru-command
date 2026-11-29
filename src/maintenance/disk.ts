@@ -66,8 +66,10 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   other step, card, row or floor state. The Silas digest offers such a
  *   lane only once its job has been finished
  *   {@link SILAS_RELEASE_OFFER_AFTER_MS}: what cleanup could not release
- *   ({@link silasReleaseBound}). With the budget and the floor both off no
- *   check runs, so there is no housekeeping and the digest offers it at once.
+ *   ({@link silasReleaseBound}). It runs with the budget and the floor both
+ *   off too (owner ruling 2026-11-29: `proposed` is its one off switch);
+ *   those checks then do nothing else, with no usage walk and no free-space
+ *   read.
  * - **`proposed` mode** does none of that: one typed FOR YOU card
  *   ({@link DISK_RECLAIM_KIND}) lists each step and the space it frees,
  *   recorded first (`disk.reclaim-proposed`). Accept runs exactly those
@@ -923,8 +925,15 @@ export class DiskService {
     return this.opts.floor.floorBytes;
   }
 
-  private get enabled(): boolean {
+  /** Whether any limit is on: the budget or the floor. */
+  private get limited(): boolean {
     return this.budgetBytes > 0 || this.floorBytes > 0;
+  }
+
+  /** Whether checks run at all: to hold a limit, or, in `automatic` mode, to
+   * release finished jobs' lanes (with no limit on, that is all they do). */
+  private get enabled(): boolean {
+    return this.limited || this.opts.mode === 'automatic';
   }
 
   /** The budget's low-water mark: a reclaim for the budget stops at it. */
@@ -933,16 +942,18 @@ export class DiskService {
   }
 
   /** Check now, after each lane is created, on the owner's answers, and
-   * every five minutes. With the budget and the floor both off, nothing is
-   * checked; the view still is. Cards and rows a changed config leaves
-   * without a producer are closed first. */
+   * every five minutes. With the budget and the floor both off, `automatic`
+   * checks only release finished lanes and `proposed` checks nothing; the
+   * view is shown either way. Cards and rows a changed config leaves without
+   * a producer are closed first. */
   start(): void {
     if (this.unsubscribe !== null || this.stopped) return;
     this.settleConfigChange();
-    if (!this.enabled) {
-      this.log('info', 'the disk budget and floor are off ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0): nothing is checked; the view is still shown', {});
-      return;
+    if (!this.limited) {
+      const checks = this.enabled ? 'checks only release finished jobs\' lanes ([worktrees] reclaim_mode = "automatic")' : 'nothing is checked';
+      this.log('info', `the disk budget and floor are off ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0): ${checks}; the view is still shown`, {});
     }
+    if (!this.enabled) return;
     this.unsubscribe = this.opts.bus.subscribe((event) => {
       if (event.kind === 'worktree.created') {
         this.laneCreated();
@@ -1025,7 +1036,7 @@ export class DiskService {
    * the row saying it does not fit the disk. */
   private settleConfigChange(): void {
     try {
-      const why = !this.enabled
+      const why = !this.limited
         ? 'the disk budget and floor are off now ([worktrees] disk_budget_gb = 0, min_free_disk_gb = 0)'
         : this.opts.mode === 'automatic' ? '[worktrees] reclaim_mode is "automatic" now: GC frees space on its own' : null;
       if (why !== null) {
@@ -1034,7 +1045,7 @@ export class DiskService {
           else this.closeCard(card, `${why}; this card's answer is not carried out`);
         }
       }
-      if (!this.enabled) {
+      if (!this.limited) {
         for (const row of this.opts.ledger.listOpenNotificationsByKinds([DISK_FULL_KIND])) this.opts.ledger.resolveNotificationById(row.id, 'disk-checks-off');
       }
       if (this.floorBytes === 0) {
@@ -1282,6 +1293,11 @@ export class DiskService {
   private async pass(trigger: string): Promise<void> {
     const ctx = this.passContext();
     this.prune(ctx);
+    // No limit to hold, so nothing to measure: only `automatic` checks here.
+    if (!this.limited) {
+      await this.releaseFinishedLanes(null, trigger, ctx);
+      return;
+    }
     // An Accept carried out is this pass's work: no new card until one
     // interval has passed (P2).
     if (this.opts.mode === 'proposed' && await this.followCards(ctx)) return;
@@ -2232,14 +2248,11 @@ export function diskServiceFor(config: DiskConfig, deps: Omit<DiskServiceOptions
 
 /** What main.ts gives every Silas digest, so GC's cleanup gets the first go
  * at a finished lane: where cleanup releases finished lanes itself
- * (`automatic`, with a disk check on to run it), Silas is offered one only
- * once its job has been finished {@link SILAS_RELEASE_OFFER_AFTER_MS}.
- * Otherwise nothing is held back: `proposed` releases nothing unasked, and
- * with both checks off no pass runs. */
-export function silasReleaseBound(worktrees: Pick<WorktreesConfig, 'reclaimMode' | 'diskBudgetGb' | 'minFreeDiskGb'>): { readonly releaseEligibleAfterMs?: number } {
-  return worktrees.reclaimMode === 'automatic' && (worktrees.diskBudgetGb > 0 || worktrees.minFreeDiskGb > 0)
-    ? { releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS }
-    : {};
+ * (`automatic`, whatever the disk limits), Silas is offered one only once
+ * its job has been finished {@link SILAS_RELEASE_OFFER_AFTER_MS}.
+ * `proposed` releases nothing unasked, so nothing is held back. */
+export function silasReleaseBound(worktrees: Pick<WorktreesConfig, 'reclaimMode'>): { readonly releaseEligibleAfterMs?: number } {
+  return worktrees.reclaimMode === 'automatic' ? { releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS } : {};
 }
 
 // ------------------------------------------------------------------

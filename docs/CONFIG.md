@@ -436,12 +436,12 @@ disk_budget_gb = 30
 min_free_disk_gb = 10
 # "automatic" (default): GC frees space on its own, and releases a finished
 # job's lane itself about ten minutes after the job ends, whether or not the
-# disk is over its budget; Silas is offered a finished lane only when cleanup
-# has not released it after 30 minutes. "proposed" is the opt-out: GC frees
-# nothing unasked (it posts one FOR YOU card listing each step and the space
-# it frees; Accept runs them), and Silas is offered a finished lane at once.
-# With the budget and the floor both 0, GC runs no disk check: it releases
-# nothing, and Silas is offered a finished lane at once.
+# disk is over its budget (also with the budget and the floor both 0); Silas
+# is offered a finished lane only when cleanup has not released it after 30
+# minutes. "proposed" is the opt-out: GC frees nothing unasked (over the
+# budget or under the floor it posts one FOR YOU card listing each step and
+# the space it frees; Accept runs them), and Silas is offered a finished
+# lane at once.
 reclaim_mode = "automatic"
 
 [dispatch]
@@ -1040,9 +1040,9 @@ When GC is over the budget or under the floor and nothing it can free remains
 (every lane in use, say), Gru gets one row naming GC's usage by category, the
 largest lanes and how much of the disk is not GC's. The row closes itself once
 the condition clears. `0` turns the budget or the floor off; the board's disk
-row and `GET /api/disk` still show the numbers. With both at `0`, GC runs no
-disk check at all: it releases no finished lane itself, and Silas is offered
-one at once.
+row and `GET /api/disk` still show the numbers. With both at `0` there is no
+disk limit to hold, but `"automatic"` still releases finished jobs' lanes;
+`"proposed"` is what turns that off.
 
 ### Nefario's briefing review: stage auto, 1, 2 or 3
 

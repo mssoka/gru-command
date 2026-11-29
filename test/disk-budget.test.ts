@@ -66,6 +66,8 @@ import { installGitShim, ticking } from './helpers/slow-git.js';
  *   jobs, the longest finished first, three a pass, and nothing else (no
  *   expiry, slim, card, row or floor state); proposed mode does not; the
  *   Silas digest is held back 30 minutes only where that cleanup runs;
+ * - with the budget and the floor at 0, automatic mode checks no limit and
+ *   still releases finished lanes; proposed mode checks nothing;
  * - in proposed mode one FOR YOU card lists the steps and nothing is done
  *   until Accept, which runs exactly the listed steps (a slim only the
  *   entries listed); Decline holds from the usage when the owner declined; a
@@ -75,8 +77,7 @@ import { installGitShim, ticking } from './helpers/slow-git.js';
  *   walk, and lanes are admitted one at a time once the floor is met; a
  *   floor larger than the disk is off, and Gru is told;
  * - with nothing to free Gru gets one row, closed when the condition clears;
- * - with the budget and the floor at 0 nothing is checked, and the view is
- *   still shown.
+ * - with the budget and the floor at 0 the view is still shown.
  */
 
 const IDENTITY = ['-c', 'user.name=Disk Tests', '-c', 'user.email=disk@example.invalid'];
@@ -1387,15 +1388,11 @@ describe('lane housekeeping: finished lanes are released with no pressure (#427;
     expect(steps(h).map((step) => step.step)).toEqual(['release', 'release']);
   });
 
-  it('Silas is held back only where cleanup releases finished lanes itself ("automatic" with a disk check on), for 30 minutes, and main.ts gives every digest that bound', () => {
-    const worktrees = { reclaimMode: 'automatic', diskBudgetGb: 30, minFreeDiskGb: 10 } as const;
+  it('Silas is held back only where cleanup releases finished lanes itself ("automatic", whatever the disk limits), for 30 minutes, and main.ts gives every digest that bound', () => {
     expect(SILAS_RELEASE_OFFER_AFTER_MS).toBe(30 * MINUTE);
-    for (const config of [worktrees, { ...worktrees, diskBudgetGb: 0 }, { ...worktrees, minFreeDiskGb: 0 }]) {
-      expect(silasReleaseBound(config)).toEqual({ releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS });
-    }
-    // With both checks off no pass runs, and "proposed" releases nothing by itself: Silas is offered at once.
-    expect(silasReleaseBound({ ...worktrees, diskBudgetGb: 0, minFreeDiskGb: 0 })).toEqual({});
-    expect(silasReleaseBound({ ...worktrees, reclaimMode: 'proposed' })).toEqual({});
+    expect(silasReleaseBound({ reclaimMode: 'automatic' })).toEqual({ releaseEligibleAfterMs: SILAS_RELEASE_OFFER_AFTER_MS });
+    // "proposed" releases nothing by itself: Silas is offered a finished lane at once.
+    expect(silasReleaseBound({ reclaimMode: 'proposed' })).toEqual({});
     // Assembly alarm: the wake digest, the digest API and model tool, and the autopilot's digest read the same bound.
     const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(main).toMatch(/const silasRelease = silasReleaseBound\(config\.worktrees\);/u);
@@ -1996,12 +1993,42 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
     });
   }
 
-  it('disk_budget_gb = 0 and min_free_disk_gb = 0: nothing is checked and no lane waits, and the view is still shown', async () => {
+  it('disk_budget_gb = 0 and min_free_disk_gb = 0, "automatic": no limit is checked (no free-space read, no usage walk, no floor wait, no card or row), and finished jobs\' lanes are still released, at start and by the periodic check', async () => {
+    const h = harness();
+    const old = await laneOf(h, 'job-old', 'done');
+    const later = await laneOf(h, 'job-later', 'working');
+    h.fixed.set(join(h.dataDir, 'ledger'), 60 * GIB);
+    h.free = () => GIB;
+    const { disk, floor, timers } = service(h, { budgetGb: 0, floorGb: 0 });
+
+    disk.start();
+    await disk.idle();
+
+    expect(existsSync(old)).toBe(false);
+    expect(steps(h)).toMatchObject([{ step: 'release', lane: 'job-old', outcome: 'done', reason: null }]);
+    expect(events(h, DISK_EVENTS.pass).map(payloadOf)).toMatchObject([{ trigger: 'housekeeping:start', usage_bytes: null, budget_bytes: 0, floor_bytes: 0, free_bytes: null }]);
+    // There is no limit to hold: GC's usage is not walked, only the released lane is sized.
+    expect([...new Set(h.walked)]).toEqual([old]);
+
+    // The periodic check releases what finishes later.
+    h.ledger.setJobStatus('job-later', 'done');
+    expect(timers.reconcile).toBeDefined();
+    timers.reconcile!();
+    await disk.idle();
+    expect(existsSync(later)).toBe(false);
+
+    expect(await floor.admitLane({ id: 'job-x', label: 'x', jobId: null })).toMatchObject({ waitedMs: 0 });
+    expect(h.statfsCalls).toBe(0);
+    expect(open(h, DISK_RECLAIM_KIND)).toEqual([]);
+    expect(open(h, DISK_FULL_KIND)).toEqual([]);
+  });
+
+  it('disk_budget_gb = 0 and min_free_disk_gb = 0, "proposed": nothing is checked and no lane waits, and the view is still shown', async () => {
     const h = harness();
     const old = await laneOf(h, 'job-old', 'done');
     h.fixed.set(join(h.dataDir, 'ledger'), 60 * GIB);
     h.free = () => GIB;
-    const { disk, floor, timers } = service(h, { budgetGb: 0, floorGb: 0 });
+    const { disk, floor, timers } = service(h, { budgetGb: 0, floorGb: 0, mode: 'proposed' });
 
     disk.start();
     await disk.check('reconcile');
