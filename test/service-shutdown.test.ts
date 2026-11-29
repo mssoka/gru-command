@@ -740,7 +740,11 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         expect(readShutdownRecord(dataDir).reported).toBeNull();
         const carried = store.readDeferredShutdownRecords();
         if (carried.state !== 'ok') throw new Error(`expected a carried entry, got ${carried.state}`);
-        expect(carried.entries.some((entry) => entry.record.pid === 999_999_994)).toBe(true);
+        const carriedEntry = carried.entries.find((entry) => entry.record.pid === 999_999_994);
+        expect(carriedEntry).toBeDefined();
+        // Fixture cleanup: this phase's carried entry is not the foreign
+        // phase's subject.
+        store.clearDeferredShutdownRecord(carriedEntry!.record);
       } finally {
         denied.mockRestore();
       }
@@ -1846,7 +1850,8 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         const logger = recordingLogger();
         const events: { kind: string }[] = [];
         reportUnfinishedPredecessorShutdown({ store: flaky, logger, ledger: recordingLedger(events) });
-        expect(logger.lines).toHaveLength(1);
+        // One warn for the predecessor, one error naming the failed cleanup.
+        expect(logger.lines.map((line) => line.level)).toEqual(['warn', 'error']);
         expect(events).toHaveLength(1);
         expect(readShutdownRecord(dataDir).reported).not.toBeNull();
         // The cleanup failed, so the entry is still there — but the main
@@ -1885,7 +1890,7 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
         const snapshotLogger = recordingLogger();
         const snapshotEvents: { kind: string }[] = [];
         reportUnfinishedPredecessorShutdown({ store: flaky, logger: snapshotLogger, ledger: recordingLedger(snapshotEvents) });
-        expect(snapshotLogger.lines).toHaveLength(1);
+        expect(snapshotLogger.lines.map((line) => line.level)).toEqual(['warn', 'error']);
         expect(snapshotEvents).toHaveLength(1);
         const marked = real.readDeferredShutdownRecords();
         if (marked.state !== 'ok') throw new Error(`expected the carried index, got ${marked.state}`);
