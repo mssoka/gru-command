@@ -37,6 +37,9 @@ export interface SessionLockInfo {
   readonly startIdentity?: string;
 }
 
+const KEPT_LOCK_REMEDY = 'It is not reclaimed by itself: remove it once no process holds it';
+const CUT_LOCK_REMEDY = 'A lock left empty or cut short is reclaimed once it has gone unchanged for 60 s';
+
 export class LockBusyError extends Error {
   constructor(
     readonly file: string,
@@ -55,11 +58,11 @@ export class LockUnreadableError extends Error {
   constructor(
     readonly file: string,
     readonly detail: string,
+    /** What becomes of the lock. Only the ordinary acquisition's cut-write
+     * path passes the reclaim wording: nothing else ever reclaims one. */
+    remedy: string = KEPT_LOCK_REMEDY,
   ) {
-    super(
-      `session lock ${file} is unreadable (${detail}); refusing to take it over. A lock left empty or ` +
-        'cut short is reclaimed once it has gone unchanged for 60 s; any other needs investigating',
-    );
+    super(`session lock ${file} is unreadable (${detail}); refusing to take it over. ${remedy}`);
     this.name = 'LockUnreadableError';
   }
 }
@@ -284,7 +287,7 @@ interface SizeSnapshot {
 
 const LOCK_HEARTBEAT_MS = 5_000;
 /** How long an unreadable lock must have gone unchanged before it can be
- * reclaimed: far past the heartbeat a running holder restores it on. */
+ * reclaimed: many times a running holder's heartbeat. */
 const UNREADABLE_LOCK_RECLAIM_AGE_MS = 60_000;
 /** The pause before a shutdown's terminal entry is written a second time. */
 const SHUTDOWN_TERMINAL_RETRY_PAUSE_MS = 25;
@@ -406,6 +409,10 @@ export class SessionStore {
     return `${sessionFile}.lock`;
   }
 
+  private writeNewLockFile(fd: number, content: string): void {
+    writeFileSync(fd, content, 'utf-8');
+  }
+
   private unlinkLockFile(lockFile: string): void {
     unlinkSync(lockFile);
   }
@@ -417,10 +424,12 @@ export class SessionStore {
 
   /**
    * Acquire the exclusive lock for a session file. The lock is a sidecar
-   * `.lock` file created with O_EXCL holding pid + heartbeat; a second
-   * writer is rejected loudly (LockBusyError naming the holder). A stale
-   * heartbeat permits inspection only; reclaim requires a bound local
-   * owner positively absent at the exact unchanged lock pathname.
+   * `.lock` file created with O_EXCL holding pid, heartbeat and start
+   * identity; a second writer is rejected loudly (LockBusyError naming the
+   * holder). Heartbeat age never frees a readable lock: reclaiming one needs
+   * a bound local owner whose process is positively gone, at the exact
+   * unchanged lock pathname (see `stealIfStale`). Only a lock that does not
+   * parse is freed by age (see `reclaimUnreadableLock`).
    */
   acquireLock(sessionFile: string, allowStaleTakeover = true): void {
     if (this.disposed) throw new Error('session store disposed');
@@ -458,13 +467,26 @@ export class SessionStore {
         continue;
       }
       try {
-        writeFileSync(fd, `${JSON.stringify(info)}\n`, 'utf-8');
-      } finally {
-        closeSync(fd);
+        try {
+          this.writeNewLockFile(fd, `${JSON.stringify(info)}\n`);
+        } finally {
+          closeSync(fd);
+        }
+      } catch (error) {
+        // This process created the file just now with O_EXCL, inside the
+        // reservation, so it is its own. Left behind empty or half written it
+        // would refuse this store's own retries until the age gate.
+        try {
+          this.unlinkLockFile(lockFile);
+        } catch (cleanup) {
+          this.log('warn', 'a half-written session lock could not be removed', { lockFile, error: String(cleanup) });
+        }
+        throw error;
       }
       break;
     }
     this.heldLocks.add(sessionFile);
+    let restoreFailureSaid = false;
     const heartbeat = setInterval(() => {
       try {
         withSessionLockCoordination(sessionFile, () => {
@@ -473,11 +495,21 @@ export class SessionStore {
           try {
             current = JSON.parse(text) as SessionLockInfo;
           } catch {
-            // Our lock, no longer readable. An unreadable lock past its age
-            // gate can be reclaimed, so a running holder restores its own
-            // long before that.
-            writeFileSync(lockFile, `${JSON.stringify({ ...info, heartbeatAt: new Date().toISOString() })}\n`, 'utf-8');
-            this.log('warn', 'unreadable session lock restored by its holder', { lockFile });
+            // Our lock, no longer readable. One that goes unchanged past the
+            // age gate can be reclaimed, so its holder rewrites it.
+            try {
+              writeFileSync(lockFile, `${JSON.stringify({ ...info, heartbeatAt: new Date().toISOString() })}\n`, 'utf-8');
+              this.log('warn', 'unreadable session lock restored by its holder', { lockFile });
+            } catch (error) {
+              // Said once for this lock; later beats try again quietly.
+              if (!restoreFailureSaid) {
+                restoreFailureSaid = true;
+                this.log('warn', 'unreadable session lock could not be restored by its holder', {
+                  lockFile,
+                  error: String(error),
+                });
+              }
+            }
             return;
           }
           if (current.host === info.host && current.pid === info.pid && current.bootId === info.bootId) {
@@ -550,15 +582,15 @@ export class SessionStore {
    *  - the recorded PROCESS is positively gone: its pid is absent (ESRCH), or
    *    the process now holding it started at another time than the one the
    *    lock recorded (a pid handed on by a host restart, or a container whose
-   *    service always runs as one pid). A live pid (EPERM included) with no
-   *    recorded start, one that cannot be read, or one in another form is
-   *    retained ownership, never absence;
+   *    service always runs as one pid and keeps its host name; a pid means
+   *    something only inside one pid namespace). A live pid (EPERM included)
+   *    with no recorded start, one that cannot be read, or one in another
+   *    form is retained ownership, never absence;
    *  - the exact lock pathname is unchanged — device/inode AND complete
    *    content re-checked right before the unlink — so a replacement installed
    *    during observation is never deleted.
-   * A live holder is still refused and two writers are never admitted. A lock
-   * nothing can be read from has no owner to prove: see
-   * {@link reclaimUnreadableLock}.
+   * A live holder of a readable lock is still refused. A lock nothing can be
+   * read from has no owner to prove: see {@link reclaimUnreadableLock}.
    */
   private stealIfStale(lockFile: string): void {
     let holder: SessionLockInfo;
@@ -567,16 +599,18 @@ export class SessionStore {
     } catch (firstError) {
       // Transient read failures (racing the holder's own heartbeat rewrite,
       // momentary I/O) must NOT unlink a live lock — retry once, then
-      // refuse loudly. A corrupt lock is never auto-deleted.
+      // refuse loudly. A lock that still does not parse is judged by age.
+      let judged: Buffer | null = null;
       try {
-        holder = JSON.parse(readFileSync(lockFile, 'utf-8')) as SessionLockInfo;
+        judged = readFileSync(lockFile);
+        holder = JSON.parse(judged.toString('utf-8')) as SessionLockInfo;
       } catch (secondError) {
         // Text that does not parse can be a cut write; anything else that
         // stops the read stays refused.
-        if (!(secondError instanceof SyntaxError)) {
+        if (judged === null || !(secondError instanceof SyntaxError)) {
           throw new LockUnreadableError(lockFile, String(secondError ?? firstError));
         }
-        this.reclaimUnreadableLock(lockFile, String(secondError));
+        this.reclaimUnreadableLock(lockFile, judged, String(secondError));
         return;
       }
     }
@@ -642,23 +676,26 @@ export class SessionStore {
    * Reclaim a lock nothing can be read from, once it is old. A lock is created
    * and then written, not renamed into place, so a power cut or a kill in
    * between leaves it empty or half written, with no owner to prove absent.
-   * Only age can free it: a running holder restores an unreadable lock at its
-   * next heartbeat, so one unchanged for the whole gate has none. The file must
-   * still be the same one, byte for byte, right before the unlink.
+   * Only age frees it. What is proven right before the unlink: the file has
+   * the inode, device and modification time it had when its age was measured,
+   * and holds exactly the bytes (`judged`) that failed to parse. Age is not
+   * proof that no holder is left. A running holder rewrites its unreadable
+   * lock at its next heartbeat, but one whose beats do not complete for the
+   * whole gate, or one of an earlier build, which does not rewrite it, can
+   * lose the lock here.
    */
-  private reclaimUnreadableLock(lockFile: string, detail: string): void {
+  private reclaimUnreadableLock(lockFile: string, judged: Buffer, detail: string): void {
     const seen = statSync(lockFile);
     const age = Date.now() - seen.mtimeMs;
-    if (!(age > UNREADABLE_LOCK_RECLAIM_AGE_MS)) throw new LockUnreadableError(lockFile, detail);
-    const bytes = readFileSync(lockFile);
+    if (!(age > UNREADABLE_LOCK_RECLAIM_AGE_MS)) throw new LockUnreadableError(lockFile, detail, CUT_LOCK_REMEDY);
     const current = statSync(lockFile);
     if (current.ino !== seen.ino || current.dev !== seen.dev || current.mtimeMs !== seen.mtimeMs ||
-        !readFileSync(lockFile).equals(bytes)) {
-      throw new LockUnreadableError(lockFile, 'it changed while it was being judged');
+        !readFileSync(lockFile).equals(judged)) {
+      throw new LockUnreadableError(lockFile, 'it changed while it was being judged', CUT_LOCK_REMEDY);
     }
     this.unlinkLockFile(lockFile);
     this.log('warn', 'unreadable session lock reclaimed after the age gate', {
-      lockFile, bytes: bytes.length, age_ms: Math.round(age), detail,
+      lockFile, bytes: judged.length, age_ms: Math.round(age), detail,
     });
   }
 

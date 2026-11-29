@@ -1,14 +1,17 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync, appendFileSync, readFileSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, type execFileSync } from 'node:child_process';
 import { join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { LockBusyError, LockUnreadableError, SessionStore, ShutdownRecordOwnedError } from '../src/sessions/store.js';
 import { SessionLockCoordinationError, withSessionLockCoordination } from '../src/sessions/lock-coordination.js';
-import { processIdentity, thisProcessIdentity } from '../src/runtime/review-host-exit.js';
+import { processIdentity, processIdentitySync, thisProcessIdentity } from '../src/runtime/review-host-exit.js';
+
+/** chmod-based failures need a non-root runner: root bypasses DAC modes. */
+const PRIVILEGED_USER = typeof process.getuid === 'function' && process.getuid() === 0;
 
 const cleanupDirs: string[] = [];
 afterAll(() => {
@@ -634,7 +637,7 @@ describe('SessionStore', () => {
     }
   });
 
-  it('a running holder restores its own unreadable lock at its next heartbeat, so it never grows old enough to be taken', () => {
+  it('a running holder restores its own unreadable lock at its next heartbeat', () => {
     vi.useFakeTimers();
     const logs: string[] = [];
     const store = new SessionStore(tmpDataDir(), { log: (level, msg) => { if (level === 'warn') logs.push(msg); } });
@@ -650,6 +653,130 @@ describe('SessionStore', () => {
     } finally {
       store.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it('leaves no half-made lock behind when writing it fails, so the store\'s own next attempt takes it', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const full = vi.spyOn(store as unknown as { writeNewLockFile: (fd: number, content: string) => void }, 'writeNewLockFile')
+      .mockImplementationOnce(() => { throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }); });
+    try {
+      expect(() => store.acquireLock(file)).toThrow(/no space left on device/);
+      expect(existsSync(lockFile)).toBe(false);
+      expect(store.isHeld(file)).toBe(false);
+      // Not refused as an unreadable lock for the next minute.
+      expect(() => store.acquireLock(file)).not.toThrow();
+      expect(store.ownedLockIdentity(file)).toMatchObject({ pid: process.pid });
+    } finally {
+      full.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it('never deletes a lock whose bytes changed while it was judged, even with the same file and timestamps', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    writeFileSync(lockFile, '', 'utf-8');
+    const old = new Date(Date.now() - 61_000);
+    utimesSync(lockFile, old, old);
+    const judged = statSync(lockFile);
+    const replacement = heldBy(4_242, undefined);
+    const realNow = Date.now.bind(Date);
+    // While the age is read: the same file rewritten in place, its timestamps put back.
+    const clock = vi.spyOn(Date, 'now').mockImplementationOnce(() => {
+      writeFileSync(lockFile, replacement, 'utf-8');
+      utimesSync(lockFile, old, old);
+      return realNow();
+    });
+    try {
+      expect(() => store.acquireLock(file)).toThrow(/it changed while it was being judged/);
+      expect(readFileSync(lockFile, 'utf-8')).toBe(replacement);
+      // Only the bytes could tell the two apart.
+      expect([statSync(lockFile).ino, statSync(lockFile).dev, statSync(lockFile).mtimeMs])
+        .toEqual([judged.ino, judged.dev, judged.mtimeMs]);
+    } finally {
+      clock.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it.skipIf(PRIVILEGED_USER)('says once, not on every beat, when a holder cannot restore its unreadable lock', () => {
+    vi.useFakeTimers();
+    const warned: string[] = [];
+    const store = new SessionStore(tmpDataDir(), { log: (level, msg) => { if (level === 'warn') warned.push(msg); } });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const failures = (): number => warned.filter((msg) => msg === 'unreadable session lock could not be restored by its holder').length;
+    try {
+      store.acquireLock(file);
+      writeFileSync(lockFile, '', 'utf-8');
+      chmodSync(lockFile, 0o400);
+      vi.advanceTimersByTime(15_000);
+      expect(failures()).toBe(1);
+      expect(readFileSync(lockFile, 'utf-8')).toBe('');
+      // The beats go on trying, and restore it once they can.
+      chmodSync(lockFile, 0o600);
+      vi.advanceTimersByTime(5_000);
+      expect(JSON.parse(readFileSync(lockFile, 'utf-8'))).toMatchObject({ pid: process.pid });
+      expect(failures()).toBe(1);
+    } finally {
+      if (existsSync(lockFile)) chmodSync(lockFile, 0o600);
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives the start-time read of another process 2 s, because a lock is judged while the event loop waits', () => {
+    const reads: { command: string; args: readonly string[]; timeout: number | undefined; zone: string | undefined }[] = [];
+    const macOS = (answer: () => string): Parameters<typeof processIdentitySync>[1] => ({
+      platform: 'darwin',
+      run: ((command: string, args: readonly string[], options: { timeout?: number; env?: NodeJS.ProcessEnv }) => {
+        reads.push({ command, args, timeout: options.timeout, zone: options.env?.['TZ'] });
+        return answer();
+      }) as unknown as typeof execFileSync,
+    });
+    expect(processIdentitySync(4_242, macOS(() => 'Sun Nov 29 12:00:00 2026\n'))).toBe('ps:Sun Nov 29 12:00:00 2026');
+    expect(reads).toEqual([{ command: '/bin/ps', args: ['-o', 'lstart=', '-p', '4242'], timeout: 2_000, zone: 'UTC' }]);
+    // A read that runs past it answers nothing, and a lock that needs it stays refused.
+    expect(processIdentitySync(4_242, macOS(() => { throw Object.assign(new Error('spawnSync /bin/ps ETIMEDOUT'), { code: 'ETIMEDOUT' }); })))
+      .toBeNull();
+  });
+
+  it('promises the 60 s reclaim of an unreadable lock only where it reclaims one', () => {
+    const store = new SessionStore(tmpDataDir(), { log: () => {} });
+    const file = seedSession(store);
+    const lockFile = store.lockFileFor(file);
+    const refusal = (take: () => void): string => {
+      try {
+        take();
+      } catch (error) {
+        expect(error).toBeInstanceOf(LockUnreadableError);
+        return (error as Error).message;
+      }
+      throw new Error('expected the unreadable lock to be refused');
+    };
+    const reclaimed = /reclaimed once it has gone unchanged for 60 s/;
+    const kept = /It is not reclaimed by itself: remove it once no process holds it/;
+    try {
+      writeFileSync(lockFile, '', 'utf-8');
+      expect(refusal(() => store.acquireLock(file))).toMatch(reclaimed);
+      // The native host-exit path never reclaims, however old the lock.
+      const old = new Date(Date.now() - 61_000);
+      utimesSync(lockFile, old, old);
+      const hostExit = refusal(() => store.acquireLockAfterHostExit(file, 4_242, { host: hostname(), pid: 4_242, bootId: 'gone' }));
+      expect(hostExit).toMatch(kept);
+      expect(hostExit).not.toMatch(reclaimed);
+      // Neither does text that parses but names no owner, or a file that cannot be read.
+      writeFileSync(lockFile, '[]', 'utf-8');
+      expect(refusal(() => store.acquireLock(file))).toMatch(kept);
+      rmSync(lockFile);
+      mkdirSync(lockFile);
+      expect(refusal(() => store.acquireLock(file))).toMatch(kept);
+    } finally {
+      store.dispose();
     }
   });
 
