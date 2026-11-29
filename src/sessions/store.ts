@@ -14,7 +14,7 @@ import {
   writeFileSync,
   renameSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { withSessionLockCoordination } from './lock-coordination.js';
@@ -239,8 +239,11 @@ export const DEFAULT_BACKUP_RETENTION = 24;
  */
 export class SessionStore {
   readonly sessionsDir: string;
-  /** Identifies locks created by THIS store instance (release safety). */
-  private readonly bootId = `${process.pid}-${Date.now()}`;
+  /** Identifies locks created by THIS store instance (release safety). The
+   * random suffix keeps two instances created in the same millisecond apart:
+   * the boot report compares a record's boot id with this one to tell its own
+   * record from a predecessor's, so a collision would hide a predecessor. */
+  private readonly bootId = `${process.pid}-${Date.now()}-${randomUUID()}`;
   /** This store instance's process-identity (pid + creation instant): the
    * `bootId` its locks carry and its shutdown record is written with, so a
    * boot can tell this process's own record from a predecessor's. */
