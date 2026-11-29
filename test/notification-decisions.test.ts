@@ -1153,14 +1153,33 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     expect(events[0]!.payload).not.toHaveProperty('withdrawnBy');
   });
 
-  it('a repeated withdrawal is an idempotent replay with no second event', () => {
+  it('a repeated withdrawal is an idempotent replay that writes nothing', () => {
     const rig = boot();
     const row = postDecisionCard(rig);
     const reason = 'The condition healed.';
-    expect(rig.api.withdrawOwnerProposal(row.id, reason)).toMatchObject({ resolvedBy: 'producer-withdrawn' });
-    expect(rig.api.withdrawOwnerProposal(row.id, reason)).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+    const first = rig.api.withdrawOwnerProposal(row.id, reason);
+    expect(first).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+    const replay = rig.api.withdrawOwnerProposal(row.id, reason);
+    // The replay returns the SAME row: no timestamp, reason or closure rewrite.
+    expect(replay).toEqual(first);
     expect(withdrawalEvents(rig.api, row.id)).toHaveLength(1);
-    expect(rig.api.getNotification(row.id)?.resolutionDetail).toBe(reason);
+  });
+
+  it('refuses a Gru escalation another producer already resolved without a decision', () => {
+    const rig = boot();
+    // A bare row (no typed decision) can be closed by the generic producer
+    // path; the withdraw route must not overwrite that closure.
+    const row = rig.api.recordNotification({
+      id: 'resolved-elsewhere', kind: 'gru.owner-escalation', routing: 'needs-owner',
+      severity: 'error', title: 'Resolved elsewhere', detail: 'evidence',
+    });
+    rig.api.resolveNotificationById(row.id, 'producer');
+    expect(withdrawalVerdict(row.id, rig.api.getNotification(row.id)!)).toMatchObject({
+      kind: 'refused',
+      code: 'not_open',
+    });
+    expect(rig.api.getNotification(row.id)).toMatchObject({ resolvedBy: 'producer', resolutionDetail: null });
+    expect(withdrawalEvents(rig.api, row.id)).toEqual([]);
   });
 
   it('a recorded owner decision is follow-through debt, never withdrawn', () => {

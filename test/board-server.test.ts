@@ -691,6 +691,15 @@ describe('board server — HTTP API', () => {
       isolated.api.resolveOwnerDecision(resolvedDecidedId, 'Executed the approved work', { credential: 'internal', declaredActor: null });
       expect(await postJson(isolated.port, `/api/notifications/${resolvedDecidedId}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'stale' }))
         .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_recorded' } });
+      // A Gru escalation another producer already resolved without a decision
+      // is not re-closed by the route.
+      const resolvedElsewhere = isolated.api.recordNotification({
+        id: 'resolved-elsewhere', kind: 'gru.owner-escalation', routing: 'needs-owner',
+        severity: 'error', title: 'Resolved elsewhere', detail: 'evidence',
+      });
+      isolated.api.resolveNotificationById(resolvedElsewhere.id, 'producer');
+      expect(await postJson(isolated.port, `/api/notifications/${resolvedElsewhere.id}/withdraw`, 'withdraw-token', { by: 'gru', reason: 'healed' }))
+        .toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'not_open' } });
       // The pre-existing in-process path for another withdrawable kind is unchanged.
       const disk = isolated.notifications.post({
         kind: 'disk.reclaim-proposal', routing: 'needs-owner', severity: 'error',
