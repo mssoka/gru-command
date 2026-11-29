@@ -85,7 +85,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import { admissionPreflight, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, ReviewAdmissionError, type AdmissionMissingInput } from './perkins-review/admission.js';
 import { prBodyCountExceedsRollup, rollupFromCiRecord } from '../review-inputs/pr-evidence.js';
-import { appendJobVerifyScopes, renderJobVerifyScopes } from '../verify/job-scopes.js';
+import { JOB_VERIFY_SCOPES_OMITTED_NOTICE, renderJobVerifyScopes } from '../verify/job-scopes.js';
 import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
@@ -5790,15 +5790,6 @@ export class WaveRunner {
           maxBytes: FROZEN_SPEC_MAX_BYTES,
           log: (level, msg, fields) => this.log(level, msg, { job: job.id, ...fields }),
         });
-        // #665: the job's own registered verify scopes are not in the diff,
-        // so the round reads them here. Last, so they never push an evidence
-        // block out of the bound; a job without any freezes as before.
-        spec = appendJobVerifyScopes({
-          spec,
-          block: renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(job.id, targetSha)),
-          maxBytes: FROZEN_SPEC_MAX_BYTES,
-          log: (level, msg, fields) => this.log(level, msg, { job: job.id, ...fields }),
-        });
       }
     };
     // Reconcile ownership before creating a replacement round or worktree.
@@ -6003,6 +5994,13 @@ export class WaveRunner {
         ...(input.evidence !== undefined && input.evidence.length > 0 ? { evidence: input.evidence } : {}),
         ...(this.opts.evidenceUploadsDir !== undefined ? { evidenceUploadsDir: this.opts.evidenceUploadsDir } : {}),
         ciEvidence: ci.record,
+        // #665: the job's registered verify scopes are not in the diff. They
+        // freeze with the round, in both spec modes, and the lead and the
+        // non-blind lenses read them as a host section (the blind lens never).
+        jobScopes: ((): { block: string; omittedNotice: string } | null => {
+          const block = renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(job.id, targetSha));
+          return block === null ? null : { block, omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE };
+        })(),
         ...(input.force === true
           ? { branchIdle: { forced: true as const, targetBranch: idle.targetBranch, blockers: idle.blockers } }
           : {}),

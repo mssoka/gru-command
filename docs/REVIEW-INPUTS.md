@@ -280,18 +280,33 @@ it reviews exactly as before.
 
 Where it goes:
 
-- **A review round with a supplied spec:** in the frozen spec context, after
-  every other evidence block. A no-spec round has no slot for it yet: its spec
-  context must be exactly the no-spec marker, and its blind lens reads only the
-  diff and the changed-file list. A spec that cannot hold the block carries a short
-  omission notice instead, and one that cannot hold even that freezes without
-  it (logged): the scopes are context, not a verification result, so they never
-  refuse a freeze.
+- **A Perkins review round, in both spec modes:** the host freezes the block
+  into the round's manifest (`reviewEvidence.jobScopes`, pinned with the
+  manifest's own bytes like the CI record) and hands it to the lead and to
+  every non-blind lens as a host prompt section. It comes last among the host
+  sections, after the complete frozen diff, so it cannot push the diff, the CI
+  record or the verification record out of a prompt. The spec context does not
+  carry it: a supplied spec freezes exactly its evidence blocks, and a no-spec
+  round's spec context stays exactly the no-spec marker. A block that would
+  push the manifest past its bound becomes a short omission notice, and if even
+  that does not fit the round freezes without it. The scopes are context, not a
+  verification result, so they never refuse a freeze. A change of the block
+  between rounds is a changed frozen input, so a resumed round reuses no
+  specialist work across it. A manifest frozen before job scopes existed has no
+  such record and loads, verifies and resumes as before.
 - **The fallback review gate:** in its prompt, before the working diff.
-- **A review job the minion commissions** (`deliverable: "review"` with a
-  `parent_job_id`): in its briefing, and again for a fresh session of that
-  reviewer. It shows the parent job's scopes and runs on the reviewed head. A
-  blind reviewer gets none: its input is its admitted package (#316).
+- **A non-blind review job the minion commissions** (`deliverable: "review"`
+  with a `parent_job_id`): in its briefing, and again for a fresh session of
+  that reviewer. It shows the parent job's scopes and runs on the reviewed head.
+
+**Blind lenses do not see a job's verify scopes.** Perkins' blind lens reads
+only the diff and the changed-file list, and a blind commissioned reviewer's
+input is its admitted package (#316, #360, #520). That contract is unchanged.
+The scopes are seen by the Perkins lead, the non-blind Perkins lenses (the
+verification lens among them), the fallback reviewer and the non-blind
+commissioned reviewers. This is a change from when a job's scope line sat in
+`.gru-command/worktree.toml` and therefore in the diff every lens, blind ones
+included, read.
 
 The host-recorded verification block above names the command each bound run
 executed. A command that could break a line (a multi-line script) is shown

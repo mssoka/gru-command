@@ -50,6 +50,13 @@ export interface FrozenReviewEvidenceManifest {
   /** The exact-target CI record as bound at freeze, or null when none was
    * requested/recorded. Historical: late results never rewrite it. */
   readonly ci: CiEvidenceRecord | null;
+  /** #665: the job's registered verify scopes as the host rendered them at
+   * freeze (its `HOST-RECORDED JOB VERIFY SCOPES` block, or the short
+   * omission notice when the block would not fit the manifest bound). The
+   * non-blind lenses read it as a host prompt section; the blind lens never
+   * does. Absent when the job registered none, and in every manifest frozen
+   * before job scopes existed. Pinned with the manifest's own bytes. */
+  readonly jobScopes?: string;
 }
 
 export interface FrozenReviewInputs {
@@ -124,6 +131,10 @@ export interface FreezeReviewInput {
   readonly evidenceUploadsDir?: string;
   /** Bound exact-target CI record (from the ledger), stored in the manifest. */
   readonly ciEvidence?: CiEvidenceRecord | null;
+  /** #665: the job's registered verify scopes, rendered by the host, and the
+   * notice that stands in for them when the block would push the manifest
+   * past its bound. Null/absent: the job registered none. */
+  readonly jobScopes?: { readonly block: string; readonly omittedNotice: string } | null;
 }
 
 export interface FrozenReview {
@@ -1242,7 +1253,10 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
   }
   atomicWrite(join(directory, 'changed-files.json'), changedFilesBytes, directory);
 
-  const manifest: FrozenReviewInputs = {
+  // #665: the job's scopes ride in the manifest; a block that would push the
+  // manifest past its bound becomes the omission notice, then nothing, so the
+  // scopes (context, never a verification result) never refuse a freeze.
+  const manifestWith = (jobScopes: string | null): FrozenReviewInputs => ({
     schemaVersion: 2,
     roundId: input.roundId,
     recoveryIdentity: input.recoveryIdentity === undefined ? null : {
@@ -1263,20 +1277,27 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
     createdAt: (input.now ?? (() => new Date()))().toISOString(),
     changedFiles,
     ...(acceptance !== undefined ? { acceptance } : {}),
-    ...(frozenEvidence !== null || ciEvidence !== null
+    ...(frozenEvidence !== null || ciEvidence !== null || jobScopes !== null
       ? {
           reviewEvidence: {
             attachments: frozenEvidence?.receipt ?? [],
             ci: ciEvidence,
+            ...(jobScopes !== null ? { jobScopes } : {}),
           },
         }
       : {}),
     ...(input.branchIdle !== undefined ? { branchIdle: input.branchIdle } : {}),
-  };
-  const manifestBytes = `${JSON.stringify(manifest, null, 2)}\n`;
-  if (Buffer.byteLength(manifestBytes) > FROZEN_MANIFEST_MAX_BYTES) {
-    throw new Error('frozen manifest exceeds recovery byte limit');
+  });
+  const scopeChoices = input.jobScopes === undefined || input.jobScopes === null
+    ? [null] : [input.jobScopes.block, input.jobScopes.omittedNotice, null];
+  let fitting: { readonly manifest: FrozenReviewInputs; readonly bytes: string } | undefined;
+  for (const choice of scopeChoices) {
+    const candidate = manifestWith(choice);
+    const bytes = `${JSON.stringify(candidate, null, 2)}\n`;
+    if (Buffer.byteLength(bytes) <= FROZEN_MANIFEST_MAX_BYTES) { fitting = { manifest: candidate, bytes }; break; }
   }
+  if (fitting === undefined) throw new Error('frozen manifest exceeds recovery byte limit');
+  const { manifest, bytes: manifestBytes } = fitting;
   atomicWrite(join(directory, 'manifest.json'), manifestBytes, directory);
   return {
     directory,
@@ -1951,6 +1972,8 @@ function effectiveEvidenceIdentity(evidence: FrozenReviewEvidenceManifest | unde
   if (evidence === undefined) return undefined;
   return {
     ci: effectiveCiIdentity(evidence.ci),
+    // #665: the scopes a round's lenses read are a frozen input too.
+    jobScopes: typeof evidence.jobScopes === 'string' ? evidence.jobScopes : null,
     // Each manifest keeps its own freeze time. It is provenance of the copy,
     // not a change to the bytes or owner-authorized purpose/consent.
     attachments: evidence.attachments.map(({ frozenAt: _frozenAt, ...effective }) => effective),

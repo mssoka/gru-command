@@ -139,9 +139,12 @@ they record, receipts, the evidence a review reads).
   (`heavy-config` when given `--heavy-list <file>`). It reads only regular files
   inside the lane. The service reads no lane file.
 - **Reviewers see them.** Every revision, with the runs on the head under
-  review, reaches the job's reviewers from the host, as a `HOST-RECORDED JOB
-  VERIFY SCOPES` block: the review round's frozen spec, the fallback review's
-  prompt, and the briefing of each review job the minion commissions
+  review, reaches the job's non-blind reviewers from the host as a
+  `HOST-RECORDED JOB VERIFY SCOPES` block: the Perkins lead and non-blind
+  lenses (frozen with the round, in both spec modes), the fallback review's
+  prompt, and the briefing of each non-blind review job the minion
+  commissions. Blind lenses do not see them; a scope line in the manifest used
+  to reach them through the diff
   ([REVIEW-INPUTS.md](REVIEW-INPUTS.md#a-jobs-registered-verify-scopes-665)).
 - **The worker's verification policy** includes the job's scopes and the
   producer commands they name. It is built when the session is spawned, so a

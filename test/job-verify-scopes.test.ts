@@ -12,7 +12,6 @@ import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
 import { createVerificationServer, LANE_TOKEN_HEADER, type VerificationServer } from '../src/verify/server.js';
 import { CAPTURE_EXIT, runCaptureCli } from '../src/verify/capture-cli.js';
 import {
-  appendJobVerifyScopes,
   commandSha256,
   JOB_VERIFY_SCOPE_COMMAND_MAX_BYTES,
   JOB_VERIFY_SCOPE_DECLARATIONS_MAX,
@@ -20,7 +19,6 @@ import {
   JOB_VERIFY_SCOPE_REVISIONS_MAX,
   JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES,
   JOB_VERIFY_SCOPES_MAX,
-  JOB_VERIFY_SCOPES_OMITTED_NOTICE,
   JobVerifyScopeRefusal,
   lintJobVerifyScope,
   renderJobVerifyScopes,
@@ -303,7 +301,6 @@ function run(overrides: Partial<JobScopeRun> & { command: string }): JobScopeRun
 describe('the job verify scopes block a reviewer reads', () => {
   it('renders nothing for a job without scopes, so it reviews as before', () => {
     expect(renderJobVerifyScopes(view([]))).toBeNull();
-    expect(appendJobVerifyScopes({ spec: 'SPEC', block: null, maxBytes: 1024 })).toBe('SPEC');
   });
 
   it('lists every scope by name with its revision, time, command literal, digest and lint, and no command can forge a boundary', () => {
@@ -381,21 +378,6 @@ describe('the job verify scopes block a reviewer reads', () => {
     expect(shown).toBeGreaterThan(0);
     expect(shown).toBeLessThan(JOB_VERIFY_SCOPES_MAX);
     expect(block).toContain(`omitted: ${String(JOB_VERIFY_SCOPES_MAX - shown)} more scope(s) past the block bound`);
-  });
-
-  it('appends after the spec, falls back to the omission notice, and never refuses a freeze', () => {
-    const block = renderJobVerifyScopes(view([scope({})]))!;
-    expect(appendJobVerifyScopes({ spec: 'SPEC', block, maxBytes: 64 * 1024 })).toBe(`SPEC\n\n${block}`);
-    const notice = Buffer.byteLength(`SPEC\n\n${JOB_VERIFY_SCOPES_OMITTED_NOTICE}\n`, 'utf8');
-    const warnings: string[] = [];
-    const log = (_level: 'warn', msg: string): void => { warnings.push(msg); };
-    expect(appendJobVerifyScopes({ spec: 'SPEC', block, maxBytes: notice, log })).toBe(`SPEC\n\n${JOB_VERIFY_SCOPES_OMITTED_NOTICE}`);
-    expect(appendJobVerifyScopes({ spec: 'SPEC', block, maxBytes: 8, log })).toBe('SPEC');
-    expect(warnings).toEqual([
-      expect.stringContaining('rendering the omission notice'),
-      expect.stringContaining('rendering the omission notice'),
-      expect.stringContaining('freezing without it'),
-    ]);
   });
 
   it('reaches a commissioned review job\'s briefing and its fresh-session re-delivery, from the host', () => {

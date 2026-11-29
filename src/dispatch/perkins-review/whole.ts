@@ -925,6 +925,16 @@ function renderTemplateOnce(template: string, values: Readonly<Record<string, st
   );
 }
 
+/** #665: the job's registered verify scopes as frozen with the round, a host
+ * section for the lead and the non-blind lenses (never the blind lens), in
+ * both spec modes. It comes last among the host sections, and its text is
+ * bounded at freeze, so it never displaces the diff, the CI record or the
+ * verification record. Empty when the job registered none. */
+function jobScopesPromptSection(review: FrozenReview): string {
+  const scopes = review.manifest.reviewEvidence?.jobScopes;
+  return typeof scopes === 'string' ? scopes : '';
+}
+
 function renderSpecialistPrompt(
   policy: PerkinsPolicy,
   review: FrozenReview,
@@ -960,7 +970,8 @@ function renderSpecialistPrompt(
       '{{LENS_BRIEF}}': policy.portableContract.lenses[lens],
       '{{LENS}}': lens,
     })) + (evidenceSection === '' ? '' : `\n\n${evidenceSection}`)
-    + (deltaSection === undefined || deltaSection === '' ? '' : `\n\n${deltaSection}`);
+    + (deltaSection === undefined || deltaSection === '' ? '' : `\n\n${deltaSection}`)
+    + (lens === 'blind' || jobScopesPromptSection(review) === '' ? '' : `\n\n${jobScopesPromptSection(review)}`);
   // A retry is corrective, not a blind repeat: the host delivers the previous
   // attempt's exact failure class and reason in the child's own contract.
   if (retry === undefined || retry.attempt <= 1) return prompt;
@@ -3336,6 +3347,7 @@ export class PerkinsWholeReview {
       '--- COMPLETE FROZEN DIFF (the whole change under review) ---',
       review.diff,
       ...(incrementalSection === '' ? [] : ['', incrementalSection]),
+      ...(jobScopesPromptSection(review) === '' ? [] : ['', jobScopesPromptSection(review)]),
       '',
       ...(carriedList === '' ? [] : [carriedList]),
       ...(carriedLensSection === '' ? [] : [carriedLensSection]),

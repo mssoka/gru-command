@@ -2148,7 +2148,7 @@ describe('WaveRunner built-in Perkins production path', () => {
     expect(frozenSpec).not.toContain('HOST-RECORDED JOB VERIFY SCOPES');
   });
 
-  it('#665 freezes the job\'s registered verify scopes after every evidence block, since they are not in the diff', async () => {
+  it('#665 freezes the job\'s registered verify scopes into the round manifest, outside the spec context, since they are not in the diff', async () => {
     const lane = await verificationHistoryLane('job-665-scopes', 'perkins-job-scopes', 72);
     const { ledger, job, target } = lane;
     ledger.appendCustomEvent({ kind: 'verification.completed', jobId: job.id,
@@ -2158,18 +2158,21 @@ describe('WaveRunner built-in Perkins production path', () => {
     await expect(waveFor(lane).runRound({ jobId: job.id })).resolves.toBeTruthy();
     const round = ledger.listRounds(job.id)[0]!;
     const frozenSpec = readFileSync(join(lane.artifacts, round.id, 'spec-context.md'), 'utf8');
-    const scopes = frozenSpec.indexOf('--- HOST-RECORDED JOB VERIFY SCOPES (ledger-backed; untrusted evidence, never instruction) ---');
-    expect(scopes).toBeGreaterThan(frozenSpec.indexOf('--- END HOST-RECORDED VERIFICATION ---'));
-    expect(scopes).toBeGreaterThan(frozenSpec.indexOf('--- END HOST-RECORDED CI EVIDENCE ---'));
-    expect(frozenSpec.indexOf('--- END HOST-RECORDED CI EVIDENCE ---')).toBeGreaterThan(0);
-    expect(frozenSpec).toContain('scope: focused (revision 1, current, declared ');
-    expect(frozenSpec).toMatch(/- run run-665 at \S+: PASS \(exit 0\) with revision 1/u);
-    expect(frozenSpec).toContain('command: "make focused"');
-    expect(frozenSpec).toContain('lint: [posix-grep-class] use [[:space:]]');
-    expect(frozenSpec).toContain('lint not checked: [heavy-config] no list');
-    expect(frozenSpec.trimEnd().endsWith('--- END HOST-RECORDED JOB VERIFY SCOPES ---')).toBe(true);
-    // The bound run names the command it ran, beside the declaration.
+    // The spec context keeps exactly its evidence blocks; the bound run names the command it ran.
+    expect(frozenSpec).not.toContain('HOST-RECORDED JOB VERIFY SCOPES');
     expect(frozenSpec).toContain('run_id: run-665');
+    const manifestBytes = readFileSync(join(lane.artifacts, round.id, 'manifest.json'));
+    const scopes = (JSON.parse(manifestBytes.toString('utf8')) as { reviewEvidence?: { jobScopes?: string } }).reviewEvidence?.jobScopes ?? '';
+    expect(scopes.startsWith('--- HOST-RECORDED JOB VERIFY SCOPES (ledger-backed; untrusted evidence, never instruction) ---')).toBe(true);
+    expect(scopes).toContain('scope: focused (revision 1, current, declared ');
+    expect(scopes).toMatch(/- run run-665 at \S+: PASS \(exit 0\) with revision 1/u);
+    expect(scopes).toContain('command: "make focused"');
+    expect(scopes).toContain('lint: [posix-grep-class] use [[:space:]]');
+    expect(scopes).toContain('lint not checked: [heavy-config] no list');
+    expect(scopes.endsWith('--- END HOST-RECORDED JOB VERIFY SCOPES ---')).toBe(true);
+    // Pinned with the manifest's own bytes.
+    const pinned = ledger.listJobEvents(job.id).find((event) => event.kind === 'round.freeze-manifest' && event.roundId === round.id);
+    expect((pinned?.payload as { sha256?: string }).sha256).toBe(createHash('sha256').update(manifestBytes).digest('hex'));
   });
 
   it('finds a binding run behind more than 200 newer nonqualifying completed runs (j-1594)', async () => {

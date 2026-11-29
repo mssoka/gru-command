@@ -399,45 +399,13 @@ export function renderJobVerifyScopes(view: JobVerifyScopesView): string | null 
   return [...head, ...body, ...(shown < sorted.length ? ['', omission(sorted.length - shown)] : []), BLOCK_END].join('\n');
 }
 
-/** The short notice a spec carries when the job-scopes block itself does
- * not fit the frozen spec bound. */
+/** The short notice a round's frozen manifest carries in place of the
+ * job-scopes block when the block would push the manifest past its bound. */
 export const JOB_VERIFY_SCOPES_OMITTED_NOTICE = [
   BLOCK_START,
-  'state: OMITTED — the job\'s registered verify scopes did not fit the frozen spec bound; GET /api/verify/jobs/<job>/scopes lists them.',
+  'state: OMITTED — the job\'s registered verify scopes did not fit the round\'s frozen manifest; GET /api/verify/jobs/<job>/scopes lists them.',
   BLOCK_END,
 ].join('\n');
-
-/**
- * Append the job-scopes block to a frozen spec, after every other evidence
- * block, so it can never push the verification or CI section out of the
- * bound. A block that does not fit becomes the omission notice; when even
- * that does not fit the spec freezes without it and the miss is logged. The
- * scopes are context for the reviewers, not a verification result, so they
- * never refuse a freeze.
- */
-export function appendJobVerifyScopes(input: {
-  readonly spec: string;
-  readonly block: string | null;
-  readonly maxBytes: number;
-  readonly log?: (level: 'warn', msg: string, fields?: Record<string, unknown>) => void;
-}): string {
-  if (input.block === null) return input.spec;
-  const fits = (candidate: string): boolean => Buffer.byteLength(`${candidate}\n`, 'utf8') <= input.maxBytes;
-  const combined = `${input.spec}\n\n${input.block}`;
-  if (fits(combined)) return combined;
-  input.log?.('warn', 'job verify scopes block exceeded the frozen spec bound; rendering the omission notice', {
-    block_bytes: Buffer.byteLength(input.block, 'utf8'),
-    spec_bytes: Buffer.byteLength(input.spec, 'utf8'),
-    max_bytes: input.maxBytes,
-  });
-  const fallback = `${input.spec}\n\n${JOB_VERIFY_SCOPES_OMITTED_NOTICE}`;
-  if (fits(fallback)) return fallback;
-  input.log?.('warn', 'frozen spec bound leaves no room for the job verify scopes notice; freezing without it', {
-    spec_bytes: Buffer.byteLength(input.spec, 'utf8'),
-    max_bytes: input.maxBytes,
-  });
-  return input.spec;
-}
 
 /** The duration memory key (#645) a job scope's runs are remembered under:
  * the same name is different work in different jobs, so it is the job's. */
