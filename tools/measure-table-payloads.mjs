@@ -20,9 +20,10 @@ if (!existsSync(source)) {
   process.exit(2);
 }
 const db = new DatabaseSync(source, { readOnly: true });
-const tables = ['jobs', 'worktrees', 'rounds', 'lens_states', 'agents', 'decisions', 'notifications', 'events', 'job_obligations', 'pending_directives'];
+const tables = ['jobs', 'job_briefings', 'worktrees', 'rounds', 'lens_states', 'agents', 'decisions', 'notifications', 'events', 'job_obligations', 'pending_directives'];
 for (const table of tables) {
   const info = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (info.length === 0) continue; // a ledger on a schema without this table
   const cols = info.map((c) => c.name);
   const sums = cols.map((c) => `sum(length(${c})) as ${c}`).join(', ');
   const row = db.prepare(`SELECT count(*) as rows_, ${sums} FROM ${table}`).get();
