@@ -14,6 +14,7 @@ import {
   VerificationScheduler,
   isValidVerificationRequestId,
   maskedEventPayload,
+  readCheckoutHead,
   readGitState,
   type VerificationAttemptState,
   type VerificationAttemptStatus,
@@ -260,6 +261,8 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
         runTimeoutMs: options.config.verify.runTimeoutMs,
         longScopes: options.config.verify.longScopes,
       },
+      // #637: a queued run whose lane moved past its head stops fencing it.
+      readLaneHead: readCheckoutHead,
       record: (event) => {
         // An onboarding proof's slot (a lock-wait timeout, a stale release)
         // is never the job's verification evidence. A stale release is
