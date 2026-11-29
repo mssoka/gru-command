@@ -67,7 +67,7 @@ this is routing compatibility, not an external BMAD dependency.
   all four; a risk raised during review adds its lenses on the same head),
   reasoned fixes, verification and ordinary PR handoff.
 - Planning and review helper entrypoints are also independently resolvable.
-- Since `gru-command-workflows@6`, the hand-off (`skills/gc-build/present.md`)
+- Since `gru-command-workflows@7`, the hand-off (`skills/gc-build/present.md`)
   takes the CI result on the exact final head as the full check wherever the code
   host reports CI checks for the PR or MR head, with no local full-suite run on
   top; with no CI, the repository's full checks still run locally. The

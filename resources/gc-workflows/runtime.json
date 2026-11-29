@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "name": "gru-command-workflows",
-  "version": 6,
-  "id": "gru-command-workflows@6",
+  "version": 7,
+  "id": "gru-command-workflows@7",
   "skills": [
     "gc-build"
   ],
