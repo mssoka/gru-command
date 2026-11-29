@@ -14,6 +14,7 @@ import { branchStatePayload } from '../src/dispatch/github-poll.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { TranscriptService } from '../src/transcripts/service.js';
 import { loadConfig } from '../src/config.js';
+import type { LogLevel } from '../src/logger.js';
 import { DecisionRuntime } from '../src/decisions/runtime.js';
 import { DREAM_FAILED_KIND, dreamFailureIncidents } from '../src/lessons/dream.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
@@ -62,6 +63,7 @@ async function boot(
   token: string,
   overrides: Partial<{
     heartbeatMs: number;
+    log: (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
     repoOverview: () => RepoOverviewView | null;
     onNotificationDisposition: (
       id: string,
@@ -617,7 +619,8 @@ describe('board server — HTTP API', () => {
   });
 
   it('withdraws an undecided Gru escalation through the authenticated route, and refuses the amended cases by type', async () => {
-    const isolated = await boot('withdraw-token');
+    const withdrawalLogs: { readonly level: LogLevel; readonly msg: string; readonly fields?: Record<string, unknown> }[] = [];
+    const isolated = await boot('withdraw-token', { log: (level, msg, fields) => { withdrawalLogs.push({ level, msg, fields }); } });
     try {
       const path = '/api/notifications/needs-owner';
       const decision = ownerMergeDecision();
@@ -672,17 +675,23 @@ describe('board server — HTTP API', () => {
         },
       });
       expect((withdrawn.body as Record<string, unknown>)).not.toHaveProperty('withdrawnBy');
+      // A1: the route's `by` is recorded on its request log, not the row.
+      expect(withdrawalLogs.filter((entry) => entry.msg === 'notification withdrawal requested' && entry.fields?.['id'] === id).at(-1)?.fields).toMatchObject({
+        id,
+        by: 'observer',
+      });
       const events = isolated.api.listEventsAfter(0, { kinds: ['notification.resolved'] }).filter((event) => {
-        const payload = event.payload as { id?: string; withdrawn?: boolean };
-        return payload.id === id && payload.withdrawn === true;
+        return (event.payload as { id?: string }).id === id;
       });
       expect(events).toMatchObject([{ payload: { by: 'producer-withdrawn', detail: reason, withdrawn: true } }]);
+      expect(events).toHaveLength(1);
       expect((events[0]!.payload as Record<string, unknown>)['by']).not.toBe('observer');
       // A replay with a DIFFERENT reason answers the same row and writes
       // nothing: the full resolved stream for the id is unchanged.
       const streamOf = (notificationId: string) => isolated.api.listEventsAfter(0, { kinds: ['notification.resolved'] })
         .filter((event) => (event.payload as { id?: string }).id === notificationId);
       const beforeReplay = streamOf(id);
+      expect(beforeReplay).toHaveLength(1);
       const replay = await postJson(isolated.port, `/api/notifications/${id}/withdraw`, 'withdraw-token', {
         by: 'observer', reason: 'A different reason that must not overwrite.',
       });

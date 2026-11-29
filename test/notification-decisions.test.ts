@@ -1110,12 +1110,11 @@ describe('legacy owner-attention reconciliation', () => {
  * second withdrawal implementation, no new column, and no new event kind.
  */
 describe('withdrawing a Gru escalation that no longer needs the owner', () => {
+  // Every `notification.resolved` for the card, not only the flagged one: a
+  // second plain event on replay must be visible.
   const withdrawalEvents = (api: LedgerApi, id: string) =>
     api.listEventsAfter(0, { kinds: ['notification.resolved'] })
-      .filter((event) => {
-        const payload = event.payload as { id?: string; withdrawn?: boolean };
-        return payload.id === id && payload.withdrawn === true;
-      });
+      .filter((event) => (event.payload as { id?: string }).id === id);
   const postDecisionCard = (rig: ReturnType<typeof boot>, overrides: Record<string, unknown> = {}) =>
     rig.center.post({
       kind: 'gru.owner-escalation',
@@ -1180,7 +1179,8 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
       code: 'not_open',
     });
     expect(rig.api.getNotification(row.id)).toMatchObject({ resolvedBy: 'producer', resolutionDetail: null });
-    expect(withdrawalEvents(rig.api, row.id)).toEqual([]);
+    // The generic producer resolution is not a withdrawal event.
+    expect(withdrawalEvents(rig.api, row.id).filter((event) => (event.payload as { withdrawn?: boolean }).withdrawn === true)).toEqual([]);
   });
 
   it('a recorded owner decision is follow-through debt, never withdrawn', () => {
