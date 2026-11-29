@@ -744,7 +744,9 @@ export class SessionStore {
         /* vanished mid-scan */
       }
     }
-    this.shutdownRecord = { ...this.shutdownRecord, sessions: snapshot };
+    const claimed = this.shutdownRecord;
+    if (claimed === null) throw new Error('shutdown record was not opened by its checkpoint');
+    this.shutdownRecord = { ...claimed, sessions: snapshot };
     this.writeShutdownRecordFile();
   }
 
