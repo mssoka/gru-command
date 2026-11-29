@@ -2402,3 +2402,40 @@ fi
 printf 'EXPECTED-NONZERO: admission-flake-repeat accepts only the no-match exit 3 and fails on this exit %d, so an absent or unparseable report can never print its control success line\n' "$gate_code"
 exit 1
 '''
+
+# Restart forensics (job gc-shutdown-finishes-clean): the durable shutdown
+# record's stage cursor and the boot report (service-shutdown), the stronger
+# provably-absent lock reclaim (session-store), the bounded automatic warmup
+# retry (chat-server), and the docs contracts for the two edited docs.
+# `gc-shutdown-red` overlays the FINAL session-store test on an isolated
+# `git archive` of the verified base 8151ff2a and runs the fresh-heartbeat
+# reclaim case by name: the base's heartbeat-age gate refuses that fixture, so
+# the assertion REDs behaviorally — never by import.
+gc-shutdown-focused = "npm run build && node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/service-shutdown.test.ts test/session-store.test.ts test/chat-server.test.ts test/pi-adapter.test.ts test/silas-h4-checkpoint.test.ts test/suite-shape.test.ts test/test-budgets.test.ts test/docs-contracts.test.ts"
+gc-shutdown-heavy = "npm run build && node tools/patch-vitest-rpc-timeout.mjs && npx vitest run --config vitest.heavy.config.ts test/shutdown.test.ts"
+gc-shutdown-static = "npm run lint && npm run typecheck && npm run build"
+gc-shutdown-red = 'set -e; root="$PWD"; base=8151ff2a0bdc3d280f7a9004d39bebc38c575d1b; prep=_bmad-output/gate-prep; mkdir -p "$prep"; d=$(mktemp -d "${TMPDIR:-/tmp}/gru-gc-shutdown-red.XXXXXX"); git archive "$base" -o "$d/base.tar"; tar -xf "$d/base.tar" -C "$d"; rm -f "$d/base.tar"; git show HEAD:test/session-store.test.ts > "$d/test/session-store.test.ts"; ln -s "$root/node_modules" "$d/node_modules"; printf "gc-shutdown-red base=%s head=%s dir=%s\n" "$base" "$(git rev-parse HEAD)" "$d" > "$prep/gc-shutdown-red.last-snapshot.txt"; cd "$d"; node tools/patch-vitest-rpc-timeout.mjs || { echo "PATCH TOOL FAILED at the archived base"; exit 2; }; set +e; npx vitest run --reporter=json --outputFile="$d/results.json" test/session-store.test.ts -t "reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent"; a=$?; set -e; echo "gc-shutdown-red vitest exit=$a EXPECTED-NONZERO: the base refuses a fresh-heartbeat lock with an absent owner"; if [ "$a" -eq 0 ]; then echo "FAILS-BEFORE CLAIM BROKEN: the fresh-heartbeat reclaim passed against the base"; exit 2; fi; node "$root/tools/assert-named-red-baseline.mjs" gc-shutdown-red "$d/results.json" "SessionStore reclaims a FRESH-heartbeat local lock whose recorded owner is positively absent, on the first attempt" || exit 2; echo "EXPECTED-NONZERO: the named case REDs by assertion against the base"; exit 1'
+
+# The same phases `npm test` runs, sharded exactly as .github/workflows/ci.yml
+# does: the monolithic `npm test` exceeds the verify scheduler's 30-minute
+# per-run deadline on this host, so the evidence for "npm test is green" is
+# its parts — the static chain above, the fast phase in 3 shards, the heavy
+# phase in 6, and the web unit suite. There is deliberately NO `gc-shutdown-full`
+# scope: a scope whose declared command cannot finish inside the scheduler's
+# per-run deadline is a trap for the next verification pass (amendment #14 /
+# S2), so the parts ARE the declared full-suite evidence. Every backend scope DECLARES its build
+# (owner amendment #9's verification-scope lesson): a suite that spawns
+# `dist/main.js`, or reads the compiled output, must never run against a stale
+# or absent build, and build reuse then has a declared step to reuse. Run the
+# backend scopes SEQUENTIALLY in one lane: two concurrent `npm run build`s
+# write the same `dist/`.
+gc-shutdown-fast-1 = "npm run build && npm run test:backend -- --shard=1/3"
+gc-shutdown-fast-2 = "npm run build && npm run test:backend -- --shard=2/3"
+gc-shutdown-fast-3 = "npm run build && npm run test:backend -- --shard=3/3"
+gc-shutdown-heavy-1 = "npm run build && npm run test:backend:heavy -- --shard=1/6"
+gc-shutdown-heavy-2 = "npm run build && npm run test:backend:heavy -- --shard=2/6"
+gc-shutdown-heavy-3 = "npm run build && npm run test:backend:heavy -- --shard=3/6"
+gc-shutdown-heavy-4 = "npm run build && npm run test:backend:heavy -- --shard=4/6"
+gc-shutdown-heavy-5 = "npm run build && npm run test:backend:heavy -- --shard=5/6"
+gc-shutdown-heavy-6 = "npm run build && npm run test:backend:heavy -- --shard=6/6"
+gc-shutdown-web = "npm run test:web"

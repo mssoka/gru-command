@@ -245,13 +245,17 @@ Compact context and New chat are the row's controls:
   storage remains available, the typed word and its failure remain visible.
 - **Bounded spawn retries.** A failed Gru spawn arms an exponential
   backoff (`1 s` doubling to a `60 s` cap). The FIRST failure of an
-  episode writes ONE durable `error` naming the cause and the backoff
-  policy; a message or reconnect inside the window is rejected fast with
-  an ephemeral notice and **no new spawn attempt** (and no socket close —
-  closing would re-trigger the resend loop). The unacked word stays in the
-  browser outbox and rides the first reconnect after the window; a
-  successful spawn resets the gate. A broken model therefore cannot turn
-  client reconnects into a per-second spawn loop.
+  episode writes ONE durable `error` naming the cause and the retry policy;
+  a message or reconnect inside the window is rejected fast with an
+  ephemeral notice and **no new spawn attempt** (and no socket close —
+  closing would re-trigger the resend loop). A failed BOOT warmup is
+  retried by the service itself — bounded at three spawn attempts, spaced by
+  the same gate and never past its cap — so the owner need not send a
+  message or open a new chat to get the brain back; a stopped Gru (#619) is
+  never retried on its own. The unacked word stays in the browser outbox and
+  rides the first reconnect after the window; a successful spawn resets the
+  gate. A broken model therefore cannot turn client reconnects into a
+  per-second spawn loop.
 - **An unusable resume transcript is replaced, not retried.** The resume
   pointer records the runtime that wrote the session; a runtime switch (or a
   transcript this runtime must not adopt — another writer's header, a
