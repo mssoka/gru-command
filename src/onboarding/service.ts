@@ -3,7 +3,7 @@ import { ghHttpStatus, ghRateLimited, parseGitHubPrUrl, type GhApiPort, type GhI
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type LedgerApi, type NotificationRecord, type OnboardingProofDebt } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
-import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobStatus, isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -533,7 +533,7 @@ export class OnboardingService {
    * decided one is closed with nothing dispatched. */
   private closeRepoRows(repo: string, why: string): void {
     const card = this.openCard(repo);
-    if (card !== null && card.decidedOption === null) this.opts.ledger.withdrawOwnerProposal(card.id, why);
+    if (card !== null && !notificationIsDecided(card)) this.opts.ledger.withdrawOwnerProposal(card.id, why);
     else if (card !== null) this.closeCard(card, why);
     this.settleFailure(repo, 'onboarding-scan', why);
   }
@@ -715,7 +715,8 @@ export class OnboardingService {
       if (this.abort.signal.aborted) return result(repo, 'none', { origin: probe?.state ?? null, detail: 'the service is stopping; nothing dispatched' });
       try {
         if (this.opts.dispatch === undefined) throw new Error('no onboarding dispatch path is wired on this service');
-        await this.opts.dispatch({ jobId, repoPath, title: proposalTitle(repo), briefing: renderOnboardingBriefing({ repo, origin, title: proposalTitle(repo) }) });
+        const title = proposalTitle(repo);
+        await this.opts.dispatch({ jobId, repoPath, title, briefing: renderOnboardingBriefing({ repo, origin, title }) });
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (this.opts.ledger.getJob(jobId) === null) return this.dispatchFailed(repo, jobId, detail, probe?.state ?? null);

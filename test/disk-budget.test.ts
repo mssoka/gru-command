@@ -1803,6 +1803,33 @@ describe('disk budget, proposed (#427 PR 3)', () => {
     expect(existsSync(done)).toBe(true);
   });
 
+  it('reads a reclaim card that records only the decision time as answered: a cleared condition never withdraws it, and a config that stops asking closes it', async () => {
+    const h = harness();
+    await overBudget(h, 26.5);
+    const first = service(h, { budgetGb: 30, floorGb: 0, mode: 'proposed' });
+    first.disk.start();
+    await first.disk.idle();
+    const [card] = open(h, DISK_RECLAIM_KIND);
+    (h.ledger as unknown as { readonly db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+      .prepare("UPDATE notifications SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(card!.id);
+
+    h.fixed.set(join(h.dataDir, 'ledger'), GIB);
+    h.clock += DISK_VIEW_MAX_AGE_MS;
+    await first.disk.check('reconcile');
+
+    expect(h.ledger.getNotification(card!.id)?.resolvedAt).toBeNull();
+    expect(h.logs.filter((line) => line.msg === 'the disk check failed; the next reconcile retries it')).toEqual([]);
+    await first.disk.stop();
+
+    const second = service(h, { budgetGb: 30, floorGb: 0, mode: 'automatic' });
+    second.disk.start();
+    await second.disk.idle();
+
+    expect(h.ledger.getNotification(card!.id)).toMatchObject({ resolvedBy: 'gru', decidedOption: null });
+    expect(h.ledger.getNotification(card!.id)?.resolutionDetail).toContain('this card\'s answer is not carried out');
+    expect(h.logs.filter((line) => line.msg === 'the disk rows a config change left could not be closed')).toEqual([]);
+  });
+
   it('an Accept that leaves GC over its budget tells Gru, and no new card comes before one check interval has passed', async () => {
     const h = harness();
     const { t0 } = await overBudget(h, 29);

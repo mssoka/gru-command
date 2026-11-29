@@ -6560,9 +6560,12 @@ export class LedgerApi {
   /**
    * Producer withdrawal of a stale owner PROPOSAL (#351): the thing proposed
    * changed before the owner answered, so the question no longer exists.
-   * Only kinds the attention registry marks producer-withdrawable qualify; a
-   * decided proposal is never withdrawn (its follow-through owns it), and an
-   * already-resolved row is returned as it is. Audited with `withdrawn: true`.
+   * Only the kinds `producerWithdrawable` lists qualify (notification-decision.ts):
+   * the producer services' proposals, owner approvals included, call this in
+   * process; Gru's own `gru.owner-escalation` reaches it through the HTTP
+   * route, whose narrower guard is `withdrawalVerdict`. A decided proposal is
+   * never withdrawn (its follow-through owns it), and an already-resolved row
+   * is returned as it is. Audited with `withdrawn: true`.
    */
   withdrawOwnerProposal(id: string, detail: string): NotificationRecord | null {
     if (detail.trim() === '') throw new Error('proposal withdrawal detail must be non-empty');

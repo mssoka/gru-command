@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EventBus } from '../events/bus.js';
 import { NotificationDecisionRefusal, type LedgerApi, type NotificationRecord } from '../ledger/api.js';
-import { parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided, parseNotificationDecision, type NotificationDecision } from '../ledger/notification-decision.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { resolveManagedRepoPathSync, type ManagedRepoPath } from '../repos/managed-names.js';
@@ -147,7 +147,7 @@ export class RepoMoveReconciler {
     }
     for (const card of this.opts.ledger.listOpenNotificationsByKinds([REPO_MISMATCH_KIND])) {
       const lane = this.opts.ledger.getWorktree(laneOfCard(card.id) ?? '');
-      if ((lane === null || lane.status === 'swept') && card.decidedAt === null) this.withdrawCard(card, 'the lane is gone');
+      if ((lane === null || lane.status === 'swept') && !notificationIsDecided(card)) this.withdrawCard(card, 'the lane is gone');
     }
     return outcomes;
   }
@@ -274,7 +274,7 @@ export class RepoMoveReconciler {
   /** Withdraw the undecided cards of a lane (all but `keep`). */
   private withdraw(laneId: string, keep: string | null, detail: string): void {
     for (const card of this.opts.ledger.listOpenNotificationsByKinds([REPO_MISMATCH_KIND])) {
-      if (card.id !== keep && laneOfCard(card.id) === laneId && card.decidedAt === null) this.withdrawCard(card, detail);
+      if (card.id !== keep && laneOfCard(card.id) === laneId && !notificationIsDecided(card)) this.withdrawCard(card, detail);
     }
   }
 

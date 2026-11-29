@@ -23,9 +23,9 @@ import {
   requiresTypedDecision,
   resolveNotificationRouting,
 } from '../src/notifications/attention.js';
-import { producerWithdrawable } from '../src/ledger/notification-decision.js';
+import { PRODUCER_WITHDRAWABLE_KINDS, PRODUCER_WITHDRAWABLE_PREFIXES, producerWithdrawable } from '../src/ledger/notification-decision.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { withdrawalVerdict } from '../src/notifications/withdrawal.js';
+import { WITHDRAWAL_ROUTE_KIND, withdrawalVerdict } from '../src/notifications/withdrawal.js';
 import { assertOwnerFacingText, isRefusedReasonCharacter, OWNER_NOTHING_DEFAULT, ownerNoticeGuidance } from '../src/notifications/owner-language.js';
 import { reconcileLegacyOwnerAttention } from '../src/notifications/legacy-owner.js';
 
@@ -1327,6 +1327,31 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
       resolutionDetail: 'The disk is under budget again.',
     });
     expect(withdrawalEvents(rig.api, disk.id)).toHaveLength(1);
+  });
+
+  it("pins which kinds may be withdrawn and by which door: the producers' own call for the listed kinds, the route for Gru's escalation alone", () => {
+    // The whole in-process registry. A change here changes which owner
+    // questions an agent may close, and docs/FOR-YOU.md names these families.
+    // The owner stop stays on it: the owner-approval service withdraws an
+    // undecided approval card whose subject ended.
+    expect(PRODUCER_WITHDRAWABLE_KINDS).toEqual([
+      'gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch', 'disk.reclaim-proposal',
+      'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
+      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop',
+    ]);
+    expect(PRODUCER_WITHDRAWABLE_PREFIXES).toEqual(['worktree-sweep-paused:']);
+    // The route's door is narrower than the registry: one kind.
+    const open = { routing: 'needs-owner', decidedAt: null, decidedOption: null, resolvedAt: null, resolvedBy: null } as const;
+    const everyKind = [...PRODUCER_WITHDRAWABLE_KINDS, 'worktree-sweep-paused:lane:1', 'vector.fix-proposal', 'worktree.preserve-expiry', 'lessons.proposal'];
+    expect(everyKind.filter((kind) => withdrawalVerdict('card', { ...open, kind }).kind === 'allowed')).toEqual([WITHDRAWAL_ROUTE_KIND]);
+    expect(producerWithdrawable(WITHDRAWAL_ROUTE_KIND)).toBe(true);
+    // A typed owner question off the registry stays open until answered, even in process.
+    const rig = boot();
+    for (const kind of ['vector.fix-proposal', 'worktree.preserve-expiry']) {
+      const card = rig.center.post({ kind, routing: 'needs-owner', severity: 'error', title: 'A question that waits?', detail: 'evidence', decision: decision() });
+      expect(() => rig.api.withdrawOwnerProposal(card.id, 'stale'), kind).toThrow(/not a producer-withdrawable owner proposal/u);
+      expect(rig.api.getNotification(card.id)?.resolvedAt, kind).toBeNull();
+    }
   });
 
   it('a withdrawn card leaves the owner queue; a still-undecided card still raises one', () => {

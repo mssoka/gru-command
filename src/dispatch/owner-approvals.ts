@@ -9,7 +9,7 @@ import {
   type OwnerApprovalRefusal,
 } from '../ledger/api.js';
 import { DirectiveRetirementError } from '../ledger/directives.js';
-import type { NotificationDecision, NotificationDecisionOption } from '../ledger/notification-decision.js';
+import { notificationIsDecided, type NotificationDecision, type NotificationDecisionOption } from '../ledger/notification-decision.js';
 import {
   OWNER_APPROVAL_CARD_KIND,
   OWNER_APPROVAL_KINDS,
@@ -451,7 +451,7 @@ export function withdrawUnhostedOwnerApprovals(deps: {
       if (record === null) continue;
       if (record.state !== 'proposed') { kept.push(id); continue; }
       const card = ledger.getNotification(record.notificationId);
-      if (card !== null && card.decidedAt !== null) { kept.push(id); continue; }
+      if (card !== null && notificationIsDecided(card)) { kept.push(id); continue; }
       if (card !== null && card.resolvedAt === null) {
         try {
           ledger.withdrawOwnerProposal(card.id, UNHOSTED_WITHDRAWN_DETAIL);
@@ -760,7 +760,7 @@ export function createOwnerApprovalService(deps: OwnerApprovalServiceDeps): Owne
   const closeCard = (record: OwnerApprovalRecord, detail: string): void => {
     const card = ledger.getNotification(record.notificationId);
     if (card === null || card.resolvedAt !== null) return;
-    if (card.decidedAt === null) ledger.withdrawOwnerProposal(card.id, detail);
+    if (!notificationIsDecided(card)) ledger.withdrawOwnerProposal(card.id, detail);
     else ledger.resolveOwnerDecision(card.id, detail, OWNER_PROVENANCE);
   };
 
@@ -934,7 +934,7 @@ export function createOwnerApprovalService(deps: OwnerApprovalServiceDeps): Owne
       postCardOrRefuse(record);
       return;
     }
-    if (card.decidedAt !== null) { processDecision(record, card); return; }
+    if (notificationIsDecided(card)) { processDecision(record, card); return; }
     if (card.resolvedAt !== null) {
       ledger.endOwnerApproval(record.id, { state: 'withdrawn', detail: 'The card was withdrawn before the owner answered.' });
       step('terminal-written');

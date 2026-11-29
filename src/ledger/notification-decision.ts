@@ -86,20 +86,28 @@ export interface NotificationDecision {
  * `POST /api/notifications/:id/withdraw` when the condition healed or the
  * proposal went stale. Every other undecided owner row stays open until
  * answered. */
-const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch',
+export const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch',
   'disk.reclaim-proposal', 'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
   'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop'];
 
 /** #486: a paused sweep's card (`worktree-sweep-paused:<lane>:<pause>`) is
  * withdrawn undecided when its lane is swept without it, or a newer pause of
  * the lane asks about what is running now. */
-const PRODUCER_WITHDRAWABLE_PREFIXES: readonly string[] = ['worktree-sweep-paused:'];
+export const PRODUCER_WITHDRAWABLE_PREFIXES: readonly string[] = ['worktree-sweep-paused:'];
 
 /** True when the row records an owner decision: the recorded time OR the
  * recorded option is present. Both are written together today, but a
  * pre-upgrade/partial row can carry only one, and a recorded choice must never
- * be overwritten, withdrawn or replayed as undecided. Every closing,
- * withdrawing and replaying path uses this one predicate. */
+ * be overwritten, withdrawn or replayed as undecided. Every check that decides
+ * whether a card may be closed, withdrawn, re-recorded or given new options
+ * uses this one predicate: the ledger's own writers, the HTTP route's
+ * `withdrawalVerdict` and each producer's check before it withdraws (Vector's
+ * raid reconcile asks the ledger instead and takes its `decision_recorded`
+ * refusal). The ledger's bulk resolvers say the same rule in SQL (both columns
+ * null = unanswered). A follow-through that needs to know WHICH option was
+ * chosen reads `decidedOption`; that is a different question, and the
+ * owner-approval service still carries an answer out only when the decision
+ * time is recorded. */
 export function notificationIsDecided(row: {
   readonly decidedAt: string | null;
   readonly decidedOption: string | null;

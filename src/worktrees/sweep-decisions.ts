@@ -1,6 +1,7 @@
 import type { EventBus } from '../events/bus.js';
 import type { LedgerApi, NotificationRecord, WorktreeRecord } from '../ledger/api.js';
 import { NotificationDecisionRefusal } from '../ledger/api.js';
+import { notificationIsDecided } from '../ledger/notification-decision.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import type { PausedProcess, SweepRequest, SweepResult } from './manager.js';
@@ -31,7 +32,7 @@ function laneCards(ledger: SweepCardLedger, laneId: string): readonly Notificati
  * without them). Answered ones stay for their follow-through. */
 function withdrawUndecided(ledger: SweepCardLedger, laneId: string, keep: string | null, detail: string, log: Log): void {
   for (const card of laneCards(ledger, laneId)) {
-    if (card.id === keep || card.decidedAt !== null || card.routing !== 'needs-owner') continue;
+    if (card.id === keep || notificationIsDecided(card) || card.routing !== 'needs-owner') continue;
     try {
       ledger.withdrawOwnerProposal(card.id, detail);
     } catch (error) {
@@ -84,7 +85,7 @@ export function settleSweptLaneCards(deps: { readonly ledger: SweepCardLedger; r
   const log = deps.log ?? (() => {});
   withdrawUndecided(deps.ledger, laneId, null, 'the lane was swept: nothing it asked about is running', log);
   for (const card of laneCards(deps.ledger, laneId)) {
-    if (card.decidedAt !== null) {
+    if (notificationIsDecided(card)) {
       closeCard(deps.ledger, card, `lane ${laneId} was swept after the answer "${answerLabel(card)}"`, log);
     } else if (card.routing !== 'needs-owner') {
       deps.ledger.resolveNotificationsByExactKind(card.kind, 'sweep-completed');

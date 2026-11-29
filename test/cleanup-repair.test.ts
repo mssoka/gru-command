@@ -813,6 +813,30 @@ describe('a moved repository\'s lanes are repaired by identity (#427 PR 2b)', ()
     expect(() => captureCwdHandoff(lane.path)()).not.toThrow();
   });
 
+  it('a lane reconnected under a discard card that records only the chosen option leaves that card alone: no withdrawal is asked for', async () => {
+    const h = harness();
+    const before = tempDir('gru-cleanup-ws-code-');
+    const app = repoIn(before, 'app', { origin: true });
+    const originUrl = git(app, ['remote', 'get-url', 'origin']);
+    addJob(h, 'job-partial');
+    await h.manager().createJobWorktree({ repoPath: app, jobId: 'job-partial' });
+    const after = tempDir('gru-cleanup-ws-src-');
+    renameSync(app, join(after, 'app'));
+    const moved = join(after, 'app');
+    git(moved, ['remote', 'set-url', 'origin', join(tempDir('gru-cleanup-fork-'), 'fork.git')]);
+    const logged: string[] = [];
+    const reconciler = new RepoMoveReconciler({ worktrees: h.manager(), ledger: h.ledger, bus: h.bus, notifications: h.notifications, workspaceRoot: after, managedRepos: ['app'], log: (_level, msg) => { logged.push(msg); } });
+    expect(reconciler.check().map((outcome) => outcome.status)).toEqual(['mismatch']);
+    const [card] = openCards(h, REPO_MISMATCH_KIND);
+    h.db.handle.prepare("UPDATE notifications SET decided_option = 'decline' WHERE id = ?").run(card!.id);
+
+    git(moved, ['remote', 'set-url', 'origin', originUrl]);
+    expect(reconciler.check().map((outcome) => outcome.status)).toEqual(['repaired']);
+
+    expect(h.ledger.getNotification(card!.id)?.resolvedAt).toBeNull();
+    expect(logged).not.toContain('a lane discard card could not be withdrawn');
+  });
+
   it('a repository moved with a link left at its old place: the lane, whose link still works, is re-bound to where its repository really is and follows the managed name; a turn in it succeeds', async () => {
     const h = harness();
     const before = tempDir('gru-cleanup-ws-code-');

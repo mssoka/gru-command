@@ -1502,6 +1502,22 @@ describe('owner approval — the card the owner answers', () => {
 });
 
 describe('owner approval — reconcile, withdrawal and shutdown', () => {
+  it('an ended record\'s card that records only the chosen option is closed through follow-through, never withdrawn', async () => {
+    const repo = makeFixtureRepo('oa-partial-ended');
+    cleanupRepos.push(repo);
+    const h = await boot();
+    await historicalLiveRequest(h, repo, 'job-p1', 'req-p1');
+    const approval = createdApproval(await propose(h, 'req-p1'));
+    const cardId = field<string>(approval, 'notification_id');
+    h.db.handle.prepare("UPDATE notifications SET decided_option = 'approve' WHERE id = ?").run(cardId);
+    h.ledger.endOwnerApproval(field<string>(approval, 'id'), { state: 'withdrawn', detail: 'fixture: no choice is needed' });
+
+    h.service.current.reconcile();
+
+    expect(approvalCard(h, cardId)).toMatchObject({ resolvedBy: 'gru', decidedOption: 'approve', resolutionDetail: 'The proposal ended without being carried out.' });
+    expect(abandonmentEvents(h)).toEqual([]);
+  });
+
   it('runs reconcile on the interval and stop() clears it', async () => {
     const repo = makeFixtureRepo('oa-interval');
     cleanupRepos.push(repo);
