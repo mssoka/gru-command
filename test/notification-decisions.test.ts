@@ -1230,6 +1230,8 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
       kind: 'refused',
       code: 'not_withdrawable',
     });
+    // The ledger's own guard agrees on the cause, not just the code.
+    expect(() => rig.api.withdrawOwnerProposal(legacy.id, 'stale')).toThrow(/only a needs-owner card is on the owner surface/u);
     const disk = rig.center.post({
       kind: 'disk.reclaim-proposal',
       routing: 'needs-owner',

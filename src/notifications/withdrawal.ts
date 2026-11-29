@@ -22,6 +22,8 @@
  * See docs/FOR-YOU.md for the written standard.
  */
 
+import { isRefusedReasonCharacter } from './owner-language.js';
+
 export const WITHDRAWAL_ROUTE_KIND = 'gru.owner-escalation';
 
 /** The row facts the route's eligibility decision needs (structural, so this
@@ -79,17 +81,14 @@ export function withdrawalVerdict(id: string, card: WithdrawableCard): Withdrawa
   return { kind: 'allowed' };
 }
 
-/** Reject every control character the owner's card must not carry: all C0
- * (newlines and tabs included), DEL and C1, the line/paragraph separators
- * (U+2028/U+2029) and the bidi embedding/override/isolate controls
- * (U+202A-U+202E, U+2066-U+2069), which could reorder the single-line
- * `Result:` text. Mirrors the reason class in `src/dispatch/owner-approvals.ts`,
- * with newlines/tabs refused as well. */
+/** Reject every character the shared owner-reason class refuses, plus tab and
+ * newline: a withdrawal reason is the card's single-line `Result:` text, so
+ * it must not carry raw control bytes or line breaks. */
 export function hasForbiddenControlChars(value: string): boolean {
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
-      (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+    if (code === 0x09 || code === 0x0a) return true;
+    if (isRefusedReasonCharacter(code)) return true;
   }
   return false;
 }

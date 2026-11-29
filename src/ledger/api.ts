@@ -6490,7 +6490,12 @@ export class LedgerApi {
       const current = this.getNotification(id);
       if (current === null || current.resolvedAt !== null) return current;
       if (current.routing !== 'needs-owner' || !producerWithdrawable(current.kind)) {
-        throw new NotificationDecisionRefusal('not_withdrawable', `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`);
+        throw new NotificationDecisionRefusal(
+          'not_withdrawable',
+          current.routing !== 'needs-owner'
+            ? `notification "${id}" (${current.kind}) is ${current.routing}; only a needs-owner card is on the owner surface a producer may withdraw`
+            : `notification "${id}" (${current.kind}) is not a producer-withdrawable owner proposal`,
+        );
       }
       if (current.decidedAt !== null) {
         throw new NotificationDecisionRefusal('decision_recorded', `notification "${id}" already records decision "${current.decidedOption}"; it is carried out, never withdrawn`);

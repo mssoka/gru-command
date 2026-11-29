@@ -22,6 +22,7 @@ import {
 } from '../ledger/owner-approvals.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import { hasRefusedReasonChars } from '../notifications/owner-language.js';
 import { DirectiveCheckpointError } from '../runtime/directive-checkpoint.js';
 import type { PacingGate } from '../runtime/pacing.js';
 import { redactCredentials } from '../redaction.js';
@@ -226,24 +227,6 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   });
 }
 
-/** A character a reason may not carry: every control character (`\p{Cc}`: C0,
- * DEL and C1) but tab and LF, the line and paragraph separators (U+2028,
- * U+2029) and the bidi embedding, override and isolate controls (U+202A-U+202E,
- * U+2066-U+2069), which reorder what the owner reads on the card. No raw
- * control range literal. */
-function isRefusedReasonCharacter(code: number): boolean {
-  if (code === 0x09 || code === 0x0a) return false;
-  return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 ||
-    (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
-}
-
-function hasControlChars(value: string): boolean {
-  for (const char of value) {
-    if (isRefusedReasonCharacter(char.codePointAt(0) ?? 0)) return true;
-  }
-  return false;
-}
-
 /** A required non-empty string field of a proposal body. */
 function stringField(body: Record<string, unknown>, field: string): string {
   const value = body[field];
@@ -294,7 +277,7 @@ function parseProposal(body: Record<string, unknown>): OwnerApprovalProposalInpu
   if (typeof reason !== 'string') throw new Error('reason must be a string');
   if (reason.trim() === '') throw new Error('reason must not be blank');
   if ([...reason].length > OWNER_APPROVAL_REASON_MAX_CHARS) throw new Error(`reason must be at most ${String(OWNER_APPROVAL_REASON_MAX_CHARS)} characters`);
-  if (hasControlChars(reason)) throw new Error('reason must not contain control characters other than tab and newline, line or paragraph separators, or bidi override and isolate characters');
+  if (hasRefusedReasonChars(reason)) throw new Error('reason must not contain control characters other than tab and newline, line or paragraph separators, or bidi override and isolate characters');
   const idempotencyKey = body['idempotency_key'];
   if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
     throw new Error('idempotency_key must be 1-128 characters of A-Z, a-z, 0-9, ".", "_" or "-"');
