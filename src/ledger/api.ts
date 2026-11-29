@@ -2776,6 +2776,17 @@ export class LedgerApi {
     return rows.map((row) => this.jobSummaryFromRow(row));
   }
 
+  /** The jobs one job commissioned (`parent_job_id`), without briefings,
+   * through the parent index: the review coverage carry's read of a job's
+   * review jobs (#644). A ledger older than the column has none. */
+  listChildJobs(parentJobId: string): readonly JobSummary[] {
+    if (!this.jobsColumns().has('parent_job_id')) return [];
+    const rows = this.db
+      .prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE parent_job_id = ? ORDER BY created_at, id`)
+      .all(parentJobId) as Row[];
+    return rows.map((row) => this.jobSummaryFromRow(row));
+  }
+
   /** Every job row WITH its briefing: the explicit full read (legacy report
    * classification). It carries the whole briefing column, so it belongs to
    * one-shot planning, never to a loop that repeats. */

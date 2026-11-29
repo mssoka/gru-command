@@ -99,6 +99,20 @@ this is routing compatibility, not an external BMAD dependency.
   open findings for claims lenses, and the lens prompts answer per finding id
   whether it is addressed and whether its surface regressed (dispatch contract
   in [REVIEW-INPUTS.md](REVIEW-INPUTS.md#8-incremental-review-rounds-issues-636-634)).
+- Since `gru-command-workflows@9`, before commissioning a later round because
+  the head changed, `review.md` asks the service whether coverage carries
+  (`POST /api/dispatch/jobs/<job>/coverage-carry`, #644): when the head moved
+  by documentation only, or by a base merge that leaves the change alone, the
+  last counted review stands for the lenses counted at that head, and none of
+  them is commissioned again. `present.md` counts that one carried receipt
+  towards exact final-head coverage. A carry is for independent review only: it
+  never covers the first round, a lens with no counted coverage, verification
+  of the new head (CI or the local full run) or the native Perkins review, is
+  always asked from a head a lens reviewed, and is not asked for commits that
+  fix a `behaviour` or `process` finding. It is on by default; a
+  repository opts out with `[review] carry = false` in
+  `.gru-command/worktree.toml` (dispatch contract and proof in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#9-coverage-carry-issue-644)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

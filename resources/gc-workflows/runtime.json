@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "name": "gru-command-workflows",
-  "version": 8,
-  "id": "gru-command-workflows@8",
+  "version": 9,
+  "id": "gru-command-workflows@9",
   "skills": [
     "gc-build"
   ],
@@ -23,14 +23,14 @@
     "skills/gc-build/implement.md": "6a3f7262261abc28d68b75b72653d8c0ab2a9bbc99c108acc5bc5922291e66f7",
     "skills/gc-build/intake.md": "f0168e6d14e6a0342f476d471c73d51af6322e4ee8f31f63c272c0f380841e2a",
     "skills/gc-build/plan.md": "a86b2e83775e5d32ad8c7f9503be53d4a659c2cb12b5e424a11b583d9f665490",
-    "skills/gc-build/present.md": "0b8b58971a0af4a5ebcf0a67450a495904fa3bab8bc62400cabbd61553a2c695",
+    "skills/gc-build/present.md": "060d39710e5bbeb16922eb6a1c1a274c5f9d3fe9fc94e249c2e4105e92a661df",
     "skills/gc-build/references/claims-check.md": "2727990365da80477a38a1552cd7fc046692cbb138a8b18ac42050250c0e58b4",
     "skills/gc-build/references/deletion-check.md": "46430638c907171821a3ce748c14163d74656dd905eeff5c14a45d9015c32680",
     "skills/gc-build/review-prompts/adversarial.md": "8e6508d1f4e6a3a6b64f272c0db6fa1e129595f7825a682e274ffc7619737eae",
     "skills/gc-build/review-prompts/edge-cases.md": "81c6e640d4271eb0ec79455eb177e38a9c6033f778d8a8a52df7d4628c1bf4b7",
     "skills/gc-build/review-prompts/intent-alignment.md": "7bc6cb011c36378cb4c3cd74b916a42eeaa3ea96dc2f438adbac143e38daaf8c",
     "skills/gc-build/review-prompts/verification.md": "08ca9aa3b2adc809c6d7dea13528426cb6b99a7cfe06b67ff3898df098f93994",
-    "skills/gc-build/review.md": "c9b33837e6c4ec075e08a5c48c1393b383b80f07597b54d81c43c11c5876803d",
+    "skills/gc-build/review.md": "e23caf030073597778eec9b964e680919940eb4fd7de6c329e992b1939ee638c",
     "skills/gc-build/slice.md": "70e967362bd63162c815ef1ffaed15e845c2053d9ba47e6d405c2342af8a9d9c",
     "skills/gc-build/small-change.md": "f6ef2cbdf087e071c267f624ec13803bf2583f7353a25a1f3fc0801dc66f3432",
     "skills/gc-build/spec-template.md": "3250d1154f633b7e8f2f65a54c404a195cc587f50d1730f001689455971259a1",

@@ -997,3 +997,222 @@ readback checks only the record's structure, never the current admission
 limits, so a later change to a bound cannot strand an admitted round. A
 malformed record, or a delta record with no matching `job.review-source-verified`
 (a crash between the two writes), is refused by name before any effect.
+
+## 9. Coverage carry (issue #644)
+
+A head can move without changing anything a reviewer would judge: a
+documentation correction, or a merge of the base branch that leaves the change
+alone. The service can prove that, and the last counted review then covers the
+new head, for independent review only. It is on by default; a repository opts
+out in its manifest. This relaxes a review gate, so every doubt answers "not
+carried".
+
+**What it is for, and what it is not.** The carry spares an honest worker from
+judging "did anything reviewable move?". It is not a defence against a worker
+that rewrites the repository's git directory: such a worker could as easily skip
+its review round. **Not covered**, for example: a forged
+`refs/remotes/origin/<branch>` tracking ref (it is a local ref, and the service
+does not ask the remote), the shared `config` (say `remote.origin.url` pointed
+elsewhere), forged objects written into the object store, a patched
+commit-graph (git's cache of parents, which the service reads as git does), and
+a base branch force-moved on the remote. CI and the native Perkins review still
+judge the exact final head.
+
+**A range is judged by its two trees**, not by the commits between them. A code
+commit followed by its revert and a documentation commit carries as
+documentation; a base merge that also merged a foreign branch whose changes net
+to nothing carries as a base integration. When the pull request is merged
+without squashing, those intermediate commits enter the base branch's history
+unreviewed, though the tree they leave is the reviewed one.
+
+`POST /api/dispatch/jobs/<job_id>/coverage-carry` (board bearer):
+
+```json
+{ "last_reviewed_sha": "<head with counted coverage>", "target_sha": "<new head>",
+  "base_sha": "<the base commit merged in; only for a base merge>" }
+```
+
+It answers `200` with `{ "carried": true, "class", "receipt" }` or
+`{ "carried": false, "reason" }`. "Not carried" is an ordinary answer: run the
+review round. `receipt` is the carried record's event sequence number. Other
+statuses: `400 invalid_request` (each id must be an exact commit id of 7-64 hex
+characters; unknown fields are refused), `404 job_not_found`, `409 job_terminal`,
+and `409 report_job` for a `review`, `investigation` or `artifact` job (ask on
+the job whose change was reviewed).
+
+The service decides from the repository the job's lane branched in and from its
+own ledger; nothing the caller says about the content is used. Its git reads
+see the commits as they are (`git --no-replace-objects`, no grafts,
+`--ignore-submodules=none`, repository-routing variables removed), fetch nothing
+(`GIT_NO_LAZY_FETCH`, every transport closed: a partial clone's missing object
+fails the read), and share one deadline of 5 seconds (`deadline_exceeded`), each
+call cut off at what is left of it and its output at 4 MiB. The loops over the
+changed paths (reading the diff, matching the globs) check the same deadline:
+the whole judgement runs on the service's event loop.
+
+**Repeated questions.** A question identical to one refused in the last 3
+minutes (same job, lane and ids as sent) is refused again from memory, with no
+git call and no ledger read beyond the job and lane lookup every request makes,
+while the lane branch's loose ref still names the commit it named then (a
+packed ref is never remembered). `last_not_reviewed` is not remembered, since a
+review delivered later lifts it. A carried answer is never remembered. When a
+job's questions have run for more than one second in total inside the last
+minute, its next questions are refused before any git call until enough of
+them have left that minute (`cooling_down`). Once a job has 20 recorded
+answers (carried or not) in the last hour, its questions are refused before
+any git call (`answer_budget_spent`). A remembered refusal can only be stale
+towards "review it again". Every minion shares the service token, so one job
+can put another into cool-down or spend its answers by asking on its id; that
+costs the other job a review round and nothing else.
+
+**Both classes need all of these** (reason code when one fails):
+
+- the job has a job lane (`lane_unavailable`) whose repository can be read
+  (`repository_unavailable`) and is not shallow (`shallow_repository`: a
+  shallow history hides parents, so it proves no ancestry);
+- both commits are in that object store (`last_reviewed_unknown`,
+  `target_unknown`; a branch spelled like an id does not count) and they differ
+  (`same_head`);
+- **`last_reviewed_sha` is the `target_sha` of a review job this job
+  commissioned** (read by `parent_job_id`; the full id exactly, never a
+  prefix, which git would resolve as a branch first) that delivered (status `delivered`,
+  or `done` with a `job.delivered` receipt) and, if it was admitted as a blind
+  review, whose blind coverage still qualifies: not released by the
+  commissioner, not invalidated by observed access, attested and observed
+  (`last_not_reviewed`). So a carry never starts from a head that was itself
+  only carried, nor from a commit no such review delivered on. The service
+  does not know which lenses counted at that head: the workflow rule below
+  does;
+- **`target_sha` is the current head of the lane's branch**
+  (`target_not_lane_head`), so another job's commits cannot be carried onto
+  this one. These two ties are checked on every question: a stored receipt is
+  re-issued only while they hold;
+- `last_reviewed_sha` is an ancestor of `target_sha` (`not_ancestor`: a rebase
+  never carries);
+- the files `last_reviewed_sha..target_sha` changes can be read
+  (`delta_unreadable`, `delta_record_unreadable`) and number at most 500
+  (`delta_too_large`, also for a diff past the 4 MiB read). A rename is read as
+  a deletion and an addition, each judged by its own path;
+- no changed path is longer than 4096 bytes (`path_too_long`), refused before
+  any glob sees it;
+- none is under `.gru-command/`, in any letter case (`gru_command_changed`);
+- the job lane recorded its base at creation (`lane_base_unrecorded`): the
+  event `worktree.base-branch-recorded`, written only when the base was a
+  verified origin fetch ([WORKTREES.md](WORKTREES.md#5a-base-provenance-owner-incident-2026-09-23)).
+  Lanes created before this release, local-fallback lanes and adopted creation
+  receipts have none, so they carry nothing;
+- **the manifest as it stood at that recorded base commit** can be read
+  (`manifest_unreadable`: not a valid manifest, larger than 1 MiB, a symlink, or
+  the folder or file spelled in another letter case) and does not set
+  `[review] carry = false` (`disabled`). A change therefore never brings its own
+  exemption, and **a rule changed on the base branch applies to lanes cut after
+  it**.
+
+**Class `documentation`** (tried first):
+
+- no changed path has a segment that starts with a dot (`hidden_path`):
+  dotfiles and hidden folders such as `.claude/` or `.github/` are
+  configuration, whatever their extension;
+- no changed file is in the instruction-file family (`instruction_file`): a
+  name that is, or starts with, `AGENTS.`, `CLAUDE.` or `GEMINI.` (so
+  `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`), or is
+  `SKILL.md` or `CONTRIBUTING.md`, at any depth and whatever `[review] docs`
+  says. Names are compared after Unicode compatibility normalisation and full
+  case folding, so `agents.md` and `AGENTſ.md` (a long s, which a
+  case-folding volume opens as `AGENTS.md`) count too. The runtimes GC hosts
+  load these files as instructions or skills, and native review reads every
+  `<dir>/AGENTS.md` above a changed file, and the root's `CONTRIBUTING.md`, as
+  the project's conventions. **What the rule does not catch:** a Markdown file
+  that an instruction file imports by path, or names as a prompt, carries as
+  documentation when the globs name it. The final native Perkins review still
+  reads every changed file;
+- every changed path matches the repository's documentation paths
+  (`not_documentation`). Without `[review] docs` they are prose and pictures in
+  the conventional places: under `docs/`, files ending `.md`, `.markdown`,
+  `.rst`, `.adoc`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`; and at the root
+  exactly `README`, `README.md`, `README.rst`, `README.txt`, `CHANGELOG` and
+  `CHANGELOG.md`. Not the whole folder (`docs/` holds builds, scripts and
+  requirement lists), not SVG, not MDX (its imports and exports run in the docs
+  build), not Markdown outside `docs/` (where prompts and role files often
+  live; inside `docs/` the default cannot tell them apart), and not a licence
+  or notice (a legal change keeps its review). **The default assumes files
+  under `docs/` and the README are not built, published or executed.** A
+  repository with a docs site that executes Markdown, with doctests that
+  include the README, or with install commands in its docs narrows `docs` or
+  sets `docs = []`, which turns the class off (`documentation_off`). The globs
+  are the whole of the rule: the file-type checks below are a backstop and
+  never make a folder glob such as `docs/**` safe;
+- every changed entry is a regular, non-executable file on both sides
+  (`not_a_plain_file`: a symlink, a submodule, an executable bit or a change of
+  type);
+- the range holds no merge commit (`merge_in_range`). A merge can drop the other
+  side's work while changing no file between the two heads (`git merge -s ours`
+  of the base branch leaves the tree identical, and the pull request then
+  reverts the base), so a merge is only ever judged as a base integration.
+
+**Class `base-integration`** (only with `base_sha`; its reason is then the
+answer when documentation did not apply):
+
+- `base_sha` is in the store (`base_unknown`) and is an ancestor of the target
+  (`base_not_in_target`);
+- the recorded base branch's `refs/remotes/origin/<branch>` resolves
+  (`base_branch_unresolved`), and `base_sha` is reachable from it
+  (`base_not_on_base_branch`). `jobs.base_branch` and `origin/HEAD` never stand
+  in. A pull request aimed at another branch merges commits the recorded branch
+  cannot reach, so it gets a review round;
+- with `m1` the merge base of `last_reviewed_sha` and `base_sha`, and `m2` that
+  of `target_sha` and `base_sha` (exactly one each, `merge_base_ambiguous`), the
+  paths changed in `m1..last_reviewed_sha` and in `m2..target_sha` are the same
+  set (`change_paths_differ`), and each has the same tree entry at both heads:
+  object, mode and kind (`change_files_differ`);
+- `base_sha` is the newest base-branch commit the target holds, that is, the
+  merge base of the target and the base branch (`newer_base_in_target`).
+  Otherwise a later base commit merged with `-s ours` goes unexamined while the
+  pull request reverts it;
+- the base's own movement `m1..base_sha` touches none of the change's paths
+  (`base_changed_change_files`). A merge that keeps the change's copy of a file
+  the base also edited leaves the file identical at both heads, and the change
+  now undoes the base's edit.
+
+Together these mean the change against its new base is the change that was
+reviewed against its old one, entry for entry, and every other file is the base
+branch's own. What the base brought in was not reviewed together with the change
+and can interact with it.
+
+**Record.** A carried answer appends one `job.review-coverage-carried` with both
+heads, the class, the changed paths (all counted, with a SHA-256 of the whole
+list; listed in order up to 50 paths and 4 KiB), `base_sha` and `base_branch`
+when used, the blob of the manifest that was read (`null` when there was none)
+and `lane_base_sha`, the recorded base whose rules were read. Asking again for
+the same two heads returns the same receipt and writes nothing, while the
+job's ties still hold (a qualifying review at the last head; the target is
+still the lane's head) and the lane's recorded base is still `lane_base_sha`.
+When a tie fails, the answer is not carried with that tie's reason; when the
+recorded base changed, the pair is judged again under the new rules. Either
+way the old record stands. A refusal is
+recorded as `job.review-coverage-not-carried` with both heads and the reason,
+once per pair and reason, and only once both heads resolved to commits of the
+lane's repository. A refusal before that (no job lane, an unreadable or
+shallow repository, an unknown head, `cooling_down`, a deadline reached before
+both resolved, `answer_budget_spent`) is answered and not recorded. So a
+caller retrying the same question, or sending ids that name no commit, does
+not grow the ledger, and a job adds at most 20 records an hour, each a few KiB
+at most ([LEDGER.md](LEDGER.md)).
+
+**What it does not do.** The service records the proof; no service step
+enforces review coverage. The shipped gc-build guidance
+([GC-WORKFLOWS.md](GC-WORKFLOWS.md)) asks before a later round and keeps these
+rules: a carry covers only the lenses whose counted coverage is at the head it
+starts from; it is never used for the first round, never replaces a lens that
+failed or has no counted coverage, never replaces verification of the new head
+(CI, or the local full run where the repository uses one) or the final native
+Perkins review, which still judge the exact final head; and it is not asked for
+commits that fix a `behaviour` or `process` finding.
+
+**Opting out** ([WORKTREES.md](WORKTREES.md#1-bootstrap-manifest-18a)):
+
+```toml
+[review]
+carry = false            # every head move is reviewed again
+# docs = ["handbook/**"] # or only change what counts as documentation ([] = none)
+```

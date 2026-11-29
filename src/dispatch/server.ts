@@ -36,6 +36,9 @@ import { deliveredTargetSha, type SilasOpsDigest } from './silas-driver.js';
 import { isVerdictRungRule, parseSilasRouteRuleId, strictOptStrField } from './silas-rules.js';
 import type { WorktreePort } from './worktree-port.js';
 import {
+  CoverageCarryJobError,
+  CoverageCarryRequestError,
+  parseCoverageCarryRequest,
   parseReviewDelta,
   REVIEW_INPUT_LENSES,
   ReviewDeltaError,
@@ -1530,6 +1533,39 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       } catch (error) {
         if (error instanceof BlindInputRefusal) {
           json(res, error.status, { error: error.code, detail: error.message, correction: error.correction, ...error.details });
+          return true;
+        }
+        throw error;
+      }
+      return true;
+    }
+    // Issue #644: may the review coverage of an earlier head stand for a new
+    // one? "Not carried" is an ordinary 200 answer: run the review round.
+    const coverageCarryMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/coverage-carry$/.exec(path);
+    if (req.method === 'POST' && coverageCarryMatch !== null) {
+      if (!authed(req, res)) return true;
+      const jobId = decodeURIComponent(coverageCarryMatch[1] ?? '');
+      if (options.ledger.getJob(jobId) === null) {
+        json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+        return true;
+      }
+      const correction = 'Send a JSON object {"last_reviewed_sha":"<commit id>","target_sha":"<commit id>","base_sha":"<merged base commit id, only for a base merge>"}.';
+      let body: Record<string, unknown>;
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        json(res, 400, { error: 'invalid_request', detail: error instanceof Error ? error.message : String(error), correction });
+        return true;
+      }
+      try {
+        json(res, 200, options.dispatch.coverageCarry(jobId, parseCoverageCarryRequest(body)));
+      } catch (error) {
+        if (error instanceof CoverageCarryRequestError) {
+          json(res, 400, { error: 'invalid_request', detail: error.message, correction });
+          return true;
+        }
+        if (error instanceof CoverageCarryJobError) {
+          json(res, 409, { error: error.code, detail: error.message });
           return true;
         }
         throw error;
