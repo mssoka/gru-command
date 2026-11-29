@@ -674,7 +674,7 @@ export class DispatchService {
     // #640: a correction rides only an ordinary implementation dispatch, and
     // only when the job could accept it. Refused before any effect.
     if (input.correction !== undefined) {
-      const lane = input.deliverable !== undefined && input.deliverable !== 'pr' ? `a ${input.deliverable} job`
+      const lane = input.deliverable !== undefined && input.deliverable !== 'pr' ? `deliverable "${input.deliverable}"`
         : input.readOnly === true ? 'a read-only lane'
           : input.parentJobId !== undefined ? 'a child lane'
             : input.preBootstrapPatch !== undefined ? 'a pre-bootstrap patch lane (its package pins the uncorrected contract)'

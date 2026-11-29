@@ -147,7 +147,7 @@ function pipelineOn(h: Harness, options: { readonly dispatch?: PipelineDispatchP
 async function serve(h: Harness, pipeline: PipelineService) {
   writeFileSync(join(h.dir, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
   const hook = createDispatchServer({
-    config: loadConfig({ GRU_COMMAND_HOME: h.dir }, '/home/tester'),
+    config: loadConfig({ GRU_COMMAND_HOME: h.dir }, h.dir),
     dispatch: h.dispatch,
     wave: {} as never,
     ledger: h.ledger,
@@ -326,9 +326,9 @@ describe('a dispatch carries its correction (#640)', () => {
     const h = boot();
     const api = await serve(h, pipelineOn(h));
     const lanes: readonly { readonly name: string; readonly fields: Record<string, unknown>; readonly says: string }[] = [
-      { name: 'review', fields: { deliverable: 'review', target_ref: 'https://git.example.invalid/o/r/pull/1', target_sha: 'a'.repeat(40) }, says: 'not a review job' },
-      { name: 'investigation', fields: { deliverable: 'investigation' }, says: 'not a investigation job' },
-      { name: 'artifact', fields: { deliverable: 'artifact' }, says: 'not a artifact job' },
+      { name: 'review', fields: { deliverable: 'review', target_ref: 'https://git.example.invalid/o/r/pull/1', target_sha: 'a'.repeat(40) }, says: 'not deliverable "review"' },
+      { name: 'investigation', fields: { deliverable: 'investigation' }, says: 'not deliverable "investigation"' },
+      { name: 'artifact', fields: { deliverable: 'artifact' }, says: 'not deliverable "artifact"' },
       { name: 'child', fields: { parent_job_id: 'job-parent' }, says: 'not a child lane' },
     ];
     for (const lane of lanes) {
