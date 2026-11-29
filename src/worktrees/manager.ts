@@ -628,10 +628,18 @@ export interface SweepRequest {
    *   ({@link LaneProcessListingError}) rather than trust command lines
    *   alone;
    * - its removal runs off the event loop;
-   * - after the removal it never asks origin again: the lane's branch is
-   *   retained (lossless; `branch: 'retained-budget'` on `worktree.swept`
-   *   and `worktree.reconciled`) for a later release or the autopilot to
-   *   dispose of, and its `freshHead` is the one its proof resolved. */
+   * - after the removal it never asks origin again: its `freshHead` is the
+   *   one its proof resolved, and the lane's branch is disposed of under the
+   *   containment rule every release applies, judged on the origin default
+   *   that proof fetched (with a local branch or tag the only witness when
+   *   it verified none). A branch whose commits nothing holds, or that git
+   *   refuses to delete, is retained (lossless) and never fails the release;
+   * - where it has no proof of its own (the lane's folder already gone, or
+   *   its row already swept) and the branch is still there, it asks origin
+   *   about the branch off the event loop, within the same bound: no answer
+   *   in time retains the branch, and the lane is swept either way.
+   * `worktree.swept` and `worktree.reconciled` record `branch: 'deleted'`,
+   * or `'retained-budget'` for a branch it retained. */
   readonly diskBudget?: boolean;
 }
 
@@ -647,9 +655,17 @@ interface SweepAttempt {
   readonly aborted: AbortedRelease | null;
   /** This attempt reuses the aborted release's preserve copy. */
   preserveReused: boolean;
-  /** A disk budget release ({@link SweepRequest.diskBudget}), with the head
-   * its proof resolved; null for every other release. */
-  readonly budget: { readonly freshHead: string } | null;
+  /** A disk budget release ({@link SweepRequest.diskBudget}), with what its
+   * proof found; null for every other release. */
+  readonly budget: BudgetProof | null;
+}
+
+/** What a disk budget release's proof found (#427): the head it resolved,
+ * and the origin default it probed live and fetched (null when it verified
+ * none, so no remote ref witnesses the lane's branch). */
+interface BudgetProof {
+  readonly freshHead: string;
+  readonly freshRemoteBranch: string | null;
 }
 
 /** What `worktree.release-aborted` names (#427): a release that failed
@@ -1066,6 +1082,13 @@ interface ResolvedBase {
   readonly defaultBranch: string | null;
   /** Why the degraded path was taken (null when `baseSource` is 'origin'). */
   readonly fallbackDetail: string | null;
+}
+
+/** The one remote ref a disposal decision may trust as a containment witness
+ * (Perkins r8): the default branch this resolution probed live and fetched,
+ * or null when it verified none (stale tracking refs witness nothing). */
+function verifiedDefault(base: ResolvedBase): string | null {
+  return base.baseSource === 'origin' ? base.defaultBranch : null;
 }
 
 /** The origin default branch as resolved ({@link WorktreeManager}'s
@@ -3118,9 +3141,8 @@ export class WorktreeManager {
         assertLaneResourcesAbsent(row);
         let branchOutcome: 'deleted' | 'retained' | 'none' = 'none';
         if (input.diskBudget === true) {
-          // A disk budget release never asks origin after a removal (#427
-          // PR 3): a branch still there is kept for a later release.
-          branchOutcome = this.budgetBranch(row);
+          // A disk budget release asks origin off the event loop (#427).
+          branchOutcome = await this.disposeBranchAskingOffLoop(row, input.baseBranch, () => assertLaneResourcesAbsent(row));
         } else if ((row.kind === 'job' || row.kind === 'child') && row.branch !== null) {
           const present = spawnGit(row.repoPath, [
             'rev-parse',
@@ -3222,8 +3244,8 @@ export class WorktreeManager {
         // The reconcile disposes the branch exactly like finishSweep
         // (Perkins lane-B r3): containment-verified delete, or retain +
         // note — and the response reports the TRUE outcome. A disk budget
-        // release asks origin nothing here (#427 PR 3): the branch is kept.
-        const reconciled = this.reconcileMissingTree(row, input.baseBranch, input.diskBudget === true, finishedHere.saved === null ? null : { saved: finishedHere.saved, recorded: finishedHere.recorded });
+        // release asks origin about it off the event loop (#427).
+        const reconciled = await this.reconcileMissingTree(row, input.baseBranch, input.diskBudget === true, finishedHere.saved === null ? null : { saved: finishedHere.saved, recorded: finishedHere.recorded });
         return { status: 'swept', preserved: null, ...reconciled } as const;
       }
       // (0.9) AUTOMATIC RELEASE PROOFS (issue #243 F-H1): an unattended sweep
@@ -3231,10 +3253,10 @@ export class WorktreeManager {
       // cannot be proven. Dirty tracked work no longer refuses it: the
       // removal tail snapshots it first (#427). A disk budget release (#427
       // PR 3) proves off the event loop: origin not answering within the
-      // fetch budget refuses it before anything is touched, and the head
-      // its proof resolved is the one it reports (it never asks origin after
-      // the removal).
-      const budget = input.diskBudget === true ? { freshHead: await this.assertAutomaticReleaseProofsAsync(row) } : null;
+      // fetch budget refuses it before anything is touched, and what its
+      // proof found is what it reports and judges the branch on (it never
+      // asks origin after the removal).
+      const budget = input.diskBudget === true ? await this.assertAutomaticReleaseProofsAsync(row) : null;
       if (input.requireReleaseProofs === true && budget === null) {
         this.assertAutomaticReleaseProofs(row);
       }
@@ -4263,15 +4285,21 @@ export class WorktreeManager {
     }
   }
 
-  /** {@link assertAutomaticReleaseProofs} off the event loop, each call to
-   * origin bounded by the manager's fetch budget (#427 PR 3): origin slow
-   * to answer within it costs the event loop nothing, and origin not
-   * answering in time refuses the release ({@link LaneRemoteTimeoutError}),
-   * never a wait. Resolves with the head the proof resolved. */
-  private async assertAutomaticReleaseProofsAsync(row: WorktreeRecord): Promise<string> {
+  /** {@link resolveBase} off the event loop, each call to origin bounded by
+   * the manager's fetch budget (#427 PR 3): origin not answering in time
+   * rejects with {@link LaneRemoteTimeoutError}, never a wait. */
+  private resolveBaseOffLoop(row: WorktreeRecord): Promise<ResolvedBase> {
+    return runGitStepsAsync(row.repoPath, this.baseSteps(row.repoPath, this.fetchTimeoutMs), (command, bound) => new LaneRemoteTimeoutError(row.path, command, bound));
+  }
+
+  /** {@link assertAutomaticReleaseProofs} off the event loop
+   * ({@link resolveBaseOffLoop}): origin slow to answer within the fetch
+   * budget costs the event loop nothing, and origin not answering in time
+   * refuses the release. Resolves with what the proof found. */
+  private async assertAutomaticReleaseProofsAsync(row: WorktreeRecord): Promise<BudgetProof> {
     try {
-      const base = await runGitStepsAsync(row.repoPath, this.baseSteps(row.repoPath, this.fetchTimeoutMs), (command, bound) => new LaneRemoteTimeoutError(row.path, command, bound));
-      return base.sha;
+      const base = await this.resolveBaseOffLoop(row);
+      return { freshHead: base.sha, freshRemoteBranch: verifiedDefault(base) };
     } catch (error) {
       if (error instanceof LaneRemoteTimeoutError) throw error;
       throw new Error(
@@ -4534,7 +4562,8 @@ export class WorktreeManager {
 
   /** Removal + containment branch delete + fresh head (shared tail). A
    * disk budget release (#427 PR 3) removes off the event loop and asks
-   * origin nothing after the removal: its branch is retained. */
+   * origin nothing after the removal: it judges the branch on what its
+   * proof found. */
   private async finishSweep(
     row: WorktreeRecord,
     preserved: SweepPreservation | null,
@@ -4607,13 +4636,16 @@ export class WorktreeManager {
     try {
       if (attempt.budget !== null) {
         // A disk budget release never asks origin after the removal (#427
-        // PR 3): a timer drives it, so a slow origin must cost nothing here.
-        // Its head is the one its proof resolved before the removal, and
-        // the lane's branch is retained (lossless) for a later release or
-        // the autopilot to dispose of.
+        // PR 3): a timer drives it, so a slow origin must cost nothing here,
+        // and nothing waits between the removal and the registry flip. Its
+        // head and its witness are what its proof found: the origin default
+        // probed live and fetched by this attempt, under the repository lock
+        // it still holds, so no stale ref witnesses (Perkins r8). The
+        // witness is that tracking ref as it stands now, which a later fetch
+        // only brings up to what origin holds.
         freshHead = attempt.budget.freshHead;
         this.assertRemovalSettled(row, admin, { preserved, snapshot });
-        branchOutcome = this.budgetBranch(row);
+        branchOutcome = this.disposeBudgetBranch(row, baseBranch, attempt.budget.freshRemoteBranch);
       } else {
         // Release re-resolves the FRESH head FIRST (ruling 18e; Perkins
         // r7/r8): the fetch makes the CURRENT remote state known BEFORE the
@@ -4630,11 +4662,7 @@ export class WorktreeManager {
         // durable local ref or the freshly verified remote default;
         // otherwise it is RETAINED, noted, and the reason reported.
         if ((row.kind === 'job' || row.kind === 'child') && row.branch !== null) {
-          branchOutcome = this.deleteBranchContained(
-            row,
-            baseBranch,
-            base.baseSource === 'origin' ? base.defaultBranch : null,
-          );
+          branchOutcome = this.deleteBranchContained(row, baseBranch, verifiedDefault(base));
         }
       }
     } catch (error) {
@@ -5608,9 +5636,10 @@ export class WorktreeManager {
    * containment-verified disposal finishSweep runs. Abandoning the
    * branch here left merged lanes unreusable ('branch already exists')
    * behind a swept row that early-returns forever. Returns the true
-   * branch outcome for the release response. A disk budget release (#427
-   * PR 3) asks origin nothing: the branch is retained, and no head is
-   * resolved. `finished` is set when this request itself deleted what git left
+   * branch outcome for the release response. A disk budget release (#427)
+   * asks origin about the branch off the event loop
+   * ({@link disposeBranchAskingOffLoop}) and resolves no head. `finished` is
+   * set when this request itself deleted what git left
    * of the lane's checkout (the part-way removal above), with what that saved:
    * a removal ran in it, so the lane's own resources that stand are residue
    * (the 409 and the `verify` record, which then carries what was saved, never
@@ -5619,12 +5648,12 @@ export class WorktreeManager {
    * recorded) wherever the checks meet them. What was saved on the lane's
    * records (a residue record, or the record of a removal GC finished) is told
    * once the flip has landed, each work once. */
-  private reconcileMissingTree(
+  private async reconcileMissingTree(
     row: WorktreeRecord,
     baseBranch: string | undefined,
     diskBudget: boolean,
     finished: { readonly saved: SavedWorkParts; readonly recorded: boolean } | null,
-  ): { readonly branch: 'deleted' | 'retained' | 'none'; readonly freshHead: string } {
+  ): Promise<{ readonly branch: 'deleted' | 'retained' | 'none'; readonly freshHead: string }> {
     const settled = (): void => {
       if (finished !== null) this.assertRemovalSettled(row, null, finished.saved);
       else assertLaneResourcesAbsent(row);
@@ -5638,7 +5667,7 @@ export class WorktreeManager {
     let branchOutcome: 'deleted' | 'retained' | 'none';
     let freshHead = '';
     if (diskBudget) {
-      branchOutcome = this.budgetBranch(row);
+      branchOutcome = await this.disposeBranchAskingOffLoop(row, baseBranch, settled);
     } else {
       // DISPOSE FIRST, flip second (Perkins lane-B r4: mirror finishSweep —
       // flipping first re-opened the r3 wedge silently: a crash between the
@@ -5721,14 +5750,44 @@ export class WorktreeManager {
     }
   }
 
-  /** What a disk budget release leaves of the lane's branch (#427 PR 3):
-   * it asks origin nothing after a removal, so it disposes of nothing; a
-   * branch still there is retained (lossless) for a later release or the
-   * autopilot, which prove containment against a fresh fetch. */
-  private budgetBranch(row: WorktreeRecord): 'retained' | 'none' {
+  /** What is left of a lane's branch: still there, or none to dispose of. */
+  private branchLeft(row: WorktreeRecord): 'retained' | 'none' {
     if ((row.kind !== 'job' && row.kind !== 'child') || row.branch === null) return 'none';
     const present = spawnGit(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}`]);
     return present.status === 0 ? 'retained' : 'none';
+  }
+
+  /** A disk budget release's branch (#427), once its lane is gone: disposed
+   * of under the containment rule every release applies
+   * ({@link deleteBranchContained}, with `freshRemoteBranch` the origin
+   * default this release fetched). It answers what is really left: a delete
+   * git refused is recorded ({@link disposeLaneBranch}), the branch stays,
+   * and the release does not fail. */
+  private disposeBudgetBranch(row: WorktreeRecord, baseBranch: string | undefined, freshRemoteBranch: string | null): 'deleted' | 'retained' | 'none' {
+    if (this.branchLeft(row) === 'none') return 'none';
+    const outcome = this.disposeLaneBranch(row, baseBranch, freshRemoteBranch);
+    return outcome === 'none' ? this.branchLeft(row) : outcome;
+  }
+
+  /** {@link disposeBudgetBranch} where the release has no proof of its own
+   * (its lane's tree already gone, or its row swept): origin is asked first,
+   * off the event loop and within the fetch budget, and no answer in time
+   * retains the branch. `recheck` runs after the wait, before the branch is
+   * touched: a resource of the lane's own may have turned up meanwhile. */
+  private async disposeBranchAskingOffLoop(row: WorktreeRecord, baseBranch: string | undefined, recheck: () => void): Promise<'deleted' | 'retained' | 'none'> {
+    if (this.branchLeft(row) === 'none') return 'none';
+    let freshRemoteBranch: string | null = null;
+    let silent: LaneRemoteTimeoutError | null = null;
+    try {
+      freshRemoteBranch = verifiedDefault(await this.resolveBaseOffLoop(row));
+    } catch (error) {
+      // Any other failure leaves no remote witness, as safeFreshRemoteBranch.
+      if (error instanceof LaneRemoteTimeoutError) silent = error;
+    }
+    recheck();
+    if (silent === null) return this.disposeBudgetBranch(row, baseBranch, freshRemoteBranch);
+    this.log('warn', 'origin did not answer in time about a lane\'s branch; the branch is retained', { id: row.id, branch: row.branch, command: silent.command, timeoutMs: silent.timeoutMs });
+    return this.branchLeft(row);
   }
 
   private safeFreshHead(repoPath: string): string {
@@ -5746,8 +5805,7 @@ export class WorktreeManager {
    * null — stale tracking refs then witness nothing. Never throws. */
   private safeFreshRemoteBranch(repoPath: string): string | null {
     try {
-      const base = this.resolveBase(repoPath);
-      return base.baseSource === 'origin' ? base.defaultBranch : null;
+      return verifiedDefault(this.resolveBase(repoPath));
     } catch {
       return null;
     }

@@ -18,7 +18,7 @@ import type {
   RoundRecord,
 } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES, type DirectiveState } from '../ledger/directives.js';
-import { isJobTerminal, type TerminalJobStatus } from '../ledger/states.js';
+import { isJobTerminal, jobTerminalSince, type TerminalJobStatus } from '../ledger/states.js';
 import { isReportDeliverable } from '../ledger/obligations.js';
 import type { LogLevel } from '../logger.js';
 import { DECISION_SURFACE_SAME_BLOCKER, fileOfLocation, sameBlockerDecisionRequest } from '../decisions/questions.js';
@@ -550,7 +550,9 @@ export interface ConflictingPrRow {
  * `silas.lane-released` on the job. Fenced while non-terminal child
  * workers exist (the release would refuse, issue #161) — the fence mirrors
  * the endpoint's own durable-record check, and uncertain ledger state
- * fails closed to no row. */
+ * fails closed to no row. Where GC's cleanup releases finished lanes itself
+ * the row waits for it ({@link ComputeDigestInput.releaseEligibleAfterMs}):
+ * it names what cleanup left. */
 export interface ReleaseEligibleRow {
   readonly jobId: string;
   readonly repo: string;
@@ -1010,6 +1012,21 @@ export interface ComputeDigestInput {
    * once per same-file/same-category pair whose fingerprints differ,
    * bounded by SAME_BLOCKER_PAIR_CAP per job. */
   readonly onSameBlockerPair?: (jobId: string, pair: SameBlockerPair) => void;
+  /** GC's cleanup gets the first go at a finished job's lane: set, the
+   * `releaseEligible` row offers one only once the job has been finished
+   * longer than this many ms (main.ts: `[worktrees] reclaim_mode =
+   * "automatic"`). Unset, at once. A job whose finish time cannot be read is
+   * offered at once either way. */
+  readonly releaseEligibleAfterMs?: number;
+}
+
+/** Whether a finished job's lane is still cleanup's: the bound is set and the
+ * job finished no longer ago than it. A finish time that cannot be read is
+ * nobody's wait: Silas sees the lane. */
+function stillCleanupsTurn(ledger: DigestLedger, job: JobSummary, boundMs: number | undefined, now: number): boolean {
+  if (boundMs === undefined) return false;
+  const since = jobTerminalSince(ledger, job);
+  return since !== null && now - since <= boundMs;
 }
 
 /** The head sha a delivery event recorded (`job.delivered.payload.sha`) —
@@ -1438,7 +1455,8 @@ function stallStillEligible(
  * operation owns the lane and never a Gru wake; and the releaseEligible
  * rows (issue #117, g21) — a terminal job still holding its own lane,
  * the sweep-ack rule's digest surface, fenced while non-terminal child
- * workers make the release refuse (issue #161).
+ * workers make the release refuse (issue #161), and held back while GC's
+ * cleanup has its turn at the lane ({@link ComputeDigestInput.releaseEligibleAfterMs}).
  */
 export async function computeSilasDigest(input: ComputeDigestInput): Promise<SilasOpsDigest> {
   const now = input.now ?? Date.now;
@@ -1511,6 +1529,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       );
       if (
         lane !== undefined &&
+        !stillCleanupsTurn(input.ledger, job, input.releaseEligibleAfterMs, now()) &&
         input.ledger.listChildWorkers({ jobId: job.id }).every((child) => child.resultState !== null)
       ) {
         digest.releaseEligible.push({ jobId: job.id, repo: job.repo, status: job.status, branch: lane.branch ?? null });
@@ -2382,6 +2401,8 @@ export interface SilasDriverOptions {
     Partial<Pick<LedgerApi, 'listEventsAfter'>>;
   readonly worktrees?: WorktreeListPort;
   readonly config: SilasConfig;
+  /** The wake digest's {@link ComputeDigestInput.releaseEligibleAfterMs}. */
+  readonly releaseEligibleAfterMs?: number;
   /** The ops surface Silas acts through: base URL + where the pairing token lives. */
   readonly ops: { readonly baseUrl: string; readonly configPath: string };
   readonly bus?: EventBus;
@@ -2998,6 +3019,7 @@ export class SilasDriver {
         config: this.opts.config,
         trigger: trigger.kind,
         now: this.now,
+        ...(this.opts.releaseEligibleAfterMs !== undefined ? { releaseEligibleAfterMs: this.opts.releaseEligibleAfterMs } : {}),
         ...(this.opts.supervisionFor !== undefined ? { supervisionFor: this.opts.supervisionFor } : {}),
         ...(this.opts.decisions !== undefined
           ? { onSameBlockerPair: (jobId: string, pair: SameBlockerPair) => this.recordSameBlockerShadow(jobId, pair) }
