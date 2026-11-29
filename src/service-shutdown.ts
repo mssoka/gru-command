@@ -366,8 +366,18 @@ export function reportUnfinishedPredecessorShutdown(options: PredecessorShutdown
   const record = read.record;
   if (record.reported !== null) return;
   // A predecessor carried forward AND still present as the main record is one
-  // predecessor: never report it twice.
-  if (reportedFromDeferred !== null && sameRecord(record, reportedFromDeferred)) return;
+  // predecessor: never report it twice — but still mark the main record, so a
+  // later boot that reads it is idempotent too.
+  if (reportedFromDeferred !== null && sameRecord(record, reportedFromDeferred)) {
+    try {
+      store.markShutdownRecordReported(process.pid, record);
+    } catch (error) {
+      logger.error('shutdown record could not be marked reported — the next boot reports it again', {
+        error: String(error),
+      });
+    }
+    return;
+  }
   const decision = decide(record);
   if (decision.kind === 'settle') return;
   if (decision.kind === 'no-evidence') {
