@@ -13,6 +13,7 @@ import {
   checkJobVerifyScopeCommand,
   checkJobVerifyScopeName,
   checkNotManifestScope,
+  JobScopeRunRevisions,
   JobVerifyScopeRefusal,
   MANIFEST_DEFAULT_SCOPE,
   jobVerifyScopeJson,
@@ -273,7 +274,7 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
    * scheduler knows a run only once it is submitted (#427). */
   const requestsByJob = new Map<string, number>();
   /** #665: the job-scope revision of each run in flight, by run id. */
-  const scopeRevisionByRun = new Map<string, number>();
+  const scopeRevisionByRun = new JobScopeRunRevisions();
   /** #665: the job scope a request resolved, set only while it is handed to
    * the scheduler, which records the run's `verification.requested` within
    * that same call. */
@@ -308,20 +309,16 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
           }
           return;
         }
-        if (event.kind === 'verification.no-start' && ledger.hasJobEventWithPayloadValues(event.jobId, ['verification.no-start'],
-          [{ key: 'run_id', value: String(event.payload['run_id']) }], 0)) return;
         // #665: every record of a run of a job's own scope carries the
         // revision it ran, taken when the request resolved it, so a review
-        // never matches runs to revisions after the fact.
+        // never matches runs to revisions after the fact. Any record that
+        // ends the run drops its entry, a duplicate no-start included.
         const runId = typeof event.payload['run_id'] === 'string' ? event.payload['run_id'] : null;
-        if (event.kind === 'verification.requested' && runId !== null && resolvingScope !== null &&
-          resolvingScope.jobId === event.jobId && resolvingScope.scope === event.payload['scope']) {
-          scopeRevisionByRun.set(runId, resolvingScope.revision);
-        }
-        const revision = runId === null ? undefined : scopeRevisionByRun.get(runId);
-        if (revision !== undefined && (event.kind === 'verification.completed' || event.kind === 'verification.cancelled')) {
-          scopeRevisionByRun.delete(runId as string);
-        }
+        const resolved = resolvingScope !== null && resolvingScope.jobId === event.jobId && resolvingScope.scope === event.payload['scope']
+          ? resolvingScope.revision : null;
+        const revision = scopeRevisionByRun.record(event.kind, runId, resolved);
+        if (event.kind === 'verification.no-start' && ledger.hasJobEventWithPayloadValues(event.jobId, ['verification.no-start'],
+          [{ key: 'run_id', value: String(event.payload['run_id']) }], 0)) return;
         // The scheduler hands the event over with its command lines masked once
         // (#534), at its record boundary: the ledger never holds a credential in a
         // command line it records. They are not masked again here, because masking

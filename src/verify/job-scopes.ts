@@ -159,21 +159,117 @@ export function checkJobVerifyScopeName(scope: string): void {
   }
 }
 
-/** The command with every shell expansion taken out (`$NAME`, `${…}`,
- * `$(…)`, backtick spans): what is left is literal text. A value that is a
- * variable or a command substitution is not a credential; a literal is. */
-function literalText(command: string): string {
-  let text = command;
-  for (let pass = 0; pass <= VERIFICATION_COMMAND_NESTING_MAX + 1; pass += 1) {
-    const next = text
-      .replace(/\$\([^()]*\)/gu, '')
-      .replace(/`[^`]*`/gu, '')
-      .replace(/\$\{[^{}]*\}/gu, '')
-      .replace(/\$[A-Za-z_][A-Za-z0-9_]*/gu, '');
-    if (next === text) return text;
-    text = next;
+/** The records that end a verification run: the ledger settles a run on
+ * each of them (`verification.cancelled` only with its cessation proof). */
+export const RUN_ENDING_VERIFICATION_KINDS: ReadonlySet<string> = new Set([
+  'verification.completed', 'verification.cancelled', 'verification.no-start',
+  'verification.lock-timeout', 'verification.stale-released', 'verification.reconciled',
+]);
+
+/**
+ * The job-scope revision of each run in flight, by run id (#665): taken when
+ * the run's `verification.requested` is recorded for a request that resolved
+ * a job scope, handed to every record of that run, and dropped on any record
+ * that ends it ({@link RUN_ENDING_VERIFICATION_KINDS}), so a run that ends
+ * without completing leaves nothing behind.
+ */
+export class JobScopeRunRevisions {
+  readonly #byRun = new Map<string, number>();
+
+  /** Runs whose revision is still held. */
+  get size(): number {
+    return this.#byRun.size;
   }
-  return text;
+
+  /** The revision this record carries, if its run ran a job scope.
+   * `requested` is the revision a `verification.requested` record resolved. */
+  record(kind: string, runId: string | null, requested: number | null): number | undefined {
+    if (runId === null) return undefined;
+    if (kind === 'verification.requested' && requested !== null) this.#byRun.set(runId, requested);
+    const revision = this.#byRun.get(runId);
+    if (RUN_ENDING_VERIFICATION_KINDS.has(kind)) this.#byRun.delete(runId);
+    return revision;
+  }
+}
+
+/** Where a shell expansion's text ends: `)` for `$(…)`, a backtick for a
+ * backtick span, `}` for `${…}`, or the end of the command at the top level. */
+type LevelEnd = ')' | '`' | '}' | null;
+
+/** The parameter a `${…}` names, before its operator and word. */
+const BRACED_NAME = /#?[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-]/uy;
+/** A `$NAME` expansion. */
+const VARIABLE = /\$[A-Za-z_][A-Za-z0-9_]*/uy;
+
+/** The length of the sticky pattern's match at `at`, or 0. */
+function stickyMatch(pattern: RegExp, text: string, at: number): number {
+  pattern.lastIndex = at;
+  return pattern.exec(text)?.[0].length ?? 0;
+}
+
+/**
+ * The literal text of every level of a command (#665): the top level with
+ * its expansions taken out, then the body of each `$(…)` and backtick span
+ * and the word of each `${NAME<op>word}`, each with its own expansions taken
+ * out the same way. `$NAME` is no literal at any level. A variable or a
+ * command substitution that supplies a value at run time is not a
+ * credential; a literal is, at whatever level it stands
+ * (`$(echo <token>)` runs it as plainly as the top level would).
+ *
+ * Expansions are found inside single quotes too (`sh -c '… $TOKEN'` hands
+ * the inner shell a variable, not a literal); quotes only decide which `)`
+ * or `}` closes a level. An unclosed level runs to the end of the command,
+ * and past {@link VERIFICATION_COMMAND_NESTING_MAX} levels the rest is kept
+ * as literal text, so every character but a `$NAME` and the expansion
+ * syntax is checked at some level, once.
+ */
+function literalLevels(command: string): string[] {
+  const levels: string[] = [];
+  const scan = (from: number, end: LevelEnd, nesting: number): { literal: string; next: number } => {
+    let literal = '';
+    let quote: '"' | "'" | null = null;
+    let parens = 0;
+    let i = from;
+    while (i < command.length) {
+      const ch = command[i]!;
+      if (ch === '\\' && quote !== "'") {
+        literal += command.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (end === '`' && ch === '`') return { literal, next: i + 1 };
+      if (quote === null && end === ')' && ch === '(') parens += 1;
+      if (quote === null && end === ')' && ch === ')') {
+        if (parens === 0) return { literal, next: i + 1 };
+        parens -= 1;
+      }
+      if (quote === null && end === '}' && ch === '}') return { literal, next: i + 1 };
+      if ((ch === '"' || ch === "'") && (quote === null || quote === ch)) quote = quote === null ? ch : null;
+      const opener = nesting > VERIFICATION_COMMAND_NESTING_MAX ? null
+        : command.startsWith('$(', i) ? { skip: 2, end: ')' as const }
+          : ch === '`' ? { skip: 1, end: '`' as const }
+            : command.startsWith('${', i) ? { skip: 2, end: '}' as const }
+              : null;
+      if (opener !== null) {
+        let start = i + opener.skip;
+        if (opener.end === '}') start += stickyMatch(BRACED_NAME, command, start);
+        const body = scan(start, opener.end, nesting + 1);
+        levels.push(body.literal);
+        i = body.next;
+        continue;
+      }
+      const name = ch === '$' ? stickyMatch(VARIABLE, command, i) : 0;
+      if (name > 0) {
+        i += name;
+        continue;
+      }
+      literal += ch;
+      i += 1;
+    }
+    return { literal, next: i };
+  };
+  levels.unshift(scan(0, null, 0).literal);
+  return levels;
 }
 
 /**
@@ -206,8 +302,7 @@ export function checkJobVerifyScopeCommand(command: unknown): string {
     throw new JobVerifyScopeRefusal(400, 'command_too_nested',
       `${error.message}; put the inner steps in a script the scope runs`);
   }
-  const literal = literalText(trimmed);
-  if (redactCredentials(literal) !== literal) {
+  if (literalLevels(trimmed).some((literal) => literal !== '' && redactCredentials(literal) !== literal)) {
     throw new JobVerifyScopeRefusal(400, 'credential_in_command',
       'command contains literal text shaped like a credential (a token, password, key or Authorization value), and the ledger never ' +
       'stores a credential in a command line (#534). Supply the secret at run time from a variable ("$TOKEN") or a command ' +

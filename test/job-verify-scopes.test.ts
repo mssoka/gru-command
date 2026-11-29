@@ -20,8 +20,10 @@ import {
   JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES,
   JOB_VERIFY_SCOPES_MAX,
   JOB_VERIFY_SCOPES_OMITTED_NOTICE,
+  JobScopeRunRevisions,
   JobVerifyScopeRefusal,
   lintJobVerifyScope,
+  RUN_ENDING_VERIFICATION_KINDS,
   renderJobVerifyScopes,
   reviewJobScopesBlock,
   type JobScopeRunSummary,
@@ -253,6 +255,24 @@ describe('declaring a job verify scope in the ledger', () => {
     expect(literal).toMatchObject({ code: 'credential_in_command', status: 400 });
     expect(literal.message).toContain('#534');
     expect(refusal(declare('literal-pg', 'PGPASSWORD=hunter2hunter2 psql'))).toMatchObject({ code: 'credential_in_command' });
+    // A literal inside an expansion is checked at its own level: the body of
+    // a `$(…)` or backtick span and the word of a `${NAME<op>word}` (#665).
+    const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    for (const [scope, command] of [
+      ['in-substitution', `curl -H "Authorization: Bearer $(echo ${token})" https://x`],
+      ['substitution-body', `X=$(curl -H "Authorization: Bearer ${token}" https://x); echo $X`],
+      ['default-word', `TOKEN=\${TOKEN:-${token}} run`],
+      ['in-backticks', `run --token \`echo ${token}\``],
+      ['nested-password', 'echo $(run --password=hunter2hunter2)'],
+      ['deeper', `echo "$(printf '%s' "\${A:-$(echo ${token})}")"`],
+    ] as const) expect(refusal(declare(scope, command)), scope).toMatchObject({ code: 'credential_in_command', status: 400 });
+    for (const [scope, command] of [
+      ['bearer-var-bare', '"Authorization: Bearer $GH_TOKEN"'],
+      ['bearer-file', '"Authorization: Bearer $(cat .secrets/token)"'],
+      ['braced-token', '--token "${GH_TOKEN}"'],
+      ['required', '${TOKEN:?missing}'],
+      ['inner-shell', `sh -c 'curl -H "Authorization: Bearer $GH_TOKEN" https://x'`],
+    ] as const) expect(ledger.declareJobVerifyScope({ jobId, scope, command, lint: CLEAN_LINT }).declared.command, scope).toBe(command);
   });
 
   it('reserves full for the manifest: a run of it is read as the repository\'s full check', () => {
@@ -329,6 +349,29 @@ describe('declaring a job verify scope in the ledger', () => {
   });
 });
 
+describe('the job-scope revision the service hands each record of a run', () => {
+  it('holds a run\'s revision from its request through its records and drops it on every record that ends the run', () => {
+    const revisions = new JobScopeRunRevisions();
+    expect([...RUN_ENDING_VERIFICATION_KINDS].sort()).toEqual([
+      'verification.cancelled', 'verification.completed', 'verification.lock-timeout',
+      'verification.no-start', 'verification.reconciled', 'verification.stale-released',
+    ]);
+    for (const end of RUN_ENDING_VERIFICATION_KINDS) {
+      const runId = `run-${end}`;
+      expect(revisions.record('verification.requested', runId, 2), end).toBe(2);
+      expect(revisions.record('verification.started', runId, null), end).toBe(2);
+      expect(revisions.size, end).toBe(1);
+      expect(revisions.record(end, runId, null), end).toBe(2);
+      expect(revisions.size, end).toBe(0);
+      expect(revisions.record(end, runId, null), `${end} again`).toBeUndefined();
+    }
+    // A manifest scope's run (no resolved revision) and a record with no run id hold nothing.
+    expect(revisions.record('verification.requested', 'run-manifest', null)).toBeUndefined();
+    expect(revisions.record('verification.requested', null, 1)).toBeUndefined();
+    expect(revisions.size).toBe(0);
+  });
+});
+
 describe('the scope lint the service runs', () => {
   it('runs only the checks that need no repository facts, and reports dist-needs-build and heavy-config as not checked', () => {
     const { findings, lint } = lintJobVerifyScope('grepper', "grep -E '\\s+ok' out.txt");
@@ -336,6 +379,30 @@ describe('the scope lint the service runs', () => {
     expect(lint).toEqual({ counts: { 'posix-grep-class': 1 }, notChecked: ['dist-needs-build', 'heavy-config'] });
     // Even an explicit dist/ spawn is left to the helper, which knows the build.
     expect(lintJobVerifyScope('spawner', 'node dist/main.js --check').findings).toEqual([]);
+  });
+
+  it('lints any command within the length limit in linear time, deep groups included, and still reads past the frame bound', () => {
+    const fill = (unit: string): string => unit.repeat(Math.floor(JOB_VERIFY_SCOPE_COMMAND_MAX_BYTES / unit.length));
+    // CPU time of this process, best of three: the budget is many times the
+    // linear cost and well under what the quadratic reader took (#665).
+    const cpuMs = (command: string): number => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const start = process.cpuUsage();
+        lintJobVerifyScope('deep', command);
+        const used = process.cpuUsage(start);
+        best = Math.min(best, (used.user + used.system) / 1000);
+      }
+      return best;
+    };
+    for (const [shape, command] of [
+      ['(a;', fill('(a;')],
+      ['parens', `${'('.repeat(JOB_VERIFY_SCOPE_COMMAND_MAX_BYTES / 2)}${')'.repeat(JOB_VERIFY_SCOPE_COMMAND_MAX_BYTES / 2)}`],
+      ['a <(', fill('a <(')],
+      ['{ a; ', fill('{ a; ')],
+    ] as const) expect(cpuMs(command), shape).toBeLessThan(250);
+    const deep = `${'('.repeat(100)}grep -E '\\s+ok' out.txt${')'.repeat(100)}`;
+    expect(lintJobVerifyScope('deep', deep).findings.map((finding) => finding.check)).toEqual(['posix-grep-class']);
   });
 });
 

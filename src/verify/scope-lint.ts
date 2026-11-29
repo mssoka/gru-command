@@ -306,6 +306,12 @@ type Frame = '(' | '{' | 'if' | 'loop' | 'case';
  */
 /** How many substitution levels the lint's reader descends into. */
 const SUBSTITUTION_NESTING_MAX = 32;
+/** How many compound frames (subshells, groups, ifs, loops, cases) the
+ * reader keeps (#665). Deeper ones are only counted, so a command's depth
+ * stays exact while the work per command stays bounded: an open-only run of
+ * `(a;` within the length limit no longer reads in quadratic time. Loop
+ * identity is lost past this depth, and the lint only advises. */
+const FRAME_DEPTH_MAX = 64;
 
 function readCommands(text: string, substitution = false, baseDepth = 0, baseLoops: readonly number[] = [], substitutionNesting = 0): Command[] {
   const commands: Command[] = [];
@@ -317,8 +323,13 @@ function readCommands(text: string, substitution = false, baseDepth = 0, baseLoo
   let skipHeader = false; // inside a `for NAME in …` header
   let pending: string[] = []; // substitution bodies of the current command
   const heredocs: { readonly delimiter: string; readonly stripTabs: boolean }[] = [];
-  const depth = (): number => baseDepth + frames.length;
+  let uncounted = 0; // frames opened past FRAME_DEPTH_MAX and not yet closed
+  const depth = (): number => baseDepth + frames.length + uncounted;
   const loops = (): number[] => [...baseLoops, ...frames.flatMap((frame) => (frame.loop === null ? [] : [frame.loop]))];
+  const pushFrame = (frame: { readonly kind: Frame; readonly loop: number | null }): void => {
+    if (frames.length < FRAME_DEPTH_MAX) frames.push(frame);
+    else uncounted += 1;
+  };
 
   const finish = (next: Connector): void => {
     if (skipHeader) {
@@ -359,16 +370,16 @@ function readCommands(text: string, substitution = false, baseDepth = 0, baseLoo
   const keyword = (word: Word): boolean => {
     if (word.quoted || words.length > 0) return false;
     switch (word.text) {
-      case 'if': frames.push({ kind: 'if', loop: null }); condition = true; return true;
+      case 'if': pushFrame({ kind: 'if', loop: null }); condition = true; return true;
       case 'elif': condition = true; return true;
       case 'then': case 'else': case 'do': condition = false; return true;
       case 'fi': popFrame('if'); return true;
-      case 'while': case 'until': frames.push({ kind: 'loop', loop: loopCounter++ }); condition = true; return true;
-      case 'for': frames.push({ kind: 'loop', loop: loopCounter++ }); skipHeader = true; return true;
+      case 'while': case 'until': pushFrame({ kind: 'loop', loop: loopCounter++ }); condition = true; return true;
+      case 'for': pushFrame({ kind: 'loop', loop: loopCounter++ }); skipHeader = true; return true;
       case 'done': popFrame('loop'); return true;
-      case 'case': frames.push({ kind: 'case', loop: null }); return true;
+      case 'case': pushFrame({ kind: 'case', loop: null }); return true;
       case 'esac': popFrame('case'); return true;
-      case '{': frames.push({ kind: '{', loop: null }); return true;
+      case '{': pushFrame({ kind: '{', loop: null }); return true;
       case '}': popFrame('{'); return true;
       case '!': negated = true; return true;
       case 'time': return true;
@@ -376,6 +387,10 @@ function readCommands(text: string, substitution = false, baseDepth = 0, baseLoo
     }
   };
   const popFrame = (kind: Frame): void => {
+    if (uncounted > 0) {
+      uncounted -= 1;
+      return;
+    }
     const at = frames.map((frame) => frame.kind).lastIndexOf(kind);
     if (at >= 0) frames.splice(at);
   };
@@ -410,7 +425,7 @@ function readCommands(text: string, substitution = false, baseDepth = 0, baseLoo
     if (char === '&' && text[i + 1] !== '>') { finish('&'); i += 1; continue; }
     if (char === '(') {
       finish(';');
-      frames.push({ kind: '(', loop: null });
+      pushFrame({ kind: '(', loop: null });
       i += 1;
       continue;
     }

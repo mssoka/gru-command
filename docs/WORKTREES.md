@@ -117,9 +117,12 @@ they record, receipts, the evidence a review reads).
   backticks) nested deeper than 32 levels, quotes and comments honoured, and
   the command is refused `command_too_nested`. A literal that reads as a
   credential is refused `credential_in_command`, because the ledger holds no
-  credential in a command line (#534); a secret supplied at run time by a
-  variable (`"$TOKEN"`) or a command substitution (`"$(cat .secrets/token)"`)
-  is no literal and is taken. A command is refused `command_blocks_worker`
+  credential in a command line (#534). The literal text is checked at every
+  level: the top level with its expansions taken out, and the body of each
+  `$(…)` and backtick span and the word of each `${NAME:-word}` the same way,
+  so `$(echo <token>)` and `${TOKEN:-<token>}` are refused too. A secret
+  supplied at run time by a variable (`"$TOKEN"`) or a command substitution
+  (`"$(cat .secrets/token)"`) is no literal and is taken. A command is refused `command_blocks_worker`
   when it names more than 16 producers (npm scripts, npx tools; each adds at
   most nine prefixes to the worker's guard, so a job's 64 scopes add at most
   9,216), or a producer through npx that would make the guard refuse Git, the

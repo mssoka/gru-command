@@ -1366,8 +1366,9 @@ table is additive: no existing table changes.
   column, so a long command's overflow pages are walked only by a read of it.
 - A command with a literal that reads as a credential is refused at
   registration, so this table holds none (#534's rule for the ledger's command
-  lines); a variable or command substitution that supplies one at run time is
-  not a literal.
+  lines), at the top level or inside a `$(…)`, backtick span or `${…}` word;
+  a variable or command substitution that supplies one at run time is not a
+  literal.
 
 **Rolling back.** A build without migration 43 refuses this ledger when it opens
 it (`ledger schema version 43 is applied but unknown to this build`), so it does
