@@ -182,7 +182,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `job.review-source-verified` | the admission binding recorded AFTER the review-source preflight proves the actual selected object store, BEFORE any job row/worktree/spawn completes: `object_store` (canonical git common dir), `target_sha` (resolved full oid), `target_base`, `range_commits`, `inputs` (path/lens/blob), `source` (`repository`/`source-package`), `package_sha256` — issue #317 |
 | `job.review-delta-bound` | a review round after the first (#636), recorded with `job.review-source-verified` before any worktree/spawn: `round`, `last_reviewed_sha` and `target_sha` (resolved full oids), `range_commits`, `delta_paths` (exactly the paths `last_reviewed_sha..target_sha` changes, sorted) and `prior_findings` (`id`/`anchor`/`class`/`claim`; always empty for a blind reviewer). A fresh session on the lane is briefed from it; see [REVIEW-INPUTS.md](REVIEW-INPUTS.md#8-incremental-review-rounds-issues-636-634) |
 | `job.review-coverage-carried` | the last counted review covers a new head (#644): `range` (`<last>..<target>`), `last_reviewed_sha` and `target_sha` (resolved full oids), `class` (`documentation` / `base-integration`), `changed_path_count`, `changed_paths` (the first 50), `base_sha` and `base_branch` (base integration only), `manifest_blob` (the `.gru-command/worktree.toml` read at the last reviewed head; `null` when there was none). One per pair of heads; its sequence number is the receipt; see [REVIEW-INPUTS.md](REVIEW-INPUTS.md#9-coverage-carry-issue-644) |
-| `job.review-coverage-not-carried` | a coverage-carry question answered no (#644): `last_reviewed_sha` and `target_sha` (full oids once resolved, else as asked) and the `reason` code. One per question; the new head needs a review round |
+| `job.review-coverage-not-carried` | a coverage-carry question answered no (#644): `last_reviewed_sha` and `target_sha` (full oids once resolved, else as asked), the `reason` code, and `refusal` (`<last>..<target> <reason>`). One per pair and reason: the same refusal again appends nothing. The new head needs a review round |
 | `briefing.review-armed` | Nefario's commission (GH-505, docs/BRIEFING-REVIEW.md): `review_id` (sha256 of briefing + repo), `commission_key` (tier-scoped), `chain_key` (repo + title), `briefing_sha_256`, `repo_path`, `title`, `tier`, `justification`, `round`, `generation`, `lenses`, `head_sha` (null when HEAD is unresolvable), and `upgraded_from` on a tier raise. The exact briefing text itself is durable on each lens job row between the review's markers, never in the event |
 | `briefing.review-verdict` | one lens result (or the decisive aggregate) : `review_id`, `chain_key`, `briefing_sha_256`, `lens`, `lens_verdict`, `findings` (code/severity/evidence/why_it_blocks), `round`, `generation`, and `decisive`/`aggregate`/`caught` (non-decisive submissions carry `aggregate: null`; a decisive READY always carries `caught`, 0 when nothing was superseded) |
 | `briefing.review-refused` | a readiness refusal at an enforced stage, recorded BEFORE any job row: `repo_path`, `title`, `briefing_sha_256`, `job_id`, `tier` (the review's tier; for `missing`, the chain's newest enforced review), `reason` (`missing` \| `pending` \| `changes-needed`) |
@@ -343,8 +343,9 @@ on every row it creates, the `worktree.created` event carries it, and a
 FYI (owner incident 2026-09-23: lanes branched up to hours stale,
 silently). An `origin` job lane is followed by
 `worktree.base-branch-recorded { id, base_branch, base_sha }` (#644): the
-verified default branch the lane was cut from, which the review coverage carry
-reads. No other lane has one. On REVIEW lanes `origin` covers any freshly fetched origin
+verified default branch and commit the lane was cut from, which the review
+coverage carry reads (it takes the `[review]` rules from the manifest at
+`base_sha`). No other lane has one. On REVIEW lanes `origin` covers any freshly fetched origin
 branch named by the target — not only the default branch.
 
 ### E9: short heist names (migration 17)

@@ -95,29 +95,44 @@ Before commissioning a later round because the head changed, ask the service
 whether coverage carries: `POST /api/dispatch/jobs/{{context.jobId}}/coverage-carry`
 with `{ "last_reviewed_sha": "<last head with counted coverage>", "target_sha": "<new head>" }`,
 adding `"base_sha": "<merged base commit>"` when the new commits are a merge of the
-base branch. The service decides from the repository alone and answers
-`{ "carried": true, "class", "receipt" }` or `{ "carried": false, "reason" }`.
-Two kinds of head move can carry: commits with no merge among them that change
-only documentation, and a merge of the base branch that leaves the reviewed
-change as it was. The repository's `.gru-command/worktree.toml` can narrow or
-turn off both (`[review]`).
+base branch. The service decides from the repository and this job's own records
+and answers `{ "carried": true, "class", "receipt" }` or
+`{ "carried": false, "reason" }`. It carries only from a head one of this job's
+review jobs delivered on, to the current head of the lane's branch. A carry is
+for independent review only, and each class shows no more than this:
+
+- `documentation`: commits with no merge among them changed only documentation
+  files, by default prose and pictures under `docs/` and the root's README,
+  CHANGELOG, LICENSE and NOTICE files.
+- `base-integration`: after a merge of the base branch, the change's own diff is
+  the one reviewed, on the same paths with the same contents, and the base edited
+  none of those paths. What the base brought in elsewhere did move, and was not
+  reviewed together with the change.
+
+The repository's `.gru-command/worktree.toml`, as it stood at the base the lane
+was cut from, can narrow or turn off both (`[review]`).
 
 - When it answers carried, write the receipt, class and both heads in the review
-  triage log and commission no reviewers for that head: the answer covers every
-  lens, the blind lens included.
+  triage log. The answer covers every lens whose counted coverage is at the head
+  you asked from, the blind lens included: commission none of those for the new
+  head. A lens last counted at an earlier head needs its own carry from that
+  head, or its round.
 - When it answers not carried, run the later round as below. Not carried is an
   ordinary answer, not a fault; treat any other response, an error included, the
   same way.
 - Always ask from the last head a lens actually reviewed, never from a head that
-  was itself only carried, so carries do not chain.
+  was itself only carried, so carries do not chain; the service refuses a head no
+  review job of this job delivered on.
 - A carry is never used for the first round, never replaces a lens that failed or
-  has no counted coverage, and never replaces CI or the final native Perkins
-  review, which still judge the exact final head.
-- Do not ask, and run the round, when the new commits are meant to fix a
-  `behaviour` finding: a carry shows that nothing reviewable moved, never that a
-  fix works. When carried commits fixed an `evidence` or `process` finding, close
-  it by comparing the corrected text against the code at the new head, and name
-  the receipt in the closure's row.
+  has no counted coverage, and never replaces verification of the new head (CI,
+  or the local full run where the repository uses one) or the final native
+  Perkins review, which still judge the exact final head.
+- Do not ask, and run the round, when the new commits fix a `behaviour` or
+  `process` finding: a carry never shows that a fix works. Only a group whose
+  members are all `evidence`, none changed to `evidence` from `behaviour` or
+  `process` in this same triage, may be closed across a carried commit: compare
+  the corrected text against the code at the new head, and name the receipt in
+  the closure's row.
 
 ## Rounds after the first
 
@@ -275,8 +290,9 @@ exactly what it was compared with. Any other fixed group — one with a
 `behaviour` or `process` member, or any fix that commits (a docs commit moves the
 head) — is re-reviewed on the new head by every lens its route requires, as a
 round after the first, so final-head coverage and blind coverage of the exact
-head still hold. The one exception is a head the coverage carry above answers
-carried for.
+head still hold. The one exception is a group whose members are all `evidence`
+(none reclassified in this triage) whose commits the coverage carry above
+answers carried for.
 
 Use [[gc-resource:skills/gc-build/references/claims-check.md]] to check evidence
 honesty and [[gc-resource:skills/gc-build/references/deletion-check.md]] for

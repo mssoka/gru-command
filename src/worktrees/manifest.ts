@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { parse } from 'smol-toml';
 import type { LogLevel } from '../logger.js';
 import { repositoryGitEnv } from '../dispatch/perkins-review/artifacts.js';
-import { CaptureGlobError, compileCaptureGlob } from '../media/capture-paths.js';
+import { CAPTURE_GLOB_MAX_CHARS, CaptureGlobError, compileCaptureGlob } from '../media/capture-paths.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -41,10 +41,11 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   enabled = false          #   false removes this repository from raid candidates
  *
  *   [review]                 # coverage carry (#644, docs/WORKTREES.md): when a
- *   docs = ["docs/**"]       #   head moved but nothing reviewable did, the last
+ *   docs = ["handbook/**"]   #   head moved but nothing reviewable did, the last
  *   carry = false            #   review stands. docs: what is documentation (default
- *                            #   REVIEW_DOCS_DEFAULT; [] turns that class off);
- *                            #   carry = false: every head move is reviewed again
+ *                            #   REVIEW_DOCS_DEFAULT; [] turns that class off;
+ *                            #   at most REVIEW_DOCS_MAX globs); carry = false:
+ *                            #   every head move is reviewed again
  *
  *   [capture]                # PR media (docs/PR-MEDIA.md): what owes media and
  *   paths = ["web/src/**"]   #   how GC's camera starts the app; serve/ready
@@ -122,17 +123,26 @@ export interface ManifestGate {
  * head move again. `docs` is what counts as documentation, as the globs
  * `[capture] paths` uses; an empty list turns that class off (a base merge
  * may still carry). The service reads the table from the manifest as it
- * stood at the last reviewed head, never from a newer one.
+ * stood at the base the job's lane was cut from, never from the change.
  */
 export interface ManifestReview {
   readonly carry: boolean;
   readonly docs: readonly string[];
 }
 
-/** The conventional documentation places only: `docs/` and the root's own
- * files. Not every Markdown file: elsewhere Markdown is often behaviour
- * (prompts, role files). */
-export const REVIEW_DOCS_DEFAULT: readonly string[] = ['docs/**', 'README*', 'CHANGELOG*', 'LICENSE*', 'CONTRIBUTING*'];
+/** Prose and pictures, in the conventional places only: under `docs/`, and
+ * the root's own files by their exact names. A folder alone is not enough
+ * (`docs/` holds builds, scripts and requirement lists too), nor is every
+ * Markdown file: elsewhere Markdown is often behaviour (prompts, role
+ * files). `CONTRIBUTING.md` is left out: native review reads it as the
+ * project's conventions. */
+export const REVIEW_DOCS_DEFAULT: readonly string[] = [
+  ...['md', 'mdx', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+  'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
+];
+/** How many `[review] docs` globs a manifest may list: every changed path is
+ * matched against each, on the service's event loop. */
+export const REVIEW_DOCS_MAX = 64;
 export const DEFAULT_MANIFEST_REVIEW: ManifestReview = { carry: true, docs: REVIEW_DOCS_DEFAULT };
 const REVIEW_KEYS = ['docs', 'carry'] as const;
 
@@ -148,9 +158,14 @@ function parseReview(raw: unknown, source: string): ManifestReview {
   const { docs = REVIEW_DOCS_DEFAULT, carry = true } = raw as Record<string, unknown>;
   if (typeof carry !== 'boolean') throw new Error(`${at} [review].carry must be true or false, got: ${JSON.stringify(carry)}`);
   if (!Array.isArray(docs)) throw new Error(`${at} [review].docs must be an array of repository-relative globs, got: ${JSON.stringify(docs)}`);
+  if (docs.length > REVIEW_DOCS_MAX) throw new Error(`${at} [review].docs may list at most ${REVIEW_DOCS_MAX} globs (got ${docs.length})`);
   const patterns = docs.map((entry: unknown, index) => {
     if (typeof entry !== 'string' || entry.trim() === '') {
       throw new Error(`${at} [review].docs[${index}] must be a non-empty glob string, got: ${JSON.stringify(entry)}`);
+    }
+    // Refused before the matcher sees it, and without echoing it back.
+    if (entry.trim().length > CAPTURE_GLOB_MAX_CHARS) {
+      throw new Error(`${at} [review].docs[${index}] must be at most ${CAPTURE_GLOB_MAX_CHARS} characters`);
     }
     try {
       return compileCaptureGlob(entry).pattern;

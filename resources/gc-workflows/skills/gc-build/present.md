@@ -29,15 +29,18 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    head changed, ask the service whether coverage carries, as
    [[gc-resource:skills/gc-build/review.md]] describes. Exact final-head coverage
    is met by a counted review at the final head, or by a counted review at an
-   earlier head plus a carried receipt from that head to the final one. A carry is
-   never used for the first round, never replaces a lens that failed or has no
-   counted coverage, and never replaces CI or the final native Perkins review,
-   which still judge the exact final head.
+   earlier head plus a carried receipt from that head to the final one. That is
+   one carry spanning from the reviewed head to the final head: carries do not
+   chain, and the service refuses to start one from a head no review job of this
+   job delivered on. A carry is never used for the first round, never replaces a
+   lens that failed or has no counted coverage, and never replaces verification
+   of the new head (CI, or the local full run where the repository uses one) or
+   the final native Perkins review, which still judge the exact final head.
 2. Prepare one focused ordinary non-draft PR when publication is authorized.
    Include purpose, scope, requirements traceability, exact reviewed/tested head
-   (when review counted at an earlier head, each carry receipt with its class and
-   both heads), review receipts/dispositions, verification and honest residual
-   limitations.
+   (for a lens counted at an earlier head, the one carry that spans from that
+   reviewed head to the final head: its receipt, class and both heads), review
+   receipts/dispositions, verification and honest residual limitations.
    Do not enqueue another job, mutate production state, merge or roll out unless
    separately authorized. The owner retains merge/rollout authority.
 3. Development review is not native Perkins clearance. Preserve the existing

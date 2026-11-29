@@ -172,7 +172,10 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
   });
 
   it('parses [review] docs and carry over their defaults, and refuses anything else naming what is valid (#644)', () => {
-    const defaults = { carry: true, docs: ['docs/**', 'README*', 'CHANGELOG*', 'LICENSE*', 'CONTRIBUTING*'] };
+    const defaults = { carry: true, docs: [
+      ...['md', 'mdx', 'markdown', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp'].map((extension) => `docs/**/*.${extension}`),
+      'README', 'README.md', 'README.rst', 'README.txt', 'CHANGELOG', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'NOTICE',
+    ] };
     // On by default: without the table, without a key, and with an empty table.
     for (const text of ['', '[verify]\nfull = "make check"\n', '[review]\n']) {
       expect(parseWorktreeManifest(text).review, text).toEqual(defaults);
@@ -182,10 +185,20 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
     expect(parseWorktreeManifest('[review]\ndocs = []\n').review).toEqual({ carry: true, docs: [] });
     expect(parseWorktreeManifest('[review]\ncarry = true\ndocs = [" handbook/** ", "*.adoc", "!handbook/prompts/**"]\n').review)
       .toEqual({ carry: true, docs: ['handbook/**', '*.adoc', '!handbook/prompts/**'] });
-    // The defaults name the conventional places only, matched as [capture] paths are.
+    // The defaults are prose and pictures in the conventional places, matched as [capture] paths are.
     const matched = (path: string): boolean => touchedCapturePaths(defaults.docs.map(compileCaptureGlob), [path]).length === 1;
-    for (const path of ['docs/a.md', 'docs/a/b/c.png', 'README', 'README.md', 'CHANGELOG.md', 'LICENSE-MIT', 'CONTRIBUTING.rst']) expect(matched(path), path).toBe(true);
-    for (const path of ['roles/lead.md', 'src/README.md', 'a/docs/x.md', 'docs', 'AGENTS.md', 'src/main.ts', 'readme.md']) expect(matched(path), path).toBe(false);
+    for (const path of ['docs/a.md', 'docs/a/b/c.png', 'docs/x.markdown', 'README', 'README.md', 'CHANGELOG.md', 'LICENSE.txt', 'NOTICE']) expect(matched(path), path).toBe(true);
+    for (const path of [
+      'docs/conf.py', 'docs/package.json', 'docs/requirements.txt', 'docs/logo.svg', 'docs/a.MD', 'README.sh', 'CHANGELOG.ts', 'LICENSE-check.mjs',
+      'LICENSE-MIT', 'CONTRIBUTING.md', 'roles/lead.md', 'src/README.md', 'a/docs/x.md', 'docs', 'AGENTS.md', 'src/main.ts', 'readme.md',
+    ]) expect(matched(path), path).toBe(false);
+    // The list and each glob are bounded: every changed path is matched against each, on the service's event loop.
+    const listed = (count: number): string => `[review]\ndocs = [${Array.from({ length: count }, (_unused, index) => `"g/${index}"`).join(', ')}]\n`;
+    expect(parseWorktreeManifest(listed(64)).review.docs).toHaveLength(64);
+    expect(() => parseWorktreeManifest(listed(65))).toThrowError('[review].docs may list at most 64 globs (got 65)');
+    expect(parseWorktreeManifest(`[review]\ndocs = ["${'a'.repeat(200)}"]\n`).review.docs).toHaveLength(1);
+    const long = 'a'.repeat(201);
+    expect(() => parseWorktreeManifest(`[review]\ndocs = ["${long}"]\n`)).toThrowError(/\[review\]\.docs\[0\] must be at most 200 characters$/u);
 
     const notATable = '[review] must be a table with the keys docs (an array of repository-relative globs) and carry (true or false)';
     const rejected: ReadonlyArray<readonly [string, string]> = [

@@ -101,16 +101,19 @@ by default; most repositories leave the table out.
 
 - `carry` (`true` by default): `false` reviews every head move again.
 - `docs`: globs for what counts as documentation, matched like
-  `[capture] paths`. The default is the conventional places only: `docs/**`
-  and, at the root, `README*`, `CHANGELOG*`, `LICENSE*`, `CONTRIBUTING*`.
-  Setting `docs` replaces that list; `[]` turns the documentation class off (a
-  base merge may still carry). No absolute path, `..`, `[ ]` or `{ }` set, or
-  list of exclusions only.
+  `[capture] paths`. The default is prose and pictures in the conventional
+  places only: under `docs/`, Markdown-family text and raster images, and the
+  root's `README`, `CHANGELOG`, `LICENSE` and `NOTICE` files by exact name
+  ([REVIEW-INPUTS.md](./REVIEW-INPUTS.md#9-coverage-carry-issue-644) lists
+  them). Setting `docs` replaces that list; `[]` turns the documentation class
+  off (a base merge may still carry). Whatever the globs, only regular,
+  non-executable files count. No absolute path, `..`, `[ ]` or `{ }` set, or
+  list of exclusions only; at most 64 globs of 200 characters.
 - `docs` and `carry` are the only keys; anything else fails loud.
-- The service reads the table from the manifest **as committed at the last
-  reviewed head**, never from the working tree or the new head, and any change
-  under `.gru-command/` is reviewed again. So an opt-out takes effect from the
-  first reviewed head that contains it; an uncommitted manifest has no say.
+- The service reads the table from the manifest **as committed at the base the
+  job's lane was cut from**, never from the working tree or the change, and any
+  change under `.gru-command/` is reviewed again. So a rule changed on the base
+  branch applies to lanes cut after it; an uncommitted manifest has no say.
 - A service older than the release that brought `[review]` refuses the table as
   an unknown key, so update every GC instance that works on a repository before
   committing its first `[review]` table.
@@ -1143,12 +1146,14 @@ it, and a `worktree-base-fallback` FYI notification names the stale
 risk. A job lane whose base is `origin` also records the branch it was
 cut from, as the event `worktree.base-branch-recorded
 { id, base_branch, base_sha }` after `worktree.created` (#644). The
-review coverage carry reads it to check a merged base commit
+review coverage carry takes the `[review]` rules from the manifest at
+`base_sha` and checks a merged base commit against `base_branch`
 ([REVIEW-INPUTS.md](./REVIEW-INPUTS.md#9-coverage-carry-issue-644));
 fallback lanes, adopted creation receipts (which name no branch), review
-and child lanes, and lanes created before it have none. Review lanes apply the same fetch discipline to `origin/<branch>`
-refs; an unfetchable origin ref refuses outright — a stale review is a
-wrong review, not an offline one. Lane release re-resolves through the
+and child lanes, and lanes created before it have none. Review lanes
+apply the same fetch discipline to `origin/<branch>` refs; an
+unfetchable origin ref refuses outright — a stale review is a wrong
+review, not an offline one. Lane release re-resolves through the
 same contract, so follow-on work starts from the fetched head too; a
 fetch failure there degrades identically (logged warning, local HEAD).
 
