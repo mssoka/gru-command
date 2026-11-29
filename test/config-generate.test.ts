@@ -240,7 +240,8 @@ describe('config-generate CLI', () => {
     expect(text).toContain('Not a per-command test-worker count');
     // long_scopes: the long class, the reserved slot, and the inert-at-1 rule.
     expect(text).toContain('Scope names whose runs are LONG');
-    expect(text).toContain('ONE slot is reserved for runs of every');
+    expect(text).toContain('ONE slot is kept for runs of every other');
+    expect(text).toContain('is lent to a long scope instead of sitting idle');
     expect(text).toContain('a long scope runs at most max_concurrent - 1 at a time');
     expect(text).toContain('admitted ahead of a waiting long one');
     expect(text).toContain('inert there');
