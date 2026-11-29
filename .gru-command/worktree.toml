@@ -1968,14 +1968,18 @@ gc-release-path-red-r7 = 'set -e; root="$PWD"; base=064412fe8610b9fcd6c3623a4c1d
 admission-flake-focused = "node tools/patch-vitest-rpc-timeout.mjs && npx vitest run test/verification-scheduler.test.ts && npx vitest run test/suite-shape.test.ts && npx vitest run test/test-budgets.test.ts"
 admission-flake-static = "npm run lint && npm run typecheck"
 # The determinism evidence, on one loaded host: the PRE-change case from
-# 8151ff2a (report-only counts, never asserted) against the candidate case in
-# this lane, each case run repeatedly back to back while 12 CPU burners hold
-# the cores. Amendment 2 (edge review X1/X2): the EXIT trap expands its pid
-# list when it FIRES and reaps the burners, the scope prints a process listing
-# before and after and asserts zero survivors, and every leg is judged by the
-# named case in a JSON report (not by vitest exit 0, which a filter that
-# matches nothing also returns). A built-in negative control proves the name
-# gate rejects a filter that matched no case.
+# 8151ff2a against the candidate case in this lane, each run repeatedly back to
+# back while 12 CPU burners hold the cores. The before leg is classified by the
+# repo's own tools/assert-formal-verdicts-baseline.mjs (amendment 5 X1): a
+# time-out or import failure is NOT counted as RED, and a recorded probe forces
+# exactly that. Every leg's vitest run patches the RPC timeout in its own cwd
+# (amendment 5 X2), clears its JSON report path first and requires the producer
+# to exit 0 (amendment 6 Y2), and is judged by the named case in that report
+# (vitest exits 0 when a -t filter matches nothing). The EXIT trap expands at
+# fire and reaps the burners; the scope asserts 12/12 alive at start and before
+# cleanup, zero survivors, and a renamed-case negative control that requires the
+# gate's specific no-match exit 3. The companion scope
+# admission-flake-negative-missing records the deliberate missing-report failure.
 admission-flake-repeat = '''
 set -e
 root="$PWD"
@@ -1990,6 +1994,13 @@ renamed='allows retrying a never-started admission failure under a RENAMED reque
 # mode=executed requires the named case to have run (passed or failed);
 # mode=passed requires it to have run and passed.
 guard='const fs=require("node:fs");const [path,name,mode]=process.argv.slice(1);const report=JSON.parse(fs.readFileSync(path,"utf8"));const statuses=[];for (const file of report.testResults??[]) for (const test of file.assertionResults??[]) if ((String(test.fullName??"")+" "+String(test.title??"")).includes(name)) statuses.push(String(test.status??""));const executed=statuses.some((s)=>s==="passed"||s==="failed");const passed=statuses.length>0&&statuses.every((s)=>s==="passed");if(mode==="executed"? !executed : !passed){console.error("named case "+name+": mode="+mode+" statuses="+(statuses.join(",")||"none"));process.exit(3);}console.log("named case mode="+mode+" statuses="+statuses.join(","));'
+# The BEFORE-leg classification (amendment 5 X1): the repo's own classifier, not
+# an inline status check. tools/assert-formal-verdicts-baseline.mjs's
+# assertNamedRedBaselineLeg refuses a collection/import failure, empty failure
+# messages and the NON_BEHAVIORAL_FAILURE_SIGNATURES, and requires an assertion
+# marker - so a time-out or an import failure is never counted as RED.
+# Prints one of: behavioral-red | passed | not-red <reason>.
+redgate='import {readFileSync} from "node:fs";import {assertNamedRedBaselineLeg} from "./tools/assert-formal-verdicts-baseline.mjs";const [path,name]=process.argv.slice(1);let report;try{report=JSON.parse(readFileSync(path,"utf8"));}catch(error){console.log("not-red report-unreadable");process.exit(0);}const results=(report.testResults??[]).flatMap((file)=>file.assertionResults??[]);const hits=results.filter((result)=>String(result.fullName??"").includes(name));if(hits.length!==1){console.log("not-red named-case-matches="+hits.length);process.exit(0);}const status=String(hits[0].status??"");if(status!=="failed"){console.log(status==="passed"?"passed":"not-red status="+status);process.exit(0);}const title=hits[0].fullName??hits[0].title;try{assertNamedRedBaselineLeg("admission-flake-before",report,[title]);console.log("behavioral-red");}catch(error){console.log("not-red "+String(error.message??error).split("\n")[0]);}'
 busy=""
 # Installed BEFORE the burners exist and single-quoted, so $busy and $d expand
 # when the trap FIRES and every exit path (success, exit 2/3/4, a failed step, a
@@ -2006,7 +2017,7 @@ printf 'admission-flake burners at start: %s\n' "$busy"
 ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
 # Liveness, not just cleanup: survivors=0 at the end proves the burners were
 # reaped, never that they were running. A failed fork or a killed burner would
-# otherwise let the 35 legs run on an idle host and still green.
+# otherwise let the legs run on an idle host and still green.
 alive=0
 for p in $busy; do
   if kill -0 "$p" 2>/dev/null; then alive=$((alive+1)); fi
@@ -2019,26 +2030,57 @@ fi
 git archive "$base" | tar -x -C "$d"
 ln -s "$root/node_modules" "$d/node_modules"
 cd "$d"
+# Amendment 5 X2: every cwd that runs vitest patches the RPC timeout itself.
+# This archive leg's cwd; the lane-root leg below patches again in $root.
 node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED at the archived base\n'; exit 2; }
 before_runs=15
 before_failures=0
+before_unclassified=0
 i=0
 while [ "$i" -lt "$before_runs" ]; do
   i=$((i+1))
+  # Amendment 6 Y2: the report path is cleared first, so a leg that writes no
+  # report can never be judged on a previous run's file.
+  rm -f "$prep/admission-flake-before.$i.json"
+  # Amendment 5 X1 probe target: force a REAL time-out of the named case just
+  # below, so the classifier's refusal is recorded, not asserted.
   set +e
   npx vitest run --reporter=json --outputFile="$prep/admission-flake-before.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-before.$i.log" 2>&1
   code=$?
   set -e
-  node -e "$guard" "$prep/admission-flake-before.$i.json" "$case_name" executed || { printf 'admission-flake before %d/%d: the named case did not execute\n' "$i" "$before_runs"; exit 3; }
-  if [ "$code" -ne 0 ]; then before_failures=$((before_failures+1)); else printf 'admission-flake before %d/%d: the pre-change case PASSED (report-only leg)\n' "$i" "$before_runs"; fi
-  printf 'admission-flake before %d/%d exit=%d failures=%d\n' "$i" "$before_runs" "$code" "$before_failures"
+  verdict=$(node --input-type=module -e "$redgate" "$prep/admission-flake-before.$i.json" "$case_name")
+  case "$verdict" in
+    behavioral-red) before_failures=$((before_failures+1));;
+    passed) printf 'admission-flake before %d/%d: the pre-change case PASSED (report-only leg)\n' "$i" "$before_runs";;
+    *) before_unclassified=$((before_unclassified+1));;
+  esac
+  printf 'admission-flake before %d/%d exit=%d classification=%s behavioural_red=%d unclassified=%d\n' "$i" "$before_runs" "$code" "$verdict" "$before_failures" "$before_unclassified"
 done
+# Amendment 5 X1 demonstration: the same case, deliberately timed out with
+# --testTimeout=1. The shipped classifier must refuse it (no assertion marker),
+# so a time-out is recorded as NOT RED rather than inflating the flake rate.
+printf 'admission-flake X1 probe command: npx vitest run --reporter=json --outputFile=%s test/verification-scheduler.test.ts -t "%s" --testTimeout=1\n' "$prep/admission-flake-timeout-probe.json" "$case_name"
+rm -f "$prep/admission-flake-timeout-probe.json"
+set +e
+npx vitest run --reporter=json --outputFile="$prep/admission-flake-timeout-probe.json" test/verification-scheduler.test.ts -t "$case_name" --testTimeout=1 > "$prep/admission-flake-timeout-probe.log" 2>&1
+timeout_code=$?
+set -e
+timeout_verdict=$(node --input-type=module -e "$redgate" "$prep/admission-flake-timeout-probe.json" "$case_name")
+printf 'admission-flake X1 probe: vitest exit=%d classification=%s\n' "$timeout_code" "$timeout_verdict"
+if [ "$timeout_verdict" = 'behavioral-red' ] || [ "$timeout_verdict" = 'passed' ]; then
+  printf 'X1 PROBE BROKEN: a timed-out named case classified as %s\n' "$timeout_verdict"
+  exit 2
+fi
 cd "$root"
+# Amendment 5 X2: the lane-root legs patch this cwd's escape from the stock
+# vitest 3.2.7 60 s worker RPC timer, exactly as the archive leg does.
+node tools/patch-vitest-rpc-timeout.mjs || { printf 'PATCH TOOL FAILED in the lane root\n'; exit 2; }
 after_runs=20
 after_failures=0
 i=0
 while [ "$i" -lt "$after_runs" ]; do
   i=$((i+1))
+  rm -f "$prep/admission-flake-after.$i.json"
   set +e
   npx vitest run --reporter=json --outputFile="$prep/admission-flake-after.$i.json" test/verification-scheduler.test.ts -t "$case_name" > "$prep/admission-flake-after.$i.log" 2>&1
   code=$?
@@ -2048,6 +2090,7 @@ while [ "$i" -lt "$after_runs" ]; do
   printf 'admission-flake after %d/%d exit=%d failures=%d\n' "$i" "$after_runs" "$code" "$after_failures"
 done
 printf 'admission-flake negative control command: npx vitest run --reporter=json --outputFile=%s test/verification-scheduler.test.ts -t "%s"\n' "$prep/admission-flake-negative.json" "$renamed"
+rm -f "$prep/admission-flake-negative.json"
 set +e
 npx vitest run --reporter=json --outputFile="$prep/admission-flake-negative.json" test/verification-scheduler.test.ts -t "$renamed" > "$prep/admission-flake-negative.log" 2>&1
 negative_code=$?
@@ -2057,6 +2100,11 @@ node -e "$guard" "$prep/admission-flake-negative.json" "$renamed" passed > "$pre
 gate_code=$?
 set -e
 printf 'admission-flake negative control: vitest exit=%d, name gate exit=%d\n' "$negative_code" "$gate_code"
+if [ "$negative_code" -ne 0 ]; then
+  printf 'NAMED-CASE CONTROL ERROR: the producer of the no-match report exited %d, so its report cannot be trusted\n' "$negative_code"
+  tail -25 "$prep/admission-flake-negative.log"
+  exit 2
+fi
 if [ "$gate_code" -eq 0 ]; then
   printf 'NAMED-CASE GUARD BROKEN: a filter that matched no case was accepted\n'
   cat "$prep/admission-flake-negative.gate.log"
@@ -2071,6 +2119,7 @@ fi
 # the no-match rejection. The gate exits 1 there (report unreadable) and its
 # stderr is kept, and the control above accepts only exit 3, so a missing report
 # fails the scope instead of printing its success line.
+rm -f "$prep/admission-flake-absent-report.json"
 set +e
 node -e "$guard" "$prep/admission-flake-absent-report.json" "$renamed" passed > "$prep/admission-flake-absent-report.log" 2>&1
 absent_code=$?
@@ -2098,7 +2147,7 @@ for p in $busy; do
 done
 printf 'admission-flake burners at end (survivors=%s):\n' "$survivors"
 ps -o pid=,command= -p "$(echo $busy | tr ' ' ',')" || true
-printf 'admission-flake repeat base=%s candidate=%s before=%d/%d after=%d/%d burners=12 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$after_failures" "$after_runs" "$survivors"
+printf 'admission-flake repeat base=%s candidate=%s before=%d/%d unclassified=%d after=%d/%d burners=12 survivors=%s\n' "$base" "$(git rev-parse HEAD)" "$before_failures" "$before_runs" "$before_unclassified" "$after_failures" "$after_runs" "$survivors"
 [ "$survivors" -eq 0 ]
 [ "$after_failures" -eq 0 ]
 '''
