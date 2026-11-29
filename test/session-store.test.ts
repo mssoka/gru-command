@@ -483,12 +483,9 @@ describe('SessionStore', () => {
     const liveRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${livePid}`);
     const liveDeferredStaging = join(store.sessionsDir, `store-shutdown-deferred.json.tmp-${livePid}`);
     const deadRecordStaging = join(store.sessionsDir, `store-shutdown-checkpoint.json.tmp-${deadPid}`);
-    writeFileSync(liveRecordStaging, '{"in_flight":true}
-', 'utf-8');
-    writeFileSync(liveDeferredStaging, '{"in_flight":true}
-', 'utf-8');
-    writeFileSync(deadRecordStaging, '{"stale":true}
-', 'utf-8');
+    writeFileSync(liveRecordStaging, '{"in_flight":true}\n', 'utf-8');
+    writeFileSync(liveDeferredStaging, '{"in_flight":true}\n', 'utf-8');
+    writeFileSync(deadRecordStaging, '{"stale":true}\n', 'utf-8');
     const probe = vi.spyOn(process, 'kill').mockImplementation((pid) => {
       if (pid === livePid) return true;
       throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
