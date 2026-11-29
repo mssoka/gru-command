@@ -15,6 +15,8 @@ import type { LessonCapturePort } from '../lessons/capture.js';
 import type { RetainedJobCreationInspection, WorktreeLane, WorktreePort, WorktreeSweepResult } from './worktree-port.js';
 import { RetainedCreationFailedError, RetainedCreationRefusalError, redactCreationTokens, type RetainedReceiptExpectation } from '../worktrees/creation-intent.js';
 import { recordFollowUpDelivery } from './fix-directive.js';
+import { renderFreshRevisionNote } from './work-revision.js';
+import { CorrectionRefusedError, type DispatchCorrection } from '../review-inputs/amendments.js';
 import { isPromptTurnVerdict, promptVerdictFromHealth } from '../runtime/prompt-verdict.js';
 import type { PromptTurnVerdict } from '../runtime/types.js';
 import { settleRetries, RetrySettlementUnavailableError, type PacingGate, type PacingLease, type RetrySettlement } from '../runtime/pacing.js';
@@ -358,6 +360,13 @@ export function renderMinionBriefing(input: {
   ].join('\n');
 }
 
+/** The briefing text of a dispatch's first prompt and the work revision it
+ * carries. */
+interface FirstTurnContract {
+  readonly briefing: string;
+  readonly workRevision: number;
+}
+
 export class DispatchService {
   private readonly opts: DispatchServiceOptions;
   private readonly log: Log;
@@ -399,7 +408,7 @@ export class DispatchService {
     if (refusalReason !== undefined) {
       // Refused at job scope; nothing else is read.
     } else if (handoff === null || handoffRepoPath === null) refusalReason = `job "${job.id}" has no unique original job.handoff with its repository path`;
-    else if (this.opts.ledger.listJobAmendments(input.jobId).length > 0) refusalReason = `job "${job.id}" has an amended contract outside initial-dispatch continuation`;
+    else if (this.opts.ledger.amendedAfterDispatch(input.jobId)) refusalReason = `job "${job.id}" has an amended contract outside initial-dispatch continuation`;
     else if (this.opts.worktrees.inspectRetainedJobCreation === undefined || this.opts.worktrees.createRetainedJobWorktree === undefined) {
       refusalReason = 'retained-creation inspection and strict manager continuation are not wired';
     } else {
@@ -649,6 +658,11 @@ export class DispatchService {
      * (GH-505): recorded on the job as `briefing.review-dispatched` after
      * `addJob`, so the ledger proves the minion received the reviewed text. */
     briefingReview?: BriefingReviewProvenance;
+    /** #640: one material correction that travels with this dispatch (the
+     * fix for a pushed-back briefing review). Committed with the job as its
+     * amendment #1, so the first prompt carries it and the dispatch delivery
+     * proves that revision. Ordinary implementation dispatches only. */
+    correction?: DispatchCorrection;
   }): Promise<DispatchOutcome> {
     if (input.jobId.trim() === '' || input.title.trim() === '' || input.briefing.trim() === '') {
       throw new Error('dispatch requires a non-empty job id, title, and briefing');
@@ -657,6 +671,23 @@ export class DispatchService {
     // the narrower new-artifact storage precondition, both before effects.
     requireSafeRecordId(input.jobId, 'job id');
     requireArtifactJobId(input.jobId);
+    // #640: a correction rides only an ordinary implementation dispatch, and
+    // only when the job could accept it. Refused before any effect.
+    if (input.correction !== undefined) {
+      const lane = input.deliverable !== undefined && input.deliverable !== 'pr' ? `deliverable "${input.deliverable}"`
+        : input.readOnly === true ? 'a read-only lane'
+          : input.parentJobId !== undefined ? 'a child lane'
+            : input.preBootstrapPatch !== undefined ? 'a pre-bootstrap patch lane (its package pins the uncorrected contract)'
+              : input.creationContinuation !== undefined ? 'a creation continuation (it reuses the recorded contract)'
+                : null;
+      if (lane !== null) {
+        throw new CorrectionRefusedError(
+          'correction_unsupported_lane',
+          `job "${input.jobId}": a dispatch correction travels only with an ordinary implementation dispatch, not ${lane}`,
+        );
+      }
+      this.opts.ledger.assertDispatchCorrection(input.briefing, input.correction);
+    }
     const isReportKind = input.deliverable !== undefined && input.deliverable !== 'pr';
     if (isReportKind) {
       if (input.targetRef !== undefined && input.targetRef.trim() === '') {
@@ -790,6 +821,7 @@ export class DispatchService {
       ...(targetRef !== undefined ? { targetRef } : {}),
       ...(recordedTargetSha !== undefined ? { targetSha: recordedTargetSha } : {}),
       ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
+      ...(input.correction !== undefined ? { correction: input.correction } : {}),
     });
 
     if (input.briefingReview !== undefined) {
@@ -1125,6 +1157,15 @@ export class DispatchService {
       const lessons = reviewRole === 'blind'
         ? []
         : this.opts.lessons?.referencesFor(`${input.title}\n${input.briefing}`) ?? [];
+      // The contract this first prompt carries, and so the work revision its
+      // delivery proves. Read once, here: nothing awaits before the prompt is
+      // sent, and an amendment accepted while the turn runs stays pending.
+      let firstTurn: FirstTurnContract;
+      try {
+        firstTurn = this.firstTurnContract(job.id, input.briefing);
+      } catch (error) {
+        return await abandonBeforePrompt(error, true);
+      }
       // A failure that settles while the service is stopping leaves the sent
       // prompt's outcome unknown, whichever branch settles it.
       const unlessStopping = (result: { readonly ok: false; readonly error: string }) =>
@@ -1256,16 +1297,17 @@ export class DispatchService {
             evidence.error ?? 'runtime settled the briefing turn with an in-band error',
           ));
         }
-        // The initial briefing carries the original contract only — revision
-        // 0. A material amendment accepted while this turn ran stays pending
-        // until a continuation carrying it delivers (owner rule 2).
+        // The delivery proves the revision its own prompt carried: 0, or the
+        // revision of a dispatch-carried correction (#640). A material
+        // amendment accepted while this turn ran stays pending until a
+        // continuation carrying it delivers (owner rule 2).
         const continuationIdentity = input.creationContinuation?.timeline.identity;
         const delivery = recordFollowUpDelivery({ ledger: this.opts.ledger,
           worktrees: this.opts.worktrees, jobId: job.id, agentId: handle.id, source: 'dispatch',
           ...(continuationIdentity === undefined ? {} : {
             creationContinuation: { requestId: continuationIdentity.requestId, generation: continuationIdentity.generation },
           }),
-          ...(handoffPhaseId !== null ? { phaseId: handoffPhaseId } : {}), workRevision: 0 });
+          ...(handoffPhaseId !== null ? { phaseId: handoffPhaseId } : {}), workRevision: firstTurn.workRevision });
         // The job.delivered receipt is the delivery; its continuation state
         // is a best-effort mirror that never keeps the job from settling.
         if (continuationIdentity !== undefined) {
@@ -1302,7 +1344,7 @@ export class DispatchService {
         branch: worktree.branch ?? `gru/${job.id}`,
         worktreePath: worktree.path,
         sha: worktree.sha,
-        briefing: input.briefing,
+        briefing: firstTurn.briefing,
         ...(input.deliverable !== undefined ? { deliverable: input.deliverable } : {}),
         reviewRole,
         ...(input.readOnly === true ? { readOnly: true } : {}),
@@ -1391,6 +1433,22 @@ export class DispatchService {
       if (preBootstrapPatch !== null) throw new PreBootstrapPatchError('dispatch_failed', redactCreationTokens(failureDetail), { cause: error });
       throw error;
     }
+  }
+
+  /** What a dispatch's first prompt gives the minion, read from the ledger
+   * so every path that sends it (a creation continuation after a restart
+   * included) says the same. A job whose dispatch carried a correction
+   * (#640) gets its effective contract and the revision note, as a fresh
+   * session does; every other job gets the briefing as dispatched, which is
+   * revision 0. */
+  private firstTurnContract(jobId: string, briefing: string): FirstTurnContract {
+    if (this.opts.ledger.dispatchCarriedAmendmentIds(jobId).size === 0) return { briefing, workRevision: 0 };
+    const contract = this.opts.ledger.effectiveContract(jobId)?.text ?? null;
+    if (contract === null) {
+      throw new Error(`job "${jobId}" carries a dispatch correction but has no effective contract — refusing to prompt its minion without it`);
+    }
+    const revision = this.opts.ledger.workRevisionState(jobId).required;
+    return { briefing: `${contract}\n\n${renderFreshRevisionNote(revision)}`, workRevision: revision };
   }
 
   /** The disk floor's wait for one job lane (#427 PR 3), with the queue

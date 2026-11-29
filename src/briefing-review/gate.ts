@@ -1,6 +1,7 @@
 import type { ArmedReview, BriefingReviewRefusalReason, PushbackEvent } from './events.js';
 import {
   BriefingReviewError,
+  BRIEFING_REVIEW_CAP_ROUTE,
   BRIEFING_REVIEW_ROUND_CAP,
   briefingSha256Of,
   invalidRequest,
@@ -117,7 +118,7 @@ function chainTail(chain: readonly BriefingReviewChainReview[]): BriefingReviewC
   return chain[chain.length - 1];
 }
 
-/** The cap routes to push-back + dispatch + one material amendment, never to a
+/** The cap routes to push-back + dispatch with one correction, never to a
  * re-commission the service will refuse. It names the chain tail so a caller
  * never pushes back an older or READY review. */
 function capRouting(chain: readonly BriefingReviewChainReview[]): string {
@@ -125,12 +126,7 @@ function capRouting(chain: readonly BriefingReviewChainReview[]): string {
   const label = tail === undefined
     ? 'the last reviewed text'
     : `round ${String(tail.round)} (review ${tail.reviewId}, briefing sha256 ${tail.briefingSha256})`;
-  return (
-    `this heist is at the briefing-review round cap; the last reviewed text is ${label}: ` +
-    'record a push-back with POST /api/briefing-review/pushback on that text, dispatch that exact text without a briefing_review block, ' +
-    'then immediately append one material corrective amendment with POST /api/dispatch/amendment ' +
-    "(its approval.reference names owner ruling journal j-1200) that fixes that round's blocking findings"
-  );
+  return `this heist is at the briefing-review round cap; the last reviewed text is ${label}: ${BRIEFING_REVIEW_CAP_ROUTE}`;
 }
 
 function refused(

@@ -45,16 +45,17 @@ import {
   type RoundVerdict,
 } from './states.js';
 import {
-  AMENDMENT_CONTRACT_MAX_BYTES,
   AMENDMENT_MAX_IDEMPOTENCY_KEY_CHARS,
   amendmentBodySha256,
   amendmentRequestSha256,
+  composeAmendment,
+  CorrectionRefusedError,
   deliveredWorkRevision,
   isAmendmentEffect,
   renderEffectiveContract,
   requiredWorkRevision,
-  validateAmendmentDraft,
   type AmendmentEffect,
+  type DispatchCorrection,
   type EffectiveContract,
   type JobAmendmentApproval,
   type JobAmendmentRecord,
@@ -138,9 +139,12 @@ import {
   isSafePipelineRecordId,
   parseExclusiveScopes,
   parsePipelineClaim,
+  parsePipelineCorrection,
   parsePipelinePrerequisites,
   pipelineOrder,
   PIPELINE_PRIORITY_DEFAULT,
+  samePipelineCorrection,
+  summarizePipelineCorrection,
   validateExclusiveScopes,
   validatePipelinePrerequisites,
   validatePipelinePriority,
@@ -2131,7 +2135,7 @@ export class LedgerApi {
         const jobRefusal = creationContinuationJobRefusal(job);
         if (jobRefusal !== null) return jobRefusal;
         if (!briefingMatches) return `job "${input.jobId}" has no unchanged original briefing`;
-        if (this.listJobAmendments(input.jobId).length > 0) return `job "${input.jobId}" has an amended contract outside initial-dispatch continuation`;
+        if (this.amendedAfterDispatch(input.jobId)) return `job "${input.jobId}" has an amended contract outside initial-dispatch continuation`;
         if (handoff === null || handoff.seq !== input.handoffSeq || input.handoffRepoPath === null || handoffPayload?.['repoPath'] !== input.handoffRepoPath) {
           return `job "${input.jobId}" has no unique matching original handoff`;
         }
@@ -2468,6 +2472,10 @@ export class LedgerApi {
      * the parent must exist, share the repo, and itself be top-level;
      * every refusal is a JobParentError. */
     parentJobId?: string | null;
+    /** A dispatch correction (#640): committed as the job's amendment #1 in
+     * the same transaction, so a job created by a corrected dispatch never
+     * exists without it. A refused correction creates no job. */
+    correction?: DispatchCorrection;
   }): JobRecord {
     if (input.id === '' || input.repo === '' || input.title === '') {
       throw new Error('job id, repo, and title must be non-empty');
@@ -2620,6 +2628,10 @@ export class LedgerApi {
           ...(parentJobId !== null ? { parent_job_id: parentJobId } : {}),
         },
       });
+      if (input.correction !== undefined) {
+        const amendment = this.composeDispatchCorrection(input.id, input.briefing ?? null, input.correction, ts);
+        this.insertAcceptedAmendment(amendment, [amendment], true);
+      }
       return this.getJob(input.id) as JobRecord;
     });
   }
@@ -3188,100 +3200,135 @@ export class LedgerApi {
           { currentContractSha256: current.contractSha256, currentVersion: current.version },
         );
       }
-      const draftError = validateAmendmentDraft({
+      const composed = composeAmendment(briefing, existing, {
+        id: randomUUID(),
+        jobId: input.jobId,
         body: input.body,
         supersedes,
         approval: input.approval,
-        existingAmendmentIds: existing.map((amendment) => amendment.id),
-      });
-      if (draftError !== null) {
-        return this.rejectAmendment(input.jobId, 'invalid', draftError, input);
-      }
-      // An original:<anchor> supersession is a claim about the briefing: the
-      // anchor must actually occur there, or the recorded provenance is false.
-      const missingAnchor = supersedes.find(
-        (entry) => entry.startsWith('original:') && !briefing.includes(entry.slice('original:'.length)),
-      );
-      if (missingAnchor !== undefined) {
-        return this.rejectAmendment(
-          input.jobId,
-          'invalid',
-          `supersedes anchor "${missingAnchor.slice('original:'.length)}" does not occur in the original briefing`,
-          input,
-        );
-      }
-      const createdAt = nowIso();
-      const provisional: JobAmendmentRecord = {
-        id: randomUUID(),
-        jobId: input.jobId,
-        version: existing.length + 1,
-        body: input.body,
-        bodySha256: amendmentBodySha256(input.body),
-        supersedes: [...supersedes],
-        approval: { by: input.approval.by, reference: input.approval.reference },
         effect: input.effect,
-        previousContractSha256: current.contractSha256,
-        contractSha256: '',
         requestSha256: requestSha,
         idempotencyKey,
-        createdAt,
-      };
-      const rendered = renderEffectiveContract(briefing, [...existing, provisional]);
-      const contractSha256 = rendered.contractSha256;
-      if (Buffer.byteLength(rendered.text ?? '', 'utf8') > AMENDMENT_CONTRACT_MAX_BYTES) {
-        return this.rejectAmendment(
-          input.jobId,
-          'invalid',
-          `the rendered effective contract would exceed ${AMENDMENT_CONTRACT_MAX_BYTES} UTF-8 bytes`,
-          input,
-        );
-      }
-      const amendment: JobAmendmentRecord = { ...provisional, contractSha256 };
-      this.db
-        .prepare(
-          `INSERT INTO job_amendments (
-             id, job_id, version, body, body_sha256, supersedes,
-             approval_by, approval_reference, previous_contract_sha256,
-             contract_sha256, request_sha256, idempotency_key, created_at, effect
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          amendment.id,
-          amendment.jobId,
-          amendment.version,
-          amendment.body,
-          amendment.bodySha256,
-          JSON.stringify(amendment.supersedes),
-          amendment.approval.by,
-          amendment.approval.reference,
-          amendment.previousContractSha256,
-          amendment.contractSha256,
-          amendment.requestSha256,
-          amendment.idempotencyKey,
-          amendment.createdAt,
-          amendment.effect,
-        );
-      const revision = requiredWorkRevision([...existing, amendment]);
-      this.appendEvent({
-        kind: 'job.amendment-accepted',
-        jobId: input.jobId,
-        payload: {
-          amendment_id: amendment.id,
-          version: amendment.version,
-          body_sha256: amendment.bodySha256,
-          body_bytes: Buffer.byteLength(amendment.body, 'utf8'),
-          previous_contract_sha256: amendment.previousContractSha256,
-          contract_sha256: amendment.contractSha256,
-          supersedes: amendment.supersedes,
-          approval_by: amendment.approval.by,
-          approval_reference: amendment.approval.reference,
-          idempotency_key: amendment.idempotencyKey,
-          effect: amendment.effect,
-          required_work_revision: revision,
-        },
+        createdAt: nowIso(),
       });
-      return { status: 'accepted' as const, amendment, contract: rendered, idempotent: false };
+      if (!composed.ok) {
+        return this.rejectAmendment(input.jobId, 'invalid', composed.reason, input);
+      }
+      this.insertAcceptedAmendment(composed.amendment, [...existing, composed.amendment]);
+      return { status: 'accepted' as const, amendment: composed.amendment, contract: composed.contract, idempotent: false };
     });
+  }
+
+  /** Append one composed amendment and its acceptance audit, inside the
+   * caller's transaction. `carriedByDispatch` marks the correction committed
+   * with its job (#640). */
+  private insertAcceptedAmendment(
+    amendment: JobAmendmentRecord,
+    contractAmendments: readonly JobAmendmentRecord[],
+    carriedByDispatch = false,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO job_amendments (
+           id, job_id, version, body, body_sha256, supersedes,
+           approval_by, approval_reference, previous_contract_sha256,
+           contract_sha256, request_sha256, idempotency_key, created_at, effect
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        amendment.id,
+        amendment.jobId,
+        amendment.version,
+        amendment.body,
+        amendment.bodySha256,
+        JSON.stringify(amendment.supersedes),
+        amendment.approval.by,
+        amendment.approval.reference,
+        amendment.previousContractSha256,
+        amendment.contractSha256,
+        amendment.requestSha256,
+        amendment.idempotencyKey,
+        amendment.createdAt,
+        amendment.effect,
+      );
+    this.appendEvent({
+      kind: 'job.amendment-accepted',
+      jobId: amendment.jobId,
+      payload: {
+        amendment_id: amendment.id,
+        version: amendment.version,
+        body_sha256: amendment.bodySha256,
+        body_bytes: Buffer.byteLength(amendment.body, 'utf8'),
+        previous_contract_sha256: amendment.previousContractSha256,
+        contract_sha256: amendment.contractSha256,
+        supersedes: amendment.supersedes,
+        approval_by: amendment.approval.by,
+        approval_reference: amendment.approval.reference,
+        idempotency_key: amendment.idempotencyKey,
+        effect: amendment.effect,
+        required_work_revision: requiredWorkRevision(contractAmendments),
+        ...(carriedByDispatch ? { carried_by_dispatch: true } : {}),
+      },
+    });
+  }
+
+  /** A dispatch correction as the amendment #1 it would become (#640): the
+   * rules of `addJobAmendment` against this briefing. Throws the named
+   * refusal; records nothing. */
+  private composeDispatchCorrection(
+    jobId: string,
+    briefing: string | null,
+    correction: DispatchCorrection,
+    createdAt: string,
+  ): JobAmendmentRecord {
+    if (briefing === null || briefing.trim() === '') {
+      throw new CorrectionRefusedError('correction_invalid', 'correction refused: there is no recorded briefing to amend');
+    }
+    const supersedes = correction.supersedes ?? [];
+    const composed = composeAmendment(briefing, [], {
+      id: randomUUID(),
+      jobId,
+      body: correction.body,
+      supersedes,
+      approval: correction.approval,
+      effect: 'material',
+      requestSha256: amendmentRequestSha256({
+        body: correction.body,
+        supersedes,
+        approval: correction.approval,
+        expectedContractSha256: renderEffectiveContract(briefing, []).contractSha256,
+        effect: 'material',
+      }),
+      idempotencyKey: null,
+      createdAt,
+    });
+    if (!composed.ok) throw new CorrectionRefusedError('correction_invalid', `correction refused: ${composed.reason}`);
+    return composed.amendment;
+  }
+
+  /** Refuse, by name, a correction a job with this briefing could not accept
+   * — before any effect of the dispatch that would carry it. */
+  assertDispatchCorrection(briefing: string, correction: DispatchCorrection): void {
+    this.composeDispatchCorrection('dispatch-correction-check', briefing, correction, nowIso());
+  }
+
+  /** The amendments a job's dispatch carried (#640): committed in the job's
+   * creating transaction, so its first prompt holds them. */
+  dispatchCarriedAmendmentIds(jobId: string): ReadonlySet<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT json_extract(payload, '$.amendment_id') AS id FROM events
+          WHERE job_id = ? AND kind = 'job.amendment-accepted' AND json_extract(payload, '$.carried_by_dispatch') = 1`,
+      )
+      .all(jobId) as Row[];
+    return new Set(rows.map((row) => str(row.id)));
+  }
+
+  /** Whether the contract changed after the job's dispatch: an amendment
+   * its dispatch did not carry. */
+  amendedAfterDispatch(jobId: string): boolean {
+    const carried = this.dispatchCarriedAmendmentIds(jobId);
+    return this.listJobAmendments(jobId).some((amendment) => !carried.has(amendment.id));
   }
 
   private rejectAmendment(
@@ -12813,6 +12860,59 @@ export class LedgerApi {
     });
   }
 
+  /** Attach the dispatch correction an entry's admission will carry (#640):
+   * set once, only while the entry is waiting or ready, and only when the
+   * job it becomes could accept it, so admission can never refuse it. The
+   * accepted briefing is not edited. An identical replay changes nothing. */
+  attachPipelineCorrection(input: { id: string; correction: DispatchCorrection; by?: string | null }): PipelineEntryRecord {
+    return this.transaction(() => {
+      const row = this.getPipelineEntry(input.id);
+      if (row === null) throw new RecordNotFound(`pipeline entry "${input.id}" not found`);
+      const replay = row.correction !== null && samePipelineCorrection(row.correction, input.correction);
+      if (row.state !== 'waiting' && row.state !== 'ready') {
+        throw new CorrectionRefusedError(
+          'pipeline_correction_too_late',
+          `pipeline entry "${input.id}" is ${row.state} — a correction can be attached only while it is waiting or ready; ` +
+            'after admission use POST /api/dispatch/amendment' +
+            (replay && (row.state === 'admitting' || row.state === 'admitted')
+              ? ' (this exact correction is already attached and travels with the dispatch: do not append it again)'
+              : ''),
+        );
+      }
+      if (row.correction !== null) {
+        if (replay) return row;
+        throw new CorrectionRefusedError(
+          'pipeline_correction_conflict',
+          `pipeline entry "${input.id}" already carries a different correction — a correction is set once`,
+        );
+      }
+      this.assertDispatchCorrection(row.briefing, input.correction);
+      const ts = nowIso();
+      const stored = {
+        body: input.correction.body,
+        supersedes: [...(input.correction.supersedes ?? [])],
+        approval: { by: input.correction.approval.by, reference: input.correction.approval.reference },
+        attached_at: ts,
+      };
+      this.db
+        .prepare('UPDATE pipeline_entries SET correction = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(stored), ts, input.id);
+      this.appendEvent({
+        kind: 'pipeline.correction-attached',
+        payload: {
+          entry_id: input.id,
+          body_sha256: amendmentBodySha256(stored.body),
+          body_bytes: Buffer.byteLength(stored.body, 'utf8'),
+          supersedes: stored.supersedes,
+          approval_by: stored.approval.by,
+          approval_reference: stored.approval.reference,
+          by: input.by ?? null,
+        },
+      });
+      return this.getPipelineEntry(input.id) as PipelineEntryRecord;
+    });
+  }
+
   /** Explicit owner hold: the entry stays waiting with the reason; no
    * reclaim path bypasses it (only `clearPipelineHold` leaves it, and
    * that is a deliberate supported mutation, never an inferred ACK). */
@@ -12924,6 +13024,7 @@ export class LedgerApi {
           enqueueSeq: entry.enqueueSeq,
           state: evaluation.state,
           reason: evaluation.reason,
+          correction: entry.correction === null ? null : summarizePipelineCorrection(entry.correction),
           queuedAt: entry.queuedAt,
         };
       })
@@ -12978,6 +13079,7 @@ export class LedgerApi {
       failureReason: nstr(row.failure_reason),
       failureCount: Number(row.failure_count),
       deferReason: nstr(row.defer_reason),
+      correction: parsePipelineCorrection(nstr(row.correction)),
       reconcileNote: nstr(row.reconcile_note),
       queuedAt: str(row.queued_at),
       claimedAt: nstr(row.claimed_at),

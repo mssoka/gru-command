@@ -312,13 +312,41 @@ Authorization: Bearer <pairing token>
 - `administrative` — a clarification, typo or bookkeeping update. It asks
   the lane for nothing.
 
-**Round-cap corrective amendment (owner ruling journal j-1200).** When a
+**A dispatch may carry its correction (owner ruling 2026-11-29, #640).**
+`POST /api/dispatch` takes an optional
+`correction: { "body", "supersedes"?, "approval": { "by", "reference" } }`, and a
+pipeline entry takes the same through
+`POST /api/pipeline/entries/<id>/correction` before it is admitted
+([PIPELINE.md](./PIPELINE.md#correction)). It is an ordinary `material`
+amendment under every rule below, except that it is written before there is a
+contract to read, so it names no `expected_contract_sha256` and no
+`idempotency_key`. It is the job's amendment #1, with the same row, approval
+fields and contract hash chain an amendment request writes, committed in the
+transaction that creates the job: a job created by a corrected dispatch never
+exists without it, and a refused correction creates no job
+(`400 correction_invalid`). Only an ordinary implementation dispatch takes one
+(`400 correction_unsupported_lane` for a `review`, `investigation` or `artifact`
+deliverable, a read-only lane, a child lane or a pre-bootstrap patch lane). Its
+`job.amendment-accepted` event adds `carried_by_dispatch: true`. It owes no
+continuation, so unlike a later material amendment that event triggers nothing in
+Silas.
+
+The minion's first prompt then carries the job's effective contract (what the
+contract read above returns) and the `CONTRACT REVISION` note, as a fresh
+session's does, and the dispatch delivery records that revision (§4). A
+same-job creation continuation reads the same stored contract, so it sends the
+same text; an amendment accepted after the dispatch still refuses one. An
+amendment accepted after the first prompt was sent behaves like any other.
+
+**Round-cap corrective amendment (owner ruling journal j-1200; #640).** When a
 heist reaches the briefing-review round cap (three trailing CHANGES-NEEDED
-rounds), Gru records a push-back on the last reviewed text, dispatches that
-exact text without the `briefing_review` block, and appends one
-`effect: "material"` amendment through
-`POST /api/dispatch/amendment` that fixes that round's blocking findings. That
-amendment's `approval.reference` cites owner ruling journal j-1200. A round cap
+rounds), Gru records a push-back on the last reviewed text and dispatches that
+exact text without the `briefing_review` block and WITH one correction that
+fixes that round's blocking findings: the dispatch's `correction`, or, for a
+pipeline entry, held or not, a correction attached before the push-back is
+recorded. Only when the entry was already admitted does Gru append it afterwards as one
+`effect: "material"` amendment through `POST /api/dispatch/amendment`. Either
+way its `approval.reference` cites owner ruling journal j-1200. A round cap
 never escalates to the owner, except for a finding whose content says the
 owner's requested outcome cannot be met as stated: that finding cannot be
 repaired by an amendment without changing the owner's scope, so it takes the
@@ -372,11 +400,16 @@ accepted during review becomes: supersede the review → confirm it stopped → 
 latest revision → verify → fresh review. The service enforces it centrally.
 
 - **Work revision.** The *required* revision is the highest material amendment version.
-  Every continuation request records the required revision it was composed with: the
-  directive intent (`work_revision`, echoed on the 202 and the readback), the re-brief
-  marker, and the dispatch turn (always 0). The `job.delivered` that settles the request
-  carries `work_revision`. That delivery is the revision's acknowledgement. The prompt also
-  names the revision, but a text echo alone never counts.
+  **A delivery counts for a revision only when its turn was given that revision's text**
+  (owner rule 2, 2026-10-08, as adjusted by the 2026-11-29 ruling on #640). Every request
+  records the revision it was composed with: the directive intent (`work_revision`, echoed
+  on the 202 and the readback), the re-brief marker, and the dispatch turn. The dispatch
+  turn's is 0, the original contract only, unless the dispatch carried a correction (§3):
+  then its first prompt holds the effective contract, so it is the revision that prompt
+  carried, captured when the prompt was composed and never re-read at delivery. An
+  amendment accepted while that turn ran stays pending. The `job.delivered` that settles
+  the request carries `work_revision`. That delivery is the revision's acknowledgement.
+  The prompt also names the revision, but a text echo alone never counts.
 - **One continuation.** While delivered < required, the next directive or re-brief carries
   every pending material amendment's canonical text once, in version order. Each request
   is stamped with its revision. A fresh minion (re-brief, or the resume fallback) is briefed
@@ -397,7 +430,9 @@ latest revision → verify → fresh review. The service enforces it centrally.
   boundaries.
 - **Corrective deliveries are verified before review (owner decision 2026-10-09, option A).**
   The first delivery that carries a new work revision owes a passing scheduler verification
-  (`verification.completed` with `ok: true`) on its exact delivered head. Any scope the lane
+  (`verification.completed` with `ok: true`) on its exact delivered head. A dispatch that
+  carried a correction is such a delivery; a passing run its own turn made on that head already
+  counts, because it follows the correction. Any scope the lane
   declares counts. Until that pass exists, the lane stays busy: the blocker carries
   `verification_required_head`, and the digest offers `verificationsOwed` instead of a
   review row. A repair after a failed run owes its own pass. Once a review round has
