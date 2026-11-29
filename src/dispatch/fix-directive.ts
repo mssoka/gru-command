@@ -1,4 +1,5 @@
 import { capturePortLaneHandoff } from '../worktrees/handoff.js';
+import { reviewJobScopesBlock } from '../verify/job-scopes.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
@@ -70,7 +71,7 @@ export interface DirectiveRoutingDeps {
   readonly registry: DirectiveRegistry;
   readonly ledger: Pick<
     LedgerApi,
-    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getJobWithBriefing' | 'getAgent' | 'latestJobEvent'
+    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getJobWithBriefing' | 'getAgent' | 'latestJobEvent' | 'jobVerifyScopesView'
   >;
   readonly worktrees: WorktreePort;
   /** Book of Lessons injection: pointer lines only, never chapter bodies. */
@@ -177,7 +178,7 @@ function admittedBlind(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string)
  * a record that cannot be re-delivered refuses by name; any other fault (a
  * git failure among them) propagates, so its request stays for
  * reconciliation. */
-export function freshReviewInput(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string, lanePath: string): readonly string[] {
+export function freshReviewInput(ledger: Pick<LedgerApi, 'latestJobEvent' | 'getJob' | 'jobVerifyScopesView'>, jobId: string, lanePath: string): readonly string[] {
   try {
     const source = verifiedReviewSource(ledger, jobId);
     if (source !== null) {
@@ -199,9 +200,12 @@ export function freshReviewInput(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobI
       );
     }
     const pkg = admittedBlindPackage(ledger, jobId);
+    const job = ledger.getJob(jobId);
+    const scopes = job === null ? null : reviewJobScopesBlock(ledger, job, source?.targetSha ?? job.targetSha, isAdmittedBlind(ledger, jobId));
     return [
       ...(source === null ? [] : [renderReviewSourceBlock(source).join('\n')]),
       ...(delta === null ? [] : [renderReviewDeltaBlock(delta, { blind: isAdmittedBlind(ledger, jobId) }).join('\n')]),
+      ...(scopes === null ? [] : [scopes]),
       ...(pkg === null ? [] : [renderBlindPackageBlock(pkg).join('\n')]),
     ];
   } catch (error) {

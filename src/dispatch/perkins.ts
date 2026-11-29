@@ -89,6 +89,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import { admissionPreflight, ADMISSION_REMOTE_PROBE_TIMEOUT_MS, ReviewAdmissionError, type AdmissionMissingInput } from './perkins-review/admission.js';
 import { prBodyCountExceedsRollup, rollupFromCiRecord } from '../review-inputs/pr-evidence.js';
+import { JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES, JOB_VERIFY_SCOPES_OMITTED_NOTICE, renderJobVerifyScopes } from '../verify/job-scopes.js';
 import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
@@ -5548,6 +5549,11 @@ export class WaveRunner {
         `Submit findings as ONE JSON array using gc_submit_fallback_findings({ findings: [...] }). The host alone writes ${input.reportFile}; you have no filesystem write tool.`,
         'Each element: { "title": string, "category": string, "location": string, "evidence": string, "detail": string }. Use a release-safety category (correctness, security, data-loss, broken-build, build-failure, crash, regression, vulnerability, injection, secret-leak) only for real release-safety defects; use any other short tag for everything else. An empty array [] is valid.',
         'Then reply DONE.',
+        // #665: the job's registered verify scopes are not in the diff.
+        ...((): string[] => {
+          const block = renderJobVerifyScopes(this.opts.ledger.jobVerifyScopesView(input.jobId, input.headRef));
+          return block === null ? [] : ['', block];
+        })(),
         '',
         '--- WORKING DIFF (base → working tree) ---',
         input.diff,
@@ -6003,6 +6009,16 @@ export class WaveRunner {
         ...(input.evidence !== undefined && input.evidence.length > 0 ? { evidence: input.evidence } : {}),
         ...(this.opts.evidenceUploadsDir !== undefined ? { evidenceUploadsDir: this.opts.evidenceUploadsDir } : {}),
         ciEvidence: ci.record,
+        // #665: the job's registered verify scopes are not in the diff. They
+        // freeze with the round, in both spec modes, and the lead and the
+        // non-blind lenses read them as a host section (the blind lens never).
+        jobScopes: ((): { render: (maxBytes: number) => string | null; omittedNotice: string } | null => {
+          const view = this.opts.ledger.jobVerifyScopesView(job.id, targetSha);
+          return view.current.length === 0 ? null : {
+            render: (maxBytes) => renderJobVerifyScopes(view, Math.min(maxBytes, JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES)),
+            omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE,
+          };
+        })(),
         ...(input.force === true
           ? { branchIdle: { forced: true as const, targetBranch: idle.targetBranch, blockers: idle.blockers } }
           : {}),

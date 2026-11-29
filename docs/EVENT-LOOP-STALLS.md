@@ -339,7 +339,7 @@ row has an overflow chain, with large briefings and the later columns set; that
 every stored briefing survives the migration byte for byte; and that a build
 without the migration refuses the ledger.
 
-Overlaid on base `8151ff2a` (the `gc-stall-job-read-red` verify scope), the
+Overlaid on base `8151ff2a` (the job's `gc-stall-job-read-red` verify scope), the
 three named cases fail with `AssertionError`: 8 statements selecting `briefing`
 where the test requires none; 9 289 steady statements where it pins 37;
 13 391 168 characters materialised where it bounds 1 048 576. Three more cases

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, symlinkSync, copyFileSync, mkdirSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, symlinkSync, copyFileSync, mkdirSync, statSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
 import { parse } from 'smol-toml';
@@ -71,6 +71,10 @@ const RESERVED_SCOPE_OWNERS: Readonly<Record<string, string>> = {
   [RESERVED_VERIFY_SCOPE]: "GC's onboarding proof",
   [RESERVED_CAPTURE_SCOPE]: "GC's PR media camera",
 };
+
+/** A verify scope name, in the manifest and as a job's own scope (#665):
+ * a lowercase identifier of at most 32 characters. */
+export const VERIFY_SCOPE_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
 
 /** True for a verify scope GC holds budget slots under itself. */
 export function isReservedVerifyScope(scope: string): boolean {
@@ -432,7 +436,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
       throw new Error(`worktree manifest ${source}: [verify] must be a table of scope = command strings`);
     }
     for (const [scope, command] of Object.entries(rawVerify as Record<string, unknown>)) {
-      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(scope)) {
+      if (!VERIFY_SCOPE_NAME.test(scope)) {
         throw new Error(
           `worktree manifest ${source} [verify] scope "${scope}" must be a lowercase identifier (a-z, 0-9, _, -, ≤32 chars)`,
         );
@@ -546,6 +550,42 @@ export function resolveVerifyCommand(manifest: WorktreeManifest, scope: string):
   return command;
 }
 
+/** The largest manifest the loader reads. */
+export const MANIFEST_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * A manifest's text, read without ever blocking the caller (#665): opened
+ * non-blocking, it must be a regular file of at most {@link MANIFEST_MAX_BYTES}.
+ * A FIFO, a device, a directory or a huge file is refused by name instead of
+ * stalling the service's event loop, whichever route asked (a verify
+ * request, a job-scope declaration or read, a session's policy).
+ */
+function readManifestFile(file: string): string {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    throw new Error(`worktree manifest ${file} is unreadable: ${String(error)}`);
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`worktree manifest ${file} is not a regular file; only a regular file is read`);
+    if (stat.size > MANIFEST_MAX_BYTES) {
+      throw new Error(`worktree manifest ${file} is ${String(stat.size)} bytes, past the ${String(MANIFEST_MAX_BYTES)}-byte limit`);
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let read = 0;
+    while (read < buffer.length) {
+      const got = readSync(fd, buffer, read, buffer.length - read, read);
+      if (got === 0) break;
+      read += got;
+    }
+    return buffer.subarray(0, read).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Load the manifest for a repo checkout. A missing manifest is a no-op
  * (repos opt out silently — the tree just gets no bootstrap); a present
@@ -561,12 +601,7 @@ export function loadWorktreeManifest(
     log('info', 'no worktree bootstrap manifest — proceeding without one', { repo: repoPath });
     return null;
   }
-  let text: string;
-  try {
-    text = readFileSync(file, 'utf-8');
-  } catch (error) {
-    throw new Error(`worktree manifest ${file} is unreadable: ${String(error)}`);
-  }
+  const text = readManifestFile(file);
   const manifest = parseWorktreeManifest(text, file);
   log('info', 'worktree bootstrap manifest loaded', {
     repo: repoPath,

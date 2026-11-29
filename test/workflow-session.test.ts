@@ -29,7 +29,7 @@ afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force
 function fixture() { const f = makeWorkflowLane(); roots.push(f.root); return f; }
 const caps = { streaming: false, steer: 'queued' as const, resume: 'file' as const, images: false, thinking: false, thinkingLevelControl: false, followUp: false };
 
-function host(runtimeId: RuntimeId, f: ReturnType<typeof fixture>, authority?: Pick<ReturnType<typeof serviceWorkflowAuthority>, 'workflowLaneFor' | 'workflowBuildFor' | 'workflowAgentFor'>, verificationConfigFile?: string) {
+function host(runtimeId: RuntimeId, f: ReturnType<typeof fixture>, authority?: Pick<ReturnType<typeof serviceWorkflowAuthority>, 'workflowLaneFor' | 'workflowBuildFor' | 'workflowAgentFor' | 'workflowJobScopesFor'>, verificationConfigFile?: string) {
   const config = loadConfig({ GRU_COMMAND_HOME: f.dataDir });
   const seen: SpawnOptions[] = [];
   const adapter: AgentRuntime = {
@@ -52,7 +52,7 @@ function host(runtimeId: RuntimeId, f: ReturnType<typeof fixture>, authority?: P
   }
   const registry = new HostRegistry(serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config, store: new SessionStore(f.dataDir),
     ...(verificationConfigFile !== undefined ? { verificationConfigFile } : {}),
-    ...(authority ?? { workflowLaneFor: () => f.lane }) }));
+    ...(authority ?? { workflowLaneFor: () => f.lane, workflowJobScopesFor: () => [] }) }));
   return { seen, registry };
 }
 
@@ -108,6 +108,7 @@ describe('production owned workflow session binding', () => {
       getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
       getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
       getWorktree: (id: string) => id === f.lane.id ? f.lane : null, listWorktrees: () => [f.lane],
+      listJobVerifyScopes: () => [],
     };
     const h = host('pi', f, serviceWorkflowAuthority(f.dataDir, () => records));
     try {
@@ -133,7 +134,7 @@ describe('production owned workflow session binding', () => {
     const f = fixture();
     mkdirSync(join(f.lane.path, '.gru-command'), { recursive: true });
     writeFileSync(join(f.lane.path, '.gru-command', 'worktree.toml'), '[verify]\nfull = "npm test"\n');
-    const authority = { workflowLaneFor: () => f.lane, workflowBuildFor: () => true, workflowAgentFor: () => undefined };
+    const authority = { workflowLaneFor: () => f.lane, workflowBuildFor: () => true, workflowAgentFor: () => undefined, workflowJobScopesFor: () => [] };
     const h = host('pi', f, authority, '/abs/instance/config.toml');
     const worker = await h.registry.spawn('minion', { cwd: f.lane.path, agentId: 'original-worker' });
     const resumed = await h.registry.spawn('minion', { agentId: 'original-worker', resumeFile: worker.sessionFile! });
@@ -420,7 +421,7 @@ describe('registered scheduled verification policy transport', () => {
       const records = { getAgent: () => owner, listAgents: () => [owner],
         getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
         getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
-        getWorktree: (id: string) => id === f.lane.id ? f.lane : null, listWorktrees: () => [f.lane] };
+        getWorktree: (id: string) => id === f.lane.id ? f.lane : null, listWorktrees: () => [f.lane], listJobVerifyScopes: () => [] };
       const h = host(runtimeId, f, serviceWorkflowAuthority(f.dataDir, () => records, undefined, f.session.workerVerification!.configFile), f.session.workerVerification!.configFile);
       try {
         const handle = await h.registry.spawn('minion', { resumeFile: `file://${file}` });
@@ -458,7 +459,7 @@ describe('registered scheduled verification policy transport', () => {
   it('review-1 production registry binder carries loaded instance config independently of relocated data', () => {
     const f = verificationLane(); roots.push(f.root);
     const options = serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: f.config, store: new SessionStore(f.dataDir),
-      verificationConfigFile: configPathFor(f.config.instanceDir), workflowLaneFor: () => f.lane, workflowBuildFor: () => false });
+      verificationConfigFile: configPathFor(f.config.instanceDir), workflowLaneFor: () => f.lane, workflowBuildFor: () => false, workflowJobScopesFor: () => [] });
     const session = options.workflowRuntime!({ agentId: 'original-worker' });
     expect(session.workerVerification!.configFile).toBe(f.session.workerVerification!.configFile);
     expect(session.workerVerification!.configFile).not.toBe(join(f.dataDir, 'config.toml'));
@@ -471,7 +472,7 @@ describe('registered scheduled verification policy transport', () => {
     const f = verificationLane(); roots.push(f.root);
     const records = { getAgent: () => null, listAgents: () => [], getJob: () => ({ id: f.lane.id, deliverable: 'pr' as const }),
       getJobWithBriefing: () => ({ id: f.lane.id, deliverable: 'pr' as const, briefing: null }),
-      getWorktree: () => f.lane, listWorktrees: () => [f.lane] };
+      getWorktree: () => f.lane, listWorktrees: () => [f.lane], listJobVerifyScopes: () => [] };
     const authority = serviceWorkflowAuthority(f.dataDir, () => records, undefined, configPathFor(f.config.instanceDir));
     const resources = authority.resolveReviewResources(f.lane.id);
     expect(resources.skillContent).toContain('adversarial');

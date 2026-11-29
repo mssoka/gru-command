@@ -206,21 +206,12 @@ describe('workload-aware test budgets', () => {
     // existed and names the exact checks it fails today. A scope that is
     // fixed must leave this list (the assertion below fails while it stays),
     // and no new scope may join it — fix the scope instead.
+    // #665 removed the scopes finished jobs left here (a job now registers
+    // its own with the service), and with them their entries.
     const GRANDFATHERED: Readonly<Record<string, readonly VerifyScopeLintCheck[]>> = {
-      // These run a test that spawns dist/ (the service, the wizard, the
-      // review-build identity probe) behind a hand-rolled `npx tsc` chain or
-      // no build at all, so build reuse cannot see a declared build.
-      'terminal-rebrief': ['dist-needs-build'],
-      'pr142-review-triage': ['dist-needs-build'],
-      'runtime-capability-decoupling': ['dist-needs-build'],
-      'review-git-env-catalog': ['dist-needs-build'],
-      'publisher-timeout-discriminator': ['dist-needs-build'],
-      'full-fail-diagnosis': ['dist-needs-build'],
+      // Runs a test that spawns dist/ (the service) behind a hand-rolled
+      // RPC-patch chain and no build, so build reuse cannot see a declared build.
       'ten-timeout-cases': ['dist-needs-build'],
-      'formal-verdicts-focused': ['dist-needs-build'],
-      'parked-closeout-repair': ['dist-needs-build'],
-      'main-suite-red-focused': ['dist-needs-build'],
-      'pi-1-4-catalog': ['dist-needs-build'],
       // An expected-RED baseline inside a pinned pre-policy git archive:
       // base cee0ecb predates the heavy/fast phase split, so that base has
       // no heavy config and its default config excludes nothing — the named

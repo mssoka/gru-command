@@ -12,6 +12,7 @@ import type { AgentHandle, AgentRuntime, ManagedSkillSet, ManagedWorkflowSession
 import { adapterCessationEvidence } from './types.js';
 import { ROLE_DEFINITIONS } from '../roles.js';
 import { createWorkflowSessionBinder } from '../workflows/session.js';
+import type { PolicyJobScope } from './worker-verification-policy.js';
 import type { WorktreeLane } from '../dispatch/worktree-port.js';
 import { ResidentBudget } from './resident-budget.js';
 import type { ResidencySnapshot } from './residency-observations.js';
@@ -191,12 +192,17 @@ export function serviceRegistryOptions(
     readonly workflowLaneFor: (options: SpawnOptions) => WorktreeLane | null;
     readonly workflowBuildFor?: (lane: WorktreeLane) => boolean;
     readonly workflowAgentFor?: (options: SpawnOptions) => string | undefined;
+    /** #665: the job's own registered verify scopes, read for its worker
+     * verification policy at each session spawn. Required: a service whose
+     * workers did not see their job's scopes would route none of the
+     * producer commands those scopes name. */
+    readonly workflowJobScopesFor: (jobId: string) => readonly PolicyJobScope[];
     /** Loaded instance config path for the verification helper next action. */
     readonly verificationConfigFile?: string;
   },
 ): RuntimeRegistryOptions {
-  const { workflowLaneFor, workflowBuildFor, workflowAgentFor, verificationConfigFile, ...options } = base;
-  return { ...options, workflowRuntime: createWorkflowSessionBinder(base.config.dataDir, workflowLaneFor, undefined, workflowBuildFor, workflowAgentFor, verificationConfigFile) };
+  const { workflowLaneFor, workflowBuildFor, workflowAgentFor, workflowJobScopesFor, verificationConfigFile, ...options } = base;
+  return { ...options, workflowRuntime: createWorkflowSessionBinder(base.config.dataDir, workflowLaneFor, undefined, workflowBuildFor, workflowAgentFor, verificationConfigFile, workflowJobScopesFor) };
 }
 
 /**

@@ -6,9 +6,17 @@ import { loadWorktreeManifest } from '../worktrees/manifest.js';
 /**
  * Host-owned admission snapshot for one registered job lane that declares
  * verification scopes (issue #315). It is derived from the lane's own
- * `[verify]` table and the loaded instance config path — never from prompts,
- * basenames or project BMAD text — and it refuses the observed direct
- * producer commands before they start.
+ * `[verify]` table, the job's own registered scopes (#665, read from the
+ * ledger by the host) and the loaded instance config path — never from
+ * prompts, basenames or project BMAD text — and it refuses the observed
+ * direct producer commands before they start.
+ *
+ * It is a snapshot taken when the session is spawned and kept for every turn
+ * of that session. A scope declared later — a line added to the manifest or a
+ * scope registered with the job, mid-turn or between turns — joins the scope
+ * list and the producer prefixes at the session's next spawn (a restart, a
+ * resume, a recovery); until then the prefixes the snapshot holds, the fixed
+ * ones included, are still refused. Both routes behave the same here.
  *
  * This is a bounded refusal guard for known conventional producer commands,
  * not a general-purpose shell sandbox: opaque scripts, interpreters and
@@ -19,7 +27,11 @@ export interface WorkerVerificationPolicy {
   readonly jobId: string;
   readonly laneId: string;
   readonly cwd: string;
+  /** Every scope the job may request: the manifest's and its own, sorted. */
   readonly scopes: readonly string[];
+  /** The job's own registered scopes among them (#665), sorted. Absent in a
+   * policy written before job scopes existed. */
+  readonly jobScopes?: readonly string[];
   /** Conventional executable-command word prefixes that must use the scheduler. */
   readonly producerPrefixes: readonly (readonly string[])[];
   readonly helper: string;
@@ -89,14 +101,30 @@ function collectSubstitutions(text: string, out: string[]): void {
   }
 }
 
+/** The deepest substitution nesting the command reader descends into (#665):
+ * it recurses once per level, so a deeper command is refused, never read. */
+export const VERIFICATION_COMMAND_NESTING_MAX = 32;
+
+/** A command nests substitutions deeper than the reader descends. */
+export class VerificationCommandTooDeepError extends Error {
+  constructor() {
+    super(`the command nests $(…) or backtick substitutions deeper than ${String(VERIFICATION_COMMAND_NESTING_MAX)} levels`);
+    this.name = 'VerificationCommandTooDeepError';
+  }
+}
+
 /**
  * Bounded, quote-aware split of a command string into simple-command word
  * groups. Quoted and escaped text stays one word; redirection targets and
  * literal heredoc bodies are data, not additional executables. Unescaped
  * `$(...)`/backtick substitutions in expanding quotes and unquoted heredoc
- * bodies are executable and are recursively classified.
+ * bodies are executable and are recursively classified, at most
+ * {@link VERIFICATION_COMMAND_NESTING_MAX} levels deep: past that it throws
+ * {@link VerificationCommandTooDeepError}. The limit lives here, in the reader
+ * that recurses, so no second counter can disagree with it.
  */
-export function verificationCommandGroups(command: string): readonly (readonly string[])[] {
+export function verificationCommandGroups(command: string, nesting = 0): readonly (readonly string[])[] {
+  if (nesting > VERIFICATION_COMMAND_NESTING_MAX) throw new VerificationCommandTooDeepError();
   const groups: string[][] = [];
   const substitutions: string[] = [];
   let words: string[] = [];
@@ -236,7 +264,7 @@ export function verificationCommandGroups(command: string): readonly (readonly s
   }
   finishGroup();
   for (const substitution of substitutions) {
-    for (const group of verificationCommandGroups(substitution)) groups.push([...group]);
+    for (const group of verificationCommandGroups(substitution, nesting + 1)) groups.push([...group]);
   }
   return groups;
 }
@@ -443,45 +471,107 @@ function localBinPrefixes(tool: string, args: readonly string[], laneRoot: strin
   return dirs.map((dir) => [`${dir}${tool}`, ...args]);
 }
 
+/** The producer prefixes one simple command declares: an npm script, an npx
+ * tool and its bare/local-bin equivalents; none for anything else. */
+function groupProducerPrefixes(group: readonly string[], laneRoot: string): readonly (readonly string[])[] {
+  const words = normalizedVerificationWords(group);
+  if (words[0] === 'npm' && words[1] === 'test') return [['npm', 'test']];
+  if (words[0] === 'npm' && words[1] === 'run' && (words[2]?.length ?? 0) > 0) return [words.slice(0, 3)];
+  if (words[0] !== 'npx' || (words[1]?.length ?? 0) === 0) return [];
+  const tool = words[1] as string;
+  const verb = words[2];
+  if (DEV_SUBCOMMAND_TOOLS.has(tool)) {
+    // A declared verb keeps the producer precise; a bare declaration
+    // would block the tool's development/install subcommands.
+    const tail = verb !== undefined && !verb.startsWith('-') ? [verb] : [];
+    return [['npx', tool, ...tail], ...(tail.length > 0 ? [[tool, ...tail], ...localBinPrefixes(tool, tail, laneRoot)] : [])];
+  }
+  // The word after a plain tool is an operand, not a verb: the tool
+  // itself is the producer, so every spelling of it is covered.
+  return [['npx', tool], [tool], ...localBinPrefixes(tool, [], laneRoot)];
+}
+
 /** Declared-scope commands also register the npm scripts, npx tools and their
  * bare/local-bin equivalents that the lane's own contract names. */
 function declaredProducerPrefixes(commands: readonly string[], laneRoot: string): readonly (readonly string[])[] {
-  const prefixes: (readonly string[])[] = [];
-  for (const command of commands) {
-    for (const group of verificationCommandGroups(command)) {
-      const words = normalizedVerificationWords(group);
-      if (words[0] === 'npm' && words[1] === 'test') prefixes.push(['npm', 'test']);
-      else if (words[0] === 'npm' && words[1] === 'run' && (words[2]?.length ?? 0) > 0) prefixes.push(words.slice(0, 3));
-      else if (words[0] === 'npx' && (words[1]?.length ?? 0) > 0) {
-        const tool = words[1] as string;
-        const verb = words[2];
-        if (DEV_SUBCOMMAND_TOOLS.has(tool)) {
-          // A declared verb keeps the producer precise; a bare declaration
-          // would block the tool's development/install subcommands.
-          const tail = verb !== undefined && !verb.startsWith('-') ? [verb] : [];
-          prefixes.push(['npx', tool, ...tail]);
-          if (tail.length > 0) prefixes.push([tool, ...tail], ...localBinPrefixes(tool, tail, laneRoot));
-        } else {
-          // The word after a plain tool is an operand, not a verb: the tool
-          // itself is the producer, so every spelling of it is covered.
-          prefixes.push(['npx', tool], [tool], ...localBinPrefixes(tool, [], laneRoot));
-        }
-      }
+  return commands.flatMap((command) => verificationCommandGroups(command).flatMap((group) => groupProducerPrefixes(group, laneRoot)));
+}
+
+/** The most distinct producers (an npm script, an npx tool) one job scope's
+ * command may declare (#665). Each adds at most nine prefixes to the policy
+ * the worker's hook reads on every Bash call, so a job's 64 scopes add at most
+ * 64 × 16 × 9 = 9,216. */
+export const JOB_SCOPE_PRODUCERS_MAX = 16;
+
+/** Commands a minion needs whatever its scopes say: Git, the capture helper's
+ * interpreter, a shell, and the everyday read tools. A job scope whose
+ * prefixes would refuse one of them would lock the minion out of its own
+ * lane, the helper included. `HELPER` stands for the capture helper's path. */
+const ESSENTIAL_COMMANDS: readonly string[] = [
+  'git status', 'git add -A', 'git commit -m x', 'git diff', 'git log',
+  'node HELPER run', 'EXECPATH HELPER run',
+  'bash -c true', 'sh -c true', 'zsh -c true',
+  'cat x', 'ls', 'grep x y', 'sed -n 1p x', 'printf x', 'echo x', 'test -f x', 'true',
+];
+
+/**
+ * Why a job scope's command must not be registered, from the producer
+ * prefixes it would add to its worker's verification policy, or null (#665):
+ * more than {@link JOB_SCOPE_PRODUCERS_MAX} distinct producers, or a prefix
+ * that would refuse one of {@link ESSENTIAL_COMMANDS}. Only job scopes are
+ * checked; a manifest's scopes keep their behaviour.
+ */
+export function jobScopeProducerProblem(command: string): string | null {
+  const laneRoot = '/lane';
+  const producers = new Map<string, readonly (readonly string[])[]>();
+  for (const group of verificationCommandGroups(command)) {  // throws VerificationCommandTooDeepError past the limit
+    const prefixes = groupProducerPrefixes(group, laneRoot);
+    if (prefixes.length > 0) producers.set((prefixes[0] as readonly string[]).join(' '), prefixes);
+  }
+  if (producers.size > JOB_SCOPE_PRODUCERS_MAX) {
+    return `the command names ${String(producers.size)} producer commands (npm scripts, npx tools); a job scope may name at most ` +
+      `${String(JOB_SCOPE_PRODUCERS_MAX)}, because each one is added to the worker's verification guard. Split it into several scopes`;
+  }
+  const trial = { producerPrefixes: [...producers.values()].flat() } as unknown as WorkerVerificationPolicy;
+  const helper = join(PACKAGE_ROOT, 'dist/verify/capture-cli.js');
+  for (const essential of ESSENTIAL_COMMANDS) {
+    const probe = essential.replace('EXECPATH', verificationShellQuote(process.execPath)).replace('HELPER', verificationShellQuote(helper));
+    if (isVerificationProducer(probe, trial)) {
+      return `the command declares a producer (through npx) that would make the worker's verification guard refuse ` +
+        `\`${essential.replace('EXECPATH', 'node').replace(' HELPER', ' <capture helper>')}\`, which would lock the minion out of ` +
+        'its lane and of the capture helper itself. Run that tool directly instead of through npx, or put it in a script the scope runs';
     }
   }
-  return prefixes;
+  return null;
+}
+
+/** A job's own registered scope, as the policy reads it (#665). */
+export interface PolicyJobScope {
+  readonly scope: string;
+  readonly command: string;
 }
 
 /**
- * Build the policy for one registered lane. `undefined` means the lane
- * declares no verification scopes (nothing to route). A job lane that DOES
- * declare scopes but has no absolute instance config path is a host bug and
- * fails loud rather than advertising an unusable next action.
+ * Build the policy for one registered lane. `undefined` means neither the
+ * lane's manifest nor the job declares a verification scope (nothing to
+ * route). A job lane that DOES have scopes but has no absolute instance
+ * config path is a host bug and fails loud rather than advertising an
+ * unusable next action. `jobScopes` are the job's own registered scopes
+ * (#665); every one of their commands adds its producer prefixes, a scope
+ * whose name the manifest also declares included (more prefixes only refuse
+ * more).
  */
-export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string): WorkerVerificationPolicy | undefined {
+export function workerVerificationPolicy(
+  lane: WorktreeLane,
+  configFile?: string,
+  jobScopes: readonly PolicyJobScope[] = [],
+): WorkerVerificationPolicy | undefined {
   if (lane.kind !== 'job') return undefined;
   const manifest = loadWorktreeManifest(lane.path);
-  const scopes = Object.keys(manifest?.verify ?? {}).sort();
+  const manifestVerify = manifest?.verify ?? {};
+  const manifestScopes = Object.keys(manifestVerify).sort();
+  const ownScopes = [...new Set(jobScopes.map(({ scope }) => scope))].sort();
+  const scopes = [...new Set([...manifestScopes, ...ownScopes])].sort();
   if (scopes.length === 0) return undefined;
   if (lane.jobId === null) {
     throw new Error(`verification policy requires the registered job identity for lane ${lane.id}; repair its worktree record`);
@@ -492,7 +582,7 @@ export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string
         'pass configPathFor(config.instanceDir)',
     );
   }
-  const commands = scopes.map((scope) => (manifest as { verify: Record<string, string> }).verify[scope] as string);
+  const commands = [...manifestScopes.map((scope) => manifestVerify[scope] as string), ...jobScopes.map(({ command }) => command)];
   const producerPrefixes = [...FIXED_PRODUCER_PREFIXES, ...declaredProducerPrefixes(commands, lane.path), ...directProducerPrefixes(lane.path)]
     .map((words) => Object.freeze([...words]));
   return Object.freeze({
@@ -500,6 +590,7 @@ export function workerVerificationPolicy(lane: WorktreeLane, configFile?: string
     laneId: lane.id,
     cwd: lane.path,
     scopes: Object.freeze(scopes),
+    jobScopes: Object.freeze(ownScopes),
     producerPrefixes: Object.freeze(producerPrefixes),
     helper: join(PACKAGE_ROOT, 'dist/verify/capture-cli.js'),
     configFile,
@@ -536,9 +627,17 @@ function normalizeViteOptions(words: readonly string[], policy: WorkerVerificati
   return [...words.slice(0, toolIndex + 1), ...words.slice(i), ...options];
 }
 
-/** True when any simple command in the string is a known unscheduled producer. */
+/** True when any simple command in the string is a known unscheduled producer.
+ * A command nested deeper than the reader descends is refused (fail closed). */
 export function isVerificationProducer(command: string, policy: WorkerVerificationPolicy): boolean {
-  for (const group of verificationCommandGroups(command)) {
+  let groups: readonly (readonly string[])[];
+  try {
+    groups = verificationCommandGroups(command);
+  } catch (error) {
+    if (error instanceof VerificationCommandTooDeepError) return true;
+    throw error;
+  }
+  for (const group of groups) {
     const normalized = normalizedVerificationWords(group);
     const words = normalizeViteOptions(normalized, policy);
     for (const prefix of policy.producerPrefixes) {
@@ -569,11 +668,17 @@ export function verificationShellQuote(value: string): string {
 export function workerVerificationRefusal(policy: WorkerVerificationPolicy): string {
   const helper = verificationShellQuote(policy.helper);
   const config = verificationShellQuote(policy.configFile);
+  // A policy written before #665 carries no jobScopes field.
+  const own = policy.jobScopes ?? [];
   return [
     `Minion verification refused before execution: job ${policy.jobId} must use its scheduled declared scopes (${policy.scopes.join(', ')}).`,
+    ...(own.length === 0 ? [] : [`Of those, ${own.join(', ')} ${own.length === 1 ? 'is' : 'are'} this job's own registered scope${own.length === 1 ? '' : 's'}.`]),
     `Schedule the scope with the authenticated capture helper: node ${helper} run --job ${verificationShellQuote(policy.jobId)} ` +
       `--scope <declared-scope> --sink <new-exclusive-path> --expected-head <head> --request-id <durable-id> ` +
       `--url <ops-url> --config ${config}.`,
+    `To schedule a command no scope declares, register it for this job first: node ${helper} register-scope --job ${verificationShellQuote(policy.jobId)} ` +
+      `--scope <new-name> --command-file <file holding the command> --url <ops-url> --config ${config} ` +
+      '(no tracked file changes; the repository\'s .gru-command/worktree.toml is for scopes every job uses).',
     'No run was submitted and no receipt was created. This is a bounded refusal for known producer commands, not a shell sandbox.',
     `If an admitted capture times out, reconcile that existing request identity: node ${helper} status --request-id <existing-id> --url <ops-url> --config ${config}. ` +
       'A timeout is not termination or PASS; never rerun unchanged proof to recover logs.',

@@ -2277,3 +2277,101 @@ describe('POST /api/verify — the job\'s repository reaches the scheduler (#645
     } finally { run.mockRestore(); }
   });
 });
+
+// Issue #665: a job registers its own verify scopes with the service; the
+// scheduler runs them exactly as it runs the manifest's, and no tracked file
+// changes.
+describe('POST /api/verify — a job\'s own registered scopes (#665)', () => {
+  /** Declare a scope as the job's own lane does: with its lane token. */
+  async function declare(h: Harness, jobId: string, scope: string, command: string): Promise<{ status: number; json: Record<string, unknown> }> {
+    const lane = h.worktrees.listWorktrees({ jobId }).find((candidate) => candidate.kind === 'job')!;
+    const laneToken = h.ledger.getWorktree(lane.id)?.laneToken ?? '';
+    const res = await fetch(`http://127.0.0.1:${String(h.port)}/api/verify/jobs/${jobId}/scopes/${scope}`, {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', 'x-gru-lane-token': laneToken },
+      body: JSON.stringify({ command }),
+    });
+    return { status: res.status, json: JSON.parse(await res.text()) as Record<string, unknown> };
+  }
+
+  it('runs a registered scope in a repository whose manifest declares no [verify] table, with the command in its events and no tracked file changed', async () => {
+    const h = await boot({ manifest: '# standing scopes only: none declared\n' });
+    expect(loadWorktreeManifest(h.lanePath)?.verify).toEqual({});
+    expect(await declare(h, h.jobId, 'mine', 'node verify.mjs pass')).toMatchObject({ status: 201, json: { scope: 'mine', revision: 1 } });
+    const result = await call(h.port, { job_id: h.jobId, scope: 'mine' });
+    expect(result.status).toBe(200);
+    expect(outcomeOf(completedFrame(result.frames))).toMatchObject({ ok: true, command: 'node verify.mjs pass', scope: 'mine' });
+    const lifecycle = h.ledger.listJobEventsByKinds(h.jobId, ['verification.requested', 'verification.started', 'verification.completed']);
+    expect(new Set(lifecycle.map((event) => event.kind))).toEqual(new Set(['verification.requested', 'verification.started', 'verification.completed']));
+    // Every record of the run carries the job-scope revision it ran (#665).
+    for (const event of lifecycle) expect(event.payload).toMatchObject({ scope: 'mine', command: 'node verify.mjs pass', job_scope_revision: 1 });
+    expect(h.repo.git(['-C', h.lanePath, 'status', '--porcelain'])).toBe('');
+    await h.close();
+  });
+
+  it('remembers a job scope\'s run durations under that job, and a manifest scope\'s under the repository (#645)', async () => {
+    const run = vi.spyOn(VerificationScheduler.prototype, 'run');
+    try {
+      const h = await boot();
+      await declare(h, h.jobId, 'mine', 'node verify.mjs pass');
+      expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'mine' })).frames))['ok']).toBe(true);
+      expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'full' })).frames))['ok']).toBe(true);
+      expect(run.mock.calls.map(([spec]) => [spec.scope, spec.repo])).toEqual([['mine', `verify-app (job ${h.jobId})`], ['full', 'verify-app']]);
+      await h.close();
+    } finally { run.mockRestore(); }
+  });
+
+  it('keeps resolving a manifest that still declares per-job scopes, beside the job\'s own', async () => {
+    const h = await boot();
+    await declare(h, h.jobId, 'mine', 'node verify.mjs pass');
+    expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'failing' })).frames))).toMatchObject({ ok: false, command: 'node verify.mjs fail' });
+    expect(outcomeOf(completedFrame((await call(h.port, { job_id: h.jobId, scope: 'mine' })).frames))).toMatchObject({ ok: true, command: 'node verify.mjs pass' });
+    // A manifest scope's run records no job-scope revision; the job scope's does.
+    const completed = h.ledger.listJobEventsByKinds(h.jobId, ['verification.completed']).map((event) => event.payload as Record<string, unknown>);
+    expect(completed.find((payload) => payload['scope'] === 'failing')).not.toHaveProperty('job_scope_revision');
+    expect(completed.find((payload) => payload['scope'] === 'mine')).toMatchObject({ job_scope_revision: 1 });
+    await h.close();
+  });
+
+  it('a run admitted before a re-declaration keeps its command; the next request runs the new revision as its own run', async () => {
+    const release = join(tmpdir(), `gru-665-release-${process.pid}-${Date.now()}`);
+    const h = await boot({
+      manifest: '# no standing scopes\n',
+      files: { 'hold.mjs': `import { existsSync } from 'node:fs';\nwhile (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 20));\nconsole.log('held run');\n` },
+    });
+    try {
+      await declare(h, h.jobId, 'proof', 'node hold.mjs');
+      const first = call(h.port, { job_id: h.jobId, scope: 'proof', request_id: 'req-665-first' });
+      await waitFor(() => h.ledger.latestJobEvent(h.jobId, 'verification.started') !== null, 20_000);
+      const redeclared = await declare(h, h.jobId, 'proof', 'node verify.mjs pass');
+      expect(redeclared).toMatchObject({ status: 200, json: { revision: 2, changed: true, previous: { revision: 1, command_sha256: expect.any(String) },
+        in_flight: { state: 'running', run_id: expect.any(String) } } });
+      // A reconnect of the admitted request attaches to the run it started, whatever the scope now says.
+      const reconnect = call(h.port, { job_id: h.jobId, scope: 'proof', request_id: 'req-665-first' });
+      // A new request is a different submission (the dedupe key holds the command): it queues as its own run.
+      const second = call(h.port, { job_id: h.jobId, scope: 'proof', request_id: 'req-665-second' });
+      await waitFor(() => h.ledger.listJobEventsByKinds(h.jobId, ['verification.requested']).length >= 2, 20_000);
+      writeFileSync(release, '');
+      const [firstResult, reconnectResult, secondResult] = await Promise.all([first, reconnect, second]);
+      const firstOutcome = outcomeOf(completedFrame(firstResult.frames));
+      expect(firstOutcome).toMatchObject({ ok: true, command: 'node hold.mjs' });
+      expect((redeclared.json['in_flight'] as { run_id: unknown }).run_id).toBe(firstOutcome['runId']);
+      expect(reconnectResult.frames[0]).toMatchObject({ type: 'attached' });
+      expect(outcomeOf(completedFrame(reconnectResult.frames))).toMatchObject({ runId: firstOutcome['runId'], command: 'node hold.mjs' });
+      const secondOutcome = outcomeOf(completedFrame(secondResult.frames));
+      expect(secondOutcome).toMatchObject({ ok: true, command: 'node verify.mjs pass' });
+      expect(secondOutcome['runId']).not.toBe(firstOutcome['runId']);
+      const completed = h.ledger.listJobEventsByKinds(h.jobId, ['verification.completed'])
+        .map((event) => { const payload = event.payload as { command: string; job_scope_revision?: number }; return [payload.command, payload.job_scope_revision]; });
+      // Each run keeps the revision it was admitted with, recorded when it was requested.
+      expect(completed.sort()).toEqual([['node hold.mjs', 1], ['node verify.mjs pass', 2]]);
+      // Replaying the finished first identity now resolves the new command: a different submission, refused by name.
+      const replay = await call(h.port, { job_id: h.jobId, scope: 'proof', request_id: 'req-665-first' });
+      expect(replay.frames.at(-1)).toMatchObject({ type: 'error', code: 'request_id_conflict' });
+    } finally {
+      writeFileSync(release, '');
+      await h.close();
+      rmSync(release, { force: true });
+    }
+  });
+});

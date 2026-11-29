@@ -885,6 +885,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => handle as never, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [minionRecord('minion-live', 'job-cancel', '/sessions/live.jsonl')],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => activeJobRecord('job-cancel'),
@@ -926,6 +927,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => activeJobRecord('job-cancel'),
@@ -961,6 +963,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
         },
         ledger: {
           listImplementerMinions: () => [],
+          jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
           listAgents: () => [],
           registerAgent: () => { throw registrationError; },
           getJob: () => activeJobRecord('job-regfail'),
@@ -991,6 +994,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1028,6 +1032,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => null, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => registered ? [minionRecord('setup-worker', 'job-cancel', null)] : [],
         registerAgent: (input) => {
           if (failure === 'registration') throw original;
@@ -1083,6 +1088,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => null, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1114,6 +1120,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => null, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1149,6 +1156,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => null, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1188,6 +1196,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       registry: { getHandle: () => null, spawn: async () => handle as never, disposeHandle: async () => {} },
       ledger: {
         listImplementerMinions: () => [],
+        jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,

@@ -255,6 +255,80 @@ iid and head sha; an `UNAVAILABLE` record from a GitLab event carries only the
 event provenance and a reason. Local scheduled verification never satisfies this
 block, and no `github.*` event is ever synthesized for a merge request.
 
+### A job's registered verify scopes (#665)
+
+A job's own verify scopes live in the ledger, not in
+`.gru-command/worktree.toml`, so they are not in the diff a reviewer reads
+([WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)). The host hands them to
+the job's non-blind reviewers as a `HOST-RECORDED JOB VERIFY SCOPES` block.
+
+Every registered scope gets a summary line first:
+
+- its name and current revision;
+- its completed runs on the head under review, counted per revision: clean
+  passes, failures, and runs on a dirty tracked tree, which are no evidence
+  either way. The revision is the one each run recorded when its request
+  resolved it, never matched afterwards. The counts come from one grouped read
+  of all such runs, not a window of the newest;
+- the last result, with its revision and run id;
+- a `RE-DECLARED AFTER A FAILING RUN ON THIS HEAD` line when a revision failed
+  on that head and a later revision replaced its command, so a passing run of
+  a weaker command cannot pass unnoticed.
+
+Then, as room allows, each scope's detail follows: its current command, the
+lint's counts per check and the checks not run, and the command of each earlier
+revision that ran on the head. A scope whose detail does not fit is skipped and
+counted; it never hides the others. Every command is one line-safe JSON literal
+with its length and SHA-256. A command past 6,000 characters shows its first
+4,000 and its last 2,000, so its end (an `|| true`, say) is never what is cut.
+The block is at most 64 KiB, and the fixed short omission notice stands in when
+even the summaries do not fit. A job that registered no scope gets no block, so
+it reviews exactly as before.
+
+**What changes for reviewers: the gate is unchanged.** The newest clean run of
+any scope discharges the job's corrective verification debt and is the round's
+bound run. Before job scopes, such a run could only come from a command
+committed in the head's manifest, so it was in the diff. Now a registered
+`true` does it with no tracked change, and what shows it is the host-recorded
+verification block (the command the run executed) and this block.
+
+Where it goes:
+
+- **A Perkins review round, in both spec modes:** the host freezes the block
+  into the round's manifest (`reviewEvidence.jobScopes`, pinned with the
+  manifest's own bytes like the CI record) and hands it to the lead and to
+  every non-blind lens as a host prompt section. It comes last among the host
+  sections, after the complete frozen diff, so it cannot push the diff, the CI
+  record or the verification record out of a prompt. The spec context does not
+  carry it: a supplied spec freezes exactly its evidence blocks, and a no-spec
+  round's spec context stays exactly the no-spec marker. The block is rendered
+  to the room the rest of the manifest leaves; the fixed omission notice stands
+  in when nothing else fits, and a manifest with no room even for that notice
+  is refused rather than frozen with neither. A change of the block
+  between rounds is a changed frozen input, so a resumed round reuses no
+  specialist work across it. A manifest frozen before job scopes existed has no
+  such record and loads, verifies and resumes as before.
+- **The fallback review gate:** in its prompt, before the working diff.
+- **A non-blind review job the minion commissions** (`deliverable: "review"`
+  with a `parent_job_id`): in its briefing, and again for a fresh session of
+  that reviewer. It shows the parent job's scopes and runs on the reviewed head.
+  A review job with no parent job has no job whose scopes it could show, and
+  gets none.
+
+**Blind lenses do not see a job's verify scopes.** Perkins' blind lens reads
+only the diff and the changed-file list, and a blind commissioned reviewer's
+input is its admitted package (#316, #360, #520). That contract is unchanged.
+The scopes are seen by the Perkins lead, the non-blind Perkins lenses (the
+verification lens among them), the fallback reviewer and the non-blind
+commissioned reviewers. This is a change from when a job's scope line sat in
+`.gru-command/worktree.toml` and therefore in the diff every lens, blind ones
+included, read.
+
+The host-recorded verification block above names the command each bound run
+executed. A command that could break a line (a multi-line script) is shown
+there as one line-safe JSON literal too, so it cannot forge a line of that
+block or a block of its own.
+
 ### PR-body evidence at admission (#635)
 
 The same live head probe that names the freeze's head also reads the pull

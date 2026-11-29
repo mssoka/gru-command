@@ -302,6 +302,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `verification.reconciled` | a completed request identity replayed its recorded outcome — no rerun |
 | `verification.lock-timeout` / `verification.stale-released` | wait ms + holder counts + request id / pid, reason (`holder-dead` \| `no-runner` \| `max-age`), age, interrupted request ids |
 | `verification.refused` | scope, `code: job_held`, job status — a new verification request on an explicitly parked lane was refused before any producer existed (issue #455) |
+| `verification.scope-declared` | a job declared one of its own verify scopes (#665): scope, revision, `command_sha256`, `command_bytes`, `previous_revision`/`previous_command_sha256` (null for the first declaration), `declared_at`, and the scope lint as the service ran it as counts per check and the checks not run (`counts`, `not_checked`). No command text and no finding text: the command is in the revision's `job_verify_scopes` row, so a job's newest events stay its real work. Written in the transaction that writes the row; the same command declared again writes nothing. Nothing on the verify path reads these events. The `verification.*` records of a run of a job scope carry `job_scope_revision`, the revision its request resolved |
 | `branch-idle.refused` / `branch-idle.forced` | phase (`arm`/`freeze`), targetBranch, blockers — the review-arm branch-idle guard (forced rounds also carry the tag in their frozen manifest). The fallback route's two RECORD-EMITTING arm checks are the intake guard and the post-pre-flight re-entry, so a forced fallback admission records TWO `arm`-phase override records where the native route records `arm` + `freeze`. The running gate's boundary re-proofs (round intake, default-reviewer worker admission) emit NO branch-idle rows — a stop there is a `job.fallback-review` phase `aborted` |
 | `silas.review-deferred` | target_branch, phase, blockers — Silas defers a refused arm to its next sweep; `reason: fallback_unavailable` + `note` when Perkins pre-flight failed and the fallback gate could not engage, or `reason: fallback_failed` when the gate engaged and already terminated (`blocked`/`aborted`) before the receipt (the clean-abort provenance travels here, non-consuming) |
 | `silas.review-triggered` | route, and `round_id` + `rule_id`/`source_round_id` ONLY when a Perkins round is actually armed — the consuming clean-abort receipt; fallback/queued routes record the route without the provenance |
@@ -1331,3 +1332,47 @@ The check runs only when a build opens the ledger:
 - `report-backfill` without `--apply` opens the ledger read-only and skips the
   check. An older build's dry run against a migrated ledger sees every briefing
   as empty and lists those lanes for the owner. It writes nothing.
+
+## A job's own verify scopes (migration 43)
+
+Migration 43 (`job-verify-scopes`) adds `job_verify_scopes (job_id, scope,
+revision, declared_at, command_sha256, command_bytes, lint, command)`, keyed by
+`(job_id, scope, revision)`. Each row is one declaration of one of a job's own
+verify scopes (#665, [WORKTREES.md](WORKTREES.md#a-jobs-own-verify-scopes)); the
+highest revision of a name is its current command, and the earlier ones stay
+for the job's reviewers. Each declaration is also a
+`verification.scope-declared` event with the command's digest and length. The
+table is additive: no existing table changes.
+
+- `getJobVerifyScope` reads the current row of one name through the key's
+  index, and `jobVerifyScopeNames` reads the names alone, which that index
+  covers. `POST /api/verify` reads the current row of the scope it was asked
+  for (also when the manifest declares the name, to refuse a shadowed one) and,
+  when that misses, the names. It never reads the job's events.
+  `listJobVerifyScopes` reads the current row of each of that one job's names
+  (the worker's verification policy at a session spawn, the read route).
+- `jobVerifyScopesView` is what a reviewer's block reads: the current rows, the
+  completed runs of those names on the head under review counted per scope and
+  recorded `job_scope_revision` in one grouped query (clean passes, failures,
+  dirty-tree runs, the newest run of each group; SQLite extracts the fields, so
+  no payload is copied into the process), and the earlier revisions those runs
+  recorded, read by key.
+- `declareJobVerifyScope` holds the name and command rules for every caller,
+  refuses a finished or parked job, and caps names (64), revisions per name
+  (16), declarations per job (128) and command bytes per job (512 KiB). The
+  route adds the rules that need the caller: its lane token, checked first,
+  and no clash with the lane's manifest. The `lint` column holds counts per
+  check and the checks not run, never finding text. `command` is the last
+  column, so a long command's overflow pages are walked only by a read of it.
+- A command with a literal that reads as a credential is refused at
+  registration, so this table holds none (#534's rule for the ledger's command
+  lines), at the top level or inside a `$(…)`, backtick span or `${…}` word;
+  a variable or command substitution that supplies one at run time is not a
+  literal.
+
+**Rolling back.** A build without migration 43 refuses this ledger when it opens
+it (`ledger schema version 43 is applied but unknown to this build`), so it does
+not start. As with migration 42 above, the build that migrates takes the
+[copy before a migration](#copy-before-a-migration) first; [go
+back](#going-back-to-the-previous-build) with it (everything recorded since the
+copy is lost), or fix forward.

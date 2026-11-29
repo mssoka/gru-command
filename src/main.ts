@@ -454,6 +454,7 @@ async function main(): Promise<number> {
     workflowLaneFor: workflowAuthority.workflowLaneFor,
     workflowBuildFor: workflowAuthority.workflowBuildFor,
     workflowAgentFor: workflowAuthority.workflowAgentFor,
+    workflowJobScopesFor: workflowAuthority.workflowJobScopesFor,
     log: (level, msg, fields) => logger.log(level, msg, fields),
     // #464: review-owner cessation outlives the process that observed it.
     reviewOwnerCessation: ledgerReviewOwnerCessation(() => ledger),

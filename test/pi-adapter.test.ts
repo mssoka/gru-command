@@ -901,7 +901,8 @@ describe('PiRuntime over the stub model (offline SDK round-trip)', () => {
     ledger.registerWorktree(f.lane);
     const authority = serviceWorkflowAuthority(dataDir, () => ledger);
     const registry = new RuntimeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: { ...fx.config, dataDir }, store: fx.store,
-      workflowLaneFor: authority.workflowLaneFor, workflowBuildFor: authority.workflowBuildFor, workflowAgentFor: authority.workflowAgentFor }),
+      workflowLaneFor: authority.workflowLaneFor, workflowBuildFor: authority.workflowBuildFor, workflowAgentFor: authority.workflowAgentFor,
+      workflowJobScopesFor: authority.workflowJobScopesFor }),
       pi: { agentDir: fx.agentDir, modelRuntime: fx.modelRuntime },
     });
     try {
@@ -931,7 +932,7 @@ describe('PiRuntime over the stub model (offline SDK round-trip)', () => {
     mkdirSync(join(f.lane.path, '_bmad/custom'), { recursive: true });
     writeFileSync(join(f.lane.path, '_bmad/custom/config.toml'), 'NOT TOML');
     const registry = new RuntimeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: { ...fx.config, dataDir: f.dataDir },
-      store: new SessionStore(f.dataDir), workflowLaneFor: () => f.lane }),
+      store: new SessionStore(f.dataDir), workflowLaneFor: () => f.lane, workflowJobScopesFor: () => [] }),
       pi: { agentDir: fx.agentDir, modelRuntime: fx.modelRuntime },
     });
     const first = await registry.spawn('minion', { cwd: f.lane.path, agentId: 'same-worker' });
@@ -4261,7 +4262,7 @@ describe('spawn cwd (SPEC ruling 17 — dispatch roots in the project)', () => {
     const dataDir = realpathSync(fx.home);
     const h = makeFallbackRuntimeHarness((role, opts) => registry.spawn(role, opts), dataDir);
     const registry = new RuntimeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: { ...fx.config, dataDir }, store: fx.store,
-      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor }),
+      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor, workflowJobScopesFor: h.authority.workflowJobScopesFor }),
       pi: { agentDir: fx.agentDir, modelRuntime: fx.modelRuntime },
     });
     try {
@@ -4287,7 +4288,7 @@ describe('spawn cwd (SPEC ruling 17 — dispatch roots in the project)', () => {
     const dataDir = realpathSync(fx.home);
     const h = makeFallbackRuntimeHarness((role, opts) => registry.spawn(role, opts), dataDir);
     const registry = new RuntimeRegistry({ ...serviceRegistryOptions({ reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config: { ...fx.config, dataDir }, store: fx.store,
-      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor }),
+      workflowLaneFor: h.authority.workflowLaneFor, workflowBuildFor: h.authority.workflowBuildFor, workflowJobScopesFor: h.authority.workflowJobScopesFor }),
       pi: { agentDir: fx.agentDir, modelRuntime: fx.modelRuntime },
     });
     try {

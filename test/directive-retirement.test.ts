@@ -35,7 +35,7 @@ import { Supervisor } from '../src/supervision/supervisor.js';
 import { RestartCleanupJournal } from '../src/supervision/restart-cleanup.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 
-/** Local detached-process-group probe. The `stale-row-red` scope overlays this
+/** Local detached-process-group probe. The `stale-row-red` scope overlaid this
  * file onto a base whose scheduler does not export its own `groupAlive`, and a
  * missing export fails at collection — which proves nothing about behaviour. So
  * the wait carries its own probe with the production rule: any errno but ESRCH
