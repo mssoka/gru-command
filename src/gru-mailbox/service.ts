@@ -57,8 +57,33 @@ export class GruMailbox {
   }
 
   getAttentionRow(key: string): NotificationRecord | null {
-    const item = this.snapshot().items.find((candidate) => this.deliveryKey(candidate) === key && candidate.state !== 'resolved');
-    return item === undefined ? null : this.row(item);
+    return this.attentionLookup()(key);
+  }
+
+  /**
+   * {@link getAttentionRow} for a synchronous pass over many keys: ONE
+   * reconcile, taken at the first lookup (a pass that resolves no key reads
+   * nothing), answers every later lookup. Each `snapshot()` is a whole
+   * reconcile transaction, so a per-key read made boot cost grow with every
+   * wake receipt and mailbox row the ledger ever held. Use it only while
+   * nothing in the pass writes what the mailbox projects; each lookup mints
+   * a fresh row, exactly as getAttentionRow does.
+   */
+  attentionLookup(): (key: string) => NotificationRecord | null {
+    let byKey: ReadonlyMap<string, MailboxItem> | null = null;
+    return (key) => {
+      if (byKey === null) {
+        const open = new Map<string, MailboxItem>();
+        for (const item of this.snapshot().items) {
+          const deliveryKey = this.deliveryKey(item);
+          // The first open item wins, as a find over the sorted snapshot does.
+          if (item.state !== 'resolved' && !open.has(deliveryKey)) open.set(deliveryKey, item);
+        }
+        byKey = open;
+      }
+      const item = byKey.get(key);
+      return item === undefined ? null : this.row(item);
+    };
   }
 
   /** Only server-minted rows carry the private brand; genuine ledger rows can never forge it. */
