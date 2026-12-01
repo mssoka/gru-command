@@ -91,8 +91,9 @@ export interface RollControllerOptions {
    */
   readonly probeForeignListener?: () => Promise<ListenerOwner | null>;
   /** Escalation hook fired when a foreign listener blocks a roll
-   * (production posts an action-required notification). */
-  readonly onForeignListener?: (owner: ListenerOwner) => void;
+   * (production posts an action-required notification). `roll` is the
+   * refused roll, so the hook can tell who asked for it. */
+  readonly onForeignListener?: (owner: ListenerOwner, roll: RollState) => void;
   /**
    * Invoked after the swap marker is durably on disk: production initiates
    * the graceful shutdown and exits with ROLL_SWAP_EXIT_CODE so the OS
@@ -469,7 +470,7 @@ export class RollController {
     const foreign = await this.opts.probeForeignListener?.();
     if (foreign === undefined || foreign === null) return;
     try {
-      this.opts.onForeignListener?.(foreign);
+      this.opts.onForeignListener?.(foreign, state);
     } catch (error) {
       this.log('error', 'foreign-listener escalation failed', {
         roll_id: state.rollId,

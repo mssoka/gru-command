@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { LogLevel } from '../logger.js';
+import type { NotificationCenter } from '../notifications/center.js';
 import { RollBusyError, type RollInput } from '../roll/controller.js';
 import type { RollState } from '../roll/state.js';
 
@@ -22,11 +23,17 @@ import type { RollState } from '../roll/state.js';
  * busy pool or a loaded machine delays a no-op job by seconds, never by
  * {@link POOL_FREEZE_CONFIRM_CHECKS} looks in a row.
  *
- * The restart is the service's own roll in restart mode with no drain (the
- * path `gru restart` and the board's Update Now use): its preflight, record
- * and marker use synchronous file calls and a child process, none of which
- * need the pool, and the shutdown it starts is bounded by the force-exit
- * guard, which also leaves through a restart-worthy exit code.
+ * The restart is the service's own roll in restart mode (the path `gru
+ * restart` uses) with the drain skipped (as the board's Update Now does):
+ * its preflight, record and marker use synchronous file calls and a child
+ * process, none of which need the pool. It relaunches the build on disk.
+ *
+ * The process cannot leave through `process.exit`: on exit Node joins every
+ * pool thread, so with threads that never finish the call never returns,
+ * and it blocks the event loop while it waits, which no timer can end (the
+ * shutdown's force-exit guard included). A self-restart therefore ends the
+ * process with {@link killOwnProcess} once its shutdown record is written.
+ * Both shipped units relaunch a service that died that way.
  */
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -43,6 +50,10 @@ export const POOL_FREEZE_CONFIRM_CHECKS = 15;
  * effect: a pool that froze again that quickly is not being cured by
  * restarts, and the owner is told instead. */
 export const FREEZE_RESTART_MIN_GAP_MS = 60 * 60_000;
+
+/** Consecutive reports that may find another roll running before the owner
+ * is told: the first is given the time to relaunch the service itself. */
+export const FREEZE_BUSY_GRACE_REPORTS = 1;
 
 /** `requestedBy` of a roll the watchdog started (roll record and marker). */
 export const FREEZE_RESTART_REQUESTED_BY = 'freeze-watchdog';
@@ -83,6 +94,18 @@ export interface PoolFreezeWatchdogOptions {
 
 export interface PoolFreezeWatchdog {
   stop(): void;
+}
+
+/**
+ * End this process at once, without `process.exit`. Used as the exit of a
+ * shutdown the watchdog asked for: `process.exit` joins the pool threads and
+ * never returns while one of them is stuck (see the file comment). SIGKILL
+ * needs nothing from the process. launchd (`KeepAlive` with
+ * `SuccessfulExit` false) and systemd (`Restart=on-failure`) both relaunch a
+ * unit that was killed.
+ */
+export function killOwnProcess(): void {
+  process.kill(process.pid, 'SIGKILL');
 }
 
 /** Hand one no-op job to the thread pool (one random byte, as the repo
@@ -197,8 +220,9 @@ export type FreezeRestartOutcome =
   | { readonly outcome: 'off' }
   /** The last self-restart took effect less than the minimum gap ago. */
   | { readonly outcome: 'too-soon'; readonly lastRestartAt: string }
-  /** Another roll is running in this process; it relaunches the service. */
-  | { readonly outcome: 'busy' }
+  /** Another roll is running in this process and is left to relaunch the
+   * service. `ownerTold` once it has outlasted the grace. */
+  | { readonly outcome: 'busy'; readonly ownerTold: boolean }
   /** The roll refused (its preflight, for example a foreign listener or an
    * incomplete build) or could not be started. */
   | { readonly outcome: 'failed'; readonly detail: string };
@@ -238,14 +262,37 @@ export function freezeRestartNote(marker: { readonly rollId: string; readonly re
 }
 
 /**
- * Decide what a frozen pool leads to and do it. Never rejects: every path
+ * Post or refresh the one open owner notice for a frozen service that did
+ * not restart. A later report replaces the detail, so the card always shows
+ * the newest reason and how long the freeze has lasted.
+ */
+export function postFreezeUnrecovered(
+  notifications: Pick<NotificationCenter, 'openIncident' | 'updateDetail'>,
+  notice: { readonly title: string; readonly detail: string },
+): void {
+  const { record, created } = notifications.openIncident({
+    kind: FREEZE_UNRECOVERED_KIND,
+    routing: 'needs-owner',
+    severity: 'error',
+    title: notice.title,
+    detail: notice.detail,
+    dedupe: 'active',
+  });
+  if (!created) notifications.updateDetail(record.id, notice.detail);
+}
+
+/**
+ * Decide what a frozen pool leads to and do it. Never rejects. Every path
  * that does not restart the service tells the owner, because a frozen
- * service cannot tell anyone else.
+ * service cannot tell anyone else; the one exception is the first report
+ * that finds another roll already running, which is left to finish.
  */
 export function createFreezeRestart(opts: FreezeRestartOptions): (freeze: PoolFreeze) => Promise<FreezeRestartOutcome> {
   const log = opts.log ?? (() => {});
   const now = opts.now ?? Date.now;
   const minGapMs = opts.minGapMs ?? FREEZE_RESTART_MIN_GAP_MS;
+  /** Consecutive reports that found another roll running. */
+  let busyReports = 0;
 
   const unrecovered = (freeze: PoolFreeze, why: string): void => {
     const detail =
@@ -279,12 +326,17 @@ export function createFreezeRestart(opts: FreezeRestartOptions): (freeze: PoolFr
 
   return async (freeze) => {
     if (!opts.enabled()) {
+      busyReports = 0;
       log('warn', 'thread pool frozen — self-restart is turned off, telling the owner', { since: freeze.since });
       unrecovered(freeze, 'Automatic restart is turned off (restart_on_freeze = false under [roll] in config.toml).');
       return { outcome: 'off' };
     }
     const lastMs = lastSelfRestartMs();
-    if (lastMs !== null && now() - lastMs < minGapMs) {
+    // A gap below zero is a clock that was set back since that boot; it
+    // says nothing about how recent the restart was, so it never blocks.
+    const sinceLastMs = lastMs === null ? null : now() - lastMs;
+    if (lastMs !== null && sinceLastMs !== null && sinceLastMs >= 0 && sinceLastMs < minGapMs) {
+      busyReports = 0;
       const lastRestartAt = new Date(lastMs).toISOString();
       log('warn', 'thread pool frozen again soon after a self-restart — not restarting, telling the owner', {
         since: freeze.since,
@@ -308,14 +360,25 @@ export function createFreezeRestart(opts: FreezeRestartOptions): (freeze: PoolFr
       });
     } catch (error) {
       if (error instanceof RollBusyError) {
-        log('info', 'thread pool frozen — a roll is already in progress and relaunches the service', { since: freeze.since });
-        return { outcome: 'busy' };
+        busyReports += 1;
+        if (busyReports <= FREEZE_BUSY_GRACE_REPORTS) {
+          log('info', 'thread pool frozen — a roll is already in progress and is left to relaunch the service', { since: freeze.since });
+          return { outcome: 'busy', ownerTold: false };
+        }
+        log('warn', 'thread pool frozen — the roll in progress has not relaunched the service, telling the owner', {
+          since: freeze.since,
+          busy_reports: busyReports,
+        });
+        unrecovered(freeze, 'A restart or update was already running and has still not finished, so it did not start another.');
+        return { outcome: 'busy', ownerTold: true };
       }
+      busyReports = 0;
       const detail = String(error).replace(/[\r\n]+/gu, ' ').slice(0, 500);
       log('error', 'thread pool frozen — the self-restart could not be started', { since: freeze.since, detail });
       unrecovered(freeze, `The automatic restart could not be started: ${detail}.`);
       return { outcome: 'failed', detail };
     }
+    busyReports = 0;
     if (state.phase === 'failed') {
       const detail = state.error?.detail ?? 'the roll failed without a recorded reason';
       log('error', 'thread pool frozen — the self-restart was refused', { since: freeze.since, roll_id: state.rollId, detail });

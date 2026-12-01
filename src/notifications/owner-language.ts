@@ -300,7 +300,7 @@ const GUIDANCE: readonly { readonly kind: string; readonly prefix: boolean; read
     prefix: false,
     guidance: {
       whyAsked: 'The app has stopped doing its background work and did not restart itself, so nothing moves until it is restarted.',
-      ifNothing: 'If you do nothing, the board still opens but no work starts or finishes. When automatic restart is on, the app tries again after an hour.',
+      ifNothing: 'If you do nothing, the board still opens but no work starts or finishes. When automatic restart is on, the app keeps trying to restart itself.',
       howTo: 'Restart the service with the command in Details. This notice clears when the app next starts.',
     },
   },

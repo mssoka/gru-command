@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { EventBus } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
 import { ownerAttentionFor } from '../src/notifications/attention.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { assertOwnerCardLanguage } from '../src/notifications/owner-language.js';
 import { adoptRollMarker } from '../src/roll/adopt.js';
 import { RollBusyError, RollController, type RollInput } from '../src/roll/controller.js';
@@ -17,6 +21,7 @@ import {
   POOL_FREEZE_CONFIRM_CHECKS,
   createFreezeRestart,
   freezeRestartNote,
+  postFreezeUnrecovered,
   startPoolFreezeWatchdog,
   submitPoolNoop,
   type PoolFreeze,
@@ -296,6 +301,11 @@ describe('pool freeze self-restart', () => {
     expect((await failed.restart(FREEZE)).outcome).toBe('restarting');
     const neverAdopted = restartHarness({ lastRoll: () => rollState({ phase: 'swap' }) });
     expect((await neverAdopted.restart(FREEZE)).outcome).toBe('restarting');
+    // A boot stamped ahead of the clock (set back since) says nothing about
+    // how recent that restart was, so it never blocks.
+    const ahead = { at: new Date(NOW + 6 * 60 * 60_000).toISOString(), sha: null, pid: 1, uptimeMs: 0 };
+    const clockSetBack = restartHarness({ lastRoll: () => rollState({ phase: 'done', verify: ahead }) });
+    expect((await clockSetBack.restart(FREEZE)).outcome).toBe('restarting');
     const unreadable = restartHarness({ lastRoll: () => { throw new Error('corrupt record'); } });
     expect((await unreadable.restart(FREEZE)).outcome).toBe('restarting');
     expect(unreadable.logs.map((entry) => entry.msg)).toContain(
@@ -303,7 +313,7 @@ describe('pool freeze self-restart', () => {
     );
   });
 
-  it('a refused roll tells the owner why; a roll already running tells no one', async () => {
+  it('a refused roll tells the owner why; a roll already running is given one report to finish, then the owner is told', async () => {
     const refused = restartHarness({
       roll: async () => rollState({ phase: 'failed', error: { phase: 'preflight', detail: 'a restart needs a complete build, but dist/main.js is missing' } }),
     });
@@ -313,9 +323,19 @@ describe('pool freeze self-restart', () => {
     });
     expect(refused.notices[0]?.detail).toContain('The automatic restart was refused: a restart needs a complete build, but dist/main.js is missing.');
 
-    const busy = restartHarness({ roll: async () => { throw new RollBusyError(); } });
-    expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy' });
+    let rollBusy = true;
+    const busy = restartHarness({ roll: async () => { if (rollBusy) throw new RollBusyError(); return rollState({}); } });
+    expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy', ownerTold: false });
     expect(busy.notices).toEqual([]);
+    expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy', ownerTold: true });
+    expect(busy.notices).toHaveLength(1);
+    expect(busy.notices[0]?.detail).toContain('A restart or update was already running and has still not finished');
+    // Anything but another busy report starts the grace again.
+    rollBusy = false;
+    expect((await busy.restart(FREEZE)).outcome).toBe('restarting');
+    rollBusy = true;
+    expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy', ownerTold: false });
+    expect(busy.notices).toHaveLength(1);
 
     const broken = restartHarness({ roll: async () => { throw new Error('controller\ndown'); } });
     expect(await broken.restart(FREEZE)).toEqual({ outcome: 'failed', detail: 'Error: controller down' });
@@ -333,6 +353,29 @@ describe('pool freeze self-restart', () => {
     expect(() => assertOwnerCardLanguage(FREEZE_UNRECOVERED_KIND, FREEZE_UNRECOVERED_TITLE, null)).not.toThrow();
     // The after-restart note is a board FYI, never an owner stop.
     expect(ownerAttentionFor(FREEZE_RESTART_NOTE_KIND)).toBe('owner-forbidden');
+  });
+
+  it('the notice through the real notification center: one open owner row, its detail replaced by the newest report, cleared at boot', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-pool-freeze-notice-'));
+    cleanupDirs.push(dir);
+    const db = new LedgerDb(dir);
+    try {
+      const bus = new EventBus();
+      const api = new LedgerApi(db.handle, { bus });
+      const rang: string[] = [];
+      const center = new NotificationCenter({ ledger: api, bus, onNeedsOwner: (row) => { rang.push(row.id); } });
+      postFreezeUnrecovered(center, { title: FREEZE_UNRECOVERED_TITLE, detail: 'first reason' });
+      postFreezeUnrecovered(center, { title: FREEZE_UNRECOVERED_TITLE, detail: 'second reason' });
+      const open = api.listOpenNotificationsByKinds([FREEZE_UNRECOVERED_KIND]);
+      expect(open).toHaveLength(1);
+      expect(open[0]).toMatchObject({ routing: 'needs-owner', severity: 'error', title: FREEZE_UNRECOVERED_TITLE, detail: 'second reason' });
+      // One card, one ring: the second report refreshes it.
+      expect(rang).toEqual([open[0]?.id]);
+      center.resolveExactKind(FREEZE_UNRECOVERED_KIND, 'service-boot');
+      expect(api.listOpenNotificationsByKinds([FREEZE_UNRECOVERED_KIND])).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 
   it('end to end on the real roll: marker and record carry the watchdog, the next boot notes it, and the hour guard reads that boot', async () => {

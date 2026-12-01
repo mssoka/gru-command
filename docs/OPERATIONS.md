@@ -229,22 +229,27 @@ Fifteen looks in a row that find the same job pending (about 15 minutes;
 looks, not clock time, so a machine that slept adds one) log `thread pool
 frozen: a no-op job never came back`, and the service restarts itself
 with the `gru restart` roll and no drain (`requestedBy` `freeze-watchdog`
-in the roll record). Work in flight is cut, because nothing finishes
-while frozen; boot recovery resumes it. The next boot posts one board
-note, `service.freeze-restart`.
+in the roll record). It relaunches the build on disk, as `gru restart`
+does. Work in flight is cut, because nothing finishes while frozen; boot
+recovery resumes it. The process ends itself with SIGKILL once its
+shutdown record is written: `process.exit` joins the pool threads and
+never returns while one is stuck. The next boot posts one board note,
+`service.freeze-restart`.
 
-It restarts at most once an hour. The owner gets the
-`service-freeze-unrecovered` notice in FOR YOU instead, with the command
-to run (`gru restart --now`), when:
+A self-restart is refused within an hour of the boot that followed the
+last one (a restart or update by an operator in between starts the count
+afresh). The owner gets the `service-freeze-unrecovered` notice in FOR
+YOU instead, with the command to run (`gru restart --now`), when:
 
-- the pool froze again within an hour of the boot that followed a
-  self-restart;
+- the pool froze again inside that hour;
 - the roll refused (an incomplete build, a foreign listener on the port);
+- another roll was already running and had still not relaunched the
+  service at the next report;
 - `[roll] restart_on_freeze = false`.
 
-The notice clears at the next boot. While the pool stays frozen the
-decision is taken again every 15 looks, so a restart held back by the
-hour happens once the hour has passed.
+The notice shows the newest reason and clears at the next boot. While
+the pool stays frozen the decision is taken again every 15 looks, so a
+restart that was held back or refused is tried again.
 
 ## Emergency console
 

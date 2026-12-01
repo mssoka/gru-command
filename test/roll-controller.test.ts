@@ -134,7 +134,7 @@ function makeController(fix: Fixture, overrides: {
   drainTimeoutMs?: number;
   clock?: { now: number };
   probeForeignListener?: () => Promise<{ pid: number; command: string } | null>;
-  onForeignListener?: (owner: { pid: number; command: string }) => void;
+  onForeignListener?: (owner: { pid: number; command: string }, roll: { requestedBy: string }) => void;
 }): { controller: RollController; swaps: string[] } {
   const clock = overrides.clock ?? { now: 1_000_000 };
   const swaps: string[] = [];
@@ -165,18 +165,24 @@ describe('roll controller preflight', () => {
     const fix = fixture();
     const scripted = scriptedRunner({ heads: [SHA_A] });
     const escalations: { pid: number; command: string }[] = [];
+    // The hook is told which roll was refused, so it can tell who asked.
+    const asked: string[] = [];
     const { controller, swaps } = makeController(fix, {
       runner: scripted.run,
       probeForeignListener: async () => ({ pid: 987, command: 'node /squat/dist/main.js' }),
-      onForeignListener: (owner) => escalations.push(owner),
+      onForeignListener: (owner, roll) => {
+        escalations.push(owner);
+        asked.push(roll.requestedBy);
+      },
     });
-    const state = await controller.roll();
+    const state = await controller.roll({ requestedBy: 'freeze-watchdog' });
     expect(state.phase).toBe('failed');
     expect(state.error?.phase).toBe('preflight');
     expect(state.error?.detail).toContain('foreign process');
     expect(state.error?.detail).toContain('pid 987');
     expect(state.error?.detail).toContain('action required');
     expect(escalations).toEqual([{ pid: 987, command: 'node /squat/dist/main.js' }]);
+    expect(asked).toEqual(['freeze-watchdog']);
     // The squatter never got a build or a swap; the old service keeps serving.
     expect(scripted.calls.some((call) => call.startsWith('git pull'))).toBe(false);
     expect(readRollMarker(fix.dataDir)).toBeNull();

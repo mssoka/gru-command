@@ -31,6 +31,8 @@ import {
   FREEZE_UNRECOVERED_KIND,
   createFreezeRestart,
   freezeRestartNote,
+  killOwnProcess,
+  postFreezeUnrecovered,
   startPoolFreezeWatchdog,
 } from './supervision/pool-freeze.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
@@ -431,10 +433,10 @@ async function main(): Promise<number> {
   /** Service-stopping signal (pacing): aborts QUEUED admission waits and
    * lets delivery settlement observe shutdown instead of hanging. */
   const serviceStop = new AbortController();
-  const shutdown = (signal: string, exitCode = 0) => {
+  const shutdown = (signal: string, exitCode = 0, exit: (code: number) => void = process.exit) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit: process.exit });
+    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit });
   };
   // Registered before the server starts so a signal in the boot window is
   // still a graceful, logged exit.
@@ -2106,7 +2108,11 @@ async function main(): Promise<number> {
     // build and then verifies /health — if a foreign process owns the
     // port, the verification reads the squatter. Refuse the roll instead.
     probeForeignListener: () => instancePortForeignListener(config),
-    onForeignListener: (owner) => {
+    onForeignListener: (owner, roll) => {
+      // A restart the freeze watchdog asked for is not the owner's update,
+      // and is asked for again every 15 looks: its own notice names the
+      // squatter, once.
+      if (roll.requestedBy === FREEZE_RESTART_REQUESTED_BY) return;
       notifications.post({
         kind: 'roll-port-squat',
         routing: 'needs-owner',
@@ -2119,7 +2125,11 @@ async function main(): Promise<number> {
       });
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
-    onSwap: () => shutdown('roll', ROLL_SWAP_EXIT_CODE),
+    // A frozen pool also hangs `process.exit` (it joins the pool threads),
+    // so a restart the freeze watchdog asked for ends the process outright
+    // once the shutdown has written its record.
+    onSwap: (roll) =>
+      shutdown('roll', ROLL_SWAP_EXIT_CODE, roll.requestedBy === FREEZE_RESTART_REQUESTED_BY ? killOwnProcess : process.exit),
   });
   const rollServer = createRollServer({
     config,
@@ -2141,24 +2151,16 @@ async function main(): Promise<number> {
   // Pool-freeze self-restart: when a no-op thread-pool job has not come
   // back for about 15 minutes, every file and network call is waiting for
   // ever and only a new process clears it. The service then restarts
-  // itself through the roll above (restart mode, no drain), at most once an
-  // hour; every path that does not restart posts the owner notice, since a
-  // frozen service cannot wake Gru. Detection runs with the restart turned
-  // off too, so the owner is still told.
+  // itself through the roll above (restart mode, no drain), and not again
+  // within an hour of the boot that followed; a path that does not restart
+  // posts the owner notice, since a frozen service cannot wake Gru.
+  // Detection runs with the restart turned off too, so the owner is still
+  // told.
   const freezeRestart = createFreezeRestart({
     enabled: () => config.roll.restartOnFreeze,
     roll: (input) => rollController.roll(input),
     lastRoll: () => readRollState(config.dataDir),
-    notifyUnrecovered: (notice) => {
-      notifications.postIncident({
-        kind: FREEZE_UNRECOVERED_KIND,
-        routing: 'needs-owner',
-        severity: 'error',
-        title: notice.title,
-        detail: notice.detail,
-        dedupe: 'active',
-      });
-    },
+    notifyUnrecovered: (notice) => postFreezeUnrecovered(notifications, notice),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   if (!serviceStop.signal.aborted) {
