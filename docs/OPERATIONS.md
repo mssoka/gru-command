@@ -239,7 +239,9 @@ stuck, so no exit goes through it while the watchdog's job is unanswered:
 the self-restart, a fatal error, and a `gru restart` or a stop asked for
 during a freeze all end the process with SIGKILL once the shutdown record
 is written. launchd and systemd relaunch a unit that died that way,
-unless the stop came through them.
+unless the stop came through them. A pool that froze less than a minute
+before such an exit is not seen, and that exit can still hang; `gru
+restart --now` ends it.
 
 A self-restart is refused within an hour of the boot that followed the
 last one. A roll the service runs itself in between (`gru restart`, `gru

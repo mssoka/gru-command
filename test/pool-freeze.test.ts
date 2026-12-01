@@ -65,6 +65,7 @@ function harness(overrides: { onFrozen?: (freeze: PoolFreeze) => void; submit?: 
     onFrozen: overrides.onFrozen ?? ((freeze) => { frozen.push(freeze); }),
     submit: overrides.submit ?? ((done) => { jobs.push(done); }),
     now: () => clock.now,
+    monotonic: () => clock.now,
     setTimer: (run, ms) => {
       expect(ms).toBe(POOL_FREEZE_CHECK_INTERVAL_MS);
       timers.push(run);
@@ -211,6 +212,17 @@ describe('pool freeze watchdog', () => {
     expect(h.unanswered()).toBe(true);
     h.jobs[1]?.();
     expect(h.unanswered()).toBe(false);
+
+    // Stopped before any look: the job's age stands in for the look that
+    // will never come, so a long shutdown still sees a pool that froze.
+    const stopped = harness();
+    stopped.stop();
+    stopped.clock.now += POOL_FREEZE_CHECK_INTERVAL_MS - 1;
+    expect(stopped.unanswered()).toBe(false);
+    stopped.clock.now += 1;
+    expect(stopped.unanswered()).toBe(true);
+    stopped.jobs[0]?.();
+    expect(stopped.unanswered()).toBe(false);
   });
 
   it('the process exit asks at the moment of exit: a kill while the pool is unanswered, the plain exit with its code otherwise', () => {

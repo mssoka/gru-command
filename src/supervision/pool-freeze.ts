@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { RollBusyError, type RollInput } from '../roll/controller.js';
@@ -89,6 +90,10 @@ export interface PoolFreezeWatchdogOptions {
   /** Hand one no-op job to the thread pool; `done` runs when it comes back. */
   readonly submit?: (done: () => void) => void;
   readonly now?: () => number;
+  /** A clock that does not jump and does not count time asleep
+   * (`performance.now`), for the age {@link PoolFreezeWatchdog.unanswered}
+   * reads. */
+  readonly monotonic?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => unknown;
   readonly clearTimer?: (timer: unknown) => void;
   /** Run `run` after this loop turn has delivered finished pool work. */
@@ -97,8 +102,11 @@ export interface PoolFreezeWatchdogOptions {
 
 export interface PoolFreezeWatchdog {
   stop(): void;
-  /** True while the current no-op job has been found pending at one look
-   * or more and has still not come back. Stays readable after `stop`. */
+  /** True while the current no-op job has not come back and either a look
+   * found it pending or it has been out for a whole interval (what a look
+   * would find, had `stop` not ended the looks). Stays readable after
+   * `stop`: a shutdown reads it at its exit. A pool that froze less than an
+   * interval before that exit is not seen. */
   unanswered(): boolean;
 }
 
@@ -148,6 +156,7 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
   }
   const submit = opts.submit ?? submitPoolNoop;
   const now = opts.now ?? Date.now;
+  const monotonic = opts.monotonic ?? (() => performance.now());
   const setTimer = opts.setTimer ?? ((run: () => void, ms: number) => {
     const timer = setTimeout(run, ms);
     // The watchdog never keeps a finished process alive.
@@ -159,11 +168,11 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
 
   let stopped = false;
   let timer: unknown = null;
-  let job: { readonly submittedAt: number; answered: boolean } | null = null;
+  let job: { readonly submittedAt: number; readonly submittedMono: number; answered: boolean } | null = null;
   let pendingChecks = 0;
 
   const submitJob = (): void => {
-    const next = { submittedAt: now(), answered: false };
+    const next = { submittedAt: now(), submittedMono: monotonic(), answered: false };
     try {
       submit(() => { next.answered = true; });
       job = next;
@@ -236,7 +245,8 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
       if (timer !== null) clearTimer(timer);
       timer = null;
     },
-    unanswered: () => job !== null && !job.answered && pendingChecks > 0,
+    unanswered: () =>
+      job !== null && !job.answered && (pendingChecks > 0 || monotonic() - job.submittedMono >= intervalMs),
   };
 }
 
