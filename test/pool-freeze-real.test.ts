@@ -107,11 +107,12 @@ describe('pool freeze self-restart against a really jammed pool', () => {
     }
   });
 
-  it.skipIf(!FIFOS)('a self-restart\'s shutdown ends the process although every pool thread is stuck', async () => {
+  it.skipIf(!FIFOS)('a shutdown during a freeze ends the process although every pool thread is stuck', async () => {
     // The compiled modules, run in a child whose pool threads are all
-    // parked: the shutdown seam with the watchdog's exit. With
-    // `process.exit` as the exit the child never leaves (Node joins the pool
-    // threads on exit), and this test fails on its bound.
+    // parked: an ordinary stop through the whole shutdown seam, with the
+    // exit main gives it, asking the real watchdog. With `process.exit` as
+    // the exit the child never leaves (Node joins the pool threads on
+    // exit), and this test fails on its bound.
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
     const modules = ['dist/supervision/pool-freeze.js', 'dist/service-shutdown.js'].map((file) => join(repoRoot, file));
     for (const file of modules) {
@@ -123,7 +124,7 @@ describe('pool freeze self-restart against a really jammed pool', () => {
       "import { execFileSync } from 'node:child_process';",
       "import { open } from 'node:fs/promises';",
       "import { join } from 'node:path';",
-      `import { killOwnProcess } from ${JSON.stringify(pathToFileURL(modules[0]!).href)};`,
+      `import { createFreezeAwareExit, startPoolFreezeWatchdog } from ${JSON.stringify(pathToFileURL(modules[0]!).href)};`,
       `import { startServiceShutdown } from ${JSON.stringify(pathToFileURL(modules[1]!).href)};`,
       "const poolSize = Math.max(4, Number(process.env['UV_THREADPOOL_SIZE'] ?? 4) || 4);",
       'for (let index = 0; index < poolSize; index += 1) {',
@@ -131,16 +132,24 @@ describe('pool freeze self-restart against a really jammed pool', () => {
       "  execFileSync('mkfifo', [fifo]);",
       "  open(fifo, 'r').catch(() => {});",
       '}',
+      '// The pool threads start on first use; give each its open(2) before',
+      "// the watchdog's job queues behind them.",
       'setTimeout(() => {',
-      "  process.stdout.write('leaving\\n');",
-      '  startServiceShutdown({',
-      "    signal: 'roll',",
-      '    exitCode: 75,',
-      '    logger: { info() {}, error() {} },',
-      '    state: {},',
-      '    serviceStop: new AbortController(),',
-      '    exit: killOwnProcess,',
-      '  });',
+      '  const watchdog = startPoolFreezeWatchdog({ intervalMs: 20, onFrozen: () => {} });',
+      '  const waiting = setInterval(() => {',
+      '    if (!watchdog.unanswered()) return;',
+      '    clearInterval(waiting);',
+      "    process.stdout.write('leaving\\n');",
+      '    startServiceShutdown({',
+      "      signal: 'SIGTERM',",
+      '      exitCode: 0,',
+      '      logger: { info() {}, error() {} },',
+      '      // A handle makes the whole stage chain run, to its normal end.',
+      '      state: { handle: { stop: async () => {} } },',
+      '      serviceStop: new AbortController(),',
+      '      exit: createFreezeAwareExit({ hard: () => watchdog.unanswered() }),',
+      '    });',
+      '  }, 20);',
       '}, 500);',
       '',
     ].join('\n'), 'utf-8');

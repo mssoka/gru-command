@@ -2404,7 +2404,15 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     // Amendment #8 / T3 (and #9 / B3, V1): the OTHER two wirings have alarms
     // too — removing the fatal handlers or the shutdown-time re-report must
     // fail a test.
-    expect(mainSource).toMatch(/registerFatalExitHandlers\(\{\s*store: \(\) => state\.store,\s*logger,\s*exit: process\.exit,/);
+    expect(mainSource).toMatch(/registerFatalExitHandlers\(\{\s*store: \(\) => state\.store,\s*logger,\s*exit: exitProcess,/);
+    // Pool freeze: `process.exit` never returns while a pool thread is stuck,
+    // so the fatal handlers and the shutdown seam both leave through the one
+    // exit that asks the freeze watchdog first, and the watchdog is what it
+    // asks. Handing either of them `process.exit` again fails this test.
+    expect(mainSource).toMatch(/const exitProcess = createFreezeAwareExit\(\{ hard: \(\) => freezeRestartBegun \|\| poolUnanswered\(\) \}\);/);
+    expect(mainSource).toMatch(/startServiceShutdown\(\{ signal, exitCode, logger, state, serviceStop, exit: exitProcess \}\);/);
+    expect(mainSource).toContain('poolUnanswered = () => poolFreezeWatchdog.unanswered();');
+    expect(mainSource).not.toMatch(/exit: process\.exit\b/);
     expect(mainSource).toContain(
       'state.predecessorReport = () => reportUnfinishedPredecessorShutdown({ store, logger, ledger });',
     );

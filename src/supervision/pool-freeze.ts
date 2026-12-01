@@ -31,9 +31,12 @@ import type { RollState } from '../roll/state.js';
  * The process cannot leave through `process.exit`: on exit Node joins every
  * pool thread, so with threads that never finish the call never returns,
  * and it blocks the event loop while it waits, which no timer can end (the
- * shutdown's force-exit guard included). A self-restart therefore ends the
- * process with {@link killOwnProcess} once its shutdown record is written.
- * Both shipped units relaunch a service that died that way.
+ * shutdown's force-exit guard included). The service's exits therefore go
+ * through {@link createFreezeAwareExit}: while the watchdog's job is
+ * unanswered, or once a self-restart has begun, the process ends with
+ * {@link killOwnProcess} instead. That covers the self-restart, a fatal
+ * error during it, and a restart or stop an operator asks for while the
+ * pool is frozen. Both shipped units relaunch a service that died that way.
  */
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -94,18 +97,40 @@ export interface PoolFreezeWatchdogOptions {
 
 export interface PoolFreezeWatchdog {
   stop(): void;
+  /** True while the current no-op job has been found pending at one look
+   * or more and has still not come back. Stays readable after `stop`. */
+  unanswered(): boolean;
 }
 
 /**
- * End this process at once, without `process.exit`. Used as the exit of a
- * shutdown the watchdog asked for: `process.exit` joins the pool threads and
- * never returns while one of them is stuck (see the file comment). SIGKILL
- * needs nothing from the process. launchd (`KeepAlive` with
- * `SuccessfulExit` false) and systemd (`Restart=on-failure`) both relaunch a
- * unit that was killed.
+ * End this process at once, without `process.exit`, which joins the pool
+ * threads and never returns while one of them is stuck (see the file
+ * comment). SIGKILL needs nothing from the process. launchd (`KeepAlive`
+ * with `SuccessfulExit` false) and systemd (`Restart=on-failure`) both
+ * relaunch a unit that was killed.
  */
 export function killOwnProcess(): void {
   process.kill(process.pid, 'SIGKILL');
+}
+
+/**
+ * The process exit every shutdown and fatal handler uses. `hard` is asked at
+ * the moment of exit: true ends the process with `kill`, false leaves
+ * through `exit` with the code as before. A stop asked for through the
+ * service manager stays down either way (the manager has removed the job);
+ * a bare SIGTERM during a freeze is relaunched instead of staying down.
+ */
+export function createFreezeAwareExit(opts: {
+  readonly hard: () => boolean;
+  readonly kill?: () => void;
+  readonly exit?: (code: number) => void;
+}): (code: number) => void {
+  const kill = opts.kill ?? killOwnProcess;
+  const exit = opts.exit ?? ((code: number) => { process.exit(code); });
+  return (code) => {
+    if (opts.hard()) kill();
+    else exit(code);
+  };
 }
 
 /** Hand one no-op job to the thread pool (one random byte, as the repo
@@ -211,6 +236,7 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
       if (timer !== null) clearTimer(timer);
       timer = null;
     },
+    unanswered: () => job !== null && !job.answered && pendingChecks > 0,
   };
 }
 
@@ -291,8 +317,9 @@ export function createFreezeRestart(opts: FreezeRestartOptions): (freeze: PoolFr
   const log = opts.log ?? (() => {});
   const now = opts.now ?? Date.now;
   const minGapMs = opts.minGapMs ?? FREEZE_RESTART_MIN_GAP_MS;
-  /** Consecutive reports that found another roll running. */
+  /** Consecutive reports of one freeze that found another roll running. */
   let busyReports = 0;
+  let busySince: string | null = null;
 
   const unrecovered = (freeze: PoolFreeze, why: string): void => {
     const detail =
@@ -360,6 +387,9 @@ export function createFreezeRestart(opts: FreezeRestartOptions): (freeze: PoolFr
       });
     } catch (error) {
       if (error instanceof RollBusyError) {
+        // A new freeze gets its own grace.
+        if (busySince !== freeze.since) busyReports = 0;
+        busySince = freeze.since;
         busyReports += 1;
         if (busyReports <= FREEZE_BUSY_GRACE_REPORTS) {
           log('info', 'thread pool frozen — a roll is already in progress and is left to relaunch the service', { since: freeze.since });

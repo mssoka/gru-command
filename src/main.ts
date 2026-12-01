@@ -29,9 +29,9 @@ import {
   FREEZE_RESTART_NOTE_KIND,
   FREEZE_RESTART_REQUESTED_BY,
   FREEZE_UNRECOVERED_KIND,
+  createFreezeAwareExit,
   createFreezeRestart,
   freezeRestartNote,
-  killOwnProcess,
   postFreezeUnrecovered,
   startPoolFreezeWatchdog,
 } from './supervision/pool-freeze.js';
@@ -423,20 +423,28 @@ async function main(): Promise<number> {
   // escapes, AND the durable shutdown record's terminal `fatal` entry naming
   // the failure, so a fatal exit is not mistaken for an external kill by the
   // next boot. Best-effort: a dying process is never kept alive by bookkeeping.
+  // `process.exit` joins the thread pool's threads, so it never returns
+  // while the pool is frozen (src/supervision/pool-freeze.ts). Every exit
+  // below asks first: with the freeze watchdog's job unanswered, or once a
+  // self-restart has begun, the process ends itself outright instead. Both
+  // are false until the watchdog exists, so boot exits as it always did.
+  let poolUnanswered: () => boolean = () => false;
+  let freezeRestartBegun = false;
+  const exitProcess = createFreezeAwareExit({ hard: () => freezeRestartBegun || poolUnanswered() });
   registerFatalExitHandlers({
     store: () => state.store,
     logger,
-    exit: process.exit,
+    exit: exitProcess,
     on: (event, handler) => { process.on(event, handler); },
   });
   let shuttingDown = false;
   /** Service-stopping signal (pacing): aborts QUEUED admission waits and
    * lets delivery settlement observe shutdown instead of hanging. */
   const serviceStop = new AbortController();
-  const shutdown = (signal: string, exitCode = 0, exit: (code: number) => void = process.exit) => {
+  const shutdown = (signal: string, exitCode = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit });
+    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit: exitProcess });
   };
   // Registered before the server starts so a signal in the boot window is
   // still a graceful, logged exit.
@@ -2125,11 +2133,12 @@ async function main(): Promise<number> {
       });
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
-    // A frozen pool also hangs `process.exit` (it joins the pool threads),
-    // so a restart the freeze watchdog asked for ends the process outright
-    // once the shutdown has written its record.
-    onSwap: (roll) =>
-      shutdown('roll', ROLL_SWAP_EXIT_CODE, roll.requestedBy === FREEZE_RESTART_REQUESTED_BY ? killOwnProcess : process.exit),
+    // A restart the freeze watchdog asked for ends the process outright once
+    // the shutdown has written its record, whatever the pool does meanwhile.
+    onSwap: (roll) => {
+      if (roll.requestedBy === FREEZE_RESTART_REQUESTED_BY) freezeRestartBegun = true;
+      shutdown('roll', ROLL_SWAP_EXIT_CODE);
+    },
   });
   const rollServer = createRollServer({
     config,
@@ -2174,6 +2183,8 @@ async function main(): Promise<number> {
       },
       log: (level, msg, fields) => logger.log(level, msg, fields),
     });
+    // Read at exit time, after the watchdog has stopped looking too.
+    poolUnanswered = () => poolFreezeWatchdog.unanswered();
     serviceStop.signal.addEventListener('abort', () => poolFreezeWatchdog.stop(), { once: true });
   }
 

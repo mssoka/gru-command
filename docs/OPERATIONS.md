@@ -231,14 +231,21 @@ frozen: a no-op job never came back`, and the service restarts itself
 with the `gru restart` roll and no drain (`requestedBy` `freeze-watchdog`
 in the roll record). It relaunches the build on disk, as `gru restart`
 does. Work in flight is cut, because nothing finishes while frozen; boot
-recovery resumes it. The process ends itself with SIGKILL once its
-shutdown record is written: `process.exit` joins the pool threads and
-never returns while one is stuck. The next boot posts one board note,
+recovery resumes it. The next boot posts one board note,
 `service.freeze-restart`.
 
+`process.exit` joins the pool threads and never returns while one is
+stuck, so no exit goes through it while the watchdog's job is unanswered:
+the self-restart, a fatal error, and a `gru restart` or a stop asked for
+during a freeze all end the process with SIGKILL once the shutdown record
+is written. launchd and systemd relaunch a unit that died that way,
+unless the stop came through them.
+
 A self-restart is refused within an hour of the boot that followed the
-last one (a restart or update by an operator in between starts the count
-afresh). The owner gets the `service-freeze-unrecovered` notice in FOR
+last one. A roll the service runs itself in between (`gru restart`, `gru
+roll`, the board's Update Now) replaces the roll record and lifts that
+hold; `gru update` and `gru restart --now` do not write the record, so
+the hour keeps counting through them. The owner gets the `service-freeze-unrecovered` notice in FOR
 YOU instead, with the command to run (`gru restart --now`), when:
 
 - the pool froze again inside that hour;

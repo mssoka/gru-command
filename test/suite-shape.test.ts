@@ -342,7 +342,7 @@ const PINS: Record<string, number> = {
   'pi-gemini-thinking-level.test.ts': 1,
   'pool-freeze-real.test.ts': 2,
   'pool-freeze-service.test.ts': 1,
-  'pool-freeze.test.ts': 18,
+  'pool-freeze.test.ts': 20,
   'pr-creation-policy.test.ts': 5,
   'pr-evidence.test.ts': 12,
   'pr-media.test.ts': 10,

@@ -19,6 +19,7 @@ import {
   FREEZE_UNRECOVERED_TITLE,
   POOL_FREEZE_CHECK_INTERVAL_MS,
   POOL_FREEZE_CONFIRM_CHECKS,
+  createFreezeAwareExit,
   createFreezeRestart,
   freezeRestartNote,
   postFreezeUnrecovered,
@@ -49,6 +50,7 @@ interface Harness {
   /** One interval passes: the timer fires, then the loop's I/O phase runs. */
   look(between?: () => void): void;
   armed(): number;
+  unanswered(): boolean;
   stop(): void;
 }
 
@@ -89,6 +91,7 @@ function harness(overrides: { onFrozen?: (freeze: PoolFreeze) => void; submit?: 
       for (const run of deferred.splice(0)) run();
     },
     armed: () => timers.length,
+    unanswered: () => watchdog.unanswered(),
     stop: () => watchdog.stop(),
   };
 }
@@ -188,6 +191,44 @@ describe('pool freeze watchdog', () => {
     late.look(() => { late.stop(); });
     expect(late.armed()).toBe(0);
     expect(late.logs).toEqual([]);
+  });
+
+  it('says whether the pool is unanswered right now: after one pending look, until the job comes back, and still after stop', () => {
+    const h = harness();
+    // A job that is merely out is not unanswered: it has had no look yet.
+    expect(h.unanswered()).toBe(false);
+    h.look();
+    expect(h.unanswered()).toBe(true);
+    // The answer counts at once, without waiting for the next look.
+    h.jobs[0]?.();
+    expect(h.unanswered()).toBe(false);
+    h.look();
+    expect(h.unanswered()).toBe(false);
+    h.look();
+    expect(h.unanswered()).toBe(true);
+    // A shutdown stops the looks and reads this at its exit.
+    h.stop();
+    expect(h.unanswered()).toBe(true);
+    h.jobs[1]?.();
+    expect(h.unanswered()).toBe(false);
+  });
+
+  it('the process exit asks at the moment of exit: a kill while the pool is unanswered, the plain exit with its code otherwise', () => {
+    const calls: string[] = [];
+    let hard = false;
+    const exit = createFreezeAwareExit({
+      hard: () => hard,
+      kill: () => { calls.push('kill'); },
+      exit: (code) => { calls.push(`exit ${code}`); },
+    });
+    exit(0);
+    exit(75);
+    hard = true;
+    exit(75);
+    exit(1);
+    hard = false;
+    exit(1);
+    expect(calls).toEqual(['exit 0', 'exit 75', 'kill', 'kill', 'exit 1']);
   });
 
   it('refuses a confirm count that could never confirm anything', () => {
@@ -335,7 +376,12 @@ describe('pool freeze self-restart', () => {
     expect((await busy.restart(FREEZE)).outcome).toBe('restarting');
     rollBusy = true;
     expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy', ownerTold: false });
-    expect(busy.notices).toHaveLength(1);
+    expect(await busy.restart(FREEZE)).toEqual({ outcome: 'busy', ownerTold: true });
+    expect(busy.notices).toHaveLength(2);
+    // A later freeze gets its own grace, whatever the last one ended on.
+    const later: PoolFreeze = { ...FREEZE, since: '2026-11-30T09:00:00.000Z' };
+    expect(await busy.restart(later)).toEqual({ outcome: 'busy', ownerTold: false });
+    expect(busy.notices).toHaveLength(2);
 
     const broken = restartHarness({ roll: async () => { throw new Error('controller\ndown'); } });
     expect(await broken.restart(FREEZE)).toEqual({ outcome: 'failed', detail: 'Error: controller down' });
