@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { pbkdf2, randomFill } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
@@ -16,6 +16,20 @@ import type { RollState } from '../roll/state.js';
  * in the disk floor wait. Every thread capture taken during one shows all
  * pool threads idle, so no call is blocking them and nothing in this
  * process can be cancelled to clear it. Only a new process does.
+ *
+ * The cause is a macOS kernel fault (libuv/libuv#5280, Apple FB25289447),
+ * in every libuv release up to 1.53.0. The pool threads park on one pthread
+ * condition variable, and Darwin numbers each wait on it with a 32-bit
+ * sequence that advances 0x100 a wait. Work handed over one job at a time
+ * (a sequential directory walk does millions of jobs in minutes) keeps
+ * waking the thread that parked last, so the others stay parked. Once one
+ * of them is 2^23 waits behind, exactly half the sequence range, the kernel
+ * stops waking anyone: every later signal is kept for a future waiter, and
+ * userspace soon counts no waiters left and stops asking the kernel. The
+ * work stays queued with every thread asleep. {@link startPoolWorkerRotation}
+ * keeps any thread from falling that far behind; the watchdog below is what
+ * catches a freeze it does not prevent, and its report says whether a pool
+ * thread ever took the job that did not come back (`jobRan`).
  *
  * Detection is one no-op job handed to the pool and looked at once a
  * minute. A job that is still pending is counted; one that came back is
@@ -78,6 +92,11 @@ export interface PoolFreeze {
   readonly pendingMs: number;
   /** Consecutive looks that found it pending. */
   readonly checks: number;
+  /** Whether a pool thread has run that job. `false`: no thread ever took
+   * it from the queue, the macOS condition-variable fault. `true`: it ran,
+   * but its answer never reached the event loop, which is a different
+   * fault. `null`: the job cannot say. */
+  readonly jobRan: boolean | null;
 }
 
 export interface PoolFreezeWatchdogOptions {
@@ -87,8 +106,10 @@ export interface PoolFreezeWatchdogOptions {
   readonly log?: Log;
   readonly intervalMs?: number;
   readonly confirmChecks?: number;
-  /** Hand one no-op job to the thread pool; `done` runs when it comes back. */
-  readonly submit?: (done: () => void) => void;
+  /** Hand one no-op job to the thread pool; `done` runs when it comes back.
+   * It may return a reader that says, without the pool, whether a pool
+   * thread has run the job yet ({@link PoolFreeze.jobRan}). */
+  readonly submit?: (done: () => void) => (() => boolean) | void;
   readonly now?: () => number;
   /** A clock that does not jump and does not count time asleep
    * (`performance.now`), for the age {@link PoolFreezeWatchdog.unanswered}
@@ -141,10 +162,16 @@ export function createFreezeAwareExit(opts: {
   };
 }
 
-/** Hand one no-op job to the thread pool (one random byte, as the repo
- * overview's health look does); `done` runs when it comes back. */
-export function submitPoolNoop(done: () => void): void {
-  randomBytes(1, () => done());
+/** Hand one no-op job to the thread pool (sixteen random bytes); `done` runs
+ * when it comes back. The pool thread writes the bytes straight into a
+ * buffer this thread can read, before the answer is queued for the event
+ * loop, so the returned reader says whether a pool thread ran the job even
+ * when its answer never arrives. Sixteen zero bytes from the generator are
+ * a 2^-128 chance. */
+export function submitPoolNoop(done: () => void): () => boolean {
+  const bytes = new Uint8Array(16);
+  randomFill(bytes, () => done());
+  return () => bytes.some((byte) => byte !== 0);
 }
 
 export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFreezeWatchdog {
@@ -168,13 +195,18 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
 
   let stopped = false;
   let timer: unknown = null;
-  let job: { readonly submittedAt: number; readonly submittedMono: number; answered: boolean } | null = null;
+  let job: {
+    readonly submittedAt: number;
+    readonly submittedMono: number;
+    answered: boolean;
+    ran: (() => boolean) | null;
+  } | null = null;
   let pendingChecks = 0;
 
   const submitJob = (): void => {
-    const next = { submittedAt: now(), submittedMono: monotonic(), answered: false };
+    const next: NonNullable<typeof job> = { submittedAt: now(), submittedMono: monotonic(), answered: false, ran: null };
     try {
-      submit(() => { next.answered = true; });
+      next.ran = submit(() => { next.answered = true; }) ?? null;
       job = next;
     } catch (error) {
       // No job is out, so nothing is counted; the next look tries again.
@@ -195,16 +227,24 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
       return;
     }
     pendingChecks += 1;
+    let jobRan: boolean | null = null;
+    try {
+      jobRan = job.ran === null ? null : job.ran();
+    } catch {
+      // A reader that fails says nothing; the look goes on without it.
+    }
     const freeze: PoolFreeze = {
       since: new Date(job.submittedAt).toISOString(),
       pendingMs: Math.max(0, now() - job.submittedAt),
       checks: pendingChecks,
+      jobRan,
     };
     if (pendingChecks === 1) {
       log('warn', 'thread pool has not answered a no-op job — watching', {
         since: freeze.since,
         pending_ms: freeze.pendingMs,
         confirm_checks: confirmChecks,
+        job_ran: freeze.jobRan,
       });
     }
     if (pendingChecks % confirmChecks !== 0) return;
@@ -212,6 +252,7 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
       since: freeze.since,
       pending_ms: freeze.pendingMs,
       checks: freeze.checks,
+      job_ran: freeze.jobRan,
     });
     try {
       opts.onFrozen(freeze);
@@ -250,6 +291,135 @@ export function startPoolFreezeWatchdog(opts: PoolFreezeWatchdogOptions): PoolFr
   };
 }
 
+/** How often every pool thread is woken at once (see
+ * {@link startPoolWorkerRotation}). For a thread to fall 2^23 waits behind
+ * between two rotations, the pool would have to finish over half a million
+ * jobs a second; a sequential directory walk does tens of thousands. */
+export const POOL_ROTATION_INTERVAL_MS = 15_000;
+
+/** PBKDF2 rounds of one rotation job: about 2 ms of one core on a 2024
+ * laptop, more on slower machines. Handing the next job over takes
+ * microseconds, so a thread woken by one job is still busy with it when the
+ * next is handed over, and every job has to wake a thread of its own. */
+export const POOL_ROTATION_JOB_ROUNDS = 20_000;
+
+/** libuv's cap on the pool size. */
+const MAX_THREAD_POOL_SIZE = 1024;
+
+/**
+ * The number of threads libuv gives the thread pool, read from
+ * `UV_THREADPOOL_SIZE` the way libuv reads it (`atoi`): 4 when it is unset,
+ * 1 when it reads as 0 (empty, not a number), at most 1024. A negative
+ * number becomes a huge unsigned one in libuv, so it reads as the cap.
+ */
+export function threadPoolSize(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env['UV_THREADPOOL_SIZE'];
+  if (raw === undefined) return 4;
+  const [, sign = '', digits = ''] = /^[\t\n\v\f\r ]*([+-]?)(\d*)/u.exec(raw) ?? [];
+  const value = digits.replace(/^0+/u, '');
+  if (value === '') return 1;
+  if (sign === '-' || value.length > 4) return MAX_THREAD_POOL_SIZE;
+  return Math.min(Number(value), MAX_THREAD_POOL_SIZE);
+}
+
+/** Hand one rotation job to the thread pool: a short PBKDF2 derivation
+ * that keeps its thread busy for {@link POOL_ROTATION_JOB_ROUNDS} rounds. */
+export function submitRotationJob(done: () => void): void {
+  pbkdf2('gru-pool-rotation', 'gru-pool-rotation', POOL_ROTATION_JOB_ROUNDS, 32, 'sha256', () => done());
+}
+
+export interface PoolWorkerRotationOptions {
+  readonly log?: Log;
+  readonly intervalMs?: number;
+  /** Jobs handed over at once: one per pool thread (default
+   * {@link threadPoolSize}). */
+  readonly size?: number;
+  /** Hand one rotation job to the pool; `done` runs when it comes back. */
+  readonly submit?: (done: () => void) => void;
+  readonly setTimer?: (run: () => void, ms: number) => unknown;
+  readonly clearTimer?: (timer: unknown) => void;
+}
+
+export interface PoolWorkerRotation {
+  stop(): void;
+}
+
+/**
+ * Keep the macOS condition-variable fault (see the file comment) from
+ * freezing the pool: every {@link POOL_ROTATION_INTERVAL_MS}, hand the pool
+ * one short job per thread at once. Each job keeps its thread busy longer
+ * than handing over the rest takes, so each must wake a different parked
+ * thread, the long-parked ones included, and each re-parks with a fresh
+ * sequence number. libuv's own fix, a bounded wait in the pool thread
+ * (libuv/libuv#5351), is not in any release.
+ *
+ * While any job of the last batch is still out, the next batch is skipped:
+ * a pool that slow, or frozen, only queues more work behind it, and the
+ * freeze watchdog reports a frozen one. The timer is unref'd, so the
+ * rotation never keeps a finished process alive beyond a batch's few
+ * milliseconds.
+ */
+export function startPoolWorkerRotation(opts: PoolWorkerRotationOptions = {}): PoolWorkerRotation {
+  const log = opts.log ?? (() => {});
+  const intervalMs = opts.intervalMs ?? POOL_ROTATION_INTERVAL_MS;
+  const size = opts.size ?? threadPoolSize();
+  if (!Number.isInteger(size) || size < 1) {
+    throw new Error(`pool worker rotation: size must be a positive whole number, got ${String(size)}`);
+  }
+  const submit = opts.submit ?? submitRotationJob;
+  const setTimer = opts.setTimer ?? ((run: () => void, ms: number) => {
+    const timer = setTimeout(run, ms);
+    timer.unref();
+    return timer;
+  });
+  const clearTimer = opts.clearTimer ?? ((timer: unknown) => { clearTimeout(timer as ReturnType<typeof setTimeout>); });
+
+  let stopped = false;
+  let timer: unknown = null;
+  let outstanding = 0;
+  let refusalLogged = false;
+
+  const rotate = (): void => {
+    if (outstanding > 0) return;
+    for (let index = 0; index < size; index += 1) {
+      outstanding += 1;
+      try {
+        submit(() => { outstanding -= 1; });
+      } catch (error) {
+        outstanding -= 1;
+        if (!refusalLogged) {
+          refusalLogged = true;
+          log('error', 'pool worker rotation: a job could not be handed to the thread pool', {
+            error: String(error).slice(0, 300),
+          });
+        }
+        return;
+      }
+    }
+  };
+
+  const arm = (): void => {
+    timer = setTimer(() => {
+      if (stopped) return;
+      try {
+        rotate();
+      } finally {
+        arm();
+      }
+    }, intervalMs);
+  };
+
+  log('info', 'thread pool rotation started', { pool_threads: size, interval_ms: intervalMs });
+  arm();
+  return {
+    stop(): void {
+      stopped = true;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+    },
+  };
+}
+
 export type FreezeRestartOutcome =
   | { readonly outcome: 'restarting'; readonly rollId: string }
   /** `[roll] restart_on_freeze = false`. */
@@ -277,8 +447,14 @@ export interface FreezeRestartOptions {
 
 /** The roll reason a self-restart carries; the next boot shows it. */
 export function freezeRestartReason(freeze: PoolFreeze): string {
+  const ran =
+    freeze.jobRan === false
+      ? '; the check job was never started'
+      : freeze.jobRan === true
+        ? '; the check job ran but its result never came back'
+        : '';
   return `background file and network work stopped answering at ${freeze.since} ` +
-    `(still pending after ${Math.round(freeze.pendingMs / 60_000)} min, ${freeze.checks} checks)`;
+    `(still pending after ${Math.round(freeze.pendingMs / 60_000)} min, ${freeze.checks} checks${ran})`;
 }
 
 /** What the next boot tells the board after a self-restart. */

@@ -86,6 +86,8 @@ describe('pool freeze self-restart against a really jammed pool', () => {
       });
 
       expect(reported[0]?.checks).toBe(3);
+      // Every pool thread is held elsewhere, so none ever took the job.
+      expect(reported[0]?.jobRan).toBe(false);
       expect(outcome).toEqual({ outcome: 'restarting', rollId: 'roll-freeze-real' });
       expect(swaps).toEqual(['roll-freeze-real']);
       expect(readRollMarker(dataDir)).toMatchObject({ rollId: 'roll-freeze-real', requestedBy: 'freeze-watchdog', toSha: sha });
