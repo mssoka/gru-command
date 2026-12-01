@@ -215,6 +215,51 @@ min), `restart_window_ms` / `max_restarts` / `restart_backoff_ms`, and
 `enabled`. The full policy: [SUPERVISION.md](./SUPERVISION.md);
 `/health` carries the live per-agent supervision state.
 
+## Frozen thread pool: the service restarts itself
+
+Node's background thread pool can stop returning work (seen on macOS with
+Node 22.22.0: the pool threads sit idle, yet no `fs.promises` call or DNS
+lookup comes back). The event loop is healthy, so `/health` and the board
+answer while nothing starts or finishes: repository observation goes
+stale, in-process model calls time out, a new job waits on the disk floor
+read. Only a new process clears it.
+
+A watchdog hands the pool one no-op job and looks at it once a minute.
+Fifteen looks in a row that find the same job pending (about 15 minutes;
+looks, not clock time, so a machine that slept adds one) log `thread pool
+frozen: a no-op job never came back`, and the service restarts itself
+with the `gru restart` roll and no drain (`requestedBy` `freeze-watchdog`
+in the roll record). It relaunches the build on disk, as `gru restart`
+does. Work in flight is cut, because nothing finishes while frozen; boot
+recovery resumes it. The next boot posts one board note,
+`service.freeze-restart`.
+
+`process.exit` joins the pool threads and never returns while one is
+stuck, so no exit goes through it while the watchdog's job is unanswered:
+the self-restart, a fatal error, and a `gru restart` or a stop asked for
+during a freeze all end the process with SIGKILL once the shutdown record
+is written. launchd and systemd relaunch a unit that died that way,
+unless the stop came through them. A pool that froze less than a minute
+before such an exit is not seen, and that exit can still hang; `gru
+restart --now` ends it.
+
+A self-restart is refused within an hour of the boot that followed the
+last one. A roll the service runs itself in between (`gru restart`, `gru
+roll`, the board's Update Now) replaces the roll record and lifts that
+hold; `gru update` and `gru restart --now` do not write the record, so
+the hour keeps counting through them. The owner gets the `service-freeze-unrecovered` notice in FOR
+YOU instead, with the command to run (`gru restart --now`), when:
+
+- the pool froze again inside that hour;
+- the roll refused (an incomplete build, a foreign listener on the port);
+- another roll was already running and had still not relaunched the
+  service at the next report;
+- `[roll] restart_on_freeze = false`.
+
+The notice shows the newest reason and clears at the next boot. While
+the pool stays frozen the decision is taken again every 15 looks, so a
+restart that was held back or refused is tried again.
+
 ## Emergency console
 
 To talk to the Gru brain directly with a runtime CLI (pi or claude):

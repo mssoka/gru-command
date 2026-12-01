@@ -25,6 +25,16 @@ import { reconcileLegacyOwnerAttention } from './notifications/legacy-owner.js';
 import { bindSupervisorNotificationDisposition } from './supervision/notification-disposition.js';
 import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
+import {
+  FREEZE_RESTART_NOTE_KIND,
+  FREEZE_RESTART_REQUESTED_BY,
+  FREEZE_UNRECOVERED_KIND,
+  createFreezeAwareExit,
+  createFreezeRestart,
+  freezeRestartNote,
+  postFreezeUnrecovered,
+  startPoolFreezeWatchdog,
+} from './supervision/pool-freeze.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
 import { TranscriptService } from './transcripts/service.js';
 import { gitReviewSourcePreflight, prEvidenceReviewGate, readGitHubCommitStatusCount, readGitHubPrBody } from './dispatch/review-source.js';
@@ -413,10 +423,18 @@ async function main(): Promise<number> {
   // escapes, AND the durable shutdown record's terminal `fatal` entry naming
   // the failure, so a fatal exit is not mistaken for an external kill by the
   // next boot. Best-effort: a dying process is never kept alive by bookkeeping.
+  // `process.exit` joins the thread pool's threads, so it never returns
+  // while the pool is frozen (src/supervision/pool-freeze.ts). Every exit
+  // below asks first: with the freeze watchdog's job unanswered, or once a
+  // self-restart has begun, the process ends itself outright instead. Both
+  // are false until the watchdog exists, so boot exits as it always did.
+  let poolUnanswered: () => boolean = () => false;
+  let freezeRestartBegun = false;
+  const exitProcess = createFreezeAwareExit({ hard: () => freezeRestartBegun || poolUnanswered() });
   registerFatalExitHandlers({
     store: () => state.store,
     logger,
-    exit: process.exit,
+    exit: exitProcess,
     on: (event, handler) => { process.on(event, handler); },
   });
   let shuttingDown = false;
@@ -426,7 +444,7 @@ async function main(): Promise<number> {
   const shutdown = (signal: string, exitCode = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit: process.exit });
+    startServiceShutdown({ signal, exitCode, logger, state, serviceStop, exit: exitProcess });
   };
   // Registered before the server starts so a signal in the boot window is
   // still a graceful, logged exit.
@@ -2098,7 +2116,11 @@ async function main(): Promise<number> {
     // build and then verifies /health — if a foreign process owns the
     // port, the verification reads the squatter. Refuse the roll instead.
     probeForeignListener: () => instancePortForeignListener(config),
-    onForeignListener: (owner) => {
+    onForeignListener: (owner, roll) => {
+      // A restart the freeze watchdog asked for is not the owner's update,
+      // and is asked for again every 15 looks: its own notice names the
+      // squatter, once.
+      if (roll.requestedBy === FREEZE_RESTART_REQUESTED_BY) return;
       notifications.post({
         kind: 'roll-port-squat',
         routing: 'needs-owner',
@@ -2111,7 +2133,12 @@ async function main(): Promise<number> {
       });
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
-    onSwap: () => shutdown('roll', ROLL_SWAP_EXIT_CODE),
+    // A restart the freeze watchdog asked for ends the process outright once
+    // the shutdown has written its record, whatever the pool does meanwhile.
+    onSwap: (roll) => {
+      if (roll.requestedBy === FREEZE_RESTART_REQUESTED_BY) freezeRestartBegun = true;
+      shutdown('roll', ROLL_SWAP_EXIT_CODE);
+    },
   });
   const rollServer = createRollServer({
     config,
@@ -2130,6 +2157,36 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // Pool-freeze self-restart: when a no-op thread-pool job has not come
+  // back for about 15 minutes, every file and network call is waiting for
+  // ever and only a new process clears it. The service then restarts
+  // itself through the roll above (restart mode, no drain), and not again
+  // within an hour of the boot that followed; a path that does not restart
+  // posts the owner notice, since a frozen service cannot wake Gru.
+  // Detection runs with the restart turned off too, so the owner is still
+  // told.
+  const freezeRestart = createFreezeRestart({
+    enabled: () => config.roll.restartOnFreeze,
+    roll: (input) => rollController.roll(input),
+    lastRoll: () => readRollState(config.dataDir),
+    notifyUnrecovered: (notice) => postFreezeUnrecovered(notifications, notice),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  if (!serviceStop.signal.aborted) {
+    const poolFreezeWatchdog = startPoolFreezeWatchdog({
+      onFrozen: (freeze) => {
+        // It never rejects by contract; a rejection here must still not
+        // become an unhandled one, which would end the process.
+        freezeRestart(freeze).catch((error: unknown) => {
+          logger.error('pool freeze: the self-restart decision failed', { error: String(error) });
+        });
+      },
+      log: (level, msg, fields) => logger.log(level, msg, fields),
+    });
+    // Read at exit time, after the watchdog has stopped looking too.
+    poolUnanswered = () => poolFreezeWatchdog.unanswered();
+    serviceStop.signal.addEventListener('abort', () => poolFreezeWatchdog.stop(), { once: true });
+  }
 
   const service = createService(
     config,
@@ -2228,6 +2285,8 @@ async function main(): Promise<number> {
   // bind above already posted (or kept) the notice.
   notifications.resolveExactKind('port-squat', 'service-boot');
   notifications.resolveExactKind('roll-port-squat', 'service-boot');
+  // A frozen process is gone once any boot gets here, so its notice is moot.
+  notifications.resolveExactKind(FREEZE_UNRECOVERED_KIND, 'service-boot');
   // Post-roll self-check (phase d): the relaunched build logs uptime+sha
   // once the socket is actually serving.
   if (rollAdoption.marker !== null) {
@@ -2238,6 +2297,12 @@ async function main(): Promise<number> {
       to_sha: rollAdoption.marker.toSha,
       port: handle.port,
     });
+    // A restart the service gave itself is never silent: one board note,
+    // idempotent on the roll it followed.
+    if (rollAdoption.marker.requestedBy === FREEZE_RESTART_REQUESTED_BY) {
+      const note = freezeRestartNote(rollAdoption.marker);
+      notifications.post({ id: note.id, kind: FREEZE_RESTART_NOTE_KIND, routing: 'fyi', severity: 'info', title: note.title, detail: note.detail });
+    }
   }
   awareness.setWakeSink(() => chat.wakeAwareness());
   chat.warmup();

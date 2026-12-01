@@ -256,6 +256,14 @@ describe('owner-notice guidance — honest scope per kind, never parsed prose', 
     expect(enforceGate.howTo).not.toContain('credential');
   });
 
+  it('the frozen-service notice says nothing moves, names the restart and when it clears', () => {
+    const guidance = expectComplete('service-freeze-unrecovered');
+    expect(guidance.whyAsked).toContain('did not restart itself');
+    expect(guidance.ifNothing).toContain('no work starts or finishes');
+    expect(guidance.howTo).toContain('Restart the service with the command in Details');
+    expect(guidance.howTo).toContain('clears when the app next starts');
+  });
+
   it('the Perkins App bundle notice names the install step and the clearing evidence (#444)', () => {
     const guidance = expectComplete('perkins-app-bundle-missing');
     expect(guidance.howTo).toContain('Install the Perkins GitHub App bundle');

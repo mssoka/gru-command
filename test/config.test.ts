@@ -1434,6 +1434,7 @@ describe('self-roll table', () => {
     const home = tmpHome();
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').roll).toEqual({
       drainTimeoutMs: 900_000,
+      restartOnFreeze: true,
     });
     writeConfig(home, '[roll]\ndrain_timeout_ms = 0\n');
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').roll.drainTimeoutMs).toBe(0);
@@ -1441,11 +1442,28 @@ describe('self-roll table', () => {
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').roll.drainTimeoutMs).toBe(120_000);
   });
 
+  it('restarts on a frozen thread pool by default; restart_on_freeze = false is the opt-out and keeps the drain setting', () => {
+    const home = tmpHome();
+    writeConfig(home, '[roll]\nrestart_on_freeze = false\n');
+    expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').roll).toEqual({
+      drainTimeoutMs: 900_000,
+      restartOnFreeze: false,
+    });
+    // A config written before the key existed keeps the default: on.
+    writeConfig(home, '[roll]\ndrain_timeout_ms = 0\n');
+    expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').roll).toEqual({
+      drainTimeoutMs: 0,
+      restartOnFreeze: true,
+    });
+  });
+
   it('rejects unknown [roll] keys and invalid values', () => {
     const bad: readonly string[] = [
       '[roll]\nunknown = 1\n',
       '[roll]\ndrain_timeout_ms = -1\n',
       '[roll]\ndrain_timeout_ms = 1.5\n',
+      '[roll]\nrestart_on_freeze = "yes"\n',
+      '[roll]\nrestart_on_freeze = 1\n',
     ];
     for (const text of bad) {
       const home = tmpHome();

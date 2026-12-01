@@ -1624,6 +1624,8 @@ or an outside shell to avoid waiting out the drain bound.
 [roll]
 # bounded drain wait before a self-roll swaps the build (0 = swap now)
 # drain_timeout_ms = 900000
+# restart by itself when background file and network work stops answering
+# restart_on_freeze = true
 
 [verify]
 # Verification scheduler (see §4c); lanes request runs, the service owns

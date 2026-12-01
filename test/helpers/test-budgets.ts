@@ -122,6 +122,8 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
   { file: 'ledger-migration-copy-service.test.ts', workload: 'real compiled service boots on a ledger one version behind: one copies and migrates, one is refused before it listens' },
   { file: 'listener-probe.test.ts', workload: 'real child listeners and service port-guard probes' },
   { file: 'loop-stall-watchdog.test.ts', workload: 'blocks its own main thread for seconds under a real watchdog thread and inspector, with real child processes; its millisecond thresholds need an unstarved host' },
+  { file: 'pool-freeze-service.test.ts', workload: 'boots the compiled dist/main.js service on a seeded roll marker and reads its ledger' },
+  { file: 'pool-freeze-real.test.ts', workload: 'parks every libuv pool thread of its own process on a FIFO, then runs the freeze watchdog and a restart-mode roll on the real pool, timers and loop; and runs the compiled shutdown seam in a child whose pool threads are all parked' },
   { file: 'thread-capture-real.test.ts', workload: 'parks every libuv pool thread of its own process on a FIFO and samples that process with the real macOS sample tool (Linux: its real /proc)' },
   { file: 'onboarding-real-service.test.ts', workload: 'boots the compiled dist/main.js service and calls its onboarding route over HTTP' },
   { file: 'onboarding-proof.test.ts', workload: 'real throwaway git clones running manifest commands under the real verification budget, plus a whole review round over a real git lane' },
