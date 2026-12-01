@@ -224,6 +224,21 @@ answer while nothing starts or finishes: repository observation goes
 stale, in-process model calls time out, a new job waits on the disk floor
 read. Only a new process clears it.
 
+The cause is a macOS kernel fault, open upstream as
+[libuv/libuv#5280](https://github.com/libuv/libuv/issues/5280) (Apple
+FB25289447). No Node or libuv release fixes it (libuv 1.53.0 included).
+The pool's threads wait on one condition variable, and macOS numbers each
+wait with a 32-bit sequence. When work arrives one job at a time, as in
+GC's sequential disk-usage walk, the kernel keeps waking the same thread
+and the others stay asleep. Once one of them is 2^23 waits behind (half
+the sequence range), no signal wakes any thread again.
+
+The prevention runs on macOS only: every 15 seconds the service hands the
+pool one short job per thread at once (a 20,000-round PBKDF2, about 2 ms
+each), so every thread wakes and parks again with a fresh sequence. Boot
+logs `thread pool rotation started`. A batch is skipped while any job of
+the last one is still out.
+
 A watchdog hands the pool one no-op job and looks at it once a minute.
 Fifteen looks in a row that find the same job pending (about 15 minutes;
 looks, not clock time, so a machine that slept adds one) log `thread pool
@@ -233,6 +248,18 @@ in the roll record). It relaunches the build on disk, as `gru restart`
 does. Work in flight is cut, because nothing finishes while frozen; boot
 recovery resumes it. The next boot posts one board note,
 `service.freeze-restart`.
+
+The frozen-pool log line and the restart reason say what the pool did
+with the watchdog's job. The pool thread writes the job's random bytes
+straight into a buffer the main thread reads, so the reading needs no
+answer from the pool:
+
+- `job_ran: false` ("the check job was never started"): the job is still
+  queued and every thread is asleep. This is the macOS fault above; the
+  rotation did not prevent it.
+- `job_ran: true` ("the check job ran but its result never came back"):
+  the threads work, but finished work never reaches the event loop. This
+  is a different fault; keep the log and the thread capture.
 
 `process.exit` joins the pool threads and never returns while one is
 stuck, so no exit goes through it while the watchdog's job is unanswered:

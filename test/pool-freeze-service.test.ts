@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,7 +19,8 @@ import { pickFreePort, startRealService } from './helpers/real-service.mjs';
  * The boot that follows a pool-freeze self-restart, through the REAL
  * composition: the compiled service adopts the watchdog's roll marker, posts
  * the one board note for it and clears the frozen process's owner notice.
- * Removing either line from main's boot fails this test.
+ * Removing either line from main's boot fails this test. The same boot
+ * starts the pool rotation that prevents the freeze, on macOS only.
  */
 
 const cleanup: string[] = [];
@@ -103,6 +104,10 @@ describe('compiled service: the boot after a pool-freeze self-restart', () => {
       }, { timeout: 20_000, interval: 250 });
       // The marker was consumed: a later boot posts nothing more.
       expect(readRollMarker(home)).toBeNull();
+      // The macOS condition-variable fault is what freezes the pool; the
+      // rotation that keeps it from striking runs where the fault exists.
+      const serviceLog = readFileSync(join(home, 'logs', 'service.log'), 'utf-8');
+      expect(serviceLog.includes('"msg":"thread pool rotation started"')).toBe(process.platform === 'darwin');
     } finally {
       await service.stop();
     }

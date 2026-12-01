@@ -34,6 +34,7 @@ import {
   freezeRestartNote,
   postFreezeUnrecovered,
   startPoolFreezeWatchdog,
+  startPoolWorkerRotation,
 } from './supervision/pool-freeze.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
 import { TranscriptService } from './transcripts/service.js';
@@ -2186,6 +2187,15 @@ async function main(): Promise<number> {
     // Read at exit time, after the watchdog has stopped looking too.
     poolUnanswered = () => poolFreezeWatchdog.unanswered();
     serviceStop.signal.addEventListener('abort', () => poolFreezeWatchdog.stop(), { once: true });
+    // What freezes the pool is a macOS kernel fault (libuv/libuv#5280): a
+    // pool thread left parked for millions of waits can no longer be woken,
+    // and then none can. Waking every pool thread at once every 15 seconds
+    // keeps any of them from falling that far behind. Other systems do not
+    // have the fault.
+    if (process.platform === 'darwin') {
+      const poolRotation = startPoolWorkerRotation({ log: (level, msg, fields) => logger.log(level, msg, fields) });
+      serviceStop.signal.addEventListener('abort', () => poolRotation.stop(), { once: true });
+    }
   }
 
   const service = createService(

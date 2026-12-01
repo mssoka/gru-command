@@ -19,12 +19,17 @@ import {
   FREEZE_UNRECOVERED_TITLE,
   POOL_FREEZE_CHECK_INTERVAL_MS,
   POOL_FREEZE_CONFIRM_CHECKS,
+  POOL_ROTATION_INTERVAL_MS,
   createFreezeAwareExit,
   createFreezeRestart,
   freezeRestartNote,
+  freezeRestartReason,
   postFreezeUnrecovered,
   startPoolFreezeWatchdog,
+  startPoolWorkerRotation,
   submitPoolNoop,
+  submitRotationJob,
+  threadPoolSize,
   type PoolFreeze,
 } from '../src/supervision/pool-freeze.js';
 
@@ -54,7 +59,7 @@ interface Harness {
   stop(): void;
 }
 
-function harness(overrides: { onFrozen?: (freeze: PoolFreeze) => void; submit?: (done: () => void) => void } = {}): Harness {
+function harness(overrides: { onFrozen?: (freeze: PoolFreeze) => void; submit?: (done: () => void) => (() => boolean) | void } = {}): Harness {
   const frozen: PoolFreeze[] = [];
   const logs: { level: string; msg: string }[] = [];
   const jobs: (() => void)[] = [];
@@ -116,12 +121,12 @@ describe('pool freeze watchdog', () => {
     for (let i = 0; i < POOL_FREEZE_CONFIRM_CHECKS - 1; i += 1) h.look();
     expect(h.frozen).toEqual([]);
     h.look();
-    expect(h.frozen).toEqual([{ since: '2026-11-30T04:27:40.000Z', pendingMs: 15 * 60_000, checks: 15 }]);
+    expect(h.frozen).toEqual([{ since: '2026-11-30T04:27:40.000Z', pendingMs: 15 * 60_000, checks: 15, jobRan: null }]);
     // No second job is handed to a pool that has not returned the first.
     expect(h.jobs).toHaveLength(1);
     for (let i = 0; i < POOL_FREEZE_CONFIRM_CHECKS; i += 1) h.look();
     expect(h.frozen).toHaveLength(2);
-    expect(h.frozen[1]).toEqual({ since: '2026-11-30T04:27:40.000Z', pendingMs: 30 * 60_000, checks: 30 });
+    expect(h.frozen[1]).toEqual({ since: '2026-11-30T04:27:40.000Z', pendingMs: 30 * 60_000, checks: 30, jobRan: null });
     expect(h.logs.filter((entry) => entry.msg.startsWith('thread pool has not answered'))).toHaveLength(1);
     expect(h.logs.filter((entry) => entry.msg.startsWith('thread pool frozen'))).toHaveLength(2);
   });
@@ -253,9 +258,150 @@ describe('pool freeze watchdog', () => {
   it('the real no-op job goes through the thread pool and comes back', async () => {
     await new Promise<void>((resolve) => { submitPoolNoop(resolve); });
   });
+
+  it('each report says whether a pool thread ran the pending job, read when it is made', () => {
+    let ran = false;
+    const h = harness({ submit: () => () => ran });
+    for (let i = 0; i < POOL_FREEZE_CONFIRM_CHECKS; i += 1) h.look();
+    expect(h.frozen.map((freeze) => freeze.jobRan)).toEqual([false]);
+    // The job ran on a pool thread, but its answer never reached the loop.
+    ran = true;
+    for (let i = 0; i < POOL_FREEZE_CONFIRM_CHECKS; i += 1) h.look();
+    expect(h.frozen.map((freeze) => freeze.jobRan)).toEqual([false, true]);
+
+    const broken = harness({ submit: () => () => { throw new Error('reader down'); } });
+    for (let i = 0; i < POOL_FREEZE_CONFIRM_CHECKS; i += 1) broken.look();
+    expect(broken.frozen.map((freeze) => freeze.jobRan)).toEqual([null]);
+    expect(broken.armed()).toBe(1);
+  });
+
+  it('the restart reason says which of the two faults it was, and nothing when the job cannot tell', () => {
+    const base = { since: '2026-11-30T04:27:40.000Z', pendingMs: 15 * 60_000, checks: 15 };
+    expect(freezeRestartReason({ ...base, jobRan: false })).toBe(
+      'background file and network work stopped answering at 2026-11-30T04:27:40.000Z ' +
+        '(still pending after 15 min, 15 checks; the check job was never started)',
+    );
+    expect(freezeRestartReason({ ...base, jobRan: true })).toMatch(/15 checks; the check job ran but its result never came back\)$/u);
+    expect(freezeRestartReason({ ...base, jobRan: null })).toMatch(/15 checks\)$/u);
+  });
+
+  it('the real no-op job reads as run once a pool thread has run it, before its answer reaches the event loop', async () => {
+    let answered = false;
+    let answer: () => void = () => {};
+    const back = new Promise<void>((resolve) => { answer = resolve; });
+    const ran = submitPoolNoop(() => { answered = true; answer(); });
+    // This thread does not yield, so the answer cannot be delivered while it
+    // waits: whatever the reader sees was done on a pool thread.
+    const deadline = Date.now() + 10_000;
+    while (!ran() && Date.now() < deadline) { /* wait for a pool thread */ }
+    expect({ ran: ran(), answered }).toEqual({ ran: true, answered: false });
+    await back;
+    expect(answered).toBe(true);
+  });
 });
 
-const FREEZE: PoolFreeze = { since: '2026-11-30T04:27:40.000Z', pendingMs: 15 * 60_000, checks: 15 };
+describe('pool worker rotation', () => {
+  function rotationHarness(overrides: { size?: number; submit?: (done: () => void) => void } = {}) {
+    const jobs: (() => void)[] = [];
+    const timers: (() => void)[] = [];
+    const logs: { level: string; msg: string; fields?: Record<string, unknown> }[] = [];
+    const rotation = startPoolWorkerRotation({
+      size: overrides.size ?? 4,
+      submit: overrides.submit ?? ((done) => { jobs.push(done); }),
+      setTimer: (run, ms) => {
+        expect(ms).toBe(POOL_ROTATION_INTERVAL_MS);
+        timers.push(run);
+        return run;
+      },
+      clearTimer: (timer) => {
+        const at = timers.indexOf(timer as () => void);
+        if (at >= 0) timers.splice(at, 1);
+      },
+      log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
+    });
+    return {
+      jobs,
+      logs,
+      rotation,
+      tick(): void {
+        const fire = timers.shift();
+        if (fire === undefined) throw new Error('no timer is armed');
+        fire();
+      },
+      armed: () => timers.length,
+    };
+  }
+
+  it('every interval hands the pool one job per thread at once, starting one interval in', () => {
+    const h = rotationHarness();
+    expect(h.logs).toEqual([{ level: 'info', msg: 'thread pool rotation started', fields: { pool_threads: 4, interval_ms: 15_000 } }]);
+    expect(h.jobs).toHaveLength(0);
+    h.tick();
+    expect(h.jobs).toHaveLength(4);
+    for (const done of h.jobs.splice(0)) done();
+    h.tick();
+    expect(h.jobs).toHaveLength(4);
+    expect(h.armed()).toBe(1);
+  });
+
+  it('skips a batch while any job of the last one is still out, and hands a full one once they are all back', () => {
+    const h = rotationHarness();
+    h.tick();
+    const first = h.jobs.splice(0);
+    for (const done of first.slice(0, 3)) done();
+    // One job of four is still out: a slow or frozen pool gets no more work.
+    h.tick();
+    h.tick();
+    expect(h.jobs).toHaveLength(0);
+    first[3]?.();
+    h.tick();
+    expect(h.jobs).toHaveLength(4);
+    expect(h.armed()).toBe(1);
+  });
+
+  it('a refused job is logged once and never stops the rotation', () => {
+    let refuse = true;
+    const accepted: (() => void)[] = [];
+    const h = rotationHarness({ submit: (done) => { if (refuse) throw new Error('no pool'); accepted.push(done); } });
+    h.tick();
+    h.tick();
+    expect(h.logs.filter((entry) => entry.level === 'error').map((entry) => entry.msg)).toEqual([
+      'pool worker rotation: a job could not be handed to the thread pool',
+    ]);
+    refuse = false;
+    h.tick();
+    expect(accepted).toHaveLength(4);
+    expect(h.armed()).toBe(1);
+  });
+
+  it('stop clears the armed timer', () => {
+    const h = rotationHarness();
+    h.tick();
+    h.rotation.stop();
+    expect(h.armed()).toBe(0);
+  });
+
+  it('refuses a size that hands the pool nothing', () => {
+    for (const size of [0, -2, 2.5, Number.NaN]) {
+      expect(() => startPoolWorkerRotation({ size, setTimer: () => null }), String(size)).toThrow(/size must be a positive whole number/u);
+    }
+  });
+
+  it('reads the pool size from UV_THREADPOOL_SIZE as libuv does', () => {
+    const size = (value: string | undefined): number => threadPoolSize(value === undefined ? {} : { UV_THREADPOOL_SIZE: value });
+    expect([undefined, '8', ' 16 threads', '+2', '0012'].map(size)).toEqual([4, 8, 16, 2, 12]);
+    // atoi reads 0, and libuv starts one thread for that.
+    expect(['', '0', 'many', '-0'].map(size)).toEqual([1, 1, 1, 1]);
+    // Above the cap, and negative (a huge unsigned number in libuv).
+    expect(['1024', '1025', '99999', '-3'].map(size)).toEqual([1024, 1024, 1024, 1024]);
+  });
+
+  it('the real rotation job goes through the thread pool and comes back', async () => {
+    await Promise.all(Array.from({ length: 4 }, () => new Promise<void>((resolve) => { submitRotationJob(resolve); })));
+  });
+});
+
+const FREEZE: PoolFreeze = { since: '2026-11-30T04:27:40.000Z', pendingMs: 15 * 60_000, checks: 15, jobRan: false };
 const NOW = Date.parse('2026-11-30T04:42:40.000Z');
 
 function rollState(patch: Partial<RollState>): RollState {
@@ -312,7 +458,7 @@ describe('pool freeze self-restart', () => {
     expect(h.rolls).toEqual([{
       mode: 'restart',
       now: true,
-      reason: 'background file and network work stopped answering at 2026-11-30T04:27:40.000Z (still pending after 15 min, 15 checks)',
+      reason: 'background file and network work stopped answering at 2026-11-30T04:27:40.000Z (still pending after 15 min, 15 checks; the check job was never started)',
       requestedBy: 'freeze-watchdog',
     }]);
     expect(h.notices).toEqual([]);
