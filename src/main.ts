@@ -25,6 +25,14 @@ import { reconcileLegacyOwnerAttention } from './notifications/legacy-owner.js';
 import { bindSupervisorNotificationDisposition } from './supervision/notification-disposition.js';
 import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
+import {
+  FREEZE_RESTART_NOTE_KIND,
+  FREEZE_RESTART_REQUESTED_BY,
+  FREEZE_UNRECOVERED_KIND,
+  createFreezeRestart,
+  freezeRestartNote,
+  startPoolFreezeWatchdog,
+} from './supervision/pool-freeze.js';
 import { captureThreadStacks } from './supervision/thread-capture.js';
 import { TranscriptService } from './transcripts/service.js';
 import { gitReviewSourcePreflight, prEvidenceReviewGate, readGitHubCommitStatusCount, readGitHubPrBody } from './dispatch/review-source.js';
@@ -2130,6 +2138,42 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // Pool-freeze self-restart: when a no-op thread-pool job has not come
+  // back for about 15 minutes, every file and network call is waiting for
+  // ever and only a new process clears it. The service then restarts
+  // itself through the roll above (restart mode, no drain), at most once an
+  // hour; every path that does not restart posts the owner notice, since a
+  // frozen service cannot wake Gru. Detection runs with the restart turned
+  // off too, so the owner is still told.
+  const freezeRestart = createFreezeRestart({
+    enabled: () => config.roll.restartOnFreeze,
+    roll: (input) => rollController.roll(input),
+    lastRoll: () => readRollState(config.dataDir),
+    notifyUnrecovered: (notice) => {
+      notifications.postIncident({
+        kind: FREEZE_UNRECOVERED_KIND,
+        routing: 'needs-owner',
+        severity: 'error',
+        title: notice.title,
+        detail: notice.detail,
+        dedupe: 'active',
+      });
+    },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  if (!serviceStop.signal.aborted) {
+    const poolFreezeWatchdog = startPoolFreezeWatchdog({
+      onFrozen: (freeze) => {
+        // It never rejects by contract; a rejection here must still not
+        // become an unhandled one, which would end the process.
+        freezeRestart(freeze).catch((error: unknown) => {
+          logger.error('pool freeze: the self-restart decision failed', { error: String(error) });
+        });
+      },
+      log: (level, msg, fields) => logger.log(level, msg, fields),
+    });
+    serviceStop.signal.addEventListener('abort', () => poolFreezeWatchdog.stop(), { once: true });
+  }
 
   const service = createService(
     config,
@@ -2228,6 +2272,8 @@ async function main(): Promise<number> {
   // bind above already posted (or kept) the notice.
   notifications.resolveExactKind('port-squat', 'service-boot');
   notifications.resolveExactKind('roll-port-squat', 'service-boot');
+  // A frozen process is gone once any boot gets here, so its notice is moot.
+  notifications.resolveExactKind(FREEZE_UNRECOVERED_KIND, 'service-boot');
   // Post-roll self-check (phase d): the relaunched build logs uptime+sha
   // once the socket is actually serving.
   if (rollAdoption.marker !== null) {
@@ -2238,6 +2284,12 @@ async function main(): Promise<number> {
       to_sha: rollAdoption.marker.toSha,
       port: handle.port,
     });
+    // A restart the service gave itself is never silent: one board note,
+    // idempotent on the roll it followed.
+    if (rollAdoption.marker.requestedBy === FREEZE_RESTART_REQUESTED_BY) {
+      const note = freezeRestartNote(rollAdoption.marker);
+      notifications.post({ id: note.id, kind: FREEZE_RESTART_NOTE_KIND, routing: 'fyi', severity: 'info', title: note.title, detail: note.detail });
+    }
   }
   awareness.setWakeSink(() => chat.wakeAwareness());
   chat.warmup();

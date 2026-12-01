@@ -380,6 +380,9 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   jam; a jam ends when a health look answers or a validation returns in
   time. The capture runs one child process and synchronous file calls
   only, so it works while the pool is jammed.
+  A pool that stays unanswering restarts the service
+  ([OPERATIONS.md](./OPERATIONS.md), "Frozen thread pool"); that check is
+  its own once-a-minute job and does not depend on this look.
   **Default-branch CI alert (#446):** the one runs call reads the 20
   newest default-branch runs; the chip shows the newest of them that tested
   the branch itself — `pull_request*` and fork runs that merely share its

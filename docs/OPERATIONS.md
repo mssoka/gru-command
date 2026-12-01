@@ -215,6 +215,37 @@ min), `restart_window_ms` / `max_restarts` / `restart_backoff_ms`, and
 `enabled`. The full policy: [SUPERVISION.md](./SUPERVISION.md);
 `/health` carries the live per-agent supervision state.
 
+## Frozen thread pool: the service restarts itself
+
+Node's background thread pool can stop returning work (seen on macOS with
+Node 22.22.0: the pool threads sit idle, yet no `fs.promises` call or DNS
+lookup comes back). The event loop is healthy, so `/health` and the board
+answer while nothing starts or finishes: repository observation goes
+stale, in-process model calls time out, a new job waits on the disk floor
+read. Only a new process clears it.
+
+A watchdog hands the pool one no-op job and looks at it once a minute.
+Fifteen looks in a row that find the same job pending (about 15 minutes;
+looks, not clock time, so a machine that slept adds one) log `thread pool
+frozen: a no-op job never came back`, and the service restarts itself
+with the `gru restart` roll and no drain (`requestedBy` `freeze-watchdog`
+in the roll record). Work in flight is cut, because nothing finishes
+while frozen; boot recovery resumes it. The next boot posts one board
+note, `service.freeze-restart`.
+
+It restarts at most once an hour. The owner gets the
+`service-freeze-unrecovered` notice in FOR YOU instead, with the command
+to run (`gru restart --now`), when:
+
+- the pool froze again within an hour of the boot that followed a
+  self-restart;
+- the roll refused (an incomplete build, a foreign listener on the port);
+- `[roll] restart_on_freeze = false`.
+
+The notice clears at the next boot. While the pool stays frozen the
+decision is taken again every 15 looks, so a restart held back by the
+hour happens once the hour has passed.
+
 ## Emergency console
 
 To talk to the Gru brain directly with a runtime CLI (pi or claude):

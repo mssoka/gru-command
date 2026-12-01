@@ -36,6 +36,10 @@ export const OWNER_REQUIRED_KINDS: readonly string[] = [
   'gru.owner-escalation',
   'port-squat',
   'roll-port-squat',
+  // The background thread pool is frozen and the service did not restart
+  // itself (turned off, refused, or it froze again within the hour). Gru
+  // runs inside the frozen process, so only the owner can act.
+  'service-freeze-unrecovered',
   // Install prerequisite (issue #444): only the owner can install the
   // Perkins GitHub App, and without its bundle every github.com review
   // verdict dies on a self-author 422. The boot check posts it and resolves

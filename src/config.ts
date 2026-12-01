@@ -406,9 +406,12 @@ export const DEFAULT_ONBOARDING_CONFIG: OnboardingConfig = { mode: 'proposed' };
 export interface RollConfig {
   /** Bounded drain wait before a swap (ms); 0 snapshots and swaps now. */
   readonly drainTimeoutMs: number;
+  /** Restart the service when its background thread pool stops answering
+   * (src/supervision/pool-freeze.ts). Off: the owner is told instead. */
+  readonly restartOnFreeze: boolean;
 }
 
-export const DEFAULT_ROLL_CONFIG: RollConfig = { drainTimeoutMs: 900_000 };
+export const DEFAULT_ROLL_CONFIG: RollConfig = { drainTimeoutMs: 900_000, restartOnFreeze: true };
 
 /** `[ledger]`: the copy taken before a migration (docs/LEDGER.md, "Going
  * back to the previous build"). */
@@ -1958,9 +1961,9 @@ export function loadConfig(
     if (raw['roll'] !== undefined) {
       const table = requireTable(raw['roll'], file, 'roll');
       for (const key of Object.keys(table)) {
-        if (!['drain_timeout_ms'].includes(key)) {
+        if (!['drain_timeout_ms', 'restart_on_freeze'].includes(key)) {
           throw new ConfigError(
-            `unknown key \`${key}\` in [roll] (valid keys: drain_timeout_ms)`,
+            `unknown key \`${key}\` in [roll] (valid keys: drain_timeout_ms, restart_on_freeze)`,
             file,
             `roll.${key}`,
           );
@@ -1971,6 +1974,10 @@ export function loadConfig(
           table['drain_timeout_ms'] !== undefined
             ? requireNonNegativeInt(table['drain_timeout_ms'], file, 'roll.drain_timeout_ms')
             : roll.drainTimeoutMs,
+        restartOnFreeze:
+          table['restart_on_freeze'] !== undefined
+            ? requireBool(table['restart_on_freeze'], file, 'roll.restart_on_freeze')
+            : roll.restartOnFreeze,
       };
     }
     if (raw['ledger'] !== undefined) {
