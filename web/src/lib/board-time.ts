@@ -5,6 +5,16 @@
  * em dash, never a fake number.
  */
 
+import { formatClock } from './chat-time.js';
+
+/** `9:05 AM` (or `09:05` outside the US): a board time of day, written
+ * exactly as the chat writes the time under a message (lib/chat-time.ts),
+ * so a card and the chat line it refers to agree at a glance. */
+export function formatClockTime(iso: string): string {
+  const then = Date.parse(iso);
+  return Number.isNaN(then) ? '—' : formatClock(then);
+}
+
 /** `12s`, `4m`, `2h`, `3d` — compact age for live surfaces. */
 export function formatAge(iso: string | null, now = Date.now()): string {
   if (iso === null) return '—';

@@ -8,7 +8,8 @@
  * own time zone. The words around them ("Today", "min ago", "later") are
  * English, so the day and month names are too: an English-speaking reader
  * keeps their own format ("Mon, Dec 1" and "2:05 PM" in the US, "Mon 1 Dec"
- * and "14:05" in the UK); any other reader gets the UK one.
+ * and "14:05" in the UK); any other reader gets the UK one. Board cards
+ * write their times of day with the same clock (lib/board-time.ts).
  */
 
 /** A silence this long between two things in the chat earns a divider. */
