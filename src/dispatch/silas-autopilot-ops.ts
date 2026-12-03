@@ -25,6 +25,8 @@ import type { NativeAgentTool } from '../runtime/types.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import type { LogLevel } from '../logger.js';
 import type { GhApiPort, RepoRef } from './github-poll.js';
+import { isGitHubRemote } from './review-path.js';
+import { isGitLabDiscoveryHost, readGitLabDeliveredPrs, type GitLabDeliveredPrReader } from './gitlab-delivered-pr.js';
 import { BranchBusyError } from './branch-idle.js';
 import type { DirectiveRegistry } from './fix-directive.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, type ReviewRequestInput, type ReviewRequestOutcome } from './perkins.js';
@@ -39,7 +41,7 @@ import {
   latestCiObservation,
   reviewEligible,
   sweepAckHold,
-  type AutopilotPull,
+  type AutopilotPrLookup,
   type DecisionHoldTriple,
   type ReviewTriggerOutcome,
   type SilasAutopilotOps,
@@ -79,6 +81,8 @@ export interface SilasAutopilotOpsDeps {
   /** The GitHub port: `gh pr list --head` is asked through this, never by
    * shelling out from the autopilot. */
   readonly gh: Pick<GhApiPort, 'listPullsForHead'>;
+  /** GitLab's host-scoped MR read; production uses the shared-token reader. */
+  readonly gitlab?: GitLabDeliveredPrReader;
   /** Resolves a lane path to its remote (github-poll's own resolver). */
   readonly resolveRemote: (repoPath: string) => RepoRef | null;
   readonly workerGate?: PacingGate;
@@ -288,15 +292,30 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
   const listOpenPrsForHead = async (input: {
     readonly repoPath: string;
     readonly branch: string;
-  }): Promise<readonly AutopilotPull[]> => {
+  }): Promise<AutopilotPrLookup> => {
+    // Resolution is not a provider read: unexpected resolver faults retain
+    // the pass's existing whole-pass failure semantics.
     const remote = deps.resolveRemote(input.repoPath);
-    if (remote === null) {
-      throw new Error(`no github remote resolves for lane "${input.repoPath}"`);
+    if (remote === null) return { kind: 'refused', reason: 'unresolved-origin' };
+    if (isGitHubRemote(remote.host)) {
+      try {
+        const pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
+        // Preserve the existing GitHub interpretation exactly.
+        return { kind: 'found', pulls: pulls
+          .filter((pull) => pull.state === 'open' && pull.url !== null)
+          .map((pull) => ({ number: pull.number, url: pull.url as string })) };
+      } catch {
+        return { kind: 'failed', provider: 'github', reason: 'read-failed' };
+      }
     }
-    const pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
-    return pulls
-      .filter((pull) => pull.state === 'open' && pull.url !== null)
-      .map((pull) => ({ number: pull.number, url: pull.url as string }));
+    if (!isGitLabDiscoveryHost(remote.host)) return { kind: 'refused', reason: 'unsupported-origin' };
+    try {
+      const result = await (deps.gitlab ?? readGitLabDeliveredPrs)({ repo: remote, head: input.branch });
+      return result.kind === 'found' ? result : { ...result, provider: 'gitlab' };
+    } catch {
+      // A broken transport or provider port must never leak exception text.
+      return { kind: 'failed', provider: 'gitlab', reason: 'read-failed' };
+    }
   };
 
   const registerPr = async (input: {

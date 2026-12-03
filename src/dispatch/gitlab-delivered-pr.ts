@@ -1,0 +1,207 @@
+import type { RepoRef } from './github-poll.js';
+import type { AutopilotPull, PrLookupFailureReason } from './silas-autopilot.js';
+import { isGitLabMrHost, parseGitLabMrPath } from './review-path.js';
+import { gitLabMrReadInit, gitLabMrReadToken, normalizedHost } from './perkins-review/gitlab-mr-read.js';
+import { PROBE_TIMEOUT_MS } from './perkins-review/fresh-head.js';
+
+/** A bounded read only. Nothing returned here contains provider error text. */
+export type GitLabDeliveredPrOutcome =
+  | { readonly kind: 'found'; readonly pulls: readonly AutopilotPull[] }
+  | { readonly kind: 'failed'; readonly reason: PrLookupFailureReason };
+
+export interface GitLabDeliveredPrInput {
+  readonly repo: RepoRef;
+  readonly head: string;
+}
+
+export type GitLabDeliveredPrReader = (input: GitLabDeliveredPrInput) => Promise<GitLabDeliveredPrOutcome>;
+
+export interface GitLabDeliveredPrDeps {
+  readonly fetch?: typeof fetch;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_FIELD_CHARS = 2048;
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
+
+/** Re-check the supported-host rule at the credential boundary. Reject URL
+ * delimiters and normalizations that could send a token to another authority. */
+export function isGitLabDiscoveryHost(host: string): boolean {
+  if (!isGitLabMrHost(host)) return false;
+  try {
+    const url = new URL(`https://${host}/`);
+    return url.username === '' && url.password === '' && url.pathname === '/' &&
+      url.search === '' && url.hash === '' && normalizedHost(url.host) === normalizedHost(host);
+  } catch {
+    return false;
+  }
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function positiveId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_FIELD_CHARS;
+}
+
+function statusReason(status: number): PrLookupFailureReason {
+  switch (status) {
+    case 401: return 'auth';
+    case 403: return 'permission';
+    case 404: return 'not-found';
+    case 429: return 'rate-limit';
+    default: return 'read-failed';
+  }
+}
+
+type JsonRead =
+  | { readonly kind: 'ok'; readonly value: unknown; readonly nextPage: string | null }
+  | { readonly kind: 'failed'; readonly reason: PrLookupFailureReason };
+
+/** Limit bytes as they are consumed, not merely after allocating a response
+ * body. The same timeout signal covers the complete lookup, including pages. */
+async function readJson(url: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<JsonRead> {
+  try {
+    const response = await fetchImpl(url, gitLabMrReadInit(token, signal));
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return { kind: 'failed', reason: statusReason(response.status) };
+    }
+    const reader = response.body?.getReader();
+    if (reader === undefined) return { kind: 'failed', reason: 'invalid-response' };
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let body = '';
+    let bytes = 0;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > MAX_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => {});
+          return { kind: 'failed', reason: 'invalid-response' };
+        }
+        body += decoder.decode(chunk.value, { stream: true });
+      }
+      body += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+    let value: unknown;
+    try { value = JSON.parse(body) as unknown; } catch { return { kind: 'failed', reason: 'invalid-response' }; }
+    return { kind: 'ok', value, nextPage: response.headers.get('x-next-page') };
+  } catch (error) {
+    const name = typeof error === 'object' && error !== null ? (error as { readonly name?: unknown }).name : undefined;
+    return { kind: 'failed', reason: signal.aborted || name === 'TimeoutError' ? 'timeout' : 'network' };
+  }
+}
+
+type Candidate =
+  | { readonly kind: 'match'; readonly pull: AutopilotPull }
+  | { readonly kind: 'nonmatch' }
+  | { readonly kind: 'incomplete' };
+
+/** A positively identified different state, branch, project or MR URL is a
+ * non-match even if another field is absent. Everything else must establish
+ * all identity fields before it can contribute to a uniqueness proof. */
+function candidate(value: unknown, origin: RepoRef, projectId: number, branch: string): Candidate {
+  if (!record(value)) return { kind: 'incomplete' };
+  const state = value['state'];
+  const sourceBranch = value['source_branch'];
+  const sourceId = value['source_project_id'];
+  const targetId = value['target_project_id'];
+  const iid = value['iid'];
+  if ((nonempty(state) && state !== 'opened') || (nonempty(sourceBranch) && sourceBranch !== branch) ||
+      (positiveId(sourceId) && sourceId !== projectId) || (positiveId(targetId) && targetId !== projectId)) {
+    return { kind: 'nonmatch' };
+  }
+
+  const webUrl = value['web_url'];
+  let url: URL | null = null;
+  let path: ReturnType<typeof parseGitLabMrPath> = null;
+  if (nonempty(webUrl)) {
+    try {
+      url = new URL(webUrl);
+      path = parseGitLabMrPath(url.pathname);
+    } catch {
+      // An unreadable URL cannot establish either a match or a non-match.
+    }
+  }
+  if (url !== null && path !== null) {
+    const urlIid = Number(path.iid);
+    if (normalizedHost(url.host) !== normalizedHost(origin.host) ||
+        path.project.toLowerCase() !== `${origin.owner}/${origin.repo}`.toLowerCase() ||
+        (positiveId(iid) && positiveId(urlIid) && iid !== urlIid)) {
+      return { kind: 'nonmatch' };
+    }
+  }
+  if (state !== 'opened' || sourceBranch !== branch || sourceId !== projectId || targetId !== projectId ||
+      !positiveId(iid) || !nonempty(webUrl) || /[\u0000-\u0020\u007f]/u.test(webUrl) || url === null || path === null ||
+      url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' ||
+      !positiveId(Number(path.iid)) || Number(path.iid) !== iid) {
+    return { kind: 'incomplete' };
+  }
+  return { kind: 'match', pull: { number: iid, url: webUrl } };
+}
+
+/**
+ * Discover open MRs on one origin. Project metadata binds the numeric project
+ * identity, so equal branch names in a fork cannot masquerade as this origin.
+ * Page exhaustion must be explicit; a bounded but incomplete scan never
+ * claims uniqueness. Credentials are sent only to the validated origin, with
+ * the same token precedence and no-redirect contract as GitLab MR reads.
+ */
+export async function readGitLabDeliveredPrs(
+  input: GitLabDeliveredPrInput,
+  deps: GitLabDeliveredPrDeps = {},
+): Promise<GitLabDeliveredPrOutcome> {
+  if (!isGitLabDiscoveryHost(input.repo.host)) return { kind: 'failed', reason: 'read-failed' };
+  const env = deps.env ?? process.env;
+  const token = gitLabMrReadToken(env);
+  if (token === undefined || token.trim() === '') return { kind: 'failed', reason: 'token-missing' };
+  const project = `${input.repo.owner}/${input.repo.repo}`;
+  const projectUrl = `https://${input.repo.host}/api/v4/projects/${encodeURIComponent(project)}`;
+  const fetchImpl = deps.fetch ?? fetch;
+  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  const projectRead = await readJson(projectUrl, token, signal, fetchImpl);
+  if (projectRead.kind === 'failed') return projectRead;
+  if (!record(projectRead.value) || !positiveId(projectRead.value['id']) ||
+      !nonempty(projectRead.value['path_with_namespace']) ||
+      projectRead.value['path_with_namespace'].toLowerCase() !== project.toLowerCase()) {
+    return { kind: 'failed', reason: 'incomplete' };
+  }
+  const projectId = projectRead.value['id'];
+  const matches: AutopilotPull[] = [];
+  let incomplete = false;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const params = new URLSearchParams({ state: 'opened', source_branch: input.head, per_page: String(PAGE_SIZE), page: String(page) });
+    const result = await readJson(`${projectUrl}/merge_requests?${params.toString()}`, token, signal, fetchImpl);
+    if (result.kind === 'failed') return result;
+    if (!Array.isArray(result.value) || result.value.length > PAGE_SIZE) return { kind: 'failed', reason: 'invalid-response' };
+    for (const raw of result.value) {
+      const item = candidate(raw, input.repo, projectId, input.head);
+      if (item.kind === 'incomplete') incomplete = true;
+      if (item.kind === 'match') {
+        // A repeated IID is not proof of two MRs and signals an unreliable
+        // listing, not a clean unique result.
+        if (matches.some((match) => match.number === item.pull.number)) incomplete = true;
+        else matches.push(item.pull);
+      }
+      // Two distinct positively proved matches already establish ambiguity,
+      // even if an earlier candidate or the rest of the listing is unreadable.
+      if (matches.length >= 2) return { kind: 'found', pulls: matches };
+    }
+    const next = result.nextPage;
+    if (next === null) return { kind: 'failed', reason: 'incomplete' };
+    if (next.trim() === '') return incomplete ? { kind: 'failed', reason: 'incomplete' } : { kind: 'found', pulls: matches };
+    if (!/^[1-9]\d*$/u.test(next) || Number(next) !== page + 1) return { kind: 'failed', reason: 'incomplete' };
+  }
+  return { kind: 'failed', reason: 'incomplete' };
+}

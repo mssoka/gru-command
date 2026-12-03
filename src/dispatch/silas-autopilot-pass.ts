@@ -82,6 +82,9 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
           enforced: result.enforced,
           refusals: result.refusals,
           failures: result.failures,
+          // Driver health persists this bounded, credential-free attribution
+          // on an incomplete pass, rather than an opaque exception string.
+          ...(result.lookupFailures.length === 0 ? {} : { lookup_failures: result.lookupFailures }),
         },
       };
     } catch (error) {

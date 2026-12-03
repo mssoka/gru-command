@@ -70,7 +70,7 @@ export { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE };
 /** Bound on the rows one family PLANS per pass (decisions + refusals): the
  * pass runs inside the driver's deterministic hook and must stay bounded.
  * It is applied BEFORE the planner runs, so a surplus row never spends a
- * planner side effect (the delivered-pr-register GitHub lookup) just to be
+ * planner side effect (the delivered-pr-register provider lookup) just to be
  * dropped. A skipped row is left for LLM Silas exactly as a refusal is. */
 const MAX_ROWS_PER_FAMILY = 20;
 
@@ -79,6 +79,17 @@ export interface AutopilotPull {
   readonly number: number;
   readonly url: string;
 }
+
+/** Only these fixed classifications may cross the lookup boundary: no
+ * provider payload, command output or exception text is failure evidence. */
+export type PrLookupFailureReason =
+  | 'read-failed' | 'token-missing' | 'auth' | 'permission' | 'not-found'
+  | 'rate-limit' | 'timeout' | 'network' | 'invalid-response' | 'incomplete';
+
+export type AutopilotPrLookup =
+  | { readonly kind: 'found'; readonly pulls: readonly AutopilotPull[] }
+  | { readonly kind: 'refused'; readonly reason: 'unresolved-origin' | 'unsupported-origin' }
+  | { readonly kind: 'failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason };
 
 /** A review request that recorded a deferral instead of arming a round. */
 export type ReviewTriggerOutcome = 'deferred';
@@ -90,13 +101,13 @@ export type ReviewTriggerOutcome = 'deferred';
  * claimed.
  */
 export interface SilasAutopilotOps {
-  /** `gh pr list --repo <repo> --head <branch> --state open --json
-   * number,url` through github-poll's gh port, resolved from the lane's
-   * own remote (the lane path is the only repo handle the digest carries). */
+  /** Read the lane origin's provider for changes on the delivered branch.
+   * An unsupported origin is a refusal; an incomplete provider read is a
+   * classified failure, never an empty or successful result. */
   readonly listOpenPrsForHead: (input: {
     readonly repoPath: string;
     readonly branch: string;
-  }) => Promise<readonly AutopilotPull[]>;
+  }) => Promise<AutopilotPrLookup>;
   /** The function `POST /api/dispatch/pr` calls. `hold` carries the row's
    * #218 coverage identity so the mutation boundary re-proves it after every
    * awaited seam (issue #243 R2-H1/H5). */
@@ -312,7 +323,8 @@ interface AutopilotCall {
 
 type Verdict =
   | { readonly kind: 'act'; readonly call: AutopilotCall }
-  | { readonly kind: 'refuse'; readonly reason: string };
+  | { readonly kind: 'refuse'; readonly reason: string }
+  | { readonly kind: 'lookup-failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason };
 
 const refuse = (reason: string): Verdict => ({ kind: 'refuse', reason });
 const act = (action: string, wouldCall: Record<string, unknown>): Verdict => ({ kind: 'act', call: { action, wouldCall } });
@@ -797,11 +809,18 @@ async function planDeliveredPrRegister(
   const job = ledger.getJob(row.jobId);
   if (job === null) return refuse('job not found');
   if (job.prUrl !== null) return refuse('the job already carries a PR');
-  if (row.branch === null || row.branch.trim() === '') return refuse('the delivered lane has no branch to ask GitHub about');
+  if (row.branch === null || row.branch.trim() === '') return refuse('the delivered lane has no branch to ask the origin about');
   if (row.lanePath === null || row.lanePath.trim() === '') {
     return refuse('the delivered lane has no worktree path to resolve its remote from');
   }
-  const pulls = await listOpenPrsForHead({ repoPath: row.lanePath, branch: row.branch });
+  const lookup = await listOpenPrsForHead({ repoPath: row.lanePath, branch: row.branch });
+  if (lookup.kind === 'refused') {
+    return refuse(lookup.reason === 'unresolved-origin'
+      ? 'the delivered lane has no resolvable origin — no provider was asked'
+      : 'the delivered lane origin has an unsupported provider — no provider was asked');
+  }
+  if (lookup.kind === 'failed') return { kind: 'lookup-failed', provider: lookup.provider, reason: lookup.reason };
+  const pulls = lookup.pulls;
   if (pulls.length === 0) return refuse('no open PR was found for the delivered branch');
   const [pull] = pulls;
   if (pulls.length > 1 || pull === undefined) {
@@ -853,6 +872,13 @@ interface MutableRuleCounts {
   failures: number;
 }
 
+export interface AutopilotLookupFailure {
+  readonly rule: SilasAutopilotRuleId;
+  readonly job: string;
+  readonly provider: 'github' | 'gitlab' | 'unknown';
+  readonly reason: PrLookupFailureReason;
+}
+
 export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly ok: boolean;
   readonly enabled: boolean;
@@ -860,6 +886,8 @@ export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly enforced: number;
   readonly refusals: number;
   readonly failures: number;
+  /** Bounded by the family row cap; only safe fixed classifications. */
+  readonly lookupFailures: readonly AutopilotLookupFailure[];
   readonly rules: Readonly<Record<string, AutopilotRuleCounts>>;
 }
 
@@ -979,6 +1007,10 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   const log = input.log ?? ((): void => {});
   const refusedCalls = input.refusedCalls ?? new RefusedCalls();
   const counts: Record<string, MutableRuleCounts> = {};
+  // Action failures already consume a decision. Planner read failures have no
+  // decision or refusal, so count them separately for the existing row cap.
+  const plannerFailures: Partial<Record<SilasAutopilotRuleId, number>> = {};
+  const lookupFailures: AutopilotLookupFailure[] = [];
   for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
     counts[ruleId] = {
       mode: autopilotRuleMode(input.config, ruleId),
@@ -989,7 +1021,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     };
   }
   if (!input.config.enabled) {
-    return { ok: true, enabled: false, decisions: 0, enforced: 0, refusals: 0, failures: 0, rules: counts };
+    return { ok: true, enabled: false, decisions: 0, enforced: 0, refusals: 0, failures: 0, lookupFailures, rules: counts };
   }
 
   /** One call's identity in its family's mode: the decision's fingerprint. */
@@ -1060,19 +1092,35 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     const rule = counts[ruleId]!;
     // `off` means the family does not run at all: no decision, no refusal
     // count, no log, and NO planner side effect (the delivered-pr-register
-    // planner performs a GitHub lookup). Its rows stay for LLM Silas
+    // planner performs a provider lookup). Its rows stay for LLM Silas
     // untouched.
     if (rule.mode === 'off') return;
     // The pass budget is applied BEFORE the planner runs (issue #243 M6): a
     // surplus row is skipped without spending a sequential lookup. A skipped
     // row is left for LLM Silas exactly as a refusal is.
-    if (rule.decisions + rule.refusals >= MAX_ROWS_PER_FAMILY) return;
+    if (rule.decisions + rule.refusals + (plannerFailures[ruleId] ?? 0) >= MAX_ROWS_PER_FAMILY) return;
     // An enforced release asks origin on the event loop, so one pass makes
     // only as many as the disk budget's; the rest wait for later passes.
     if (ruleId === 'sweep-ack' && rule.mode === 'enforce' && rule.enforced + rule.failures >= MAX_RELEASES_PER_PASS) return;
     const resolved = await settle();
     if (resolved.kind === 'refuse') {
       decline(ruleId, jobId, resolved.reason);
+      return;
+    }
+    if (resolved.kind === 'lookup-failed') {
+      rule.failures += 1;
+      plannerFailures[ruleId] = (plannerFailures[ruleId] ?? 0) + 1;
+      // Guard even an incorrectly implemented port: only this finite
+      // vocabulary, never arbitrary provider strings, enters the log.
+      const reasons: readonly string[] = [
+        'read-failed', 'token-missing', 'auth', 'permission', 'not-found',
+        'rate-limit', 'timeout', 'network', 'invalid-response', 'incomplete',
+      ];
+      const provider = resolved.provider === 'github' || resolved.provider === 'gitlab' ? resolved.provider : 'unknown';
+      const reason: PrLookupFailureReason = reasons.includes(resolved.reason) ? resolved.reason : 'read-failed';
+      const failure: AutopilotLookupFailure = { rule: ruleId, job: jobId, provider, reason };
+      lookupFailures.push(failure);
+      log('warn', 'silas autopilot provider lookup failed — the row stays for LLM Silas', { ...failure });
       return;
     }
     if (rule.mode === 'enforce') {
@@ -1136,7 +1184,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }),
     { decisions: 0, enforced: 0, refusals: 0, failures: 0 },
   );
-  return { ok: totals.failures === 0, enabled: true, ...totals, rules: counts };
+  return { ok: totals.failures === 0, enabled: true, ...totals, lookupFailures, rules: counts };
 }
 
 /** Perform the one call a decision names. Together with the planners above
