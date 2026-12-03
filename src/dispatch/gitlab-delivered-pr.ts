@@ -51,6 +51,10 @@ function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== '' && value.length <= MAX_FIELD_CHARS;
 }
 
+function hasControlOrSpace(value: string): boolean {
+  return [...value].some((char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127);
+}
+
 function statusReason(status: number): PrLookupFailureReason {
   switch (status) {
     case 401: return 'auth';
@@ -143,7 +147,7 @@ function candidate(value: unknown, origin: RepoRef, projectId: number, branch: s
     }
   }
   if (state !== 'opened' || sourceBranch !== branch || sourceId !== projectId || targetId !== projectId ||
-      !positiveId(iid) || !nonempty(webUrl) || /[\u0000-\u0020\u007f]/u.test(webUrl) || url === null || path === null ||
+      !positiveId(iid) || !nonempty(webUrl) || hasControlOrSpace(webUrl) || url === null || path === null ||
       url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' ||
       !positiveId(Number(path.iid)) || Number(path.iid) !== iid) {
     return { kind: 'incomplete' };
