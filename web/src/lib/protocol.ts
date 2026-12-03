@@ -241,8 +241,13 @@ function isSeq(value: unknown): value is number {
 /** `Date#toISOString` output: the only stamp form the server writes. */
 const STAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
+/** A real instant written exactly as `Date#toISOString` writes it. The
+ * round trip refuses dates an engine would roll over (V8 reads 30 February
+ * as 2 March; others refuse it), so every engine agrees. */
 function isStamp(value: unknown): value is string {
-  return typeof value === 'string' && STAMP_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
+  if (typeof value !== 'string' || !STAMP_PATTERN.test(value)) return false;
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && new Date(ms).toISOString() === value;
 }
 
 /** The optional `at` of a logged frame: `{}` when absent, the stamp when

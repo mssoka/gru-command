@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   GAP_DIVIDER_MS,
+  chatTimeLocale,
   formatAgo,
   formatClock,
   formatDay,
+  formatFull,
   formatGap,
   formatSpan,
   localDayKey,
@@ -45,16 +47,25 @@ describe('chat time formatters', () => {
     expect(formatDay(local(12, 3, 0, 1), now)).toBe('Today');
     // Twenty minutes earlier, but before midnight: yesterday.
     expect(formatDay(local(12, 2, 23, 50), now)).toBe('Yesterday');
-    const lastWeek = local(11, 29, 9, 0);
-    expect(formatDay(lastWeek, now)).toBe(
-      new Date(lastWeek).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
-    );
-    const earlier = local(10, 1, 9, 0);
-    expect(formatDay(earlier, now)).toBe(new Date(earlier).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }));
-    const lastYear = local(12, 1, 9, 0, 0, 2025);
-    expect(formatDay(lastYear, now)).toContain('2025');
+    expect(formatDay(local(11, 29, 9, 0), now, 'en-GB')).toBe('Sun 29 Nov');
+    expect(formatDay(local(11, 29, 9, 0), now, 'en-US')).toBe('Sun, Nov 29');
+    expect(formatDay(local(10, 1, 9, 0), now, 'en-GB')).toBe('1 Oct');
+    expect(formatDay(local(12, 1, 9, 0, 0, 2025), now, 'en-GB')).toBe('1 Dec 2025');
     expect(localDayKey(local(12, 3, 23, 59))).toBe('2026-12-03');
     expect(localDayKey(local(12, 4, 0, 0))).toBe('2026-12-04');
+  });
+
+  it('writes times the way an English reader expects, and UK English for everyone else', () => {
+    // The words around a time are English, so its day and month names are.
+    expect(chatTimeLocale('en-US')).toBe('en-US');
+    expect(chatTimeLocale('en')).toBe('en');
+    expect(chatTimeLocale('de-DE')).toBe('en-GB');
+    expect(chatTimeLocale('ja')).toBe('en-GB');
+    const morning = local(12, 1, 9, 5, 7);
+    expect(formatClock(morning, 'en-GB')).toBe('09:05');
+    expect(formatClock(morning, 'en-US')).toMatch(/^9:05\sAM$/u);
+    expect(formatFull(morning, 'en-GB')).toBe('Tue, 1 Dec 2026, 09:05:07');
+    expect(formatFull(morning, 'en-US')).toMatch(/^Tue, Dec 1, 2026, 9:05:07\sAM$/u);
   });
 
   it('shows hours and minutes under a message, never seconds', () => {

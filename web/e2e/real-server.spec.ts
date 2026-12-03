@@ -648,11 +648,13 @@ test.describe('themes', () => {
     await expect(page.locator('html')).not.toHaveClass(/dark/);
     // Message times change every run: mask them too.
     const times = page.locator('.msg-stamp');
+    await expect(times).toHaveCount(2);
     await expect(page).toHaveScreenshot('real-chat-light.png', { maxDiffPixelRatio: 0.02, mask: [healthPill, times] });
 
     await page.locator('#theme-toggle').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).toHaveClass(/dark/);
+    await expect(times).toHaveCount(2);
     await expect(page).toHaveScreenshot('real-chat-dark.png', { maxDiffPixelRatio: 0.02, mask: [healthPill, times] });
 
     await page.reload();

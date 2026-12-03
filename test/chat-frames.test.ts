@@ -106,6 +106,7 @@ const SERVER_CORPUS: readonly unknown[] = [
   { type: 'turn', state: 'start', seq: 6, at: '2026-12-03T14:05:07Z' },
   { type: 'turn', state: 'start', seq: 6, at: '2026-12-03T14:05:07.123+01:00' },
   { type: 'turn', state: 'start', seq: 6, at: '2026-13-03T14:05:07.123Z' },
+  { type: 'turn', state: 'start', seq: 6, at: '2026-02-30T00:00:00.000Z' },
   { type: 'turn', state: 'start', seq: 6, at: 1764770707123 },
   { type: 'turn', state: 'start', seq: 6, at: null },
   { type: 'ack', client_msg_id: 'id-1', seq: 3, at: 'now' },

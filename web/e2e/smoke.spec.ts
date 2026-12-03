@@ -138,13 +138,16 @@ test('chat times (owner pick 2026-12-03): each message shows its time; the newes
   await expect(page.locator('#chat-log .chat-divider--day').first()).toHaveText('Today');
   // A tap shows the full stamp, to the second; the "ago" steps aside.
   await replyTime.click();
-  await expect(replyTime).toHaveAttribute('aria-expanded', 'true');
+  await expect(replyTime).toHaveAttribute('aria-pressed', 'true');
   await expect(replyTime.locator('time')).toHaveText(/\d{1,2}:\d{2}:\d{2}/u);
   await expect(replyTime.locator('.msg-stamp__ago')).toBeHidden();
   // Service events carry their time once the band is open.
   const band = page.locator('.service-band', { has: page.locator('.tool-line', { hasText: 'mock-echo' }) }).last();
   await band.locator('.service-band__head').click();
-  await expect(band.locator('.tool-line', { hasText: 'mock-echo' })).toHaveAttribute('data-time', /\d{1,2}:\d{2}/u);
+  const toolLine = band.locator('.tool-line', { hasText: 'mock-echo' });
+  await expect(toolLine).toHaveAttribute('data-time', /\d{1,2}:\d{2}/u);
+  // ...and the time actually renders at the end of the line.
+  expect(await toolLine.evaluate((node) => getComputedStyle(node, '::after').content)).toMatch(/\d{1,2}:\d{2}/u);
 });
 
 test('multi-line composer (desktop, fine pointer): Shift+Enter newlines, grows without horizontal overflow, Enter sends intact', async ({ page }) => {
@@ -1540,11 +1543,14 @@ test.describe('themes', () => {
     // Message times change every run: mask them (the times test above
     // covers their content).
     const times = page.locator('.msg-stamp');
+    // The mask target must exist, or a vanished time would pass unseen.
+    await expect(times).toHaveCount(2);
     await expect(page).toHaveScreenshot('chat-light.png', { maxDiffPixelRatio: 0.02, mask: [times] });
 
     await page.locator('#theme-toggle').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).toHaveClass(/dark/);
+    await expect(times).toHaveCount(2);
     await expect(page).toHaveScreenshot('chat-dark.png', { maxDiffPixelRatio: 0.02, mask: [times] });
 
     await page.reload();

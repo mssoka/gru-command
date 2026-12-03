@@ -356,7 +356,7 @@ describe('ChatFrameLog', () => {
   });
 
   it('a malformed stamp is corruption: load refuses it loud', () => {
-    for (const at of ['yesterday', '2026-12-03T14:05:07Z', '2026-12-03 14:05:07.123Z', 1764770707123, '']) {
+    for (const at of ['yesterday', '2026-12-03T14:05:07Z', '2026-12-03 14:05:07.123Z', '2026-02-30T00:00:00.000Z', 1764770707123, '']) {
       const dir = fixture();
       seedFile(dir, [{ type: 'turn', state: 'start', seq: 1, at }]);
       expect(() => ChatFrameLog.load(dir), String(at)).toThrowError(FrameLogCorruptError);

@@ -1272,7 +1272,9 @@ body {
   padding: 18px 16px 8px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  /* Message times pull themselves up by this gap (see .msg-stamp). */
+  --chat-log-gap: 10px;
+  gap: var(--chat-log-gap);
   scroll-behavior: smooth;
   /* The viewport policy owns scrollTop during replay/streaming; browser
      scroll anchoring must not quietly adjust it under the same layout
@@ -1388,12 +1390,13 @@ body {
    time tucked under each bubble on its own side, the newest Gru reply's
    "· 5 min ago", a pill divider where the day changes and a quiet
    "· 47 min later ·" after a long silence. A time is a button: a tap shows
-   the full date to the second (and how long a reply took). The log's 10px
-   gap is pulled in so a time reads as part of its bubble. */
+   the full date to the second (and how long a reply took). The log's gap
+   is pulled in so a time reads as part of its bubble, and the padding gives
+   a finger a target taller than the text. */
 .msg-stamp {
-  margin-top: -7px;
+  margin-top: calc(0px - var(--chat-log-gap));
   max-width: 100%;
-  padding: 1px 6px;
+  padding: 4px 6px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -1413,12 +1416,12 @@ body {
 
 .msg-stamp:hover,
 .msg-stamp:focus-visible,
-.msg-stamp[aria-expanded='true'] { color: var(--ink); }
+.msg-stamp[aria-pressed='true'] { color: var(--ink); }
 
 .msg-stamp__ago { color: var(--muted); }
 
 /* The full form already says the date; "5 min ago" would repeat it. */
-.msg-stamp[aria-expanded='true'] .msg-stamp__ago { display: none; }
+.msg-stamp[aria-pressed='true'] .msg-stamp__ago { display: none; }
 
 .chat-divider {
   align-self: stretch;
@@ -1460,7 +1463,11 @@ body {
 }
 
 .chat-divider--gap::before,
-.chat-divider--gap::after { content: '·'; }
+.chat-divider--gap::after {
+  content: '·';
+  /* Decoration only: screen readers skip the dots where supported. */
+  content: '·' / '';
+}
 
 /* A service event's time sits at the end of its line, seen when the band
    is expanded. The tool pill's ::before is its running dot, so the time

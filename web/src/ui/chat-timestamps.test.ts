@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from './chat.js';
-import type { LoggedFrame } from '../lib/protocol.js';
+import { QUEUED_OWNER_MESSAGE_NOTICE, type LoggedFrame } from '../lib/protocol.js';
 import { AGO_REFRESH_MS, formatClock } from '../lib/chat-time.js';
 
 /**
@@ -175,6 +175,10 @@ describe('chat timestamps', () => {
     ]);
     const time = log().querySelector('.msg-stamp--gru time');
     expect(time?.getAttribute('datetime')).toBe(iso(local(3, 14, 6)));
+    // A quick reply's full form has no "took"; dividers are plain readable
+    // text (a separator role would hide their words).
+    expect(log().querySelector<HTMLElement>('.msg-stamp--gru')!.title).not.toContain('took');
+    expect(log().querySelector('[role="separator"]')).toBeNull();
   });
 
   it('dates a reply by when it finished; a tap shows the full date and how long it took', () => {
@@ -189,10 +193,10 @@ describe('chat timestamps', () => {
     const clock = time.querySelector('time')!;
     expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
     expect(time.title).toContain('took 12 min');
-    expect(time.getAttribute('aria-expanded')).toBe('false');
+    expect(time.getAttribute('aria-pressed')).toBe('false');
 
     time.click();
-    expect(time.getAttribute('aria-expanded')).toBe('true');
+    expect(time.getAttribute('aria-pressed')).toBe('true');
     expect(clock.textContent).toBe(time.title);
     time.click();
     expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
@@ -262,6 +266,104 @@ describe('chat timestamps', () => {
     expect(log().querySelector('.msg-stamp--gru time')?.textContent).toBe(formatClock(local(3, 9, 40)));
   });
 
+  it('tool work is activity: a long tool run is not a silence', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('render the hero image', local(3, 10, 0)), false);
+    view.addFrame(turn('start', local(3, 10, 0, 2)), false);
+    view.addFrame(tool('start', local(3, 10, 0, 3)), false);
+    view.addFrame(tool('end', local(3, 10, 44)), false);
+    view.addFrame(tool('start', local(3, 10, 44, 1), 'check'), false);
+    view.addFrame(tool('end', local(3, 10, 45), 'check'), false);
+    view.addFrame(delta('Rendered.'), false);
+    view.addFrame(turn('end', local(3, 10, 45, 5)), false);
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
+  });
+
+  it('a wake overnight opens the new day above its own band; the morning message measures from it', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'Night, boss.', local(2, 22, 0), local(2, 22, 1));
+    // A tool-only wake turn at 03:00: no reply bubble, just service events.
+    view.addFrame(turn('start', local(3, 3, 0)), false);
+    view.addFrame(notice('For you: #839 needs you', local(3, 3, 0, 1)), false);
+    view.addFrame(tool('start', local(3, 3, 0, 2)), false);
+    view.addFrame(tool('end', local(3, 3, 1)), false);
+    view.addFrame(turn('end', local(3, 3, 1, 5)), false);
+    view.addFrame(user('morning', local(3, 9, 15)), false);
+    const lines = outline();
+    expect(lines.filter((line) => line.startsWith('--'))).toEqual([
+      '-- Yesterday --',
+      '-- Today --',
+      '-- 6 h 14 min later --',
+    ]);
+    expect(lines[lines.indexOf('-- Today --') + 1]).toBe('service band');
+    expect(lines[lines.indexOf('-- 6 h 14 min later --') + 1]).toBe('user: morning');
+  });
+
+  it('a reply split by the owner\'s message is dated the same live and on replay', () => {
+    const times = (): (string | null)[] =>
+      [...log().querySelectorAll('.msg-stamp time')].map((node) => node.getAttribute('datetime'));
+    // Live, in the sender's tab: the message has no stamp until its ack.
+    let view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(turn('start', local(3, 14, 0)), true);
+    view.addFrame(delta('Working on the render'), true);
+    view.upsertMessage({ client_msg_id: 'm1', text: 'any news?', status: 'sent' });
+    view.upsertMessage({ client_msg_id: 'm1', text: 'any news?', status: 'acked', at: iso(local(3, 14, 10)) });
+    const live = times();
+    // A reload replays the same log.
+    installChatDom();
+    view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(turn('start', local(3, 14, 0)), false);
+    view.addFrame(delta('Working on the render'), false);
+    view.addFrame(user('any news?', local(3, 14, 10)), false);
+    expect(live).toEqual([iso(local(3, 14, 0)), iso(local(3, 14, 10))]);
+    expect(times()).toEqual(live);
+  });
+
+  it('a reply of only whitespace leaves no divider behind', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('ping', local(3, 9, 0)), false);
+    view.addFrame(turn('start', local(3, 10, 0)), false);
+    view.addFrame(delta('\n'), false);
+    view.addFrame(turn('end', local(3, 10, 0, 5)), false);
+    expect(log().querySelector('.msg--gru')).toBeNull();
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
+  });
+
+  it('error lines and the queued-message notice carry their time', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame({ type: 'error', message: 'render failed', seq: (seq += 1), at: iso(local(3, 14, 0)) }, false);
+    view.addFrame(notice(QUEUED_OWNER_MESSAGE_NOTICE, local(3, 14, 1)), false);
+    const error = log().querySelector<HTMLElement>('.tool-line')!;
+    const queued = log().querySelector<HTMLElement>('.notice-line--queued')!;
+    expect(error.dataset.time).toBe(formatClock(local(3, 14, 0)));
+    expect(queued.dataset.time).toBe(formatClock(local(3, 14, 1)));
+    expect(outline()[0]).toBe('-- Today --');
+  });
+
+  it('a server clock stepped back dates a reply by its own turn, not the latest time ever seen', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'first', local(3, 14, 0), local(3, 14, 10));
+    reply(view, 'second', local(3, 14, 5), local(3, 14, 6));
+    expect([...log().querySelectorAll('.msg-stamp--gru time')].map((node) => node.getAttribute('datetime')))
+      .toEqual([iso(local(3, 14, 10)), iso(local(3, 14, 6))]);
+  });
+
+  it('only the newest time is a tab stop, so a long history is not one stop per message', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('a', local(3, 14, 0)), false);
+    reply(view, 'b', local(3, 14, 0, 5), local(3, 14, 1));
+    view.addFrame(user('c', local(3, 14, 2)), false);
+    expect([...log().querySelectorAll<HTMLElement>('.msg-stamp')].map((stamp) => stamp.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
   it('a live message takes its time from the server ack, once', () => {
     const view = new ChatView(() => true);
     view.reset();
@@ -288,5 +390,18 @@ describe('chat timestamps', () => {
     expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
     const agos = [...log().querySelectorAll<HTMLElement>('.msg-stamp__ago')].filter((ago) => !ago.hidden);
     expect(agos.map((ago) => ago.textContent)).toEqual([' · 49 min ago']);
+  });
+
+  it('a failed New chat with a reply shown meanwhile keeps one day divider and one "ago"', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 14, 0), local(3, 14, 1));
+    view.restorePendingNewChat();
+    // A wake turn answers while the reset is pending, then the reset fails.
+    reply(view, 'woke meanwhile', local(3, 14, 5), local(3, 14, 6));
+    view.showControlResult({ type: 'control_result', action: 'new_chat', request_id: 'r1', ok: false, epoch: 0, code: 'failed' });
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
+    const agos = [...log().querySelectorAll<HTMLElement>('.msg-stamp__ago')].filter((ago) => !ago.hidden);
+    expect(agos.map((ago) => ago.textContent)).toEqual([' · 54 min ago']);
   });
 });

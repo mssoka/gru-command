@@ -1,14 +1,17 @@
 /**
  * Chat timestamps (owner pick 2026-12-03, "times + gap markers"): every
  * message shows a small clock time, the newest Gru reply also says how long
- * ago it was, and quiet dividers mark a new day or a long gap. These are the
- * pure formatters behind that; the DOM lives in ui/chat-timeline.ts.
+ * ago it was, and quiet dividers mark a new day or a long silence. These are
+ * the pure formatters behind that; the DOM lives in ui/chat-timeline.ts.
  *
- * Times come from the server's `at` stamp on logged frames and render in the
- * reader's own time zone and locale (a US reader sees "2:05 PM").
+ * Times come from the server's `at` stamp on logged frames, in the reader's
+ * own time zone. The words around them ("Today", "min ago", "later") are
+ * English, so the day and month names are too: an English-speaking reader
+ * keeps their own format ("Mon, Dec 1" and "2:05 PM" in the US, "Mon 1 Dec"
+ * and "14:05" in the UK); any other reader gets the UK one.
  */
 
-/** A gap this long between two messages earns a "47 min later" divider. */
+/** A silence this long between two things in the chat earns a divider. */
 export const GAP_DIVIDER_MS = 30 * 60_000;
 
 /** The newest reply's "5 min ago" refreshes on this beat. */
@@ -18,6 +21,48 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/** The locale chat times are written in (see the module note). */
+export function chatTimeLocale(preferred: string = new Intl.DateTimeFormat().resolvedOptions().locale): string {
+  return /^en(?:-|$)/iu.test(preferred) ? preferred : 'en-GB';
+}
+
+interface Formatters {
+  readonly clock: Intl.DateTimeFormat;
+  readonly full: Intl.DateTimeFormat;
+  readonly weekday: Intl.DateTimeFormat;
+  readonly date: Intl.DateTimeFormat;
+  readonly dateYear: Intl.DateTimeFormat;
+}
+
+/** Formatters are costly to build and a replay formats thousands of
+ * stamps: one set per locale, built on first use. */
+const FORMATTERS = new Map<string, Formatters>();
+
+function formatters(locale: string = chatTimeLocale()): Formatters {
+  const cached = FORMATTERS.get(locale);
+  if (cached !== undefined) return cached;
+  // A 24-hour clock reads "09:05"; a 12-hour one reads "9:05 AM".
+  const { hourCycle } = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions();
+  const hour = hourCycle === 'h23' || hourCycle === 'h24' ? '2-digit' : 'numeric';
+  const built: Formatters = {
+    clock: new Intl.DateTimeFormat(locale, { hour, minute: '2-digit' }),
+    full: new Intl.DateTimeFormat(locale, {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour,
+      minute: '2-digit',
+      second: '2-digit',
+    }),
+    weekday: new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short' }),
+    date: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }),
+    dateYear: new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }),
+  };
+  FORMATTERS.set(locale, built);
+  return built;
+}
+
 /** Epoch ms of a frame's `at`, or null when it has none. */
 export function stampMs(at: string | undefined): number | null {
   if (at === undefined) return null;
@@ -25,29 +70,14 @@ export function stampMs(at: string | undefined): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-/** A 24-hour clock reads "09:05"; a 12-hour one reads "9:05 AM", not
- * "09:05 AM". The reader's locale says which it uses. */
-function hourStyle(): 'numeric' | '2-digit' {
-  const { hourCycle } = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions();
-  return hourCycle === 'h23' || hourCycle === 'h24' ? '2-digit' : 'numeric';
-}
-
 /** "14:05" (or "2:05 PM"): the time under a message. */
-export function formatClock(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: hourStyle(), minute: '2-digit' });
+export function formatClock(ms: number, locale?: string): string {
+  return formatters(locale).clock.format(ms);
 }
 
 /** "Thu, 3 Dec 2026, 14:05:07": the full stamp a tap or hover reveals. */
-export function formatFull(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: hourStyle(),
-    minute: '2-digit',
-    second: '2-digit',
-  });
+export function formatFull(ms: number, locale?: string): string {
+  return formatters(locale).full.format(ms);
 }
 
 /** "just now", "5 min ago", "3 h ago"; null from a day on (the day divider
@@ -86,7 +116,7 @@ export function localDayKey(ms: number): string {
 
 /** A day divider: "Today", "Yesterday", "Mon 1 Dec" within the past week,
  * "1 Dec" earlier this year, "1 Dec 2025" before that. */
-export function formatDay(ms: number, now: number): string {
+export function formatDay(ms: number, now: number, locale?: string): string {
   const then = new Date(ms);
   const today = new Date(now);
   const midnight = (date: Date): number =>
@@ -95,10 +125,7 @@ export function formatDay(ms: number, now: number): string {
   const daysAgo = Math.round((midnight(today) - midnight(then)) / DAY);
   if (daysAgo === 0) return 'Today';
   if (daysAgo === 1) return 'Yesterday';
-  if (daysAgo > 1 && daysAgo < 7) {
-    return then.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-  }
-  return then.getFullYear() === today.getFullYear()
-    ? then.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
-    : then.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const names = formatters(locale);
+  if (daysAgo > 1 && daysAgo < 7) return names.weekday.format(then);
+  return then.getFullYear() === today.getFullYear() ? names.date.format(then) : names.dateYear.format(then);
 }
