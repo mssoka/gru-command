@@ -1233,6 +1233,64 @@ describe('delivered-pr-register (rule hit and rule miss)', () => {
   });
 });
 
+describe('delivered branch discovery: production row boundary', () => {
+  it('refuses an unsupported origin without asking GitHub', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const gh = vi.fn(async () => []);
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      ledger: ledger as unknown as LedgerApi,
+      wave: waveStub(),
+      registry: {} as never,
+      worktrees: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) },
+      gh: { listPullsForHead: gh },
+      resolveRemote: () => ({ host: 'code.example.test', owner: 'group', repo: 'app' }),
+    });
+    const result = await runSilasAutopilot({
+      digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }),
+      ledger: ledger.port,
+      ops,
+    });
+    expect(result.refusals).toBe(1);
+    expect(gh).not.toHaveBeenCalled();
+  });
+
+  it('contains one failed provider lookup and still registers a later row', async () => {
+    const ledger = new FakeLedger().job('job-first').job('job-later');
+    const rows = [
+      deliveredRow({ jobId: 'job-first', branch: 'gru/first' }),
+      deliveredRow({ jobId: 'job-later', branch: 'gru/later' }),
+    ];
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      ledger: ledger as unknown as LedgerApi,
+      wave: waveStub(),
+      registry: {} as never,
+      worktrees: {} as never,
+      dispatch: { recordPr: (jobId, url) => { ledger.state.jobs.get(jobId)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: async ({ head }) => {
+        if (head === 'gru/first') throw new Error('provider unavailable');
+        return [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }];
+      } },
+      resolveRemote: () => ({ host: 'github.com', owner: 'group', repo: 'app' }),
+    });
+    const result = await runSilasAutopilot({
+      digest: digest({ deliveredWithoutPr: rows }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }),
+      ledger: ledger.port,
+      ops,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures).toBe(1);
+    expect(ledger.state.jobs.get('job-first')?.prUrl).toBeNull();
+    expect(ledger.state.jobs.get('job-later')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent('job-first', 'silas.pr-registered')).toBeNull();
+    expect(ledger.latestJobEvent('job-later', 'silas.pr-registered')).not.toBeNull();
+  });
+});
+
 // ------------------------------------------------------------------
 // Ownership fences
 // ------------------------------------------------------------------
