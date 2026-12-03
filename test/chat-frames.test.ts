@@ -94,6 +94,24 @@ const SERVER_CORPUS: readonly unknown[] = [
   { type: 'auth_ok', seq: 99 },
   { type: 'ack', client_msg_id: 'id-1', seq: 3 },
   { type: 'user', text: 'hi', client_msg_id: 'id-1', seq: 2 },
+  // valid: the log stamp (`at`) on every logged frame type
+  { type: 'ack', client_msg_id: 'id-1', seq: 3, at: '2026-12-03T14:05:07.123Z' },
+  { type: 'user', text: 'hi', client_msg_id: 'id-1', epoch: 0, seq: 2, at: '2026-12-03T14:05:07.123Z' },
+  { type: 'delta', text: 'x', seq: 4, at: '2026-12-03T14:05:07.123Z' },
+  { type: 'tool', name: 'bash', state: 'end', seq: 5, at: '2026-12-03T14:05:07.123Z' },
+  { type: 'turn', state: 'start', seq: 6, at: '1999-01-01T00:00:00.000Z' },
+  { type: 'notice', text: 'For you', seq: 7, at: '2026-12-03T14:05:07.123Z' },
+  { type: 'error', message: 'logged', seq: 8, at: '2026-12-03T14:05:07.123Z' },
+  // invalid: a malformed stamp makes the whole frame malformed
+  { type: 'turn', state: 'start', seq: 6, at: '2026-12-03T14:05:07Z' },
+  { type: 'turn', state: 'start', seq: 6, at: '2026-12-03T14:05:07.123+01:00' },
+  { type: 'turn', state: 'start', seq: 6, at: '2026-13-03T14:05:07.123Z' },
+  { type: 'turn', state: 'start', seq: 6, at: 1764770707123 },
+  { type: 'turn', state: 'start', seq: 6, at: null },
+  { type: 'ack', client_msg_id: 'id-1', seq: 3, at: 'now' },
+  { type: 'user', text: 'hi', client_msg_id: 'id-1', seq: 2, at: '' },
+  { type: 'notice', text: 'For you', seq: 7, at: ['2026-12-03T14:05:07.123Z'] },
+  { type: 'error', message: 'logged', seq: 8, at: 'yesterday' },
   // valid: replays carry the SPEC ruling 19 chips
   {
     type: 'user',
@@ -233,11 +251,12 @@ describe('chat frame parser parity with the web contract module', () => {
       },
     ];
     for (const frame of seqed) {
-      const built = withSeq(frame, 7);
-      expect(
-        web.parseServerFrame(built),
-        `web validator rejected server-built ${frame.type}`,
-      ).toEqual(built);
+      for (const built of [withSeq(frame, 7), withSeq(frame, 7, new Date(Date.UTC(2026, 11, 3)).toISOString())]) {
+        expect(
+          web.parseServerFrame(built),
+          `web validator rejected server-built ${frame.type}`,
+        ).toEqual(built);
+      }
     }
     // r2 W3': fatal is UNPERSISTABLE at the type level — the compiler
     // itself rejects the poison (this line fails typecheck if the

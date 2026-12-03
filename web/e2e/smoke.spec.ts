@@ -124,6 +124,29 @@ test('pair, send, streamed reply with tool line', async ({ page }) => {
   await expect(page.locator('.tool-line', { hasText: 'mock-echo' })).toBeVisible();
 });
 
+test('chat times (owner pick 2026-12-03): each message shows its time; the newest reply says how long ago', async ({ page }) => {
+  await pair(page);
+  await sendAndWaitReply(page, 'what time is it');
+  // Each bubble's time sits right under it, on its own side.
+  const userTime = page.locator('.msg--user', { hasText: 'what time is it' }).locator('xpath=following-sibling::*[1]');
+  await expect(userTime).toHaveClass(/msg-stamp--user/u);
+  await expect(userTime.locator('time')).toHaveText(/\d{1,2}:\d{2}/u);
+  const replyTime = page.locator('.msg--gru', { hasText: 'You said: "what time is it"' }).locator('xpath=following-sibling::*[1]');
+  await expect(replyTime).toHaveClass(/msg-stamp--gru/u);
+  await expect(replyTime).toContainText('just now');
+  // The conversation opens on today's divider.
+  await expect(page.locator('#chat-log .chat-divider--day').first()).toHaveText('Today');
+  // A tap shows the full stamp, to the second; the "ago" steps aside.
+  await replyTime.click();
+  await expect(replyTime).toHaveAttribute('aria-expanded', 'true');
+  await expect(replyTime.locator('time')).toHaveText(/\d{1,2}:\d{2}:\d{2}/u);
+  await expect(replyTime.locator('.msg-stamp__ago')).toBeHidden();
+  // Service events carry their time once the band is open.
+  const band = page.locator('.service-band', { has: page.locator('.tool-line', { hasText: 'mock-echo' }) }).last();
+  await band.locator('.service-band__head').click();
+  await expect(band.locator('.tool-line', { hasText: 'mock-echo' })).toHaveAttribute('data-time', /\d{1,2}:\d{2}/u);
+});
+
 test('multi-line composer (desktop, fine pointer): Shift+Enter newlines, grows without horizontal overflow, Enter sends intact', async ({ page }) => {
   await pair(page);
   const input = page.locator('#chat-input');
@@ -1514,12 +1537,15 @@ test.describe('themes', () => {
     // observed as RED with the owner band scrolled away. Pin the origin.
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).not.toHaveClass(/dark/);
-    await expect(page).toHaveScreenshot('chat-light.png', { maxDiffPixelRatio: 0.02 });
+    // Message times change every run: mask them (the times test above
+    // covers their content).
+    const times = page.locator('.msg-stamp');
+    await expect(page).toHaveScreenshot('chat-light.png', { maxDiffPixelRatio: 0.02, mask: [times] });
 
     await page.locator('#theme-toggle').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).toHaveClass(/dark/);
-    await expect(page).toHaveScreenshot('chat-dark.png', { maxDiffPixelRatio: 0.02 });
+    await expect(page).toHaveScreenshot('chat-dark.png', { maxDiffPixelRatio: 0.02, mask: [times] });
 
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);

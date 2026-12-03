@@ -89,32 +89,41 @@ export interface AuthOkFrame {
   readonly seq: number;
 }
 
-export interface AckFrame {
+/** When the server logged a durable frame: ISO-8601 UTC exactly as
+ * `Date#toISOString` writes it. Absent on frames logged before stamping
+ * shipped, on streamed reply chunks (`delta`, stamped by their turn's
+ * frames instead), and on the closing frames the server appends at boot for
+ * a turn a dead process left open (nobody knows when that turn died). */
+export interface FrameStamp {
+  readonly at?: string;
+}
+
+export interface AckFrame extends FrameStamp {
   readonly type: 'ack';
   readonly client_msg_id: string;
   readonly seq: number;
 }
 
-export interface DeltaFrame {
+export interface DeltaFrame extends FrameStamp {
   readonly type: 'delta';
   readonly text: string;
   readonly seq: number;
 }
 
-export interface ToolFrame {
+export interface ToolFrame extends FrameStamp {
   readonly type: 'tool';
   readonly name: string;
   readonly state: ToolState;
   readonly seq: number;
 }
 
-export interface TurnFrame {
+export interface TurnFrame extends FrameStamp {
   readonly type: 'turn';
   readonly state: TurnState;
   readonly seq: number;
 }
 
-export interface ErrorFrame {
+export interface ErrorFrame extends FrameStamp {
   readonly type: 'error';
   readonly message: string;
   readonly fatal?: boolean;
@@ -123,7 +132,7 @@ export interface ErrorFrame {
 
 /** A product notice surfaced in the chat stream (E7, SPEC ruling 13):
  * action-required items Gru surfaces in chat. Logged + replayed. */
-export interface NoticeFrame {
+export interface NoticeFrame extends FrameStamp {
   readonly type: 'notice';
   readonly text: string;
   readonly seq: number;
@@ -135,7 +144,7 @@ export interface NoticeFrame {
 export const QUEUED_OWNER_MESSAGE_NOTICE =
   'Gru is still working on its current turn — your message is queued and Gru will answer it when that turn ends.';
 
-export interface ReplayedUserFrame {
+export interface ReplayedUserFrame extends FrameStamp {
   readonly type: 'user';
   readonly text: string;
   readonly client_msg_id: string;
@@ -227,6 +236,20 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isSeq(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** `Date#toISOString` output: the only stamp form the server writes. */
+const STAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function isStamp(value: unknown): value is string {
+  return typeof value === 'string' && STAMP_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+/** The optional `at` of a logged frame: `{}` when absent, the stamp when
+ * valid, null when malformed (the whole frame is then malformed). */
+function stampOf(value: Record<string, unknown>): FrameStamp | null {
+  if (value.at === undefined) return {};
+  return isStamp(value.at) ? { at: value.at } : null;
 }
 
 /** Validate an optional attachments array (SPEC ruling 19 chips).
@@ -387,28 +410,39 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
         ok: value.ok,
         ...(typeof value.message === 'string' ? { message: value.message } : {}),
       };
-    case 'ack':
-      return isNonEmptyString(value.client_msg_id) && isSeq(value.seq)
-        ? { type: 'ack', client_msg_id: value.client_msg_id, seq: value.seq }
+    case 'ack': {
+      const stamp = stampOf(value);
+      return stamp !== null && isNonEmptyString(value.client_msg_id) && isSeq(value.seq)
+        ? { type: 'ack', client_msg_id: value.client_msg_id, seq: value.seq, ...stamp }
         : null;
-    case 'delta':
-      return typeof value.text === 'string' && isSeq(value.seq)
-        ? { type: 'delta', text: value.text, seq: value.seq }
+    }
+    case 'delta': {
+      const stamp = stampOf(value);
+      return stamp !== null && typeof value.text === 'string' && isSeq(value.seq)
+        ? { type: 'delta', text: value.text, seq: value.seq, ...stamp }
         : null;
-    case 'tool':
-      return isNonEmptyString(value.name) &&
+    }
+    case 'tool': {
+      const stamp = stampOf(value);
+      return stamp !== null &&
+        isNonEmptyString(value.name) &&
         (value.state === 'start' || value.state === 'end') &&
         isSeq(value.seq)
-        ? { type: 'tool', name: value.name, state: value.state, seq: value.seq }
+        ? { type: 'tool', name: value.name, state: value.state, seq: value.seq, ...stamp }
         : null;
-    case 'turn':
-      return (value.state === 'start' || value.state === 'end') && isSeq(value.seq)
-        ? { type: 'turn', state: value.state, seq: value.seq }
+    }
+    case 'turn': {
+      const stamp = stampOf(value);
+      return stamp !== null && (value.state === 'start' || value.state === 'end') && isSeq(value.seq)
+        ? { type: 'turn', state: value.state, seq: value.seq, ...stamp }
         : null;
-    case 'notice':
-      return isNonEmptyString(value.text) && isSeq(value.seq)
-        ? { type: 'notice', text: value.text, seq: value.seq }
+    }
+    case 'notice': {
+      const stamp = stampOf(value);
+      return stamp !== null && isNonEmptyString(value.text) && isSeq(value.seq)
+        ? { type: 'notice', text: value.text, seq: value.seq, ...stamp }
         : null;
+    }
     case 'user':
       // Server→client user frames appear in reconnect replays (they carry
       // seq) so a fresh page restores both sides of the conversation —
@@ -418,6 +452,8 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
           !isNonEmptyString(value.client_msg_id) ||
           !isSeq(value.seq)) return null;
         if (value.epoch !== undefined && !isSeq(value.epoch)) return null;
+        const stamp = stampOf(value);
+        if (stamp === null) return null;
         const attachments = parseAttachments(value.attachments);
         if (attachments === null) return null;
         if (value.text.trim() === '' && attachments === undefined) return null;
@@ -428,6 +464,7 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
               client_msg_id: value.client_msg_id,
               ...(isSeq(value.epoch) ? { epoch: value.epoch } : {}),
               seq: value.seq,
+              ...stamp,
             }
           : {
               type: 'user',
@@ -435,16 +472,20 @@ export function parseServerFrame(raw: unknown): ServerFrame | null {
               client_msg_id: value.client_msg_id,
               ...(isSeq(value.epoch) ? { epoch: value.epoch } : {}),
               seq: value.seq,
+              ...stamp,
               attachments,
             };
       }
     case 'error': {
       if (!isNonEmptyString(value.message)) return null;
+      const stamp = stampOf(value);
+      if (stamp === null) return null;
       const frame: ErrorFrame = { type: 'error', message: value.message };
       return {
         ...frame,
         ...(typeof value.fatal === 'boolean' ? { fatal: value.fatal } : {}),
         ...(isSeq(value.seq) ? { seq: value.seq } : {}),
+        ...stamp,
       };
     }
     default:

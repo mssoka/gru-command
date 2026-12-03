@@ -226,7 +226,7 @@ const PINS: Record<string, number> = {
   'bob-scheduler.test.ts': 19,
   'branch-idle-guard.test.ts': 48,
   'build-info.test.ts': 6,
-  'chat-frame-log.test.ts': 20,
+  'chat-frame-log.test.ts': 23,
   'chat-frames.test.ts': 4,
   'chat-server.test.ts': 104,
   'chat-session-state.test.ts': 13,

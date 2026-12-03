@@ -1384,6 +1384,104 @@ body {
 .msg--gru .msg__meta { color: rgba(34, 48, 74, 0.6); }
 .dark .msg--gru .msg__meta { color: rgba(26, 34, 54, 0.6); }
 
+/* Chat times (owner pick 2026-12-03, "times + gap markers"): a small clock
+   time tucked under each bubble on its own side, the newest Gru reply's
+   "· 5 min ago", a pill divider where the day changes and a quiet
+   "· 47 min later ·" after a long silence. A time is a button: a tap shows
+   the full date to the second (and how long a reply took). The log's 10px
+   gap is pulled in so a time reads as part of its bubble. */
+.msg-stamp {
+  margin-top: -7px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.msg-stamp--user { align-self: flex-start; }
+.msg-stamp--gru { align-self: flex-end; text-align: right; }
+
+.msg-stamp:hover,
+.msg-stamp:focus-visible,
+.msg-stamp[aria-expanded='true'] { color: var(--ink); }
+
+.msg-stamp__ago { color: var(--muted); }
+
+/* The full form already says the date; "5 min ago" would repeat it. */
+.msg-stamp[aria-expanded='true'] .msg-stamp__ago { display: none; }
+
+.chat-divider {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 6px 0 2px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-divider--day::before,
+.chat-divider--day::after {
+  content: '';
+  flex: 1;
+  border-top: 2px solid var(--line);
+  opacity: 0.18;
+}
+
+.dark .chat-divider--day::before,
+.dark .chat-divider--day::after { opacity: 0.6; }
+
+.chat-divider--day .chat-divider__label {
+  padding: 3px 12px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--paper-soft);
+  color: var(--ink);
+}
+
+.chat-divider--gap {
+  margin: 2px 0;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.chat-divider--gap::before,
+.chat-divider--gap::after { content: '·'; }
+
+/* A service event's time sits at the end of its line, seen when the band
+   is expanded. The tool pill's ::before is its running dot, so the time
+   takes ::after; a notice floats it to the top right. */
+.tool-line[data-time]::after {
+  content: attr(data-time);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
+.notice-line[data-time]::before {
+  content: attr(data-time);
+  float: right;
+  margin-left: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+
 /* Markdown body inside Gru bubbles (issue #10). A plain single-paragraph
    reply renders identically to the old raw text: blocks carry no margins
    except between siblings (the "* + *" rule), so bubble geometry is

@@ -72,9 +72,13 @@ function nextSeq(): number {
   return seq;
 }
 
+/** Log a frame, stamped like the real frame log (src/chat/frame-log.ts):
+ * every frame but a streamed delta carries the time it was logged. Callers
+ * send the returned frame, so live and replayed copies agree. */
 function record(frame: LoggedFrame): LoggedFrame {
-  log.push(frame);
-  return frame;
+  const logged = frame.type === 'delta' ? frame : { ...frame, at: new Date().toISOString() };
+  log.push(logged);
+  return logged;
 }
 
 function send(socket: WebSocket, frame: ServerFrame): void {
@@ -113,8 +117,7 @@ function sendError(socket: WebSocket, message: string, fatal: boolean): void {
   if (fatal) {
     frame = { type: 'error', message, fatal: true };
   } else {
-    frame = { type: 'error', message, seq: nextSeq() };
-    record(frame);
+    frame = record({ type: 'error', message, seq: nextSeq() }) as ErrorFrame;
   }
   send(socket, frame);
 }
@@ -206,8 +209,7 @@ function scriptedReply(socket: WebSocket, userText: string, attachments?: readon
   }
 
   function emit(frame: LoggedFrame): void {
-    record(frame);
-    broadcastFrame(frame);
+    broadcastFrame(record(frame));
   }
 }
 

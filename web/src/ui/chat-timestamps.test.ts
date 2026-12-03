@@ -1,0 +1,292 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatView } from './chat.js';
+import type { LoggedFrame } from '../lib/protocol.js';
+import { AGO_REFRESH_MS, formatClock } from '../lib/chat-time.js';
+
+/**
+ * Chat timestamps (owner pick 2026-12-03, "times + gap markers"): a small
+ * time under every message, "· N min ago" on the newest Gru reply only, a
+ * day divider where the day changes, a "47 min later" divider after a long
+ * silence, and service events carrying their time. History logged before
+ * the server stamped frames shows none of it.
+ */
+
+/** Local wall-clock times, so the dividers hold in any time zone. */
+const local = (day: number, hour: number, minute: number, second = 0): number =>
+  new Date(2026, 11, day, hour, minute, second).getTime();
+const iso = (ms: number): string => new Date(ms).toISOString();
+const NOW = local(3, 15, 0);
+
+let seq = 0;
+const stamp = (at?: number): { at?: string } => (at === undefined ? {} : { at: iso(at) });
+const user = (text: string, at?: number): LoggedFrame =>
+  ({ type: 'user', text, client_msg_id: `u${seq + 1}`, epoch: 0, seq: (seq += 1), ...stamp(at) });
+const turn = (state: 'start' | 'end', at?: number): LoggedFrame => ({ type: 'turn', state, seq: (seq += 1), ...stamp(at) });
+const delta = (text: string): LoggedFrame => ({ type: 'delta', text, seq: (seq += 1) });
+const tool = (state: 'start' | 'end', at?: number, name = 'render'): LoggedFrame =>
+  ({ type: 'tool', name, state, seq: (seq += 1), ...stamp(at) });
+const notice = (text: string, at?: number): LoggedFrame => ({ type: 'notice', text, seq: (seq += 1), ...stamp(at) });
+
+function reply(view: ChatView, text: string, start?: number, end?: number): void {
+  view.addFrame(turn('start', start), false);
+  view.addFrame(delta(text), false);
+  view.addFrame(turn('end', end), false);
+}
+
+/** The log as a readable list: dividers by label, bubbles by side, stamps
+ * by their visible text. */
+function outline(): string[] {
+  return [...log().children].map((node) => {
+    const element = node as HTMLElement;
+    if (element.classList.contains('chat-divider')) return `-- ${element.textContent} --`;
+    if (element.classList.contains('msg-stamp')) return `${element.classList.contains('msg-stamp--gru') ? 'gru' : 'user'} time ${element.textContent}`;
+    if (element.classList.contains('msg--user')) return `user: ${element.textContent}`;
+    if (element.classList.contains('msg--gru')) return `gru: ${element.textContent}`;
+    if (element.classList.contains('service-band')) return 'service band';
+    return element.className;
+  });
+}
+
+function installChatDom(): void {
+  document.body.replaceChildren();
+  const mainMount = document.createElement('div');
+  mainMount.id = 'chat-main-mount';
+  const log = document.createElement('div');
+  log.id = 'chat-log';
+  const context = document.createElement('div');
+  context.id = 'chat-context-controls';
+  const contextStatus = document.createElement('span');
+  contextStatus.id = 'chat-context-status';
+  const contextStatusLabel = document.createElement('span');
+  contextStatusLabel.id = 'chat-context-status-label';
+  contextStatusLabel.textContent = 'Context unavailable';
+  const contextFlavor = document.createElement('span');
+  contextFlavor.id = 'chat-context-status-flavor';
+  contextFlavor.setAttribute('aria-hidden', 'true');
+  contextFlavor.hidden = true;
+  contextStatus.append(contextStatusLabel, contextFlavor);
+  const contextAnnouncement = document.createElement('span');
+  contextAnnouncement.id = 'chat-context-announcement';
+  const compact = document.createElement('button');
+  compact.id = 'chat-compact';
+  const newChat = document.createElement('button');
+  newChat.id = 'chat-new';
+  context.append(contextStatus, contextAnnouncement, compact, newChat);
+  const form = document.createElement('form');
+  form.id = 'chat-form';
+  const chips = document.createElement('div');
+  chips.id = 'chat-chips';
+  const composeRow = document.createElement('div');
+  const attachButton = document.createElement('button');
+  attachButton.id = 'chat-attach';
+  const input = document.createElement('textarea');
+  input.id = 'chat-input';
+  const send = document.createElement('button');
+  send.id = 'chat-send';
+  const fileInput = document.createElement('input');
+  fileInput.id = 'chat-attach-file';
+  composeRow.append(attachButton, input, send);
+  form.append(chips, composeRow, fileInput);
+  const picker = document.createElement('div');
+  picker.id = 'attach-picker';
+  const pickerList = document.createElement('div');
+  pickerList.id = 'attach-picker-list';
+  const pickerPath = document.createElement('div');
+  pickerPath.id = 'attach-picker-path';
+  const pickerError = document.createElement('div');
+  pickerError.id = 'attach-picker-error';
+  const pickerUp = document.createElement('button');
+  pickerUp.id = 'attach-picker-up';
+  const pickerClose = document.createElement('button');
+  pickerClose.id = 'attach-picker-close';
+  const pickerDevice = document.createElement('button');
+  pickerDevice.id = 'attach-picker-device';
+  picker.append(pickerUp, pickerPath, pickerDevice, pickerClose, pickerError, pickerList);
+  const view = document.createElement('section');
+  view.id = 'chat-view';
+  view.append(log, context, form, picker);
+  const bubble = document.createElement('button');
+  bubble.id = 'chat-bubble';
+  const badge = document.createElement('span');
+  badge.id = 'chat-badge';
+  badge.textContent = '0';
+  bubble.append(badge);
+  const scrim = document.createElement('button');
+  scrim.id = 'chat-scrim';
+  const fab = document.createElement('button');
+  fab.id = 'gru-fab';
+  const sheet = document.createElement('div');
+  sheet.id = 'chat-sheet';
+  const grip = document.createElement('div');
+  grip.id = 'chat-sheet-grip';
+  const sheetMount = document.createElement('div');
+  sheetMount.id = 'chat-sheet-mount';
+  sheet.append(grip, sheetMount);
+  document.body.append(mainMount, view, bubble, scrim, fab, sheet);
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  });
+}
+
+function log(): HTMLElement {
+  return document.getElementById('chat-log') as HTMLElement;
+}
+
+beforeEach(() => {
+  seq = 0;
+  installChatDom();
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('chat timestamps', () => {
+  it('history logged before stamping shows no times and no dividers', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('old question'), false);
+    view.addFrame(tool('start'), false);
+    view.addFrame(tool('end'), false);
+    reply(view, 'old answer');
+    expect(outline()).toEqual(['user: old question', 'service band', 'gru: old answer']);
+    expect(log().querySelector('[data-time]')).toBeNull();
+  });
+
+  it('puts each message\'s time under it on its own side, after the day divider', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('is the image ready?', local(3, 14, 5)), false);
+    reply(view, 'Rendering now.', local(3, 14, 5, 3), local(3, 14, 6));
+    expect(outline()).toEqual([
+      '-- Today --',
+      'user: is the image ready?',
+      `user time ${formatClock(local(3, 14, 5))}`,
+      'gru: Rendering now.',
+      `gru time ${formatClock(local(3, 14, 6))} · 54 min ago`,
+    ]);
+    const time = log().querySelector('.msg-stamp--gru time');
+    expect(time?.getAttribute('datetime')).toBe(iso(local(3, 14, 6)));
+  });
+
+  it('dates a reply by when it finished; a tap shows the full date and how long it took', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(turn('start', local(3, 14, 41)), false);
+    view.addFrame(tool('start', local(3, 14, 41)), false);
+    view.addFrame(tool('end', local(3, 14, 52)), false);
+    view.addFrame(delta('The hero image is ready.'), false);
+    view.addFrame(turn('end', local(3, 14, 53, 7)), false);
+    const time = log().querySelector<HTMLButtonElement>('.msg-stamp--gru')!;
+    const clock = time.querySelector('time')!;
+    expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
+    expect(time.title).toContain('took 12 min');
+    expect(time.getAttribute('aria-expanded')).toBe('false');
+
+    time.click();
+    expect(time.getAttribute('aria-expanded')).toBe('true');
+    expect(clock.textContent).toBe(time.title);
+    time.click();
+    expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
+  });
+
+  it('only the newest Gru reply says how long ago, and it keeps counting', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'first', local(3, 14, 0), local(3, 14, 1));
+    view.addFrame(user('and now?', local(3, 14, 54)), false);
+    reply(view, 'second', local(3, 14, 54, 30), local(3, 14, 55));
+    const [older, newest] = [...log().querySelectorAll<HTMLElement>('.msg-stamp--gru .msg-stamp__ago')];
+    expect(older!.hidden).toBe(true);
+    expect(older!.textContent).toBe('');
+    expect(newest!.hidden).toBe(false);
+    expect(newest!.textContent).toBe(' · 5 min ago');
+
+    vi.setSystemTime(local(3, 15, 6));
+    vi.advanceTimersByTime(AGO_REFRESH_MS);
+    expect(newest!.textContent).toBe(' · 11 min ago');
+    // The user's own messages never count.
+    expect(log().querySelector('.msg-stamp--user .msg-stamp__ago')).toBeNull();
+  });
+
+  it('marks a new day with its name and a long silence with how long it was', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('render the hero image', local(2, 18, 2)), false);
+    reply(view, 'On it.', local(2, 18, 2, 5), local(2, 18, 3));
+    view.addFrame(user('morning, is it ready?', local(3, 9, 15)), false);
+    reply(view, 'Not yet.', local(3, 9, 15, 5), local(3, 9, 16));
+    // 47 minutes of silence, then Gru speaks up.
+    reply(view, 'Ready now.', local(3, 10, 3), local(3, 10, 3, 20));
+    // Ten minutes is not a silence worth marking.
+    view.addFrame(user('thanks', local(3, 10, 13)), false);
+    const dividers = [...log().querySelectorAll('.chat-divider')].map((node) => node.textContent);
+    expect(dividers).toEqual(['Yesterday', 'Today', '47 min later']);
+    expect(outline().indexOf('-- 47 min later --')).toBe(outline().indexOf('gru: Ready now.') - 1);
+  });
+
+  it('a day divider left open past midnight renames itself', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'late answer', local(3, 14, 0), local(3, 14, 1));
+    expect(log().querySelector('.chat-divider')?.textContent).toBe('Today');
+    vi.setSystemTime(local(4, 0, 5));
+    vi.advanceTimersByTime(AGO_REFRESH_MS);
+    expect(log().querySelector('.chat-divider')?.textContent).toBe('Yesterday');
+  });
+
+  it('service events carry their time; a reply settled at boot is dated by its last stamp', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(turn('start', local(3, 9, 0)), false);
+    view.addFrame(tool('start', local(3, 9, 0, 1)), false);
+    view.addFrame(delta('working on it'), false);
+    view.addFrame(notice('For you: #839', local(3, 9, 40)), false);
+    // The process died; boot closed the turn without a stamp.
+    view.addFrame(tool('end'), false);
+    view.addFrame(turn('end'), false);
+    const lines = [...log().querySelectorAll<HTMLElement>('.service-band__detail > *')];
+    expect(lines.map((line) => line.dataset.time)).toEqual([
+      formatClock(local(3, 9, 0, 1)),
+      formatClock(local(3, 9, 40)),
+    ]);
+    expect(lines[1]!.title).not.toBe('');
+    expect(log().querySelector('.msg-stamp--gru time')?.textContent).toBe(formatClock(local(3, 9, 40)));
+  });
+
+  it('a live message takes its time from the server ack, once', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.upsertMessage({ client_msg_id: 'm1', text: 'is the image ready?', status: 'sent' });
+    expect(log().querySelector('.msg-stamp')).toBeNull();
+    view.upsertMessage({ client_msg_id: 'm1', text: 'is the image ready?', status: 'acked', at: iso(local(3, 14, 59)) });
+    view.upsertMessage({ client_msg_id: 'm1', text: 'is the image ready?', status: 'acked', at: iso(local(3, 14, 59)) });
+    expect(outline()).toEqual(['-- Today --', 'user: is the image ready?', `user time ${formatClock(local(3, 14, 59))}`]);
+  });
+
+  it('a fresh replay rebuilds the times from scratch; a failed New chat keeps them', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 14, 0), local(3, 14, 1));
+    view.reset();
+    reply(view, 'one', local(3, 14, 0), local(3, 14, 1));
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
+
+    view.restorePendingNewChat();
+    expect(log().children).toHaveLength(0);
+    view.showControlResult({ type: 'control_result', action: 'new_chat', request_id: 'r1', ok: false, epoch: 0, code: 'failed' });
+    // The restored conversation still knows its day: no second "Today".
+    reply(view, 'two', local(3, 14, 10), local(3, 14, 11));
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
+    const agos = [...log().querySelectorAll<HTMLElement>('.msg-stamp__ago')].filter((ago) => !ago.hidden);
+    expect(agos.map((ago) => ago.textContent)).toEqual([' · 49 min ago']);
+  });
+});

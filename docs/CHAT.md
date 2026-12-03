@@ -35,16 +35,26 @@ frame log. Fresh `context` snapshots, `control_result` replies, and
 unsolicited `context_event` outcomes are explicitly ephemeral: they are
 never logged or replayed.
 
+Logged frames other than `delta` also carry `at`: the time the server
+logged them, as `Date#toISOString` writes it (`2026-12-03T14:05:07.123Z`).
+The chat shows message times, day and gap dividers, and service-event
+times from it. It is optional on the wire: frames logged before stamping
+shipped have none, deltas take their time from their turn (they are most
+of the log), and the closing frames boot appends for a turn a dead
+process left open have none either, because nobody knows when that turn
+died (a turn settled by a running server is stamped normally). A malformed
+`at` makes the whole frame malformed, so a log carrying one fails boot.
+
 | Frame | Fields | Notes |
 |---|---|---|
 | `auth_ok` | `seq` | auth accepted; `seq` = the log high-water mark |
-| `ack` | `client_msg_id`, `seq` | a user message was received (precedes any runtime work) |
-| `user` | `text`, `client_msg_id`, `attachments?`, `seq` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it) |
+| `ack` | `client_msg_id`, `seq`, `at?` | a user message was received (precedes any runtime work) |
+| `user` | `text`, `client_msg_id`, `attachments?`, `seq`, `at?` | a message the writer sent — live to other clients, replayed on reconnect (chips replay with it) |
 | `delta` | `text`, `seq` | streamed reply chunk |
-| `tool` | `name`, `state: start\|end`, `seq` | live tool activity |
-| `turn` | `state: start\|end`, `seq` | reply lifecycle |
-| `notice` | `text`, `seq` | product notice surfaced in chat (E7, SPEC ruling 13; routing split 2026-09-23): needs-owner items ("🔔 For you: …" — the only *notification-routing* kind) and operational service events (supervisor restart, vision-unavailable, rejected-input notices; see "Notice routing" below). Logged + replayed; never fatal, never a turn |
-| `error` | `message`, `fatal?`, `seq?` | see the error classes below |
+| `tool` | `name`, `state: start\|end`, `seq`, `at?` | live tool activity |
+| `turn` | `state: start\|end`, `seq`, `at?` | reply lifecycle |
+| `notice` | `text`, `seq`, `at?` | product notice surfaced in chat (E7, SPEC ruling 13; routing split 2026-09-23): needs-owner items ("🔔 For you: …" — the only *notification-routing* kind) and operational service events (supervisor restart, vision-unavailable, rejected-input notices; see "Notice routing" below). Logged + replayed; never fatal, never a turn |
+| `error` | `message`, `fatal?`, `seq?`, `at?` | see the error classes below |
 | `context` | `epoch`, `replay_floor_seq`, `state: idle\|busy\|compacting\|resetting`, `usage`, `compact_supported`, `session_active`, `writer` | fresh server-owned snapshot after auth and on every control/writer/runtime-state transition. `usage` is provider-owned or `null`, never a frontend estimate |
 | `control_result` | `action`, `request_id`, `ok`, `epoch`, `code?`, `message?` | terminal result for exactly one request; failures distinguish `busy`, `unsupported`, `read_only`, `no_session`, and runtime/persistence `failed` |
 | `context_event` | `action: compact\|new_chat`, `ok`, `message?` | broadcast terminal outcome without a client request: provider-initiated compaction, or a committed New chat whose later supervision adoption degraded |
