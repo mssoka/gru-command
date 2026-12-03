@@ -33,6 +33,7 @@ import { DirectiveCheckpointError } from '../runtime/directive-checkpoint.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import { BranchBusyError } from './branch-idle.js';
 import { deliveredTargetSha, type SilasOpsDigest } from './silas-driver.js';
+import { gitLabConflictIntentRefusal } from './silas-autopilot.js';
 import { isVerdictRungRule, parseSilasRouteRuleId, strictOptStrField } from './silas-rules.js';
 import type { WorktreePort } from './worktree-port.js';
 import {
@@ -1991,6 +1992,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       const jobId = strField(body, 'job_id');
       const directive = strField(body, 'directive');
       const fingerprint = optStrField(body, 'blocker_fingerprint');
+      const conflictPrUrl = optStrField(body, 'conflict_pr_url');
       // Firing-rule provenance (issue #117, g21): the named Silas rule the
       // digest row answered. Validated against the registry AND this
       // route's receipt contract; the receipt below carries it so the
@@ -2035,6 +2037,19 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             return true;
           }
           throw error;
+        }
+      }
+      // A fresh tagged GitLab ask must still name the offered MR and the
+      // current eligible head at this exact synchronous intent boundary.
+      // Stored request-id readback remains unchanged.
+      if (storedRequest === null && ruleId === 'pr-conflict-rebase') {
+        const refusal = gitLabConflictIntentRefusal({
+          ledger: options.ledger, worktrees: ops.worktrees, jobId,
+          fingerprint, conflictPrUrl,
+        });
+        if (refusal !== null) {
+          json(res, 409, { error: 'conflict_offer_stale', detail: refusal });
+          return true;
         }
       }
       // Durable intent BEFORE any prompt/spawn side effect (the PR133

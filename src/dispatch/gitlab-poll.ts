@@ -34,7 +34,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *
  * OBSERVATION IS RECORDED ON CHANGE, NEVER PER TICK: the read is appended as
  * `gitlab.mr-observed` only when its record tuple (host, project, iid, state,
- * head sha, head pipeline id and status, merge commit sha, mergeability)
+ * head sha, head pipeline id and status, merge commit sha, mergeability,
+ * explicit conflict proof and lane provenance)
  * differs from the newest recorded observation, when that observation is older
  * than `GITLAB_EVIDENCE_MAX_AGE_MS` (so an idle lane does not stay aged out of
  * the board's owner readiness while the poll is succeeding), or when the newest
@@ -180,6 +181,11 @@ function observationTuple(observation: {
   readonly pipeline: { readonly id: number; readonly status: string } | null;
   readonly mergeCommitSha: string | null;
   readonly mergeable: string;
+  readonly conflictProof: string;
+  readonly urlIid: number | null;
+  readonly sourceBranch: string | null;
+  readonly sourceProjectId: number | null;
+  readonly targetProjectId: number | null;
 }): readonly unknown[] {
   return [
     normalizedHost(observation.host),
@@ -191,6 +197,11 @@ function observationTuple(observation: {
     observation.pipeline?.status ?? null,
     observation.mergeCommitSha,
     observation.mergeable,
+    observation.conflictProof,
+    observation.urlIid,
+    observation.sourceBranch,
+    observation.sourceProjectId,
+    observation.targetProjectId,
   ];
 }
 
@@ -208,6 +219,11 @@ function recordedTuple(event: EventRecord): readonly unknown[] | null {
       : { id: observation.headPipeline.id, status: observation.headPipeline.status },
     mergeCommitSha: observation.mergeCommitSha,
     mergeable: observation.mergeable,
+    conflictProof: observation.conflictProof,
+    urlIid: observation.urlIid,
+    sourceBranch: observation.sourceBranch,
+    sourceProjectId: observation.sourceProjectId,
+    targetProjectId: observation.targetProjectId,
   });
 }
 
@@ -223,6 +239,11 @@ function readTuple(observed: GitLabMrObservedFacts): readonly unknown[] {
       : { id: observed.head_pipeline.id, status: observed.head_pipeline.status },
     mergeCommitSha: observed.merge_commit_sha,
     mergeable: observed.mergeable,
+    conflictProof: observed.conflict_proof,
+    urlIid: observed.url_mr_iid,
+    sourceBranch: observed.source_branch,
+    sourceProjectId: observed.source_project_id,
+    targetProjectId: observed.target_project_id,
   });
 }
 

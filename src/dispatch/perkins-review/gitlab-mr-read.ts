@@ -61,6 +61,8 @@ export interface GitLabMrObservedFacts {
   readonly host: string;
   readonly project: string;
   readonly mr_iid: number;
+  /** IID independently named by the response's web URL. */
+  readonly url_mr_iid: number | null;
   readonly state: string;
   readonly head_sha: string;
   readonly head_pipeline: GitLabMrHeadPipeline | null;
@@ -75,6 +77,12 @@ export interface GitLabMrObservedFacts {
    * triple must prove it. Absence records `unknown` and is tolerated —
    * never a read failure and never a default of clean. */
   readonly mergeable: ChangeMergeability;
+  /** Only the exact modern GitLab conjunction proves a conflict or a clean
+   * interval. This is deliberately independent of coarse mergeability. */
+  readonly conflict_proof: 'conflict' | 'clean' | 'unknown';
+  readonly source_branch: string | null;
+  readonly source_project_id: number | null;
+  readonly target_project_id: number | null;
 }
 
 export interface GitLabMrReadFailure {
@@ -122,6 +130,19 @@ function safeInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
+function positiveSafeInteger(value: unknown): number | null {
+  const integer = safeInteger(value);
+  return integer !== null && integer > 0 ? integer : null;
+}
+
+/** A generic blocker, a missing field, or a contradictory answer proves
+ * neither conflict nor a clean interval. Literal booleans only. */
+function conflictProof(response: Record<string, unknown>): GitLabMrObservedFacts['conflict_proof'] {
+  if (response['detailed_merge_status'] === 'conflict' && response['has_conflicts'] === true) return 'conflict';
+  if (response['detailed_merge_status'] === 'mergeable' && response['has_conflicts'] === false) return 'clean';
+  return 'unknown';
+}
+
 function describeError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = (error as { cause?: unknown }).cause;
@@ -167,11 +188,17 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
   if (iid === null || state === null || headSha === null || webUrl === null) {
     return { problem: 'the merge request response lacks web_url, iid, state or sha' };
   }
-  let identity: { readonly host: string; readonly project: string } | null = null;
+  let identity: { readonly host: string; readonly project: string; readonly urlIid: number | null } | null = null;
   try {
     const url = new URL(webUrl);
     const path = parseGitLabMrPath(url.pathname);
-    if (path !== null) identity = { host: url.host, project: path.project };
+    if (path !== null) {
+      identity = {
+        host: url.host, project: path.project,
+        urlIid: url.protocol === 'https:' && url.username === '' && url.password === ''
+          ? positiveSafeInteger(Number(path.iid)) : null,
+      };
+    }
   } catch {
     // Not a URL: reported below as an unusable web_url.
   }
@@ -188,8 +215,9 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
     headPipeline = { id, sha, status, source: nonEmpty(rawPipeline['source']), web_url: nonEmpty(rawPipeline['web_url']) };
   }
   const mergeCommitSha = nonEmpty(parsed['merge_commit_sha']);
+  const sourceBranch = nonEmpty(parsed['source_branch']);
   const fields = [
-    state, headSha, webUrl, mergeCommitSha,
+    state, headSha, webUrl, mergeCommitSha, sourceBranch,
     headPipeline?.sha, headPipeline?.status, headPipeline?.source, headPipeline?.web_url,
   ];
   if (fields.some((field) => typeof field === 'string' && field.length > MAX_FIELD_CHARS)) {
@@ -197,8 +225,11 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
   }
   return {
     observed: {
-      host: identity.host, project: identity.project, mr_iid: iid, state, head_sha: headSha,
+      host: identity.host, project: identity.project, mr_iid: iid, url_mr_iid: identity.urlIid, state, head_sha: headSha,
       head_pipeline: headPipeline, merge_commit_sha: mergeCommitSha, mergeable: mergeability(parsed),
+      conflict_proof: conflictProof(parsed), source_branch: sourceBranch,
+      source_project_id: positiveSafeInteger(parsed['source_project_id']),
+      target_project_id: positiveSafeInteger(parsed['target_project_id']),
     },
   };
 }
