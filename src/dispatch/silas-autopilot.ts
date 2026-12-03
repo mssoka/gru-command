@@ -46,7 +46,8 @@ import { createHash } from 'node:crypto';
 import { SILAS_AUTOPILOT_BUILT_IN_MODES, type SilasAutopilotConfig, type SilasAutopilotRuleMode } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
-import { BRANCH_STATE_EVENT } from './github-poll.js';
+import { BRANCH_STATE_EVENT, type RepoRef } from './github-poll.js';
+import { pendingWorkRevision } from './branch-idle.js';
 import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
@@ -70,7 +71,7 @@ export { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE };
 /** Bound on the rows one family PLANS per pass (decisions + refusals): the
  * pass runs inside the driver's deterministic hook and must stay bounded.
  * It is applied BEFORE the planner runs, so a surplus row never spends a
- * planner side effect (the delivered-pr-register GitHub lookup) just to be
+ * planner side effect (the delivered-pr-register provider lookup) just to be
  * dropped. A skipped row is left for LLM Silas exactly as a refusal is. */
 const MAX_ROWS_PER_FAMILY = 20;
 
@@ -79,6 +80,25 @@ export interface AutopilotPull {
   readonly number: number;
   readonly url: string;
 }
+
+/** Only these fixed classifications may cross the lookup boundary: no
+ * provider payload, command output or exception text is failure evidence. */
+export type PrLookupFailureReason =
+  | 'read-failed' | 'token-missing' | 'auth' | 'permission' | 'not-found'
+  | 'rate-limit' | 'timeout' | 'network' | 'invalid-response' | 'incomplete';
+
+/** Private proof carried to the registration guard, not a provider payload. */
+export interface AutopilotOriginBinding {
+  readonly repoPath: string;
+  readonly repo: RepoRef;
+}
+
+export type AutopilotPrLookup =
+  | { readonly kind: 'found'; readonly pulls: readonly AutopilotPull[]; readonly origin?: AutopilotOriginBinding }
+  | { readonly kind: 'refused'; readonly reason: 'unresolved-origin' | 'unsupported-origin' | 'changed-origin' | 'rate-limited-origin' }
+  | { readonly kind: 'failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason;
+      /** Ephemeral host key, never included in logs or persisted health. */
+      readonly rateLimitKey?: string };
 
 /** A review request that recorded a deferral instead of arming a round. */
 export type ReviewTriggerOutcome = 'deferred';
@@ -90,13 +110,15 @@ export type ReviewTriggerOutcome = 'deferred';
  * claimed.
  */
 export interface SilasAutopilotOps {
-  /** `gh pr list --repo <repo> --head <branch> --state open --json
-   * number,url` through github-poll's gh port, resolved from the lane's
-   * own remote (the lane path is the only repo handle the digest carries). */
+  /** Read the lane origin's provider for changes on the delivered branch.
+   * An unsupported origin is a refusal; an incomplete provider read is a
+   * classified failure, never an empty or successful result. */
   readonly listOpenPrsForHead: (input: {
     readonly repoPath: string;
     readonly branch: string;
-  }) => Promise<readonly AutopilotPull[]>;
+    /** Hosts that explicitly throttled this pass; other hosts still run. */
+    readonly rateLimitedHosts?: ReadonlySet<string>;
+  }) => Promise<AutopilotPrLookup>;
   /** The function `POST /api/dispatch/pr` calls. `hold` carries the row's
    * #218 coverage identity so the mutation boundary re-proves it after every
    * awaited seam (issue #243 R2-H1/H5). */
@@ -105,6 +127,8 @@ export interface SilasAutopilotOps {
     readonly url: string;
     readonly ruleId: SilasAutopilotRuleId;
     readonly hold?: DecisionHoldTriple;
+    readonly origin?: AutopilotOriginBinding;
+    readonly deliveredSeq?: number | null;
   }) => Promise<void>;
   /** The function `POST /api/dispatch/review` calls; it answers `deferred`
    * when it recorded a deferral and armed no round. `targetRef`/
@@ -168,6 +192,8 @@ export type AutopilotLedger = Pick<
   | 'listPendingDirectives'
   | 'hasOpenDirectiveRecoveryHold'
   | 'hasUnsettledVerificationRun'
+  | 'workRevisionState'
+  | 'correctiveVerificationDebt'
   | 'coveringDecision'
   | 'listWorktrees'
   | 'getNotification'
@@ -308,11 +334,15 @@ function waitAfterFailedRequest(
 interface AutopilotCall {
   readonly action: string;
   readonly wouldCall: Record<string, unknown>;
+  /** Private registration guards; neither is a service request body field. */
+  readonly origin?: AutopilotOriginBinding;
+  readonly deliveredSeq?: number | null;
 }
 
 type Verdict =
   | { readonly kind: 'act'; readonly call: AutopilotCall }
-  | { readonly kind: 'refuse'; readonly reason: string };
+  | { readonly kind: 'refuse'; readonly reason: string }
+  | { readonly kind: 'lookup-failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason; readonly rateLimitKey?: string };
 
 const refuse = (reason: string): Verdict => ({ kind: 'refuse', reason });
 const act = (action: string, wouldCall: Record<string, unknown>): Verdict => ({ kind: 'act', call: { action, wouldCall } });
@@ -453,6 +483,16 @@ export function reviewEligible(ledger: AutopilotLedger, jobId: string): string |
   if (job.status !== 'working' && job.status !== 'delivered' && job.status !== 'in-review') {
     return `job is ${job.status} — no review is offered on this status`;
   }
+  return null;
+}
+
+/** The digest withholds PR offers while the delivered revision is stale or
+ * corrective verification is owed. Re-prove both after awaited discovery. */
+export function deliveredRevisionFence(ledger: AutopilotLedger, jobId: string): string | null {
+  const job = ledger.getJob(jobId);
+  if (job === null) return 'job not found';
+  if (pendingWorkRevision(ledger, job) !== null) return 'a material correction makes this delivery outdated';
+  if (ledger.correctiveVerificationDebt(jobId) !== null) return 'corrective verification is owed on this delivery';
   return null;
 }
 
@@ -787,6 +827,7 @@ async function planDeliveredPrRegister(
   row: DeliveredWithoutPrRow,
   ledger: AutopilotLedger,
   listOpenPrsForHead: SilasAutopilotOps['listOpenPrsForHead'],
+  rateLimitedHosts: ReadonlySet<string>,
 ): Promise<Verdict> {
   const hold = deliveredPrRegisterHold(ledger, row.jobId);
   const eligible = reviewEligible(ledger, row.jobId);
@@ -794,14 +835,27 @@ async function planDeliveredPrRegister(
   const fence = fencesHold(ledger, row.jobId, hold);
   if (fence !== null) return refuse(fence);
   if (ledger.hasUnsettledVerificationRun(row.jobId)) return refuse('a verification is already in flight on this lane');
+  const revisionFence = deliveredRevisionFence(ledger, row.jobId);
+  if (revisionFence !== null) return refuse(revisionFence);
   const job = ledger.getJob(row.jobId);
   if (job === null) return refuse('job not found');
   if (job.prUrl !== null) return refuse('the job already carries a PR');
-  if (row.branch === null || row.branch.trim() === '') return refuse('the delivered lane has no branch to ask GitHub about');
+  const deliveredSeq = ledger.latestJobEvent(row.jobId, 'job.delivered')?.seq ?? null;
+  if (row.branch === null || row.branch.trim() === '') return refuse('the delivered lane has no branch to ask the origin about');
   if (row.lanePath === null || row.lanePath.trim() === '') {
     return refuse('the delivered lane has no worktree path to resolve its remote from');
   }
-  const pulls = await listOpenPrsForHead({ repoPath: row.lanePath, branch: row.branch });
+  const lookup = await listOpenPrsForHead({ repoPath: row.lanePath, branch: row.branch,
+    ...(rateLimitedHosts.size === 0 ? {} : { rateLimitedHosts }) });
+  if (lookup.kind === 'refused') {
+    if (lookup.reason === 'unresolved-origin') return refuse('the delivered lane has no resolvable origin — no provider was asked');
+    if (lookup.reason === 'changed-origin') return refuse('the delivered lane origin changed during discovery');
+    if (lookup.reason === 'rate-limited-origin') return refuse('this origin provider rate limited the pass — its remaining reads wait');
+    return refuse('the delivered lane origin has an unsupported provider — no provider was asked');
+  }
+  if (lookup.kind === 'failed') return { kind: 'lookup-failed', provider: lookup.provider, reason: lookup.reason,
+    ...(lookup.rateLimitKey === undefined ? {} : { rateLimitKey: lookup.rateLimitKey }) };
+  const pulls = lookup.pulls;
   if (pulls.length === 0) return refuse('no open PR was found for the delivered branch');
   const [pull] = pulls;
   if (pulls.length > 1 || pull === undefined) {
@@ -819,17 +873,25 @@ async function planDeliveredPrRegister(
   const afterFence = fencesHold(ledger, row.jobId, hold);
   if (afterFence !== null) return refuse(afterFence);
   if (ledger.hasUnsettledVerificationRun(row.jobId)) return refuse('a verification is already in flight on this lane');
+  const afterRevision = deliveredRevisionFence(ledger, row.jobId);
+  if (afterRevision !== null) return refuse(afterRevision);
+  if ((ledger.latestJobEvent(row.jobId, 'job.delivered')?.seq ?? null) !== deliveredSeq) return refuse('the delivery changed during discovery');
   const afterLookup = ledger.getJob(row.jobId);
   if (afterLookup === null) return refuse('job not found');
   if (afterLookup.prUrl !== null) return refuse('the job already carries a PR');
-  return act('register-pr', {
-    endpoint: 'POST /api/dispatch/pr',
-    job_id: row.jobId,
-    url: pull.url,
-    branch: row.branch,
-    hold_signal: hold.signal,
-    hold_basis: hold.basis,
-  });
+  return { kind: 'act', call: {
+    action: 'register-pr',
+    wouldCall: {
+      endpoint: 'POST /api/dispatch/pr',
+      job_id: row.jobId,
+      url: pull.url,
+      branch: row.branch,
+      hold_signal: hold.signal,
+      hold_basis: hold.basis,
+    },
+    ...(lookup.origin === undefined ? {} : { origin: lookup.origin }),
+    deliveredSeq,
+  } };
 }
 
 // ------------------------------------------------------------------
@@ -853,6 +915,13 @@ interface MutableRuleCounts {
   failures: number;
 }
 
+export interface AutopilotLookupFailure {
+  readonly rule: SilasAutopilotRuleId;
+  readonly job: string;
+  readonly provider: 'github' | 'gitlab' | 'unknown';
+  readonly reason: PrLookupFailureReason;
+}
+
 export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly ok: boolean;
   readonly enabled: boolean;
@@ -860,7 +929,24 @@ export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly enforced: number;
   readonly refusals: number;
   readonly failures: number;
+  /** Bounded by the family row cap; only safe fixed classifications. */
+  readonly lookupFailures: readonly AutopilotLookupFailure[];
   readonly rules: Readonly<Record<string, AutopilotRuleCounts>>;
+}
+
+/** Fairly rotate only this family's starting row across scheduled passes.
+ * The family cap remains unchanged and no extra provider read is added. */
+export class DeliveredPrRotation {
+  private nextJob: string | null = null;
+
+  order(rows: readonly DeliveredWithoutPrRow[]): readonly DeliveredWithoutPrRow[] {
+    const index = this.nextJob === null ? 0 : Math.max(0, rows.findIndex((row) => row.jobId === this.nextJob));
+    return [...rows.slice(index), ...rows.slice(0, index)];
+  }
+
+  advance(rows: readonly DeliveredWithoutPrRow[], consumed: number): void {
+    if (consumed > 0 && rows.length > 0) this.nextJob = rows[consumed % rows.length]?.jobId ?? null;
+  }
 }
 
 export interface SilasAutopilotInput {
@@ -871,6 +957,8 @@ export interface SilasAutopilotInput {
   /** Calls that did not finish and still wait. The hook keeps one for the
    * service's life; absent, nothing carries over from an earlier pass. */
   readonly refusedCalls?: RefusedCalls;
+  /** The production hook retains this cursor across ordinary observations. */
+  readonly deliveredPrRotation?: DeliveredPrRotation;
   readonly log?: Log;
 }
 
@@ -979,6 +1067,11 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   const log = input.log ?? ((): void => {});
   const refusedCalls = input.refusedCalls ?? new RefusedCalls();
   const counts: Record<string, MutableRuleCounts> = {};
+  // Action failures already consume a decision. Planner read failures have no
+  // decision or refusal, so count them separately for the existing row cap.
+  const plannerFailures: Partial<Record<SilasAutopilotRuleId, number>> = {};
+  const lookupFailures: AutopilotLookupFailure[] = [];
+  const rateLimitedHosts = new Set<string>();
   for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
     counts[ruleId] = {
       mode: autopilotRuleMode(input.config, ruleId),
@@ -989,7 +1082,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     };
   }
   if (!input.config.enabled) {
-    return { ok: true, enabled: false, decisions: 0, enforced: 0, refusals: 0, failures: 0, rules: counts };
+    return { ok: true, enabled: false, decisions: 0, enforced: 0, refusals: 0, failures: 0, lookupFailures, rules: counts };
   }
 
   /** One call's identity in its family's mode: the decision's fingerprint. */
@@ -1060,19 +1153,36 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     const rule = counts[ruleId]!;
     // `off` means the family does not run at all: no decision, no refusal
     // count, no log, and NO planner side effect (the delivered-pr-register
-    // planner performs a GitHub lookup). Its rows stay for LLM Silas
+    // planner performs a provider lookup). Its rows stay for LLM Silas
     // untouched.
     if (rule.mode === 'off') return;
     // The pass budget is applied BEFORE the planner runs (issue #243 M6): a
     // surplus row is skipped without spending a sequential lookup. A skipped
     // row is left for LLM Silas exactly as a refusal is.
-    if (rule.decisions + rule.refusals >= MAX_ROWS_PER_FAMILY) return;
+    if (rule.decisions + rule.refusals + (plannerFailures[ruleId] ?? 0) >= MAX_ROWS_PER_FAMILY) return;
     // An enforced release asks origin on the event loop, so one pass makes
     // only as many as the disk budget's; the rest wait for later passes.
     if (ruleId === 'sweep-ack' && rule.mode === 'enforce' && rule.enforced + rule.failures >= MAX_RELEASES_PER_PASS) return;
     const resolved = await settle();
     if (resolved.kind === 'refuse') {
       decline(ruleId, jobId, resolved.reason);
+      return;
+    }
+    if (resolved.kind === 'lookup-failed') {
+      if (resolved.reason === 'rate-limit' && resolved.rateLimitKey !== undefined) rateLimitedHosts.add(resolved.rateLimitKey);
+      rule.failures += 1;
+      plannerFailures[ruleId] = (plannerFailures[ruleId] ?? 0) + 1;
+      // Guard even an incorrectly implemented port: only this finite
+      // vocabulary, never arbitrary provider strings, enters the log.
+      const reasons: readonly string[] = [
+        'read-failed', 'token-missing', 'auth', 'permission', 'not-found',
+        'rate-limit', 'timeout', 'network', 'invalid-response', 'incomplete',
+      ];
+      const provider = resolved.provider === 'github' || resolved.provider === 'gitlab' ? resolved.provider : 'unknown';
+      const reason: PrLookupFailureReason = reasons.includes(resolved.reason) ? resolved.reason : 'read-failed';
+      const failure: AutopilotLookupFailure = { rule: ruleId, job: jobId, provider, reason };
+      lookupFailures.push(failure);
+      log('warn', 'silas autopilot provider lookup failed — the row stays for LLM Silas', { ...failure });
       return;
     }
     if (rule.mode === 'enforce') {
@@ -1121,11 +1231,15 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   for (const row of digest.releaseEligible) {
     await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger));
   }
-  for (const row of digest.deliveredWithoutPr) {
+  const rotation = input.deliveredPrRotation ?? new DeliveredPrRotation();
+  const deliveredRows = rotation.order(digest.deliveredWithoutPr);
+  for (const row of deliveredRows) {
     await plan('delivered-pr-register', row.jobId, () =>
-      planDeliveredPrRegister(row, input.ledger, input.ops.listOpenPrsForHead),
+      planDeliveredPrRegister(row, input.ledger, input.ops.listOpenPrsForHead, rateLimitedHosts),
     );
   }
+  const deliveredCounts = counts['delivered-pr-register']!;
+  rotation.advance(deliveredRows, deliveredCounts.decisions + deliveredCounts.refusals + (plannerFailures['delivered-pr-register'] ?? 0));
 
   const totals = Object.values(counts).reduce(
     (acc, rule) => ({
@@ -1136,7 +1250,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     }),
     { decisions: 0, enforced: 0, refusals: 0, failures: 0 },
   );
-  return { ok: totals.failures === 0, enabled: true, ...totals, rules: counts };
+  return { ok: totals.failures === 0, enabled: true, ...totals, lookupFailures, rules: counts };
 }
 
 /** Perform the one call a decision names. Together with the planners above
@@ -1203,7 +1317,9 @@ async function performCall(
       });
     }
     case 'delivered-pr-register': {
-      await ops.registerPr({ jobId, url: stringField('url'), ruleId, ...holdFields });
+      await ops.registerPr({ jobId, url: stringField('url'), ruleId, ...holdFields,
+        ...(call.origin === undefined ? {} : { origin: call.origin }),
+        ...(call.deliveredSeq === undefined ? {} : { deliveredSeq: call.deliveredSeq }) });
       return;
     }
     case 'sweep-ack': {
