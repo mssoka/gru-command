@@ -2277,9 +2277,11 @@ describe('the production ops binding writes receipts that carry rule_id and sour
       },
       resolveRemote: () => ({ host: 'github.com', owner: 'example-org', repo: 'gru-command' }),
     });
-    await expect(ops.listOpenPrsForHead({ repoPath: '/tmp/lane', branch: 'gru/lane' })).resolves.toEqual({ kind: 'found', pulls: [
-      { number: 4, url: 'https://github.com/mssoka/gru-command/pull/4' },
-    ] });
+    await expect(ops.listOpenPrsForHead({ repoPath: '/tmp/lane', branch: 'gru/lane' })).resolves.toEqual({
+      kind: 'found',
+      origin: { repoPath: '/tmp/lane', repo: { host: 'github.com', owner: 'example-org', repo: 'gru-command' } },
+      pulls: [{ number: 4, url: 'https://github.com/mssoka/gru-command/pull/4' }],
+    });
     expect(asked).toEqual([{ head: 'gru/lane' }]);
   });
 });
