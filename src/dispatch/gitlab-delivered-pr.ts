@@ -55,6 +55,15 @@ function hasControlOrSpace(value: string): boolean {
   return [...value].some((char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127);
 }
 
+/** A different branch is a definite nonmatch only if it is itself a valid
+ * Git branch name. A malformed field could have concealed this branch. */
+function validBranch(value: unknown): value is string {
+  return nonempty(value) && value !== '@' && !hasControlOrSpace(value) &&
+    !/[~^:?*\[\\]/u.test(value) && !value.includes('..') && !value.includes('@{') &&
+    !value.startsWith('/') && !value.endsWith('/') && !value.endsWith('.') &&
+    value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
 function statusReason(status: number): PrLookupFailureReason {
   switch (status) {
     case 401: return 'auth';
@@ -75,7 +84,7 @@ async function readJson(url: string, token: string, signal: AbortSignal, fetchIm
   try {
     const response = await fetchImpl(url, gitLabMrReadInit(token, signal));
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       return { kind: 'failed', reason: statusReason(response.status) };
     }
     const reader = response.body?.getReader();
@@ -89,12 +98,22 @@ async function readJson(url: string, token: string, signal: AbortSignal, fetchIm
         if (chunk.done) break;
         bytes += chunk.value.byteLength;
         if (bytes > MAX_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => {});
+          void reader.cancel().catch(() => {});
           return { kind: 'failed', reason: 'invalid-response' };
         }
-        body += decoder.decode(chunk.value, { stream: true });
+        try {
+          body += decoder.decode(chunk.value, { stream: true });
+        } catch {
+          void reader.cancel().catch(() => {});
+          return { kind: 'failed', reason: 'invalid-response' };
+        }
       }
-      body += decoder.decode();
+      try {
+        body += decoder.decode();
+      } catch {
+        void reader.cancel().catch(() => {});
+        return { kind: 'failed', reason: 'invalid-response' };
+      }
     } finally {
       reader.releaseLock();
     }
@@ -123,7 +142,7 @@ function candidate(value: unknown, origin: RepoRef, projectId: number, branch: s
   const targetId = value['target_project_id'];
   const iid = value['iid'];
   if (state === 'closed' || state === 'merged' || state === 'locked' ||
-      (nonempty(sourceBranch) && !hasControlOrSpace(sourceBranch) && sourceBranch !== branch) ||
+      (validBranch(sourceBranch) && sourceBranch !== branch) ||
       (positiveId(sourceId) && sourceId !== projectId) || (positiveId(targetId) && targetId !== projectId)) {
     return { kind: 'nonmatch' };
   }
@@ -142,10 +161,12 @@ function candidate(value: unknown, origin: RepoRef, projectId: number, branch: s
   if (url !== null && path !== null) {
     const urlIid = Number(path.iid);
     if (normalizedHost(url.host) !== normalizedHost(origin.host) ||
-        path.project.toLowerCase() !== `${origin.owner}/${origin.repo}`.toLowerCase() ||
-        (positiveId(iid) && positiveId(urlIid) && iid !== urlIid)) {
+        path.project.toLowerCase() !== `${origin.owner}/${origin.repo}`.toLowerCase()) {
       return { kind: 'nonmatch' };
     }
+    // An origin URL and response IID that disagree do not prove that either
+    // describes a different MR. The contradictory row may conceal a match.
+    if (positiveId(iid) && positiveId(urlIid) && iid !== urlIid) return { kind: 'incomplete' };
   }
   if (state !== 'opened' || sourceBranch !== branch || sourceId !== projectId || targetId !== projectId ||
       !positiveId(iid) || !nonempty(webUrl) || hasControlOrSpace(webUrl) || url === null || path === null ||
@@ -185,11 +206,16 @@ export async function readGitLabDeliveredPrs(
   const projectId = projectRead.value['id'];
   const matches: AutopilotPull[] = [];
   let incomplete = false;
+  let count = 0;
+  let expectedTotal: number | null = null;
+  let expectedPages: number | null = null;
+  let expectedPageSize: number | null = null;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const params = new URLSearchParams({ state: 'opened', source_branch: input.head, per_page: String(PAGE_SIZE), page: String(page) });
     const result = await readJson(`${projectUrl}/merge_requests?${params.toString()}`, token, signal, fetchImpl);
     if (result.kind === 'failed') return result;
     if (!Array.isArray(result.value) || result.value.length > PAGE_SIZE) return { kind: 'failed', reason: 'invalid-response' };
+    count += result.value.length;
     for (const raw of result.value) {
       const item = candidate(raw, input.repo, projectId, input.head);
       if (item.kind === 'incomplete') incomplete = true;
@@ -205,7 +231,9 @@ export async function readGitLabDeliveredPrs(
     }
     const next = result.headers.get('x-next-page');
     const current = result.headers.get('x-page');
-    const total = result.headers.get('x-total-pages');
+    const totalPages = result.headers.get('x-total-pages');
+    const totalCount = result.headers.get('x-total');
+    const pageSize = result.headers.get('x-per-page');
     const link = result.headers.get('link');
     if (next === null || (current !== null && (!/^[1-9]\d*$/u.test(current) || Number(current) !== page))) {
       return { kind: 'failed', reason: 'incomplete' };
@@ -215,13 +243,40 @@ export async function readGitLabDeliveredPrs(
     // Link header is never followed (so it cannot redirect credentials).
     const linkSaysNext = link !== null && /;\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/iu.test(link);
     if (!hasNext && linkSaysNext) return { kind: 'failed', reason: 'incomplete' };
-    if (total !== null) {
-      if (!/^(?:0|[1-9]\d*)$/u.test(total) || !Number.isSafeInteger(Number(total))) return { kind: 'failed', reason: 'incomplete' };
-      const pages = Number(total);
-      if ((pages === 0 && (page !== 1 || result.value.length !== 0 || hasNext)) ||
-          (pages > 0 && (page > pages || (page < pages) !== hasNext))) return { kind: 'failed', reason: 'incomplete' };
+    if (totalPages !== null) {
+      if (!/^(?:0|[1-9]\d*)$/u.test(totalPages) || !Number.isSafeInteger(Number(totalPages))) return { kind: 'failed', reason: 'incomplete' };
+      const pages = Number(totalPages);
+      if (expectedPages !== null && expectedPages !== pages) return { kind: 'failed', reason: 'incomplete' };
+      expectedPages = pages;
     }
-    if (!hasNext) return incomplete ? { kind: 'failed', reason: 'incomplete' } : { kind: 'found', pulls: matches };
+    if (expectedPages !== null &&
+        ((expectedPages === 0 && (page !== 1 || result.value.length !== 0 || hasNext)) ||
+         (expectedPages > 0 && (page > expectedPages || (page < expectedPages) !== hasNext)))) {
+      return { kind: 'failed', reason: 'incomplete' };
+    }
+    if (totalCount !== null) {
+      if (!/^(?:0|[1-9]\d*)$/u.test(totalCount) || !Number.isSafeInteger(Number(totalCount))) return { kind: 'failed', reason: 'incomplete' };
+      const total = Number(totalCount);
+      if (expectedTotal !== null && expectedTotal !== total) return { kind: 'failed', reason: 'incomplete' };
+      expectedTotal = total;
+    }
+    if (pageSize !== null) {
+      if (!/^[1-9]\d*$/u.test(pageSize) || !Number.isSafeInteger(Number(pageSize))) return { kind: 'failed', reason: 'incomplete' };
+      const size = Number(pageSize);
+      if (size > PAGE_SIZE || (expectedPageSize !== null && expectedPageSize !== size)) return { kind: 'failed', reason: 'incomplete' };
+      expectedPageSize = size;
+    }
+    if ((expectedPageSize !== null && result.value.length > expectedPageSize) ||
+        (expectedTotal !== null && (count > expectedTotal || (hasNext ? count >= expectedTotal : count !== expectedTotal)))) {
+      return { kind: 'failed', reason: 'incomplete' };
+    }
+    if (!hasNext) {
+      // GitLab's offset pages are mutable: a close/reopen between requests can
+      // shift an unread MR onto an already-read page without changing totals.
+      // Two distinct matches prove ambiguity, but a multi-page scan cannot
+      // prove zero or uniqueness without a provider snapshot. Fail closed.
+      return incomplete || page > 1 ? { kind: 'failed', reason: 'incomplete' } : { kind: 'found', pulls: matches };
+    }
     if (!/^[1-9]\d*$/u.test(next) || Number(next) !== page + 1) return { kind: 'failed', reason: 'incomplete' };
   }
   return { kind: 'failed', reason: 'incomplete' };
