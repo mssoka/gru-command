@@ -1339,6 +1339,7 @@ interface GitLabPageFixture {
   readonly body: unknown;
   /** null means the provider omitted the exhaustion header. */
   readonly next?: string | null;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly status?: number;
   readonly throws?: boolean;
 }
@@ -1360,7 +1361,7 @@ function gitlabDiscoveryRig(
     const page = Number(url.searchParams.get('page'));
     const fixture = pages[page - 1];
     if (fixture === undefined || fixture.throws === true) throw new Error('synthetic-network-error');
-    const headers = new Headers();
+    const headers = new Headers(fixture.headers);
     if (fixture.next !== null) headers.set('x-next-page', fixture.next ?? '');
     return new Response(JSON.stringify(fixture.body), { status: fixture.status ?? 200, headers });
   };
@@ -1476,8 +1477,12 @@ describe('GitLab delivered-branch discovery through the production binding', () 
     expect(rig.writes).toEqual([]);
   });
 
-  it('fails incomplete when a malformed possible match accompanies a valid MR', async () => {
-    const rig = gitlabDiscoveryRig([{ body: [gitlabMr(), gitlabMr({ iid: 19, source_project_id: null, web_url: GITLAB_URL.replace('/17', '/19') })] }]);
+  it.each([
+    ['missing source project', { source_project_id: null }],
+    ['unknown state', { state: 'unrecognized' }],
+    ['malformed branch', { source_branch: 'bad branch' }],
+  ])('fails incomplete when a possible match has %s', async (_description, malformed) => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr(), gitlabMr({ iid: 19, ...malformed, web_url: GITLAB_URL.replace('/17', '/19') })] }]);
     const result = await rig.run();
     expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
     expect(result.lookupFailures).toEqual([{ rule: 'delivered-pr-register', job: 'job-delivered', provider: 'gitlab', reason: 'incomplete' }]);
@@ -1521,6 +1526,18 @@ describe('GitLab delivered-branch discovery through the production binding', () 
     const result = await rig.run();
     expect(result).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ provider: 'gitlab', reason: 'read-failed' }] });
     expect(JSON.stringify({ result, events: rig.ledger.state.events })).not.toContain(marker);
+    expect(rig.writes).toEqual([]);
+  });
+
+  it.each([
+    ['a Link header advertises another page', { link: '<https://gitlab.corp.example/next>; rel="next"' }],
+    ['total pages advertise another page', { 'x-total-pages': '2' }],
+    ['the reported page differs from the requested page', { 'x-page': '2' }],
+  ])('never claims exhaustion when %s', async (_description, headers) => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()], headers }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(result.lookupFailures[0]?.reason).toBe('incomplete');
     expect(rig.writes).toEqual([]);
   });
 

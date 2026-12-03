@@ -66,7 +66,7 @@ function statusReason(status: number): PrLookupFailureReason {
 }
 
 type JsonRead =
-  | { readonly kind: 'ok'; readonly value: unknown; readonly nextPage: string | null }
+  | { readonly kind: 'ok'; readonly value: unknown; readonly headers: Headers }
   | { readonly kind: 'failed'; readonly reason: PrLookupFailureReason };
 
 /** Limit bytes as they are consumed, not merely after allocating a response
@@ -100,7 +100,7 @@ async function readJson(url: string, token: string, signal: AbortSignal, fetchIm
     }
     let value: unknown;
     try { value = JSON.parse(body) as unknown; } catch { return { kind: 'failed', reason: 'invalid-response' }; }
-    return { kind: 'ok', value, nextPage: response.headers.get('x-next-page') };
+    return { kind: 'ok', value, headers: response.headers };
   } catch (error) {
     const name = typeof error === 'object' && error !== null ? (error as { readonly name?: unknown }).name : undefined;
     return { kind: 'failed', reason: signal.aborted || name === 'TimeoutError' ? 'timeout' : 'network' };
@@ -122,7 +122,8 @@ function candidate(value: unknown, origin: RepoRef, projectId: number, branch: s
   const sourceId = value['source_project_id'];
   const targetId = value['target_project_id'];
   const iid = value['iid'];
-  if ((nonempty(state) && state !== 'opened') || (nonempty(sourceBranch) && sourceBranch !== branch) ||
+  if (state === 'closed' || state === 'merged' || state === 'locked' ||
+      (nonempty(sourceBranch) && !hasControlOrSpace(sourceBranch) && sourceBranch !== branch) ||
       (positiveId(sourceId) && sourceId !== projectId) || (positiveId(targetId) && targetId !== projectId)) {
     return { kind: 'nonmatch' };
   }
@@ -202,9 +203,25 @@ export async function readGitLabDeliveredPrs(
       // even if an earlier candidate or the rest of the listing is unreadable.
       if (matches.length >= 2) return { kind: 'found', pulls: matches };
     }
-    const next = result.nextPage;
-    if (next === null) return { kind: 'failed', reason: 'incomplete' };
-    if (next.trim() === '') return incomplete ? { kind: 'failed', reason: 'incomplete' } : { kind: 'found', pulls: matches };
+    const next = result.headers.get('x-next-page');
+    const current = result.headers.get('x-page');
+    const total = result.headers.get('x-total-pages');
+    const link = result.headers.get('link');
+    if (next === null || (current !== null && (!/^[1-9]\d*$/u.test(current) || Number(current) !== page))) {
+      return { kind: 'failed', reason: 'incomplete' };
+    }
+    const hasNext = next.trim() !== '';
+    // Conflicting pagination evidence is not a proof of exhaustion. The
+    // Link header is never followed (so it cannot redirect credentials).
+    const linkSaysNext = link !== null && /;\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/iu.test(link);
+    if (!hasNext && linkSaysNext) return { kind: 'failed', reason: 'incomplete' };
+    if (total !== null) {
+      if (!/^(?:0|[1-9]\d*)$/u.test(total) || !Number.isSafeInteger(Number(total))) return { kind: 'failed', reason: 'incomplete' };
+      const pages = Number(total);
+      if ((pages === 0 && (page !== 1 || result.value.length !== 0 || hasNext)) ||
+          (pages > 0 && (page > pages || (page < pages) !== hasNext))) return { kind: 'failed', reason: 'incomplete' };
+    }
+    if (!hasNext) return incomplete ? { kind: 'failed', reason: 'incomplete' } : { kind: 'found', pulls: matches };
     if (!/^[1-9]\d*$/u.test(next) || Number(next) !== page + 1) return { kind: 'failed', reason: 'incomplete' };
   }
   return { kind: 'failed', reason: 'incomplete' };
