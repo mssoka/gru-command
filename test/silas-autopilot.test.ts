@@ -2175,13 +2175,13 @@ describe('the production ops binding writes receipts that carry rule_id and sour
         },
       },
       gh: { listPullsForHead: async () => [] },
-      resolveRemote: () => ({ host: 'github.com', owner: 'mssoka', repo: 'gru-command' }),
+      resolveRemote: () => ({ host: 'github.com', owner: 'example-org', repo: 'sample' }),
     });
-    await ops.registerPr({ jobId: job.id, url: 'https://github.com/mssoka/gru-command/pull/9', ruleId: 'delivered-pr-register',
-      origin: { repoPath: '/synthetic/lane', repo: { host: 'github.com', owner: 'mssoka', repo: 'gru-command' } } });
+    await ops.registerPr({ jobId: job.id, url: 'https://github.com/example-org/sample/pull/9', ruleId: 'delivered-pr-register',
+      origin: { repoPath: '/synthetic/lane', repo: { host: 'github.com', owner: 'example-org', repo: 'sample' } } });
     const receipt = ledger.latestJobEvent(job.id, 'silas.pr-registered');
     expect(receipt?.payload).toMatchObject({
-      url: 'https://github.com/mssoka/gru-command/pull/9',
+      url: 'https://github.com/example-org/sample/pull/9',
       rule_id: 'delivered-pr-register',
       source: AUTOPILOT_SOURCE,
     });
