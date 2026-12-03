@@ -59,7 +59,7 @@ function hasControlOrSpace(value: string): boolean {
  * Git branch name. A malformed field could have concealed this branch. */
 function validBranch(value: unknown): value is string {
   return nonempty(value) && value !== '@' && !hasControlOrSpace(value) &&
-    !/[~^:?*\[\\]/u.test(value) && !value.includes('..') && !value.includes('@{') &&
+    !/[~^:?*\\]/u.test(value) && !value.includes('[') && !value.includes('..') && !value.includes('@{') &&
     !value.startsWith('/') && !value.endsWith('/') && !value.endsWith('.') &&
     value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
 }
