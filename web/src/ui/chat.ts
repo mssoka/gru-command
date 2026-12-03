@@ -146,7 +146,7 @@ export class ChatView {
   /** Failed-control band lines already shown locally awaiting their logged echo. */
   /** Failed-control notices shown locally, awaiting their logged echo
    * (which is not shown again, but lends the line its time). */
-  private pendingControlEchoes: Array<{ readonly text: string; readonly line: HTMLElement }> = [];
+  private pendingControlEchoes: Array<{ readonly text: string; readonly line: HTMLElement; readonly band: ServiceBand }> = [];
   private unread = 0;
   /** Auto-follow engages while the reader is near the log's bottom; a
    * user scroll away disengages until they return or jump-to-latest. */
@@ -505,10 +505,10 @@ export class ChatView {
       // the same view stay readable. appendServiceLine never appends
       // before intervening conversation (reset rollback covered above).
       const failure = el('div', 'notice-line', `⚠️ ${message}`);
-      this.appendServiceLine(failure);
+      const band = this.appendServiceLine(failure);
       // The server also LOGS this outcome as a notice (GH-105) so replay can
       // rebuild it; remember the line so its live echo is not shown twice.
-      this.pendingControlEchoes.push({ text: `⚠️ ${message}`, line: failure });
+      this.pendingControlEchoes.push({ text: `⚠️ ${message}`, line: failure, band });
       this.announceContextOutcome(message);
       this.followContent(true);
     } else if (result.action === 'compact') {
@@ -1018,7 +1018,10 @@ export class ChatView {
       // may open a day or end a silence. One shown earlier and stamped late
       // (queued offline, restored above a replay) sits above newer things:
       // a divider there would measure the wrong span.
-      if (bubble.nextElementSibling === null) this.timeline.mark(bubble, at);
+      // UI-only notes (a few seconds long, never logged) do not count.
+      let after = bubble.nextElementSibling;
+      while (after?.classList.contains('notice-line--ephemeral') === true) after = after.nextElementSibling;
+      if (after === null) this.timeline.mark(bubble, at, this.activeTool !== null);
       else this.timeline.touch(at);
       this.timeline.stamp(bubble, 'user', at);
     }
@@ -1160,7 +1163,7 @@ export class ChatView {
         this.log.append(line);
         if (at !== null) {
           this.timeline.stampService(line, at);
-          this.timeline.mark(line, at);
+          this.timeline.mark(line, at, this.activeTool !== null);
         }
         this.followContent(live);
         break;
@@ -1169,10 +1172,7 @@ export class ChatView {
         const echo = live ? this.pendingControlEchoes.findIndex((pending) => pending.text === frame.text) : -1;
         if (echo >= 0) {
           const [shown] = this.pendingControlEchoes.splice(echo, 1);
-          if (shown !== undefined && at !== null) {
-            this.timeline.stampService(shown.line, at);
-            this.timeline.touch(at);
-          }
+          if (shown !== undefined && at !== null) this.dateControlFailure(shown.line, shown.band, at);
           break;
         }
         if (frame.text === QUEUED_OWNER_MESSAGE_NOTICE) {
@@ -1183,7 +1183,7 @@ export class ChatView {
           this.log.append(queued);
           if (at !== null) {
             this.timeline.stampService(queued, at);
-            this.timeline.mark(queued, at);
+            this.timeline.mark(queued, at, this.activeTool !== null);
           }
           this.followContent(live);
           break;
@@ -1205,6 +1205,28 @@ export class ChatView {
 
   /** Append a service-context line to the open band (opening one if the
    * previous frame was conversation); returns the band for head updates. */
+  /** A failed control's line went up before its time was known. Its logged
+   * echo dates it and, where it opened a new day or ended a silence, gives
+   * it the divider a reload would show. */
+  private dateControlFailure(line: HTMLElement, band: ServiceBand, at: number): void {
+    this.timeline.stampService(line, at);
+    const busy = this.activeTool !== null;
+    if (!this.timeline.breaks(at, busy)) {
+      this.timeline.touch(at);
+    } else if (band.detail.childElementCount === 1 && !this.timeline.isMarked(band.root)) {
+      // It opened its own band: the divider goes before that band.
+      this.timeline.mark(band.root, at, busy);
+    } else if (line === band.detail.lastElementChild && band.root === this.log.lastElementChild) {
+      // It joined an older band: move it below a divider of its own.
+      line.remove();
+      this.renderServiceHead(band);
+      this.appendServiceLine(line, at);
+    } else {
+      // Something newer already sits below it; a divider would mismeasure.
+      this.timeline.touch(at);
+    }
+  }
+
   private appendServiceLine(node: HTMLElement, at: number | null = null): ServiceBand {
     // Reset rollback can restore an older band with a newer user bubble
     // after it. Never append a notice before that intervening conversation.

@@ -341,6 +341,62 @@ describe('chat timestamps', () => {
     expect(document.activeElement).toBe(stamps[2]);
   });
 
+  it('a message or an error while a tool runs is not the end of a silence', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('render', local(3, 10, 0)), false);
+    view.addFrame(turn('start', local(3, 10, 0, 1)), false);
+    view.addFrame(tool('start', local(3, 10, 0, 2)), false);
+    view.addFrame(user('how is it going?', local(3, 10, 41)), false);
+    view.addFrame({ type: 'error', message: 'render retried', seq: (seq += 1), at: iso(local(3, 11, 30)) }, false);
+    expect(outline().filter((line) => line.startsWith('--'))).toEqual(['-- Today --']);
+  });
+
+  it('a failed control after a long pause gets the divider a reload shows', () => {
+    const dividers = (): (string | null)[] =>
+      [...log().querySelectorAll('.chat-divider')].map((node) => node.textContent);
+    // Live: the failure shows at once, its logged echo dates it.
+    let view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 13, 0), local(3, 13, 1));
+    view.showControlResult({ type: 'control_result', action: 'compact', request_id: 'r1', ok: false, epoch: 0, code: 'failed' });
+    const text = [...log().querySelectorAll<HTMLElement>('.notice-line')].at(-1)!.textContent!;
+    view.addFrame(notice(text, local(3, 14, 30)), true);
+    const live = dividers();
+    // A reload replays the same frames.
+    installChatDom();
+    view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 13, 0), local(3, 13, 1));
+    view.addFrame(notice(text, local(3, 14, 30)), false);
+    expect(live).toEqual(['Today', '1 h 29 min later']);
+    expect(dividers()).toEqual(live);
+
+    // A failed New chat with nothing shown while it was pending.
+    installChatDom();
+    view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 13, 0), local(3, 13, 1));
+    view.restorePendingNewChat();
+    view.showControlResult({ type: 'control_result', action: 'new_chat', request_id: 'r2', ok: false, epoch: 0, code: 'failed' });
+    const failed = [...log().querySelectorAll<HTMLElement>('.notice-line')].at(-1)!.textContent!;
+    view.addFrame(notice(failed, local(3, 14, 30)), true);
+    expect(dividers()).toEqual(['Today', '1 h 29 min later']);
+  });
+
+  it('a short-lived UI note under a just-sent message does not cost it its divider', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 13, 0), local(3, 13, 1));
+    // Sent while Compact ran; its success note shows before the ack lands.
+    view.upsertMessage({ client_msg_id: 'm1', text: 'back', status: 'sent' });
+    view.showControlResult({ type: 'control_result', action: 'compact', request_id: 'r1', ok: true, epoch: 0 });
+    view.upsertMessage({ client_msg_id: 'm1', text: 'back', status: 'acked', at: iso(local(3, 14, 40)) });
+    const lines = outline();
+    expect(lines.filter((line) => line.startsWith('--'))).toEqual(['-- Today --', '-- 1 h 39 min later --']);
+    expect(lines[lines.indexOf('-- 1 h 39 min later --') + 1]).toBe('user: back');
+  });
+
   it('a failed control\'s notice takes its time from the logged echo', () => {
     const view = new ChatView(() => true);
     view.reset();
