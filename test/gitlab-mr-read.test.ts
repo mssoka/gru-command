@@ -106,17 +106,43 @@ describe('readGitLabMr', () => {
     expect(outcome).toEqual({
       ok: true,
       observed: {
-        host: HOST, project: PROJECT, mr_iid: 7, state: 'opened', head_sha: TARGET,
+        host: HOST, project: PROJECT, mr_iid: 7, url_mr_iid: 7, state: 'opened', head_sha: TARGET,
         head_pipeline: {
           id: 4242, sha: TARGET, status: 'success', source: 'merge_request_event',
           web_url: `https://${HOST}/${PROJECT}/-/pipelines/4242`,
         },
         // No mergeability field in the answer: recorded as unproven, never clean.
         mergeable: 'unknown',
+        conflict_proof: 'unknown', source_branch: null, source_project_id: null, target_project_id: null,
         // No merge commit in the answer (an unmerged request): null, not absent.
         merge_commit_sha: null,
       },
     });
+  });
+
+  it('proves conflict and clean only from exact boolean conjunctions and normalizes lane provenance', async () => {
+    const cases: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
+      [{ detailed_merge_status: 'conflict', has_conflicts: true }, 'conflict'],
+      [{ detailed_merge_status: 'conflict', has_conflicts: false }, 'unknown'],
+      [{ detailed_merge_status: 'conflict' }, 'unknown'],
+      [{ detailed_merge_status: 'checking', has_conflicts: true }, 'unknown'],
+      [{ detailed_merge_status: 'conflict', has_conflicts: 'true' }, 'unknown'],
+      [{ detailed_merge_status: 'mergeable', has_conflicts: false }, 'clean'],
+      [{ detailed_merge_status: 'mergeable', has_conflicts: true }, 'unknown'],
+    ];
+    for (const [fields, expected] of cases) {
+      const { fetch } = double(() => json(mrBody({ ...fields, source_branch: 'gru/lane', source_project_id: 23, target_project_id: 23 })));
+      const result = await readGitLabMr(REQUEST, { fetch, env: ENV });
+      expect(result, JSON.stringify(fields)).toMatchObject({ ok: true, observed: {
+        conflict_proof: expected, source_branch: 'gru/lane', source_project_id: 23, target_project_id: 23,
+      } });
+    }
+    for (const id of [null, undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '23']) {
+      const { fetch } = double(() => json(mrBody({ source_project_id: id, target_project_id: id })));
+      expect(await readGitLabMr(REQUEST, { fetch, env: ENV }), String(id)).toMatchObject({
+        ok: true, observed: { source_project_id: null, target_project_id: null },
+      });
+    }
   });
 
   it('normalizes `detailed_merge_status: mergeable` to clean (#527)', async () => {
@@ -436,7 +462,8 @@ describe('recordGitLabMrRead', () => {
       },
     });
     expect(Object.keys(events[0]!.payload as object).sort()).toEqual(
-      ['head_pipeline', 'head_sha', 'host', 'merge_commit_sha', 'mergeable', 'mr_iid', 'project', 'round_id', 'state'],
+      ['conflict_proof', 'head_pipeline', 'head_sha', 'host', 'merge_commit_sha', 'mergeable', 'mr_iid', 'project', 'round_id',
+        'source_branch', 'source_project_id', 'state', 'target_project_id', 'url_mr_iid'],
     );
     expect(logs.map((entry) => entry.level)).toEqual(['info']);
   });

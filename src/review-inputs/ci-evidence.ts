@@ -540,6 +540,13 @@ export interface GitLabMrObservation {
   /** The mergeability normalized and recorded by the read (#527). Absent on
    * payloads recorded before it existed, which read as `unknown`. */
   readonly mergeable: ChangeMergeability;
+  /** Explicit modern conflict/clean conjunction, not coarse mergeability.
+   * Historical or incomplete observations have no positive proof. */
+  readonly conflictProof: 'conflict' | 'clean' | 'unknown';
+  readonly urlIid: number | null;
+  readonly sourceBranch: string | null;
+  readonly sourceProjectId: number | null;
+  readonly targetProjectId: number | null;
 }
 
 /** The `gitlab.mr-observed` payload, or null when it is not usable (a field
@@ -557,8 +564,20 @@ export function readGitLabMrObservation(payload: unknown): GitLabMrObservation |
     ? 'clean'
     : fields['mergeable'] === 'not-clean' ? 'not-clean' : 'unknown';
   const mergeCommitSha = clean(fields['merge_commit_sha']);
+  const conflictProof = fields['conflict_proof'] === 'conflict' || fields['conflict_proof'] === 'clean'
+    ? fields['conflict_proof'] : 'unknown';
+  // Branch equality is byte-exact; rendering's whitespace normalization must
+  // never turn a malformed name into the implementing lane's branch.
+  const source = fields['source_branch'];
+  const sourceBranch = typeof source === 'string' && source.trim() !== '' ? source : null;
+  const projectId = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+  const sourceProjectId = projectId(fields['source_project_id']);
+  const targetProjectId = projectId(fields['target_project_id']);
+  const urlIid = projectId(fields['url_mr_iid']);
+  const proof = { conflictProof, urlIid, sourceBranch, sourceProjectId, targetProjectId } as const;
   const rawPipeline = fields['head_pipeline'];
-  if (rawPipeline === null) return { host, project, iid, state, headSha, mergeable, mergeCommitSha, headPipeline: null };
+  if (rawPipeline === null) return { host, project, iid, state, headSha, mergeable, mergeCommitSha, ...proof, headPipeline: null };
   const pipeline = record(rawPipeline);
   if (pipeline === null) return null;
   const id = num(pipeline['id']);
@@ -566,7 +585,7 @@ export function readGitLabMrObservation(payload: unknown): GitLabMrObservation |
   const status = clean(pipeline['status']);
   if (id === null || sha === null || status === null) return null;
   return {
-    host, project, iid, state, headSha, mergeable, mergeCommitSha,
+    host, project, iid, state, headSha, mergeable, mergeCommitSha, ...proof,
     headPipeline: { id, sha, status, source: clean(pipeline['source']), webUrl: clean(pipeline['web_url']) },
   };
 }

@@ -2203,21 +2203,22 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
-  /** Job events restricted to an explicit kind set (newest first). Digest
-   * and reconcile read paths use it so unrelated job traffic cannot push
-   * the observed kind out of a fixed newest-N window. */
+  /** Job events restricted to an explicit kind set (newest first). The
+   * exclusive sequence cursor permits complete walks without an arbitrary
+   * newest-N history cutoff. */
   listJobEventsByKinds(
     jobId: string,
     kinds: readonly string[],
-    opts: { limit?: number } = {},
+    opts: { limit?: number; beforeSeq?: number } = {},
   ): readonly EventRecord[] {
     if (kinds.length === 0) throw new Error('listJobEventsByKinds requires at least one kind');
     const limit = opts.limit ?? 200;
     const placeholders = kinds.map(() => '?').join(', ');
+    const before = opts.beforeSeq === undefined ? '' : ' AND seq < ?';
     return (
       this.db
-        .prepare(`SELECT * FROM events WHERE job_id = ? AND kind IN (${placeholders}) ORDER BY seq DESC LIMIT ?`)
-        .all(jobId, ...(kinds as string[]), limit) as Row[]
+        .prepare(`SELECT * FROM events WHERE job_id = ? AND kind IN (${placeholders})${before} ORDER BY seq DESC LIMIT ?`)
+        .all(jobId, ...(kinds as string[]), ...(opts.beforeSeq === undefined ? [] : [opts.beforeSeq]), limit) as Row[]
     ).map((row) => this.eventFromRow(row));
   }
 

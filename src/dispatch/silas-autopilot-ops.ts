@@ -36,6 +36,7 @@ import {
   decisionHold,
   deliveredPrRegisterHold,
   fencesHold,
+  gitLabConflictIntentRefusal,
   latestCiObservation,
   reviewEligible,
   sweepAckHold,
@@ -515,6 +516,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     readonly ruleId: SilasAutopilotRuleId;
     readonly blockerFingerprint?: string;
     readonly sourceRoundId?: string;
+    readonly conflictPrUrl?: string;
     readonly hold?: DecisionHoldTriple;
   }): Promise<void> => {
     // Owner rules 3/5 writer admission (issue #243 H1), checked in the SAME
@@ -529,6 +531,13 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     requireNoUnsettledVerification(input.jobId, 'directive');
     requireHoldUncovered(input.jobId, input.hold, 'directive');
     requireNoRecoveryHold(input.jobId, 'directive');
+    if (input.ruleId === 'pr-conflict-rebase') {
+      const refusal = gitLabConflictIntentRefusal({
+        ledger: deps.ledger, worktrees: deps.worktrees, jobId: input.jobId,
+        fingerprint: input.blockerFingerprint, conflictPrUrl: input.conflictPrUrl,
+      });
+      if (refusal !== null) throw new AutopilotAdmissionRefusedError(refusal);
+    }
     const begun = deps.ledger.beginDirectiveIntent({
       jobId: input.jobId,
       directive: input.directive,

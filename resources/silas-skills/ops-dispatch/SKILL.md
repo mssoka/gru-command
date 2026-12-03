@@ -153,8 +153,10 @@ without a named rule is not yours to invent:
     `blocker_fingerprint` `verification-failure:<scope>@<run_id>`.
   - `pr-conflict-rebase` — fires on a `conflictingPrs` row; the
     conflict-integration directive carries `rule_id` plus
-    `blocker_fingerprint` `pr-conflict:<head_sha>`. (The id is historical:
-    the remediation is integrating main into the task branch, never a
+    `blocker_fingerprint` `pr-conflict:<head_sha>`. For a GitLab MR also
+    copy the row's exact `prUrl` into `conflict_pr_url`: the service rechecks
+    that MR and head before accepting a fresh intent. (The id is historical:
+    the remediation is integrating the base into the task branch, never a
     rebase.)
   - `revision-continuation` — fires on a `revisionContinuations` row; ONE
     continuation directive carries `rule_id` plus `blocker_fingerprint`
@@ -388,7 +390,9 @@ work inside your mandate — it routes `fyi` and never wakes the chief:
 - Arm ONE conflict-integration directive per conflicting head to the
   lane's minion via `POST /api/silas/directive`
   `{"job_id":"<job>","directive":"merge the PR base into your task branch and resolve the conflicts in your own worktree: keep the base's established changes and the agreed feature, record the actual input SHAs, then verify and push normally — never rebase, reset or force-push, and never move a head under an active review freeze","blocker_fingerprint":"pr-conflict:<head_sha>","rule_id":"pr-conflict-rebase","request_id":"<stable-id>"}`.
-  The rule id is historical (`pr-conflict-rebase`); the remediation is
+  For a GitLab MR include `"conflict_pr_url":"<exact prUrl from the row>"`
+  in that request; the service refuses a stale MR or head before creating an
+  intent. The rule id is historical (`pr-conflict-rebase`); the remediation is
   branch integration, never history rewriting. The exact fingerprint is
   what retires this row when your rung lands; a new dirty head re-arms it
   under a new fingerprint. If a native round currently freezes the head,
