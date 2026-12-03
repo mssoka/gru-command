@@ -144,7 +144,9 @@ export class ChatView {
    * Its full time says how long it took. */
   private replyStartedAt: number | null = null;
   /** Failed-control band lines already shown locally awaiting their logged echo. */
-  private pendingControlEchoes: string[] = [];
+  /** Failed-control notices shown locally, awaiting their logged echo
+   * (which is not shown again, but lends the line its time). */
+  private pendingControlEchoes: Array<{ readonly text: string; readonly line: HTMLElement }> = [];
   private unread = 0;
   /** Auto-follow engages while the reader is near the log's bottom; a
    * user scroll away disengages until they return or jump-to-latest. */
@@ -502,10 +504,11 @@ export class ChatView {
       // notice survives the restored conversation and later reloads of
       // the same view stay readable. appendServiceLine never appends
       // before intervening conversation (reset rollback covered above).
-      this.appendServiceLine(el('div', 'notice-line', `⚠️ ${message}`));
+      const failure = el('div', 'notice-line', `⚠️ ${message}`);
+      this.appendServiceLine(failure);
       // The server also LOGS this outcome as a notice (GH-105) so replay can
       // rebuild it; remember the line so its live echo is not shown twice.
-      this.pendingControlEchoes.push(`⚠️ ${message}`);
+      this.pendingControlEchoes.push({ text: `⚠️ ${message}`, line: failure });
       this.announceContextOutcome(message);
       this.followContent(true);
     } else if (result.action === 'compact') {
@@ -1011,7 +1014,12 @@ export class ChatView {
       // that reply's first part is dated by what came before this message,
       // alike in the sender's tab (no stamp yet at send) and on replay.
       this.timeline.observe(at);
-      this.timeline.mark(bubble, at);
+      // A message stamped where it stands (the newest thing in the log)
+      // may open a day or end a silence. One shown earlier and stamped late
+      // (queued offline, restored above a replay) sits above newer things:
+      // a divider there would measure the wrong span.
+      if (bubble.nextElementSibling === null) this.timeline.mark(bubble, at);
+      else this.timeline.touch(at);
       this.timeline.stamp(bubble, 'user', at);
     }
     if (!live) {
@@ -1158,9 +1166,13 @@ export class ChatView {
         break;
       }
       case 'notice': {
-        const echo = live ? this.pendingControlEchoes.indexOf(frame.text) : -1;
+        const echo = live ? this.pendingControlEchoes.findIndex((pending) => pending.text === frame.text) : -1;
         if (echo >= 0) {
-          this.pendingControlEchoes.splice(echo, 1);
+          const [shown] = this.pendingControlEchoes.splice(echo, 1);
+          if (shown !== undefined && at !== null) {
+            this.timeline.stampService(shown.line, at);
+            this.timeline.touch(at);
+          }
           break;
         }
         if (frame.text === QUEUED_OWNER_MESSAGE_NOTICE) {
@@ -1198,14 +1210,16 @@ export class ChatView {
     // after it. Never append a notice before that intervening conversation.
     // A line that opens a new day or ends a silence starts a fresh band, so
     // its divider can sit between the two.
+    // While a tool runs nothing is silent, so only a new day divides.
+    const busy = this.activeTool !== null;
     const open = this.serviceBand;
     const joins = open !== null && open.root === this.log.lastElementChild &&
-      (at === null || !this.timeline.breaks(at));
+      (at === null || !this.timeline.breaks(at, busy));
     const band = joins ? open : this.openServiceBand();
     band.detail.append(node);
     if (at !== null) {
       if (joins) this.timeline.touch(at);
-      else this.timeline.mark(band.root, at);
+      else this.timeline.mark(band.root, at, busy);
     }
     this.renderServiceHead(band);
     return band;
@@ -1276,7 +1290,7 @@ export class ChatView {
     const bubble = this.streamingBubble;
     const shownAt = this.timeline.latest;
     if (bubble === null || shownAt === null || this.timeline.isMarked(bubble)) return;
-    if (this.streamText.trim() !== '') this.timeline.mark(bubble, shownAt);
+    if (this.streamText.trim() !== '') this.timeline.mark(bubble, shownAt, this.activeTool !== null);
   }
 
   /** A finished reply bubble gets its time: the newest stamp so far, which

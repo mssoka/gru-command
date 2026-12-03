@@ -138,7 +138,7 @@ test('chat times (owner pick 2026-12-03): each message shows its time; the newes
   await expect(page.locator('#chat-log .chat-divider--day').first()).toHaveText('Today');
   // A tap shows the full stamp, to the second; the "ago" steps aside.
   await replyTime.click();
-  await expect(replyTime).toHaveAttribute('aria-pressed', 'true');
+  await expect(replyTime).toHaveClass(/msg-stamp--open/u);
   await expect(replyTime.locator('time')).toHaveText(/\d{1,2}:\d{2}:\d{2}/u);
   await expect(replyTime.locator('.msg-stamp__ago')).toBeHidden();
   // Service events carry their time once the band is open.

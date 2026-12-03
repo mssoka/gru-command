@@ -193,12 +193,14 @@ describe('chat timestamps', () => {
     const clock = time.querySelector('time')!;
     expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
     expect(time.title).toContain('took 12 min');
-    expect(time.getAttribute('aria-pressed')).toBe('false');
+    // A plain button swapping its own words: no toggle state to announce.
+    expect(time.hasAttribute('aria-pressed')).toBe(false);
 
     time.click();
-    expect(time.getAttribute('aria-pressed')).toBe('true');
+    expect(time.classList.contains('msg-stamp--open')).toBe(true);
     expect(clock.textContent).toBe(time.title);
     time.click();
+    expect(time.classList.contains('msg-stamp--open')).toBe(false);
     expect(clock.textContent).toBe(formatClock(local(3, 14, 53, 7)));
   });
 
@@ -264,6 +266,91 @@ describe('chat timestamps', () => {
     ]);
     expect(lines[1]!.title).not.toBe('');
     expect(log().querySelector('.msg-stamp--gru time')?.textContent).toBe(formatClock(local(3, 9, 40)));
+    // The notice came 40 minutes in, but a tool was still running: busy,
+    // not silent, so no "39 min later" (it opens its own band after the
+    // reply text, as any service line after conversation does).
+    expect(outline().filter((line) => line.startsWith('--'))).toEqual(['-- Today --']);
+    expect(log().querySelectorAll('.service-band')).toHaveLength(2);
+  });
+
+  it('a tool run or reply across midnight still opens the new day for what follows', () => {
+    // A tool run from 23:40 to 00:20, its reply at 00:21, then a message.
+    let view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('render overnight', local(2, 23, 40)), false);
+    view.addFrame(turn('start', local(2, 23, 40, 1)), false);
+    view.addFrame(tool('start', local(2, 23, 40, 2)), false);
+    view.addFrame(tool('end', local(3, 0, 20)), false);
+    view.addFrame(delta('Done.'), false);
+    view.addFrame(turn('end', local(3, 0, 21)), false);
+    view.addFrame(user('thanks', local(3, 0, 25)), false);
+    let lines = outline();
+    expect(lines.filter((line) => line.startsWith('--'))).toEqual(['-- Yesterday --', '-- Today --']);
+    expect(lines[lines.indexOf('-- Today --') + 1]).toBe('gru: Done.');
+
+    // A reply that started at 23:59 and ended at 00:01, then morning.
+    installChatDom();
+    view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('one more thing', local(2, 23, 59)), false);
+    reply(view, 'long answer', local(2, 23, 59, 5), local(3, 0, 1));
+    view.addFrame(user('morning', local(3, 9, 0)), false);
+    lines = outline();
+    expect(lines.filter((line) => line.startsWith('--'))).toEqual(['-- Yesterday --', '-- Today --']);
+    expect(lines[lines.indexOf('-- Today --') + 1]).toBe('user: morning');
+  });
+
+  it('a notice while a tool runs is not the end of a silence', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('render', local(3, 10, 0)), false);
+    view.addFrame(turn('start', local(3, 10, 0, 1)), false);
+    view.addFrame(tool('start', local(3, 10, 0, 2)), false);
+    view.addFrame(notice('For you: #839', local(3, 10, 35)), false);
+    view.addFrame(tool('end', local(3, 10, 44)), false);
+    expect(outline().filter((line) => line.startsWith('--'))).toEqual(['-- Today --']);
+  });
+
+  it('a message stamped late above newer history gets its time but no divider', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    // Queued while offline; the reconnect replays a wake band below it.
+    view.upsertMessage({ client_msg_id: 'm1', text: 'morning', status: 'queued' });
+    view.addFrame(notice('For you: #839', local(3, 3, 0)), false);
+    view.upsertMessage({ client_msg_id: 'm1', text: 'morning', status: 'acked', at: iso(local(3, 9, 15)) });
+    expect(outline()).toEqual([
+      'user: morning',
+      `user time ${formatClock(local(3, 9, 15))}`,
+      '-- Today --',
+      'service band',
+    ]);
+  });
+
+  it('the arrow keys walk the times a keyboard user cannot tab to', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.addFrame(user('a', local(3, 14, 0)), false);
+    reply(view, 'b', local(3, 14, 0, 5), local(3, 14, 1));
+    view.addFrame(user('c', local(3, 14, 2)), false);
+    const stamps = [...log().querySelectorAll<HTMLElement>('.msg-stamp')];
+    stamps[2]!.focus();
+    stamps[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(document.activeElement).toBe(stamps[1]);
+    expect(stamps.map((stamp) => stamp.tabIndex)).toEqual([-1, 0, -1]);
+    stamps[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).toBe(stamps[2]);
+  });
+
+  it('a failed control\'s notice takes its time from the logged echo', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    view.showControlResult({ type: 'control_result', action: 'compact', request_id: 'r1', ok: false, epoch: 0, code: 'failed' });
+    const line = [...log().querySelectorAll<HTMLElement>('.notice-line')].at(-1)!;
+    expect(line.dataset.time).toBeUndefined();
+    view.addFrame(notice(line.textContent!, local(3, 14, 30)), true);
+    expect(line.dataset.time).toBe(formatClock(local(3, 14, 30)));
+    // The echo itself is not shown twice.
+    expect([...log().querySelectorAll('.notice-line')].filter((node) => node.textContent === line.textContent)).toHaveLength(1);
   });
 
   it('tool work is activity: a long tool run is not a silence', () => {
@@ -403,5 +490,16 @@ describe('chat timestamps', () => {
     expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent)).toEqual(['Today']);
     const agos = [...log().querySelectorAll<HTMLElement>('.msg-stamp__ago')].filter((ago) => !ago.hidden);
     expect(agos.map((ago) => ago.textContent)).toEqual([' · 54 min ago']);
+  });
+
+  it('a failed New chat after a long pause shows the gap a reload would show', () => {
+    const view = new ChatView(() => true);
+    view.reset();
+    reply(view, 'one', local(3, 13, 0), local(3, 13, 1));
+    view.restorePendingNewChat();
+    view.addFrame(notice('For you: #839', local(3, 14, 30)), false);
+    view.showControlResult({ type: 'control_result', action: 'new_chat', request_id: 'r1', ok: false, epoch: 0, code: 'failed' });
+    expect([...log().querySelectorAll('.chat-divider')].map((node) => node.textContent))
+      .toEqual(['Today', '1 h 29 min later']);
   });
 });

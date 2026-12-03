@@ -35,10 +35,13 @@ interface Formatters {
 }
 
 /** Formatters are costly to build and a replay formats thousands of
- * stamps: one set per locale, built on first use. */
+ * stamps: one set per locale, built on first use. Resolving the reader's
+ * locale builds one too, so that is done once. */
 const FORMATTERS = new Map<string, Formatters>();
+let readerLocale: string | null = null;
 
-function formatters(locale: string = chatTimeLocale()): Formatters {
+function formatters(requested?: string): Formatters {
+  const locale = requested ?? (readerLocale ??= chatTimeLocale());
   const cached = FORMATTERS.get(locale);
   if (cached !== undefined) return cached;
   // A 24-hour clock reads "09:05"; a 12-hour one reads "9:05 AM".

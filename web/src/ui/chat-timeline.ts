@@ -45,6 +45,10 @@ export interface TimelineState {
   /** When something last showed up in the chat (a message, a service
    * event): the end of the current silence so far. */
   readonly lastActivityAt: number | null;
+  /** The day under the last divider decision. Only `mark` moves it: a tool
+   * run or reply that crosses midnight must not carry the reader into the
+   * new day without a "Today" above the next thing shown. */
+  readonly shownDay: string | null;
   /** The newest Gru reply's stamp: the only one that says "5 min ago". */
   readonly newestReply: NewestReply | null;
 }
@@ -54,7 +58,7 @@ interface NewestReply {
   readonly ago: HTMLElement;
 }
 
-const EMPTY: TimelineState = { latestAt: null, lastActivityAt: null, newestReply: null };
+const EMPTY: TimelineState = { latestAt: null, lastActivityAt: null, shownDay: null, newestReply: null };
 
 export class ChatTimeline {
   private state: TimelineState = EMPTY;
@@ -82,17 +86,19 @@ export class ChatTimeline {
     if (at !== null) this.state = { ...this.state, latestAt: at };
   }
 
-  /** Would something shown at `at` open a new day or end a silence? */
-  breaks(at: number): boolean {
-    return this.dividerFor(at) !== null;
+  /** Would something shown at `at` open a new day or end a silence?
+   * `busy` (a tool is running) rules out a silence, not a new day. */
+  breaks(at: number, busy = false): boolean {
+    return this.dividerFor(at, busy) !== null;
   }
 
   /** Something showed up at `at`, starting with `node`: put a day or gap
    * divider right before it when it opens a new day or ends a silence. */
-  mark(node: HTMLElement, at: number): void {
-    const divider = this.dividerFor(at);
+  mark(node: HTMLElement, at: number, busy = false): void {
+    const divider = this.dividerFor(at, busy);
     if (divider !== null) node.before(divider);
     this.marked.add(node);
+    this.state = { ...this.state, shownDay: localDayKey(at) };
     this.touch(at);
   }
 
@@ -121,23 +127,22 @@ export class ChatTimeline {
     const full = startedAt !== null && at - startedAt >= 60_000
       ? `${formatFull(at)} · took ${formatSpan(at - startedAt)}`
       : formatFull(at);
+    // A plain button that swaps its own words: the full form is also its
+    // description (title), so no toggle state is announced.
     const stamp = el('button', `msg-stamp msg-stamp--${role}`);
     stamp.type = 'button';
     stamp.title = full;
-    stamp.setAttribute('aria-pressed', 'false');
     const clock = el('time', 'msg-stamp__clock', formatClock(at));
     clock.setAttribute('datetime', new Date(at).toISOString());
     stamp.append(clock);
     stamp.addEventListener('click', () => {
-      const open = stamp.getAttribute('aria-pressed') !== 'true';
-      stamp.setAttribute('aria-pressed', String(open));
+      const open = stamp.classList.toggle('msg-stamp--open');
       clock.textContent = open ? full : formatClock(at);
     });
+    stamp.addEventListener('keydown', (event) => this.stepFocus(stamp, event));
     bubble.after(stamp);
     this.stamps.set(bubble, stamp);
-    if (this.focusable !== null) this.focusable.tabIndex = -1;
-    stamp.tabIndex = 0;
-    this.focusable = stamp;
+    this.makeFocusable(stamp);
     if (role === 'gru') {
       // Only a Gru reply can be the newest one that says "5 min ago".
       const ago = el('span', 'msg-stamp__ago');
@@ -180,12 +185,22 @@ export class ChatTimeline {
     this.state = {
       latestAt: current.latestAt ?? prior.latestAt,
       lastActivityAt: later(prior.lastActivityAt, current.lastActivityAt),
+      shownDay: current.shownDay ?? prior.shownDay,
       newestReply,
     };
+    // The pending view opened on its own day divider. Where that repeats
+    // the day it now follows, it becomes the gap divider a reload would
+    // show (or nothing, after a short pause).
     let previousDay: string | undefined;
     for (const day of this.log.querySelectorAll<HTMLElement>('.chat-divider--day')) {
-      if (day.dataset.day === previousDay) day.remove();
-      else previousDay = day.dataset.day;
+      if (day.dataset.day !== previousDay) {
+        previousDay = day.dataset.day;
+        continue;
+      }
+      const at = Number(day.dataset.at);
+      const gap = prior.lastActivityAt === null ? 0 : at - prior.lastActivityAt;
+      if (gap >= GAP_DIVIDER_MS) day.replaceWith(divider('chat-divider chat-divider--gap', formatGap(gap)));
+      else day.remove();
     }
     this.refresh();
   }
@@ -210,11 +225,30 @@ export class ChatTimeline {
     }
   }
 
-  private dividerFor(at: number): HTMLElement | null {
-    const last = this.state.lastActivityAt;
-    if (last === null || localDayKey(at) !== localDayKey(last)) return this.dayDivider(at);
-    if (at - last >= GAP_DIVIDER_MS) return divider('chat-divider chat-divider--gap', formatGap(at - last));
+  private dividerFor(at: number, busy: boolean): HTMLElement | null {
+    const { lastActivityAt, shownDay } = this.state;
+    if (shownDay === null || localDayKey(at) !== shownDay) return this.dayDivider(at);
+    if (!busy && lastActivityAt !== null && at - lastActivityAt >= GAP_DIVIDER_MS) {
+      return divider('chat-divider chat-divider--gap', formatGap(at - lastActivityAt));
+    }
     return null;
+  }
+
+  /** One time at a time is in the tab order; the arrow keys walk the rest. */
+  private makeFocusable(stamp: HTMLElement): void {
+    if (this.focusable !== null && this.focusable !== stamp) this.focusable.tabIndex = -1;
+    stamp.tabIndex = 0;
+    this.focusable = stamp;
+  }
+
+  private stepFocus(from: HTMLElement, event: KeyboardEvent): void {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const all = [...this.log.querySelectorAll<HTMLElement>('.msg-stamp')];
+    const next = all[all.indexOf(from) + (event.key === 'ArrowUp' ? -1 : 1)];
+    if (next === undefined) return;
+    event.preventDefault();
+    this.makeFocusable(next);
+    next.focus();
   }
 
   /** Only the newest reply's "5 min ago" (cheap: runs per reply on replay). */

@@ -1416,12 +1416,12 @@ body {
 
 .msg-stamp:hover,
 .msg-stamp:focus-visible,
-.msg-stamp[aria-pressed='true'] { color: var(--ink); }
+.msg-stamp--open { color: var(--ink); }
 
 .msg-stamp__ago { color: var(--muted); }
 
 /* The full form already says the date; "5 min ago" would repeat it. */
-.msg-stamp[aria-pressed='true'] .msg-stamp__ago { display: none; }
+.msg-stamp--open .msg-stamp__ago { display: none; }
 
 .chat-divider {
   align-self: stretch;
