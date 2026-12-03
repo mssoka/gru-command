@@ -29,6 +29,8 @@ import { imageKindFor, type BrowseResult, type UploadedFile } from '../lib/attac
 import { COCKPIT_MIN_WIDTH } from '../lib/console-layout.js';
 import { MAX_ATTACHMENTS_PER_MESSAGE, QUEUED_OWNER_MESSAGE_NOTICE } from '../lib/protocol.js';
 import { isLongReply, resumeReplyText } from '../lib/chat-reply.js';
+import { stampMs } from '../lib/chat-time.js';
+import { ChatTimeline, type TimelineState } from './chat-timeline.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { WORKING_FLAVOR_INTERVAL_MS, WorkingFlavorDeck } from '../lib/working-flavor.js';
 import { el, mustGet } from './dom.js';
@@ -78,6 +80,8 @@ interface PendingResetView {
   readonly activeToolBand: ServiceBand | null;
   readonly serviceBand: ServiceBand | null;
   readonly unread: number;
+  readonly timeline: TimelineState;
+  readonly replyStartedAt: number | null;
 }
 
 /** One collapsed run of service-context frames (tool lines + notices). */
@@ -133,8 +137,16 @@ export class ChatView {
    * reads as conversation, machinery one tap away. A conversation frame
    * (user message, reply delta, error) closes the run. */
   private serviceBand: ServiceBand | null = null;
+  /** Message times, day/gap dividers and service-event times. */
+  private readonly timeline = new ChatTimeline(this.log);
+  /** When the streaming reply began: its turn's start stamp (or, for a
+   * reply with no turn start in view, the newest stamp at its first text).
+   * Its full time says how long it took. */
+  private replyStartedAt: number | null = null;
   /** Failed-control band lines already shown locally awaiting their logged echo. */
-  private pendingControlEchoes: string[] = [];
+  /** Failed-control notices shown locally, awaiting their logged echo
+   * (which is not shown again, but lends the line its time). */
+  private pendingControlEchoes: Array<{ readonly text: string; readonly line: HTMLElement; readonly band: ServiceBand }> = [];
   private unread = 0;
   /** Auto-follow engages while the reader is near the log's bottom; a
    * user scroll away disengages until they return or jump-to-latest. */
@@ -421,6 +433,8 @@ export class ChatView {
       activeToolBand: this.activeToolBand,
       serviceBand: this.serviceBand,
       unread: this.unread,
+      timeline: this.timeline.detach(),
+      replyStartedAt: this.replyStartedAt,
     };
     // Confirmation accepted: immediately show the fresh pending view. The
     // detached render model remains available for an uncommitted failure.
@@ -436,6 +450,7 @@ export class ChatView {
     this.activeToolBand = null;
     this.serviceBand = null;
     this.unread = 0;
+    this.replyStartedAt = null;
     this.cancelSettleScroll();
     this.stickToBottom = true;
     this.jumpButton.hidden = true;
@@ -461,6 +476,8 @@ export class ChatView {
     this.activeToolBand = prior.activeToolBand;
     this.serviceBand = prior.serviceBand;
     this.unread = prior.unread;
+    this.timeline.restore(prior.timeline);
+    this.replyStartedAt = prior.replyStartedAt;
     this.renderUnread();
     this.pendingResetView = null;
     this.scrollToEnd();
@@ -487,10 +504,11 @@ export class ChatView {
       // notice survives the restored conversation and later reloads of
       // the same view stay readable. appendServiceLine never appends
       // before intervening conversation (reset rollback covered above).
-      this.appendServiceLine(el('div', 'notice-line', `⚠️ ${message}`));
+      const failure = el('div', 'notice-line', `⚠️ ${message}`);
+      const band = this.appendServiceLine(failure);
       // The server also LOGS this outcome as a notice (GH-105) so replay can
       // rebuild it; remember the line so its live echo is not shown twice.
-      this.pendingControlEchoes.push(`⚠️ ${message}`);
+      this.pendingControlEchoes.push({ text: `⚠️ ${message}`, line: failure, band });
       this.announceContextOutcome(message);
       this.followContent(true);
     } else if (result.action === 'compact') {
@@ -954,6 +972,8 @@ export class ChatView {
     this.activeToolBand = null;
     this.serviceBand = null;
     this.pendingControlEchoes = [];
+    this.timeline.reset();
+    this.replyStartedAt = null;
     this.cancelSettleScroll();
     this.stickToBottom = true;
     this.jumpButton.hidden = true;
@@ -987,6 +1007,24 @@ export class ChatView {
           ? 'sent…'
           : null;
     if (meta !== null) bubble.append(el('span', 'msg__meta', meta));
+    // The time arrives with the server's ack (or with the replayed message).
+    const at = stampMs(message.at);
+    if (at !== null && !this.timeline.hasStamp(bubble)) {
+      // Observed only here, after a fresh bubble split a streaming reply, so
+      // that reply's first part is dated by what came before this message,
+      // alike in the sender's tab (no stamp yet at send) and on replay.
+      this.timeline.observe(at);
+      // A message stamped where it stands (the newest thing in the log)
+      // may open a day or end a silence. One shown earlier and stamped late
+      // (queued offline, restored above a replay) sits above newer things:
+      // a divider there would measure the wrong span.
+      // UI-only notes (a few seconds long, never logged) do not count.
+      let after = bubble.nextElementSibling;
+      while (after?.classList.contains('notice-line--ephemeral') === true) after = after.nextElementSibling;
+      if (after === null) this.timeline.mark(bubble, at, this.activeTool !== null);
+      else this.timeline.touch(at);
+      this.timeline.stamp(bubble, 'user', at);
+    }
     if (!live) {
       this.scheduleSettleScroll();
     } else if (fresh) {
@@ -999,6 +1037,9 @@ export class ChatView {
 
   /** Server frames: streamed Gru replies, tool lines, replayed history. */
   addFrame(frame: LoggedFrame, live: boolean): void {
+    const at = stampMs(frame.at);
+    // A user frame's stamp is observed in upsertMessage, after its split.
+    if (frame.type !== 'user') this.timeline.observe(at);
     switch (frame.type) {
       case 'user': {
         // A user frame is conversation: it ends any open service run, even
@@ -1012,6 +1053,7 @@ export class ChatView {
             text: frame.text,
             status: 'acked',
             ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
+            ...(frame.at !== undefined ? { at: frame.at } : {}),
           },
           live,
         );
@@ -1046,6 +1088,7 @@ export class ChatView {
         if (frame.text !== '') {
           const body = this.streamingBody ?? this.mountStreamBubble();
           renderMarkdown(this.streamText, body, { streaming: true });
+          this.markReply();
           // A long reply reads on the calm bubble (see chat-reply.ts).
           this.streamingBubble?.classList.toggle('msg--long', isLongReply(this.streamText));
         }
@@ -1074,7 +1117,8 @@ export class ChatView {
           }
           const line = el('div', 'tool-line tool-line--active', `⚙️ ${frame.name}`);
           line.dataset.toolName = frame.name;
-          const band = this.appendServiceLine(line);
+          if (at !== null) this.timeline.stampService(line, at);
+          const band = this.appendServiceLine(line, at);
           band.running = true;
           this.renderServiceHead(band);
           this.activeTool = line;
@@ -1085,6 +1129,8 @@ export class ChatView {
           if (this.activeTool !== null && this.activeTool.dataset.toolName === frame.name) {
             this.activeTool.classList.remove('tool-line--active');
             this.activeTool.textContent = `⚙️ ${frame.name} · done`;
+            // The tool's end is activity too: a long run is not a silence.
+            if (at !== null) this.timeline.touch(at);
             this.activeTool = null;
             if (this.activeToolBand !== null) {
               this.activeToolBand.running = false;
@@ -1092,7 +1138,9 @@ export class ChatView {
               this.activeToolBand = null;
             }
           } else if (this.activeTool === null) {
-            this.appendServiceLine(el('div', 'tool-line', `⚙️ ${frame.name} · done`));
+            const line = el('div', 'tool-line', `⚙️ ${frame.name} · done`);
+            if (at !== null) this.timeline.stampService(line, at);
+            this.appendServiceLine(line, at);
           }
         }
         this.followContent(live);
@@ -1113,20 +1161,30 @@ export class ChatView {
         this.closeServiceBand();
         const line = el('div', 'tool-line', `⚠️ ${frame.message}`);
         this.log.append(line);
+        if (at !== null) {
+          this.timeline.stampService(line, at);
+          this.timeline.mark(line, at, this.activeTool !== null);
+        }
         this.followContent(live);
         break;
       }
       case 'notice': {
-        const echo = live ? this.pendingControlEchoes.indexOf(frame.text) : -1;
+        const echo = live ? this.pendingControlEchoes.findIndex((pending) => pending.text === frame.text) : -1;
         if (echo >= 0) {
-          this.pendingControlEchoes.splice(echo, 1);
+          const [shown] = this.pendingControlEchoes.splice(echo, 1);
+          if (shown !== undefined && at !== null) this.dateControlFailure(shown.line, shown.band, at);
           break;
         }
         if (frame.text === QUEUED_OWNER_MESSAGE_NOTICE) {
           // It explains why a just-sent message has no reply yet, so it sits
           // under that message, visible — not folded into the service band.
           this.closeServiceBand();
-          this.log.append(el('div', 'notice-line notice-line--queued', frame.text));
+          const queued = el('div', 'notice-line notice-line--queued', frame.text);
+          this.log.append(queued);
+          if (at !== null) {
+            this.timeline.stampService(queued, at);
+            this.timeline.mark(queued, at, this.activeTool !== null);
+          }
           this.followContent(live);
           break;
         }
@@ -1134,9 +1192,10 @@ export class ChatView {
         // outcomes) are service machinery — they join the collapsed
         // service band so the conversation stays readable.
         const noticeLine = el('div', 'notice-line', frame.text);
+        if (at !== null) this.timeline.stampService(noticeLine, at);
         // Wake context (GH-114) is a short multi-line block: keep its lines.
         if (frame.text.includes('\n')) noticeLine.classList.add('notice-line--multiline');
-        this.appendServiceLine(noticeLine);
+        this.appendServiceLine(noticeLine, at);
         if (live) this.bumpUnread();
         this.followContent(live);
         break;
@@ -1146,12 +1205,44 @@ export class ChatView {
 
   /** Append a service-context line to the open band (opening one if the
    * previous frame was conversation); returns the band for head updates. */
-  private appendServiceLine(node: HTMLElement): ServiceBand {
+  /** A failed control's line went up before its time was known. Its logged
+   * echo dates it and, where it opened a new day or ended a silence, gives
+   * it the divider a reload would show. */
+  private dateControlFailure(line: HTMLElement, band: ServiceBand, at: number): void {
+    this.timeline.stampService(line, at);
+    const busy = this.activeTool !== null;
+    if (!this.timeline.breaks(at, busy)) {
+      this.timeline.touch(at);
+    } else if (band.detail.childElementCount === 1 && !this.timeline.isMarked(band.root)) {
+      // It opened its own band: the divider goes before that band.
+      this.timeline.mark(band.root, at, busy);
+    } else if (line === band.detail.lastElementChild && band.root === this.log.lastElementChild) {
+      // It joined an older band: move it below a divider of its own.
+      line.remove();
+      this.renderServiceHead(band);
+      this.appendServiceLine(line, at);
+    } else {
+      // Something newer already sits below it; a divider would mismeasure.
+      this.timeline.touch(at);
+    }
+  }
+
+  private appendServiceLine(node: HTMLElement, at: number | null = null): ServiceBand {
     // Reset rollback can restore an older band with a newer user bubble
     // after it. Never append a notice before that intervening conversation.
-    const band = this.serviceBand?.root === this.log.lastElementChild
-      ? this.serviceBand : this.openServiceBand();
+    // A line that opens a new day or ends a silence starts a fresh band, so
+    // its divider can sit between the two.
+    // While a tool runs nothing is silent, so only a new day divides.
+    const busy = this.activeTool !== null;
+    const open = this.serviceBand;
+    const joins = open !== null && open.root === this.log.lastElementChild &&
+      (at === null || !this.timeline.breaks(at, busy));
+    const band = joins ? open : this.openServiceBand();
     band.detail.append(node);
+    if (at !== null) {
+      if (joins) this.timeline.touch(at);
+      else this.timeline.mark(band.root, at, busy);
+    }
     this.renderServiceHead(band);
     return band;
   }
@@ -1194,6 +1285,7 @@ export class ChatView {
   private openStream(): void {
     if (this.streamOpen) return;
     this.streamOpen = true;
+    this.replyStartedAt = this.timeline.latest;
     this.streamingBubble = null;
     this.streamingBody = null;
     this.streamText = '';
@@ -1209,7 +1301,30 @@ export class ChatView {
     this.streamingBubble = bubble;
     this.streamingBody = body;
     this.log.append(bubble);
+    this.replyStartedAt ??= this.timeline.latest;
     return body;
+  }
+
+  /** The streaming reply's first real text ends any silence before it. A
+   * bubble holding only whitespace is removed at its end, so it never gets
+   * a divider it would leave behind. */
+  private markReply(): void {
+    const bubble = this.streamingBubble;
+    const shownAt = this.timeline.latest;
+    if (bubble === null || shownAt === null || this.timeline.isMarked(bubble)) return;
+    if (this.streamText.trim() !== '') this.timeline.mark(bubble, shownAt, this.activeTool !== null);
+  }
+
+  /** A finished reply bubble gets its time: the newest stamp so far, which
+   * at turn end is the turn's own end stamp. */
+  private stampReply(bubble: HTMLElement): void {
+    const at = this.timeline.latest;
+    const startedAt = this.replyStartedAt;
+    // The rest of a split turn is a new reply, timed from its own first text.
+    this.replyStartedAt = null;
+    if (at === null || !bubble.isConnected) return;
+    this.timeline.stamp(bubble, 'gru', at, startedAt);
+    this.timeline.touch(at);
   }
 
   /** A new user message while Gru's reply is streaming: finish the bubble
@@ -1221,6 +1336,7 @@ export class ChatView {
     if (this.streamingBody !== null) renderMarkdown(this.streamText, this.streamingBody);
     if (this.streamText.trim() === '') this.streamingBubble.remove();
     this.streamingBubble.classList.remove('msg--streaming');
+    this.stampReply(this.streamingBubble);
     this.streamingBubble = null;
     this.streamingBody = null;
     this.streamText = '';
@@ -1238,6 +1354,8 @@ export class ChatView {
       this.streamingBubble.remove();
     }
     this.streamingBubble?.classList.remove('msg--streaming');
+    if (this.streamingBubble !== null) this.stampReply(this.streamingBubble);
+    this.replyStartedAt = null;
     this.streamOpen = false;
     this.streamingBubble = null;
     this.streamingBody = null;
