@@ -273,6 +273,7 @@ describe('gitlab signal poll tick', () => {
       jobId: 'job-round-merged',
       roundId: 'round-1',
       payload: {
+        request_host: HOST, request_project: PROJECT, request_mr_iid: MR_IID,
         host: HOST, project: PROJECT, mr_iid: MR_IID, state: 'merged',
         head_sha: TARGET, head_pipeline: null, merge_commit_sha: MERGE_SHA,
         mergeable: 'clean', conflict_proof: 'unknown', url_mr_iid: MR_IID,

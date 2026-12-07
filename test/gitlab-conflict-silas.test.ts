@@ -9,13 +9,16 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { BRANCH_STATE_EVENT } from '../src/dispatch/github-poll.js';
+import { DirectiveProgressService } from '../src/dispatch/directive-progress.js';
 import { GITLAB_EVIDENCE_MAX_AGE_MS, GitLabSignalPoll } from '../src/dispatch/gitlab-poll.js';
 import { createDispatchServer } from '../src/dispatch/server.js';
+import { repoRemote } from '../src/dispatch/review-path.js';
 import { ReviewInProgressError } from '../src/dispatch/perkins.js';
 import { createSilasAutopilotOps } from '../src/dispatch/silas-autopilot-ops.js';
 import { runSilasAutopilot, type SilasAutopilotOps } from '../src/dispatch/silas-autopilot.js';
 import { computeSilasDigest } from '../src/dispatch/silas-driver.js';
 import { GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT } from '../src/review-inputs/ci-evidence.js';
+import type { RetrySettlement } from '../src/runtime/pacing.js';
 import type { AgentHandle } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
@@ -34,25 +37,30 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
 });
 
-async function fixture() {
+async function fixture(registerMr = true) {
   const root = mkdtempSync(join(tmpdir(), 'gitlab-conflict-silas-'));
   const repo: FixtureRepo = makeFixtureRepo('gitlab-conflict-source');
+  repo.git(['remote', 'add', 'origin', `https://${HOST}/${PROJECT}.git`]);
   const db = new LedgerDb(join(root, 'ledger'));
   cleanups.push(() => { db.close(); repo.cleanup(); rmSync(root, { recursive: true, force: true }); });
   const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
   ledger.addJob({ id: JOB, repo: 'widget', title: 'fixture', briefing: 'implement the fixture' });
   ledger.setJobStatus(JOB, 'working');
-  ledger.setJobPr(JOB, MR_URL);
+  if (registerMr) ledger.setJobPr(JOB, MR_URL);
   const worktrees = new InMemoryWorktreePort(join(root, 'lanes'), ledger);
   const lane = await worktrees.createJobWorktree({ repoPath: repo.path, jobId: JOB });
   const head = lane.sha;
   let body: Record<string, unknown> = {};
   let status = 200;
+  let beforeAnswer: (() => void) | null = null;
   const calls: { readonly url: string; readonly token: string | null }[] = [];
   const fetchDouble = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     calls.push({ url: String(url), token: headers.get('PRIVATE-TOKEN') });
-    return new Response(JSON.stringify(body), { status });
+    const responseBody = JSON.stringify(body);
+    const responseStatus = status;
+    beforeAnswer?.();
+    return new Response(responseBody, { status: responseStatus });
   }) as typeof fetch;
   const baseBody = (): Record<string, unknown> => ({
     iid: 7, state: 'opened', sha: head, web_url: MR_URL,
@@ -61,7 +69,7 @@ async function fixture() {
     source_branch: lane.branch, source_project_id: 123, target_project_id: 123,
   });
   const poll = new GitLabSignalPoll({
-    ledger, resolveRemote: () => ({ host: HOST, owner: 'acme', repo: 'widget' }),
+    ledger, resolveRemote: repoRemote,
     deps: { fetch: fetchDouble, env: { GITLAB_TOKEN: TOKEN } }, now: Date.now,
   });
   const read = async (overrides: Record<string, unknown> = {}, httpStatus = 200) => {
@@ -87,11 +95,15 @@ async function fixture() {
   ledger.setAgentState(handle.id, 'idle');
   const registry = { getHandle: () => handle, spawn: async () => handle, disposeHandle: async (target: AgentHandle) => { await target.dispose(); } };
   const wave = { assertWriterAdmissible: () => {}, clearLaneForWriter: async () => {}, requestReview: async () => { throw new Error('not used'); } };
+  let retryHook: () => Promise<RetrySettlement> = async () => 'none';
+  const retrySettlement = () => retryHook();
   const ops = createSilasAutopilotOps({
-    ...nativeSeams, ledger, wave, registry, worktrees,
+    ...nativeSeams, ledger, wave, registry, worktrees, retrySettlement,
     dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: async () => [] }, resolveRemote: () => null,
   });
-  return { root, ledger, worktrees, lane, head, read, digest, ops, prompts, calls, registry, wave };
+  return { root, repo, ledger, worktrees, lane, head, read, digest, ops, prompts, calls, registry, wave, retrySettlement,
+    beforeAnswer: (hook: (() => void) | null) => { beforeAnswer = hook; },
+    onRetry: (hook: () => Promise<RetrySettlement>) => { retryHook = hook; } };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -113,6 +125,7 @@ async function modeledServer(h: Fixture) {
   const config = loadConfig({ GRU_COMMAND_HOME: h.root }, h.root);
   const app = createDispatchServer({
     config, ledger: h.ledger, dispatch: {} as never, wave: h.wave as never, pendingProducerBlockers: () => [],
+    retrySettlement: h.retrySettlement,
     silasOps: { registry: h.registry, worktrees: h.worktrees, notifications: {} as never },
   });
   const server = createServer((req, res) => {
@@ -125,6 +138,11 @@ async function modeledServer(h: Fixture) {
       const response = await fetch(`http://127.0.0.1:${port}/api/silas/directive`, {
         method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
       });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    },
+    get: async (requestId: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/silas/directives/${encodeURIComponent(requestId)}`,
+        { headers: { authorization: `Bearer ${TOKEN}` } });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
     },
     close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
@@ -208,6 +226,56 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     expect((await h.digest()).conflictingPrs).toEqual([]);
   });
 
+  it('records exact malformed state/head losses and valid recoveries without changing the CI tuple', async () => {
+    const h = await fixture();
+    for (const invalid of [{ sha: ` ${h.head} ` }, { sha: 'not-a-valid-sha' }, { state: 'opened\n' }, { state: ' opened ' }]) {
+      await h.read();
+      expect((await h.digest()).conflictingPrs).toHaveLength(1);
+      expect((await h.read(invalid)).observed).toBe(1);
+      expect((await h.digest()).conflictingPrs, JSON.stringify(invalid)).toEqual([]);
+      expect((await h.read()).observed, `recovery ${JSON.stringify(invalid)}`).toBe(1);
+      expect((await h.digest()).conflictingPrs).toHaveLength(1);
+    }
+  });
+
+  it('a response for another MR stays unproved after relinking until a fresh matched request', async () => {
+    const h = await fixture();
+    const mr8 = `https://${HOST}/${PROJECT}/-/merge_requests/8`;
+    await h.read({ iid: 8, web_url: mr8 });
+    expect((await h.digest()).conflictingPrs).toEqual([]);
+    h.ledger.setJobPr(JOB, mr8);
+    expect((await h.digest()).conflictingPrs).toEqual([]);
+    expect((await h.read({ iid: 8, web_url: mr8 })).observed).toBe(1);
+    expect((await h.digest()).conflictingPrs).toMatchObject([{ prNumber: 8, headSha: h.head }]);
+  });
+
+  it('a later completing clean or failed poll supersedes an interleaved conflict observation', async () => {
+    for (const outcome of ['clean', 'failed'] as const) {
+      const h = await fixture();
+      await h.read();
+      const conflict = h.ledger.latestJobEvent(JOB, GITLAB_MR_OBSERVED_EVENT)!;
+      if (outcome === 'clean') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
+      else await h.read({}, 503);
+      h.beforeAnswer(() => h.ledger.appendCustomEvent({ kind: GITLAB_MR_OBSERVED_EVENT, jobId: JOB, payload: conflict.payload }));
+      const result = outcome === 'clean'
+        ? await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false })
+        : await h.read({}, 503);
+      h.beforeAnswer(null);
+      if (outcome === 'clean') expect(result.observed).toBe(1);
+      const newestConflict = h.ledger.latestJobEvent(JOB, GITLAB_MR_OBSERVED_EVENT)!;
+      if (outcome === 'failed') expect(h.ledger.latestJobEvent(JOB, GITLAB_MR_READ_FAILED_EVENT)!.seq).toBeGreaterThan(newestConflict.seq);
+      expect((await h.digest()).conflictingPrs, outcome).toEqual([]);
+    }
+  });
+
+  it('withholds a fresh cursor after the actual lane origin is lost even when polling skips it', async () => {
+    const h = await fixture(); await h.read();
+    expect((await h.digest()).conflictingPrs).toHaveLength(1);
+    h.repo.git(['remote', 'remove', 'origin']);
+    expect((await h.read()).reads).toBe(0);
+    expect((await h.digest()).conflictingPrs).toEqual([]);
+  });
+
   it('requires the active implementing worktree and its exact nonempty branch', async () => {
     const h = await fixture(); await h.read();
     expect((await h.digest()).conflictingPrs).toHaveLength(1);
@@ -242,6 +310,41 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     // A newer non-conflict GitLab record cannot suppress a GitHub dirty cursor.
     other.ledger.appendCustomEvent({ kind: GITLAB_MR_READ_FAILED_EVENT, jobId: JOB, payload: { error_kind: 'other' } });
     expect((await other.digest()).conflictingPrs).toMatchObject([{ prUrl: GITHUB_URL, headSha: other.head }]);
+  });
+
+  it('preserves GitHub suffix and unlinked dirty-cursor admission and retirement despite GitLab history', async () => {
+    const linked = await fixture(); await linked.read();
+    linked.ledger.setJobPr(JOB, `${GITHUB_URL}?diff=split#files`);
+    expect((await linked.digest()).conflictingPrs).toEqual([]);
+    linked.ledger.appendCustomEvent({ kind: BRANCH_STATE_EVENT, jobId: JOB, payload: githubCursor(linked.head) });
+    const offered = await linked.digest();
+    expect(offered.conflictingPrs).toMatchObject([{ prUrl: GITHUB_URL, headSha: linked.head }]);
+    expect((await run(linked, offered)).enforced).toBe(1);
+    await linked.ops.drain();
+    expect(sent(linked)?.payload).toMatchObject({ blocker_fingerprint: `pr-conflict:${linked.head}` });
+    expect((await linked.digest()).conflictingPrs).toEqual([]);
+
+    const unlinked = await fixture(false);
+    unlinked.ledger.appendCustomEvent({ kind: GITLAB_MR_READ_FAILED_EVENT, jobId: JOB, payload: { error_kind: 'other' } });
+    expect((await unlinked.digest()).conflictingPrs).toEqual([]);
+    unlinked.ledger.appendCustomEvent({ kind: BRANCH_STATE_EVENT, jobId: JOB, payload: githubCursor(unlinked.head) });
+    expect((await unlinked.digest()).conflictingPrs).toMatchObject([{ headSha: unlinked.head }]);
+    unlinked.ledger.appendCustomEvent({ kind: 'silas.directive-sent', jobId: JOB, payload: { blocker_fingerprint: `pr-conflict:${unlinked.head}` } });
+    expect((await unlinked.digest()).conflictingPrs).toEqual([]);
+  });
+
+  it('renders only the canonical verified MR identity, not harmless registration display suffixes', async () => {
+    const h = await fixture();
+    h.ledger.setJobPr(JOB, `${MR_URL}?display=compact#notes`);
+    await h.read();
+    const digest = await h.digest();
+    expect(digest.conflictingPrs).toMatchObject([{ prUrl: MR_URL }]);
+    expect((await run(h, digest)).enforced).toBe(1);
+    await h.ops.drain();
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain(MR_URL);
+    expect(h.prompts[0]).not.toContain('display=compact');
+    expect(h.prompts[0]).not.toContain('#notes');
   });
 
   it('anchors and retires a continuous episode across over 100 advancing refreshes, unknowns, and a clean interval', async () => {
@@ -388,11 +491,146 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     }
   });
 
+  it('rechecks accepted GitLab identity and holds after writer clearance for both real writers', async () => {
+    for (const writer of ['deterministic', 'modeled'] as const) {
+      for (const change of ['unchanged', 'clean', 'head', 'mr', 'hold'] as const) {
+        const h = await fixture(); await h.read();
+        const offered = (await h.digest()).conflictingPrs[0]!;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let entered = false;
+        vi.spyOn(h.wave, 'clearLaneForWriter').mockImplementation(async () => { entered = true; await gate; });
+        const server = writer === 'modeled' ? await modeledServer(h) : null;
+        try {
+          if (server === null) {
+            await h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'Integrate the base.',
+              blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL });
+          } else {
+            expect((await server.post(ask(h.head, 'queued-modeled'))).status).toBe(202);
+          }
+          await vi.waitFor(() => expect(entered).toBe(true), { timeout: 10_000 });
+          const request = intents(h)[0]!;
+          expect(JSON.parse(request.payload)).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
+            gitlab_conflict: { prUrl: MR_URL, episodeStartSeq: offered.gitlabEpisodeStartSeq } });
+          expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
+          if (change === 'clean') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
+          if (change === 'head') await h.read({ sha: 'b'.repeat(40) });
+          if (change === 'mr') {
+            const mr8 = `https://${HOST}/${PROJECT}/-/merge_requests/8`;
+            h.ledger.setJobPr(JOB, mr8); await h.read({ iid: 8, web_url: mr8 });
+          }
+          if (change === 'hold') h.ledger.recordDecision({ subject: `job:${JOB}`, decision: 'hold', covers: ['pr-conflict'],
+            reason: 'fixture hold after intent', by: 'silas', basisFingerprint: `pr-conflict:${h.head}` });
+          release();
+          if (server === null) await h.ops.drain();
+          else await vi.waitFor(() => expect(h.ledger.listJobAdmissions(JOB)).toEqual([]), { timeout: 10_000 });
+          if (change === 'unchanged') {
+            expect(h.prompts, writer).toHaveLength(1);
+            expect(sent(h)?.payload, writer).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
+              conflict_pr_url: MR_URL, conflict_episode_start_seq: String(offered.gitlabEpisodeStartSeq) });
+          } else {
+            expect(h.prompts, `${writer}/${change}`).toEqual([]);
+            expect(sent(h), `${writer}/${change}`).toBeNull();
+            expect(h.ledger.getDirective(request.requestId)?.admissionSeq, `${writer}/${change}`).toBeNull();
+          }
+        } finally {
+          release(); await h.ops.drain(); if (server !== null) await server.close();
+        }
+      }
+    }
+  });
+
+  it('rechecks the same binding and hold after a later retry wait and on a deferred pre-prompt continuation', async () => {
+    for (const writer of ['deterministic', 'modeled'] as const) {
+      const h = await fixture(); await h.read();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered = false;
+      h.onRetry(async () => { entered = true; await gate; return 'none'; });
+      const server = writer === 'modeled' ? await modeledServer(h) : null;
+      try {
+        if (server === null) await h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'Integrate the base.',
+          blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL });
+        else expect((await server.post(ask(h.head, 'retry-wait'))).status).toBe(202);
+        await vi.waitFor(() => expect(entered).toBe(true), { timeout: 10_000 });
+        const request = intents(h)[0]!;
+        const hold = h.ledger.recordDecision({ subject: `job:${JOB}`, decision: 'hold', covers: ['pr-conflict'],
+          reason: 'fixture hold during retry wait', by: 'silas', basisFingerprint: `pr-conflict:${h.head}` });
+        release();
+        if (server === null) await h.ops.drain();
+        else await vi.waitFor(() => expect(h.ledger.listJobAdmissions(JOB)).toEqual([]), { timeout: 10_000 });
+        expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
+        expect(h.ledger.hasDirectiveDispatchDeferral(request.requestId)).toBe(true);
+        h.onRetry(async () => 'none');
+        const progress = new DirectiveProgressService({ ...nativeSeams, ledger: h.ledger, worktrees: h.worktrees,
+          registry: h.registry, signal: new AbortController().signal, retrySettlement: h.retrySettlement });
+        try {
+          const previous = h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!;
+          progress.reconsider(); await progress.settled();
+          expect(h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!.seq).toBeGreaterThan(previous.seq);
+          expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
+          h.ledger.clearDecision({ id: hold.id, by: 'silas', reason: 'fixture hold released' });
+          await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
+          const heldAgain = h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!;
+          progress.reconsider(); await progress.settled();
+          expect(h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!.seq).toBeGreaterThan(heldAgain.seq);
+          expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
+          await h.read(); // uncertainty did not start a new episode
+          progress.reconsider(); await progress.settled();
+          expect(h.prompts, writer).toHaveLength(1);
+          expect(sent(h)?.payload, writer).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`, conflict_pr_url: MR_URL });
+        } finally { await progress.dispose(); }
+      } finally { release(); await h.ops.drain(); if (server !== null) await server.close(); }
+    }
+  });
+
+  it('scopes same-head receipts, failures and request replay to the accepted MR episode', async () => {
+    const h = await fixture();
+    const mr8 = `https://${HOST}/${PROJECT}/-/merge_requests/8`;
+    h.ledger.setJobPr(JOB, mr8); await h.read({ iid: 8, web_url: mr8 });
+    const first8 = h.ledger.latestJobEvent(JOB, GITLAB_MR_OBSERVED_EVENT)!;
+    h.ledger.setJobPr(JOB, MR_URL); await h.read();
+    const first7 = (await h.digest()).conflictingPrs[0]!.gitlabEpisodeStartSeq!;
+    const server = await modeledServer(h);
+    try {
+      const old = ask(h.head, 'mr7-request');
+      expect((await server.post(old)).status).toBe(202);
+      await vi.waitFor(() => expect(h.ledger.getDirective('mr7-request')?.state).toBe('settled'), { timeout: 10_000 });
+      expect(sent(h)!.seq).toBeGreaterThan(first8.seq);
+      expect(sent(h)?.payload).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
+        conflict_pr_url: MR_URL, conflict_episode_start_seq: String(first7) });
+      for (const index of [1, 2]) {
+        const bound = h.ledger.beginDirectiveIntent({ jobId: JOB, requestId: `mr7-failure-${index}`, directive: `failed ${index}`,
+          blockerFingerprint: `pr-conflict:${h.head}`, holder: 'silas-ops', sourceContext: { ruleId: 'pr-conflict-rebase' },
+          gitlabConflict: { prUrl: MR_URL, episodeStartSeq: first7 } }).record;
+        h.ledger.failDirective({ requestId: bound.requestId, reason: 'fixture no-effect failure' });
+        const legacy = h.ledger.beginDirectiveIntent({ jobId: JOB, requestId: `legacy-failure-${index}`, directive: `legacy ${index}`,
+          blockerFingerprint: `pr-conflict:${h.head}`, holder: 'silas-ops', sourceContext: { ruleId: 'pr-conflict-rebase' } }).record;
+        h.ledger.failDirective({ requestId: legacy.requestId, reason: 'fixture ambiguous legacy failure' });
+      }
+      h.ledger.setJobPr(JOB, mr8); await h.read({ iid: 8, web_url: mr8 });
+      const offer = await h.digest();
+      expect(offer.conflictingPrs).toMatchObject([{ prUrl: mr8, headSha: h.head, firstSeenAt: first8.ts, gitlabEpisodeStartSeq: first8.seq }]);
+      expect((await server.get('mr7-request')).body).toMatchObject({ request_id: 'mr7-request', state: 'settled' });
+      expect((await server.post(old)).body).toMatchObject({ request_id: 'mr7-request', replay: true });
+      expect((await server.post({ ...old, conflict_pr_url: `${MR_URL}?display=compact#notes` })).body).toMatchObject({ replay: true });
+      expect((await server.post({ ...old, conflict_pr_url: mr8 })).status).toBe(409);
+      expect(h.prompts).toHaveLength(1);
+      expect((await run(h, offer)).enforced).toBe(1);
+      await h.ops.drain();
+      expect(h.prompts).toHaveLength(2);
+      expect(sent(h)?.payload).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
+        conflict_pr_url: mr8, conflict_episode_start_seq: String(first8.seq) });
+    } finally { await server.close(); }
+  });
+
   it('keeps the existing same-head failure cutoff at both GitLab intent boundaries', async () => {
     const h = await fixture(); await h.read();
+    const episodeStartSeq = (await h.digest()).conflictingPrs[0]!.gitlabEpisodeStartSeq!;
     for (const index of [1, 2]) {
       const record = h.ledger.beginDirectiveIntent({ jobId: JOB, requestId: `failed-${index}`, directive: `prior repair ${index}`,
-        blockerFingerprint: `pr-conflict:${h.head}`, holder: 'silas-ops' }).record;
+        blockerFingerprint: `pr-conflict:${h.head}`, holder: 'silas-ops',
+        sourceContext: { ruleId: 'pr-conflict-rebase' }, gitlabConflict: { prUrl: MR_URL, episodeStartSeq } }).record;
       h.ledger.failDirective({ requestId: record.requestId, reason: 'proven no-effect fixture failure' });
     }
     await expect(h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'x',

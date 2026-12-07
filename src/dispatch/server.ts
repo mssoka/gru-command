@@ -4,7 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import type { ChildWorkerRecord, EventRecord, JobDeliverable, LedgerApi } from '../ledger/api.js';
 import { JOB_DISPLAY_NAME_MAX_LENGTH, AmbiguousDirectiveError, CreationContinuationConflictError, DirectiveConflictError, LaneWriterConflictError, PhaseHandoffConflictError, PipelineConflictError, RecordNotFound, requireSafeRecordId } from '../ledger/api.js';
-import { DIRECTIVE_RETIREMENT_CONTEXT, DirectiveRetirementError, directiveAdmissionClass, directiveStateName, type DirectiveRequestRecord, type DirectiveRetirementIntent, type LiveDirectiveState } from '../ledger/directives.js';
+import { DIRECTIVE_RETIREMENT_CONTEXT, DirectiveRetirementError, directiveAdmissionClass, directiveStateName, readGitLabConflictBinding, type DirectiveRequestRecord, type DirectiveRetirementIntent, type LiveDirectiveState } from '../ledger/directives.js';
 import { isJobTerminal, isObligationState } from '../ledger/states.js';
 import { isReportDispositionOutcome, parseCompletionHandoffIntent, type CompletionHandoffIntent } from '../ledger/obligations.js';
 import { parsePipelinePrerequisites, type PipelinePrerequisite } from '../ledger/pipeline.js';
@@ -33,7 +33,8 @@ import { DirectiveCheckpointError } from '../runtime/directive-checkpoint.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import { BranchBusyError } from './branch-idle.js';
 import { deliveredTargetSha, type SilasOpsDigest } from './silas-driver.js';
-import { gitLabConflictIntentRefusal } from './silas-autopilot.js';
+import { gitLabConflictIntent } from './silas-autopilot.js';
+import { canonicalGitLabMrUrl } from './gitlab-conflict.js';
 import { isVerdictRungRule, parseSilasRouteRuleId, strictOptStrField } from './silas-rules.js';
 import type { WorktreePort } from './worktree-port.js';
 import {
@@ -2042,15 +2043,20 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       // A fresh tagged GitLab ask must still name the offered MR and the
       // current eligible head at this exact synchronous intent boundary.
       // Stored request-id readback remains unchanged.
+      let conflictBinding = storedRequest === null ? null
+        : readGitLabConflictBinding((JSON.parse(storedRequest.payload) as { gitlab_conflict?: unknown }).gitlab_conflict);
       if (storedRequest === null && ruleId === 'pr-conflict-rebase') {
-        const refusal = gitLabConflictIntentRefusal({
-          ledger: options.ledger, worktrees: ops.worktrees, jobId,
-          fingerprint, conflictPrUrl,
-        });
-        if (refusal !== null) {
-          json(res, 409, { error: 'conflict_offer_stale', detail: refusal });
+        const proved = gitLabConflictIntent({ ledger: options.ledger, worktrees: ops.worktrees, jobId, fingerprint, conflictPrUrl });
+        if (proved.refusal !== null) {
+          json(res, 409, { error: 'conflict_offer_stale', detail: proved.refusal });
           return true;
         }
+        conflictBinding = proved.binding;
+      } else if (conflictBinding !== null && (conflictPrUrl === undefined || canonicalGitLabMrUrl(conflictPrUrl) !== conflictBinding.prUrl)) {
+        // A request-id replay reads the accepted work, never retargets it to
+        // another MR (even one at the same source SHA).
+        json(res, 409, { error: 'request_conflict', detail: 'request id is bound to a different GitLab merge request' });
+        return true;
       }
       // Durable intent BEFORE any prompt/spawn side effect (the PR133
       // timeout window: the old flow awaited the whole model turn before
@@ -2065,6 +2071,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           holder: 'silas-ops',
           sourceContext: { ...(ruleId === null ? {} : { ruleId }), ...(sourceRoundId === undefined ? {} : { sourceRoundId }) },
           ...(fingerprint !== undefined ? { blockerFingerprint: fingerprint } : {}),
+          ...(conflictBinding === null ? {} : { gitlabConflict: conflictBinding }),
           ...(requestIdField !== undefined ? { requestId: requestIdField } : {}),
           ...(completionHandoff !== undefined ? { handoff: completionHandoff } : {}),
           ...(ownerConfirmed(body) ? { ownerAccepted: true } : {}),

@@ -106,6 +106,7 @@ describe('readGitLabMr', () => {
     expect(outcome).toEqual({
       ok: true,
       observed: {
+        request_host: HOST, request_project: PROJECT, request_mr_iid: 7,
         host: HOST, project: PROJECT, mr_iid: 7, url_mr_iid: 7, state: 'opened', head_sha: TARGET,
         head_pipeline: {
           id: 4242, sha: TARGET, status: 'success', source: 'merge_request_event',
@@ -462,8 +463,9 @@ describe('recordGitLabMrRead', () => {
       },
     });
     expect(Object.keys(events[0]!.payload as object).sort()).toEqual(
-      ['conflict_proof', 'head_pipeline', 'head_sha', 'host', 'merge_commit_sha', 'mergeable', 'mr_iid', 'project', 'round_id',
-        'source_branch', 'source_project_id', 'state', 'target_project_id', 'url_mr_iid'],
+      ['conflict_proof', 'head_pipeline', 'head_sha', 'host', 'merge_commit_sha', 'mergeable', 'mr_iid', 'project',
+        'request_host', 'request_mr_iid', 'request_project', 'round_id', 'source_branch', 'source_project_id', 'state',
+        'target_project_id', 'url_mr_iid'],
     );
     expect(logs.map((entry) => entry.level)).toEqual(['info']);
   });

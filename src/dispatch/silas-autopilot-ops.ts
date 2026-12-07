@@ -36,7 +36,7 @@ import {
   decisionHold,
   deliveredPrRegisterHold,
   fencesHold,
-  gitLabConflictIntentRefusal,
+  gitLabConflictIntent,
   latestCiObservation,
   reviewEligible,
   sweepAckHold,
@@ -531,18 +531,17 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     requireNoUnsettledVerification(input.jobId, 'directive');
     requireHoldUncovered(input.jobId, input.hold, 'directive');
     requireNoRecoveryHold(input.jobId, 'directive');
-    if (input.ruleId === 'pr-conflict-rebase') {
-      const refusal = gitLabConflictIntentRefusal({
-        ledger: deps.ledger, worktrees: deps.worktrees, jobId: input.jobId,
-        fingerprint: input.blockerFingerprint, conflictPrUrl: input.conflictPrUrl,
-      });
-      if (refusal !== null) throw new AutopilotAdmissionRefusedError(refusal);
-    }
+    const conflict = input.ruleId === 'pr-conflict-rebase' ? gitLabConflictIntent({
+      ledger: deps.ledger, worktrees: deps.worktrees, jobId: input.jobId,
+      fingerprint: input.blockerFingerprint, conflictPrUrl: input.conflictPrUrl,
+    }) : { refusal: null, binding: null };
+    if (conflict.refusal !== null) throw new AutopilotAdmissionRefusedError(conflict.refusal);
     const begun = deps.ledger.beginDirectiveIntent({
       jobId: input.jobId,
       directive: input.directive,
       holder: 'silas-ops',
       ...(input.blockerFingerprint === undefined ? {} : { blockerFingerprint: input.blockerFingerprint }),
+      ...(conflict.binding === null ? {} : { gitlabConflict: conflict.binding }),
       sourceContext: { ruleId: input.ruleId, sourceRoundId: input.sourceRoundId, source: AUTOPILOT_SOURCE },
     });
     // A replay of a live or consumed request starts nothing (the endpoint's

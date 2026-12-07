@@ -149,6 +149,8 @@ import {
   isDirectiveState,
   isDirectiveTerminal,
   LIVE_DIRECTIVE_STATES,
+  readGitLabConflictBinding,
+  type GitLabConflictBinding,
   type DirectiveRecoveryHold,
   type DirectiveRequestRecord,
   type DirectiveState,
@@ -9793,6 +9795,8 @@ export class LedgerApi {
     requestId?: string;
     kind?: 'directive' | 'rebrief';
     sourceContext?: { readonly ruleId?: string; readonly sourceRoundId?: string; readonly source?: string };
+    /** Immutable MR/episode identity proved by the GitLab conflict writer. */
+    gitlabConflict?: GitLabConflictBinding;
     /** Explicit completion intent; omitted = ordinary directive. */
     handoff?: CompletionHandoffIntent;
     /** The owner accepts this fresh request (by "owner", confirm_intent):
@@ -9820,7 +9824,11 @@ export class LedgerApi {
           // Autopilot provenance (issue #243 M3): replayed onto the receipts.
           ...(context.source === undefined ? {} : { source: context.source }) };
     const sourceContext = normalizeSourceContext(input.sourceContext);
+    if (input.gitlabConflict !== undefined && (readGitLabConflictBinding(input.gitlabConflict) === null || sourceContext?.ruleId !== 'pr-conflict-rebase')) {
+      throw new Error('GitLab conflict identity requires a valid episode and the tagged conflict directive');
+    }
     const payload = JSON.stringify({ directive: input.directive, blocker_fingerprint: input.blockerFingerprint ?? null,
+      ...(input.gitlabConflict === undefined ? {} : { gitlab_conflict: input.gitlabConflict }),
       ...(input.kind === 'rebrief' ? { request_kind: 'rebrief', rule_id: sourceContext?.ruleId ?? null, source_round_id: sourceContext?.sourceRoundId ?? null, ...(sourceContext?.source === undefined ? {} : { source: sourceContext.source }) } : {}) });
     const payloadHash = createHash('sha256').update(payload).digest('hex');
     return this.transaction(() => {
@@ -10180,12 +10188,15 @@ export class LedgerApi {
         if (!isDeepStrictEqual(row.nativeBinding, binding)) throw new DirectiveCheckpointError('actual native admission cannot be rebound');
         return row;
       }
+      const acceptedPayload = JSON.parse(row.payload) as { blocker_fingerprint?: unknown; gitlab_conflict?: unknown };
+      const conflict = readGitLabConflictBinding(acceptedPayload.gitlab_conflict);
       const sent = this.appendEvent({ kind: 'silas.directive-sent', jobId: row.jobId,
         payload: { request_id: row.requestId, minion_id: binding.agentId, native_binding: binding,
           ...(row.sourceContext?.ruleId === undefined ? {} : { rule_id: row.sourceContext.ruleId }),
           ...(row.sourceContext?.sourceRoundId === undefined ? {} : { source_round_id: row.sourceContext.sourceRoundId }),
           ...(row.sourceContext?.source === undefined ? {} : { source: row.sourceContext.source }),
-          blocker_fingerprint: (JSON.parse(row.payload) as { blocker_fingerprint?: unknown }).blocker_fingerprint ?? null } });
+          blocker_fingerprint: acceptedPayload.blocker_fingerprint ?? null,
+          ...(conflict === null ? {} : { conflict_pr_url: conflict.prUrl, conflict_episode_start_seq: String(conflict.episodeStartSeq) }) } });
       this.db.prepare('UPDATE pending_directives SET native_binding = ? WHERE request_id = ?').run(JSON.stringify(binding), row.requestId);
       const admitted = this.recordDirectiveAdmission({ requestId: row.requestId, minionId: binding.agentId, eventSeq: sent.seq });
       // Fresh accepted successor admission is a real handoff, not retirement.

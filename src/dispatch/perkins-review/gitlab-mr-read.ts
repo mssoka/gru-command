@@ -58,6 +58,11 @@ export interface GitLabMrHeadPipeline {
 /** What GitLab said, identity taken from the response's own `web_url` (never
  * from the request): the `gitlab.mr-observed` payload before its round id. */
 export interface GitLabMrObservedFacts {
+  /** The exact supported link used for the request, independent of the
+   * response's web_url and iid. */
+  readonly request_host: string;
+  readonly request_project: string;
+  readonly request_mr_iid: number;
   readonly host: string;
   readonly project: string;
   readonly mr_iid: number;
@@ -173,7 +178,7 @@ function mergeability(response: Record<string, unknown>): ChangeMergeability {
 }
 
 /** The response body as an observation, or the reason it is not one. */
-function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedFacts } | { readonly problem: string } {
+function parseMergeRequest(body: string, request: GitLabMrReadRequest): { readonly observed: GitLabMrObservedFacts } | { readonly problem: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.slice(0, MAX_RESPONSE_CHARS));
@@ -225,6 +230,7 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
   }
   return {
     observed: {
+      request_host: request.host, request_project: request.project, request_mr_iid: request.iid,
       host: identity.host, project: identity.project, mr_iid: iid, url_mr_iid: identity.urlIid, state, head_sha: headSha,
       head_pipeline: headPipeline, merge_commit_sha: mergeCommitSha, mergeable: mergeability(parsed),
       conflict_proof: conflictProof(parsed), source_branch: sourceBranch,
@@ -279,7 +285,7 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
     return failure(name === 'TimeoutError' ? 'timeout' : 'other', describeError(error), token);
   }
   if (!ok) return failure(statusKind(status), `GitLab answered HTTP ${status}: ${body.slice(0, 1024)}`, token);
-  const parsed = parseMergeRequest(body);
+  const parsed = parseMergeRequest(body, request);
   if ('problem' in parsed) return failure('other', parsed.problem, token);
   return { ok: true, observed: parsed.observed };
 }

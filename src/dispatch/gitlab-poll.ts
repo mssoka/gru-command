@@ -3,6 +3,7 @@ import type { LogLevel } from '../logger.js';
 import {
   GITLAB_MR_OBSERVED_EVENT,
   GITLAB_MR_READ_FAILED_EVENT,
+  readGitLabConflictEvidence,
   readGitLabMrObservation,
 } from '../review-inputs/ci-evidence.js';
 import { applyMergedLane, type MergeMapOutcome } from './github-poll.js';
@@ -186,6 +187,7 @@ function observationTuple(observation: {
   readonly sourceBranch: string | null;
   readonly sourceProjectId: number | null;
   readonly targetProjectId: number | null;
+  readonly exactConflictEvidence: string;
 }): readonly unknown[] {
   return [
     normalizedHost(observation.host),
@@ -202,6 +204,7 @@ function observationTuple(observation: {
     observation.sourceBranch,
     observation.sourceProjectId,
     observation.targetProjectId,
+    observation.exactConflictEvidence,
   ];
 }
 
@@ -224,6 +227,7 @@ function recordedTuple(event: EventRecord): readonly unknown[] | null {
     sourceBranch: observation.sourceBranch,
     sourceProjectId: observation.sourceProjectId,
     targetProjectId: observation.targetProjectId,
+    exactConflictEvidence: JSON.stringify(readGitLabConflictEvidence(event.payload)),
   });
 }
 
@@ -244,6 +248,7 @@ function readTuple(observed: GitLabMrObservedFacts): readonly unknown[] {
     sourceBranch: observed.source_branch,
     sourceProjectId: observed.source_project_id,
     targetProjectId: observed.target_project_id,
+    exactConflictEvidence: JSON.stringify(readGitLabConflictEvidence(observed)),
   });
 }
 
@@ -302,10 +307,6 @@ export class GitLabSignalPoll {
         });
         break;
       }
-      const newest = this.newestGitLabEvent(lane.jobId);
-      const previousObservation = newest !== null && newest.kind === GITLAB_MR_OBSERVED_EVENT ? newest : null;
-      const previousTuple = previousObservation === null ? null : recordedTuple(previousObservation);
-      const recordedAt = previousObservation === null ? null : Date.parse(previousObservation.ts);
       // Held in an object: the gates are consulted inside the reader, and the
       // poll reads the failure back for its rate-limit backoff and the facts
       // back for the merge decision (recorded or not).
@@ -323,6 +324,13 @@ export class GitLabSignalPoll {
         origin: () => lane.origin,
         recordObservation: (facts) => {
           read.facts = facts;
+          // Another poll or a review read can append while the provider is
+          // awaited. Compare against the latest completed event, not the
+          // snapshot from before that await.
+          const newest = this.newestGitLabEvent(lane.jobId);
+          const previousObservation = newest !== null && newest.kind === GITLAB_MR_OBSERVED_EVENT ? newest : null;
+          const previousTuple = previousObservation === null ? null : recordedTuple(previousObservation);
+          const recordedAt = previousObservation === null ? null : Date.parse(previousObservation.ts);
           // A live success supersedes a recorded failure: otherwise one
           // transient error would keep the board's row withheld until the
           // observation aged out.
@@ -335,7 +343,7 @@ export class GitLabSignalPoll {
         },
         recordFailure: (candidate) => {
           read.failure = candidate;
-          return recordedErrorKind(newest) !== candidate.error_kind;
+          return recordedErrorKind(this.newestGitLabEvent(lane.jobId)) !== candidate.error_kind;
         },
         log: this.log,
       });

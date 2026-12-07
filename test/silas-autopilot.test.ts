@@ -965,6 +965,30 @@ describe('pr-conflict-rebase (rule hit and rule miss)', () => {
     expect(abandoned.decisions).toBe(0);
     expect(abandoned.refusals).toBe(1);
     expect(fourth.calls).toEqual([]);
+
+    // GitLab's same-SHA abandonment belongs to an exact MR and episode.
+    // A foreign or legacy ambiguous request cannot suppress this episode;
+    // an abandonment bound to it remains an unknown-outcome stop.
+    const mr = 'https://gitlab.example.test/acme/widget/-/merge_requests/7';
+    const row = conflictRow({ prUrl: mr, gitlabEpisodeStartSeq: 123 });
+    ledger.state.failedDirectives = [
+      { jobId: 'job-conflict', requestId: 'foreign-abandon', abandonedAt: '2026-10-24T00:00:00.000Z',
+        payload: JSON.stringify({ blocker_fingerprint: fingerprint, gitlab_conflict: { prUrl: mr.replace('/7', '/8'), episodeStartSeq: 120 } }) },
+      { jobId: 'job-conflict', requestId: 'legacy-abandon', abandonedAt: '2026-10-24T00:00:00.000Z',
+        payload: JSON.stringify({ blocker_fingerprint: fingerprint }) },
+      { jobId: 'job-conflict', requestId: 'old-episode-abandon', abandonedAt: '2026-10-24T00:00:00.000Z',
+        payload: JSON.stringify({ blocker_fingerprint: fingerprint, gitlab_conflict: { prUrl: mr, episodeStartSeq: 121 } }) },
+    ];
+    const foreign = fakeOps();
+    const eligible = await runSilasAutopilot({ digest: digest({ conflictingPrs: [row] }),
+      config: enabled({ 'pr-conflict-rebase': 'enforce' }), ledger: ledger.port, ops: foreign.ops });
+    expect(eligible.decisions).toBe(1); expect(foreign.calls).toHaveLength(1);
+    ledger.state.failedDirectives.push({ jobId: 'job-conflict', requestId: 'same-episode-abandon', abandonedAt: '2026-10-24T00:00:00.000Z',
+      payload: JSON.stringify({ blocker_fingerprint: fingerprint, gitlab_conflict: { prUrl: mr, episodeStartSeq: 123 } }) });
+    const matched = fakeOps();
+    const refused = await runSilasAutopilot({ digest: digest({ conflictingPrs: [row] }),
+      config: enabled({ 'pr-conflict-rebase': 'enforce' }), ledger: ledger.port, ops: matched.ops });
+    expect(refused.refusals).toBe(1); expect(matched.calls).toEqual([]);
   });
 });
 
