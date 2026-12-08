@@ -702,7 +702,6 @@ describe('authenticated held correction supersession and protected admission', (
     const h = boot();
     const { repo, review, ready } = await armEnforcedReview(h);
     ready();
-    let api: Awaited<ReturnType<typeof serve>>;
     let interleaved = 0;
     const pipeline = pipelineOn(h, {
       briefingReview: review,
@@ -734,7 +733,7 @@ describe('authenticated held correction supersession and protected admission', (
     });
     attachAndSupersede(pipeline, repo.path, 'protected-race');
     await pipeline.whenIdle();
-    api = await serve(h, pipeline, review);
+    const api = await serve(h, pipeline, review);
     pipeline.clearHold('protected-race', 'test release', { by: 'hold-owner' });
     await vi.waitFor(() => expect(h.ledger.latestJobEvent('protected-race', 'job.delivered')).not.toBeNull());
     await pipeline.whenIdle();
@@ -835,7 +834,6 @@ describe('authenticated held correction supersession and protected admission', (
     const h = boot();
     const { repo, review, ready } = await armEnforcedReview(h);
     ready();
-    let api: Awaited<ReturnType<typeof serve>>;
     const pipeline = pipelineOn(h, { briefingReview: review, dispatch: {
       async dispatch(input) {
         const direct = await api('POST', '/api/dispatch', {
@@ -849,7 +847,7 @@ describe('authenticated held correction supersession and protected admission', (
     pipeline.enqueue({ id: 'ordinary-race', repoPath: repo.path, title: 'Refunds', briefing: BRIEFING, holdReason: 'held' });
     pipeline.attachCorrection('ordinary-race', HELD_A);
     await pipeline.whenIdle();
-    api = await serve(h, pipeline, review);
+    const api = await serve(h, pipeline, review);
     pipeline.clearHold('ordinary-race', 'test release');
     await vi.waitFor(() => expect(h.ledger.getPipelineEntry('ordinary-race')!.state).toBe('admitted'));
     await pipeline.whenIdle();

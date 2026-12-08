@@ -326,8 +326,9 @@ export class PipelineService {
       const current = this.opts.ledger.getPipelineEntry(entry.id);
       if (current === null || current.state !== 'admitting' || this.inFlightAdmissions.has(current.id)) continue;
       examined += 1;
-      if (this.reconcileClaim(current) === 'adopted') adopted += 1;
-      else requeued += 1;
+      const outcome = this.reconcileClaim(current);
+      if (outcome === 'adopted') adopted += 1;
+      else if (outcome === 'requeued') requeued += 1;
     }
     this.schedule();
     return { examined, adopted, requeued };
