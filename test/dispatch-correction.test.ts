@@ -803,6 +803,28 @@ describe('authenticated held correction supersession and protected admission', (
     assertDeliveredB(h, 'protected-crash');
   });
 
+  it('preserves interrupted-startup recovery for a proven B job with no worker', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    vi.spyOn(h.worktrees, 'createJobWorktree').mockRejectedValueOnce(new Error('fixture worktree unavailable'));
+    const pipeline = pipelineOn(h, { briefingReview: review });
+    attachAndSupersede(pipeline, repo.path, 'protected-no-worker');
+    pipeline.clearHold('protected-no-worker', 'test release');
+    await vi.waitFor(() => expect(h.ledger.getPipelineEntry('protected-no-worker')!.state).toBe('admitted'));
+    await pipeline.whenIdle();
+    expect(h.ledger.getJobWithBriefing('protected-no-worker')).toMatchObject({
+      status: 'blocked', briefing: BRIEFING, repo: basename(repo.path),
+    });
+    expect(h.ledger.jobHasWorkerStart('protected-no-worker')).toBe(false);
+    expect(h.ledger.listJobAmendments('protected-no-worker')).toMatchObject([
+      { version: 1, body: HELD_B.body, supersedes: HELD_B.supersedes, approval: HELD_B.approval },
+    ]);
+    expect(h.ledger.dispatchCarriedAmendmentIds('protected-no-worker').size).toBe(1);
+    expect(h.prompts).toEqual([]);
+    expect(h.ledger.latestJobEvent('protected-no-worker', 'job.delivered')).toBeNull();
+  });
+
   it('refuses adoption without the protected proof and never repairs an already-sent prompt', async () => {
     const h = boot();
     const { repo, review, ready } = await armEnforcedReview(h);

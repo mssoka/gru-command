@@ -952,6 +952,10 @@ describe('held pipeline correction supersession — durable ledger', () => {
       const reheld = entryOf(ledger, 'frozen');
       expect(reheld.holdReason).toBe(held.holdReason);
       expect(reheld.updatedAt).toBe(held.updatedAt);
+      const frozenHold = ledger.listEventsAfter(0, { kinds: ['pipeline.held'] }).find(
+        (event) => (event.payload as Record<string, unknown>)['entry_id'] === 'frozen',
+      );
+      expect(frozenHold).toMatchObject({ ts: held.updatedAt, payload: { reason: 'same reason', by: 'holder' } });
       expect(reheld.holdWitness).not.toBe(held.holdWitness);
       const before = snapshot(ledger, 'frozen');
       expect(() => supersede(ledger, 'frozen', held)).toThrow(/stale/u);
@@ -1001,6 +1005,8 @@ describe('held pipeline correction supersession — durable ledger', () => {
     ledger.setJobStatus('working-collision', 'working');
     ledger.releasePipelineClaim({ id: 'working-collision', reason: 'pre-existing job', outcome: 'reconciled' });
     ledger.holdPipelineEntry({ id: 'working-collision', reason: 'held', by: 'holder' });
+    expect(entryOf(ledger, 'working-collision')).toMatchObject({ state: 'waiting', jobId: null, holdReason: 'held' });
+    expect(ledger.getJob('working-collision')?.status).toBe('working');
     for (const id of ['cancelled', 'failed', 'admitted', 'working-collision']) {
       const before = snapshot(ledger, id);
       const witnesses = id === 'working-collision' ? entryOf(ledger, id) : witnessed.get(id)!;
