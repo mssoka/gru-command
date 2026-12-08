@@ -35,6 +35,7 @@ read is `404 not_found` (both below).
 | `POST /api/pipeline/entries/<id>/clear-hold` | releases a hold |
 | `POST /api/pipeline/entries/<id>/cancel` | cancels an entry that is not admitted |
 | `POST /api/pipeline/entries/<id>/correction` | attaches the one correction the entry's dispatch will carry |
+| `POST /api/pipeline/entries/<id>/correction/supersede` | explicitly replaces that correction once on an exactly witnessed held entry |
 
 ### Enqueue
 
@@ -85,13 +86,15 @@ it returns the acceptance receipt with `duplicate: true` and creates nothing.
 - the prerequisites would form a dependency cycle.
 
 An entry that lists itself as a prerequisite is a `400`. While an entry exists,
-its `id` is reserved against a direct `POST /api/dispatch` — except while the
-entry is `admitting`, when the reservation stands aside and any caller may take
-the id. A direct dispatch that takes it makes the pipeline's own creation fail;
-the pipeline counts that attempt, unless the direct job carries the entry's
-exact briefing and repo, in which case it adopts the job. That job holds only
-what the direct dispatch sent: the entry's [correction](#correction) is not added
-to it.
+its `id` is reserved against a direct `POST /api/dispatch` — except while an
+entry **never superseded** is `admitting`, when the reservation stands aside
+and any caller may take the id. A direct dispatch that takes it makes the
+pipeline's own creation fail; the pipeline counts that attempt, unless the
+direct job carries the entry's exact briefing and repo, in which case it adopts
+the job. That job holds only what the direct dispatch sent: the entry's
+[correction](#correction) is not added to it. For an entry whose correction has
+been guardedly superseded, this exception does not apply: creation requires its
+own protected admission claim and the exact effective correction (below).
 
 ### Reading
 
@@ -123,11 +126,12 @@ otherwise:
 ```json
 { "entry": { "id": "…", "repoPath": "…", "repo": "…", "title": "…",
              "briefing": "…", "briefingHash": "…", "priority": 5, "enqueueSeq": 12,
-             "state": "waiting", "holdReason": "waiting for the release", "prerequisites": [],
+             "state": "waiting", "holdReason": "waiting for the release", "holdWitness": "…", "prerequisites": [],
              "exclusiveScopes": [], "requestId": "…", "payloadHash": "…",
              "jobId": null, "claim": null, "failureReason": null, "failureCount": 0,
-             "correction": null, "reconcileNote": null, "queuedAt": "…", "claimedAt": null,
+             "correction": null, "correctionVersion": null, "reconcileNote": null, "queuedAt": "…", "claimedAt": null,
              "admittedAt": null, "updatedAt": "…" },
+  "correction_history": [],
   "live_state": "waiting", "live_reason": "owner hold: waiting for the release" }
 ```
 
@@ -196,6 +200,59 @@ and the amendment in one transaction (amendment #1, the same row and contract
 hash chain an amendment request writes; its `job.amendment-accepted` event
 carries `carried_by_dispatch: true`). The minion's first prompt carries the
 effective contract at that revision, and the dispatch delivery records it.
+
+#### Guarded replacement on a held entry
+
+An authenticated operator may explicitly replace the attached correction **once**
+while the same entry is held and unadmitted. First `GET /api/pipeline/entries/<id>`:
+copy `entry.correctionVersion` and `entry.holdWitness` from that read. The former
+binds the entire canonical correction, including its ordered `supersedes` anchors
+and approval, not only its body hash. The latter identifies this exact hold
+incarnation, even if a hold is later released and re-established with the same
+reason and actor. Enqueue-held entries and held entries upgraded from an older
+ledger also receive a witness. Neither witness is a hold release or approval.
+
+`POST /api/pipeline/entries/<id>/correction/supersede`, with the same bearer
+authentication as the other pipeline routes:
+
+```json
+{ "expected_correction_version": "<entry.correctionVersion>",
+  "expected_hold_witness": "<entry.holdWitness>",
+  "correction": { "body": "<complete approved replacement>",
+                  "supersedes": ["original:<anchor>"],
+                  "approval": { "by": "<approver>", "reference": "<approval reference>" } },
+  "by": "<operator>" }
+```
+
+The replacement is the complete approved B: restate every still-operative
+instruction from A in B. The service does **not** merge or infer instructions.
+It validates B against the immutable original briefing using the same validator
+as the initial attach. A successful `200` leaves the original entry, briefing,
+review identity, queue position and hold unchanged; it records the operator,
+approval, hold witness and predecessor link and makes B the only effective
+correction. The authenticated detailed read's `correction_history` contains
+both canonical versions, anchors and approvals, with `predecessorVersion` on B;
+the compact list remains body-free. Before a replacement the history array is
+empty and the current correction is in `entry.correction`.
+
+A stale correction or hold witness, an unheld, claimed or terminal entry, an
+existing same-ID job in any status, an identical replacement, or a second
+replacement is refused with `409 pipeline_supersession_conflict`; nothing is
+written. An exact retry of an accepted transition may likewise be refused as
+stale, without writing another transition. Malformed fields, missing operator or
+approval and invalid correction content are `400 correction_invalid`; an unknown
+entry is `404`. The original attach endpoint retains its idempotency and conflict
+rules. Neither route clears the hold, schedules admission, creates a worker or
+records a review decision. A separate ordinary hold release and the existing
+briefing-review gate are still required.
+
+After a replacement, the same-ID job creation transaction requires the pipeline's
+own live protected claim, the original exact repository path and briefing, and
+the exact effective B. A competing direct dispatch cannot use the `admitting`
+window to create or prompt a job. Crash adoption verifies that protected claim's
+durable job/amendment proof as well as repository and briefing; an unproven job
+is not adopted or prompted again. This protection does not alter the documented
+direct-dispatch/adoption exception for entries never superseded.
 
 ## States
 
@@ -325,12 +382,13 @@ then marks the entry `admitted`. A failed dispatch never duplicates work:
   [LEDGER.md](./LEDGER.md), "Interrupted initial dispatch"): it shares the
   pipeline note's `no worker ever started` obligation wording and posts its
   own `action-required` card, and it declines while an entry is `admitting`;
-- a claim left over from a crash is reconciled at boot: a committed job
-  carrying this entry's exact briefing and repository is adopted (one this
-  pipeline dispatched already holds the entry's correction, because the job and
-  that amendment are committed together); any other
-  committed job leaves the entry waiting (and the later attempt follows the
-  normal failure ladder);
+- a claim left over from a crash is reconciled at boot: for an entry never
+  superseded, a committed job carrying its exact briefing and repository is
+  adopted; any other committed job leaves the entry waiting (and the later
+  attempt follows the normal failure ladder). A superseded entry additionally
+  requires the protected claim and committed first-amendment proof; an unproven
+  same-ID job keeps the claim as recovery debt, never an adoption or a second
+  prompt;
 
 ## The briefing-review gate runs on admission
 
@@ -374,8 +432,10 @@ worker's first turn ran without it.
 ## Immutability and correction
 
 An entry's briefing, title, repository, priority, prerequisites and scopes are
-fixed at enqueue; no route edits them. Only its hold can change, through `hold`
-and `clear-hold`, and one [correction](#correction) can be attached to it, once.
+fixed at enqueue; no route edits them. Its hold can change through `hold`
+and `clear-hold`, and one [correction](#correction) can be attached. The explicit
+held replacement above can supersede that correction once without editing the
+briefing or releasing the hold.
 To change an entry before it
 is admitted, cancel it and enqueue the corrected briefing under a **new** `id` (a cancelled
 entry's id stays reserved), with a new `request_id` too if you set one: a new
@@ -394,7 +454,9 @@ correction is an ordinary dispatch amendment
 Every change appends an event: `pipeline.enqueued`, `pipeline.held`,
 `pipeline.hold-cleared`, `pipeline.cancelled`, `pipeline.correction-attached`
 (the correction's body sha256 and byte length, its `supersedes` and approval,
-and `by`; never the body), `pipeline.state` (a `waiting` and
+and `by`; never the body), `pipeline.correction-superseded` (the witnessed
+predecessor and replacement identities, hold witness, approval and operator;
+never the bodies), `pipeline.state` (a `waiting` and
 `ready` flip), `pipeline.claimed`, `pipeline.admitted`, `pipeline.requeued`,
 `pipeline.reconciled`, `pipeline.deferred`, `pipeline.deferred-refreshed`,
 `pipeline.deferred-cleared` and `pipeline.failed`.

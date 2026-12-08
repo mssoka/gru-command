@@ -1,13 +1,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi, PipelineConflictError } from '../src/ledger/api.js';
 import { LedgerDb, MIGRATIONS } from '../src/ledger/db.js';
 import {
   evaluatePipelineEntry,
   pipelineBlockingReason,
+  pipelineCorrectionVersion,
   type PipelineCapacityView,
   type PipelineEntryRecord,
 } from '../src/ledger/pipeline.js';
@@ -795,6 +796,222 @@ describe('pipeline id reservation and adoption identity (Perkins r3)', () => {
       prerequisites: [{ id: 'future.entry-1', milestone: 'done' }],
     });
     expect(entry.record.prerequisites).toEqual([{ id: 'future.entry-1', milestone: 'done' }]);
+    db.close();
+  });
+});
+
+const SUPERSESSION_BRIEF = 'Goal: process refunds.\nRequirement: always return an empty list for empty history.';
+const VERSION_A = {
+  body: 'Return an empty list for empty history. Obsolete A-only marker: kiwi-legacy.',
+  supersedes: ['original:Requirement'],
+  approval: { by: 'owner-a', reference: 'approval A' },
+};
+const VERSION_B = {
+  body: 'Return an empty list for empty history. Also cap results at fifty.',
+  supersedes: ['original:Goal'],
+  approval: { by: 'owner-b', reference: 'approval B' },
+};
+
+function supersede(ledger: LedgerApi, id: string, witnesses: PipelineEntryRecord, correction = VERSION_B) {
+  return ledger.supersedePipelineCorrection({
+    id, correction, by: 'operator', expectedCorrectionVersion: witnesses.correctionVersion!,
+    expectedHoldWitness: witnesses.holdWitness!,
+  });
+}
+
+function snapshot(ledger: LedgerApi, id: string) {
+  return {
+    entry: ledger.getPipelineEntry(id),
+    history: ledger.pipelineCorrectionHistory(id),
+    events: ledger.listEventsAfter(0),
+    jobs: ledger.listJobs(),
+  };
+}
+
+describe('held pipeline correction supersession — durable ledger', () => {
+  it('held supersession preserves correction history and hold after a baseline-schema upgrade', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-upgrade-'));
+    cleanupDirs.push(dir);
+    // Real pre-feature schema, with the entry and correction already written.
+    const baseline = new LedgerDb(dir, { migrations: MIGRATIONS.filter((migration) => migration.id <= 43) });
+    const old = new LedgerApi(baseline.handle);
+    enqueue(old, 'older', { priority: 1, holdReason: 'other' });
+    const original = enqueue(old, 'held-upgrade', {
+      requestId: 'request-upgrade', priority: 4, briefing: SUPERSESSION_BRIEF,
+      prerequisites: [{ id: 'older', milestone: 'done' }], exclusiveScopes: ['refunds'],
+      holdReason: 'same owner reason', by: 'hold-owner',
+    });
+    old.attachPipelineCorrection({ id: 'held-upgrade', correction: VERSION_A, by: 'attacher' });
+    enqueue(old, 'later', { holdReason: 'other' });
+    const originalCorrection = old.getPipelineEntry('held-upgrade')!.correction;
+    const beforeOrder = old.listPipelineEntries().map((entry) => entry.id);
+    const holdEvent = old.listEventsAfter(0, { kinds: ['pipeline.enqueued'] }).find(
+      (event) => (event.payload as Record<string, unknown>)['entry_id'] === 'held-upgrade',
+    );
+    expect(holdEvent!.payload).toMatchObject({ by: 'hold-owner', hold: true });
+    baseline.close();
+
+    const upgraded = new LedgerDb(dir);
+    const ledger = new LedgerApi(upgraded.handle);
+    const witnessed = ledger.getPipelineEntry('held-upgrade')!;
+    expect(witnessed.holdWitness).toEqual(expect.any(String));
+    expect(witnessed.correctionVersion).toBe(pipelineCorrectionVersion(VERSION_A));
+    const result = supersede(ledger, 'held-upgrade', witnessed);
+    expect(result).toMatchObject({
+      id: original.id, requestId: original.requestId, payloadHash: original.payloadHash,
+      briefing: SUPERSESSION_BRIEF, briefingHash: original.briefingHash, repoPath: original.repoPath,
+      priority: original.priority, enqueueSeq: original.enqueueSeq, prerequisites: original.prerequisites,
+      exclusiveScopes: original.exclusiveScopes, state: 'waiting', holdReason: 'same owner reason',
+      holdWitness: witnessed.holdWitness, jobId: null, claim: null,
+      correction: VERSION_B, correctionVersion: pipelineCorrectionVersion(VERSION_B),
+    });
+    expect(ledger.pipelineCorrectionHistory('held-upgrade')).toEqual([
+      { version: witnessed.correctionVersion, predecessorVersion: null, correction: originalCorrection, by: 'attacher' },
+      { version: result.correctionVersion, predecessorVersion: witnessed.correctionVersion, correction: result.correction, by: 'operator' },
+    ]);
+    expect(ledger.listPipelineEntries().map((entry) => entry.id)).toEqual(beforeOrder);
+    expect(ledger.listEventsAfter(0, { kinds: ['pipeline.held', 'pipeline.hold-cleared', 'pipeline.claimed', 'pipeline.admitted'] })).toEqual([]);
+    expect(ledger.listEventsAfter(0, { kinds: ['pipeline.correction-superseded'] })).toHaveLength(1);
+    expect(ledger.getJob('held-upgrade')).toBeNull();
+    const after = snapshot(ledger, 'held-upgrade');
+    // Exact retry is permitted to refuse as stale; it may not write again.
+    expect(() => supersede(ledger, 'held-upgrade', witnessed)).toThrow(/stale/u);
+    expect(snapshot(ledger, 'held-upgrade')).toEqual(after);
+    // Nor may a later distinct operation cycle B back to A.
+    expect(() => supersede(ledger, 'held-upgrade', result, VERSION_A)).toThrow(/already been superseded/u);
+    expect(snapshot(ledger, 'held-upgrade')).toEqual(after);
+    upgraded.close();
+
+    const reopened = new LedgerDb(dir);
+    const readback = new LedgerApi(reopened.handle);
+    expect(readback.getPipelineEntry('held-upgrade')).toEqual(result);
+    expect(readback.pipelineCorrectionHistory('held-upgrade')).toEqual(after.history);
+    expect(readback.pipelineCorrectionHistory('held-upgrade')[0]!.correction.body).toBe(VERSION_A.body);
+    expect(readback.pipelineCorrectionHistory('held-upgrade')[1]!.correction.body).toBe(VERSION_B.body);
+    expect(readback.listPipelineEntries().map((entry) => entry.id)).toEqual(beforeOrder);
+    reopened.close();
+  });
+
+  it('rolls history, effective correction and audit back together on a mid-transition failure', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-pipeline-rollback-'));
+    cleanupDirs.push(dir);
+    const db = new LedgerDb(dir);
+    const ledger = new LedgerApi(db.handle);
+    enqueue(ledger, 'rollback', { briefing: SUPERSESSION_BRIEF, holdReason: 'unchanged', by: 'holder' });
+    ledger.attachPipelineCorrection({ id: 'rollback', correction: VERSION_A, by: 'attacher' });
+    const before = snapshot(ledger, 'rollback');
+    // This fires after the history INSERT and effective-column UPDATE.
+    db.handle.exec(`CREATE TRIGGER inject_supersession_failure BEFORE INSERT ON events
+      WHEN NEW.kind = 'pipeline.correction-superseded'
+      BEGIN SELECT RAISE(ABORT, 'injected transition failure'); END`);
+    expect(() => supersede(ledger, 'rollback', before.entry!)).toThrow(/injected transition failure/u);
+    expect(snapshot(ledger, 'rollback')).toEqual(before);
+    db.close();
+    const reopened = new LedgerDb(dir);
+    const readback = new LedgerApi(reopened.handle);
+    expect(snapshot(readback, 'rollback')).toEqual(before);
+    expect(readback.pipelineCorrectionHistory('rollback')).toEqual([]);
+    reopened.close();
+  });
+
+  it('supersession refuses stale witnesses and an admission claim without writing', () => {
+    const { db, ledger } = boot();
+    enqueue(ledger, 'stale', { briefing: SUPERSESSION_BRIEF, holdReason: 'same reason', by: 'holder' });
+    ledger.attachPipelineCorrection({ id: 'stale', correction: VERSION_A });
+    const first = entryOf(ledger, 'stale');
+    // Obtain two real witnesses from canonical attached versions whose body
+    // is byte-identical: one changes only approval, the other only anchors.
+    for (const id of ['approval-source', 'anchor-source']) {
+      enqueue(ledger, id, { briefing: SUPERSESSION_BRIEF, holdReason: 'fixture hold' });
+    }
+    const approvalVariant = { ...VERSION_A, approval: { ...VERSION_A.approval, reference: 'other approval' } };
+    const anchorVariant = { ...VERSION_A, supersedes: ['original:Goal'] };
+    const approvalEntry = ledger.attachPipelineCorrection({ id: 'approval-source', correction: approvalVariant });
+    const anchorEntry = ledger.attachPipelineCorrection({ id: 'anchor-source', correction: anchorVariant });
+    expect(approvalEntry.correction!.body).toBe(first.correction!.body);
+    expect(anchorEntry.correction!.body).toBe(first.correction!.body);
+    const approvalOnly = approvalEntry.correctionVersion!;
+    const anchorOnly = anchorEntry.correctionVersion!;
+    expect(approvalOnly).not.toBe(first.correctionVersion);
+    expect(anchorOnly).not.toBe(first.correctionVersion);
+    for (const version of [approvalOnly, anchorOnly]) {
+      const before = snapshot(ledger, 'stale');
+      expect(() => ledger.supersedePipelineCorrection({
+        id: 'stale', correction: VERSION_B, by: 'operator', expectedCorrectionVersion: version,
+        expectedHoldWitness: first.holdWitness!,
+      })).toThrow(/stale/u);
+      expect(snapshot(ledger, 'stale')).toEqual(before);
+    }
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-08T00:00:00.000Z'));
+      enqueue(ledger, 'frozen', { briefing: SUPERSESSION_BRIEF, holdReason: 'same reason', by: 'holder' });
+      const held = ledger.attachPipelineCorrection({ id: 'frozen', correction: VERSION_A });
+      ledger.clearPipelineHold({ id: 'frozen', by: 'holder' });
+      ledger.holdPipelineEntry({ id: 'frozen', reason: 'same reason', by: 'holder' });
+      const reheld = entryOf(ledger, 'frozen');
+      expect(reheld.holdReason).toBe(held.holdReason);
+      expect(reheld.updatedAt).toBe(held.updatedAt);
+      expect(reheld.holdWitness).not.toBe(held.holdWitness);
+      const before = snapshot(ledger, 'frozen');
+      expect(() => supersede(ledger, 'frozen', held)).toThrow(/stale/u);
+      expect(snapshot(ledger, 'frozen')).toEqual(before);
+      expect(supersede(ledger, 'frozen', reheld).correction).toMatchObject(VERSION_B);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    enqueue(ledger, 'unheld', { briefing: SUPERSESSION_BRIEF });
+    ledger.attachPipelineCorrection({ id: 'unheld', correction: VERSION_A });
+    const waiting = entryOf(ledger, 'unheld');
+    expect(ledger.pipelineBoardView({ capacity: 1, occupied: 1, queued: 0, available: 0 }).entries.find((e) => e.id === 'unheld')?.reason)
+      .toContain('worker slot');
+    const unheldBefore = snapshot(ledger, 'unheld');
+    expect(() => supersede(ledger, 'unheld', { ...waiting, holdWitness: 'not-a-hold' })).toThrow(/explicitly held/u);
+    expect(snapshot(ledger, 'unheld')).toEqual(unheldBefore);
+
+    enqueue(ledger, 'claimed', { briefing: SUPERSESSION_BRIEF, holdReason: 'held' });
+    ledger.attachPipelineCorrection({ id: 'claimed', correction: VERSION_A });
+    const oldWitness = entryOf(ledger, 'claimed');
+    ledger.clearPipelineHold({ id: 'claimed' });
+    expect(ledger.claimPipelineEntry({ id: 'claimed', holder: 'winner' })?.state).toBe('admitting');
+    const claimedBefore = snapshot(ledger, 'claimed');
+    expect(() => supersede(ledger, 'claimed', oldWitness)).toThrow(/unclaimed/u);
+    expect(snapshot(ledger, 'claimed')).toEqual(claimedBefore);
+    db.close();
+  });
+
+  it('refuses terminal entries, a same-id working job, and invalid replacements with no partial changes', () => {
+    const { db, ledger } = boot();
+    for (const id of ['cancelled', 'failed', 'admitted', 'working-collision', 'invalid']) {
+      enqueue(ledger, id, { briefing: SUPERSESSION_BRIEF, holdReason: 'held', by: 'holder' });
+      ledger.attachPipelineCorrection({ id, correction: VERSION_A });
+    }
+    const witnessed = new Map(['cancelled', 'failed', 'admitted', 'working-collision', 'invalid'].map((id) => [id, entryOf(ledger, id)]));
+    ledger.cancelPipelineEntry({ id: 'cancelled', reason: 'withdrawn' });
+    for (const id of ['failed', 'admitted', 'working-collision']) {
+      ledger.clearPipelineHold({ id });
+      ledger.claimPipelineEntry({ id, holder: 'test' });
+    }
+    ledger.releasePipelineClaim({ id: 'failed', reason: 'failed', outcome: 'failed' });
+    for (const id of ['admitted', 'working-collision']) {
+      ledger.addJob({ id, repo: 'demo', title: `Entry ${id}`, briefing: SUPERSESSION_BRIEF });
+    }
+    ledger.markPipelineAdmitted({ id: 'admitted', jobId: 'admitted' });
+    ledger.setJobStatus('working-collision', 'working');
+    ledger.releasePipelineClaim({ id: 'working-collision', reason: 'pre-existing job', outcome: 'reconciled' });
+    ledger.holdPipelineEntry({ id: 'working-collision', reason: 'held', by: 'holder' });
+    for (const id of ['cancelled', 'failed', 'admitted', 'working-collision']) {
+      const before = snapshot(ledger, id);
+      const witnesses = id === 'working-collision' ? entryOf(ledger, id) : witnessed.get(id)!;
+      expect(() => supersede(ledger, id, witnesses), id).toThrow(/explicitly held/u);
+      expect(snapshot(ledger, id), id).toEqual(before);
+    }
+    const before = snapshot(ledger, 'invalid');
+    expect(() => supersede(ledger, 'invalid', witnessed.get('invalid')!, {
+      ...VERSION_B, supersedes: ['original:missing anchor'],
+    })).toThrow(/does not occur in the original briefing/u);
+    expect(snapshot(ledger, 'invalid')).toEqual(before);
     db.close();
   });
 });
