@@ -74,9 +74,10 @@ review request ids (#678) names reviews already on the record: read each
 back at `GET /api/dispatch/jobs/<review job>/review-request`. A queued or
 admitted one starts or runs as slots free — never commission it again. A
 `stopped` one (blocked, parked, or interrupted by a restart) is resumed or
-binned by you, never duplicated alongside it. Only a `failed` one (binned,
-or finished without a delivery that counts) is replaced, with a new
-request and job id. Mark non-PR dispatches
+binned by you, unless the owner holds it, and never duplicated alongside
+it. A `failed` one (binned, or finished without a delivery that counts) is
+replaced only by the lane that commissioned it, on its next turn: never
+commission it yourself. Mark non-PR dispatches
 by kind: reviewer jobs carry `"deliverable": "review"`, artifact-only and
 investigation lanes carry `"deliverable": "artifact"` / `"investigation"`;
 implementation lanes omit the field (PR-owing) — an unmarked non-PR

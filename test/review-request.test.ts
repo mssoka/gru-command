@@ -18,6 +18,8 @@ import type { WorkerPoolOccupancy } from '../src/dispatch/review-request.js';
 import type { DiskFloorGate } from '../src/maintenance/disk.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { PacingGate } from '../src/runtime/pacing.js';
+import { RuntimeRegistry } from '../src/runtime/registry.js';
+import type { SessionStore } from '../src/sessions/store.js';
 import type { LogLevel } from '../src/logger.js';
 import type { AgentCapabilities, AgentHandle, SpawnOptions } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
@@ -302,7 +304,8 @@ describe('asynchronous review requests (#678)', () => {
     expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-gates'))).status).toBe(202);
     const atFloor = await waitForState(h, 'rv-gates', 'queued');
     expect(atFloor).toMatchObject({ stage: 'disk-floor', queue: { gate: 'disk-floor', reason: 'disk floor: 4 GB free, 10 GB needed' } });
-    // A new reason at the same gate keeps the time the wait began.
+    // A new reason at the same gate, a moment later, keeps the time the wait began.
+    await new Promise((resolve) => setTimeout(resolve, 15));
     floorQueued?.({ reason: 'disk floor: 6 GB free, 10 GB needed', position: 1 });
     const stillAtFloor = (await call(h.port, 'GET', '/api/dispatch/jobs/rv-gates/review-request')).json;
     expect(stillAtFloor).toMatchObject({ queue: { gate: 'disk-floor', reason: 'disk floor: 6 GB free, 10 GB needed' } });
@@ -344,11 +347,14 @@ describe('asynchronous review requests (#678)', () => {
       readback: '/api/dispatch/jobs/rv-intent/review-request', state: 'queued',
     });
     expect(String(changed.json['detail'])).toContain('This review exists: read it back');
+    // A retry whose ids changed is pointed at the review that exists too.
     const otherRequest = await call(h.port, 'POST', '/api/dispatch', { ...body, request_id: 'another-request' });
     expect(otherRequest.status).toBe(409);
+    expect(otherRequest.json).toMatchObject({ readback: '/api/dispatch/jobs/rv-intent/review-request', state: 'queued' });
     expect(String(otherRequest.json['detail'])).toContain('was created by request "rv-intent-request"');
     const reusedId = await call(h.port, 'POST', '/api/dispatch', { ...body, job_id: 'rv-intent-2' });
     expect(reusedId.status).toBe(409);
+    expect(reusedId.json).toMatchObject({ readback: '/api/dispatch/jobs/rv-intent/review-request', state: 'queued' });
     expect(String(reusedId.json['detail'])).toContain('already names job "rv-intent"');
     // A job that exists without any request.
     const plainJob = await call(h.port, 'POST', '/api/dispatch', { ...body, job_id: 'parent', request_id: 'parent-request' });
@@ -465,10 +471,17 @@ describe('asynchronous review requests (#678)', () => {
     const stopped = await read('rv-reopened');
     expect(stopped).toMatchObject({ state: 'stopped', counts_as_coverage: false });
     expect(String(stopped['reason'])).toContain('never replace it with a duplicate');
+    // The reason is the newer of the last reviewer error and the last note.
+    h.ledger.appendCustomEvent({ kind: 'job.minion-error', jobId: 'rv-reopened', payload: { agentId: 'agent-x', error: 'synthetic reviewer crash' } });
+    expect(String((await read('rv-reopened'))['reason'])).toContain('the review job is blocked (last reviewer error: synthetic reviewer crash)');
+    h.ledger.noteJob('rv-reopened', 'triaged by operations');
+    expect(String((await read('rv-reopened'))['reason'])).toContain('the review job is blocked (last note: triaged by operations)');
     // A stopped request operations bins: finished without a delivery, so
     // only now does the lane make a new one.
     expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-binned'))).status).toBe(202);
     expect(await waitForState(h, 'rv-binned', 'stopped')).toMatchObject({ job_status: 'blocked' });
+    h.ledger.setJobStatus('rv-binned', 'parked');
+    expect(await read('rv-binned')).toMatchObject({ state: 'stopped', job_status: 'parked', counts_as_coverage: false });
     h.ledger.setJobStatus('rv-binned', 'binned');
     const failed = await read('rv-binned');
     expect(failed).toMatchObject({ state: 'failed', job_status: 'binned', counts_as_coverage: false });
@@ -506,6 +519,49 @@ describe('asynchronous review requests (#678)', () => {
     expect(answer.json).toMatchObject({ job_id: 'rv-sync-fails', state: 'stopped', job_status: 'blocked', readback: '/api/dispatch/jobs/rv-sync-fails/review-request' });
     expect(String(answer.json['reason'])).toContain('synthetic status write failure');
     expect(h.logs.some((line) => line.msg === 'review request failed after acceptance')).toBe(true);
+  });
+
+  it('a failure after the record but before acceptance is answered with the request, never an error', async () => {
+    const h = await boot({
+      serviceLedger: (ledger) => swapping(ledger, {
+        appendCustomEvent: (target) => (input: { readonly kind: string; readonly jobId?: string | null }) => {
+          if (input.kind === 'job.handoff' && input.jobId === 'rv-pre-accept') throw new Error('synthetic handoff write failure');
+          return target.appendCustomEvent(input as Parameters<LedgerApi['appendCustomEvent']>[0]);
+        },
+      }),
+    });
+    await dispatchParent(h);
+    const answer = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-pre-accept'));
+    expect(answer.status).toBe(202);
+    expect(answer.json).toMatchObject({ job_id: 'rv-pre-accept', state: 'stopped', counts_as_coverage: false });
+    expect(String(answer.json['reason'])).toContain('never replace it with a duplicate');
+    // Sent again, it is the same record: no second job, no reviewer.
+    expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-pre-accept')))).toMatchObject({ status: 200, json: { replayed: true, state: 'stopped' } });
+    expect(h.spawnsFor('rv-pre-accept')).toBe(0);
+  });
+
+  it('the worker pool tells a spawn when it holds its slot, and a failing notice hands the slot back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-review-request-pool-'));
+    closers.push(async () => { rmSync(dir, { recursive: true, force: true }); });
+    const config = { ...loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester'), concurrency: { maxWorkers: 1 } };
+    const registry = new RuntimeRegistry({ config, store: {} as SessionStore, canReclaim: () => false });
+    const occupant = await registry.reserveResident();
+    let notices = 0;
+    const spawn = registry.spawn('minion', {
+      residentAdmitted: () => {
+        notices += 1;
+        throw new Error('synthetic notice failure');
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Waiting for the slot: no notice yet.
+    expect(notices).toBe(0);
+    expect(registry.residencySnapshot()).toMatchObject({ capacity: 1, occupied: 1, queued: 1 });
+    occupant();
+    await expect(spawn).rejects.toThrow('synthetic notice failure');
+    expect(notices).toBe(1);
+    // The slot it was granted went back to the pool.
+    expect(registry.residencySnapshot()).toMatchObject({ occupied: 0, queued: 0 });
   });
 
   it('after a restart a request nobody holds reads back stopped, and the boot pass keeps it so', async () => {

@@ -1320,8 +1320,8 @@ dispatched a second time:
 | --- | --- |
 | same `job_id`, `request_id` and body (key order does not matter) | `200`, `replayed: true`, the current readback; no second reviewer |
 | same `job_id` and `request_id`, another body | `409 review_request_conflict`, with `readback` and the current `state`: the review exists, so the caller reads it back instead of making another |
-| same `job_id`, another `request_id` | `409 review_request_conflict` |
-| another `job_id`, a `request_id` that already names a job | `409 review_request_conflict` |
+| same `job_id`, another `request_id` | `409 review_request_conflict`, with that job's `readback` and `state` |
+| another `job_id`, a `request_id` that already names a job | `409 review_request_conflict`, with the named job's `readback` and `state` |
 | an existing job dispatched without a `request_id` | `409 review_request_conflict` |
 
 A conflict writes nothing and carries `retry_authorized: false`. Two calls of
@@ -1337,8 +1337,8 @@ or `404 review_request_not_found` for a job dispatched without a request id):
 | `queued` | waiting at the disk floor, the worker gate or the worker pool, until the pool grants it a slot; `queue` names the gate, the reason, since when it waits there, and the pool (`capacity`, `occupied`, `queued`) |
 | `admitted` | a reviewer started (`admission.agent_id`, from its spawn receipt; null for one a later directive started) and no counted delivery yet |
 | `delivered` | a delivery GC counts (`delivery`): the job is `delivered`, or `done` with its delivery — the same rule the coverage carry (§9) uses |
-| `stopped` | the job is blocked or parked, or neither a dispatch in this service nor a reviewer holds it (a restart interrupted it; the boot pass then blocks it as an interrupted dispatch). It may still be resumed: never replace it with a duplicate — operations resumes or bins it |
-| `failed` | the job finished (binned, done, merged) without a delivery that counts: make a new request with a new job id |
+| `stopped` | the job is blocked or parked, or neither a dispatch in this service nor a reviewer holds it (for example a restart interrupted it; the boot pass then blocks a `working` one as an interrupted dispatch). It may still be resumed: never replace it with a duplicate — operations resumes or bins it, unless the owner holds it |
+| `failed` | the job finished (binned, done, merged) without a delivery that counts: the lane that commissioned it makes a new request with a new job id; operations never does |
 
 For `stopped` and `failed`, `reason` names the job's status and the newer of
 its last note and its last reviewer error, labelled as such. `stage` is the
@@ -1350,9 +1350,14 @@ lens only while `GET /api/dispatch/jobs/<job>/blind-coverage` qualifies (§7);
 counts, nor does a delivery the job was re-opened, blocked or binned past.
 The readback carries no package content, briefing or report.
 
-A failure after acceptance — a synchronous one in the same step included —
-blocks the job; the call is still answered `202` with the readback, which
-then says `stopped`.
+A failure once the call recorded its request — a synchronous one in the step
+of acceptance, or a record write just before it — is answered `202` with the
+readback, never an error for a job that exists: a failure after acceptance
+blocks the job and it reads `stopped`. The one check that runs only once the
+lane exists — that the lane can read the review's object store (§8) — fails
+this way too: the job is blocked with `dispatch failed: …`, operations bins
+it, and the lane replaces the `failed` request. A delivered blind lens whose
+coverage does not qualify is replaced under the blind-coverage rules (§7).
 
 **What it does not change.** Without `request_id` a dispatch is answered as
 before. Slot counts and admission order are unchanged: a queued request waits

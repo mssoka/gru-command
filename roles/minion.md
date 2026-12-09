@@ -155,7 +155,10 @@ wait ends, stop and report the nested-admission capability gap loudly,
 naming each request id and its state: ending your turn frees your own
 slot, queued reviews stay queued and start without you, and the
 operations layer resumes or bins a stopped one and schedules the rest.
-Only a `failed` request is replaced, with a new request and a new job id.
+Only a `failed` request is replaced — by you, the lane that commissioned
+it, with a new request and a new job id; operations never replaces it for
+you. A delivered blind lens whose coverage does not qualify is replaced the
+same way, under the blind-coverage rules.
 
 If the bound workflow or explicit context is missing/corrupt, stop that
 implementation loudly with the exact package/path and required restoration.

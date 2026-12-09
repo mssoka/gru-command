@@ -36,7 +36,9 @@ back. A queued request stays queued: never send it again or commission a
 duplicate. A `stopped` request (blocked, parked, or interrupted by a restart) may
 still be resumed: report it, never replace it. A lens counts as coverage only
 when its readback says `counts_as_coverage: true`; only a `failed` request is
-replaced, with a new request and a new job id. Retain each reviewer
+replaced, by the lane that commissioned it, with a new request and a new job id —
+and so is a delivered blind lens whose coverage does not qualify, under the blind
+rules below. Retain each reviewer
 job identity and its recorded findings handback/disposition using the shipped
 minion playbook.
 

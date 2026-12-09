@@ -581,15 +581,23 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       status: 409,
       body: { error: 'review_request_conflict', job_id: jobId, request_id: requestId, detail, retry_authorized: false },
     });
+    // A conflict with a review on the record names it: a retry that changed
+    // its ids or its body reads that review back instead of making another.
+    const existing = (owner: string, ownerRequest: string): Record<string, unknown> =>
+      ({ readback: reviewRequestPath(owner), state: recordedReviewRequest(owner, ownerRequest).state });
     if (options.ledger.getJob(jobId) === null) {
       const owner = options.ledger.reviewRequestJob(requestId);
-      return owner === null ? null
-        : conflict(`request id "${requestId}" already names job "${owner}" — a request id names one review; use a new one for a new review`);
+      if (owner === null) return null;
+      const answer = conflict(`request id "${requestId}" already names job "${owner}". If this is the same review, read it back there; a different review takes a new request id.`);
+      return { ...answer, body: { ...answer.body, ...existing(owner, requestId) } };
     }
     const recorded = options.ledger.getJobReviewRequest(jobId);
-    if (recorded === null) return conflict(`job "${jobId}" already exists and was not created by a review request — use a new job id`);
+    if (recorded === null) {
+      return conflict(`job "${jobId}" already exists and was not created by a review request. If this is the same review, it is that job; a different review takes a new job id.`);
+    }
     if (recorded.requestId !== requestId) {
-      return conflict(`job "${jobId}" was created by request "${recorded.requestId}", not "${requestId}" — use a new job id for a new review`);
+      const answer = conflict(`job "${jobId}" was created by request "${recorded.requestId}", not "${requestId}". If this is the same review, read it back; a different review takes a new job id and request id.`);
+      return { ...answer, body: { ...answer.body, ...existing(jobId, recorded.requestId) } };
     }
     const readback = recordedReviewRequest(jobId, requestId);
     if (recorded.payloadSha256 !== payloadSha256) {
@@ -995,10 +1003,14 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           );
         }
       } catch (error) {
-        // #678: once accepted, the request is on the record: a failure after
-        // that (a synchronous one too) blocks the job, and the answer is the
-        // readback that says so — never an error for a job that exists.
-        if (reviewRequest !== undefined && accepted) {
+        // #678: once this call recorded the request, a failure after that —
+        // a synchronous one, or one before acceptance — is answered with the
+        // readback that says so, never an error for a job that exists.
+        const ownRecord = reviewRequest !== undefined && !accepted
+          && !(error instanceof JobExistsError || error instanceof ReviewRequestConflictError)
+          && options.ledger.getJobReviewRequest(strField(body, 'job_id'))?.requestId === reviewRequest.requestId
+          && options.ledger.getJobReviewRequest(strField(body, 'job_id'))?.payloadSha256 === reviewRequest.payloadSha256;
+        if (reviewRequest !== undefined && (accepted || ownRecord)) {
           const jobId = strField(body, 'job_id');
           log('warn', 'review request failed after acceptance', {
             job: jobId, request: reviewRequest.requestId,
@@ -1613,7 +1625,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       return true;
     }
     // #678: where one review request stands — accepted, queued, admitted,
-    // delivered, failed or interrupted — and whether it counts as coverage.
+    // delivered, stopped or failed — and whether it counts as coverage.
     const reviewRequestMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-request$/.exec(path);
     if (req.method === 'GET' && reviewRequestMatch !== null) {
       if (!authed(req, res)) return true;

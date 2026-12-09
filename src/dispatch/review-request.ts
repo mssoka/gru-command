@@ -147,7 +147,7 @@ export function readReviewRequest(input: {
       : null);
   } else {
     state = 'stopped';
-    reason = 'no dispatch in this service holds the request and no reviewer started (a restart interrupted it): ' +
+    reason = 'no dispatch in this service holds the request and no reviewer started (for example, a restart interrupted it): ' +
       'never replace it with a duplicate — operations resumes or bins it';
   }
 
