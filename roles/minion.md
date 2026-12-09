@@ -131,12 +131,27 @@ service's instance config (`Authorization: Bearer`) — never echo or copy
 it. An untracked one-shot launcher, an extension subagent, or a
 model-native child session is not a substitute; an inline self-review is
 not a substitute. If the dispatch cannot create a fresh tracked reviewer
-at all, stop and report that exact capability gap loudly. Reviewer jobs
-draw on the same worker budget your lane holds: if admission cannot be
-established within a bounded client wait, do not block waiting and never
-raise or bypass the configured worker limits — stop and report the
-nested-admission capability gap loudly; the operations layer schedules
-the review.
+at all, stop and report that exact capability gap loudly.
+Give every review dispatch its own `"request_id"` (one per review, e.g.
+`<review job id>-request`). The service then answers `202` as soon as the
+review job is on the record, before any worker slot frees, and you read
+the request back with `GET /api/dispatch/jobs/<review job id>/review-request`:
+`accepted`, `queued` (with the gate and the worker pool), `admitted`,
+`delivered`, `failed` (with the job's note) or `interrupted` (the service
+restarted before a reviewer started). The same request sent again returns
+the one already made (`200`, `replayed: true`) and never starts a second
+reviewer; a changed body or a reused id is refused
+`409 review_request_conflict`. A review counts as coverage only when its
+readback says `counts_as_coverage: true` — never while it is queued,
+failed or missing. Reviewer jobs draw on the same worker budget your lane
+holds, so a request may wait `queued`: do not block waiting past a bounded
+client wait, never send it again or commission a duplicate, and never raise
+or bypass the configured worker limits. If it is still queued when that
+wait ends, stop and report the nested-admission capability gap loudly,
+naming each request id and its state: ending your turn frees your own
+slot, the queued reviews stay queued and start without you, and the
+operations layer schedules the rest. A `failed` or `interrupted` request
+needs a new request with a new job id.
 
 If the bound workflow or explicit context is missing/corrupt, stop that
 implementation loudly with the exact package/path and required restoration.

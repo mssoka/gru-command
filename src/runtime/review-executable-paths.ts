@@ -2499,6 +2499,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/dispatch/rebrief-recovery.js",
   "dist/dispatch/recovery-owner.js",
   "dist/dispatch/review-path.js",
+  "dist/dispatch/review-request.js",
   "dist/dispatch/review-source.js",
   "dist/dispatch/server.js",
   "dist/dispatch/service-review-wave.js",

@@ -274,6 +274,12 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('do not block waiting');
     expect(flat).toContain('bounded client wait');
     expect(flat).toContain('never raise or bypass the configured worker limits');
+    // #678: a review request answers at acceptance and is read back; a
+    // queued one is never sent again, and only counted coverage counts.
+    expect(flat).toContain('Give every review dispatch its own `"request_id"`');
+    expect(flat).toContain('GET /api/dispatch/jobs/<review job id>/review-request');
+    expect(flat).toContain('never send it again or commission a duplicate');
+    expect(flat).toContain('`counts_as_coverage: true`');
     expect(flat).toContain('"deliverable": "review"');
     expect(flat).toContain('`"parent_job_id"`');
     // j-810/j-811: the retired untracked headless-launcher wording must never return.

@@ -1290,3 +1290,65 @@ commits that fix a `behaviour` or `process` finding.
 carry = false            # every head move is reviewed again
 # docs = ["handbook/**"] # or only change what counts as documentation ([] = none)
 ```
+
+## 10. Asynchronous review requests (issue #678)
+
+`POST /api/dispatch` waits, by default, until the new job's lane exists and its
+minion is spawned: the disk floor, the worktree and its setup, the worker gate
+and the shared worker pool (`[concurrency] max_workers`) all come first. A lane
+that holds a worker slot and commissions several reviewers can time out at the
+client before any of them starts, with the job rows on the record and no
+receipt. A review dispatch that carries a `request_id` is answered at
+acceptance instead.
+
+**Request.** The ordinary review dispatch body (`deliverable: "review"`) plus
+`request_id`, a record id the caller picks, one per review. On any other
+deliverable, or blank, it is a `400`. Every check that runs before a job row
+exists runs as before and answers at once — target, review source (§7, §8),
+PR-body evidence, blind input isolation (§7) — so a refusal still creates
+nothing. The job is then created with `{request_id, payload_sha256}` on its
+`job.created` event, in the same transaction (the SHA-256 of the request body
+as canonical JSON, keys sorted). The answer is `202` with the readback below and
+`readback: "/api/dispatch/jobs/<job>/review-request"`; the lane, the worker gate
+and the spawn continue on the unchanged dispatch path.
+
+**The same request again.** A request whose job already exists is never
+dispatched a second time:
+
+| Request | Answer |
+| --- | --- |
+| same `job_id`, `request_id` and body (key order does not matter) | `200`, `replayed: true`, the current readback; no second reviewer |
+| same `job_id` and `request_id`, another body | `409 review_request_conflict` |
+| same `job_id`, another `request_id` | `409 review_request_conflict` |
+| another `job_id`, a `request_id` that already names a job | `409 review_request_conflict` |
+| an existing job dispatched without a `request_id` | `409 review_request_conflict` |
+
+A conflict writes nothing and carries `retry_authorized: false`. Two calls of
+one request at the same moment end with one job: the call that finds the job
+taken answers with the other call's record.
+
+**Readback.** `GET /api/dispatch/jobs/<job>/review-request` (`404 job_not_found`,
+or `404 review_request_not_found` for a job dispatched without a request id):
+
+| `state` | Meaning |
+| --- | --- |
+| `accepted` | on the record; its lane is being prepared, or it is starting with a slot free |
+| `queued` | waiting at the disk floor, the worker gate or a full worker pool; `queue` names the gate, the reason, since when, and the pool (`capacity`, `occupied`, `queued`) |
+| `admitted` | its reviewer exists (`admission.agent_id`) |
+| `delivered` | the reviewer's report is delivered (`delivery`) |
+| `failed` | the job is blocked, parked or finished without a delivered report; `reason` is the job's note |
+| `interrupted` | this service holds no admission for it: it stopped before a reviewer started. Its restart blocks the job as an interrupted dispatch; make a new request |
+
+`stage` is the step the service holds the request at (`preparing-lane`,
+`disk-floor`, `worker-pacing`, `worker-slot`), or null once a reviewer exists.
+`counts_as_coverage` is true only for `delivered`, and for a blind lens only
+while `GET /api/dispatch/jobs/<job>/blind-coverage` qualifies (§7);
+`coverage_reason` says why. A queued, failed, interrupted or missing review
+never counts. The readback carries no package content, briefing or report.
+
+**What it does not change.** Without `request_id` a dispatch is answered as
+before. Slot counts and admission order are unchanged: a queued request waits
+FIFO like any lane, and is not refused because the pool is full — a lane that
+ends its turn frees its own slot while its requests stay queued. Callers still
+authenticate with the instance `[auth]` token; a job-bound worker credential is
+not part of this change.

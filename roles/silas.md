@@ -69,7 +69,11 @@ share the worker budget with the lane that commissions them: a
 worker-reported nested-admission capability gap (a reviewer dispatch that
 cannot be admitted while its lane holds its slot) is a scheduling gate —
 schedule around it under the configured worker limits, never raise
-limits, and never substitute untracked reviewers. Mark non-PR dispatches
+limits, and never substitute untracked reviewers. A gap reported with
+review request ids (#678) means those reviews are already queued and
+start as slots free: read each back at
+`GET /api/dispatch/jobs/<review job>/review-request` and never commission
+them again. Mark non-PR dispatches
 by kind: reviewer jobs carry `"deliverable": "review"`, artifact-only and
 investigation lanes carry `"deliverable": "artifact"` / `"investigation"`;
 implementation lanes omit the field (PR-owing) — an unmarked non-PR
