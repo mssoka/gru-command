@@ -180,6 +180,7 @@ describe('GC-owned workflow resources', () => {
     expect(flatReview).toContain('Give every review dispatch its own `request_id`');
     expect(flatReview).toContain('`GET /api/dispatch/jobs/<review job>/review-request` reads it back');
     expect(flatReview).toContain('A queued request stays queued: never send it again or commission a duplicate.');
+    expect(flatReview).toContain('A `stopped` request (blocked, parked, or interrupted by a restart) may still be resumed: report it, never replace it.');
     expect(flatReview).toContain('A lens counts as coverage only when its readback says `counts_as_coverage: true`');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.
     expect(bullet('adversarial')).toContain('"review_role": "blind"');

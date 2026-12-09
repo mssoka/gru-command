@@ -996,8 +996,12 @@ export class DispatchService {
     }
 
     // #678: the request is on the record; everything from here may wait.
+    // A stage keeps the time it was entered while only its reason changes.
     const reviewRequestStage = (stage: ReviewRequestStageName, reason: string | null = null): void => {
-      if (input.reviewRequest !== undefined) this.reviewRequestStages.set(job.id, { stage, reason, since: new Date().toISOString() });
+      if (input.reviewRequest === undefined) return;
+      const current = this.reviewRequestStages.get(job.id);
+      const since = current?.stage === stage ? current.since : new Date().toISOString();
+      this.reviewRequestStages.set(job.id, { stage, reason, since });
     };
     reviewRequestStage('preparing-lane');
     input.reviewRequest?.accepted();
@@ -1153,6 +1157,7 @@ export class DispatchService {
           },
         });
         workerLease = lease;
+        reviewRequestStage('preparing-lane');
         if (queuedReason !== null) {
           // The lane waited at the cap and is now admitted: replace the queue
           // note so the durable note never keeps claiming a running lane is
@@ -1182,6 +1187,7 @@ export class DispatchService {
         reviewRequestStage('worker-slot');
         handle = await this.opts.spawner('minion', {
           cwd,
+          ...(input.reviewRequest !== undefined ? { residentAdmitted: () => reviewRequestStage('starting-reviewer') } : {}),
           ...(parentAgentId !== undefined ? { agentId: parentAgentId } : {}),
           ...(parentNativeTools.length > 0 ? { nativeTools: parentNativeTools } : {}),
         });

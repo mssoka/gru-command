@@ -4,7 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import type { ChildWorkerRecord, EventRecord, JobDeliverable, LedgerApi } from '../ledger/api.js';
 import { JOB_DISPLAY_NAME_MAX_LENGTH, AmbiguousDirectiveError, CreationContinuationConflictError, DirectiveConflictError, JobExistsError, LaneWriterConflictError, PhaseHandoffConflictError, PipelineConflictError, RecordNotFound, ReviewRequestConflictError, requireSafeRecordId } from '../ledger/api.js';
-import { reviewRequestPayloadSha256 } from './review-request.js';
+import { reviewRequestPayloadSha256, type ReviewRequestReadback } from './review-request.js';
 import { DIRECTIVE_RETIREMENT_CONTEXT, DirectiveRetirementError, directiveAdmissionClass, directiveStateName, type DirectiveRequestRecord, type DirectiveRetirementIntent, type LiveDirectiveState } from '../ledger/directives.js';
 import { isJobTerminal, isObligationState } from '../ledger/states.js';
 import { isReportDispositionOutcome, parseCompletionHandoffIntent, type CompletionHandoffIntent } from '../ledger/obligations.js';
@@ -591,12 +591,29 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     if (recorded.requestId !== requestId) {
       return conflict(`job "${jobId}" was created by request "${recorded.requestId}", not "${requestId}" — use a new job id for a new review`);
     }
+    const readback = recordedReviewRequest(jobId, requestId);
     if (recorded.payloadSha256 !== payloadSha256) {
-      return conflict(`request "${requestId}" was already made with a different body; a request never changes — make a new one with a new job id and request id`);
+      // The same review sent again with a body that differs: it exists, so
+      // the answer points at it instead of inviting a second reviewer.
+      return {
+        status: 409,
+        body: {
+          error: 'review_request_conflict', job_id: jobId, request_id: requestId, retry_authorized: false,
+          detail: `request "${requestId}" of job "${jobId}" is already on the record with a different body. ` +
+            'This review exists: read it back and never send it again with a changed body. Only a different review takes a new job id and request id.',
+          readback: reviewRequestPath(jobId), state: readback.state,
+        },
+      };
     }
+    return { status: 200, body: { replayed: true, readback: reviewRequestPath(jobId), ...readback } };
+  }
+
+  /** A recorded request's readback; a record that cannot be read back fails
+   * loudly, never as an empty answer. */
+  function recordedReviewRequest(jobId: string, requestId: string): ReviewRequestReadback {
     const readback = options.dispatch.reviewRequest(jobId);
     if (readback === null) throw new Error(`review request "${requestId}" of job "${jobId}" is recorded but cannot be read back`);
-    return { status: 200, body: { replayed: true, readback: reviewRequestPath(jobId), ...readback } };
+    return readback;
   }
 
   /** Validate the optional attribution field: only 'silas' records silas.*
@@ -978,6 +995,18 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           );
         }
       } catch (error) {
+        // #678: once accepted, the request is on the record: a failure after
+        // that (a synchronous one too) blocks the job, and the answer is the
+        // readback that says so — never an error for a job that exists.
+        if (reviewRequest !== undefined && accepted) {
+          const jobId = strField(body, 'job_id');
+          log('warn', 'review request failed after acceptance', {
+            job: jobId, request: reviewRequest.requestId,
+            error: redactCreationTokens(error instanceof Error ? error.message : String(error)),
+          });
+          json(res, 202, { readback: reviewRequestPath(jobId), ...recordedReviewRequest(jobId, reviewRequest.requestId) });
+          return true;
+        }
         // #678: the same request made twice at once — the other call created
         // the job; answer with its record (or the named conflict).
         if (reviewRequest !== undefined && !accepted && (error instanceof JobExistsError || error instanceof ReviewRequestConflictError)) {
@@ -1071,7 +1100,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       }
       if (reviewRequest !== undefined) {
         const jobId = strField(body, 'job_id');
-        json(res, 202, { readback: reviewRequestPath(jobId), ...options.dispatch.reviewRequest(jobId) });
+        if (!accepted) throw new Error(`review request "${reviewRequest.requestId}" of job "${jobId}" settled without being accepted`);
+        json(res, 202, { readback: reviewRequestPath(jobId), ...recordedReviewRequest(jobId, reviewRequest.requestId) });
         return true;
       }
       if (outcome === null) throw new Error('dispatch returned no outcome');

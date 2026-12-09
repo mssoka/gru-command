@@ -12,18 +12,22 @@ import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { WaveRunner } from '../src/dispatch/perkins.js';
 import { createDispatchServer } from '../src/dispatch/server.js';
+import { INTERRUPTED_DISPATCH_NOTE, reconcileInterruptedDispatches } from '../src/dispatch/interrupted-dispatch.js';
 import type { ObservedToolResult } from '../src/dispatch/blind-input.js';
 import type { WorkerPoolOccupancy } from '../src/dispatch/review-request.js';
+import type { DiskFloorGate } from '../src/maintenance/disk.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { PacingGate } from '../src/runtime/pacing.js';
 import type { LogLevel } from '../src/logger.js';
-import type { AgentCapabilities, AgentHandle } from '../src/runtime/types.js';
+import type { AgentCapabilities, AgentHandle, SpawnOptions } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 
 /**
  * #678: a lane asks for a tracked review with a `request_id` and is answered
  * once the review job is on the record, not once a worker slot frees. It
- * reads the request back (accepted, queued, admitted, delivered, failed,
- * interrupted); the same request again starts no second reviewer; only a
- * delivered report counts as coverage. Disposable fixtures, no paid reviewer.
+ * reads the request back (accepted, queued, admitted, delivered, stopped,
+ * failed); the same request again starts no second reviewer; only a
+ * delivery GC counts is coverage. Disposable fixtures, no paid reviewer.
  */
 
 const TOKEN = 'review-request-token';
@@ -39,28 +43,46 @@ afterEach(async () => {
   while (closers.length > 0) await closers.pop()!();
 });
 
+/** A point a fake reviewer waits at until the test lets it through. */
+class Hold {
+  private held: Promise<void> | null = null;
+  private let: () => void = () => {};
+  close(): void { this.held = new Promise<void>((resolveHold) => { this.let = resolveHold; }); }
+  open(): void { this.held = null; this.let(); }
+  pass(): Promise<void> { return this.held ?? Promise.resolve(); }
+}
+
 interface Harness {
   port: number;
   readonly ledger: LedgerApi;
   readonly worktrees: InMemoryWorktreePort;
-  readonly spawner: (role: Role) => Promise<AgentHandle>;
-  readonly prompts: string[];
-  readonly logs: { level: LogLevel; msg: string; fields?: Record<string, unknown> }[];
+  readonly spawner: (role: Role, options?: SpawnOptions) => Promise<AgentHandle>;
+  readonly prompts: readonly string[];
+  readonly logs: readonly { readonly level: LogLevel; readonly msg: string; readonly fields?: Record<string, unknown> }[];
   /** Minion spawns that went through, counted per job (by the prompt). */
-  spawnsFor: (jobId: string) => number;
-  /** From now on a minion spawn waits, as at a full worker pool. */
-  holdSpawns: () => void;
-  releaseSpawns: () => void;
+  readonly spawnsFor: (jobId: string) => number;
+  /** A minion spawn waits here for its worker slot, as at a full pool… */
+  readonly slot: Hold;
+  /** …then, holding the slot, here while its session starts… */
+  readonly start: Hold;
+  /** …and its briefing turn here before it delivers. */
+  readonly turn: Hold;
   pool: WorkerPoolOccupancy;
-  repo: FixtureRepo;
+  readonly repo: FixtureRepo;
+  /** The same ledger file opened afresh, as by a restarted service. */
+  readonly reopen: () => LedgerApi;
 }
 
 async function boot(opts: {
-  sessionToolResults?: (file: string | null) => readonly ObservedToolResult[] | null;
-  /** The server reads the ledger through this (the dispatch does not). */
-  serverLedger?: (ledger: LedgerApi) => LedgerApi;
+  readonly sessionToolResults?: (file: string | null) => readonly ObservedToolResult[] | null;
+  /** The server reads the ledger through this. */
+  readonly serverLedger?: (ledger: LedgerApi) => LedgerApi;
+  /** The dispatch reads and writes the ledger through this. */
+  readonly serviceLedger?: (ledger: LedgerApi) => LedgerApi;
   /** Lane creation fails for this job. */
-  failLaneOf?: string;
+  readonly failLaneOf?: string;
+  readonly diskFloor?: Pick<DiskFloorGate, 'admitLane'>;
+  readonly workerGate?: PacingGate;
 } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-review-request-'));
   writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
@@ -78,19 +100,28 @@ async function boot(opts: {
     };
   }
   const prompts: string[] = [];
-  const logs: Harness['logs'] = [];
+  const logs: { level: LogLevel; msg: string; fields?: Record<string, unknown> }[] = [];
+  const slot = new Hold();
+  const start = new Hold();
+  const turn = new Hold();
   let spawns = 0;
-  let hold: Promise<void> | null = null;
-  let release: () => void = () => {};
-  const spawner = async (role: Role): Promise<AgentHandle> => {
-    if (role === 'minion' && hold !== null) await hold;
+  const spawner = async (role: Role, options?: SpawnOptions): Promise<AgentHandle> => {
+    if (role === 'minion') {
+      await slot.pass();
+      options?.residentAdmitted?.();
+      await start.pass();
+    }
     spawns += 1;
     const id = `agent-${spawns}`;
     const sessionFile = join(dir, `${id}.jsonl`);
     writeFileSync(sessionFile, '');
     return {
       role, id, sessionFile, capabilities: CAPS,
-      async prompt(text: string) { if (role === 'minion') prompts.push(text); },
+      async prompt(text: string) {
+        if (role !== 'minion') return;
+        prompts.push(text);
+        await turn.pass();
+      },
       async steer() {}, async followUp() {},
       subscribe() { return () => {}; },
       health() { return { state: 'idle' as const, lastActivity: null, sessionFile }; },
@@ -98,17 +129,19 @@ async function boot(opts: {
     };
   };
   const harness: Harness = {
-    port: 0, ledger, worktrees, spawner, prompts, logs,
+    port: 0, ledger, worktrees, spawner, prompts, logs, slot, start, turn,
     spawnsFor: (jobId) => prompts.filter((prompt) => prompt.startsWith(`Dispatch briefing — job ${jobId}\n`)).length,
-    holdSpawns: () => { hold = new Promise<void>((resolveHold) => { release = resolveHold; }); },
-    releaseSpawns: () => { hold = null; release(); },
     pool: { capacity: 2, occupied: 2, queued: 1 },
     repo: makeFixtureRepo('fixture-review-request'),
+    reopen: () => new LedgerApi(db.handle, { bus: new EventBus({}) }),
   };
   const dispatch = new DispatchService({
-    ledger, worktrees, spawner,
+    ledger: opts.serviceLedger === undefined ? ledger : opts.serviceLedger(ledger),
+    worktrees, spawner,
     allowUnboundBlindPackages: true,
     residency: () => harness.pool,
+    ...(opts.diskFloor !== undefined ? { diskFloor: opts.diskFloor } : {}),
+    ...(opts.workerGate !== undefined ? { workerGate: opts.workerGate } : {}),
     ...(opts.sessionToolResults !== undefined ? { sessionToolResults: opts.sessionToolResults } : {}),
     log: (level, msg, fields) => { logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) }); },
   });
@@ -125,7 +158,7 @@ async function boot(opts: {
   });
   await new Promise<void>((resolveListen) => http.listen(0, '127.0.0.1', resolveListen));
   closers.push(async () => {
-    harness.releaseSpawns();
+    slot.open(); start.open(); turn.open();
     await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
     await wave.shutdown();
     db.close();
@@ -134,6 +167,17 @@ async function boot(opts: {
   });
   harness.port = (http.address() as AddressInfo).port;
   return harness;
+}
+
+/** A ledger seen through a proxy that swaps the named methods. */
+function swapping(ledger: LedgerApi, swaps: Readonly<Record<string, (target: LedgerApi) => unknown>>): LedgerApi {
+  return new Proxy(ledger, {
+    get(target, prop) {
+      if (typeof prop === 'string' && Object.hasOwn(swaps, prop)) return swaps[prop]!(target);
+      const value = Reflect.get(target, prop, target) as unknown;
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
 }
 
 /** Every call has a deadline: a request that waits for a worker slot fails
@@ -154,15 +198,15 @@ async function waitFor(check: () => boolean): Promise<void> {
   expect(check()).toBe(true);
 }
 
-async function waitForState(h: Harness, jobId: string, state: string): Promise<Record<string, unknown>> {
+async function waitForState(h: Harness, jobId: string, state: string, stage?: string): Promise<Record<string, unknown>> {
   let last: Record<string, unknown> = {};
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     last = (await call(h.port, 'GET', `/api/dispatch/jobs/${jobId}/review-request`)).json;
-    if (last['state'] === state) return last;
+    if (last['state'] === state && (stage === undefined || last['stage'] === stage)) return last;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  expect(last['state']).toBe(state);
+  expect({ state: last['state'], stage: last['stage'] }).toEqual({ state, stage: stage ?? last['stage'] });
   return last;
 }
 
@@ -192,7 +236,7 @@ describe('asynchronous review requests (#678)', () => {
   it('answers at acceptance while the reviewer waits for a worker slot, then reads back admitted and delivered', async () => {
     const h = await boot();
     await dispatchParent(h);
-    h.holdSpawns();
+    h.slot.close();
 
     const accepted = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-edges'));
     expect(accepted.status).toBe(202);
@@ -209,29 +253,78 @@ describe('asynchronous review requests (#678)', () => {
       stage: 'worker-slot', queue: { gate: 'worker-slot', pool: { capacity: 2, occupied: 2, queued: 1 } },
       admission: null, counts_as_coverage: false,
     });
-    expect(String(queued['reason'])).toContain('2 of 2 in use');
+    expect(String(queued['reason'])).toContain('waiting for a worker slot: 2 of 2 in use, 1 waiting');
     expect(h.ledger.latestJobEvent('rv-edges', 'job.minion-spawned')).toBeNull();
 
-    // A free slot is not "queued": the request is only accepted.
-    h.pool = { capacity: 2, occupied: 1, queued: 0 };
-    const starting = await call(h.port, 'GET', '/api/dispatch/jobs/rv-edges/review-request');
-    expect(starting.json).toMatchObject({ state: 'accepted', stage: 'worker-slot', queue: null });
+    // The pool granted the slot: the reviewer is starting, no longer queued.
+    h.start.close();
+    h.turn.close();
+    h.slot.open();
+    expect(await waitForState(h, 'rv-edges', 'accepted')).toMatchObject({ stage: 'starting-reviewer', queue: null, admission: null });
 
-    h.releaseSpawns();
+    h.start.open();
+    const admitted = await waitForState(h, 'rv-edges', 'admitted');
+    expect(admitted).toMatchObject({
+      stage: null, queue: null, delivery: null, counts_as_coverage: false,
+      admission: { agent_id: expect.stringMatching(/^agent-/u), event_seq: expect.any(Number) },
+    });
+
+    h.turn.open();
     await waitFor(() => h.ledger.latestJobEvent('rv-edges', 'job.delivered') !== null);
     const delivered = await call(h.port, 'GET', '/api/dispatch/jobs/rv-edges/review-request');
     expect(delivered.status).toBe(200);
     expect(delivered.json).toMatchObject({
       state: 'delivered', stage: null, queue: null, counts_as_coverage: true, coverage_reason: 'report delivered',
-      admission: { agent_id: expect.stringMatching(/^agent-/u) },
+      admission: admitted['admission'],
     });
     expect(h.spawnsFor('rv-edges')).toBe(1);
+  });
+
+  it('reads back queued at the disk floor and the worker gate, keeping the time it started waiting', async () => {
+    const floor = new Hold();
+    let floorQueued: ((info: { readonly reason: string; readonly position: number }) => void) | undefined;
+    const gate = new PacingGate({ enabled: true, maxConcurrentMinions: 1, maxConcurrentReviewTurns: 1 });
+    const h = await boot({
+      workerGate: gate,
+      diskFloor: {
+        admitLane: async (input) => {
+          if (input.jobId === 'rv-gates') {
+            floorQueued = input.queued;
+            input.queued?.({ reason: 'disk floor: 4 GB free, 10 GB needed', position: 1 });
+            await floor.pass();
+          }
+          return { waitedMs: 0, done: () => {} };
+        },
+      },
+    });
+    await dispatchParent(h);
+    floor.close();
+    expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-gates'))).status).toBe(202);
+    const atFloor = await waitForState(h, 'rv-gates', 'queued');
+    expect(atFloor).toMatchObject({ stage: 'disk-floor', queue: { gate: 'disk-floor', reason: 'disk floor: 4 GB free, 10 GB needed' } });
+    // A new reason at the same gate keeps the time the wait began.
+    floorQueued?.({ reason: 'disk floor: 6 GB free, 10 GB needed', position: 1 });
+    const stillAtFloor = (await call(h.port, 'GET', '/api/dispatch/jobs/rv-gates/review-request')).json;
+    expect(stillAtFloor).toMatchObject({ queue: { gate: 'disk-floor', reason: 'disk floor: 6 GB free, 10 GB needed' } });
+    expect((stillAtFloor['queue'] as Record<string, unknown>)['since']).toBe((atFloor['queue'] as Record<string, unknown>)['since']);
+
+    // Every worker turn is taken: past the floor, the request waits at the gate.
+    const busy = await gate.acquireWorkerTurn({ id: 'busy', label: 'another lane', jobId: null });
+    floor.open();
+    const atGate = await waitForState(h, 'rv-gates', 'queued', 'worker-pacing');
+    expect(atGate).toMatchObject({ queue: { gate: 'worker-pacing' }, admission: null });
+    expect(String((atGate['queue'] as Record<string, unknown>)['reason'])).not.toBe('');
+
+    busy.release();
+    await waitFor(() => h.ledger.latestJobEvent('rv-gates', 'job.delivered') !== null);
+    expect((await call(h.port, 'GET', '/api/dispatch/jobs/rv-gates/review-request')).json).toMatchObject({ state: 'delivered', counts_as_coverage: true });
+    expect(h.spawnsFor('rv-gates')).toBe(1);
   });
 
   it('the same request again starts no second reviewer; a changed or reused one is refused and writes nothing', async () => {
     const h = await boot();
     await dispatchParent(h);
-    h.holdSpawns();
+    h.slot.close();
     const body = review(h, 'rv-intent');
     expect((await call(h.port, 'POST', '/api/dispatch', body)).status).toBe(202);
     await waitForState(h, 'rv-intent', 'queued');
@@ -242,21 +335,29 @@ describe('asynchronous review requests (#678)', () => {
     expect(again.status).toBe(200);
     expect(again.json).toMatchObject({ replayed: true, job_id: 'rv-intent', request_id: 'rv-intent-request', state: 'queued' });
 
-    const eventsBefore = h.ledger.listJobEventsByKinds('rv-intent', ['job.created', 'job.handoff', 'job.status']).length;
-    const changed = await call(h.port, 'POST', '/api/dispatch', { ...body, briefing: 'Review something else.' });
+    const seqBefore = h.ledger.latestEventSeq();
+    // The same review rebuilt with a different body: refused, but pointed at the review that exists.
+    const changed = await call(h.port, 'POST', '/api/dispatch', { ...body, briefing: 'Review the change read-only, please.' });
     expect(changed.status).toBe(409);
-    expect(changed.json).toMatchObject({ error: 'review_request_conflict', retry_authorized: false });
-    expect(String(changed.json['detail'])).toContain('different body');
+    expect(changed.json).toMatchObject({
+      error: 'review_request_conflict', retry_authorized: false,
+      readback: '/api/dispatch/jobs/rv-intent/review-request', state: 'queued',
+    });
+    expect(String(changed.json['detail'])).toContain('This review exists: read it back');
     const otherRequest = await call(h.port, 'POST', '/api/dispatch', { ...body, request_id: 'another-request' });
     expect(otherRequest.status).toBe(409);
     expect(String(otherRequest.json['detail'])).toContain('was created by request "rv-intent-request"');
     const reusedId = await call(h.port, 'POST', '/api/dispatch', { ...body, job_id: 'rv-intent-2' });
     expect(reusedId.status).toBe(409);
     expect(String(reusedId.json['detail'])).toContain('already names job "rv-intent"');
+    // A job that exists without any request.
+    const plainJob = await call(h.port, 'POST', '/api/dispatch', { ...body, job_id: 'parent', request_id: 'parent-request' });
+    expect(plainJob.status).toBe(409);
+    expect(String(plainJob.json['detail'])).toContain('was not created by a review request');
     expect(h.ledger.getJob('rv-intent-2')).toBeNull();
-    expect(h.ledger.listJobEventsByKinds('rv-intent', ['job.created', 'job.handoff', 'job.status']).length).toBe(eventsBefore);
+    expect(h.ledger.latestEventSeq()).toBe(seqBefore);
 
-    h.releaseSpawns();
+    h.slot.open();
     await waitFor(() => h.ledger.latestJobEvent('rv-intent', 'job.delivered') !== null);
     expect(h.spawnsFor('rv-intent')).toBe(1);
     // A request without request_id is still answered the old way.
@@ -271,23 +372,17 @@ describe('asynchronous review requests (#678)', () => {
     // recorded with it) exists; its own creation then finds the job taken.
     const hideOnce = new Set<string>();
     const h = await boot({
-      serverLedger: (ledger) => new Proxy(ledger, {
-        get(target, prop) {
-          if (prop === 'getJob') return (id: string) => (hideOnce.has(id) ? null : target.getJob(id));
-          if (prop === 'reviewRequestJob') {
-            return (requestId: string) => {
-              const owner = target.reviewRequestJob(requestId);
-              if (owner === null || !hideOnce.delete(owner)) return owner;
-              return null;
-            };
-          }
-          const value = Reflect.get(target, prop, target) as unknown;
-          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      serverLedger: (ledger) => swapping(ledger, {
+        getJob: (target) => (id: string) => (hideOnce.has(id) ? null : target.getJob(id)),
+        reviewRequestJob: (target) => (requestId: string) => {
+          const owner = target.reviewRequestJob(requestId);
+          if (owner === null || !hideOnce.delete(owner)) return owner;
+          return null;
         },
       }),
     });
     await dispatchParent(h);
-    h.holdSpawns();
+    h.slot.close();
     const body = review(h, 'rv-race');
     expect((await call(h.port, 'POST', '/api/dispatch', body)).status).toBe(202);
     await waitForState(h, 'rv-race', 'queued');
@@ -296,7 +391,7 @@ describe('asynchronous review requests (#678)', () => {
     expect(hideOnce.has('rv-race')).toBe(false);
     expect(second.status).toBe(200);
     expect(second.json).toMatchObject({ replayed: true, job_id: 'rv-race', state: 'queued' });
-    h.releaseSpawns();
+    h.slot.open();
     await waitFor(() => h.ledger.latestJobEvent('rv-race', 'job.delivered') !== null);
     expect(h.spawnsFor('rv-race')).toBe(1);
   });
@@ -304,7 +399,7 @@ describe('asynchronous review requests (#678)', () => {
   it('a request refused before acceptance answers at once and creates nothing', async () => {
     const h = await boot();
     await dispatchParent(h);
-    h.holdSpawns();
+    h.slot.close();
     const noTarget = await call(h.port, 'POST', '/api/dispatch', { ...review(h, 'rv-no-target'), target_sha: undefined });
     expect(noTarget.status).toBe(400);
     expect(String(noTarget.json['detail'])).toContain('requires a review target');
@@ -313,6 +408,8 @@ describe('asynchronous review requests (#678)', () => {
     expect(String(notReview.json['detail'])).toContain('deliverable "review"');
     const blank = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-blank', { request_id: '  ' }));
     expect(blank.status).toBe(400);
+    const unsafe = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-unsafe', { request_id: '../escape' }));
+    expect(unsafe.status).toBe(400);
     // Blind isolation is judged before acceptance, exactly as without a request id.
     const blindRefused = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-blind-refused', {
       title: 'review (blind)', review_role: 'blind',
@@ -320,7 +417,7 @@ describe('asynchronous review requests (#678)', () => {
     }));
     expect(blindRefused.status).toBe(422);
     expect(blindRefused.json['error']).toBe('blind_input_refused');
-    for (const id of ['rv-no-target', 'lane-2', 'rv-blank', 'rv-blind-refused']) expect(h.ledger.getJob(id)).toBeNull();
+    for (const id of ['rv-no-target', 'lane-2', 'rv-blank', 'rv-unsafe', 'rv-blind-refused']) expect(h.ledger.getJob(id)).toBeNull();
     expect(h.ledger.reviewRequestJob('rv-blind-refused-request')).toBeNull();
   });
 
@@ -352,34 +449,86 @@ describe('asynchronous review requests (#678)', () => {
     });
   });
 
-  it('a failure after acceptance reads back failed with the job note', async () => {
+  it('a delivery counts only while GC counts it: re-opened, blocked or binned it no longer does', async () => {
+    const h = await boot({ failLaneOf: 'rv-binned' });
+    await dispatchParent(h);
+    for (const id of ['rv-reopened', 'rv-closed']) {
+      expect((await call(h.port, 'POST', '/api/dispatch', review(h, id))).status).toBe(202);
+      await waitFor(() => h.ledger.getJob(id)?.status === 'delivered');
+    }
+    const read = async (id: string): Promise<Record<string, unknown>> => (await call(h.port, 'GET', `/api/dispatch/jobs/${id}/review-request`)).json;
+    // A follow-through re-opens the review: its fresh attempt supersedes the delivery.
+    h.ledger.setJobStatus('rv-reopened', 'working');
+    expect(await read('rv-reopened')).toMatchObject({ state: 'admitted', counts_as_coverage: false, delivery: { event_seq: expect.any(Number) } });
+    expect(String((await read('rv-reopened'))['coverage_reason'])).toContain('no longer counts (the review job is working)');
+    h.ledger.setJobStatus('rv-reopened', 'blocked');
+    const stopped = await read('rv-reopened');
+    expect(stopped).toMatchObject({ state: 'stopped', counts_as_coverage: false });
+    expect(String(stopped['reason'])).toContain('never replace it with a duplicate');
+    // A stopped request operations bins: finished without a delivery, so
+    // only now does the lane make a new one.
+    expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-binned'))).status).toBe(202);
+    expect(await waitForState(h, 'rv-binned', 'stopped')).toMatchObject({ job_status: 'blocked' });
+    h.ledger.setJobStatus('rv-binned', 'binned');
+    const failed = await read('rv-binned');
+    expect(failed).toMatchObject({ state: 'failed', job_status: 'binned', counts_as_coverage: false });
+    expect(String(failed['reason'])).toContain('make a new request with a new job id');
+    // Closed out with its delivery, a review still counts.
+    h.ledger.setJobStatus('rv-closed', 'done');
+    expect(await read('rv-closed')).toMatchObject({ state: 'delivered', job_status: 'done', counts_as_coverage: true });
+  });
+
+  it('a failure after acceptance reads back stopped with the dispatch failure', async () => {
     const h = await boot({ failLaneOf: 'rv-lane-fails' });
     await dispatchParent(h);
     const accepted = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-lane-fails'));
     expect(accepted.status).toBe(202);
     await waitFor(() => h.ledger.getJob('rv-lane-fails')?.status === 'blocked');
-    const failed = await call(h.port, 'GET', '/api/dispatch/jobs/rv-lane-fails/review-request');
-    expect(failed.json).toMatchObject({ state: 'failed', job_status: 'blocked', stage: null, counts_as_coverage: false });
-    expect(String(failed.json['reason'])).toContain('dispatch failed: Error: worktree setup command timed out');
+    const stopped = await call(h.port, 'GET', '/api/dispatch/jobs/rv-lane-fails/review-request');
+    expect(stopped.json).toMatchObject({ state: 'stopped', job_status: 'blocked', stage: null, counts_as_coverage: false });
+    expect(String(stopped.json['reason'])).toContain('the review job is blocked (last note: dispatch failed: Error: worktree setup command timed out');
     await waitFor(() => h.logs.some((line) => line.msg === 'review request failed after acceptance'));
     expect(h.spawnsFor('rv-lane-fails')).toBe(0);
   });
 
-  it('a request the service no longer holds reads back interrupted, and plain or unknown jobs have none', async () => {
+  it('a failure in the same step as acceptance is still answered with the request, never an error', async () => {
+    const h = await boot({
+      serviceLedger: (ledger) => swapping(ledger, {
+        setJobStatus: (target) => (id: string, status: string, ...rest: unknown[]) => {
+          if (id === 'rv-sync-fails' && status === 'working') throw new Error('synthetic status write failure');
+          return (target.setJobStatus as (...args: unknown[]) => unknown).call(target, id, status, ...rest);
+        },
+      }),
+    });
+    await dispatchParent(h);
+    const answer = await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-sync-fails'));
+    expect(answer.status).toBe(202);
+    expect(answer.json).toMatchObject({ job_id: 'rv-sync-fails', state: 'stopped', job_status: 'blocked', readback: '/api/dispatch/jobs/rv-sync-fails/review-request' });
+    expect(String(answer.json['reason'])).toContain('synthetic status write failure');
+    expect(h.logs.some((line) => line.msg === 'review request failed after acceptance')).toBe(true);
+  });
+
+  it('after a restart a request nobody holds reads back stopped, and the boot pass keeps it so', async () => {
     const h = await boot();
     await dispatchParent(h);
-    h.holdSpawns();
+    h.slot.close();
     expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-held'))).status).toBe(202);
     await waitForState(h, 'rv-held', 'queued');
-    // The same record read by a service that holds nothing (after a restart).
-    const restarted = new DispatchService({ ledger: h.ledger, worktrees: h.worktrees, spawner: h.spawner });
-    expect(restarted.reviewRequest('rv-held')).toMatchObject({ state: 'interrupted', stage: null, counts_as_coverage: false });
-    expect(restarted.reviewRequest('rv-held')?.reason).toContain('commission a new request');
+    // The same record read by a restarted service, which holds nothing.
+    const ledger = h.reopen();
+    const restarted = new DispatchService({ ledger, worktrees: h.worktrees, spawner: h.spawner });
+    expect(restarted.reviewRequest('rv-held')).toMatchObject({ state: 'stopped', job_status: 'working', stage: null, counts_as_coverage: false });
+    expect(restarted.reviewRequest('rv-held')?.reason).toContain('a restart interrupted it');
+    // The boot pass then blocks it as an interrupted dispatch: still stopped, never a duplicate.
+    const report = reconcileInterruptedDispatches({ ledger, notifications: new NotificationCenter({ ledger, bus: new EventBus({}) }) });
+    expect(report.blocked, report.skipped.join('; ')).toContain('rv-held');
+    const afterBoot = restarted.reviewRequest('rv-held');
+    expect(afterBoot).toMatchObject({ state: 'stopped', job_status: 'blocked' });
+    expect(afterBoot?.reason).toContain(INTERRUPTED_DISPATCH_NOTE.slice(0, 40));
+    expect(afterBoot?.reason).toContain('never replace it with a duplicate');
 
     expect((await call(h.port, 'GET', '/api/dispatch/jobs/parent/review-request'))).toMatchObject({ status: 404, json: { error: 'review_request_not_found' } });
     expect((await call(h.port, 'GET', '/api/dispatch/jobs/nobody/review-request'))).toMatchObject({ status: 404, json: { error: 'job_not_found' } });
-    h.releaseSpawns();
-    await waitFor(() => h.ledger.latestJobEvent('rv-held', 'job.delivered') !== null);
   });
 
   it('the ledger records one request per job and refuses a request id on anything but a review', async () => {

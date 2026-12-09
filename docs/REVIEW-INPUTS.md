@@ -1302,8 +1302,9 @@ receipt. A review dispatch that carries a `request_id` is answered at
 acceptance instead.
 
 **Request.** The ordinary review dispatch body (`deliverable: "review"`) plus
-`request_id`, a record id the caller picks, one per review. On any other
-deliverable, or blank, it is a `400`. Every check that runs before a job row
+`request_id`, a record id the caller picks (at most 128 characters), one per
+review. On any other deliverable, blank, or not a safe record id, it is a
+`400`. Every check that runs before a job row
 exists runs as before and answers at once — target, review source (§7, §8),
 PR-body evidence, blind input isolation (§7) — so a refusal still creates
 nothing. The job is then created with `{request_id, payload_sha256}` on its
@@ -1318,7 +1319,7 @@ dispatched a second time:
 | Request | Answer |
 | --- | --- |
 | same `job_id`, `request_id` and body (key order does not matter) | `200`, `replayed: true`, the current readback; no second reviewer |
-| same `job_id` and `request_id`, another body | `409 review_request_conflict` |
+| same `job_id` and `request_id`, another body | `409 review_request_conflict`, with `readback` and the current `state`: the review exists, so the caller reads it back instead of making another |
 | same `job_id`, another `request_id` | `409 review_request_conflict` |
 | another `job_id`, a `request_id` that already names a job | `409 review_request_conflict` |
 | an existing job dispatched without a `request_id` | `409 review_request_conflict` |
@@ -1332,19 +1333,26 @@ or `404 review_request_not_found` for a job dispatched without a request id):
 
 | `state` | Meaning |
 | --- | --- |
-| `accepted` | on the record; its lane is being prepared, or it is starting with a slot free |
-| `queued` | waiting at the disk floor, the worker gate or a full worker pool; `queue` names the gate, the reason, since when, and the pool (`capacity`, `occupied`, `queued`) |
-| `admitted` | its reviewer exists (`admission.agent_id`) |
-| `delivered` | the reviewer's report is delivered (`delivery`) |
-| `failed` | the job is blocked, parked or finished without a delivered report; `reason` is the job's note |
-| `interrupted` | this service holds no admission for it: it stopped before a reviewer started. Its restart blocks the job as an interrupted dispatch; make a new request |
+| `accepted` | on the record; its lane is being prepared, or its reviewer is starting in a granted slot |
+| `queued` | waiting at the disk floor, the worker gate or the worker pool, until the pool grants it a slot; `queue` names the gate, the reason, since when it waits there, and the pool (`capacity`, `occupied`, `queued`) |
+| `admitted` | a reviewer started (`admission.agent_id`, from its spawn receipt; null for one a later directive started) and no counted delivery yet |
+| `delivered` | a delivery GC counts (`delivery`): the job is `delivered`, or `done` with its delivery — the same rule the coverage carry (§9) uses |
+| `stopped` | the job is blocked or parked, or neither a dispatch in this service nor a reviewer holds it (a restart interrupted it; the boot pass then blocks it as an interrupted dispatch). It may still be resumed: never replace it with a duplicate — operations resumes or bins it |
+| `failed` | the job finished (binned, done, merged) without a delivery that counts: make a new request with a new job id |
 
-`stage` is the step the service holds the request at (`preparing-lane`,
-`disk-floor`, `worker-pacing`, `worker-slot`), or null once a reviewer exists.
-`counts_as_coverage` is true only for `delivered`, and for a blind lens only
-while `GET /api/dispatch/jobs/<job>/blind-coverage` qualifies (§7);
-`coverage_reason` says why. A queued, failed, interrupted or missing review
-never counts. The readback carries no package content, briefing or report.
+For `stopped` and `failed`, `reason` names the job's status and the newer of
+its last note and its last reviewer error, labelled as such. `stage` is the
+step the service holds the request at (`preparing-lane`, `disk-floor`,
+`worker-pacing`, `worker-slot`, `starting-reviewer`), or null once a reviewer
+exists. `counts_as_coverage` is true only for `delivered`, and for a blind
+lens only while `GET /api/dispatch/jobs/<job>/blind-coverage` qualifies (§7);
+`coverage_reason` says why. A queued, stopped, failed or missing review never
+counts, nor does a delivery the job was re-opened, blocked or binned past.
+The readback carries no package content, briefing or report.
+
+A failure after acceptance — a synchronous one in the same step included —
+blocks the job; the call is still answered `202` with the readback, which
+then says `stopped`.
 
 **What it does not change.** Without `request_id` a dispatch is answered as
 before. Slot counts and admission order are unchanged: a queued request waits

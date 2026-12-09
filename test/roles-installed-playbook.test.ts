@@ -279,6 +279,7 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('Give every review dispatch its own `"request_id"`');
     expect(flat).toContain('GET /api/dispatch/jobs/<review job id>/review-request');
     expect(flat).toContain('never send it again or commission a duplicate');
+    expect(flat).toContain('Only a `failed` request is replaced, with a new request and a new job id.');
     expect(flat).toContain('`counts_as_coverage: true`');
     expect(flat).toContain('"deliverable": "review"');
     expect(flat).toContain('`"parent_job_id"`');
@@ -335,6 +336,15 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     // while the legitimate review tokens stay allowed.
     const opsTokens = [...flat.matchAll(/bmad-[a-z][a-z-]*/gu)].map((match) => match[0]);
     expect(opsTokens.every((token) => token === 'bmad-review' || token === 'bmad-review-fallback')).toBe(true);
+  });
+
+  it('the installed ops prompt and skill never duplicate a reported review request (#678)', () => {
+    const ops = (staged.opsSkill ?? '').replace(/\s+/gu, ' ');
+    for (const text of [staged.silas.replace(/\s+/gu, ' '), ops]) {
+      expect(text).toContain('A queued or admitted one starts or runs as slots free — never commission it again.');
+      expect(text).toContain('is resumed or binned by you, never duplicated alongside it.');
+      expect(text).toContain('Only a `failed` one (binned, or finished without a delivery that counts) is replaced');
+    }
   });
 
   it('the installed ops skill and assembled brief carry the worker/owner merge boundary', () => {
