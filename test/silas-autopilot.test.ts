@@ -23,11 +23,13 @@ import { STOP_AND_SWEEP_OPTION, SWEEP_PAUSED_KIND_PREFIX } from '../src/worktree
 import { postSweepPausedCard } from '../src/worktrees/sweep-decisions.js';
 import { BranchBusyError } from '../src/dispatch/branch-idle.js';
 import { createSilasAutopilotOps, type SilasAutopilotOpsDeps } from '../src/dispatch/silas-autopilot-ops.js';
+import { readGitLabDeliveredPrs, type GitLabDeliveredPrInput } from '../src/dispatch/gitlab-delivered-pr.js';
+import { GhRateLimitedError, type RepoRef } from '../src/dispatch/github-poll.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, WaveRunner } from '../src/dispatch/perkins.js';
-import { preflightFailure } from '../src/dispatch/review-path.js';
+import { parseRepoRemote, preflightFailure } from '../src/dispatch/review-path.js';
 import { SILAS_AUTOPILOT_RULE_IDS } from '../src/dispatch/silas-rules.js';
-import type { AgentSpawner } from '../src/dispatch/service.js';
+import { DispatchService, type AgentSpawner } from '../src/dispatch/service.js';
 import { SilasDriver } from '../src/dispatch/silas-driver.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 import type { WorktreeSweepResult } from '../src/dispatch/worktree-port.js';
@@ -87,6 +89,8 @@ interface FakeLedgerState {
   pendingRebriefJobs: string[];
   recoveryHoldJobs: string[];
   unsettledVerificationJobs: string[];
+  pendingRevisionJobs: string[];
+  correctiveDebtJobs: string[];
   /** Active decision rows (issue #218): (subject, signal, basis) coverage. */
   heldDecisions: { id: string; subject: string; signal: string; basis: string | null }[];
   /** Durable FAILED directive requests, with their stored payload JSON
@@ -104,6 +108,8 @@ class FakeLedger {
     pendingRebriefJobs: [],
     recoveryHoldJobs: [],
     unsettledVerificationJobs: [],
+    pendingRevisionJobs: [],
+    correctiveDebtJobs: [],
     heldDecisions: [],
     failedDirectives: [],
   };
@@ -206,6 +212,14 @@ class FakeLedger {
     return this.state.unsettledVerificationJobs.includes(jobId);
   }
 
+  workRevisionState(jobId: string): { required: number; delivered: number } {
+    return { required: this.state.pendingRevisionJobs.includes(jobId) ? 1 : 0, delivered: 0 };
+  }
+
+  correctiveVerificationDebt(jobId: string): { revision: number; head: string | null } | null {
+    return this.state.correctiveDebtJobs.includes(jobId) ? { revision: 1, head: null } : null;
+  }
+
   /** No lane rows: a paused lane is driven on the real ledger. */
   listWorktrees(): readonly never[] {
     return [];
@@ -241,7 +255,7 @@ function fakeOps(overrides: Partial<SilasAutopilotOps> = {}): { ops: SilasAutopi
   const noop = async (): Promise<void> => {};
   return {
     ops: {
-      listOpenPrsForHead: recorded('listOpenPrsForHead', (async () => []) as SilasAutopilotOps['listOpenPrsForHead']),
+      listOpenPrsForHead: recorded('listOpenPrsForHead', (async () => ({ kind: 'found', pulls: [] })) as SilasAutopilotOps['listOpenPrsForHead']),
       registerPr: recorded('registerPr', noop as SilasAutopilotOps['registerPr']),
       triggerReview: recorded('triggerReview', noop as SilasAutopilotOps['triggerReview']),
       sendDirective: recorded('sendDirective', noop as SilasAutopilotOps['sendDirective']),
@@ -1186,7 +1200,7 @@ describe('delivered-pr-register (rule hit and rule miss)', () => {
   it('registers the exactly-one open PR for the delivered branch', async () => {
     const ledger = new FakeLedger().job('job-delivered', 'delivered');
     const { ops, calls } = fakeOps({
-      listOpenPrsForHead: async () => [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }],
+      listOpenPrsForHead: async () => ({ kind: 'found', pulls: [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }] }),
     });
     const result = await runSilasAutopilot({
       digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
@@ -1203,6 +1217,7 @@ describe('delivered-pr-register (rule hit and rule miss)', () => {
       url: 'https://github.com/mssoka/gru-command/pull/12',
       ruleId: 'delivered-pr-register',
       hold: { signal: 'delivered-pr-register', basis: 'delivered:none' },
+      deliveredSeq: null,
     });
   });
 
@@ -1215,7 +1230,7 @@ describe('delivered-pr-register (rule hit and rule miss)', () => {
       ],
     ]) {
       const ledger = new FakeLedger().job('job-delivered', 'delivered');
-      const { ops, calls } = fakeOps({ listOpenPrsForHead: async () => pulls });
+      const { ops, calls } = fakeOps({ listOpenPrsForHead: async () => ({ kind: 'found', pulls }) });
       const result = await runSilasAutopilot({
         digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
         config: enabled({ 'delivered-pr-register': 'enforce' }),
@@ -1254,6 +1269,869 @@ describe('delivered-pr-register (rule hit and rule miss)', () => {
     });
     expect(result.decisions).toBe(0);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('delivered branch discovery: production row boundary', () => {
+  const expectOriginRefused = async (kind: 'unsupported' | 'unresolved', origin: RepoRef | null): Promise<void> => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const gh = vi.fn(async () => []);
+    const gitlab = vi.fn(async () => ({ kind: 'found' as const, pulls: [] }));
+    const logs: Record<string, unknown>[] = [];
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      ledger: ledger as unknown as LedgerApi,
+      wave: waveStub(),
+      registry: {} as never,
+      worktrees: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) },
+      gh: { listPullsForHead: gh },
+      gitlab,
+      resolveRemote: () => origin,
+    });
+    const result = await runSilasAutopilot({
+      digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }),
+      ledger: ledger.port,
+      ops,
+      log: (_level, _msg, fields) => { if (fields !== undefined) logs.push(fields); },
+    });
+    expect(result).toMatchObject({ ok: true, refusals: 1, failures: 0 });
+    expect(String(logs[0]?.['reason'])).toMatch(kind === 'unsupported' ? /unsupported provider/u : /no resolvable origin/u);
+    expect(gh).not.toHaveBeenCalled();
+    expect(gitlab).not.toHaveBeenCalled();
+  };
+
+  it('refuses an unsupported origin without asking either provider', async () => {
+    await expectOriginRefused('unsupported', { host: 'code.example.test', owner: 'group', repo: 'app' });
+  });
+
+  it('refuses an unresolved origin without asking either provider', async () => {
+    await expectOriginRefused('unresolved', null);
+  });
+
+  it('contains one failed provider lookup and still registers a later row', async () => {
+    const ledger = new FakeLedger().job('job-first').job('job-later');
+    const rows = [
+      deliveredRow({ jobId: 'job-first', branch: 'gru/first' }),
+      deliveredRow({ jobId: 'job-later', branch: 'gru/later' }),
+    ];
+    let firstFails = true;
+    const marker = 'synthetic-credential-marker-1a2b3c';
+    const logs: unknown[] = [];
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      ledger: ledger as unknown as LedgerApi,
+      wave: waveStub(),
+      registry: {} as never,
+      worktrees: {} as never,
+      dispatch: { recordPr: (jobId, url) => { ledger.state.jobs.get(jobId)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: async ({ head }) => {
+        if (head === 'gru/first' && firstFails) throw new Error(`${marker}${'x'.repeat(20_000)}`);
+        return [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }];
+      } },
+      resolveRemote: () => ({ host: 'github.com', owner: 'group', repo: 'app' }),
+    });
+    const pass = () => runSilasAutopilot({
+      digest: digest({ deliveredWithoutPr: rows }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }),
+      ledger: ledger.port,
+      ops,
+      log: (level, msg, fields) => logs.push({ level, msg, fields }),
+    });
+    const result = await pass();
+    expect(result.ok).toBe(false);
+    expect(result.failures).toBe(1);
+    expect(result.lookupFailures).toEqual([{ rule: 'delivered-pr-register', job: 'job-first', provider: 'github', reason: 'read-failed' }]);
+    expect(ledger.state.jobs.get('job-first')?.prUrl).toBeNull();
+    expect(ledger.state.jobs.get('job-later')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent('job-first', 'silas.pr-registered')).toBeNull();
+    expect(ledger.latestJobEvent('job-later', 'silas.pr-registered')).not.toBeNull();
+    expect(JSON.stringify({ logs, events: ledger.state.events, result })).not.toContain(marker);
+    expect(JSON.stringify(result.lookupFailures).length).toBeLessThan(300);
+
+    firstFails = false;
+    const retry = await pass();
+    expect(retry.ok).toBe(true);
+    expect(ledger.state.jobs.get('job-first')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent('job-first', 'silas.pr-registered')).not.toBeNull();
+  });
+});
+
+// The actual GitLab adapter is bound through the production ops and row
+// planner. Only the HTTPS transport and service environment are synthetic.
+const GITLAB_ORIGIN: RepoRef = { host: 'gitlab.corp.example', owner: 'group/subgroup', repo: 'app' };
+const GITLAB_PROJECT = 'group/subgroup/app';
+const GITLAB_BRANCH = 'feature/fix/slash';
+const GITLAB_URL = `https://${GITLAB_ORIGIN.host}/${GITLAB_PROJECT}/-/merge_requests/17`;
+
+function gitlabMr(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    iid: 17,
+    state: 'opened',
+    source_branch: GITLAB_BRANCH,
+    source_project_id: 701,
+    target_project_id: 701,
+    web_url: GITLAB_URL,
+    ...overrides,
+  };
+}
+
+interface GitLabPageFixture {
+  readonly body: unknown;
+  /** null means the provider omitted the exhaustion header. */
+  readonly next?: string | null;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly status?: number;
+  readonly throws?: boolean;
+}
+
+function gitlabDiscoveryRig(
+  pages: readonly GitLabPageFixture[],
+  env: NodeJS.ProcessEnv = { GITLAB_TOKEN: 'synthetic-primary-token' },
+  projectBody: unknown = { id: 701, path_with_namespace: GITLAB_PROJECT },
+) {
+  const ledger = new FakeLedger().job('job-delivered');
+  const gh = vi.fn(async () => []);
+  const requests: { readonly url: string; readonly init: RequestInit | undefined }[] = [];
+  const fetchDouble: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    requests.push({ url: url.href, init });
+    if (!url.pathname.endsWith('/merge_requests')) {
+      return new Response(JSON.stringify(projectBody), { status: 200 });
+    }
+    const page = Number(url.searchParams.get('page'));
+    const fixture = pages[page - 1];
+    if (fixture === undefined || fixture.throws === true) throw new Error('synthetic-network-error');
+    const headers = new Headers(fixture.headers);
+    if (fixture.next !== null) headers.set('x-next-page', fixture.next ?? '');
+    return new Response(JSON.stringify(fixture.body), { status: fixture.status ?? 200, headers });
+  };
+  const gitlab = vi.fn((input: GitLabDeliveredPrInput) => readGitLabDeliveredPrs(input, { fetch: fetchDouble, env }));
+  const writes: { readonly jobId: string; readonly url: string }[] = [];
+  const ops = createSilasAutopilotOps({
+    ...nativeSeams,
+    ledger: ledger as unknown as LedgerApi,
+    wave: waveStub(),
+    registry: {} as never,
+    worktrees: {} as never,
+    dispatch: { recordPr: (jobId, url) => {
+      writes.push({ jobId, url });
+      ledger.state.jobs.get(jobId)!.prUrl = url;
+      return { prUrl: url };
+    } },
+    gh: { listPullsForHead: gh },
+    gitlab,
+    resolveRemote: () => GITLAB_ORIGIN,
+  });
+  const run = (mode: 'off' | 'dry-run' | 'enforce' = 'enforce') => runSilasAutopilot({
+    digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+    config: enabled({ 'delivered-pr-register': mode }),
+    ledger: ledger.port,
+    ops,
+  });
+  return { ledger, gh, gitlab, requests, writes, run };
+}
+
+describe('GitLab delivered-branch discovery through the production binding', () => {
+  it('selects only the GitHub port for a GitHub origin through the row planner', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const repo = { host: 'github.com', owner: 'group', repo: 'app' };
+    const gh = vi.fn(async ({ head }: { readonly head: string }) => [
+      { number: 7, headRef: head, headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' },
+      { number: 8, headRef: head, headSha: null, state: 'closed', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/8' },
+      { number: 9, headRef: head, headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: null },
+    ]);
+    const gitlab = vi.fn(async () => ({ kind: 'found' as const, pulls: [] }));
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (jobId, url) => { ledger.state.jobs.get(jobId)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: gh }, gitlab, resolveRemote: () => repo,
+    });
+    const result = await runSilasAutopilot({
+      digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops,
+    });
+    expect(result).toMatchObject({ ok: true, enforced: 1 });
+    expect(gh).toHaveBeenCalledExactlyOnceWith({ repo, head: GITLAB_BRANCH });
+    expect(gitlab).not.toHaveBeenCalled();
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')?.payload).toMatchObject({ url: 'https://github.com/group/app/pull/7' });
+  });
+
+  it('queries the nested origin and slash branch, maps a unique MR and registers its receipt', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: true, decisions: 1, enforced: 1, failures: 0 });
+    expect(rig.gh).not.toHaveBeenCalled();
+    expect(rig.gitlab).toHaveBeenCalledExactlyOnceWith({ repo: GITLAB_ORIGIN, head: GITLAB_BRANCH });
+    expect(rig.requests).toHaveLength(2);
+    const project = new URL(rig.requests[0]!.url);
+    const listing = new URL(rig.requests[1]!.url);
+    expect(project.origin).toBe(`https://${GITLAB_ORIGIN.host}`);
+    expect(project.pathname).toBe('/api/v4/projects/group%2Fsubgroup%2Fapp');
+    expect(listing.pathname).toBe('/api/v4/projects/group%2Fsubgroup%2Fapp/merge_requests');
+    expect(listing.searchParams.get('state')).toBe('opened');
+    expect(listing.searchParams.get('source_branch')).toBe(GITLAB_BRANCH);
+    expect(listing.search).toContain('feature%2Ffix%2Fslash');
+    expect(listing.searchParams.get('per_page')).toBe('100');
+    expect(listing.searchParams.get('page')).toBe('1');
+    for (const request of rig.requests) {
+      expect(new Headers(request.init?.headers).get('PRIVATE-TOKEN')).toBe('synthetic-primary-token');
+      expect(request.init?.redirect).toBe('manual');
+      expect(request.init?.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(rig.writes).toEqual([{ jobId: 'job-delivered', url: GITLAB_URL }]);
+    expect(rig.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')?.payload).toMatchObject({
+      url: GITLAB_URL, rule_id: 'delivered-pr-register', source: AUTOPILOT_SOURCE,
+    });
+  });
+
+  const expectCleanNonmatch = async (body: readonly unknown[]): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: true, refusals: 1, failures: 0, decisions: 0 });
+    expect(rig.writes).toEqual([]);
+    expect(rig.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+    expect(rig.gh).not.toHaveBeenCalled();
+  };
+
+  it('does not register an empty result', async () => { await expectCleanNonmatch([]); });
+  it('does not register two origin MRs', async () => {
+    await expectCleanNonmatch([gitlabMr(), gitlabMr({ iid: 18, web_url: GITLAB_URL.replace('/17', '/18') })]);
+  });
+  it('does not register a fork source with the correct target URL', async () => {
+    await expectCleanNonmatch([gitlabMr({ source_project_id: 702 })]);
+  });
+  it('does not register a foreign target project', async () => {
+    await expectCleanNonmatch([gitlabMr({ target_project_id: 703 })]);
+  });
+  it('does not register a different host in an otherwise valid URL', async () => {
+    await expectCleanNonmatch([gitlabMr({ web_url: 'https://other.example/group/subgroup/app/-/merge_requests/17' })]);
+  });
+  it('does not register a different project in an otherwise valid URL', async () => {
+    await expectCleanNonmatch([gitlabMr({ web_url: 'https://gitlab.corp.example/group/other/app/-/merge_requests/17' })]);
+  });
+  it('does not register a different valid branch', async () => {
+    await expectCleanNonmatch([gitlabMr({ source_branch: 'feature/other' })]);
+  });
+  it('does not register a closed MR', async () => {
+    await expectCleanNonmatch([gitlabMr({ state: 'closed' })]);
+  });
+
+  it('registers the origin MR alongside a positively identified fork', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr(), gitlabMr({ iid: 19, source_project_id: 702, web_url: GITLAB_URL.replace('/17', '/19') })] }]);
+    expect(await rig.run()).toMatchObject({ ok: true, enforced: 1 });
+    expect(rig.writes).toEqual([{ jobId: 'job-delivered', url: GITLAB_URL }]);
+  });
+
+  it('does not treat a duplicated MR on two pages as a second proven match or a clean unique result', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()], next: '2' }, { body: [gitlabMr()] }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(result.lookupFailures[0]?.reason).toBe('incomplete');
+    expect(rig.writes).toEqual([]);
+  });
+
+  const expectIncompleteCandidate = async (malformed: Record<string, unknown>): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr(), gitlabMr({ iid: 19, web_url: GITLAB_URL.replace('/17', '/19'), ...malformed })] }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(result.lookupFailures).toEqual([{ rule: 'delivered-pr-register', job: 'job-delivered', provider: 'gitlab', reason: 'incomplete' }]);
+    expect(rig.writes).toEqual([]);
+    expect(rig.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  };
+
+  it('fails incomplete alongside a row with a missing source project', async () => { await expectIncompleteCandidate({ source_project_id: null }); });
+  it('fails incomplete alongside a row with an unknown state', async () => { await expectIncompleteCandidate({ state: 'unrecognized' }); });
+  it('fails incomplete alongside a space-containing branch', async () => { await expectIncompleteCandidate({ source_branch: 'bad branch' }); });
+  it('fails incomplete alongside a branch with consecutive dots', async () => { await expectIncompleteCandidate({ source_branch: 'bad..branch' }); });
+  it('fails incomplete alongside a branch with an empty component', async () => { await expectIncompleteCandidate({ source_branch: 'bad//branch' }); });
+  it('fails incomplete alongside an IID contradicting its URL', async () => { await expectIncompleteCandidate({ iid: 18, web_url: GITLAB_URL.replace('/17', '/19') }); });
+  it('fails incomplete alongside an HTTP URL', async () => { await expectIncompleteCandidate({ web_url: GITLAB_URL.replace('https:', 'http:').replace('/17', '/19') }); });
+  it('fails incomplete alongside a URL containing credentials', async () => { await expectIncompleteCandidate({ web_url: GITLAB_URL.replace('https://', 'https://user:password@').replace('/17', '/19') }); });
+  it('fails incomplete alongside a URL containing a query', async () => { await expectIncompleteCandidate({ web_url: `${GITLAB_URL.replace('/17', '/19')}?token=synthetic` }); });
+  it('fails incomplete alongside a URL containing a fragment', async () => { await expectIncompleteCandidate({ web_url: `${GITLAB_URL.replace('/17', '/19')}#fragment` }); });
+  it('fails incomplete for an IID mismatch even when it is the only row', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr({ web_url: GITLAB_URL.replace('/17', '/18') })] }]);
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ reason: 'incomplete' }] });
+    expect(rig.writes).toEqual([]);
+  });
+
+  it('reads the next page and refuses two proven matches instead of registering page one', async () => {
+    const rig = gitlabDiscoveryRig([
+      { body: [gitlabMr()], next: '2' },
+      { body: [gitlabMr({ iid: 18, web_url: GITLAB_URL.replace('/17', '/18') })] },
+    ]);
+    expect(await rig.run()).toMatchObject({ ok: true, refusals: 1, decisions: 0 });
+    expect(rig.requests).toHaveLength(3);
+    expect(new URL(rig.requests[2]!.url).searchParams.get('page')).toBe('2');
+    expect(rig.writes).toEqual([]);
+  });
+
+  it('does not claim uniqueness from mutable offset pages even when exhaustion is reported', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()], next: '2' }, { body: [] }]);
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ reason: 'incomplete' }] });
+    expect(rig.requests).toHaveLength(3);
+    expect(rig.writes).toEqual([]);
+  });
+
+  it('fails closed when a close/reopen shifts an origin match into an already-read offset page', async () => {
+    const fork = (iid: number) => gitlabMr({ iid, source_project_id: 800 + iid, web_url: GITLAB_URL.replace('/17', `/${iid}`) });
+    const firstPage = [gitlabMr(), ...Array.from({ length: 99 }, (_, index) => fork(1000 + index))];
+    // Between pages, a first-page fork closes and an older fork reopens. The
+    // second origin MR (IID 18) shifts onto page one, while totals stay 102.
+    const secondPage = [fork(2000), fork(2001)];
+    const rig = gitlabDiscoveryRig([
+      { body: firstPage, next: '2', headers: { 'x-total': '102', 'x-total-pages': '2', 'x-per-page': '100', 'x-page': '1' } },
+      { body: secondPage, headers: { 'x-total': '102', 'x-total-pages': '2', 'x-per-page': '100', 'x-page': '2' } },
+    ]);
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ reason: 'incomplete' }] });
+    expect(rig.writes).toEqual([]);
+  });
+
+  const expectLaterPageFailure = async (second: GitLabPageFixture): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()], next: '2' }, second]);
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(rig.requests).toHaveLength(3);
+    expect(rig.writes).toEqual([]);
+    expect(rig.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  };
+
+  it('never registers a page-one match when the later read fails', async () => { await expectLaterPageFailure({ body: [], status: 500 }); });
+  it('never registers a page-one match when the later page cannot prove exhaustion', async () => { await expectLaterPageFailure({ body: [], next: null }); });
+  it('never registers a page-one match when the later page has invalid JSON shape', async () => { await expectLaterPageFailure({ body: { unexpected: true } }); });
+
+  it('never logs or persists the provider error body when a GitLab read fails', async () => {
+    const marker = 'synthetic-gitlab-credential-marker';
+    const rig = gitlabDiscoveryRig([{ body: { detail: `${marker}${'oversized'.repeat(5000)}` }, status: 500 }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ provider: 'gitlab', reason: 'read-failed' }] });
+    expect(JSON.stringify({ result, events: rig.ledger.state.events })).not.toContain(marker);
+    expect(rig.writes).toEqual([]);
+  });
+
+  const expectInconsistentPagination = async (headers: Readonly<Record<string, string>>): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()], headers }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(result.lookupFailures[0]?.reason).toBe('incomplete');
+    expect(rig.writes).toEqual([]);
+  };
+
+  it('never claims exhaustion when a Link header advertises another page', async () => {
+    await expectInconsistentPagination({ link: '<https://gitlab.corp.example/next>; rel="next"' });
+  });
+  it('never claims exhaustion when total pages advertise another page', async () => { await expectInconsistentPagination({ 'x-total-pages': '2' }); });
+  it('never claims exhaustion when the reported page differs from the request', async () => { await expectInconsistentPagination({ 'x-page': '2' }); });
+  it('never claims exhaustion when total count contradicts the returned rows', async () => { await expectInconsistentPagination({ 'x-total': '2', 'x-total-pages': '1' }); });
+  it('never claims exhaustion when total count contradicts an empty next page', async () => { await expectInconsistentPagination({ 'x-total': '101', 'x-per-page': '100' }); });
+  it('never forgets an earlier page bound', async () => {
+    const rig = gitlabDiscoveryRig([
+      { body: [gitlabMr()], next: '2', headers: { 'x-total-pages': '3' } },
+      { body: [], headers: { 'x-total-pages': '2' } },
+    ]);
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ reason: 'incomplete' }] });
+    expect(rig.writes).toEqual([]);
+  });
+  it('does not accept impossible per-page metadata', async () => { await expectInconsistentPagination({ 'x-per-page': '0' }); });
+
+  it('fails closed at the bounded page limit without claiming uniqueness', async () => {
+    const pages = Array.from({ length: 10 }, (_, index) => ({ body: index === 0 ? [gitlabMr()] : [], next: String(index + 2) }));
+    const rig = gitlabDiscoveryRig(pages);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1 });
+    expect(result.lookupFailures[0]?.reason).toBe('incomplete');
+    expect(rig.requests).toHaveLength(11);
+    expect(rig.writes).toEqual([]);
+  });
+
+  const expectToken = async (env: NodeJS.ProcessEnv, token: string): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], env);
+    expect(await rig.run()).toMatchObject({ ok: true, enforced: 1 });
+    expect(rig.requests.map((request) => new Headers(request.init?.headers).get('PRIVATE-TOKEN'))).toEqual([token, token]);
+  };
+  it('uses GITLAB_TOKEN precedence', async () => { await expectToken({ GITLAB_TOKEN: 'synthetic-primary-token', GL_TOKEN: 'synthetic-fallback-token' }, 'synthetic-primary-token'); });
+  it('uses GL_TOKEN only when GITLAB_TOKEN is absent', async () => { await expectToken({ GL_TOKEN: 'synthetic-fallback-token' }, 'synthetic-fallback-token'); });
+
+  const expectMissingToken = async (env: NodeJS.ProcessEnv): Promise<void> => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], env);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
+    expect(result.lookupFailures[0]).toMatchObject({ job: 'job-delivered', provider: 'gitlab', reason: 'token-missing' });
+    expect(rig.requests).toEqual([]);
+    expect(rig.writes).toEqual([]);
+  };
+  it('does not request anything without a service token', async () => { await expectMissingToken({}); });
+  it('does not fall back when a present GITLAB_TOKEN is empty', async () => { await expectMissingToken({ GITLAB_TOKEN: '', GL_TOKEN: 'synthetic-fallback-token' }); });
+
+  const expectUntrustedHost = async (host: string): Promise<void> => {
+    const fetchDouble = vi.fn<typeof fetch>();
+    const outcome = await readGitLabDeliveredPrs({ repo: { ...GITLAB_ORIGIN, host }, head: GITLAB_BRANCH }, {
+      fetch: fetchDouble, env: { GITLAB_TOKEN: 'synthetic-token' },
+    });
+    expect(outcome).toEqual({ kind: 'failed', reason: 'read-failed' });
+    expect(fetchDouble).not.toHaveBeenCalled();
+  };
+  it('never sends a token to a lookalike host', async () => { await expectUntrustedHost('evil.gitlab.attacker.test'); });
+  it('never sends a token through host userinfo', async () => { await expectUntrustedHost('gitlab.example.test@attacker.test'); });
+  it('never sends a token to a host with query delimiters', async () => { await expectUntrustedHost('gitlab.example.test?redirect=attacker'); });
+
+  const expectStreamFailureAndLaterSuccess = async (fakeFetch: typeof fetch, reason: 'invalid-response' | 'timeout'): Promise<void> => {
+    const ledger = new FakeLedger().job('job-stream').job('job-after-stream');
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: async ({ head }) => [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
+        mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }] },
+      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-stream-token' } }),
+      resolveRemote: (path) => path === '/gitlab' ? GITLAB_ORIGIN : { host: 'github.com', owner: 'group', repo: 'app' },
+    });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [
+      deliveredRow({ jobId: 'job-stream', lanePath: '/gitlab', branch: GITLAB_BRANCH }),
+      deliveredRow({ jobId: 'job-after-stream', lanePath: '/github', branch: 'later' }),
+    ] }), ledger: ledger.port, ops, config: enabled({ 'delivered-pr-register': 'enforce' }) });
+    expect(result).toMatchObject({ ok: false, failures: 1, enforced: 1,
+      lookupFailures: [{ job: 'job-stream', provider: 'gitlab', reason }] });
+    expect(ledger.latestJobEvent('job-stream', 'silas.pr-registered')).toBeNull();
+    expect(ledger.state.jobs.get('job-after-stream')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent('job-after-stream', 'silas.pr-registered')).not.toBeNull();
+  };
+
+  it('rejects an oversized successful streaming response and continues a later row', async () => {
+    let cancelled = false;
+    const fakeFetch: typeof fetch = async (target) => {
+      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); },
+        cancel() { cancelled = true; },
+      }), { headers: { 'x-next-page': '' } });
+    };
+    await expectStreamFailureAndLaterSuccess(fakeFetch, 'invalid-response');
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancels an invalid UTF-8 body that stays open and reports invalid-response', async () => {
+    let cancelled = false;
+    const fakeFetch: typeof fetch = async (target) => {
+      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(Uint8Array.of(0xff)); },
+        cancel() { cancelled = true; },
+      }), { headers: { 'x-next-page': '' } });
+    };
+    await expectStreamFailureAndLaterSuccess(fakeFetch, 'invalid-response');
+    expect(cancelled).toBe(true);
+  });
+
+  it('honors the lookup timeout and continues the later row', async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const fakeFetch: typeof fetch = async (_target, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('synthetic timeout', 'AbortError')), { once: true });
+      queueMicrotask(() => controller.abort());
+    });
+    try {
+      await expectStreamFailureAndLaterSuccess(fakeFetch, 'timeout');
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('refuses to use project metadata that cannot bind the origin ID', async () => {
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], { GL_TOKEN: 'synthetic-token' }, { id: 701, path_with_namespace: 'group/other/app' });
+    expect(await rig.run()).toMatchObject({ ok: false, failures: 1 });
+    expect(rig.requests).toHaveLength(1);
+    expect(rig.writes).toEqual([]);
+  });
+
+  it('off makes no lookup; dry-run reads and records the would-register decision only', async () => {
+    const off = gitlabDiscoveryRig([{ body: [gitlabMr()] }]);
+    expect(await off.run('off')).toMatchObject({ ok: true, decisions: 0 });
+    expect(off.gitlab).not.toHaveBeenCalled();
+    expect(off.gh).not.toHaveBeenCalled();
+    expect(off.requests).toEqual([]);
+    const dry = gitlabDiscoveryRig([{ body: [gitlabMr()] }]);
+    expect(await dry.run('dry-run')).toMatchObject({ ok: true, decisions: 1, enforced: 0 });
+    expect(dry.requests).toHaveLength(2);
+    expect(dry.writes).toEqual([]);
+    expect(dry.ledger.decisions()[0]?.payload).toMatchObject({
+      rule_id: 'delivered-pr-register', mode: 'dry-run', action: 'register-pr', would_call: { url: GITLAB_URL },
+    });
+    expect(dry.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  });
+});
+
+describe('delivered discovery freshness and provider boundaries', () => {
+  it('normalizes the default HTTPS port for the existing GitHub port without changing its filtering', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const repo = parseRepoRemote('https://github.com:443/group/app.git');
+    expect(repo).not.toBeNull();
+    const gh = vi.fn(async () => [
+      { number: 7, headRef: 'feature/x', headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' },
+      { number: 8, headRef: 'feature/x', headSha: null, state: 'closed', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/8' },
+    ]);
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: gh }, resolveRemote: () => repo,
+    });
+    expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: 'feature/x' })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: true, enforced: 1 });
+    expect(gh).toHaveBeenCalledExactlyOnceWith({ repo: { host: 'github.com', owner: 'group', repo: 'app' }, head: 'feature/x' });
+    expect(ledger.state.jobs.get('job-delivered')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).not.toBeNull();
+  });
+
+  it('uses the live origin rather than a stale poll cache before sending a token', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const oldOrigin = { host: 'gitlab.old.example', owner: 'old', repo: 'app' };
+    const liveOrigin = { host: 'gitlab.new.example', owner: 'new', repo: 'app' };
+    const url = 'https://gitlab.new.example/new/app/-/merge_requests/17';
+    const requestedHosts: string[] = [];
+    const fakeFetch: typeof fetch = async (target, init) => {
+      const u = new URL(String(target));
+      requestedHosts.push(u.host);
+      expect(new Headers(init?.headers).get('PRIVATE-TOKEN')).toBe('synthetic-live-token');
+      return u.pathname.endsWith('/merge_requests')
+        ? new Response(JSON.stringify([gitlabMr({ web_url: url })]), { headers: { 'x-next-page': '' } })
+        : new Response(JSON.stringify({ id: 701, path_with_namespace: 'new/app' }));
+    };
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, link) => { ledger.state.jobs.get(id)!.prUrl = link; return { prUrl: link }; } },
+      gh: { listPullsForHead: async () => [] }, resolveRemote: () => oldOrigin, resolveDiscoveryRemote: () => liveOrigin,
+      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-live-token' } }),
+    });
+    expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: true, enforced: 1 });
+    expect(requestedHosts).toEqual(['gitlab.new.example', 'gitlab.new.example']);
+    expect(ledger.state.jobs.get('job-delivered')?.prUrl).toBe(url);
+  });
+
+  it('refuses a result when the origin changes during the awaited read', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    let live: RepoRef = GITLAB_ORIGIN;
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: () => { throw new Error('must not register'); } }, gh: { listPullsForHead: async () => [] },
+      resolveRemote: () => GITLAB_ORIGIN, resolveDiscoveryRemote: () => live,
+      gitlab: async () => { live = { ...GITLAB_ORIGIN, host: 'gitlab.new.example' }; return { kind: 'found', pulls: [{ number: 17, url: GITLAB_URL }] }; },
+    });
+    expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: true, refusals: 1, decisions: 0 });
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  });
+
+  it('rechecks the live origin at the final registration boundary', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    let live: RepoRef = GITLAB_ORIGIN;
+    const originalAppend = ledger.appendCustomEvent.bind(ledger);
+    ledger.appendCustomEvent = (event) => {
+      if (event.kind === AUTOPILOT_DECISION_EVENT) live = { ...GITLAB_ORIGIN, host: 'gitlab.new.example' };
+      return originalAppend(event);
+    };
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: () => { throw new Error('must not register'); } }, gh: { listPullsForHead: async () => [] },
+      resolveRemote: () => GITLAB_ORIGIN, resolveDiscoveryRemote: () => live,
+      gitlab: async () => ({ kind: 'found', pulls: [{ number: 17, url: GITLAB_URL }] }),
+    });
+    expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: false, failures: 1 });
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  });
+
+  const expectCorrectionDuringLookup = async (kind: 'pendingRevisionJobs' | 'correctiveDebtJobs'): Promise<void> => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const { ops } = fakeOps({ listOpenPrsForHead: async () => {
+      ledger.state[kind].push('job-delivered');
+      return { kind: 'found', pulls: [{ number: 17, url: GITLAB_URL }] };
+    } });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops });
+    expect(result).toMatchObject({ decisions: 0, refusals: 1 });
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  };
+  it('rechecks a material amendment arriving during lookup', async () => { await expectCorrectionDuringLookup('pendingRevisionJobs'); });
+  it('rechecks corrective verification debt arriving during lookup', async () => { await expectCorrectionDuringLookup('correctiveDebtJobs'); });
+
+  it('rejects a material correction arriving at the final mutation boundary', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const append = ledger.appendCustomEvent.bind(ledger);
+    ledger.appendCustomEvent = (event) => {
+      if (event.kind === AUTOPILOT_DECISION_EVENT) ledger.state.pendingRevisionJobs.push('job-delivered');
+      return append(event);
+    };
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: () => { throw new Error('must not register'); } }, gh: { listPullsForHead: async () => [] },
+      resolveRemote: () => GITLAB_ORIGIN, gitlab: async () => ({ kind: 'found', pulls: [{ number: 17, url: GITLAB_URL }] }),
+    });
+    expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: false, failures: 1 });
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
+  });
+
+  it('uses the deployed default GitLab reader and the real service to persist the link before its receipt', async () => {
+    const ledger = newRealLedger();
+    const job = ledger.addJob({ id: 'job-gitlab-durable', repo: 'app', title: 'gitlab', baseBranch: 'main', briefing: 'x' });
+    ledger.setJobStatus(job.id, 'working');
+    const fetchDouble = vi.fn<typeof fetch>(async (target) => new URL(String(target)).pathname.endsWith('/merge_requests')
+      ? new Response(JSON.stringify([gitlabMr()]), { headers: { 'x-next-page': '' } })
+      : new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT })));
+    vi.stubEnv('GITLAB_TOKEN', 'synthetic-service-token');
+    vi.stubGlobal('fetch', fetchDouble);
+    try {
+      const service = new DispatchService({ ledger, worktrees: {} as never, spawner: {} as never });
+      const ops = createSilasAutopilotOps({
+        ...nativeSeams, ledger, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+        dispatch: service, gh: { listPullsForHead: async () => { throw new Error('wrong provider'); } },
+        resolveRemote: () => GITLAB_ORIGIN,
+      });
+      expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ jobId: job.id, branch: GITLAB_BRANCH })] }),
+        config: enabled({ 'delivered-pr-register': 'enforce' }), ledger, ops })).toMatchObject({ ok: true, enforced: 1 });
+      expect(fetchDouble).toHaveBeenCalledTimes(2);
+      expect(ledger.getJob(job.id)).toMatchObject({ prUrl: GITLAB_URL, status: 'in-review' });
+      const link = ledger.latestJobEvent(job.id, 'job.pr-linked');
+      const receipt = ledger.latestJobEvent(job.id, 'silas.pr-registered');
+      expect(link?.payload).toMatchObject({ url: GITLAB_URL });
+      expect(receipt?.payload).toMatchObject({ url: GITLAB_URL, rule_id: 'delivered-pr-register', source: AUTOPILOT_SOURCE });
+      expect(receipt!.seq).toBeGreaterThan(link!.seq);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('delivered lookup failures preserve pass accounting', () => {
+  it('counts a failure at the 20th row so a 21st cannot spend another read', async () => {
+    const ledger = new FakeLedger();
+    const rows = Array.from({ length: 21 }, (_, index) => deliveredRow({ jobId: `job-budget-${index}`, branch: `branch/${index}` }));
+    rows.forEach((row) => ledger.job(row.jobId));
+    const gh = vi.fn(async ({ head }: { readonly head: string }) => {
+      if (head === 'branch/19') throw new Error('synthetic failed read');
+      return [];
+    });
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) }, gh: { listPullsForHead: gh },
+      resolveRemote: () => ({ host: 'github.com', owner: 'group', repo: 'app' }),
+    });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: rows }), config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops });
+    expect(result).toMatchObject({ ok: false, refusals: 19, failures: 1 });
+    expect(gh).toHaveBeenCalledTimes(20);
+    expect(gh.mock.calls.map(([input]) => input.head)).not.toContain('branch/20');
+  });
+
+  it('rotates past 20 persistent failed rows so a healthy 21st row runs on the next pass', async () => {
+    const ledger = new FakeLedger();
+    const rows = Array.from({ length: 21 }, (_, index) => deliveredRow({ jobId: `job-fair-${index}`,
+      branch: `branch/${index}`, lanePath: index === 20 ? '/github' : '/gitlab' }));
+    rows.forEach((row) => ledger.job(row.jobId));
+    const gitlab = vi.fn(async () => ({ kind: 'failed' as const, reason: 'token-missing' as const }));
+    const gh = vi.fn(async () => [{ number: 7, headRef: 'branch/20', headSha: null, state: 'open', merged: false,
+      mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }]);
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: gh }, gitlab,
+      resolveRemote: (path) => path === '/github' ? { host: 'github.com', owner: 'group', repo: 'app' } : GITLAB_ORIGIN,
+    });
+    const hook = createSilasAutopilotHook({ ledger: ledger.port, ops, config: enabled({ 'delivered-pr-register': 'enforce' }),
+      digest: async () => digest({ deliveredWithoutPr: rows }) });
+    expect(await hook({ trigger: 'sweep', wakeInFlight: false })).toMatchObject({ ok: false });
+    expect(gitlab).toHaveBeenCalledTimes(20);
+    expect(gh).not.toHaveBeenCalled();
+    expect(await hook({ trigger: 'sweep', wakeInFlight: false })).toMatchObject({ ok: false });
+    expect(gh).toHaveBeenCalledTimes(1);
+    expect(gitlab).toHaveBeenCalledTimes(39);
+    expect(ledger.state.jobs.get('job-fair-20')?.prUrl).toBe('https://github.com/group/app/pull/7');
+  });
+
+  it('classifies GitHub throttling and defers that host while continuing a different host', async () => {
+    const ledger = new FakeLedger().job('job-throttle').job('job-same').job('job-other');
+    const rows = [deliveredRow({ jobId: 'job-throttle', lanePath: '/same', branch: 'first' }),
+      deliveredRow({ jobId: 'job-same', lanePath: '/same', branch: 'second' }),
+      deliveredRow({ jobId: 'job-other', lanePath: '/other', branch: 'third' })];
+    const gh = vi.fn(async ({ repo, head }: { repo: RepoRef; head: string }) => {
+      if (repo.host === 'github.com') throw new GhRateLimitedError('synthetic marker never recorded');
+      return [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
+        mergeableState: null, mergeCommitSha: null, url: 'https://other.github/group/app/pull/7' }];
+    });
+    const logs: unknown[] = [];
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: gh }, resolveRemote: (path) => ({ host: path === '/same' ? 'github.com' : 'other.github', owner: 'group', repo: 'app' }),
+    });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: rows }), ledger: ledger.port, ops,
+      config: enabled({ 'delivered-pr-register': 'enforce' }), log: (...args) => logs.push(args) });
+    expect(result).toMatchObject({ ok: false, failures: 1, refusals: 1, enforced: 1,
+      lookupFailures: [{ job: 'job-throttle', provider: 'github', reason: 'rate-limit' }] });
+    expect(gh.mock.calls.map(([input]) => input.head)).toEqual(['first', 'third']);
+    expect(ledger.state.jobs.get('job-other')?.prUrl).toBe('https://other.github/group/app/pull/7');
+    expect(JSON.stringify({ result, logs })).not.toContain('synthetic marker');
+  });
+
+  it('defers later GitLab reads only on the host that returned 429', async () => {
+    const ledger = new FakeLedger().job('job-throttle').job('job-same').job('job-other');
+    const rows = [deliveredRow({ jobId: 'job-throttle', lanePath: '/same', branch: GITLAB_BRANCH }),
+      deliveredRow({ jobId: 'job-same', lanePath: '/same', branch: GITLAB_BRANCH }),
+      deliveredRow({ jobId: 'job-other', lanePath: '/other', branch: GITLAB_BRANCH })];
+    const gitlab = vi.fn(async ({ repo }: GitLabDeliveredPrInput) => repo.host === GITLAB_ORIGIN.host
+      ? { kind: 'failed' as const, reason: 'rate-limit' as const }
+      : { kind: 'found' as const, pulls: [{ number: 17, url: 'https://gitlab.other.example/group/subgroup/app/-/merge_requests/17' }] });
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
+      gh: { listPullsForHead: async () => [] }, gitlab,
+      resolveRemote: (path) => path === '/same' ? GITLAB_ORIGIN : { ...GITLAB_ORIGIN, host: 'gitlab.other.example' },
+    });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: rows }), ledger: ledger.port, ops,
+      config: enabled({ 'delivered-pr-register': 'enforce' }) });
+    expect(result).toMatchObject({ ok: false, failures: 1, refusals: 1, enforced: 1,
+      lookupFailures: [{ job: 'job-throttle', provider: 'gitlab', reason: 'rate-limit' }] });
+    expect(gitlab).toHaveBeenCalledTimes(2);
+    expect(ledger.state.jobs.get('job-other')?.prUrl).toContain('gitlab.other.example');
+  });
+
+  it('classifies a GitLab HTTP 429 without exposing the response body', async () => {
+    const rig = gitlabDiscoveryRig([{ body: { message: 'synthetic-429-secret' }, status: 429 }]);
+    const result = await rig.run();
+    expect(result).toMatchObject({ ok: false, failures: 1, lookupFailures: [{ reason: 'rate-limit' }] });
+    expect(JSON.stringify(result)).not.toContain('synthetic-429-secret');
+    expect(rig.writes).toEqual([]);
+  });
+
+  it('rediscovers a failed GitLab delivery on a captured sweep and keeps logs and durable health credential-free', async () => {
+    const ledger = newRealLedger();
+    const first = ledger.addJob({ id: 'job-a-gitlab-retry', repo: 'app', title: 'first', baseBranch: 'main', briefing: 'x' });
+    const later = ledger.addJob({ id: 'job-z-gh-later', repo: 'app', title: 'later', baseBranch: 'main', briefing: 'x' });
+    for (const job of [later, first]) {
+      ledger.setJobStatus(job.id, 'working');
+      ledger.appendCustomEvent({ kind: 'job.delivered', jobId: job.id, payload: { sha: 'a'.repeat(40) } });
+    }
+    const lanes = {
+      listWorktrees: (scope?: { jobId?: string }) => {
+        const all = [
+          { jobId: first.id, kind: 'job' as const, status: 'active' as const, path: '/gitlab', branch: GITLAB_BRANCH },
+          { jobId: later.id, kind: 'job' as const, status: 'active' as const, path: '/github', branch: 'branch/later' },
+        ];
+        return scope?.jobId === undefined ? all : all.filter((lane) => lane.jobId === scope.jobId);
+      },
+    };
+    const digestConfig = { stallThresholdMs: 1_800_000, directiveAt: 2, rebriefAt: 3, escalateAt: 4 };
+    const compute = (trigger: string) => computeSilasDigest({ ledger, worktrees: lanes,
+      blockersForRound: consolidatedBlockersFor(ledger), config: digestConfig, trigger });
+    const marker = 'synthetic-gitlab-provider-secret-marker';
+    let fail = true;
+    const logs: unknown[] = [];
+    const log = (level: string, msg: string, fields?: Record<string, unknown>): void => { logs.push({ level, msg, fields }); };
+    const fakeFetch: typeof fetch = async (target) => {
+      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
+      return fail
+        ? new Response(JSON.stringify({ detail: `${marker}${'oversized'.repeat(5000)}` }), { status: 500 })
+        : new Response(JSON.stringify([gitlabMr()]), { headers: { 'x-next-page': '' } });
+    };
+    const service = new DispatchService({ ledger, worktrees: {} as never, spawner: {} as never });
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger, wave: waveStub(), registry: {} as never, worktrees: {} as never, dispatch: service,
+      gh: { listPullsForHead: async ({ head }) => [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
+        mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }] },
+      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-service-token' } }),
+      resolveRemote: (path) => path === '/gitlab' ? GITLAB_ORIGIN : { host: 'github.com', owner: 'group', repo: 'app' },
+    });
+    const hook = createSilasAutopilotHook({ ledger, config: enabled({ 'delivered-pr-register': 'enforce' }), ops, digest: compute, log });
+    let capturedSweep: (() => void) | undefined;
+    const driver = new SilasDriver({
+      slot: { ensure: async () => { throw new Error('no model wake in this test'); }, viewFor: () => null } as never,
+      ledger, worktrees: lanes,
+      ops: { baseUrl: 'http://127.0.0.1:0', configPath: 'unused' },
+      config: { enabled: true, sweepIntervalMs: 60_000, pollIntervalMs: 0, ...digestConfig,
+        unchangedRewakeMs: 21_600_000, autopilot: enabled({ 'delivered-pr-register': 'enforce' }) },
+      skills: [], setInterval: ((callback: () => void) => { capturedSweep = callback; return 1; }) as unknown as typeof setInterval,
+      clearInterval: (() => {}) as never, onDeterministicPass: hook, log,
+    });
+    driver.start();
+    try {
+      expect((await compute('sweep')).deliveredWithoutPr.map((row) => row.jobId)).toEqual([first.id, later.id]);
+      await driver.trigger({ kind: 'job.delivered', jobId: first.id });
+      const events = ledger.listEvents({ limit: 500 });
+      const failed = events.find((event) => event.kind === 'silas.reconcile-failed');
+      expect(failed?.payload).toMatchObject({ ok: false, counts: { autopilot: { failures: 1,
+        lookup_failures: [{ rule: 'delivered-pr-register', job: first.id, provider: 'gitlab', reason: 'read-failed' }] } } });
+      expect(events.some((event) => event.kind === 'silas.reconcile')).toBe(false);
+      expect(ledger.getJob(first.id)?.prUrl).toBeNull();
+      expect(ledger.latestJobEvent(first.id, 'silas.pr-registered')).toBeNull();
+      expect(ledger.getJob(later.id)?.prUrl).toBe('https://github.com/group/app/pull/7');
+      expect(JSON.stringify({ events, logs })).not.toContain(marker);
+      expect(JSON.stringify(failed?.payload).length).toBeLessThan(2000);
+      expect((await compute('sweep')).deliveredWithoutPr.map((row) => row.jobId)).toContain(first.id);
+      fail = false;
+      expect(capturedSweep).toBeDefined();
+      capturedSweep!();
+      await vi.waitFor(() => expect(ledger.getJob(first.id)?.prUrl).toBe(GITLAB_URL));
+      expect(ledger.latestJobEvent(first.id, 'silas.pr-registered')).not.toBeNull();
+      expect(ledger.listEvents({ limit: 500 }).some((event) => event.kind === 'silas.reconcile')).toBe(true);
+      expect(JSON.stringify({ events: ledger.listEvents({ limit: 500 }), logs })).not.toContain(marker);
+    } finally {
+      driver.stop();
+    }
+  });
+
+  it('persists safe failed-pass attribution through the real driver and retries on a later pass', async () => {
+    const ledger = newRealLedger();
+    const first = ledger.addJob({ id: 'job-read-first', repo: 'app', title: 'first', baseBranch: 'main', briefing: 'x' });
+    const later = ledger.addJob({ id: 'job-read-later', repo: 'app', title: 'later', baseBranch: 'main', briefing: 'x' });
+    ledger.setJobStatus(first.id, 'working');
+    ledger.setJobStatus(later.id, 'working');
+    const rows = [deliveredRow({ jobId: first.id, branch: 'branch/first' }), deliveredRow({ jobId: later.id, branch: 'branch/later' })];
+    const marker = 'synthetic-credential-appears-only-in-provider-exception';
+    let firstFails = true;
+    const logs: unknown[] = [];
+    const log = (level: string, msg: string, fields?: Record<string, unknown>): void => { logs.push({ level, msg, fields }); };
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: (jobId, url) => ledger.setJobPr(jobId, url) },
+      gh: { listPullsForHead: async ({ head }) => {
+        if (head === 'branch/first' && firstFails) throw new Error(`${marker}${'oversized'.repeat(5000)}`);
+        return [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }];
+      } },
+      resolveRemote: () => ({ host: 'github.com', owner: 'group', repo: 'app' }),
+    });
+    const hook = createSilasAutopilotHook({ ledger, config: enabled({ 'delivered-pr-register': 'enforce' }), ops, digest: async () => digest({ deliveredWithoutPr: rows }), log });
+    const driver = new SilasDriver({
+      slot: { ensure: async () => { throw new Error('no model wake in this test'); }, viewFor: () => null } as never,
+      ledger, worktrees: { listWorktrees: () => [] } as never,
+      ops: { baseUrl: 'http://127.0.0.1:0', configPath: 'unused' },
+      config: { enabled: true, sweepIntervalMs: 60_000, pollIntervalMs: 0, directiveAt: 2, rebriefAt: 3, escalateAt: 4,
+        stallThresholdMs: 1_800_000, unchangedRewakeMs: 21_600_000, autopilot: enabled({ 'delivered-pr-register': 'enforce' }) },
+      skills: [], now: () => 0, setInterval: (() => 1) as unknown as typeof setInterval, clearInterval: (() => {}) as never,
+      onDeterministicPass: composeDeterministicPass(async () => ({ ok: true }), hook), log,
+    });
+    await driver.trigger({ kind: 'job.delivered', jobId: first.id });
+    const events = ledger.listEvents({ limit: 500 });
+    const failed = events.find((event) => event.kind === 'silas.reconcile-failed');
+    expect(failed?.payload).toMatchObject({
+      ok: false, counts: { autopilot: { failures: 1, lookup_failures: [{ rule: 'delivered-pr-register', job: first.id, provider: 'github', reason: 'read-failed' }] } },
+    });
+    expect(events.some((event) => event.kind === 'silas.reconcile')).toBe(false);
+    expect(ledger.getJob(first.id)?.prUrl).toBeNull();
+    expect(ledger.latestJobEvent(first.id, 'silas.pr-registered')).toBeNull();
+    expect(ledger.getJob(later.id)?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent(later.id, 'silas.pr-registered')).not.toBeNull();
+    const surfaces = JSON.stringify({ events, logs });
+    expect(surfaces).not.toContain(marker);
+    expect(JSON.stringify(failed?.payload).length).toBeLessThan(2000);
+
+    firstFails = false;
+    await driver.trigger({ kind: 'job.delivered', jobId: first.id });
+    expect(ledger.getJob(first.id)?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.latestJobEvent(first.id, 'silas.pr-registered')).not.toBeNull();
+    expect(ledger.listEvents({ limit: 500 }).some((event) => event.kind === 'silas.reconcile')).toBe(true);
+    driver.stop();
   });
 });
 
@@ -1321,11 +2199,13 @@ describe('the production ops binding writes receipts that carry rule_id and sour
         },
       },
       gh: { listPullsForHead: async () => [] },
-      resolveRemote: () => null,
-    });    await ops.registerPr({ jobId: job.id, url: 'https://github.com/mssoka/gru-command/pull/9', ruleId: 'delivered-pr-register' });
+      resolveRemote: () => ({ host: 'github.com', owner: 'example-org', repo: 'sample' }),
+    });
+    await ops.registerPr({ jobId: job.id, url: 'https://github.com/example-org/sample/pull/9', ruleId: 'delivered-pr-register',
+      origin: { repoPath: '/synthetic/lane', repo: { host: 'github.com', owner: 'example-org', repo: 'sample' } } });
     const receipt = ledger.latestJobEvent(job.id, 'silas.pr-registered');
     expect(receipt?.payload).toMatchObject({
-      url: 'https://github.com/mssoka/gru-command/pull/9',
+      url: 'https://github.com/example-org/sample/pull/9',
       rule_id: 'delivered-pr-register',
       source: AUTOPILOT_SOURCE,
     });
@@ -1415,14 +2295,17 @@ describe('the production ops binding writes receipts that carry rule_id and sour
           return [
             { number: 4, headRef: 'gru/lane', headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/mssoka/gru-command/pull/4' },
             { number: 5, headRef: 'gru/lane', headSha: null, state: 'closed', merged: false, mergeableState: null, mergeCommitSha: null, url: 'https://github.com/mssoka/gru-command/pull/5' },
+            { number: 6, headRef: 'gru/lane', headSha: null, state: 'open', merged: false, mergeableState: null, mergeCommitSha: null, url: null },
           ];
         },
       },
       resolveRemote: () => ({ host: 'github.com', owner: 'example-org', repo: 'gru-command' }),
     });
-    await expect(ops.listOpenPrsForHead({ repoPath: '/tmp/lane', branch: 'gru/lane' })).resolves.toEqual([
-      { number: 4, url: 'https://github.com/mssoka/gru-command/pull/4' },
-    ]);
+    await expect(ops.listOpenPrsForHead({ repoPath: '/tmp/lane', branch: 'gru/lane' })).resolves.toEqual({
+      kind: 'found',
+      origin: { repoPath: '/tmp/lane', repo: { host: 'github.com', owner: 'example-org', repo: 'gru-command' } },
+      pulls: [{ number: 4, url: 'https://github.com/mssoka/gru-command/pull/4' }],
+    });
     expect(asked).toEqual([{ head: 'gru/lane' }]);
   });
 });
@@ -1457,7 +2340,7 @@ describe('pass budget, planner side effects and ownership fences', () => {
     const { ops } = fakeOps({
       listOpenPrsForHead: async () => {
         lookups += 1;
-        return [{ number: 1, url: 'https://github.com/mssoka/gru-command/pull/1' }];
+        return { kind: 'found', pulls: [{ number: 1, url: 'https://github.com/mssoka/gru-command/pull/1' }] };
       },
     });
     const result = await runSilasAutopilot({
@@ -1514,7 +2397,7 @@ describe('pass budget, planner side effects and ownership fences', () => {
       listOpenPrsForHead: async () => {
         // Another writer wins the network window.
         ledger.state.jobs.get('job-delivered')!.prUrl = 'https://github.com/mssoka/gru-command/pull/99';
-        return [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }];
+        return { kind: 'found', pulls: [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }] };
       },
     });
     const result = await runSilasAutopilot({
@@ -1975,7 +2858,7 @@ describe('the production autopilot hook runs inside a driver trigger (issue #243
       ledger: ledger as unknown as AutopilotLedger,
       config: { enabled: true, defaultMode: 'dry-run', rules: { 'sweep-ack': 'enforce' } },
       ops: {
-        listOpenPrsForHead: async () => [],
+        listOpenPrsForHead: async () => ({ kind: 'found', pulls: [] }),
         registerPr: async () => {},
         triggerReview: async () => {},
         sendDirective: async () => {},
@@ -2053,7 +2936,7 @@ describe('R2-H1 decision holds cover sweep-ack and delivered-pr-register', () =>
       basis: null,
     });
     const { ops, calls } = fakeOps({
-      listOpenPrsForHead: async () => [{ number: 1, url: 'https://github.com/mssoka/gru-command/pull/1' }],
+      listOpenPrsForHead: async () => ({ kind: 'found', pulls: [{ number: 1, url: 'https://github.com/mssoka/gru-command/pull/1' }] }),
     });
     const result = await runSilasAutopilot({
       digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
@@ -2281,7 +3164,7 @@ describe('R2-H5 the post-lookup / mutation boundary re-proves ownership', () => 
     const { ops, calls } = fakeOps({
       listOpenPrsForHead: async () => {
         ledger.state.pendingRebriefJobs.push('job-delivered');
-        return [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }];
+        return { kind: 'found', pulls: [{ number: 12, url: 'https://github.com/mssoka/gru-command/pull/12' }] };
       },
     });
     const result = await runSilasAutopilot({
@@ -2430,7 +3313,7 @@ describe('R2-M2 a failed enforced action fails the pass', () => {
       ledger: ledger.port,
       config: enabled({ 'sweep-ack': 'enforce' }),
       ops: {
-        listOpenPrsForHead: async () => [],
+        listOpenPrsForHead: async () => ({ kind: 'found', pulls: [] }),
         registerPr: async () => {},
         triggerReview: async () => {},
         sendDirective: async () => {},
@@ -3972,7 +4855,7 @@ describe('the autopilot ships on and enforcing, as an opt-out (#643)', () => {
         const ledger = family.ledger();
         const before = ledger.state.events.length;
         const overrides: Partial<SilasAutopilotOps> = {
-          listOpenPrsForHead: async () => [{ number: 7, url: 'https://github.com/mssoka/gru-command/pull/7' }],
+          listOpenPrsForHead: async () => ({ kind: 'found', pulls: [{ number: 7, url: 'https://github.com/mssoka/gru-command/pull/7' }] }),
           ...(stuck === null ? {} : stuck(ledger)),
         };
         const { ops, calls } = fakeOps(overrides);

@@ -13,7 +13,7 @@
  */
 import type { SilasAutopilotConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
-import { RefusedCalls, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
+import { DeliveredPrRotation, RefusedCalls, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
 import type { DeterministicPassHook, DeterministicPassResult, SilasOpsDigest } from './silas-driver.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -59,6 +59,7 @@ export interface SilasAutopilotPassDeps {
 export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): DeterministicPassHook {
   // Kept for the service's life, so an unfinished call waits across passes.
   const refusedCalls = new RefusedCalls(deps.now);
+  const deliveredPrRotation = new DeliveredPrRotation();
   return async (context) => {
     if (!deps.config.enabled) return { ok: true, autopilot: { enabled: false } };
     try {
@@ -69,6 +70,7 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
         ledger: deps.ledger,
         ops: deps.ops,
         refusedCalls,
+        deliveredPrRotation,
         ...(deps.log === undefined ? {} : { log: deps.log }),
       });
       return {
@@ -82,6 +84,9 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
           enforced: result.enforced,
           refusals: result.refusals,
           failures: result.failures,
+          // Driver health persists this bounded, credential-free attribution
+          // on an incomplete pass, rather than an opaque exception string.
+          ...(result.lookupFailures.length === 0 ? {} : { lookup_failures: result.lookupFailures }),
         },
       };
     } catch (error) {
