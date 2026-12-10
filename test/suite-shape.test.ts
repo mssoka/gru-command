@@ -289,7 +289,7 @@ const PINS: Record<string, number> = {
   'lane-lifecycle.test.ts': 111,
   'lane-provenance.test.ts': 23,
   'cleanup-repair.test.ts': 42,
-  'disk-budget.test.ts': 56,
+  'disk-budget.test.ts': 57,
   'ledger-api.test.ts': 106,
   'ledger-api-records-command.test.ts': 1,
   'ledger-pipeline.test.ts': 29,

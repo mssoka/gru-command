@@ -504,6 +504,9 @@ const PROPOSED = `${FLOOR_NOTE}; the reclaim card is waiting for the owner's dec
 const NOTHING = `${FLOOR_NOTE}; nothing more can be freed without losing work; Gru has been told`;
 /** A lane the floor has not judged yet, while its free-space read is out (#625). */
 const READING = 'waiting: GC is reading the free space against the 10 GB floor ([worktrees] min_free_disk_gb)';
+/** A read still out when its pass's deadline was up, and one the pass then never made (#625). */
+const READ_CUT_OFF = 'no answer within the 10 s a free-space check gets (a hung mount or a jammed I/O thread pool)';
+const READ_NOT_ASKED = 'not asked: the 10 s a free-space check gets were up (a hung mount or a jammed I/O thread pool)';
 
 describe('disk view (#427 PR 3)', () => {
   it('under budget: 12 GB used of a 30 GB budget reclaims nothing, and the view and GET /api/disk show the numbers, each watched disk and shared bytes apart, walked at most once a minute', async () => {
@@ -2201,7 +2204,11 @@ describe('disk floor (#427 PR 3)', () => {
     expect(floor.view()).toEqual([]);
     const unread = h.logs.filter((line) => line.level === 'error' && line.msg === 'a disk\'s free space cannot be read, so the floor cannot be judged on it; lanes are created without it');
     expect(unread).toHaveLength(1);
-    expect(unread[0]?.fields?.['disks']).toEqual([{ path: h.lanesRoot, names: ['lanes', 'data_dir'], error: `the free space read did not answer within ${String(DISK_FLOOR_READ_TIMEOUT_MS / 1000)} s (a hung mount or a jammed I/O thread pool)` }]);
+    // data_dir's disk is not even asked once the pass's deadline is up.
+    expect(unread[0]?.fields?.['disks']).toEqual([
+      { path: h.lanesRoot, names: ['lanes'], error: READ_CUT_OFF },
+      { path: h.dataDir, names: ['data_dir'], error: READ_NOT_ASKED },
+    ]);
     expect(events(h, DISK_EVENTS.floorQueued)).toEqual([]);
     expect(notes(h, 'job-new')).toEqual([]);
 
@@ -2211,6 +2218,49 @@ describe('disk floor (#427 PR 3)', () => {
     await next.settled;
     expect(existsSync(next.worktree.path)).toBe(true);
     expect(floor.view()).toEqual([]);
+  });
+
+  it('a jammed I/O pool costs a pass of free-space reads one deadline, not one per read (#625): once its 10 s are up, the reads it has not made are not asked, and the waiting lanes go', async () => {
+    const timeouts: Timer[] = [];
+    const asked: string[] = [];
+    const logs: LogCall[] = [];
+    const lanes = join(tmpdir(), 'gru-floor-lanes');
+    const data = join(tmpdir(), 'gru-floor-data');
+    // Two watched folders on one disk; no read ever answers.
+    const floor = new DiskFloorGate({
+      floorGb: 10,
+      volumes: [{ name: 'lanes', path: lanes }, { name: 'data_dir', path: data }],
+      device: (path) => { asked.push(`device ${path}`); return new Promise<string>(() => {}); },
+      statfs: (path) => { asked.push(`statfs ${path}`); return new Promise<DiskSpace>(() => {}); },
+      now: () => 0,
+      pollMs: 60_000,
+      log: (level, msg, fields) => { logs.push({ level, msg, ...(fields !== undefined ? { fields } : {}) }); },
+      ...captured(timeouts),
+    });
+    let admitted = 0;
+    void floor.admitLane({ id: 'lane-a', label: 'a', jobId: null }).then(() => { admitted += 1; });
+    const settle = async (): Promise<void> => {
+      for (let pass = 0; pass < 5; pass += 1) await new Promise((resolveTurn) => setImmediate(resolveTurn));
+    };
+    await settle();
+    // A lane that asks while the pass is out waits for it, and is shown meanwhile.
+    void floor.admitLane({ id: 'lane-b', label: 'b', jobId: null }).then(() => { admitted += 1; });
+    await settle();
+    expect(floor.view().map((entry) => [entry.id, entry.queued, entry.reason])).toEqual([['lane-a', false, READING], ['lane-b', false, READING]]);
+    expect(asked).toEqual([`device ${lanes}`]);
+    expect(live(timeouts, DISK_FLOOR_READ_TIMEOUT_MS)).toHaveLength(1);
+
+    live(timeouts, DISK_FLOOR_READ_TIMEOUT_MS)[0]!.run();
+    await settle();
+    expect(admitted).toBe(2);
+    expect(floor.view()).toEqual([]);
+    expect(asked).toEqual([`device ${lanes}`]);
+    expect(live(timeouts, DISK_FLOOR_READ_TIMEOUT_MS)).toEqual([]);
+    expect(logs.filter((line) => line.level === 'error').map((line) => line.fields?.['disks'])).toEqual([[
+      { path: lanes, names: ['lanes'], error: READ_CUT_OFF },
+      { path: data, names: ['data_dir'], error: READ_NOT_ASKED },
+    ]]);
+    floor.stop();
   });
 
   it('a lane that asks while the check admitting the lane before it is ending is still judged (#625): at whatever turn it asks, it is admitted, and nothing is left waiting unjudged', async () => {

@@ -108,10 +108,11 @@ export const DISK_FLOOR_POLL_MS = 15_000;
  * creation finished, or this long, so the next admission reads the free
  * space the new lane left. */
 export const DISK_FLOOR_SETTLE_MS = 30_000;
-/** A free-space read (a disk's `statfs`, or which disk a folder is on) that
- * has not answered in this long counts as unreadable (#625): a hung mount or
- * a jammed I/O thread pool never answers, and the floor must not wait on it.
- * A healthy read answers in about a millisecond. */
+/** What one pass of free-space reads (each watched folder's disk and its
+ * `statfs`) gets in all (#625): a read still out then counts as unreadable,
+ * and the reads the pass has not made yet are not asked. A hung mount or a
+ * jammed I/O thread pool never answers, and the floor must not wait on it; a
+ * healthy pass answers in about a millisecond. */
 export const DISK_FLOOR_READ_TIMEOUT_MS = 10_000;
 /** A pass that left releases for later checks again this soon. */
 export const DISK_FOLLOW_UP_MS = 15_000;
@@ -430,10 +431,14 @@ export interface DiskFloorGateOptions {
   readonly log?: Log;
 }
 
-/** A free-space read that did not answer within its deadline (#625). */
+/** A free-space read its pass's deadline ended (#625): one still out when
+ * the deadline passed (`asked`), or one the pass then never made. */
 export class DiskReadTimeoutError extends Error {
-  constructor(readonly timeoutMs: number) {
-    super(`the free space read did not answer within ${String(timeoutMs / 1000)} s (a hung mount or a jammed I/O thread pool)`);
+  constructor(readonly timeoutMs: number, readonly asked: boolean) {
+    const seconds = String(timeoutMs / 1000);
+    super(asked
+      ? `no answer within the ${seconds} s a free-space check gets (a hung mount or a jammed I/O thread pool)`
+      : `not asked: the ${seconds} s a free-space check gets were up (a hung mount or a jammed I/O thread pool)`);
     this.name = 'DiskReadTimeoutError';
   }
 }
@@ -466,9 +471,9 @@ interface FloorWaiter {
  *
  * A free space that cannot be read cannot be judged: the lane is created,
  * with one error log per failure streak, rather than every heist waiting on
- * a broken `statfs`. A read that does not answer within
- * {@link DISK_FLOOR_READ_TIMEOUT_MS} counts as one that cannot (#625): the
- * check is single-flight, so one read that never answered used to hold
+ * a broken `statfs`. A pass of reads gets {@link DISK_FLOOR_READ_TIMEOUT_MS}
+ * in all, and a read it cuts off counts as one that cannot be read (#625):
+ * the check is single-flight, so one read that never answered used to hold
  * every lane, unseen, until a restart. Every waiting lane is in
  * {@link view} (the board's floor queue), judged or not. A floor at or
  * above a watched disk's total size could never be met: it is treated as
@@ -533,26 +538,37 @@ export class DiskFloorGate {
   }
 
   /** Each watched disk's free space and total, read now (folders on one
-   * disk read once). */
+   * disk read once), within one {@link DISK_FLOOR_READ_TIMEOUT_MS} for the
+   * whole pass (#625). */
   async space(): Promise<readonly VolumeRead[]> {
     const reads: { names: string[]; path: string; device: string; space: DiskSpace | null; error: string | null }[] = [];
-    for (const { name, path } of this.volumes) {
-      let device: string;
-      try {
-        device = await this.bounded(() => this.device(path));
-      } catch {
-        device = `path:${resolve(path)}`;
+    const pass = this.readPass();
+    try {
+      for (const { name, path } of this.volumes) {
+        let device: string;
+        try {
+          device = await pass.read(() => this.device(path));
+        } catch (error) {
+          device = `path:${resolve(path)}`;
+          // Past the pass's deadline nothing more is asked of this folder.
+          if (error instanceof DiskReadTimeoutError) {
+            reads.push({ names: [name], path, device, space: null, error: oneLine(error) });
+            continue;
+          }
+        }
+        const same = reads.find((read) => read.device === device);
+        if (same !== undefined) {
+          same.names.push(name);
+          continue;
+        }
+        try {
+          reads.push({ names: [name], path, device, space: await pass.read(() => this.statfs(path)), error: null });
+        } catch (error) {
+          reads.push({ names: [name], path, device, space: null, error: oneLine(error) });
+        }
       }
-      const same = reads.find((read) => read.device === device);
-      if (same !== undefined) {
-        same.names.push(name);
-        continue;
-      }
-      try {
-        reads.push({ names: [name], path, device, space: await this.bounded(() => this.statfs(path)), error: null });
-      } catch (error) {
-        reads.push({ names: [name], path, device, space: null, error: oneLine(error) });
-      }
+    } finally {
+      pass.end();
     }
     const result = reads.map(({ names, path, space, error }) => ({ names, path, space, error }));
     this.noteFit(result);
@@ -629,19 +645,30 @@ export class DiskFloorGate {
     return `waiting: GC is reading the free space against the ${String(this.floorGb)} GB floor ([worktrees] min_free_disk_gb)`;
   }
 
-  /** One read, given at most {@link DISK_FLOOR_READ_TIMEOUT_MS} (#625). A
-   * read that answers after its deadline is ignored. */
-  private bounded<T>(read: () => Promise<T>): Promise<T> {
+  /** One pass of reads under one deadline (#625): a read still out when
+   * {@link DISK_FLOOR_READ_TIMEOUT_MS} is up fails, and every read after it
+   * fails at once without being asked, so a jammed pool costs a pass one
+   * deadline, not one per read. A read that answers late is ignored. */
+  private readPass(): { read<T>(read: () => Promise<T>): Promise<T>; end(): void } {
     const timeoutMs = this.opts.readTimeoutMs ?? DISK_FLOOR_READ_TIMEOUT_MS;
-    return new Promise<T>((resolveRead, rejectRead) => {
-      const timer = (this.opts.setTimeout ?? setTimeout)(() => { rejectRead(new DiskReadTimeoutError(timeoutMs)); }, timeoutMs);
-      timer.unref?.();
-      const settle = (): void => { (this.opts.clearTimeout ?? clearTimeout)(timer); };
-      Promise.resolve().then(read).then(
-        (value) => { settle(); resolveRead(value); },
-        (error: unknown) => { settle(); rejectRead(error instanceof Error ? error : new Error(String(error))); },
-      );
+    let expired = false;
+    let expire = (): void => {};
+    const deadline = new Promise<never>((_resolve, reject) => {
+      expire = () => {
+        expired = true;
+        reject(new DiskReadTimeoutError(timeoutMs, true));
+      };
     });
+    deadline.catch(() => {});
+    const timer = (this.opts.setTimeout ?? setTimeout)(() => { expire(); }, timeoutMs);
+    timer.unref?.();
+    return {
+      read: <T>(read: () => Promise<T>): Promise<T> => {
+        if (expired) return Promise.reject(new DiskReadTimeoutError(timeoutMs, false));
+        return Promise.race([Promise.resolve().then(read), deadline]);
+      },
+      end: () => { (this.opts.clearTimeout ?? clearTimeout)(timer); },
+    };
   }
 
   /** Stop polling (waiting lanes end with their own signals). */

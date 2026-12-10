@@ -1833,10 +1833,19 @@ fill the disk at once. A lane that arrives with nobody queued and the floor
 met goes straight through. Binning, parking or blocking a job ends its lane's
 wait, and so does cancelling a writer child or stopping the service. Review
 lanes never wait: they help work finish. A free space that cannot be read
-cannot be judged: the lane is created, with an error log. A read that has not
-answered within 10 seconds counts as one that cannot be read (#625): a hung
-mount or a jammed I/O thread pool never answers, and no lane waits on it. A floor at or above a
-watched disk's total size could never be met: GC treats it as off (no lane
+cannot be judged: the lane is created, with an error log. A pass of
+free-space reads (each watched folder's disk, then its free space) gets 10
+seconds in all (#625): a read still out then counts as one that cannot be
+read, and the reads the pass has not made yet are not asked and count the
+same. A jammed I/O thread pool answers no read: a pass ends after 10 seconds
+and lets every lane waiting then through, so no lane waits longer than about
+10 seconds on reads. When only one disk hangs (a hung mount) and another
+answers at or above the floor, every pass costs 10 seconds and the lanes go
+one per pass. The rule holds below the floor too: a pass that cannot read the
+disk that is below the floor lets lanes already queued there through (every
+waiting lane when it can read no disk at all), since the floor cannot be
+judged then. It takes a disk below the floor and a jammed pool or hung mount
+at once. A floor at or above a watched disk's total size could never be met: GC treats it as off (no lane
 waits for it, and nothing is freed for it), logs an error and posts one
 action-required row for Gru (kind `disk.floor-impossible`, producer-resolved).
 That row closes itself once a restart finds the floor fits.
