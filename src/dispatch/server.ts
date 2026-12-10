@@ -96,9 +96,9 @@ export interface DispatchServerOptions {
   readonly wave: WaveRunner;
   /** The record of record — silas.* attribution events land here. */
   readonly ledger: LedgerApi;
-  /** #678: this boot's job tokens. A job token is accepted on the review
-   * dispatch, the review-request readback and the report disposition, for
-   * its own job only. Absent = no job token verifies (401). */
+  /** #678: this boot's job tokens. A job token is accepted on a lane's
+   * review routes only, for its own job (the list is in src/job-token.ts);
+   * anywhere else it is a named 403. Absent = no job token verifies (401). */
   readonly jobTokens?: JobTokenAuthority;
   /** Provider pacing: worker (minion turn) admission gate for directive
    * deliveries and re-briefs. Absent = off. */
