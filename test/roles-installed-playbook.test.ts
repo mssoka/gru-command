@@ -338,13 +338,16 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(opsTokens.every((token) => token === 'bmad-review' || token === 'bmad-review-fallback')).toBe(true);
   });
 
-  it('the installed ops prompt and skill never duplicate a reported review request (#678)', () => {
+  it('the installed ops prompt never duplicates a reported review request (#678)', () => {
+    // The rule lives once, in the Silas role prompt; the ops skill points at
+    // it (both reach every Silas session).
+    const text = staged.silas.replace(/\s+/gu, ' ');
+    expect(text).toContain('A queued or admitted one starts or runs as slots free — never commission it again.');
+    expect(text).toContain('is resumed or binned by you, unless the owner holds it, and never duplicated alongside it.');
+    expect(text).toContain('A `failed` one (binned, or finished without a delivery that counts) is replaced only by the lane that commissioned it, on its next turn: never commission it yourself.');
     const ops = (staged.opsSkill ?? '').replace(/\s+/gu, ' ');
-    for (const text of [staged.silas.replace(/\s+/gu, ' '), ops]) {
-      expect(text).toContain('A queued or admitted one starts or runs as slots free — never commission it again.');
-      expect(text).toContain('is resumed or binned by you, unless the owner holds it, and never duplicated alongside it.');
-      expect(text).toContain('A `failed` one (binned, or finished without a delivery that counts) is replaced only by the lane that commissioned it, on its next turn: never commission it yourself.');
-    }
+    expect(ops).toContain('your role\'s "Minion-owned build cycle"');
+    expect(ops).toContain('nested-admission gap and its review request ids');
   });
 
   it('the installed ops skill and assembled brief carry the worker/owner merge boundary', () => {
