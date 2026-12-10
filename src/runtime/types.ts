@@ -167,6 +167,10 @@ export interface SpawnOptions {
   readonly workerVerification?: WorkerVerificationPolicy;
   /** Cancel a queued resident admission without starting an adapter spawn. */
   readonly signal?: AbortSignal;
+  /** Called once the resident budget granted this spawn its worker slot,
+   * before the adapter starts (#678: a review request reads `queued` at the
+   * worker slot only until then). */
+  readonly residentAdmitted?: () => void;
   /**
    * Resume an existing session file instead of creating a new one.
    * When omitted a fresh session is created.

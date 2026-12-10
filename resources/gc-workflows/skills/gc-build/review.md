@@ -24,8 +24,23 @@ target/base/range/inputs before the reviewer spawns; if it cannot, the dispatch
 is refused `422 review_source_unavailable` (`problems`, `retry_authorized:false`)
 — a refusal, not a report, and never an automatic retry. Dispatch to the
 repository that holds the commits, or re-dispatch with an explicit
-`source_package`. Retain each reviewer job identity and its recorded findings
-handback/disposition using the shipped minion playbook.
+`source_package`. Give every review dispatch its own `request_id` (one per
+review, e.g. `<review job id>-request`): the service answers `202` once the review
+job is on the record, before any worker slot frees, and
+`GET /api/dispatch/jobs/<review job>/review-request` reads it back as `accepted`,
+`queued`, `admitted`, `delivered`, `stopped` or `failed`. The same request sent
+again unchanged returns it (`200`, `replayed: true`) and never starts a second
+reviewer; a reused id is refused `409 review_request_conflict`, and so is the same
+review with a changed body, whose refusal names the review that exists: read it
+back. A queued request stays queued: never send it again or commission a
+duplicate. A `stopped` request (blocked, parked, or interrupted by a restart) may
+still be resumed: report it, never replace it. A lens counts as coverage only
+when its readback says `counts_as_coverage: true`; only a `failed` request is
+replaced, by the lane that commissioned it, with a new request and a new job id —
+and so is a delivered blind lens whose coverage does not qualify, under the blind
+rules below. Retain each reviewer
+job identity and its recorded findings handback/disposition using the shipped
+minion playbook.
 
 Independent terminal sessions are permitted only for explicit owner-directed
 external development outside a GC job, with durable session/pane receipts; a GC

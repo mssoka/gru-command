@@ -17,6 +17,7 @@ import { blindCoverageOf } from './blind-review.js';
 import { DEFAULT_MANIFEST_REVIEW, MANIFEST_DIR, MANIFEST_FILE, parseWorktreeManifest, type ManifestReview } from '../worktrees/manifest.js';
 import { CI_BRANCH_STATE_EVENT, CI_FAILED_EVENT, CI_GREEN_EVENT, renderRecordedCiEvidence } from '../review-inputs/ci-evidence.js';
 import { checkPrEvidence, PR_EVIDENCE_OPT_OUT, prBodyCountExceedsRollup, prBodyOptsOut, rollupFromCiRecord, type PrEvidenceFinding } from '../review-inputs/pr-evidence.js';
+import { deliveryCounts } from './review-request.js';
 
 /**
  * Review-source preflight (issue #317). A report-review job is admitted
@@ -1215,7 +1216,7 @@ function hasDeliveredReview(ledger: LedgerApi, jobId: string, commit: string): b
     if (review.deliverable !== 'review' || review.targetSha === null) return false;
     // Exactly the full id: git resolves a branch named like a short one first.
     if (review.targetSha.trim().toLowerCase() !== commit) return false;
-    if (review.status !== 'delivered' && !(review.status === 'done' && ledger.latestJobEvent(review.id, 'job.delivered') !== null)) return false;
+    if (!deliveryCounts(ledger, review)) return false;
     const blind = blindCoverageOf(ledger, review.id);
     return blind.role !== 'blind' || blind.qualifying;
   });

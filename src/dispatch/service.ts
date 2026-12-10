@@ -3,7 +3,7 @@ import { reviewJobScopesBlock } from '../verify/job-scopes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { requireArtifactJobId } from '../artifacts/context.js';
 import type { LogLevel } from '../logger.js';
-import type { CreationContinuationState, CreationContinuationTimeline, JobDeliverable, JobRecord, JobSummary, LedgerApi } from '../ledger/api.js';
+import type { CreationContinuationState, CreationContinuationTimeline, JobDeliverable, JobRecord, JobSummary, LedgerApi, ReviewRequestIdentity } from '../ledger/api.js';
 import { LaneWriterConflictError, RecordNotFound, creationContinuationJobRefusal, creationContinuationRepoMismatch, requireSafeRecordId } from '../ledger/api.js';
 import type { CompletionHandoffIntent } from '../ledger/obligations.js';
 import { isJobStatus, isJobTerminal } from '../ledger/states.js';
@@ -24,6 +24,7 @@ import { settleRetries, RetrySettlementUnavailableError, type PacingGate, type P
 import type { DiskFloorGate, FloorAdmission } from '../maintenance/disk.js';
 import type { EventBus } from '../events/bus.js';
 import { READ_ONLY_REVIEW_ORDERS, WORKER_RULE_BLOCKS } from './worker-rules.js';
+import { readReviewRequest, type ReviewRequestReadback, type ReviewRequestStage, type ReviewRequestStageName, type WorkerPoolOccupancy } from './review-request.js';
 import { BRIEFING_REVIEW_DISPATCHED } from '../briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
 import {
@@ -293,6 +294,17 @@ export interface DispatchServiceOptions {
   /** #644: what the review coverage carry remembers between questions (a
    * fresh one when absent). */
   readonly coverageCarryMemory?: CoverageCarryMemory;
+  /** #678: the shared resident worker pool, read when a review request
+   * reports that it waits for a slot. Absent = the pool is not reported. */
+  readonly residency?: () => WorkerPoolOccupancy;
+}
+
+/** #678: an asynchronous review request riding a review dispatch. `accepted`
+ * fires once the job, its review records and its handoff are on the record —
+ * before the disk floor, the worktree, the worker gate or the spawn — so the
+ * caller can answer while the rest continues. */
+export interface ReviewRequestIntake extends ReviewRequestIdentity {
+  readonly accepted: () => void;
 }
 
 /** Render the prompt handed to a dispatched minion (contract-shaped). */
@@ -403,6 +415,9 @@ export class DispatchService {
   private readonly opts: DispatchServiceOptions;
   private readonly log: Log;
   private readonly activeCreationContinuations = new Set<string>();
+  /** #678: the step each review request this process holds has reached,
+   * by job id, until its reviewer exists or its dispatch fails. */
+  private readonly reviewRequestStages = new Map<string, ReviewRequestStage>();
   private readonly coverageMemory: CoverageCarryMemory;
 
   constructor(opts: DispatchServiceOptions) {
@@ -705,6 +720,9 @@ export class DispatchService {
     /** Internal-only capability issued with a superseded entry's claim; the
      * HTTP dispatch route never accepts this field. */
     pipelineAdmission?: { readonly token: string };
+    /** #678: answer at acceptance. The request's identity is recorded with
+     * the job row and `accepted` fires before any wait. Review jobs only. */
+    reviewRequest?: ReviewRequestIntake;
   }): Promise<DispatchOutcome> {
     if (input.jobId.trim() === '' || input.title.trim() === '' || input.briefing.trim() === '') {
       throw new Error('dispatch requires a non-empty job id, title, and briefing');
@@ -713,6 +731,9 @@ export class DispatchService {
     // the narrower new-artifact storage precondition, both before effects.
     requireSafeRecordId(input.jobId, 'job id');
     requireArtifactJobId(input.jobId);
+    if (input.reviewRequest !== undefined && (input.deliverable !== 'review' || input.creationContinuation !== undefined)) {
+      throw new Error(`job "${input.jobId}": request_id applies to a review dispatch (deliverable "review") only`);
+    }
     // #640: a correction rides only an ordinary implementation dispatch, and
     // only when the job could accept it. Refused before any effect.
     if (input.correction !== undefined) {
@@ -919,6 +940,9 @@ export class DispatchService {
       ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
       ...(input.correction !== undefined ? { correction: input.correction } : {}),
       ...(input.pipelineAdmission !== undefined ? { pipelineAdmission: { token: input.pipelineAdmission.token, repoPath: input.repoPath } } : {}),
+      ...(input.reviewRequest !== undefined
+        ? { reviewRequest: { requestId: input.reviewRequest.requestId, payloadSha256: input.reviewRequest.payloadSha256 } }
+        : {}),
     });
 
     if (input.briefingReview !== undefined) {
@@ -974,6 +998,17 @@ export class DispatchService {
         payload: { repo: repoName, repoPath: input.repoPath },
       });
     }
+
+    // #678: the request is on the record; everything from here may wait.
+    // A stage keeps the time it was entered while only its reason changes.
+    const reviewRequestStage = (stage: ReviewRequestStageName, reason: string | null = null): void => {
+      if (input.reviewRequest === undefined) return;
+      const current = this.reviewRequestStages.get(job.id);
+      const since = current?.stage === stage ? current.since : new Date().toISOString();
+      this.reviewRequestStages.set(job.id, { stage, reason, since });
+    };
+    reviewRequestStage('preparing-lane');
+    input.reviewRequest?.accepted();
 
     let handoffPhaseId: string | null = null;
     // Tracks whether THIS run committed the terminal delivery event: a
@@ -1051,8 +1086,11 @@ export class DispatchService {
       const floor = this.opts.diskFloor;
       if (floor !== undefined) floorAdmission = await this.waitAtDiskFloor(
         floor, job.id, input.title,
-        input.creationContinuation === undefined ? undefined : (reason) => input.creationContinuation!.queued('disk-floor', reason),
+        input.creationContinuation !== undefined ? (reason) => input.creationContinuation!.queued('disk-floor', reason)
+          : input.reviewRequest !== undefined ? (reason) => reviewRequestStage('disk-floor', reason)
+            : undefined,
       );
+      reviewRequestStage('preparing-lane');
       assertAdmissible();
 
       // No registered agent exists yet while worktree/pacing/spawn awaits.
@@ -1119,9 +1157,11 @@ export class DispatchService {
             queuedReason = info.reason;
             this.opts.ledger.noteJob(job.id, info.reason);
             input.creationContinuation?.queued('worker-pacing', info.reason);
+            reviewRequestStage('worker-pacing', info.reason);
           },
         });
         workerLease = lease;
+        reviewRequestStage('preparing-lane');
         if (queuedReason !== null) {
           // The lane waited at the cap and is now admitted: replace the queue
           // note so the durable note never keeps claiming a running lane is
@@ -1148,8 +1188,10 @@ export class DispatchService {
           this.opts.parentTools === undefined ? undefined : `minion_${randomUUID()}`;
         const parentNativeTools =
           parentAgentId === undefined || blindAdmission?.payload.role === 'blind' ? [] : (this.opts.parentTools?.(parentAgentId) ?? []);
+        reviewRequestStage('worker-slot');
         handle = await this.opts.spawner('minion', {
           cwd,
+          ...(input.reviewRequest !== undefined ? { residentAdmitted: () => reviewRequestStage('starting-reviewer') } : {}),
           ...(parentAgentId !== undefined ? { agentId: parentAgentId } : {}),
           ...(parentNativeTools.length > 0 ? { nativeTools: parentNativeTools } : {}),
         });
@@ -1245,6 +1287,8 @@ export class DispatchService {
       } catch (error) {
         await abandonBeforePrompt(error, registered);
       }
+      // #678: the reviewer exists; the record now says where the request is.
+      this.reviewRequestStages.delete(job.id);
       this.log('info', 'minion dispatched', {
         job: job.id,
         agent: handle.id,
@@ -1512,6 +1556,7 @@ export class DispatchService {
 
       return { job: working, worktree, agentId: handle.id, settled };
     } catch (error) {
+      this.reviewRequestStages.delete(job.id);
       floorAdmission?.done();
       releaseWorker();
       const rawError = error instanceof Error ? error.message : String(error);
@@ -1660,6 +1705,19 @@ export class DispatchService {
    * admission and observed access — never from settlement). */
   blindCoverage(jobId: string): BlindCoverage {
     return blindCoverageOf(this.opts.ledger, jobId);
+  }
+
+  /** #678: where one review request stands, from the record plus the step
+   * this process has reached with it. Null when the job does not exist or
+   * was dispatched without a request id. */
+  reviewRequest(jobId: string): ReviewRequestReadback | null {
+    return readReviewRequest({
+      ledger: this.opts.ledger,
+      jobId,
+      live: this.reviewRequestStages.get(jobId),
+      pool: this.opts.residency?.() ?? null,
+      blindCoverage: (id) => this.blindCoverage(id),
+    });
   }
 
   /** Issue #513: release the same-target coverage a delivered blind report

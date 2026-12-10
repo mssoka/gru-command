@@ -274,6 +274,13 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('do not block waiting');
     expect(flat).toContain('bounded client wait');
     expect(flat).toContain('never raise or bypass the configured worker limits');
+    // #678: a review request answers at acceptance and is read back; a
+    // queued one is never sent again, and only counted coverage counts.
+    expect(flat).toContain('Give every review dispatch its own `"request_id"`');
+    expect(flat).toContain('GET /api/dispatch/jobs/<review job id>/review-request');
+    expect(flat).toContain('never send it again or commission a duplicate');
+    expect(flat).toContain('Only a `failed` request is replaced — by you, the lane that commissioned it, with a new request and a new job id; operations never replaces it for you.');
+    expect(flat).toContain('`counts_as_coverage: true`');
     expect(flat).toContain('"deliverable": "review"');
     expect(flat).toContain('`"parent_job_id"`');
     // j-810/j-811: the retired untracked headless-launcher wording must never return.
@@ -329,6 +336,18 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     // while the legitimate review tokens stay allowed.
     const opsTokens = [...flat.matchAll(/bmad-[a-z][a-z-]*/gu)].map((match) => match[0]);
     expect(opsTokens.every((token) => token === 'bmad-review' || token === 'bmad-review-fallback')).toBe(true);
+  });
+
+  it('the installed ops prompt never duplicates a reported review request (#678)', () => {
+    // The rule lives once, in the Silas role prompt; the ops skill points at
+    // it (both reach every Silas session).
+    const text = staged.silas.replace(/\s+/gu, ' ');
+    expect(text).toContain('A queued or admitted one starts or runs as slots free — never commission it again.');
+    expect(text).toContain('is resumed or binned by you, unless the owner holds it, and never duplicated alongside it.');
+    expect(text).toContain('A `failed` one (binned, or finished without a delivery that counts) is replaced only by the lane that commissioned it, on its next turn: never commission it yourself.');
+    const ops = (staged.opsSkill ?? '').replace(/\s+/gu, ' ');
+    expect(ops).toContain('your role\'s "Minion-owned build cycle"');
+    expect(ops).toContain('nested-admission gap and its review request ids');
   });
 
   it('the installed ops skill and assembled brief carry the worker/owner merge boundary', () => {
