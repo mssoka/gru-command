@@ -12,9 +12,12 @@ import {
   SupervisedSlotStoppedError,
   type AgentSupervisionView,
   type SupervisedSlot,
+  type ProviderWallSink,
   type SupervisorRegistry,
 } from '../src/supervision/supervisor.js';
-import { DEFAULT_DECISIONS_CONFIG, type Role } from '../src/config.js';
+import { DEFAULT_DECISIONS_CONFIG, loadConfig, type Role, type RuntimeId } from '../src/config.js';
+import { RuntimeRegistry } from '../src/runtime/registry.js';
+import type { SessionStore } from '../src/sessions/store.js';
 import { supervisedGruSlotOptions } from '../src/chat/server.js';
 import { WorkerDisposalInProgressError } from '../src/runtime/worker-errors.js';
 import { RestartCleanupJournal } from '../src/supervision/restart-cleanup.js';
@@ -25,6 +28,7 @@ import { deterministicOutcome } from '../src/decisions/service.js';
 import type {
   AgentCapabilities,
   AgentHandle,
+  AgentRuntime,
   AgentState,
   ContextUsage,
   PendingTurn,
@@ -304,6 +308,7 @@ function boot(
     suspendEvidence?: (sinceWallMs: number) => Promise<boolean>;
     log?: (level: string, msg: string, fields?: Record<string, unknown>) => void;
     rateLimitBackoff?: RateLimitBackoffPolicy | null;
+    providerWalls?: ProviderWallSink;
     workerGate?: PacingGate;
     sleep?: (ms: number) => Promise<void>;
     jitter?: (capMs: number) => number;
@@ -360,6 +365,7 @@ function boot(
     ...(opts.suspendEvidence !== undefined ? { suspendEvidence: opts.suspendEvidence } : {}),
     ...(opts.log !== undefined ? { log: opts.log } : {}),
     ...(opts.rateLimitBackoff !== undefined ? { rateLimitBackoff: opts.rateLimitBackoff } : {}),
+    ...(opts.providerWalls !== undefined ? { providerWalls: opts.providerWalls } : {}),
     ...(opts.sleep !== undefined ? { sleep: opts.sleep } : {}),
     ...(opts.workerGate !== undefined ? { workerGate: opts.workerGate } : {}),
     ...(opts.jitter !== undefined ? { jitter: opts.jitter } : {}),
@@ -1802,6 +1808,50 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
         await flushMicrotasks();
         expect(rearmed.promptCalls).toEqual([{ text: 'old dispatch briefing', owner: `dispatch:${f.jobId}` }]);
       } finally { f.rig.dispose(); vi.useRealTimers(); }
+    }
+  });
+
+  it('provider policy survives later same-flight generic and fatal startup noise without another spawn or replay', async () => {
+    for (const servicePresent of [false, true]) {
+      for (const fatalRefusal of [false, true]) {
+        vi.useFakeTimers();
+        const sleeper = new ManualSleeper();
+        const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
+          deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+        const f = await deferredDispatchRestart(true, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep },
+          servicePresent ? { decide } as unknown as DecisionService : undefined);
+        try {
+          const beforeDecision = decide.mock.calls.length;
+          const create = f.rig.registry.adopt.bind(f.rig.registry);
+          vi.spyOn(f.rig.registry, 'adopt').mockImplementation((handle, options) => {
+            create(handle, options);
+            if (handle !== f.replacement) return;
+            handle.pendingTurnSnapshot = { text: 'old dispatch briefing', owner: `dispatch:${f.jobId}` };
+            handle.emit({ type: 'error', error: 'cyber_policy: synthetic HTTP 429 rate limit', fatal: fatalRefusal,
+              typed: { origin: 'provider-message', status: 429, bodyCode: 'cyber_policy', retryAfterMs: 10 } });
+            handle.pendingTurnSnapshot = null;
+            handle.emit({ type: 'error', error: 'generic startup transport crash', fatal: true });
+            handle.setState('error');
+          });
+          f.releaseSpawn(f.replacement);
+          await flushMicrotasks();
+          await vi.advanceTimersByTimeAsync(100);
+          expect(f.rig.registry.spawnCalls).toHaveLength(1);
+          expect(f.replacement.promptCalls).toEqual([]);
+          expect(sleeper.delays).toEqual([]);
+          expect(decide).toHaveBeenCalledTimes(beforeDecision);
+          expect(f.rig.supervisor.viewFor(f.replacement.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+          const guidance = f.rig.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance' &&
+            (event.payload as { class?: string }).class === 'provider_policy_refusal');
+          expect(guidance?.payload).toMatchObject({ class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false });
+          expect(f.rig.api.durableSupervisionStops().get(f.replacement.id)?.reason).toBe('provider_policy_refusal');
+          const stop = f.rig.notificationsOfKind(`supervision.provider-wall.${f.replacement.id}.provider_policy_refusal`)[0]!;
+          expect(f.rig.supervisor.onNotificationDisposed(stop.id)).toMatchObject({ ok: false });
+          await flushMicrotasks();
+          expect(f.rig.registry.spawnCalls).toHaveLength(1);
+          expect(f.replacement.promptCalls).toEqual([]);
+        } finally { f.rig.dispose(); vi.useRealTimers(); }
+      }
     }
   });
 
@@ -3252,6 +3302,268 @@ describe('supervisor — provider policy terminality', () => {
       expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
       expect(h.registry.spawnCalls).toEqual([]);
     } finally { h.dispose(); }
+  });
+
+  it('fatal and nonfatal typed refusals bypass pacing, decision and provider windows with or without a decision service', async () => {
+    for (const present of [false, true]) {
+      for (const fatal of [false, true]) {
+        const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
+          deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+        const ownsProviderWall = vi.fn(async () => true);
+        const onProviderWall = vi.fn();
+        const sleeper = new ManualSleeper();
+        const h = boot(present ? { decide } as unknown as DecisionService : undefined, {
+          providerWalls: { ownsProviderWall, onProviderWall }, rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep,
+        });
+        try {
+          const handle = new FakeHandle('gru', `typed-policy-${String(present)}-${String(fatal)}`, null);
+          h.api.registerAgent({ id: handle.id, role: 'gru' });
+          h.registry.adopt(handle);
+          handle.pendingTurnSnapshot = { text: 'synthetic old work', owner: 'work:old' };
+          handle.emit({ type: 'error', error: 'synthetic provider body with HTTP 429 rate limit', fatal,
+            provider: 'synthetic', model: 'synthetic',
+            typed: { origin: 'provider-message', status: 429, bodyCode: 'cyber_policy', retryAfterMs: 1 } });
+          await flushMicrotasks();
+          const guidance = h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance');
+          expect(guidance?.payload).toEqual({ class: 'provider_policy_refusal', restart_advised: false,
+            restart_authorized: false, source: 'deterministic_guard', route: 'fallback', requires_confirm: false });
+          expect(JSON.stringify(guidance?.payload)).not.toContain('synthetic provider body');
+          expect(JSON.stringify(guidance?.payload)).not.toContain('synthetic old work');
+          expect(h.api.durableSupervisionStops().get(handle.id)?.reason).toBe('provider_policy_refusal');
+          expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', breakerOpen: true, restarts: 0 });
+          expect(decide).not.toHaveBeenCalled();
+          expect(ownsProviderWall).not.toHaveBeenCalled();
+          expect(onProviderWall).not.toHaveBeenCalled();
+          expect(h.api.openProviderWaitForAgent(handle.id)).toBeNull();
+          expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind === 'supervision.provider-window')).toBe(false);
+          expect(sleeper.delays).toEqual([]);
+          expect(h.registry.spawnCalls).toEqual([]);
+          expect(handle.promptCalls).toEqual([]);
+          const notice = h.notificationsOfKind(`supervision.provider-wall.${handle.id}.provider_policy_refusal`)[0]!;
+          expect(h.supervisor.onNotificationDisposed(notice.id)).toEqual({ ok: false,
+            reason: expect.stringContaining('cannot restart or replay') });
+          h.supervisor.onNotificationAcked(notice.id);
+          await flushMicrotasks();
+          expect(h.registry.spawnCalls).toEqual([]);
+          expect(handle.promptCalls).toEqual([]);
+        } finally { h.dispose(); }
+      }
+    }
+  });
+
+  it('a refusal cancels a pending paced retry and late same-attempt errors cannot restore its custody', async () => {
+    for (const present of [false, true]) {
+      const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
+        deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      const ownsProviderWall = vi.fn(async () => true);
+      const onProviderWall = vi.fn();
+      const sleeper = new ManualSleeper();
+      const h = boot(present ? { decide } as unknown as DecisionService : undefined,
+        { providerWalls: { ownsProviderWall, onProviderWall }, rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+      try {
+        const handle = new FakeHandle('minion', `policy-pending-${String(present)}`, null);
+        h.api.registerAgent({ id: handle.id, role: 'minion' });
+        handle.pendingTurnSnapshot = { text: 'synthetic refused work', owner: 'work:old' };
+        h.registry.adopt(handle);
+        handle.emit({ type: 'error', error: 'HTTP 429 too many requests', fatal: false });
+        expect(sleeper.delays).toEqual([100]);
+        const settlement = h.supervisor.awaitRetrySettlement(handle.id);
+        handle.emit({ type: 'error', error: 'cyber_policy: synthetic HTTP 429 rate limit', fatal: false,
+          provider: 'synthetic', model: 'synthetic', typed: { origin: 'provider-message', status: 429, bodyCode: 'cyber_policy' } });
+        // A late untagged envelope represents the same producer's exit noise.
+        h.registry.publishUntagged(handle.id, handle.role, { type: 'error', error: 'generic fatal transport crash', fatal: true });
+        h.registry.publishUntagged(handle.id, handle.role, { type: 'error', error: 'HTTP 429 too many requests', fatal: false });
+        await expect(settlement).resolves.toBe('superseded');
+        await sleeper.release();
+        await flushMicrotasks();
+        expect(handle.promptCalls).toEqual([]);
+        expect(h.registry.spawnCalls).toEqual([]);
+        expect(sleeper.delays).toEqual([100]);
+        expect(h.api.listEvents({ limit: 100 }).filter((event) => event.kind === 'pacing.auto-retry')).toHaveLength(1);
+        expect(h.api.openProviderWaitForAgent(handle.id)).toBeNull();
+        expect(ownsProviderWall).not.toHaveBeenCalled();
+        expect(onProviderWall).not.toHaveBeenCalled();
+        expect(decide).not.toHaveBeenCalled();
+        expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+        expect(h.api.durableSupervisionStops().get(handle.id)?.reason).toBe('provider_policy_refusal');
+        expect(h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance')?.payload)
+          .toMatchObject({ class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false });
+      } finally { h.dispose(); }
+    }
+  });
+
+  it('a bare policy rejection inside an already-running retry ends that retry without a second delivery', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    try {
+      const handle = new FakeHandle('minion', 'policy-bare-rejection', null);
+      h.api.registerAgent({ id: handle.id, role: 'minion' });
+      handle.pendingTurnSnapshot = { text: 'synthetic old work', owner: 'work:old' };
+      handle.promptHook = () => { throw new Error('cyber_policy: synthetic HTTP 429 rate limit'); };
+      h.registry.adopt(handle);
+      handle.emit({ type: 'error', error: 'HTTP 429 too many requests', fatal: false });
+      const settlement = h.supervisor.awaitRetrySettlement(handle.id);
+      await sleeper.release();
+      await flushMicrotasks();
+      await expect(settlement).resolves.toBe('superseded');
+      expect(handle.promptCalls).toEqual([{ text: 'synthetic old work', owner: 'work:old' }]);
+      expect(sleeper.delays).toEqual([100]);
+      expect(h.registry.spawnCalls).toEqual([]);
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance')?.payload)
+        .toMatchObject({ class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false });
+    } finally { h.dispose(); }
+  });
+
+  it('provider refusal on a native directive preserves checkpoint ownership without redelivery', async () => {
+    const h = boot();
+    try {
+      const handle = new FakeHandle('minion', 'policy-directive', null);
+      const pending = directiveTurn(h, handle.id);
+      handle.pendingTurnSnapshot = pending;
+      h.registry.adopt(handle);
+      handle.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await flushMicrotasks();
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.api.recoveryObligation(`job-${handle.id}`, 'directive', pending.directive!.identity.requestId)?.state).toBe('open');
+      expect(handle.promptCalls).toEqual([]);
+      expect(h.registry.spawnCalls).toEqual([]);
+      const stop = h.notificationsOfKind(`supervision.provider-wall.${handle.id}.provider_policy_refusal`)[0]!;
+      expect(h.supervisor.onNotificationDisposed(stop.id)).toMatchObject({ ok: false });
+      expect(handle.promptCalls).toEqual([]);
+    } finally { h.dispose(); }
+  });
+
+  it('a fake runtime adapter reaches supervision through the real registry event tap', async () => {
+    const h = boot();
+    let runtime: RuntimeRegistry | null = null;
+    let supervisor: Supervisor | null = null;
+    try {
+      const handle = new FakeHandle('minion', 'real-tap-policy', null);
+      handle.pendingTurnSnapshot = { text: 'adapter synthetic work', owner: 'adapter:work' };
+      const spawn = vi.fn(async () => handle);
+      const adapter: AgentRuntime = { id: 'pi', capabilities: handle.capabilities, spawn,
+        health: () => ({ state: 'ok' }), dispose: async () => {} };
+      class TestRegistry extends RuntimeRegistry {
+        override runtimeIdFor(_role: Role): RuntimeId { return 'pi'; }
+        override runtimeFor(): AgentRuntime { return adapter; }
+      }
+      const config = { ...loadConfig({ GRU_COMMAND_HOME: h.dir }, h.dir), concurrency: { maxWorkers: 2 } };
+      runtime = new TestRegistry({ config, store: {} as SessionStore });
+      const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
+        deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      supervisor = new Supervisor({ registry: runtime, ledger: h.api, notifications: h.center,
+        decisions: { decide } as unknown as DecisionService,
+        config: { enabled: true, turnSilenceMs: 50, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 } });
+      h.api.registerAgent({ id: handle.id, role: handle.role });
+      const resident = await runtime.spawn('minion');
+      handle.promptHook = () => {
+        handle.emit({ type: 'error', error: 'synthetic provider rejection', fatal: true,
+          typed: { origin: 'provider-message', bodyCode: 'cyber_policy' } });
+        handle.setState('error');
+      };
+      await resident.prompt('adapter synthetic work', { owner: 'adapter:work' });
+      await flushMicrotasks();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(handle.promptCalls).toEqual([{ text: 'adapter synthetic work', owner: 'adapter:work' }]);
+      expect(decide).not.toHaveBeenCalled();
+      expect(supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance')?.payload)
+        .toMatchObject({ class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false });
+      expect(h.api.durableSupervisionStops().get(handle.id)?.reason).toBe('provider_policy_refusal');
+    } finally { supervisor?.dispose(); await runtime?.dispose(); h.dispose(); }
+  });
+
+  it('genuine typed quota and ordinary fatal transport retain bounded recovery', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    try {
+      const quota = new FakeHandle('minion', 'policy-control-quota', null);
+      h.api.registerAgent({ id: quota.id, role: 'minion' });
+      quota.pendingTurnSnapshot = { text: 'quota control work', owner: 'work:quota' };
+      h.registry.adopt(quota);
+      quota.emit({ type: 'error', error: 'HTTP 429 too many requests', fatal: false,
+        typed: { origin: 'provider-message', status: 429 } });
+      expect(sleeper.delays).toEqual([100]);
+      await sleeper.release();
+      await flushMicrotasks();
+      expect(quota.promptCalls).toEqual([{ text: 'quota control work', owner: 'work:quota' }]);
+      expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind === 'pacing.auto-retry-recovered')).toBe(true);
+      const transport = new FakeHandle('minion', 'policy-control-transport', null);
+      h.api.registerAgent({ id: transport.id, role: 'minion' });
+      transport.pendingTurnSnapshot = { text: 'transport control work', owner: 'work:transport' };
+      h.registry.adopt(transport);
+      transport.emit({ type: 'error', error: 'synthetic transport died', fatal: true });
+      await flushMicrotasks();
+      expect(h.registry.spawnCalls).toHaveLength(1);
+      const replacement = [...h.registry.handlesById.values()].find((candidate) => candidate !== quota && candidate !== transport)!;
+      expect(replacement.promptCalls).toEqual([{ text: 'transport control work', owner: 'work:transport' }]);
+    } finally { h.dispose(); }
+  });
+
+  it('failed cleanup remains stopped on readback; fresh authorized work after cessation uses the same slot and can recover', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    let reader: { db: LedgerDb; supervisor: Supervisor } | null = null;
+    try {
+      const slot = h.supervisor.declareSlot({ id: 'synthetic-policy-slot', role: 'minion', spawn: (options) => h.registry.spawn('minion', options) });
+      const old = await slot.ensure({ intent: 'user' }) as FakeHandle;
+      h.api.registerAgent({ id: old.id, role: 'minion' });
+      old.pendingTurnSnapshot = { text: 'refused synthetic prompt', owner: 'work:refused' };
+      old.dispose = async () => { throw new Error('synthetic cleanup failure'); };
+      old.promptHook = () => old.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await old.prompt('refused synthetic prompt', { owner: 'work:refused' });
+      await flushMicrotasks();
+      const notice = h.notificationsOfKind(`supervision.provider-wall.${old.id}.provider_policy_refusal`)[0]!;
+      expect(h.api.durableSupervisionStops().get(old.id)).toMatchObject({ reason: 'provider_policy_refusal', slotId: slot.id });
+      expect(h.api.policyRefusalCessationConfirmed(old.id)).toBe(false);
+      expect(slot.canReplace()).toBe(false);
+      expect(h.supervisor.onNotificationDisposed(notice.id, { closeStop: true })).toMatchObject({ ok: false });
+      await expect(slot.ensure({ intent: 'user' })).rejects.toThrow(/unproven/);
+      expect(h.registry.spawnCalls).toHaveLength(1);
+      expect(old.promptCalls).toEqual([{ text: 'refused synthetic prompt', owner: 'work:refused' }]);
+
+      // A second real LedgerDb reader and the existing hydration/ensure path
+      // must not infer cessation from a missing in-memory handle.
+      const db = new LedgerDb(h.dir);
+      const api = new LedgerApi(db.handle);
+      const registry = new FakeRegistry();
+      const center = new NotificationCenter({ ledger: api, bus: new EventBus() });
+      const supervisor = new Supervisor({ registry, ledger: api, notifications: center,
+        config: { enabled: true, turnSilenceMs: 50, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 } });
+      reader = { db, supervisor };
+      supervisor.start();
+      const restored = supervisor.declareSlot({ id: slot.id, role: 'minion', spawn: (options) => registry.spawn('minion', options) });
+      expect(supervisor.viewFor(old.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      await expect(restored.ensure({ intent: 'user' })).rejects.toThrow(/cessation is not proven/);
+      expect(registry.spawnCalls).toEqual([]);
+      supervisor.dispose(); db.close(); reader = null;
+
+      // Only the original adapter can attest this exact predecessor ceased.
+      // A different work identity is then separately admitted by user intent.
+      old.cessation = 'ceased';
+      const fresh = new FakeHandle('minion', old.id, null);
+      h.registry.spawnImpl = async () => fresh;
+      const admitted = await slot.ensure({ intent: 'user' });
+      expect(admitted).toBe(fresh);
+      expect(h.api.policyRefusalCessationConfirmed(old.id)).toBe(true);
+      expect(h.registry.spawnCalls).toHaveLength(2);
+      fresh.pendingTurnSnapshot = { text: 'independent synthetic work', owner: 'work:fresh' };
+      fresh.promptHook = () => {
+        if (fresh.promptCalls.length === 1) fresh.emit({ type: 'error', error: 'HTTP 429 too many requests', fatal: false });
+      };
+      await fresh.prompt('independent synthetic work', { owner: 'work:fresh' });
+      expect(sleeper.delays).toEqual([100]);
+      await sleeper.release();
+      await flushMicrotasks();
+      expect(fresh.promptCalls).toEqual([
+        { text: 'independent synthetic work', owner: 'work:fresh' },
+        { text: 'independent synthetic work', owner: 'work:fresh' },
+      ]);
+      expect(old.promptCalls).toEqual([{ text: 'refused synthetic prompt', owner: 'work:refused' }]);
+      expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind === 'pacing.auto-retry-recovered')).toBe(true);
+      expect(h.supervisor.viewFor(fresh.id)).toMatchObject({ state: 'watching', breakerOpen: false });
+    } finally { reader?.supervisor.dispose(); reader?.db.close(); h.dispose(); }
   });
 });
 

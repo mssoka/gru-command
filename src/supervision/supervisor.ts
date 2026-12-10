@@ -133,6 +133,9 @@ const WAKE_GAP_MIN_MS = 30_000;
 /** The stop reason an aborted isolated review attempt's record carries: the
  * board renders it, and the directive producer fence recognizes the record by it. */
 const REVIEW_ABORTED_STOP_REASON = 'review aborted';
+/** A provider refusal terminates this attempt, not every future use of its slot. */
+const PROVIDER_POLICY_REFUSAL = 'provider_policy_refusal';
+const POLICY_REARM_REFUSAL = 'the provider refused this attempt; a disposition cannot restart or replay it';
 
 /** Per-agent supervision view (board + /health). */
 export interface AgentSupervisionView {
@@ -236,7 +239,12 @@ interface SupervisedAgent {
    * ensure/rearm/retry/replacement re-checks it; a null handle, a breaker
    * reset and disposal fulfillment never clear it.
    */
-  unprovenStop: { readonly handle: AgentHandle; readonly reason: string } | null;
+  unprovenStop: {
+    readonly handle: AgentHandle;
+    readonly reason: string;
+    /** A policy stop's durable origin; null means the stop write failed. */
+    readonly policyStopSeq?: number | null;
+  } | null;
   /** Pending backoff timer (a scheduled next rung). */
   backoffTimer: ReturnType<typeof setTimeout> | null;
   /** Monotonic event/adoption generation; timestamps can collide within one ms. */
@@ -879,6 +887,9 @@ export class Supervisor {
     const autonomous = options?.intent === 'autonomous';
     const existing = this.slotAgent(slot);
     if (existing?.breakerOpen && autonomous) throw this.slotStoppedError(slot, existing.agentId, 'autonomous ensure');
+    if (existing?.breakerOpen && existing.stopReason === PROVIDER_POLICY_REFUSAL && options?.intent !== 'user') {
+      throw this.slotStoppedError(slot, existing.agentId, 'an ensure without fresh user intent');
+    }
     if (existing !== null && existing.handle !== null) return existing.handle;
     if (existing !== null && this.unprovenPredecessor(existing) !== null) {
       // Fail closed (F60-P2): the entity's predecessor stop is unproven, so a
@@ -893,6 +904,13 @@ export class Supervisor {
       return await this.waitForSlotHandle(slot);
     }
     if (existing !== null && existing.breakerOpen) {
+      if (existing.stopReason === PROVIDER_POLICY_REFUSAL) {
+        // A separately requested slot use is new work, not permission to
+        // replay the stopped attempt. It must still clear the ordinary gates
+        // and carry durable adapter cessation proof before any spawn.
+        const refusal = this.policyFreshSlotRefusal(existing.agentId, existing);
+        if (refusal !== null) throw new Error(refusal);
+      }
       if (!this.cfg.enabled) {
         // Supervision off: no re-arm semantics — clear the stale breaker
         // state so the slot serves again (pure registry behavior).
@@ -914,6 +932,11 @@ export class Supervisor {
       // the restart, and an autonomous one is refused.
       const restored = this.restoredSlotStop(slot);
       if (restored !== null && autonomous) throw this.slotStoppedError(slot, restored, 'autonomous ensure');
+      if (restored !== null && this.restoredStops.get(restored)?.stopReason === PROVIDER_POLICY_REFUSAL) {
+        if (options?.intent !== 'user') throw this.slotStoppedError(slot, restored, 'an ensure without fresh user intent');
+        const refusal = this.policyFreshSlotRefusal(restored, this.agents.get(restored) ?? null);
+        if (refusal !== null) throw new Error(refusal);
+      }
       if (restored !== null && options?.intent === 'user') {
         const record = this.agents.get(restored);
         if (record !== undefined && this.unprovenPredecessor(record) !== null) {
@@ -1067,6 +1090,10 @@ export class Supervisor {
     const stopped = record !== undefined ? record.breakerOpen : restored?.breakerOpen === true;
     if (!stopped) return null;
     if (intent === 'user') {
+      const reason = record?.stopReason ?? restored?.stopReason;
+      if (reason === PROVIDER_POLICY_REFUSAL && this.policyFreshSlotRefusal(agentId, record ?? null) !== null) {
+        return this.slotStoppedError(slot, agentId, 'a fresh slot use without verified cessation');
+      }
       this.rearmBySlotUse(agentId, slot);
       return null;
     }
@@ -1091,6 +1118,7 @@ export class Supervisor {
    * spawns the session. Provider recovery that owns the stop, or a job
    * binding (whose fences need a live record), keeps it refused. */
   private rearmRestoredSlotStop(agentId: string, slot: SupervisedSlotInternal, notificationId: string): NotificationDispositionOutcome {
+    if (this.restoredStops.get(agentId)?.stopReason === PROVIDER_POLICY_REFUSAL) return { ok: false, reason: POLICY_REARM_REFUSAL };
     try {
       const wait = this.ledger.openProviderWaitForAgent(agentId);
       if (wait !== null) return { ok: false, reason: `open provider recovery ${wait.id} owns this stop` };
@@ -1247,6 +1275,19 @@ export class Supervisor {
     const held = agent.unprovenStop;
     if (held === null) return null;
     if (adapterCessationEvidence(held.handle) === 'ceased') {
+      if (held.policyStopSeq !== undefined) {
+        // Bind proof to this exact stop, not to a reusable logical id. If its
+        // stop or proof cannot be written, keep custody rather than claiming
+        // that a later process can establish cessation.
+        if (held.policyStopSeq === null) return held.handle;
+        try {
+          this.ledger.appendCustomEvent({ kind: 'supervision.policy-cessation-confirmed', agentId: agent.agentId,
+            payload: { stop_seq: held.policyStopSeq, cessation: 'ceased' } });
+        } catch (error) {
+          this.log('error', 'policy refusal cessation proof could not be recorded — custody retained', { agent_id: agent.agentId, error: String(error) });
+          return held.handle;
+        }
+      }
       agent.unprovenStop = null;
       return null;
     }
@@ -1254,8 +1295,8 @@ export class Supervisor {
   }
 
   /** Retain the exact predecessor handle once, on first refusal. */
-  private retainUnprovenPredecessor(agent: SupervisedAgent, handle: AgentHandle, reason: string): void {
-    if (agent.unprovenStop === null) agent.unprovenStop = { handle, reason };
+  private retainUnprovenPredecessor(agent: SupervisedAgent, handle: AgentHandle, reason: string, policyStopSeq?: number | null): void {
+    if (agent.unprovenStop === null) agent.unprovenStop = { handle, reason, ...(policyStopSeq !== undefined ? { policyStopSeq } : {}) };
   }
 
   /** Retire dead (null-handle) slot-bound records other than the live
@@ -1354,6 +1395,9 @@ export class Supervisor {
       // phase 'event'
       const agent = this.agents.get(envelope.agentId);
       if (agent === undefined) return null;
+      // A detached policy-refused producer cannot use untagged late frames
+      // to recreate retry or prompt custody while its stop is open.
+      if (agent.breakerOpen && agent.stopReason === PROVIDER_POLICY_REFUSAL) return null;
       // An aborted review attempt takes no further events. Its handle is
       // detached and never respawned, but an envelope's handle provenance is
       // optional, so a late publication can still name this id: it must
@@ -1448,9 +1492,12 @@ export class Supervisor {
             const previous = flight.pendingError;
             const previousClass = previous === null ? null : deterministicFailureClass(previous.error, previous.typed);
             const nextClass = deterministicFailureClass(event.error, event.typed);
-            const selected = previous !== null &&
-              (previousClass === 'authentication_wall' || previousClass === 'quota_wall') &&
-              nextClass !== 'authentication_wall' && nextClass !== 'quota_wall' ? previous : event;
+            const selected = previous !== null && (
+              (previousClass === PROVIDER_POLICY_REFUSAL && nextClass !== PROVIDER_POLICY_REFUSAL) ||
+              (nextClass !== PROVIDER_POLICY_REFUSAL &&
+                (previousClass === 'authentication_wall' || previousClass === 'quota_wall') &&
+                nextClass !== 'authentication_wall' && nextClass !== 'quota_wall')
+            ) ? previous : event;
             const fatal = (previous?.fatal ?? false) || event.fatal;
             const deferred = fatal && !selected.fatal ? { ...selected, fatal: true } : selected;
             // Look up this canonical event only after all adapter subscribers
@@ -1460,6 +1507,17 @@ export class Supervisor {
             break;
           }
           const retry = agent.rateLimitRetry;
+          // Ordinary supervision must decide this before fatal restart or
+          // text-based pacing. Isolated review ownership remains with its
+          // existing workflow, not this terminal controller.
+          if (agent.handle?.reviewIsolation !== true && deterministicFailureClass(event.error, event.typed) === PROVIDER_POLICY_REFUSAL) {
+            const classification = this.evaluateRecovery(agent, `runtime error: ${event.error}`, event.fatal, true, {
+              provider: event.provider ?? null, model: event.model ?? null, error: event.error, typed: event.typed ?? null,
+            }, this.restartErrorSnapshots.get(event) ?? null);
+            retry?.classifications.push(classification);
+            if (agent.handle !== null) this.recoveryDeliveries.get(agent.handle)?.classifications.push(classification);
+            return classification;
+          }
           if (event.fatal) {
             this.log('warn', 'fatal runtime error — climbing restart ladder', {
               agent_id: agent.agentId,
@@ -1536,7 +1594,7 @@ export class Supervisor {
     }
     if (
       existing !== undefined && existing.breakerOpen && handle !== null && handle !== existing.handle &&
-      (slot !== null || existing.slot !== null)
+      (existing.stopReason === PROVIDER_POLICY_REFUSAL || slot !== null || existing.slot !== null)
     ) {
       // #619: a handle arriving for a stopped slot agent is disposed, never
       // attached. An attached handle would be served by every later ensure
@@ -2279,6 +2337,10 @@ export class Supervisor {
       }
       const text = String(rejection);
       const policy = this.rateLimitBackoff;
+      if (deterministicFailureClass(text) === PROVIDER_POLICY_REFUSAL && handle.reviewIsolation !== true) {
+        incident.classifications.push(this.evaluateRecovery(agent, `runtime error: ${text}`, false, true));
+        return;
+      }
       if (policy !== null && isRateLimitErrorText(text, policy.patterns)) {
         incident.failureSeq += 1;
         incident.lastError = text;
@@ -2446,6 +2508,11 @@ export class Supervisor {
     source: ProviderErrorSource | null = null,
     recovery: InterruptedTurn | null = null,
   ): Promise<void> {
+    const deterministicClass = deterministicFailureClass(reason, source?.typed);
+    if (deterministicClass === PROVIDER_POLICY_REFUSAL && agent.handle?.reviewIsolation !== true) {
+      this.stopForProviderPolicy(agent);
+      return;
+    }
     // Recovery guidance supersedes an in-flight automatic retry. Only an
     // actual stop/restart also transfers restart-delivery admission custody;
     // generic nonfatal guidance must leave its failed delivery to settle.
@@ -2461,7 +2528,6 @@ export class Supervisor {
       this.abortIsolatedReviewAttempt(agent, reason);
       return;
     }
-    const deterministicClass = deterministicFailureClass(reason, source?.typed);
     // Owner ruling chat-wait-dont-stop-20261031 (option dont-stop): an
     // eligible temporary provider usage window is NOT a stop for the Gru
     // chat agent. `!allowRestart` is the in-band discriminator: the fatal
@@ -2746,6 +2812,82 @@ export class Supervisor {
         agent_id: agent.agentId,
         error: String(error),
       });
+    }
+  }
+
+  /** A policy refusal ends this attempt. In particular, do not capture the
+   * prompt into breaker recovery and do not offer the event to the provider
+   * wait sensor: even a 429 hint cannot authorize a continuation. */
+  private stopForProviderPolicy(agent: SupervisedAgent): void {
+    if (agent.breakerOpen) return;
+    const handle = agent.handle;
+    let directive = agent.pendingRecovery?.pending?.directive;
+    if (directive === undefined && handle?.pendingTurn !== undefined) {
+      try { directive = handle.pendingTurn()?.directive; } catch (error) {
+        this.log('warn', 'policy refusal directive ownership could not be read', { agent_id: agent.agentId, error: String(error) });
+      }
+    }
+    if (handle !== null && directive !== undefined) {
+      this.retainedDirectiveProducers.set(handle, directive.identity.jobId);
+      try {
+        surfaceDirectiveRecovery({ ledger: this.ledger, notifications: this.notifications }, directive.identity.requestId,
+          'provider policy refusal ended this attempt; inspect the native checkpoint without replay');
+      } catch (error) {
+        this.log('error', 'policy refusal directive recovery could not be surfaced', { agent_id: agent.agentId, error: String(error) });
+      }
+    }
+    this.clearRateLimitRetry(agent, 'superseded');
+    this.clearRecoveryAdmission(agent);
+    if (agent.backoffTimer !== null) clearTimeout(agent.backoffTimer);
+    agent.backoffTimer = null;
+    agent.queuedRecovery = null;
+    agent.pendingRecovery = null;
+    agent.breakerOpen = true;
+    agent.state = 'stopped';
+    agent.stopReason = PROVIDER_POLICY_REFUSAL;
+    agent.stoppedAt = this.now();
+    agent.openTurn = false;
+    agent.openControl = false;
+    agent.openToolCalls.clear();
+    agent.backgroundTasks = [];
+    agent.handle = null;
+    this.rememberStop(agent);
+    this.recordEvent('supervision.guidance', agent.agentId, {
+      class: PROVIDER_POLICY_REFUSAL, restart_advised: false, restart_authorized: false,
+      source: 'deterministic_guard', route: 'fallback', requires_confirm: false,
+    });
+    let stopSeq: number | null = null;
+    try {
+      stopSeq = this.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: agent.agentId,
+        payload: { class: PROVIDER_POLICY_REFUSAL, restarts: agent.restartRing.length, slot: agent.slot?.id ?? null } }).seq;
+    } catch (error) {
+      this.log('error', 'policy refusal stop could not be recorded — custody retained', { agent_id: agent.agentId, error: String(error) });
+    }
+    if (handle !== null) {
+      this.retainUnprovenPredecessor(agent, handle, PROVIDER_POLICY_REFUSAL, stopSeq);
+      try { this.registry.quarantineHandle(handle); } catch (error) {
+        this.log('error', 'policy-refused handle could not be quarantined', { agent_id: agent.agentId, error: String(error) });
+      }
+    }
+    try {
+      const notification = this.notifications.postIncident({
+        kind: `supervision.provider-wall.${agent.agentId}.${PROVIDER_POLICY_REFUSAL}`,
+        routing: 'action-required', severity: 'error',
+        title: `Agent ${agent.agentId} stopped: provider policy refusal`,
+        detail: 'The provider refused this attempt. Its prompt will not be retried or replayed; separate work requires fresh authorization.',
+        agentId: agent.agentId, dedupe: 'unacked',
+      });
+      agent.breakerNotificationId = notification.id;
+      this.rememberStop(agent);
+    } catch (error) {
+      agent.pendingRearmFenceAlert = { reason: PROVIDER_POLICY_REFUSAL };
+      this.rememberStop(agent);
+      this.log('error', 'policy refusal notice could not be posted — stop retained', { agent_id: agent.agentId, error: String(error) });
+    }
+    if (handle !== null) {
+      void this.registry.disposeHandle(handle).catch((error: unknown) => {
+        this.log('warn', 'dispose after policy refusal failed — cessation remains unproven', { agent_id: agent.agentId, error: String(error) });
+      }).finally(() => { this.unprovenPredecessor(agent); });
     }
   }
 
@@ -4167,6 +4309,10 @@ export class Supervisor {
       return { kind: 'refused', reason: `jobless stop closure could not be verified: ${failureText(error)}` };
     }
     if (agent.handle !== null || agent.inRestart) return { kind: 'refused', reason: LIVE_AGENT_CLOSE_REFUSAL };
+    if (agent.stopReason === PROVIDER_POLICY_REFUSAL) {
+      const refusal = this.policyFreshSlotRefusal(agent.agentId, agent);
+      if (refusal !== null) return { kind: 'refused', reason: refusal };
+    }
     let recorded: boolean;
     try {
       recorded = this.recordJoblessStopClosure(agent.agentId, notificationId);
@@ -4211,6 +4357,10 @@ export class Supervisor {
     }
     if (this.restoredStops.get(agentId)?.breakerOpen !== true) {
       return { kind: 'no_target', reason: NO_JOBLESS_STOP_CLOSE_REFUSAL };
+    }
+    if (this.restoredStops.get(agentId)?.stopReason === PROVIDER_POLICY_REFUSAL) {
+      const refusal = this.policyFreshSlotRefusal(agentId, null);
+      if (refusal !== null) return { kind: 'refused', reason: refusal };
     }
     try {
       if ((this.ledger.getAgent(agentId)?.jobId ?? null) !== null) return { kind: 'job_bound', reason: JOB_BOUND_CLOSE_REFUSAL };
@@ -4287,6 +4437,30 @@ export class Supervisor {
       return this.ledger.hasSupervisionStopClosed(notificationId) ? { ok: true, rearmed: false, closed: true } : null;
     } catch (error) {
       return { ok: false, reason: `stop closure lookup failed — retry the disposition: ${failureText(error)}` };
+    }
+  }
+
+  /** A new user-requested slot use may serve unrelated work only after the
+   * refused producer's exact stop has durable adapter cessation evidence and
+   * the existing authority gates pass. A restored job-bound stop needs its
+   * normal live-record gate rather than a guessed authorization. */
+  private policyFreshSlotRefusal(agentId: string, agent: SupervisedAgent | null): string | null {
+    if (agent !== null && this.unprovenPredecessor(agent) !== null) {
+      return 'provider policy refusal predecessor stop is unproven; no successor may spawn';
+    }
+    try {
+      if (!this.ledger.policyRefusalCessationConfirmed(agentId)) {
+        return 'provider policy refusal cessation is not proven for this stop; no successor may spawn';
+      }
+      if (agent !== null) return this.rearmRefusal(agent, null);
+      const wait = this.ledger.openProviderWaitForAgent(agentId);
+      if (wait !== null) return `open provider recovery ${wait.id} owns this stop`;
+      if ((this.ledger.getAgent(agentId)?.jobId ?? null) !== null) {
+        return 'restored job-bound policy stop needs its normal live-record authorization gates';
+      }
+      return null;
+    } catch (error) {
+      return `policy refusal cessation or re-arm authority unavailable: ${String(error)}`;
     }
   }
 
@@ -4515,6 +4689,13 @@ export class Supervisor {
     if (this.disposed || !this.cfg.enabled) return this.recordedClosureOutcome(notificationId, 'pure');
     for (const agent of this.agents.values()) {
       if (agent.breakerNotificationId !== notificationId || !agent.breakerOpen) continue;
+      if (agent.stopReason === PROVIDER_POLICY_REFUSAL && options?.closeStop !== true) {
+        this.recordEvent('supervision.rearm-fenced', agent.agentId, {
+          notification_id: notificationId, control_notification_id: agent.breakerNotificationId,
+          reason: POLICY_REARM_REFUSAL, stop_reason: agent.stopReason, restarts: agent.restartRing.length,
+        });
+        return { ok: false, reason: POLICY_REARM_REFUSAL };
+      }
       const superseded = this.supersededStopClosure(agent);
       if (superseded !== null) {
         try {
@@ -4631,7 +4812,7 @@ export class Supervisor {
   ownedProviderReArm(agentId: string, waitId: string): boolean {
     if (this.disposed || !this.cfg.enabled) return false;
     const agent = this.agents.get(agentId);
-    if (agent === undefined || !agent.breakerOpen || agent.handle !== null) return false;
+    if (agent === undefined || !agent.breakerOpen || agent.handle !== null || agent.stopReason === PROVIDER_POLICY_REFUSAL) return false;
     // The durable wait must still be open for THIS agent: the ledger, not
     // memory, is the record (restart-safe).
     let open = false;
@@ -4848,6 +5029,7 @@ export class Supervisor {
     const handle = agent.handle;
     if (handle !== null) {
       agent.handle = null;
+      if (stop.stopReason === PROVIDER_POLICY_REFUSAL) this.registry.quarantineHandle(handle);
       void this.registry.disposeHandle(handle).catch((error: unknown) => {
         this.log('warn', 'dispose of restored stopped handle failed', {
           agent_id: agent.agentId,

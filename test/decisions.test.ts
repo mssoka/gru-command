@@ -239,6 +239,24 @@ describe('typed decision semantics', () => {
     expect(deterministicFailureClass('agent crashed on boot')).toBe('fatal_runtime');
   });
 
+  it('recognizes only exact policy evidence before conflicting fatal, quota and HTTP signals', () => {
+    for (const text of [
+      'cyber_policy: synthetic refusal',
+      'runtime error: cyber_policy: HTTP 429 rate limit',
+      'fatal error: Error: cyber_policy: synthetic failure',
+      'rate-limit retry failed: Error: cyber_policy: synthetic failure',
+    ]) expect(deterministicFailureClass(text), text).toBe('provider_policy_refusal');
+    expect(deterministicFailureClass('fatal HTTP 429 rate limit', { status: 429, bodyCode: 'cyber_policy' })).toBe('provider_policy_refusal');
+    expect(deterministicFailureClass('fatal HTTP 401 unauthorized', { status: 401, bodyCode: 'cyber_policy' })).toBe('provider_policy_refusal');
+    expect(deterministicFailureClass('unrelated prose mentions cyber_policy: in a diagnostic')).toBe('unknown');
+    expect(deterministicFailureClass('runtime error: unrelated prose mentions cyber_policy: in a diagnostic')).toBe('unknown');
+    expect(deterministicFailureClass('cyber_policy_extra: no match')).toBe('unknown');
+    expect(deterministicFailureClass('HTTP 429 too many requests', { status: 429 })).toBe('quota_wall');
+    const request = supervisionDecisionRequest({ reason: 'cyber_policy: synthetic', agentId: 'policy', role: 'minion', restartCount: 0, breakerLimit: 3 });
+    expect(request.fallback.failure_class.choice).toBe('provider_policy_refusal');
+    expect(request.fallback.restart_advised.noul).toBe(0);
+  });
+
   it('provider texts that say "authorized" stay authentication walls; GC\'s own refusal text names no wall (#485)', () => {
     for (const text of [
       'the key has not been authorized for this workspace',

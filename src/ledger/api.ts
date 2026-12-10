@@ -4902,6 +4902,22 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
+  /** Positive adapter cessation for the exact most recent policy stop, never
+   * inferred from a logical id, a disposition, or a completed disposal. */
+  policyRefusalCessationConfirmed(agentId: string): boolean {
+    const origin = this.db.prepare(`SELECT seq, payload FROM events WHERE agent_id = ?
+      AND kind IN ('supervision.escalated', 'supervision.breaker') ORDER BY seq DESC LIMIT 1`).get(agentId) as
+      { seq: number; payload: string } | undefined;
+    if (origin === undefined) return false;
+    let data: unknown;
+    try { data = JSON.parse(origin.payload); } catch { return false; }
+    if (typeof data !== 'object' || data === null || (data as Record<string, unknown>)['class'] !== 'provider_policy_refusal') return false;
+    const proof = this.db.prepare(`SELECT seq FROM events WHERE agent_id = ? AND kind = 'supervision.policy-cessation-confirmed'
+      AND seq > ? AND json_extract(payload, '$.stop_seq') = ? AND json_extract(payload, '$.cessation') = 'ceased' LIMIT 1`)
+      .get(agentId, origin.seq, origin.seq);
+    return proof !== undefined;
+  }
+
   setAgentState(id: string, state: AgentState, error?: string): AgentRecord {
     return this.transaction(() => {
       const agent = this.getAgent(id);
