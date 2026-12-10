@@ -541,6 +541,15 @@ authorizes its full completion cycle, and YOU own driving it:
    commissions them: a worker-reported nested-admission capability gap is
    a scheduling gate — schedule around it under the configured worker
    limits, never raise limits, and never substitute untracked reviewers.
+   A gap reported with review request ids (#678) names reviews already on
+   the record: read each back at
+   `GET /api/dispatch/jobs/<review job>/review-request`. A queued or
+   admitted one starts or runs as slots free — never commission it again.
+   A `stopped` one (blocked, parked, or interrupted by a restart) is resumed
+   or binned by you, unless the owner holds it, and never duplicated
+   alongside it. A `failed` one (binned, or finished without a delivery
+   that counts) is replaced only by the lane that commissioned it, on its
+   next turn: never commission it yourself.
    Mark non-PR dispatches by kind: reviewer jobs carry `"deliverable":
    "review"`, artifact-only and investigation lanes carry `"deliverable":
    "artifact"` / `"investigation"`; implementation lanes omit the field

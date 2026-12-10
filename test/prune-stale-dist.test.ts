@@ -122,9 +122,10 @@ describe('prune-stale-dist', () => {
     // The ledger copy taken before a migration (dist/ledger/migration-copy.js).
     // A job's own verify scopes (dist/verify/job-scopes.js, #665).
     // The pool-freeze watchdog and self-restart (dist/supervision/pool-freeze.js).
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5327);
+    // Asynchronous review requests (dist/dispatch/review-request.js, #678).
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5328);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('52e6eece2d748001ee09decaf51cdf25dc5b51bf6f053ccda7966f66fe594bda');
+      .toBe('c4c654cb1775d7f8a5568ba71629d5fc5df493d1194cc058e25924f49d79744f');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));

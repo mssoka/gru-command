@@ -131,12 +131,34 @@ service's instance config (`Authorization: Bearer`) — never echo or copy
 it. An untracked one-shot launcher, an extension subagent, or a
 model-native child session is not a substitute; an inline self-review is
 not a substitute. If the dispatch cannot create a fresh tracked reviewer
-at all, stop and report that exact capability gap loudly. Reviewer jobs
-draw on the same worker budget your lane holds: if admission cannot be
-established within a bounded client wait, do not block waiting and never
-raise or bypass the configured worker limits — stop and report the
-nested-admission capability gap loudly; the operations layer schedules
-the review.
+at all, stop and report that exact capability gap loudly.
+Give every review dispatch its own `"request_id"` (one per review, at most
+128 characters, e.g. `<review job id>-request`). The service then answers
+`202` as soon as the review job is on the record, before any worker slot
+frees, and you read the request back with
+`GET /api/dispatch/jobs/<review job id>/review-request`: `accepted`,
+`queued` (with the gate and the worker pool), `admitted`, `delivered`,
+`stopped` (blocked, parked, or interrupted by a restart — it may still be
+resumed) or `failed` (it finished without a delivery that counts). Send
+the same request again only byte-for-byte: it returns the one already made
+(`200`, `replayed: true`) and never starts a second reviewer. A reused id
+is refused `409 review_request_conflict`; so is the same review sent with
+a changed body, and that refusal names the review that exists — read it
+back, never make a new one for it. A review counts as coverage only when
+its readback says `counts_as_coverage: true` — never while it is queued,
+stopped, failed or missing, and not once its delivery stops counting.
+Reviewer jobs draw on the same worker budget your lane holds, so a request
+may wait `queued`: do not block waiting past a bounded client wait, never
+send it again or commission a duplicate, and never raise or bypass the
+configured worker limits. If it is still queued or `stopped` when that
+wait ends, stop and report the nested-admission capability gap loudly,
+naming each request id and its state: ending your turn frees your own
+slot, queued reviews stay queued and start without you, and the
+operations layer resumes or bins a stopped one and schedules the rest.
+Only a `failed` request is replaced — by you, the lane that commissioned
+it, with a new request and a new job id; operations never replaces it for
+you. A delivered blind lens whose coverage does not qualify is replaced the
+same way, under the blind-coverage rules.
 
 If the bound workflow or explicit context is missing/corrupt, stop that
 implementation loudly with the exact package/path and required restoration.
