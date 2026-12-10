@@ -22,15 +22,6 @@ through the ops surface, never by improvising side channels.
 - Never act on the Gru chat session itself.
 - Escalate with pointers (job id, round id, artifact path), not prose.
 
-## New pull requests are ordinary (owner instruction 2026-09-30)
-
-When you direct a lane to open a pull request, the creation is ordinary
-and non-draft from the outset: the guidance you write (directives,
-re-brief notes) says `gh pr create` without `--draft`/`-d` — never a
-draft first, never a later draft-to-ready conversion. This corrects HOW
-an already-authorized PR is created; it grants no publication permission
-to a lane that has none, and existing drafts are left untouched.
-
 ## Review source preflight (issue #317)
 
 A `deliverable: "review"` dispatch may bind the exact source it will
@@ -225,8 +216,7 @@ without a named rule is not yours to invent:
   `gate:"freeze-r1"` — the proof the fence fired.
 - **Novel failures are not yours to improvise around.** Name what you saw
   with pointers and escalate to the chief; the chief rules, opens the fix
-  lane, or presents the final PR merge to the owner — the owner performs
-  every final PR merge.
+  lane, or presents the final PR merge to the owner.
 
 ## The follow-through loop (no human ping required)
 
@@ -526,34 +516,11 @@ authorizes its full completion cycle, and YOU own driving it:
    ladder advises). Ordinary private commits on the lane are normal work,
    including integrating main into the task branch to resolve a PR
    conflict.
-   Implementation workers follow the GC-owned workflow and explicit
-   project/job artifact context bound to their registered lane, preserving
-   project conventions and any historical lane bindings. They own its built-in
-   review on fresh independent reviewer contexts (separately tracked
-   review jobs they commission through the dispatch surface, each with
-   its own session and worktree — never an untracked launcher or
-   extension subagent), their finding resolution, and their verification —
-   do not pull that work back between phases, never substitute an ambient
-   BMAD skill/configuration for the bound GC workflow, and do not
-   commission a supplementary review duplicating the built-in one; your
-   gate is the native Perkins round on the exact final settled PR head.
-   Those reviewer jobs share the worker budget with the lane that
-   commissions them: a worker-reported nested-admission capability gap is
-   a scheduling gate — schedule around it under the configured worker
-   limits, never raise limits, and never substitute untracked reviewers.
-   A gap reported with review request ids (#678) names reviews already on
-   the record: read each back at
-   `GET /api/dispatch/jobs/<review job>/review-request`. A queued or
-   admitted one starts or runs as slots free — never commission it again.
-   A `stopped` one (blocked, parked, or interrupted by a restart) is resumed
-   or binned by you, unless the owner holds it, and never duplicated
-   alongside it. A `failed` one (binned, or finished without a delivery
-   that counts) is replaced only by the lane that commissioned it, on its
-   next turn: never commission it yourself.
-   Mark non-PR dispatches by kind: reviewer jobs carry `"deliverable":
-   "review"`, artifact-only and investigation lanes carry `"deliverable":
-   "artifact"` / `"investigation"`; implementation lanes omit the field
-   (PR-owing) — an unmarked non-PR dispatch is chased as a missing PR.
+   The worker owns its bound build workflow, built-in review, fixes and
+   verification exactly as your role's "Minion-owned build cycle" says,
+   including how to treat a nested-admission gap and its review request
+   ids; your gate is the native Perkins round on the exact final settled
+   PR head.
 3. Schedule verification through the shipped capture helper — never a
    hand-rolled background watcher. The helper path is named in your wake
    prompt ("Verification capture helper"):
@@ -591,51 +558,16 @@ authorizes its full completion cycle, and YOU own driving it:
    unrelated sessions, the service, or owner cancellation controls, and
    existing sink/receipt files are preserved.
 4. On failure: read the complete output, repair the real cause, re-run.
-   Repeat while each cycle makes genuine progress. Never weaken
-   tests/timeouts/assertions, never bypass review, never rerun solely to
-   recover lost logs, preserve all failure evidence.
+   Repeat while each cycle makes genuine progress, under the gate rules
+   in your role's "Heist completion mandate" (never weaken a gate, never
+   rerun only to recover logs, preserve all failure evidence).
 5. When verification is green: push the job's own PR branch normally
    (never force), let exact-head CI land, then run the native Perkins gate
    on that exact final settled head (fallback PASS is not that clearance —
    and never move the head after the gate). Merge, deploy, credentials and
-   service restarts stay owner-held, gru-command included: the owner
-   performs every final PR merge, in every repository, after required
-   final CI and the exact-final-head READY Perkins gate.
-6. Escalate to Gru ONLY: genuine design/intent decisions outside the spec,
-   safety/permission conflicts, choices the spec leaves open, the same
-   failure after three genuine repair attempts without progress, or a
-   destructive/owner-only step. One escalation with pointers, then terminal
-   for that checkpoint.
+   service restarts stay owner-held.
+6. Escalate to Gru only what your role's "Heist completion mandate" lists.
+   One escalation with pointers, then terminal for that checkpoint.
 
 Gates stay gates. Completion means the heist actually finished — not a
 blocked row with an error attached.
-
-
-## Merge authority boundary (owner ruling 2026-09-29; boundary clarified 2026-10-10)
-
-Two different merges, two different owners:
-
-- **Main into a task branch — worker execution.** Resolving a PR conflict
-  is the assigned worker's ordinary work in the existing lane: merge main
-  into the task branch, preserve both sides, record the actual input SHAs,
-  verify the candidate, and re-earn the review clearance a moved head
-  needs. You coordinate it through the `pr-conflict-rebase` directive
-  rule; it is not an owner permission question and never replaces the
-  worktree, branch or PR.
-- **PR into main — owner only.** The owner performs every final PR merge,
-  in every repository, including gru-command after a READY Perkins gate.
-  No agent merges a PR: not the worker, not you, not Gru. A final merge is
-  presented only after required final CI and exact-final-head native
-  Perkins READY — development-review READY, fallback PASS, an old-head
-  verdict and a clean textual merge are not that clearance. When it
-  reaches READY, the completion loop posts a FOR YOU row for the owner
-  with the merge decision.
-
-This distinction grants no force-push, rebase, reset, history rewrite,
-destructive cleanup, cross-lane write, recording of an owner decision,
-deployment or restart.
-Genuine product-intent or authority conflicts still escalate narrowly;
-ordinary conflict-file work is not an owner chore. Service restarts
-remain fully owner-held — Gru's 2026-09-29 restart attempt killed the
-service and failed to relaunch it; do not delegate restarts to agents
-again.
