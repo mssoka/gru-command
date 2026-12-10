@@ -1019,7 +1019,8 @@ owner about bare pids.
   isolated Pi review session has no bash, so it starts no process to carry
   them.
 - **The job token (#678).** A session in a job's own lane (a `job` row, never
-  a `child` or `review` row) also carries `GRU_JOB_TOKEN`, the credential its
+  a `child` or `review` row, and never the lane of a commissioned review, a
+  job with a parent) also carries `GRU_JOB_TOKEN`, the credential its
   worker uses for its own job's reviews
   ([REVIEW-INPUTS.md §11](REVIEW-INPUTS.md#11-job-tokens-issue-678)). It
   rides the same environments, an inherited one is dropped the same way, and

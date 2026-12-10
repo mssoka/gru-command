@@ -679,14 +679,22 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     });
     // A conflict with a review on the record names it: a retry that changed
     // its ids or its body reads that review back instead of making another.
-    // A job token is shown only its own job's reviews (#678).
     const existing = (owner: string, ownerRequest: string): Record<string, unknown> =>
-      seesReview(who, owner) ? { readback: reviewRequestPath(owner), state: recordedReviewRequest(owner, ownerRequest).state } : {};
+      ({ readback: reviewRequestPath(owner), state: recordedReviewRequest(owner, ownerRequest).state });
     if (options.ledger.getJob(jobId) === null) {
       const owner = options.ledger.reviewRequestJob(requestId);
       if (owner === null) return null;
+      // #678: a job token is told nothing about another job's review.
+      if (!seesReview(who, owner)) {
+        return conflict(`request id "${requestId}" is already used by another job's review; a different review takes a new request id.`);
+      }
       const answer = conflict(`request id "${requestId}" already names job "${owner}". If this is the same review, read it back there; a different review takes a new request id.`);
       return { ...answer, body: { ...answer.body, ...existing(owner, requestId) } };
+    }
+    // #678: a job a job token may not see (another lane created it first in a
+    // race) is a conflict that names none of its records.
+    if (!seesReview(who, jobId)) {
+      return conflict(`job "${jobId}" already exists and is not a review of your job; a different review takes a new job id and request id.`);
     }
     const recorded = options.ledger.getJobReviewRequest(jobId);
     if (recorded === null) {

@@ -1378,7 +1378,8 @@ environment of every session it spawns in that job's own lane, as
 ([WORKTREES.md §3a](WORKTREES.md#3a-lane-provenance-486)): on claude-code the
 CLI's environment, on Pi every command of its `bash` tool. Every process the
 session starts inherits it. A child-worker lane, a Perkins review-round lane,
-an isolated review session and a session outside a lane get none. A token the
+the lane of a commissioned review (a job with a parent, which commissions
+nothing), an isolated review session and a session outside a lane get none. A token the
 service itself inherited (a service started from inside a lane) never reaches
 a session. Both adapters refuse a token for another job's lane.
 
@@ -1405,8 +1406,9 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request
-conflict (§10) names the existing review's `readback` and `state` only when
-that review is the token's job's own. Any other route, on any server of the
+conflict (§10) names the existing review (its job id, request id, `readback`
+and `state`) only when that review is the token's job's own; otherwise it says
+only that the id is taken. Any other route, on any server of the
 service (the board and static files included), is refused
 `403 job_token_route_refused` before any handler sees the request. A job token
 never falls through to instance authority. An instance token that happens to

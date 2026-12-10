@@ -59,7 +59,11 @@ interface Harness {
   restart(): void;
 }
 
-async function boot(opts: { readonly instanceToken?: string } = {}): Promise<Harness> {
+async function boot(opts: {
+  readonly instanceToken?: string;
+  /** The server reads the ledger through this (the dispatch writes the real one). */
+  readonly serverLedger?: (ledger: LedgerApi) => LedgerApi;
+} = {}): Promise<Harness> {
   const instanceToken = opts.instanceToken ?? INSTANCE;
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-job-token-'));
   writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${instanceToken}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
@@ -96,7 +100,10 @@ async function boot(opts: { readonly instanceToken?: string } = {}): Promise<Har
   });
   const wave = new WaveRunner({ ledger, worktrees, spawner, bus });
   const serverFor = (jobTokens: JobTokenAuthority): DispatchServer =>
-    createDispatchServer({ pendingProducerBlockers: () => [], config: cfg, dispatch, wave, ledger, jobTokens, log });
+    createDispatchServer({
+      pendingProducerBlockers: () => [], config: cfg, dispatch, wave, jobTokens, log,
+      ledger: opts.serverLedger === undefined ? ledger : opts.serverLedger(ledger),
+    });
   const gate = jobTokenRouteGate({ instanceToken, log });
   const harness = {
     port: 0, bare: 0, ledger, logs, repo: makeFixtureRepo('fixture-job-token'),
@@ -176,8 +183,8 @@ const review = (h: Harness, id: string, parent: string, extra: Record<string, un
 const blindPackage = { base_sha: 'a'.repeat(40), target_sha: TARGET, files: [{ path: 'src/feature.ts', content: 'export const blindInput = 1;\n' }] };
 
 /** A review of `parent` dispatched with the instance token and delivered. */
-async function deliveredReview(h: Harness, id: string, parent: string): Promise<void> {
-  expect((await call(h.port, INSTANCE, 'POST', '/api/dispatch', review(h, id, parent))).status).toBe(202);
+async function deliveredReview(h: Harness, id: string, parent: string, extra: Record<string, unknown> = {}): Promise<void> {
+  expect((await call(h.port, INSTANCE, 'POST', '/api/dispatch', review(h, id, parent, extra))).status).toBe(202);
   await waitFor(() => h.ledger.getJob(id)?.status === 'delivered');
 }
 
@@ -221,6 +228,7 @@ describe('job tokens (#678)', () => {
     await dispatchLane(h, 'parent');
     await dispatchLane(h, 'other');
     await deliveredReview(h, 'rv-other', 'other');
+    await deliveredReview(h, 'rv-hidden', 'other', { request_id: 'shared-request' });
     await deliveredReview(h, 'rv-mine', 'parent');
     const token = h.authority.mint('parent').reveal();
     const seqBefore = h.ledger.latestEventSeq();
@@ -240,11 +248,13 @@ describe('job tokens (#678)', () => {
     refused(await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-gru', 'parent', { by: 'gru' })), 'by must be "parent"');
     refused(await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-other', 'parent', { request_id: 'rv-other-retry' })), 'job "rv-other" exists and is not a review job "parent" commissioned');
     // Another job's request id: a conflict that names no review the token may not see.
-    const reused = await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-new', 'parent', { request_id: 'rv-other-request' }));
+    const reused = await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-new', 'parent', { request_id: 'shared-request' }));
     expect(reused.status).toBe(409);
     expect(reused.json).toMatchObject({ error: 'review_request_conflict' });
     expect(reused.json).not.toHaveProperty('readback');
     expect(reused.json).not.toHaveProperty('state');
+    expect(String(reused.json['detail'])).toContain('already used by another job\'s review');
+    expect(JSON.stringify(reused.json)).not.toContain('rv-hidden');
 
     // Readback of another job's review, of the lane itself, of a job that does not exist.
     refused(await call(h.port, token, 'GET', '/api/dispatch/jobs/rv-other/review-request'), 'job "rv-other" is not a review job "parent" commissioned');
@@ -362,6 +372,38 @@ describe('job tokens (#678)', () => {
     expect(h.ledger.latestJobEvent('rv-blind-2', 'review.blind-coverage-released')?.payload).not.toHaveProperty('job_token_of');
   });
 
+  it('a job token that loses a creation race to another job\'s review is told nothing about it', async () => {
+    // The server's first two looks at the job (the token's scope check and
+    // the replay check) run before the other lane's review exists; the
+    // dispatch then finds it taken.
+    let hidden = 0;
+    const h = await boot({
+      serverLedger: (ledger) => new Proxy(ledger, {
+        get(target, prop) {
+          if (prop === 'getJob') return (id: string) => (id === 'rv-raced' && hidden++ < 2 ? null : target.getJob(id));
+          const value = Reflect.get(target, prop, target) as unknown;
+          return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      }),
+    });
+    await dispatchLane(h, 'parent');
+    await dispatchLane(h, 'other');
+    await deliveredReview(h, 'rv-raced', 'other', { request_id: 'their-request' });
+    const token = h.authority.mint('parent').reveal();
+    hidden = 0;
+    const seqBefore = h.ledger.latestEventSeq();
+    const raced = await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-raced', 'parent', { request_id: 'my-request' }));
+    expect(hidden).toBeGreaterThanOrEqual(2);
+    expect(raced.status).toBe(409);
+    expect(raced.json).toMatchObject({ error: 'review_request_conflict', job_id: 'rv-raced', request_id: 'my-request' });
+    expect(String(raced.json['detail'])).toContain('is not a review of your job');
+    expect(raced.json).not.toHaveProperty('readback');
+    expect(raced.json).not.toHaveProperty('state');
+    expect(JSON.stringify(raced.json)).not.toContain('their-request');
+    expect(h.ledger.latestEventSeq()).toBe(seqBefore);
+    expect(h.ledger.getJob('rv-raced')?.parentJobId).toBe('other');
+  });
+
   it('a job token stops working once its job is terminal', async () => {
     const h = await boot();
     await dispatchLane(h, 'parent');
@@ -400,7 +442,7 @@ describe('job tokens (#678)', () => {
     expect(() => createJobTokenAuthority(Buffer.alloc(8))).toThrow(/at least 32 bytes/u);
   });
 
-  it('the registry hands the token to sessions in the job\'s own lane, the same one to a re-briefed minion, and none to a child, a review round or an isolated review', async () => {
+  it('the registry hands the token to sessions in the job\'s own lane, the same one to a re-briefed minion, and none to a child, a review round, a commissioned reviewer or an isolated review', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gru-command-job-token-registry-'));
     const db = new LedgerDb(dir);
     closers.push(async () => { db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -416,6 +458,9 @@ describe('job tokens (#678)', () => {
     const childLane = lane('child-1', 'child', { jobId: 'job-a' });
     const round = ledger.addRound({ jobId: 'job-a', targetRef: 'a'.repeat(40) }).id;
     const roundLane = lane(round, 'review', { roundId: round, jobId: 'job-a' });
+    // A review job-a commissioned runs in a job lane of its own, as a minion.
+    ledger.addJob({ id: 'rv-a', repo: 'fixture', title: 'review of a', deliverable: 'review', parentJobId: 'job-a', targetRef: PR, targetSha: TARGET });
+    const reviewerLane = lane('rv-a', 'job', { jobId: 'rv-a' });
     const spawned: SpawnOptions[] = [];
     let next = 0;
     const runtime: AgentRuntime = {
@@ -443,7 +488,7 @@ describe('job tokens (#678)', () => {
       laneProvenanceFor: (cwd) => laneProvenanceFromLedger(ledger, () => {})(cwd),
       jobTokenFor: jobTokenForLane(ledger, authority),
     });
-    for (const cwd of [jobLane, jobLane, childLane, roundLane, join(dir, 'elsewhere')]) {
+    for (const cwd of [jobLane, jobLane, childLane, roundLane, reviewerLane, join(dir, 'elsewhere')]) {
       const handle = await registry.spawn('minion', { cwd });
       await handle.dispose();
     }
@@ -454,9 +499,10 @@ describe('job tokens (#678)', () => {
     expect(tokens[0]).not.toBeNull();
     expect(tokens[1]).toBe(tokens[0]);
     expect(authority.jobOf(tokens[0]!)).toBe('job-a');
-    expect(tokens.slice(2)).toEqual([null, null, null, null]);
+    expect(tokens.slice(2)).toEqual([null, null, null, null, null]);
     expect(spawned[2]?.laneProvenance?.laneId).toBe('child-1');
     expect(spawned[3]?.laneProvenance?.laneId).toBe(round);
+    expect(spawned[4]?.laneProvenance).toMatchObject({ laneId: 'rv-a', jobId: 'rv-a' });
   });
 
   it('a token shows only its job when printed, logged or serialised, rides only its own lane, and never an inherited environment', () => {
@@ -481,6 +527,13 @@ describe('job tokens (#678)', () => {
     expect(authority.jobOf('gcjob.')).toBeNull();
     expect(authority.jobOf(secret.replace('gcjob.', 'gcjob.=='))).toBeNull();
     expect(authority.jobOf(`${secret}x`)).toBeNull();
+    // The MAC's last character holds two bits the decoder ignores: a
+    // re-spelling decodes to the same bytes and is still refused.
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const mac = secret.slice(secret.lastIndexOf('.') + 1);
+    const respelt = `${mac.slice(0, -1)}${alphabet[alphabet.indexOf(mac.at(-1)!) ^ 1]!}`;
+    expect(Buffer.from(respelt, 'base64url').equals(Buffer.from(mac, 'base64url'))).toBe(true);
+    expect(authority.jobOf(`${secret.slice(0, secret.lastIndexOf('.') + 1)}${respelt}`)).toBeNull();
     expect(authority.jobOf(INSTANCE)).toBeNull();
     expect(() => authority.mint(' ')).toThrow(/needs a job id/u);
   });

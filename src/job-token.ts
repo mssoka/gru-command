@@ -112,6 +112,9 @@ export function createJobTokenAuthority(key: Buffer = randomBytes(KEY_BYTES)): J
       // One spelling per job: a re-encoding that differs is not a token GC minted.
       if (jobId === '' || Buffer.from(jobId, 'utf8').toString('base64url') !== encoded) return null;
       const given = Buffer.from(match[2]!, 'base64url');
+      // The same for the MAC: its last character carries two spare bits the
+      // decoder ignores, and only the spelling GC minted is accepted.
+      if (given.toString('base64url') !== match[2]) return null;
       const expected = mac(jobId);
       return given.length === expected.length && timingSafeEqual(given, expected) ? jobId : null;
     },
@@ -124,15 +127,19 @@ export function isJobTokenShaped(value: string): boolean {
 }
 
 /** The token of the job whose own lane a session is spawned in, or null: a
- * child-worker or review-round lane, and a lane with no job, carry none. */
+ * child-worker or review-round lane, a lane with no job, and the lane of a
+ * commissioned review (a job with a parent, which commissions nothing)
+ * carry none. */
 export function jobTokenForLane(
-  ledger: Pick<LedgerApi, 'getWorktree'>,
+  ledger: Pick<LedgerApi, 'getWorktree' | 'getJob'>,
   authority: JobTokenAuthority,
 ): (lane: LaneProvenance) => JobToken | null {
   return (lane) => {
     if (lane.jobId === null) return null;
     const row = ledger.getWorktree(lane.laneId);
-    return row !== null && row.kind === 'job' && row.jobId === lane.jobId ? authority.mint(lane.jobId) : null;
+    if (row === null || row.kind !== 'job' || row.jobId !== lane.jobId) return null;
+    const job = ledger.getJob(lane.jobId);
+    return job !== null && job.parentJobId === null ? authority.mint(lane.jobId) : null;
   };
 }
 
