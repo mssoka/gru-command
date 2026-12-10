@@ -49,6 +49,7 @@ import {
 } from '../src/decisions/questions.js';
 import type { EscalationFacts } from '../src/decisions/questions.js';
 import { BACKTEST_SURFACES, surfaceCaseSpec } from '../src/decisions/cases/registry.js';
+import { supervisionGuidance } from '../src/decisions/effects.js';
 import { ProfileDecisionService, ProfileProvider } from '../src/decisions/provider.js';
 import { checkDecisionProfile, DecisionRuntime, TRANSIENT_RECHECK_FACTORS } from '../src/decisions/runtime.js';
 import { deterministicOutcome } from '../src/decisions/service.js';
@@ -255,6 +256,15 @@ describe('typed decision semantics', () => {
     const request = supervisionDecisionRequest({ reason: 'cyber_policy: synthetic', agentId: 'policy', role: 'minion', restartCount: 0, breakerLimit: 3 });
     expect(request.fallback.failure_class.choice).toBe('provider_policy_refusal');
     expect(request.fallback.restart_advised.noul).toBe(0);
+  });
+
+  it('does not treat a model guess from unrelated prose as deterministic policy evidence', () => {
+    const request = supervisionDecisionRequest({ reason: 'a diagnostic mentions cyber_policy: in unrelated prose',
+      agentId: 'synthetic', role: 'minion', restartCount: 0, breakerLimit: 3 });
+    const fallback = deterministicOutcome(request, cloneConfig(false).thresholds, 'disabled');
+    const guessed = { ...fallback, answers: { ...fallback.answers,
+      failure_class: { ...fallback.answers.failure_class, choice: 'provider_policy_refusal' as const } } };
+    expect(supervisionGuidance(guessed, 'unknown').failureClass).toBe('unknown');
   });
 
   it('provider texts that say "authorized" stay authentication walls; GC\'s own refusal text names no wall (#485)', () => {
