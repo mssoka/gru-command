@@ -263,8 +263,9 @@ describe('typed decision semantics', () => {
       agentId: 'synthetic', role: 'minion', restartCount: 0, breakerLimit: 3 });
     const fallback = deterministicOutcome(request, cloneConfig(false).thresholds, 'disabled');
     const guessed = { ...fallback, answers: { ...fallback.answers,
-      failure_class: { ...fallback.answers.failure_class, choice: 'provider_policy_refusal' as const } } };
-    expect(supervisionGuidance(guessed, 'unknown').failureClass).toBe('unknown');
+      failure_class: { ...fallback.answers.failure_class, choice: 'provider_policy_refusal' as const } },
+    routes: { ...fallback.routes, failure_class: { ...fallback.routes.failure_class, path: 'act' as const } } };
+    expect(supervisionGuidance(request.fallback, guessed, 'unknown').failureClass).toBe('unknown');
   });
 
   it('provider texts that say "authorized" stay authentication walls; GC\'s own refusal text names no wall (#485)', () => {
