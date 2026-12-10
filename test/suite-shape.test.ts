@@ -239,7 +239,7 @@ const PINS: Record<string, number> = {
   'config-env.test.ts': 25,
   'config-generate.test.ts': 28,
   'config.test.ts': 91,
-  'creation-continuation-custody.test.ts': 42,
+  'creation-continuation-custody.test.ts': 45,
   'creation-continuation.test.ts': 19,
   'decisions-backtest.test.ts': 20,
   'decisions-cli.test.ts': 8,
