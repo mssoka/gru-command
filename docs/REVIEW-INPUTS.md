@@ -1362,6 +1362,58 @@ coverage does not qualify is replaced under the blind-coverage rules (§7).
 **What it does not change.** Without `request_id` a dispatch is answered as
 before. Slot counts and admission order are unchanged: a queued request waits
 FIFO like any lane, and is not refused because the pool is full — a lane that
-ends its turn frees its own slot while its requests stay queued. Callers still
-authenticate with the instance `[auth]` token; a job-bound worker credential is
-not part of this change.
+ends its turn frees its own slot while its requests stay queued. A lane
+authenticates with its job token (§11); Gru, Silas and the owner keep the
+instance `[auth]` token.
+
+## 11. Job tokens (issue #678)
+
+A worker commissions and reads back the reviews of its own job with a token
+bound to that job, never with the instance `[auth]` token.
+
+**Where it comes from.** GC mints one token per job and puts it in the
+environment of every session it spawns in that job's own lane, as
+`GRU_JOB_TOKEN`, in the same places as the lane's provenance
+([WORKTREES.md §3a](WORKTREES.md#3a-lane-provenance-486)): on claude-code the
+CLI's environment, on Pi every command of its `bash` tool. Every process the
+session starts inherits it. A child-worker lane, a Perkins review-round lane,
+an isolated review session and a session outside a lane get none. A token the
+service itself inherited (a service started from inside a lane) never reaches
+a session. Both adapters refuse a token for another job's lane.
+
+**How it is checked.** The token is an HMAC of the job id under a key drawn at
+random when the service boots and held only in memory; it is not derived from
+the instance token, and nothing per job is stored. Every session of one job in
+one boot (later turns, a re-briefed or fresh minion on the same lane) carries
+the same token. A restart draws a new key: every older token then answers
+`401 job_token_invalid`, and the lane's next session carries the current one.
+Once the job is terminal (`merged`, `done`, `binned`) its token answers
+`403 job_token_expired`.
+
+**What it may call.** Only a lane's review workflow, and only for its own job:
+
+| Route | Accepted when |
+| --- | --- |
+| `POST /api/dispatch` | `deliverable: "review"`, `parent_job_id` is the token's job, `commissioner` and `by` (when given) are the token's job, and `job_id` does not name an existing job that is not one of its reviews |
+| `GET /api/dispatch/jobs/<job>/review-request` | the job is a review whose parent is the token's job |
+| `GET /api/dispatch/jobs/<job>/blind-coverage` | the same |
+| `POST /api/jobs/<job>/disposition` | the token's job commissioned the report (its parent and its commissioner); `by` and `directive_job_id`, when given, are the token's job, and the disposition is recorded as by the token's job |
+| `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged |
+| `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
+| `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
+
+Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
+and `retry_authorized: false`) before anything is written. A review-request
+conflict (§10) names the existing review's `readback` and `state` only when
+that review is the token's job's own. Any other route, on any server of the
+service (the board and static files included), is refused
+`403 job_token_route_refused` before any handler sees the request. A job token
+never falls through to instance authority. An instance token that happens to
+look like a job token is still the instance token. Refusals are logged with
+the job and the path, never the token. `/health` stays a liveness answer for
+any caller: a job token gets the public shape.
+
+**Stated limit.** A worker runs as the owner's OS user and could read the
+instance token from the config file. A job token guards against mistakes, such
+as a lane acting on another job's reviews. It does not guard against a hostile
+worker.
