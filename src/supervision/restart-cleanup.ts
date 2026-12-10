@@ -95,6 +95,13 @@ export class RestartCleanupJournal {
     return [...this.debts.values()].filter((debt) => debt.jobId === jobId);
   }
 
+  /** Includes jobless slots: a rejected same-id handle is physical custody,
+   * not permission to re-use the logical id while its cleanup is unproven. */
+  unresolvedForAgent(agentId: string): readonly RestartCleanupDebt[] {
+    this.refresh();
+    return [...this.debts.values()].filter((debt) => debt.agentId === agentId);
+  }
+
   private refresh(): void {
     for (;;) {
       const page = this.ledger.listEventsAfter(this.cursor, { kinds: KINDS, order: 'asc', limit: PAGE_SIZE });

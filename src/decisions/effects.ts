@@ -90,7 +90,12 @@ export function supervisionGuidance(
   // Model guidance may refine unknown/transient failures, but it cannot
   // contradict a terminal policy refusal or provider wall already evident
   // in the runtime error. Neither permits a blind restart.
-  const failureClass = isWall(deterministicClass) ? deterministicClass : served.failure_class.choice;
+  // Only the deterministic signature can assert policy refusal. A model
+  // guess from unrelated prose is not provider evidence and must not create
+  // a policy-labelled stop whose ordinary re-arm could replay the turn.
+  const suggestedClass = served.failure_class.choice === 'provider_policy_refusal' && deterministicClass !== 'provider_policy_refusal'
+    ? deterministicClass : served.failure_class.choice;
+  const failureClass = isWall(deterministicClass) ? deterministicClass : suggestedClass;
   const classifiedWall = isWall(failureClass);
   const restartAdvised = classifiedWall ? false : served.restart_advised.noul >= 0.5;
   const restartRoute = outcome.routes.restart_advised;

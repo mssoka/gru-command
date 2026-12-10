@@ -3501,6 +3501,53 @@ describe('supervisor — provider policy terminality', () => {
     } finally { h.dispose(); }
   });
 
+  it('job-bound refusal keeps its original producer debt across same-id reuse and durable readback', async () => {
+    const h = boot();
+    let reader: { db: LedgerDb; supervisor: Supervisor } | null = null;
+    try {
+      h.api.addJob({ id: 'policy-old-job', repo: 'fixture', title: 'old synthetic work' });
+      h.api.addJob({ id: 'policy-new-job', repo: 'fixture', title: 'new synthetic work' });
+      const old = new FakeHandle('minion', 'policy-reused-id', null);
+      h.api.registerAgent({ id: old.id, role: 'minion', jobId: 'policy-old-job' });
+      h.registry.adopt(old);
+      old.pendingTurnSnapshot = { text: 'refused old work', owner: 'work:old' };
+      old.dispose = async () => { throw new Error('old synthetic cleanup failed'); };
+      old.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await flushMicrotasks();
+      expect(h.supervisor.pendingProducerBlockers('policy-old-job').join(' ')).toContain('policy refusal predecessor cessation unproven');
+      h.api.registerAgent({ id: old.id, role: 'minion', jobId: 'policy-new-job' });
+      const unauthorized = new FakeHandle('minion', old.id, null);
+      const disposeUnauthorized = unauthorized.dispose.bind(unauthorized);
+      unauthorized.dispose = async () => { throw new Error('new synthetic cleanup failed'); };
+      h.registry.adopt(unauthorized);
+      await flushMicrotasks();
+      expect(h.registry.quarantineCalls).toContain(unauthorized);
+      expect(unauthorized.promptCalls).toEqual([]);
+      expect(h.supervisor.pendingProducerBlockers('policy-old-job').join(' ')).toContain('policy refusal predecessor cessation unproven');
+      expect(h.supervisor.pendingProducerBlockers('policy-old-job').join(' ')).toContain('cleanup');
+      expect(h.registry.spawnCalls).toEqual([]);
+
+      const db = new LedgerDb(h.dir);
+      const api = new LedgerApi(db.handle);
+      const supervisor = new Supervisor({ registry: new FakeRegistry(), ledger: api,
+        notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+        config: { enabled: true, turnSilenceMs: 50, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 } });
+      reader = { db, supervisor };
+      supervisor.start();
+      expect(supervisor.pendingProducerBlockers('policy-old-job').join(' ')).toContain('policy refusal predecessor cessation unproven');
+      expect(supervisor.pendingProducerBlockers('policy-old-job').join(' ')).toContain('cleanup');
+      old.cessation = 'ceased';
+      unauthorized.cessation = 'ceased';
+      unauthorized.dispose = disposeUnauthorized;
+      h.supervisor.pendingProducerBlockers('policy-old-job'); // drives the original owners' proof/re-disposal
+      await flushMicrotasks();
+      expect(h.supervisor.pendingProducerBlockers('policy-old-job')).toEqual([]);
+      expect(supervisor.pendingProducerBlockers('policy-old-job')).toEqual([]);
+      expect(h.registry.spawnCalls).toEqual([]);
+      expect(unauthorized.promptCalls).toEqual([]);
+    } finally { reader?.supervisor.dispose(); reader?.db.close(); h.dispose(); }
+  });
+
   it('failed cleanup remains stopped on readback; fresh authorized work after cessation uses the same slot and can recover', async () => {
     const sleeper = new ManualSleeper();
     const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });

@@ -244,6 +244,8 @@ interface SupervisedAgent {
     readonly reason: string;
     /** A policy stop's durable origin; null means the stop write failed. */
     readonly policyStopSeq?: number | null;
+    /** Original job of this physical producer, even if the id is rebound. */
+    readonly policyStopJobId?: string | null;
   } | null;
   /** Pending backoff timer (a scheduled next rung). */
   backoffTimer: ReturnType<typeof setTimeout> | null;
@@ -1282,7 +1284,7 @@ export class Supervisor {
         if (held.policyStopSeq === null) return held.handle;
         try {
           this.ledger.appendCustomEvent({ kind: 'supervision.policy-cessation-confirmed', agentId: agent.agentId,
-            payload: { stop_seq: held.policyStopSeq, cessation: 'ceased' } });
+            jobId: held.policyStopJobId ?? null, payload: { stop_seq: held.policyStopSeq, cessation: 'ceased' } });
         } catch (error) {
           this.log('error', 'policy refusal cessation proof could not be recorded — custody retained', { agent_id: agent.agentId, error: String(error) });
           return held.handle;
@@ -1295,8 +1297,11 @@ export class Supervisor {
   }
 
   /** Retain the exact predecessor handle once, on first refusal. */
-  private retainUnprovenPredecessor(agent: SupervisedAgent, handle: AgentHandle, reason: string, policyStopSeq?: number | null): void {
-    if (agent.unprovenStop === null) agent.unprovenStop = { handle, reason, ...(policyStopSeq !== undefined ? { policyStopSeq } : {}) };
+  private retainUnprovenPredecessor(
+    agent: SupervisedAgent, handle: AgentHandle, reason: string, policyStopSeq?: number | null, policyStopJobId?: string | null,
+  ): void {
+    if (agent.unprovenStop === null) agent.unprovenStop = { handle, reason,
+      ...(policyStopSeq !== undefined ? { policyStopSeq, policyStopJobId: policyStopJobId ?? null } : {}) };
   }
 
   /** Retire dead (null-handle) slot-bound records other than the live
@@ -1607,13 +1612,21 @@ export class Supervisor {
         existing.slotGeneration = slot.generation;
         this.rememberStop(existing);
       }
-      this.registry.quarantineHandle(handle);
-      void this.registry.disposeHandle(handle).catch((error: unknown) => {
-        this.log('warn', 'dispose of a handle that arrived for a stopped agent failed', {
-          agent_id: agentId,
-          error: String(error),
+      if (existing.stopReason === PROVIDER_POLICY_REFUSAL) {
+        // Reuse of the id is not new authority. The rejected physical
+        // handle keeps the existing exact-generation cleanup custody if its
+        // disposal or cessation is unconfirmed.
+        const jobId = existing.unprovenStop?.policyStopJobId ?? this.ledger.getAgent(agentId)?.jobId ?? null;
+        void this.rejectRestartReplacement(existing, handle, PROVIDER_POLICY_REFUSAL, this.captureJobAuthority(jobId, agentId));
+      } else {
+        this.registry.quarantineHandle(handle);
+        void this.registry.disposeHandle(handle).catch((error: unknown) => {
+          this.log('warn', 'dispose of a handle that arrived for a stopped agent failed', {
+            agent_id: agentId,
+            error: String(error),
+          });
         });
-      });
+      }
       return true;
     }
     if (existing !== undefined) {
@@ -2857,14 +2870,16 @@ export class Supervisor {
       source: 'deterministic_guard', route: 'fallback', requires_confirm: false,
     });
     let stopSeq: number | null = null;
+    let stopJobId: string | null = null;
     try {
-      stopSeq = this.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: agent.agentId,
+      stopJobId = this.ledger.getAgent(agent.agentId)?.jobId ?? null;
+      stopSeq = this.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: agent.agentId, jobId: stopJobId,
         payload: { class: PROVIDER_POLICY_REFUSAL, restarts: agent.restartRing.length, slot: agent.slot?.id ?? null } }).seq;
     } catch (error) {
       this.log('error', 'policy refusal stop could not be recorded — custody retained', { agent_id: agent.agentId, error: String(error) });
     }
     if (handle !== null) {
-      this.retainUnprovenPredecessor(agent, handle, PROVIDER_POLICY_REFUSAL, stopSeq);
+      this.retainUnprovenPredecessor(agent, handle, PROVIDER_POLICY_REFUSAL, stopSeq, stopJobId);
       try { this.registry.quarantineHandle(handle); } catch (error) {
         this.log('error', 'policy-refused handle could not be quarantined', { agent_id: agent.agentId, error: String(error) });
       }
@@ -4452,6 +4467,10 @@ export class Supervisor {
       if (!this.ledger.policyRefusalCessationConfirmed(agentId)) {
         return 'provider policy refusal cessation is not proven for this stop; no successor may spawn';
       }
+      if ([...this.rejectedRestartCleanup].some(([handle, cleanup]) => handle.id === agentId || cleanup.agent.agentId === agentId) ||
+        this.cleanupJournal.unresolvedForAgent(agentId).length > 0) {
+        return 'a rejected same-id producer has unconfirmed cleanup; no successor may spawn';
+      }
       if (agent !== null) return this.rearmRefusal(agent, null);
       const wait = this.ledger.openProviderWaitForAgent(agentId);
       if (wait !== null) return `open provider recovery ${wait.id} owns this stop`;
@@ -5029,13 +5048,17 @@ export class Supervisor {
     const handle = agent.handle;
     if (handle !== null) {
       agent.handle = null;
-      if (stop.stopReason === PROVIDER_POLICY_REFUSAL) this.registry.quarantineHandle(handle);
-      void this.registry.disposeHandle(handle).catch((error: unknown) => {
-        this.log('warn', 'dispose of restored stopped handle failed', {
-          agent_id: agent.agentId,
-          error: String(error),
+      if (stop.stopReason === PROVIDER_POLICY_REFUSAL) {
+        const jobId = this.ledger.getAgent(agent.agentId)?.jobId ?? null;
+        void this.rejectRestartReplacement(agent, handle, PROVIDER_POLICY_REFUSAL, this.captureJobAuthority(jobId, agent.agentId));
+      } else {
+        void this.registry.disposeHandle(handle).catch((error: unknown) => {
+          this.log('warn', 'dispose of restored stopped handle failed', {
+            agent_id: agent.agentId,
+            error: String(error),
+          });
         });
-      });
+      }
     }
     this.rememberStop(agent);
   }
@@ -5091,6 +5114,14 @@ export class Supervisor {
       if (cleanup.debt === null) unjournaled.push(`${RESTART_CLEANUP_UNCONFIRMED} ${handle.id} (pending journal write failed)`);
     }
     const rejected = this.cleanupJournal.unresolved(jobId).map(restartCleanupDiagnostic);
+    // The refused producer's identity and proof belong to its original job,
+    // not to a logical agent row a later attempt may rebind. Refresh any
+    // in-process adapter proof before consulting the durable readback.
+    for (const agent of this.agents.values()) {
+      if (agent.unprovenStop?.policyStopJobId === jobId) this.unprovenPredecessor(agent);
+    }
+    const policyDebt = this.ledger.unprovenPolicyRefusals(jobId).map((stop) =>
+      `provider policy refusal predecessor cessation unproven: ${stop.agentId} (stop ${stop.stopSeq})`);
     const supervised = this.ledger.listAgents().filter((row) => row.jobId === jobId).flatMap((row) => {
       const agent = this.agents.get(row.id);
       if (agent === undefined) {
@@ -5120,7 +5151,7 @@ export class Supervisor {
     });
     const flights = [...this.restartingAgents].flatMap(([agent, flight]) =>
       flight.authority?.jobId === jobId ? [`restart in flight: ${agent.agentId}`] : []);
-    return [...retained, ...rejected, ...unjournaled, ...supervised, ...flights];
+    return [...retained, ...rejected, ...unjournaled, ...policyDebt, ...supervised, ...flights];
   }
 
   /**

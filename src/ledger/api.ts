@@ -4918,6 +4918,18 @@ export class LedgerApi {
     return proof !== undefined;
   }
 
+  /** Refused producers whose exact stop has no adapter cessation receipt.
+   * The stop event's job binding survives later reuse of the agent id. */
+  unprovenPolicyRefusals(jobId: string): readonly { readonly agentId: string; readonly stopSeq: number }[] {
+    return this.db.prepare(`SELECT s.agent_id AS agentId, s.seq AS stopSeq FROM events s
+      WHERE s.job_id = ? AND s.agent_id IS NOT NULL AND s.kind = 'supervision.escalated'
+        AND json_extract(s.payload, '$.class') = 'provider_policy_refusal'
+        AND NOT EXISTS (SELECT 1 FROM events p WHERE p.kind = 'supervision.policy-cessation-confirmed'
+          AND p.agent_id = s.agent_id AND p.job_id = s.job_id AND p.seq > s.seq
+          AND json_extract(p.payload, '$.stop_seq') = s.seq AND json_extract(p.payload, '$.cessation') = 'ceased')
+      ORDER BY s.seq ASC`).all(jobId) as { agentId: string; stopSeq: number }[];
+  }
+
   setAgentState(id: string, state: AgentState, error?: string): AgentRecord {
     return this.transaction(() => {
       const agent = this.getAgent(id);
