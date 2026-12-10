@@ -1,4 +1,4 @@
-import type { JobSummary, LedgerApi } from '../ledger/api.js';
+import type { EventRecord, JobSummary, LedgerApi, ObligationRecord } from '../ledger/api.js';
 import type { LogLevel } from '../logger.js';
 import type { DeterministicPassHook } from './silas-driver.js';
 import {
@@ -11,8 +11,13 @@ import {
 } from './obligations.js';
 import { REPORT_BACKFILL_EVENT, REPORT_COMMISSIONER_GRACE_MS, reportHoldingCommissioner } from '../ledger/obligations.js';
 import { isJobTerminal } from '../ledger/states.js';
-import { BRIEFING_REVIEW_OBLIGATION_ACTION, BRIEFING_REVIEW_VERDICT } from '../briefing-review/events.js';
-import { BRIEFING_REVIEW_JOB_PREFIX } from '../briefing-review/types.js';
+import {
+  BRIEFING_REVIEW_LENS_CLOSED,
+  BRIEFING_REVIEW_OBLIGATION_ACTION,
+  BRIEFING_REVIEW_VERDICT,
+  lensRoundEnd,
+} from '../briefing-review/events.js';
+import { BRIEFING_REVIEW_JOB_PREFIX, lensJobBinding } from '../briefing-review/types.js';
 import { settleDirectivesFromEvidence, type DirectiveEvidenceReport } from './rebrief-recovery.js';
 import {
   reconcileInterruptedDispatches,
@@ -54,7 +59,9 @@ const REPORT_SUPERSEDE_DEFERRED_EVENT = 'report.supersede-deferred';
  *     lost to a crash window;
  *  4. report-type jobs whose review target provably merged or moved past
  *     the reviewed head (issue #220 auto-supersede — the commissioner's
- *     owed disposition retires with its target);
+ *     owed disposition retires with its target), and Nefario lens jobs
+ *     whose review round ended (issue #612 — the lens's result is already
+ *     on the review's verdict events);
  *  5. initial dispatches interrupted between their recorded handoff and
  *     their first minion (issue #560) — blocked with a durable note and one
  *     action-required card, never re-dispatched and never swept.
@@ -126,6 +133,8 @@ export interface ReportClosureReport extends Record<string, unknown> {
   readonly opened: number;
   /** Nefario lens debts answered by the lens's accepted result (GH-505). */
   readonly answered: number;
+  /** Delivered Nefario lens jobs closed because their review round ended (#612). */
+  readonly lensesClosed: number;
   /** Held debts made due early because their commissioning job ended (#642). */
   readonly raised: number;
   readonly published: number;
@@ -195,6 +204,7 @@ export function reconcileDurableWork(
       handbacks.recovered +
       handbacks.published +
       reports.superseded +
+      reports.lensesClosed +
       reports.opened +
       reports.raised +
       reports.published +
@@ -225,7 +235,10 @@ export function reconcileDurableWork(
  *     carded then. Both cards name which happened. A commissioning job that is
  *     merely `blocked` or `in-review`, or whose minion is idle, keeps it.
  *     A held debt about to be raised or carded is superseded here instead
- *     when step 3's proof already holds, so it never reaches Gru.
+ *     when step 3's proof already holds, so it never reaches Gru. A Nefario
+ *     lens job comes before the card ({@link reconcileLensJob}): its accepted
+ *     result answers its debt, and once its review round has ended the
+ *     delivered job closes to done (#612).
  *  3. SUPERSEDE — the findings die with their target: when the ledger
  *     proves the target PR merged, or its head moved past the reviewed
  *     sha, the owed disposition retires mechanically (obligation settled
@@ -254,6 +267,7 @@ export function reconcileReportClosures(
   let examined = 0;
   let opened = 0;
   let answered = 0;
+  let lensesClosed = 0;
   let raised = 0;
   let published = 0;
 
@@ -271,6 +285,13 @@ export function reconcileReportClosures(
         const recovered = deps.ledger.reconcileReportHandback(job.id);
         const active = recovered?.obligation ?? deps.ledger.findReportObligation(job.id);
         if (recovered?.created === true) opened += 1;
+        const live = active !== null && (active.state === 'open' || active.state === 'waiting' || active.state === 'suspended');
+        if (job.id.startsWith(BRIEFING_REVIEW_JOB_PREFIX)) {
+          const lens = reconcileLensJob(deps, job.id, live ? active : null);
+          if (lens.answered) answered += 1;
+          if (lens.closed) lensesClosed += 1;
+          if (lens.answered || lens.closed) continue;
+        }
         if (active === null || (active.state !== 'open' && active.state !== 'waiting' && active.state !== 'suspended')) {
           // An ineligible-but-present delivery is examined, not failed. A
           // delivered report with no delivery event at all is ledger damage:
@@ -281,26 +302,6 @@ export function reconcileReportClosures(
             deps.log?.('error', 'delivered report job has no delivery event — cannot open its obligation', { job: job.id });
           }
           continue; // report acceptance or an ineligible delivery is not completion
-        }
-        // Nefario lens jobs (GH-505): an accepted lens result IS the
-        // disposition of that lens's own report. The debt only opens here
-        // because the lane's turn ended after it submitted, so it is settled
-        // as acted instead of paging Gru once per lens.
-        if (job.id.startsWith(BRIEFING_REVIEW_JOB_PREFIX)) {
-          const accepted = deps.ledger.latestJobEvent(job.id, BRIEFING_REVIEW_VERDICT);
-          if (accepted !== null) {
-            deps.ledger.settleObligation({
-              obligationId: active.id,
-              settlement: {
-                kind: 'executed-action',
-                action: BRIEFING_REVIEW_OBLIGATION_ACTION,
-                evidenceEventSeq: accepted.seq,
-                evidenceEventKind: BRIEFING_REVIEW_VERDICT,
-              },
-            });
-            answered += 1;
-            continue;
-          }
         }
         // The card: live debts only. A backfilled debt was surfaced to the
         // owner as a dry-run row before --apply, so carding it here would
@@ -395,7 +396,79 @@ export function reconcileReportClosures(
   }
   deps.ledger.writeReconcileCursor({ scope: REPORT_SUPERSEDE_SCOPE, cursor: supersedeCursor });
 
-  return { examined, superseded, opened, answered, raised, published, failed };
+  return { examined, superseded, opened, answered, lensesClosed, raised, published, failed };
+}
+
+/**
+ * One Nefario lens job's report (GH-505, #612).
+ *
+ * An accepted lens result IS the disposition of that lens's own report. The
+ * debt only opens here because the lane's turn ended after it submitted, so
+ * it is settled as acted instead of paging Gru once per lens.
+ *
+ * A delivered lens job whose review round has ended ({@link lensRoundEnd}:
+ * decided, pushed back, or superseded by a revised briefing's review) owes
+ * nothing more, so it closes delivered → done with one
+ * `briefing.review-lens-closed` event, a debt still open (a lens that never
+ * submitted) settling as superseded, and the ordinary lane release then
+ * frees its lane. The result itself, findings included, stays on the
+ * review's `briefing.review-verdict` events. The same rule closes the lens
+ * jobs of rounds that ended before it existed. A round still in progress, a
+ * lens job with live directive control (its follow-through delivers first),
+ * and a job that only borrows the id prefix are left alone.
+ */
+function reconcileLensJob(
+  deps: Pick<DurableReconcileDeps, 'ledger'>,
+  jobId: string,
+  liveDebt: ObligationRecord | null,
+): { readonly answered: boolean; readonly closed: boolean } {
+  const accepted = deps.ledger.latestJobEvent(jobId, BRIEFING_REVIEW_VERDICT);
+  const answered = liveDebt !== null && accepted !== null;
+  if (answered) {
+    deps.ledger.settleObligation({
+      obligationId: liveDebt.id,
+      settlement: {
+        kind: 'executed-action',
+        action: BRIEFING_REVIEW_OBLIGATION_ACTION,
+        evidenceEventSeq: accepted.seq,
+        evidenceEventKind: BRIEFING_REVIEW_VERDICT,
+      },
+    });
+  }
+  return { answered, closed: closeEndedLensJob(deps, jobId, accepted) };
+}
+
+function closeEndedLensJob(
+  deps: Pick<DurableReconcileDeps, 'ledger'>,
+  jobId: string,
+  accepted: EventRecord | null,
+): boolean {
+  const job = deps.ledger.getJobWithBriefing(jobId);
+  if (job === null || job.status !== 'delivered') return false;
+  const binding = lensJobBinding(job.id, job.briefing);
+  if (binding === null) return false;
+  const end = lensRoundEnd(deps.ledger, binding.reviewId);
+  if (end === null || !end.review.lenses.includes(binding.lens)) return false;
+  if (deps.ledger.doneBlockers(jobId).length > 0) return false;
+  deps.ledger.retireDeliveredReport({
+    jobId,
+    reason: `Nefario ${binding.lens} lens: ${end.detail}; its result stays on the review's verdict events`,
+    event: {
+      kind: BRIEFING_REVIEW_LENS_CLOSED,
+      lens: binding.lens,
+      payload: {
+        review_id: binding.reviewId,
+        chain_key: end.review.chainKey,
+        round: end.review.round,
+        lens: binding.lens,
+        ended: end.reason,
+        evidence_seq: end.evidenceSeq,
+        evidence_kind: end.evidenceKind,
+        result_seq: accepted?.seq ?? null,
+      },
+    },
+  });
+  return true;
 }
 
 const REPORT_HOLD_HOURS = REPORT_COMMISSIONER_GRACE_MS / 3_600_000;

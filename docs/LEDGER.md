@@ -327,6 +327,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `briefing.review-refused` | a readiness refusal at an enforced stage, recorded BEFORE any job row: `repo_path`, `title`, `briefing_sha_256`, `job_id`, `tier` (the review's tier; for `missing`, the chain's newest enforced review), `reason` (`missing` \| `pending` \| `changes-needed`) |
 | `briefing.review-pushback` | Gru's recorded override of a non-READY review: `review_id`, `briefing_sha_256`, `generation`, `reason`, `by`. Idempotent by reason; it admits the exact sha at an enforced stage and never changes the review's findings |
 | `briefing.review-dispatched` | the provenance a dispatched lane carries: `job_id`, `review_id`, `briefing_sha_256`, `round`, `generation`, `verdict` (`READY` \| `CHANGES-NEEDED` \| `PUSHED-BACK`), `tier`, and `pushback_reason` when pushed back |
+| `briefing.review-lens-closed` | a delivered Nefario lens job closed delivered → done because its review round ended (#612, docs/BRIEFING-REVIEW.md), in one transaction with the status change: `review_id`, `chain_key`, `round`, `lens`, `ended` (`decided` \| `pushed-back` \| `superseded`), `evidence_seq` and `evidence_kind` (the decisive verdict, the push-back or the newer review's first armed record), `result_seq` (the lens's own accepted result, null when it never submitted), `reason`, and `obligation_id` (a report debt still open that the close settled as superseded, else null) |
 | `pipeline.correction-attached` | a pipeline entry took its one dispatch correction (#640, docs/PIPELINE.md): `entry_id`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never the body |
 | `job.obligation-raised` | a report debt held for its commissioning job became Gru's before its due time (#642): `id` (the obligation), `reason` (that job ended or no longer exists), `due_at`, `was_due_at`; next action, plan revision and claim are unchanged. A held debt's `job.obligation-recorded` carries the future `due_at` |
 | `ledger.migration-started` / `ledger.migration-completed` | an update that migrates an existing ledger ([Copy before a migration](#copy-before-a-migration)), written by the migration runner inside the migrations' own transactions. Started, with the first migration the update commits: `copy` (the copy taken before it, null when the copy is off), `from_version`, `to_version`. Completed, with its last: `copy` (what the build that ran before the update opens), `previous_copy` (the previous update's), `from_version`, `to_version`, `start_copy` (the completing start's own copy), `kept`, `to_remove` (retention's plan, carried out right after the commit) |
@@ -619,7 +620,9 @@ findings were routed to, or `dismissed`/`superseded` with a reason) and moves
 the job delivered → done; only the commissioner or Gru may settle. The
 deterministic pass retires it as `superseded` when the ledger proves the
 target PR merged or its head moved past the reviewed sha. A Nefario lens's
-debt is settled by its accepted result.
+debt is settled by its accepted result, and the pass closes a delivered lens
+job (delivered → done, `briefing.review-lens-closed`) once its review round has
+ended, settling a debt still open as superseded (#612).
 
 The obligation's `dueAt` says when the debt becomes Gru's:
 

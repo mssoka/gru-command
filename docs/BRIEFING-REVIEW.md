@@ -262,6 +262,43 @@ unverifiable helper refuses the commission with 503
 `briefing_review_workflow_unavailable` and dispatches nothing. Provenance and
 attribution are in `resources/gc-workflows/NOTICE.md`.
 
+### When a lens job ends
+
+A lens job is a report job, so its delivery opens a report debt. The lens's
+accepted result settles that debt (`Nefario lens result accepted`); Gru is not
+asked for a disposition per lens.
+
+The job itself closes (delivered → `done`) once its review's round has ended
+(#612). The round ends at the first of these:
+
+- its newest generation holds a decisive verdict (READY or CHANGES-NEEDED);
+- Gru recorded a push-back on that generation;
+- a newer review of the same heist (a revised briefing in the same chain) was
+  commissioned.
+
+The deterministic report-closure pass closes each delivered lens job of an
+ended round with one `briefing.review-lens-closed` event. That event names the
+review, the lens, why the round ended and the record that ended it. A lens that
+delivered without submitting a result still owes its debt; the close settles
+that debt as superseded rather than carding it to Gru. The pass runs on every
+Silas tick (each sweep and each report delivery); with `[silas] enabled = false`
+it does not run, as for every other report closure.
+
+Once the job is `done`, ordinary lane housekeeping releases its lane about ten
+minutes later ([WORKTREES.md §8](./WORKTREES.md#8-disk-view-budget-and-floor-427),
+"Finished lanes"). Nothing the lens produced is lost: its result, findings
+included, lives on the review's `briefing.review-verdict` events, and the lane
+is read-only.
+
+Some lens jobs are left alone:
+
+- a lens still in its turn (`working`), until it delivers;
+- every lens job of a round still in progress;
+- a lens job with live directive control, until that follow-through delivers.
+
+The same rule settles lens jobs that were left `delivered` before it existed,
+so an existing install frees them on its first passes after an update.
+
 ## Configuration
 
 ```toml
