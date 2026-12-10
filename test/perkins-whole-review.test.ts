@@ -451,6 +451,40 @@ describe('selective recovery identity and write-once checkpoints', () => {
     expect(result.canonicalVerdict).toBe('READY TO MERGE');
   });
 
+  it('#681 a refusal recorded before a restart still bars another attempt for its lens, even when the runtime rejected the turn afterwards', async () => {
+    const { repo, base, target } = makeReviewRepo('recovery-policy-refusal');
+    repos.push(repo);
+    const root = temp('recovery-policy-refusal-');
+    const freeze = (roundId: string) => freezeReviewInputs({
+      roundId, repoPath: repo.path, artifactRoot: root, baseRef: base, targetRef: target,
+      spec: 'review', recoveryIdentity,
+    });
+    const first = freeze('first');
+    const prior = fakeWholeSpawner(temp('recovery-policy-refusal-prior-'), {
+      childAnswer: () => '[]', specialists: ['edge'], neverSubmit: true,
+      // Synthetic typed refusal; the runtime then fails the turn on its own.
+      promptError: (call) => call.options.reviewLead !== undefined ? null : {
+        error: 'provider rejected the request', typed: { origin: 'sdk-error', status: 400, bodyCode: 'cyber_policy' },
+        reject: 'turn ended with an API error',
+      },
+    });
+    await expect(new PerkinsWholeReview({ spawner: prior.spawner, policy: loadPerkinsPolicy() }).run({
+      roundId: 'first', roundNumber: 1, frozenReview: first, movementRef: 'feature/review', noSpec: false,
+    })).rejects.toThrow(/without an accepted terminal submission/);
+    expect(prior.childCalls).toHaveLength(1);
+    expect(prior.toolErrors).toEqual([expect.objectContaining({ error: expect.stringMatching(/specialist edge was refused by the provider/) })]);
+    const fresh = freeze('fresh');
+    const lead = fakeWholeSpawner(temp('recovery-policy-refusal-lead-'), { childAnswer: () => '[]', specialists: ['edge'] });
+    const result = await new PerkinsWholeReview({ spawner: lead.spawner, policy: loadPerkinsPolicy() }).run({
+      roundId: 'fresh', roundNumber: 2, frozenReview: fresh, movementRef: 'feature/review', noSpec: false,
+      recoveryDirectory: first.directory, recoveryStarts: [{ lens: 'edge', attempt: 1 }],
+    });
+    expect(lead.childCalls).toHaveLength(0);
+    expect(lead.toolErrors.length).toBeGreaterThan(0);
+    expect(lead.toolErrors.every((entry) => /specialist edge was refused by the provider/.test(entry.error))).toBe(true);
+    expect(result.specialistRuns).toEqual([expect.objectContaining({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'refused' })]);
+  });
+
   it('replays text starting with a brace using its recorded protocol, not a native guess', async () => {
     const { repo, base, target } = makeReviewRepo('recovery-text-protocol');
     repos.push(repo);
@@ -3737,6 +3771,54 @@ describe('provider pacing: workflow rate-limit retry and cleanup', () => {
     });
     await expect(h.run()).rejects.toThrow('401 unauthorized');
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('#681 a refused specialist is neither resent on its handle nor admitted again and gives no coverage; a genuine lens rate limit still retries', async () => {
+    const prompts: string[] = [];
+    const delays: number[] = [];
+    const events: string[] = [];
+    const h = wholeHarness({ childAnswer: () => '[]', specialists: ['edge', 'tests'],
+      promptError: (call) => {
+        if (call.options.reviewLead !== undefined) return null;
+        const lens = call.prompt?.includes('"source": "edge"') === true ? 'edge' : 'tests';
+        prompts.push(lens);
+        // Synthetic refusal: the typed policy code under rate-limit text.
+        if (lens === 'edge') return { error: 'HTTP 429 too many requests', typed: { origin: 'provider-message', status: 429, bodyCode: 'cyber_policy' } };
+        // Control: one genuine rate limit that recovers on its retry.
+        return prompts.filter((entry) => entry === 'tests').length === 1 ? '429 too many requests' : null;
+      },
+    }, { pacing: {
+      rateLimitBackoff: { baseMs: 100, maxMs: 300, maxRetries: 2, patterns: [] },
+      recordPacing: (event) => events.push(event.kind), pacingJitter: () => 0,
+      pacingSleep: async (ms) => { delays.push(ms); },
+    } });
+    const result = await h.run();
+    expect(prompts.filter((lens) => lens === 'edge')).toHaveLength(1);
+    expect(prompts.filter((lens) => lens === 'tests')).toHaveLength(2);
+    expect(delays).toEqual([100]);
+    expect(events).toEqual(['pacing.auto-retry', 'pacing.auto-retry-recovered']);
+    expect(h.childCalls).toHaveLength(2);
+    expect(result.specialistRuns).toHaveLength(2);
+    expect(result.specialistRuns).toEqual(expect.arrayContaining([
+      expect.objectContaining({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'refused' }),
+      expect.objectContaining({ lens: 'tests', attempt: 1, status: 'valid' }),
+    ]));
+    // The lead's retry of the refused lens is refused before any child starts.
+    expect(h.toolErrors).toEqual([expect.objectContaining({ tool: 'perkins_run_specialists',
+      error: expect.stringMatching(/specialist edge was refused by the provider on policy grounds/) })]);
+  });
+
+  it('#681 a lead refusal is not resent even when its text reads like a rate limit', async () => {
+    let calls = 0;
+    const sleep = vi.fn();
+    const h = wholeHarness({ childAnswer: () => '[]', specialists: [],
+      onLeadStart: () => { calls += 1; throw new Error('cyber_policy: synthetic refusal (HTTP 429 rate limit)'); } }, {
+      pacing: { rateLimitBackoff: { baseMs: 100, maxMs: 150, maxRetries: 2, patterns: [] }, pacingSleep: sleep },
+    });
+    await expect(h.run()).rejects.toThrow('cyber_policy: synthetic refusal');
+    expect(calls).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(h.leadCalls).toHaveLength(1);
   });
 
   it('#86 preserves an accepted review despite lead disposal failure and records the failure', async () => {
