@@ -123,10 +123,11 @@ describe('prune-stale-dist', () => {
     // The ledger copy taken before a migration (dist/ledger/migration-copy.js).
     // A job's own verify scopes (dist/verify/job-scopes.js, #665).
     // The pool-freeze watchdog and self-restart (dist/supervision/pool-freeze.js).
+    // Asynchronous review requests (dist/dispatch/review-request.js, #678).
     // GitLab conflict eligibility is part of the installed executable identity.
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5328);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5329);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('5e369eea26a3cd169b46c6c8d3a95b5796c5cd13b237c10963071749fe1560fd');
+      .toBe('760772d622688bf92f93bb2f5670f4a5e709e74466f51a45c7a343af544f4028');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

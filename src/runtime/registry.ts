@@ -490,6 +490,7 @@ export class RuntimeRegistry {
       ? null : await this.residents.acquire(1, options.signal);
     let owned = false;
     try {
+      options.residentAdmitted?.();
       assertHandoff();
       return await this.spawnReserved(role, options, release, () => { owned = true; }, assertHandoff);
     } catch (error) {

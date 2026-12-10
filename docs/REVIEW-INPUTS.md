@@ -1290,3 +1290,78 @@ commits that fix a `behaviour` or `process` finding.
 carry = false            # every head move is reviewed again
 # docs = ["handbook/**"] # or only change what counts as documentation ([] = none)
 ```
+
+## 10. Asynchronous review requests (issue #678)
+
+`POST /api/dispatch` waits, by default, until the new job's lane exists and its
+minion is spawned: the disk floor, the worktree and its setup, the worker gate
+and the shared worker pool (`[concurrency] max_workers`) all come first. A lane
+that holds a worker slot and commissions several reviewers can time out at the
+client before any of them starts, with the job rows on the record and no
+receipt. A review dispatch that carries a `request_id` is answered at
+acceptance instead.
+
+**Request.** The ordinary review dispatch body (`deliverable: "review"`) plus
+`request_id`, a record id the caller picks (at most 128 characters), one per
+review. On any other deliverable, blank, or not a safe record id, it is a
+`400`. Every check that runs before a job row
+exists runs as before and answers at once — target, review source (§7, §8),
+PR-body evidence, blind input isolation (§7) — so a refusal still creates
+nothing. The job is then created with `{request_id, payload_sha256}` on its
+`job.created` event, in the same transaction (the SHA-256 of the request body
+as canonical JSON, keys sorted). The answer is `202` with the readback below and
+`readback: "/api/dispatch/jobs/<job>/review-request"`; the lane, the worker gate
+and the spawn continue on the unchanged dispatch path.
+
+**The same request again.** A request whose job already exists is never
+dispatched a second time:
+
+| Request | Answer |
+| --- | --- |
+| same `job_id`, `request_id` and body (key order does not matter) | `200`, `replayed: true`, the current readback; no second reviewer |
+| same `job_id` and `request_id`, another body | `409 review_request_conflict`, with `readback` and the current `state`: the review exists, so the caller reads it back instead of making another |
+| same `job_id`, another `request_id` | `409 review_request_conflict`, with that job's `readback` and `state` |
+| another `job_id`, a `request_id` that already names a job | `409 review_request_conflict`, with the named job's `readback` and `state` |
+| an existing job dispatched without a `request_id` | `409 review_request_conflict` |
+
+A conflict writes nothing and carries `retry_authorized: false`. Two calls of
+one request at the same moment end with one job: the call that finds the job
+taken answers with the other call's record.
+
+**Readback.** `GET /api/dispatch/jobs/<job>/review-request` (`404 job_not_found`,
+or `404 review_request_not_found` for a job dispatched without a request id):
+
+| `state` | Meaning |
+| --- | --- |
+| `accepted` | on the record; its lane is being prepared, or its reviewer is starting in a granted slot |
+| `queued` | waiting at the disk floor, the worker gate or the worker pool, until the pool grants it a slot; `queue` names the gate, the reason, since when it waits there, and the pool (`capacity`, `occupied`, `queued`) |
+| `admitted` | a reviewer started (`admission.agent_id`, from its spawn receipt; null for one a later directive started) and no counted delivery yet |
+| `delivered` | a delivery GC counts (`delivery`): the job is `delivered`, or `done` with its delivery — the same rule the coverage carry (§9) uses |
+| `stopped` | the job is blocked or parked, or neither a dispatch in this service nor a reviewer holds it (for example a restart interrupted it; the boot pass then blocks a `working` one as an interrupted dispatch). It may still be resumed: never replace it with a duplicate — operations resumes or bins it, unless the owner holds it |
+| `failed` | the job finished (binned, done, merged) without a delivery that counts: the lane that commissioned it makes a new request with a new job id; operations never does |
+
+For `stopped` and `failed`, `reason` names the job's status and the newer of
+its last note and its last reviewer error, labelled as such. `stage` is the
+step the service holds the request at (`preparing-lane`, `disk-floor`,
+`worker-pacing`, `worker-slot`, `starting-reviewer`), or null once a reviewer
+exists. `counts_as_coverage` is true only for `delivered`, and for a blind
+lens only while `GET /api/dispatch/jobs/<job>/blind-coverage` qualifies (§7);
+`coverage_reason` says why. A queued, stopped, failed or missing review never
+counts, nor does a delivery the job was re-opened, blocked or binned past.
+The readback carries no package content, briefing or report.
+
+A failure once the call recorded its request — a synchronous one in the step
+of acceptance, or a record write just before it — is answered `202` with the
+readback, never an error for a job that exists: a failure after acceptance
+blocks the job and it reads `stopped`. The one check that runs only once the
+lane exists — that the lane can read the review's object store (§8) — fails
+this way too: the job is blocked with `dispatch failed: …`, operations bins
+it, and the lane replaces the `failed` request. A delivered blind lens whose
+coverage does not qualify is replaced under the blind-coverage rules (§7).
+
+**What it does not change.** Without `request_id` a dispatch is answered as
+before. Slot counts and admission order are unchanged: a queued request waits
+FIFO like any lane, and is not refused because the pool is full — a lane that
+ends its turn frees its own slot while its requests stay queued. Callers still
+authenticate with the instance `[auth]` token; a job-bound worker credential is
+not part of this change.

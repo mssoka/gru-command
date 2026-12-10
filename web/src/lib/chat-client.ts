@@ -45,6 +45,8 @@ export interface ChatMessage {
   /** Epoch in which this message actually left the browser. */
   epoch?: number;
   status: MessageStatus;
+  /** When the server logged it (its ack's or replayed frame's `at`). */
+  at?: string;
 }
 
 export interface ChatClientEvents {
@@ -585,6 +587,7 @@ export class ChatClient {
       const message = this.messages.get(frame.client_msg_id);
       if (message && message.status !== 'acked') {
         message.status = 'acked';
+        if (frame.at !== undefined) message.at = frame.at;
         this.events.messageStatus({ ...message });
         this.removeFromOutbox(frame.client_msg_id);
       }
@@ -606,6 +609,7 @@ export class ChatClient {
       const local = this.messages.get(frame.client_msg_id);
       if (local && local.status !== 'acked') {
         local.status = 'acked';
+        if (frame.at !== undefined) local.at = frame.at;
         this.events.messageStatus({ ...local });
         this.removeFromOutbox(frame.client_msg_id);
         return; // already rendered locally — no duplicate bubble
@@ -767,6 +771,7 @@ export class ChatClient {
         const message = this.messages.get(frame.client_msg_id);
         if (message && message.status !== 'acked') {
           message.status = 'acked';
+          if (frame.at !== undefined) message.at = frame.at;
           this.events.messageStatus({ ...message });
           this.removeFromOutbox(frame.client_msg_id);
         }
@@ -776,6 +781,7 @@ export class ChatClient {
         const local = this.messages.get(frame.client_msg_id);
         if (local && local.status !== 'acked') {
           local.status = 'acked';
+          if (frame.at !== undefined) local.at = frame.at;
           this.events.messageStatus({ ...local });
           this.removeFromOutbox(frame.client_msg_id);
           continue;

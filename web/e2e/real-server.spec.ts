@@ -610,6 +610,10 @@ test.describe('themes', () => {
       token: REAL_TOKEN,
       requireWebDist: false,
       reviewEnabled: false,
+      // The host's own free disk must not reach the pixels: below the
+      // default 10 GB floor the service raises a disk incident that wakes
+      // Gru, and the wake turn lands in the chat being captured.
+      extraConfig: ['[worktrees]', 'min_free_disk_gb = 0'],
     });
   });
   test.afterAll(async () => {
@@ -642,12 +646,16 @@ test.describe('themes', () => {
     // test): pin the page origin before each capture.
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).not.toHaveClass(/dark/);
-    await expect(page).toHaveScreenshot('real-chat-light.png', { maxDiffPixelRatio: 0.02, mask: [healthPill] });
+    // Message times change every run: mask them too.
+    const times = page.locator('.msg-stamp');
+    await expect(times).toHaveCount(2);
+    await expect(page).toHaveScreenshot('real-chat-light.png', { maxDiffPixelRatio: 0.02, mask: [healthPill, times] });
 
     await page.locator('#theme-toggle').click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.locator('html')).toHaveClass(/dark/);
-    await expect(page).toHaveScreenshot('real-chat-dark.png', { maxDiffPixelRatio: 0.02, mask: [healthPill] });
+    await expect(times).toHaveCount(2);
+    await expect(page).toHaveScreenshot('real-chat-dark.png', { maxDiffPixelRatio: 0.02, mask: [healthPill, times] });
 
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);

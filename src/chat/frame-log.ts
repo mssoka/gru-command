@@ -73,10 +73,13 @@ export class ChatFrameLog {
   private readonly rotation: { maxBytes: number; keep: number };
   /** Live-file byte count (rotation check without a statSync per append). */
   private liveBytes = 0;
+  /** The clock behind each frame's `at` stamp (tests pin it). */
+  private readonly now: () => number;
 
-  private constructor(dir: string, rotation: { maxBytes: number; keep: number }) {
+  private constructor(dir: string, rotation: { maxBytes: number; keep: number }, now: () => number) {
     this.file = join(dir, FRAME_LOG_NAME);
     this.rotation = rotation;
+    this.now = now;
   }
 
   /**
@@ -91,13 +94,14 @@ export class ChatFrameLog {
     dir: string,
     log: Log = () => {},
     rotation: { maxBytes?: number; keep?: number } = {},
+    now: () => number = Date.now,
   ): ChatFrameLog {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const policy = {
       maxBytes: rotation.maxBytes ?? FRAME_LOG_ROTATION_DEFAULTS.maxBytes,
       keep: rotation.keep ?? FRAME_LOG_ROTATION_DEFAULTS.keep,
     };
-    const log_ = new ChatFrameLog(dir, policy);
+    const log_ = new ChatFrameLog(dir, policy, now);
     // Oldest shard first: slot numbers count DOWN toward 1 (newest). The
     // scan covers the configured keep (rotation never mints higher slots;
     // a keep-reduction prunes strays on the next rotation).
@@ -113,7 +117,8 @@ export class ChatFrameLog {
     // The live file always continues the chain — a shard-less live file
     // starts at 1 (no pruning ever happened there).
     log_.loadFile(log_.file, log, false);
-    const settled = log_.settleOpenTurn();
+    // Undated: the turn died at some unknown moment before this boot.
+    const settled = log_.settle(undefined);
     if (settled.length > 0) {
       log('warn', 'chat frame log ended mid-turn — closing frames appended at boot', {
         file: log_.file,
@@ -248,10 +253,18 @@ export class ChatFrameLog {
    * Append a frame: assigns the next seq, persists the line, tracks
    * turn/tool openness and user-id dedup. The ONLY way frames enter the
    * log — the seq counter never diverges from the high-water mark.
+   *
+   * Every frame but a streamed `delta` is stamped with the time it was
+   * logged, so the chat can say when each message and event happened.
+   * Deltas are most of the log; their reply takes its time from its turn.
    */
   append(frame: UnseqedFrame): LoggedFrame {
+    return this.write(frame, frame.type === 'delta' ? undefined : new Date(this.now()).toISOString());
+  }
+
+  private write(frame: UnseqedFrame, at: string | undefined): LoggedFrame {
     const next = this.seq + 1;
-    const seqed = withSeq(frame, next);
+    const seqed = withSeq(frame, next, at);
     // r2 B2'': anything appendable must survive load() — validate BEFORE
     // writing (and before advancing the counter): an invalid runtime
     // string (empty message/tool name) or a smuggled fatal flag would
@@ -314,17 +327,26 @@ export class ChatFrameLog {
 
   /**
    * Close an open turn left by a dead process (the mock's aborted-turn
-   * rule at boot): open tools end in reverse order, then the turn ends.
-   * No-op on a settled log. Returns the closing frames appended.
+   * rule): open tools end in reverse order, then the turn ends. No-op on a
+   * settled log. Returns the closing frames appended, stamped now: a live
+   * server settles the moment it learns the session ended.
    */
   settleOpenTurn(): LoggedFrame[] {
+    return this.settle(new Date(this.now()).toISOString());
+  }
+
+  /** The closing frames for an open turn. Boot passes no stamp: the turn
+   * died at some unknown moment before this process started, and the boot
+   * time would date its reply hours late. The chat then dates that reply by
+   * the last stamp the turn did get. */
+  private settle(at: string | undefined): LoggedFrame[] {
     const closing: LoggedFrame[] = [];
     while (this.openTools.length > 0) {
       const name = this.openTools[this.openTools.length - 1]!;
-      closing.push(this.append({ type: 'tool', name, state: 'end' }));
+      closing.push(this.write({ type: 'tool', name, state: 'end' }, at));
     }
     if (this.turnOpen) {
-      closing.push(this.append({ type: 'turn', state: 'end' }));
+      closing.push(this.write({ type: 'turn', state: 'end' }, at));
     }
     return closing;
   }
