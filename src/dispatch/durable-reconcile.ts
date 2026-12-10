@@ -16,8 +16,14 @@ import {
   BRIEFING_REVIEW_OBLIGATION_ACTION,
   BRIEFING_REVIEW_VERDICT,
   lensRoundEnd,
+  readVerdict,
 } from '../briefing-review/events.js';
-import { BRIEFING_REVIEW_JOB_PREFIX, lensJobBinding } from '../briefing-review/types.js';
+import {
+  BRIEFING_REVIEW_JOB_PREFIX,
+  lensJobBinding,
+  lensJobId,
+  type BriefingReviewLens,
+} from '../briefing-review/types.js';
 import { settleDirectivesFromEvidence, type DirectiveEvidenceReport } from './rebrief-recovery.js';
 import {
   reconcileInterruptedDispatches,
@@ -438,14 +444,28 @@ function reconcileLensJob(
   return { answered, closed: closeEndedLensJob(deps, jobId, accepted) };
 }
 
+/** The review and lens one lens job serves: from its own accepted result,
+ * which is only ever recorded against the deterministic job of an armed lens,
+ * or, for a lens that never submitted one, from the review markers on its
+ * briefing (that one job's full row). Null for a job that only borrows the
+ * prefix. */
+function lensBindingOf(
+  deps: Pick<DurableReconcileDeps, 'ledger'>,
+  jobId: string,
+  accepted: EventRecord | null,
+): { readonly reviewId: string; readonly lens: BriefingReviewLens } | null {
+  const result = accepted === null ? null : readVerdict(accepted);
+  if (result !== null && lensJobId(result.reviewId, result.lens) === jobId) return { reviewId: result.reviewId, lens: result.lens };
+  return lensJobBinding(jobId, deps.ledger.getJobWithBriefing(jobId)?.briefing ?? null);
+}
+
 function closeEndedLensJob(
   deps: Pick<DurableReconcileDeps, 'ledger'>,
   jobId: string,
   accepted: EventRecord | null,
 ): boolean {
-  const job = deps.ledger.getJobWithBriefing(jobId);
-  if (job === null || job.status !== 'delivered') return false;
-  const binding = lensJobBinding(job.id, job.briefing);
+  if (deps.ledger.getJob(jobId)?.status !== 'delivered') return false;
+  const binding = lensBindingOf(deps, jobId, accepted);
   if (binding === null) return false;
   const end = lensRoundEnd(deps.ledger, binding.reviewId);
   if (end === null || !end.review.lenses.includes(binding.lens)) return false;
