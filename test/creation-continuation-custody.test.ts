@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -93,7 +93,14 @@ async function exitedWithoutClose(h: ReturnType<typeof managerFixture>, jobId: s
  * has reused is never signalled. */
 function killIfHolder(pid: number, releaseFile: string): void {
   const listed = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
-  if (listed.status === 0 && listed.stdout.includes(releaseFile)) process.kill(-pid, 'SIGKILL');
+  if (listed.status === 0 && listed.stdout.includes(releaseFile)) killGroup(pid);
+}
+
+/** SIGKILL the process group `pid` leads; a group already gone is no error. */
+function killGroup(pid: number): void {
+  try { process.kill(-pid, 'SIGKILL'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
 }
 
 const settlements = (h: Pick<RetainedFixture, 'ledger'>, jobId: string) => h.ledger.listJobEventsByKinds(jobId, ['job.creation-producer-settled']);
@@ -153,6 +160,24 @@ describe('retained-creation continuation custody', () => {
       await vi.waitFor(() => { expect(processGone(holder)).toBe(true); }, { timeout: 5_000, interval: 20 });
     } finally {
       killIfHolder(holder, releaseFile);
+    }
+  });
+
+  it('cleanup never signals a tracked pid that is not the holder waiting on its release file (#596)', async () => {
+    const signals = directory();
+    const pidFile = join(signals, 'holder.pid');
+    trackHolder(pidFile, join(signals, 'release'));
+    // A process the system could have given the holder's pid: its own group,
+    // and no release path on its command line.
+    const sleeper = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' });
+    sleeper.unref();
+    const pid = sleeper.pid!;
+    try {
+      writeFileSync(pidFile, String(pid));
+      await cleanupContinuationFixtures();
+      expect(processGone(pid)).toBe(false);
+    } finally {
+      killGroup(pid);
     }
   });
 

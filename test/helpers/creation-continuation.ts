@@ -69,13 +69,19 @@ export function trackHolder(pidFile: string, releaseFile: string): void {
 
 /** The pid in `pidFile` while that process is still the holder waiting on
  * `releaseFile` (its command line names the file), else null. A pid the
- * system has since given to another process is never signalled. */
+ * system has since given to another process is never signalled. `ps` exits
+ * 1 when no such process exists; any other failure throws, since cleanup
+ * could not tell whether a holder still runs. */
 function liveHolder({ pidFile, releaseFile }: Holder): number | null {
   if (!existsSync(pidFile)) return null; // never spawned: the test failed first
   const text = readFileSync(pidFile, 'utf8').trim();
   const pid = Number(text);
   if (!Number.isInteger(pid) || pid <= 0) throw new Error(`holder pid file ${pidFile} holds ${JSON.stringify(text)}, not a pid: cannot stop the holder waiting on ${releaseFile}`);
   const listed = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+  if (listed.error !== undefined || (listed.status !== 0 && listed.status !== 1)) {
+    const reason = listed.error?.message ?? `exit ${listed.status ?? `signal ${listed.signal}`}: ${listed.stderr.trim()}`;
+    throw new Error(`cannot tell whether holder ${pid} waiting on ${releaseFile} still runs: ps failed (${reason})`);
+  }
   return listed.status === 0 && listed.stdout.includes(releaseFile) ? pid : null;
 }
 
