@@ -1816,7 +1816,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       try {
-        const released = options.dispatch.releaseBlindCoverage(jobId, { reason: body['reason'], by: body['by'] });
+        const released = options.dispatch.releaseBlindCoverage(jobId, {
+          reason: body['reason'], by: body['by'], ...(who.kind === 'job' ? { jobTokenOf: who.jobId } : {}),
+        });
         json(res, 200, {
           job_id: jobId,
           idempotent: released.idempotent,

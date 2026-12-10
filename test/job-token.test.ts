@@ -90,6 +90,8 @@ async function boot(opts: { readonly instanceToken?: string } = {}): Promise<Har
   };
   const dispatch = new DispatchService({
     ledger, worktrees, spawner, allowUnboundBlindPackages: true,
+    // Every reviewer's transcript is read and shows nothing forbidden.
+    sessionToolResults: () => [],
     residency: () => ({ capacity: 4, occupied: 0, queued: 0 }), log,
   });
   const wave = new WaveRunner({ ledger, worktrees, spawner, bus });
@@ -170,6 +172,8 @@ const review = (h: Harness, id: string, parent: string, extra: Record<string, un
   request_id: `${id}-request`,
   ...extra,
 });
+
+const blindPackage = { base_sha: 'a'.repeat(40), target_sha: TARGET, files: [{ path: 'src/feature.ts', content: 'export const blindInput = 1;\n' }] };
 
 /** A review of `parent` dispatched with the instance token and delivered. */
 async function deliveredReview(h: Harness, id: string, parent: string): Promise<void> {
@@ -333,6 +337,29 @@ describe('job tokens (#678)', () => {
     expect(answer.status).toBe(202);
     expect(await call(odd.port, shaped, 'GET', '/api/dispatch/jobs/lane/worktrees')).toMatchObject({ status: 200 });
     expect(await call(odd.port, shaped, 'GET', '/api/jobs')).toMatchObject({ status: 200, json: { reached: 'another handler' } });
+  });
+
+  it('a lane releases the blind coverage of a report its job commissioned, and the release names its job', async () => {
+    const h = await boot();
+    await dispatchLane(h, 'parent');
+    const token = h.authority.mint('parent').reveal();
+    const blind = (id: string): Record<string, unknown> => review(h, id, 'parent', { title: 'review (blind)', review_role: 'blind', input_package: blindPackage });
+    expect((await call(h.port, token, 'POST', '/api/dispatch', blind('rv-blind'))).status).toBe(202);
+    await waitFor(() => h.ledger.getJob('rv-blind')?.status === 'delivered');
+    expect(await call(h.port, token, 'GET', '/api/dispatch/jobs/rv-blind/blind-coverage')).toMatchObject({ status: 200, json: { state: 'qualifying', qualifying: true } });
+
+    const reason = 'the reviewer was handed the task spec';
+    const released = await call(h.port, token, 'POST', '/api/dispatch/jobs/rv-blind/blind-coverage/release', { reason, by: 'gru' });
+    expect(released).toMatchObject({ status: 200, json: { job_id: 'rv-blind', idempotent: false } });
+    expect(h.ledger.latestJobEvent('rv-blind', 'review.blind-coverage-released')?.payload).toEqual({
+      reason, by: 'gru', target_sha: TARGET, package_sha256: expect.stringMatching(/^[0-9a-f]{64}$/u), job_token_of: 'parent',
+    });
+
+    // The corrected review is admitted; released with the instance token, its release names no job.
+    expect((await call(h.port, token, 'POST', '/api/dispatch', blind('rv-blind-2'))).status).toBe(202);
+    await waitFor(() => h.ledger.getJob('rv-blind-2')?.status === 'delivered');
+    expect((await call(h.port, INSTANCE, 'POST', '/api/dispatch/jobs/rv-blind-2/blind-coverage/release', { reason, by: 'gru' })).status).toBe(200);
+    expect(h.ledger.latestJobEvent('rv-blind-2', 'review.blind-coverage-released')?.payload).not.toHaveProperty('job_token_of');
   });
 
   it('a job token stops working once its job is terminal', async () => {

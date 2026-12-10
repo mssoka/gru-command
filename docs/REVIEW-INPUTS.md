@@ -944,7 +944,8 @@ stays `qualifying` and a corrected commission of the same target is refused
     { "reason": "<1-500 characters>", "by": "gru" }
 
 It appends one `review.blind-coverage-released` event on that job
-(`{ reason, by, target_sha, package_sha256 }`) and changes nothing else: no
+(`{ reason, by, target_sha, package_sha256 }`, plus `job_token_of: "<job>"` when
+a lane made the call with its job token, §11) and changes nothing else: no
 access event, no status change, no disposition, no report edit. `reason` is
 trimmed before it is checked and kept. Only a blind report whose status is
 `delivered` or `done` and whose coverage `state` is `qualifying` is releasable.
@@ -1398,7 +1399,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `GET /api/dispatch/jobs/<job>/review-request` | the job is a review whose parent is the token's job |
 | `GET /api/dispatch/jobs/<job>/blind-coverage` | the same |
 | `POST /api/jobs/<job>/disposition` | the token's job commissioned the report (its parent and its commissioner); `by` and `directive_job_id`, when given, are the token's job, and the disposition is recorded as by the token's job |
-| `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged |
+| `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged, and the event also records `job_token_of`, the token's job, so the audit tells a lane's release from Gru's |
 | `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
 
