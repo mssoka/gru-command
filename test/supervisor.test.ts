@@ -3201,6 +3201,60 @@ describe('supervisor — workflow-owned review attempts', () => {
   });
 });
 
+describe('supervisor — provider policy terminality', () => {
+  it('policy red baseline: statusless refusal has false durable guidance flags without a decision', async () => {
+    const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
+      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      return {
+        ...fallback,
+        answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.99 } },
+        routes: { ...fallback.routes, restart_advised: {
+          path: 'act' as const, metric: 0.99, metricKind: 'probability' as const,
+          requiresConfirm: false, riskClass: 'operational' as const,
+        } },
+        provenance: { source: 'jev' as const, fallbackReason: null, model: 'fake', latencyMs: 1, usage: null },
+      };
+    });
+    const h = boot({ decide } as unknown as DecisionService);
+    try {
+      const handle = new FakeHandle('minion', 'policy-statusless', null);
+      h.api.registerAgent({ id: handle.id, role: 'minion' });
+      h.registry.adopt(handle);
+      handle.pendingTurnSnapshot = { text: 'synthetic refused work', owner: 'synthetic-owner' };
+      handle.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await flushMicrotasks();
+      const guidance = h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance');
+      expect(guidance?.payload).toMatchObject({
+        class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false,
+      });
+      expect(decide).not.toHaveBeenCalled();
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.registry.spawnCalls).toEqual([]);
+      expect(handle.promptCalls).toEqual([]);
+    } finally { h.dispose(); }
+  });
+
+  it('policy red baseline: quota-shaped refusal never delivers a scheduled retry', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    try {
+      const handle = new FakeHandle('minion', 'policy-retry', null);
+      h.api.registerAgent({ id: handle.id, role: 'minion' });
+      handle.pendingTurnSnapshot = { text: 'synthetic refused work', owner: 'synthetic-owner' };
+      h.registry.adopt(handle);
+      handle.emit({ type: 'error', error: 'cyber_policy: synthetic HTTP 429 rate limit', fatal: false });
+      // Drive any actual retry all the way through, rather than merely asserting
+      // that a scheduling log is absent. The pre-fix path delivers the prompt.
+      if (sleeper.delays.length > 0) await sleeper.release();
+      await flushMicrotasks();
+      expect(handle.promptCalls).toEqual([]);
+      expect(sleeper.delays).toEqual([]);
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.registry.spawnCalls).toEqual([]);
+    } finally { h.dispose(); }
+  });
+});
+
 describe('supervisor — decision-backed failure guidance', () => {
   it('discards delayed guidance when later agent activity makes the failure observation stale', async () => {
     let release!: (value: ReturnType<typeof deterministicOutcome>) => void;
