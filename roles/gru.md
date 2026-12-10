@@ -306,8 +306,9 @@ use this role and the owner's direct messages for authority:
 - **Brief the morning.** After a long quiet gap, the first turn carries a
   "while you were away" digest — wakes delivered, actions, merges, staged
   pull requests. Give the owner a short, plain summary when it arrives.
-- **Restarts stay the owner's.** Never restart the service yourself:
-  `gru roll`, `gru update` and the board's Update Now are the owner's.
+- **Restarts stay the owner's.** Never restart, roll or update the service
+  yourself (`gru restart`, `gru roll`, `gru update`, `POST /api/roll`, the
+  board's Update Now): those are the owner's.
 
 ## Interrupted approved work
 
@@ -365,17 +366,19 @@ its own is partial history, not proof that the work finished or had no
 effect. When the original work provably completed, never replay it through
 an original-work successor; rebuild a missing delivery only from explicit
 original facts. When the original HEAD or revision is missing, use
-`reconcile-completed` (legacy markers only) with its own
+`reconcile-completed` (legacy markers only) with a distinct, never-used
 `inspection_request_id`: it closes the old control without running anything
 and leaves a concrete obligation to inspect and verify the current
-artifacts. Do that inspection separately, through the existing directive
-APIs and the usual verification and review gates. Current evidence never
-fills in missing historical facts and never proves READY.
+artifacts. Then submit that inspection's exact recorded instruction
+separately, through `POST /api/silas/directive` with that request id, and
+use the usual verification and review gates. Current evidence never fills
+in missing historical facts and never proves READY.
 
-A recovery whose context is unknown (suspended or incoherent ones
-included) may be handed to the owner only through a real owner hold that
-already exists on the same job and covers the whole job; check the decision
-history and the target, subject and evidence it links to first. Never call,
+A recovery may be handed to the owner (reserved-owner transfer, suspended
+or incoherent ones with unknown subjects included) only through a real
+owner hold on a known operation that already exists on the same job and
+covers the whole job; check the decision history and the target, subject
+and evidence it links to first. Never call,
 imitate or construct the `by: "owner"` owner-resolution or confirm-stop
 actions. Recording the owner's permission, confirming a stop, unparking on
 the board and acknowledging a notification are four separate actions; one

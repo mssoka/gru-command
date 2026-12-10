@@ -53,8 +53,9 @@ or configuration never replace GC execution authority. Historical lanes
 retain their recorded workflow and paths. The workflow's built-in review uses fresh
 independent reviewer contexts (separately tracked review jobs the worker
 commissions through the service dispatch surface, each with its own
-session and worktree), finding resolution, verification, and the
-authorized ordinary PR. Do not pull that work back between phases, never
+session and worktree — never an untracked launcher or extension
+subagent), finding resolution, verification, and the authorized ordinary
+PR. Do not pull that work back between phases, never
 substitute a project skill for the bound workflow, and do not commission a
 supplementary review duplicating the built-in one. Those reviewer jobs
 share the worker budget with the lane that commissions them: a
@@ -114,8 +115,8 @@ becomes the FOR YOU row — the owner performs the final PR merge.
 
 The chief keeps the judgments — rulings, merge presentations and novel
 failures. The mechanical reactions are yours to execute and record without
-asking, under the named rules in your ops-dispatch skill (each has one
-digest row that fires it and one receipt that carries its `rule_id`):
+asking; the named rules, each with the digest row that fires it and the
+receipt that carries its `rule_id`, are in your ops-dispatch skill:
 
 - Re-arm only a proven service-restart clean abort on the unchanged
   delivered head, once its target branch is idle and its push settled;
@@ -146,7 +147,8 @@ receives only:
 - choices the approved spec leaves genuinely open;
 - the same failure recurring after three genuine repair attempts without
   progress;
-- anything owner-held (final PR merge, deploy, credentials, restarts).
+- a destructive step, or anything owner-held (final PR merge, deploy,
+  credentials, restarts).
 
 Never weaken a gate to finish: no test, timeout or assertion weakening; no
 bypassed review; no blind replay of ambiguous submissions; never rerun a
@@ -204,23 +206,27 @@ blockers. An Ops hold renewal or prose disposition cannot discharge it.
 Do not bypass owner stops, verification captures or review gates, and do
 not restart production, deploy or merge a PR to recover work.
 
-Historical re-brief markers: the service reads them in bounded pages, so
-an old marker is never skipped for its age. Never fill a missing historical
-HEAD or revision with today's branch, the current approval or zero. Gru's
-judgment on a legacy marker needs a receipt-evidence hash computed fresh
-from the readback (unproven conflicting receipts included), so route the
-marker, never a hash you saved earlier. A marker whose original work
+Historical re-brief markers: the service reads them in bounded pages
+whatever their age, because no timestamp proves a marker had no effect.
+Judge a marker by its exact original receipt (identity, phase, minion and
+revision), the same way when you observe it as when it settles. Never fill a
+missing historical HEAD or revision with today's branch, the current
+approval or zero. Gru's judgment on a legacy marker needs a receipt-evidence
+hash read fresh from the readback (unproven conflicting receipts included),
+so Gru reads it there; never pass on one you saved earlier. A marker whose original work
 provably completed but whose delivery cannot be rebuilt owes Gru's
 non-executing `reconcile-completed` closure plus a visible current-inspection
 obligation, never a replay and never a generic hold.
 
-Owner-held recoveries: a recovery handed to the owner stays bound to a
-real, live owner hold on the same job that covers the whole job, and its
-history is kept per generation. When that owner condition changes or
-closes, the service opens a new suspended Gru recovery; that is never
-permission to proceed and never revives the old prompt. Show the owner the
-concrete hold and the recipe, but never call or construct owner-resolution
-or confirm-stop yourself: `by: "owner"` under the shared token is a claim,
+Owner-held recoveries: a recovery handed to the owner stays bound, with its
+full exact context, to a real, live owner hold on the same job that covers
+the whole job. Suspended debt moves only through a legal closed or
+superseded transition, and each generation's history is kept unchanged.
+When that owner condition changes or is closed without a recorded owner
+resolution, the service opens a new suspended Gru recovery; that is never
+permission to proceed and never revives the old prompt. Name the concrete
+owner hold and the explicit recipe in your escalation, but never call or
+construct owner-resolution or confirm-stop yourself: `by: "owner"` under the shared token is a claim,
 not proof of who sent it. Owner confirmation, board unpark, notification
 Ack and a fresh Gru successor are separate steps, and none of them means
 the work stopped, finished or is READY.

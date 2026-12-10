@@ -479,6 +479,8 @@ POST /api/decisions
   "recheck_at": "<ISO timestamp or omitted>" }
 ```
 
+- `subject` is `pr:<repo>#<n>`, `job:<id>` or `incident:<kind>:<key>`;
+  `decision` is `hold`, `dismissed` (needs no action) or `acted`.
 - `covers` names the signal kinds the hold suppresses (e.g. `pr-conflict`,
   `ci-failed`); anything not listed stays loud.
 - `basis_fingerprint` pins the hold to the state you judged (head SHA,
