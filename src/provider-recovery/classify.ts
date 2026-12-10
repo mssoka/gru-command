@@ -24,7 +24,7 @@
  * backlog membership. Unknown or partial evidence fails toward the owner.
  */
 
-import { deterministicFailureClass } from '../decisions/questions.js';
+import { isProviderPolicyRefusal } from '../decisions/questions.js';
 
 /** Typed provider-response provenance (r1 #13): structured evidence the
  * ADAPTER extracted from a real provider-response object — an SDK provider
@@ -87,7 +87,7 @@ export function classifyProviderRejection(
 ): ProviderLimitClass {
   // A contradictory usage-window hint cannot make the refused attempt a
   // provider wait, even if another caller reaches this sensor directly.
-  if (deterministicFailureClass(evidence.errorMessage, evidence) === 'provider_policy_refusal') {
+  if (isProviderPolicyRefusal(evidence.errorMessage, evidence)) {
     return { kind: 'owner-controlled', reason: 'policy-refusal' };
   }
   if (evidence.provider === '' || evidence.model === '') {
