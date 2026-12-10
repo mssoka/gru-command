@@ -170,14 +170,17 @@ without a named rule is not yours to invent:
 - **`delivered-pr-register` — register the one change the lane actually has.**
   Fires on a `deliveredWithoutPr` row whose deliverable is `pr`. The
   deterministic service selects the supported provider from the lane's live
-  origin: GitHub PR discovery or host-scoped GitLab MR discovery. For GitLab,
-  only one open, exact-branch MR whose source, target and URL prove the origin
-  and whose listing proves uniqueness is eligible. Register through
+  origin: GitHub PR discovery through `gh`, or GitLab MR discovery through
+  the user's own `glab` login (never a token). For GitLab, only one open,
+  exact-branch MR whose source, target and URL prove the origin and whose
+  listing proves uniqueness is eligible. Register through
   `POST /api/dispatch/pr` with `"by":"silas"` and
   `"rule_id":"delivered-pr-register"`; the `silas.pr-registered` receipt
   carries the rule. ZERO, SEVERAL, unsupported or an incomplete read stays
   for transcript/lane search in step 1 below or escalation — never guess a
-  URL, ask the wrong provider, or improvise a GitLab credential fallback.
+  URL, ask the wrong provider, or improvise a credential fallback. A glab
+  that is missing or has no usable login for the host fails the pass with a
+  named `glab-*` reason, never silently.
 - **`pr-review-trigger` — arm the review on a green delivered head.**
   Fires on a `prWithoutReview` row that carries NO `cleanAbort` and whose
   delivered head has a `github.ci-green` observation. After the eligibility
@@ -229,10 +232,12 @@ without a named rule is not yours to invent:
 1. **Delivered, no PR registered.** Find the deliverable pull request:
    grep the minion's session transcript (`minion_session_file` in the
    digest) for a pull-request or merge-request URL, or run
-   `git -C <lane_path> log --oneline -5`. On a supported GitHub origin only,
-   `gh pr list --head <branch> --json url,number,title` can also help. Do not
-   send a GitLab lane to GitHub, use `glab` credentials as a fallback, or
-   register an unproved MR; escalate if the origin or uniqueness is unclear.
+   `git -C <lane_path> log --oneline -5`. On a supported GitHub origin,
+   `gh pr list --head <branch> --json url,number,title` can also help; on a
+   GitLab origin, `glab mr list --source-branch <branch>` in the lane (the
+   user's glab login). Do not send a GitLab lane to GitHub, use a token in
+   place of glab's login, or register an unproved MR; escalate if the origin
+   or uniqueness is unclear.
    Pick the change whose head branch is the job's lane branch. (When the
    autopilot resolved this row under `delivered-pr-register`, the row is gone
    and this step is not yours.) Before arming,

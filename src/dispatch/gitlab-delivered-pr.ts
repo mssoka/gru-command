@@ -1,8 +1,10 @@
-import type { RepoRef } from './github-poll.js';
+import { defaultGhRunner, type GhCommandRunner, type RepoRef } from './github-poll.js';
 import type { AutopilotPull, PrLookupFailureReason } from './silas-autopilot.js';
 import { isGitLabMrHost, parseGitLabMrPath } from './review-path.js';
-import { gitLabMrReadInit, gitLabMrReadToken, normalizedHost } from './perkins-review/gitlab-mr-read.js';
+import { normalizedHost } from './perkins-review/gitlab-mr-read.js';
 import { PROBE_TIMEOUT_MS } from './perkins-review/fresh-head.js';
+import { GITLAB_OVERVIEW_TIMEOUT_MS, GlabAccessError, readGlabApi } from '../repos/gitlab-overview.js';
+import { RepoProviderError } from '../repos/overview.js';
 
 /** A bounded read only. Nothing returned here contains provider error text. */
 export type GitLabDeliveredPrOutcome =
@@ -17,8 +19,10 @@ export interface GitLabDeliveredPrInput {
 export type GitLabDeliveredPrReader = (input: GitLabDeliveredPrInput) => Promise<GitLabDeliveredPrOutcome>;
 
 export interface GitLabDeliveredPrDeps {
-  readonly fetch?: typeof fetch;
-  readonly env?: NodeJS.ProcessEnv;
+  /** The `glab` runner; production runs the user's own glab CLI. */
+  readonly run?: GhCommandRunner;
+  /** Clock for the whole-lookup deadline. */
+  readonly now?: () => number;
 }
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -26,17 +30,11 @@ const MAX_FIELD_CHARS = 2048;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 
-/** Re-check the supported-host rule at the credential boundary. Reject URL
- * delimiters and normalizations that could send a token to another authority. */
+/** Re-check the supported-host rule before glab is run: a plain hostname
+ * (letters, digits, dots, hyphens; no port, userinfo or delimiter) that the
+ * GitLab MR host rule accepts. glab looks its login up by that name. */
 export function isGitLabDiscoveryHost(host: string): boolean {
-  if (!isGitLabMrHost(host)) return false;
-  try {
-    const url = new URL(`https://${host}/`);
-    return url.username === '' && url.password === '' && url.pathname === '/' &&
-      url.search === '' && url.hash === '' && normalizedHost(url.host) === normalizedHost(host);
-  } catch {
-    return false;
-  }
+  return /^[A-Za-z0-9.-]+$/u.test(host) && isGitLabMrHost(host);
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -64,67 +62,46 @@ function validBranch(value: unknown): value is string {
     value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
-function statusReason(status: number): PrLookupFailureReason {
-  switch (status) {
-    case 401: return 'auth';
-    case 403: return 'permission';
-    case 404: return 'not-found';
-    case 429: return 'rate-limit';
+/** The fixed lookup classification of a failed glab read. glab's own
+ * missing/login/scope failures keep their names, so the pass reports the
+ * fix rather than a generic auth failure; no glab or GitLab text crosses. */
+function failureReason(error: unknown): PrLookupFailureReason {
+  if (error instanceof GlabAccessError) return error.access;
+  if (!(error instanceof RepoProviderError)) return 'read-failed';
+  switch (error.kind) {
+    case 'auth': return 'auth';
+    case 'permission': return 'permission';
+    case 'not-found': return 'not-found';
+    case 'rate-limit': return 'rate-limit';
     default: return 'read-failed';
   }
 }
 
 type JsonRead =
-  | { readonly kind: 'ok'; readonly value: unknown; readonly headers: Headers }
+  | { readonly kind: 'ok'; readonly value: unknown; readonly headers: ReadonlyMap<string, string> }
   | { readonly kind: 'failed'; readonly reason: PrLookupFailureReason };
 
-/** Limit bytes as they are consumed, not merely after allocating a response
- * body. The same timeout signal covers the complete lookup, including pages. */
-async function readJson(url: string, token: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<JsonRead> {
+/** One read through the user's glab login (the repos overview's reader). The
+ * runner bounds each run's time and bytes; the caller's deadline bounds the
+ * whole lookup, pages included. */
+async function readJson(run: GhCommandRunner, repo: RepoRef, suffix: string, deadline: number, now: () => number): Promise<JsonRead> {
+  if (now() >= deadline) return { kind: 'failed', reason: 'timeout' };
   try {
-    const response = await fetchImpl(url, gitLabMrReadInit(token, signal));
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return { kind: 'failed', reason: statusReason(response.status) };
-    }
-    const reader = response.body?.getReader();
-    if (reader === undefined) return { kind: 'failed', reason: 'invalid-response' };
-    const decoder = new TextDecoder('utf-8', { fatal: true });
-    let body = '';
-    let bytes = 0;
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        bytes += chunk.value.byteLength;
-        if (bytes > MAX_RESPONSE_BYTES) {
-          void reader.cancel().catch(() => {});
-          return { kind: 'failed', reason: 'invalid-response' };
-        }
-        try {
-          body += decoder.decode(chunk.value, { stream: true });
-        } catch {
-          void reader.cancel().catch(() => {});
-          return { kind: 'failed', reason: 'invalid-response' };
-        }
-      }
-      try {
-        body += decoder.decode();
-      } catch {
-        void reader.cancel().catch(() => {});
-        return { kind: 'failed', reason: 'invalid-response' };
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    let value: unknown;
-    try { value = JSON.parse(body) as unknown; } catch { return { kind: 'failed', reason: 'invalid-response' }; }
-    return { kind: 'ok', value, headers: response.headers };
+    const { body, headers } = await readGlabApi({ run, repo, label: 'delivered-branch discovery', suffix });
+    return { kind: 'ok', value: body, headers };
   } catch (error) {
-    const name = typeof error === 'object' && error !== null ? (error as { readonly name?: unknown }).name : undefined;
-    return { kind: 'failed', reason: signal.aborted || name === 'TimeoutError' ? 'timeout' : 'network' };
+    return { kind: 'failed', reason: failureReason(error) };
   }
 }
+
+/** The glab runner discovery uses: the overview's per-run bound, this
+ * reader's response bound and strict UTF-8, so a truncated or undecodable
+ * listing is never a snapshot. `binary` is `glab` from the service's PATH. */
+export function glabDiscoveryRunner(binary = 'glab'): GhCommandRunner {
+  return defaultGhRunner(binary, { timeoutMs: GITLAB_OVERVIEW_TIMEOUT_MS, maxOutputBytes: MAX_RESPONSE_BYTES, strictUtf8: true });
+}
+
+let productionRunner: GhCommandRunner | undefined;
 
 type Candidate =
   | { readonly kind: 'match'; readonly pull: AutopilotPull }
@@ -181,22 +158,21 @@ function candidate(value: unknown, origin: RepoRef, projectId: number, branch: s
  * Discover open MRs on one origin. Project metadata binds the numeric project
  * identity, so equal branch names in a fork cannot masquerade as this origin.
  * Page exhaustion must be explicit; a bounded but incomplete scan never
- * claims uniqueness. Credentials are sent only to the validated origin, with
- * the same token precedence and no-redirect contract as GitLab MR reads.
+ * claims uniqueness. Every read goes through the user's own `glab` login
+ * (`glab api --hostname <origin host>`), as the repos overview reads GitLab;
+ * GC never reads or sends a GitLab token here. A missing glab, or one with
+ * no usable login for the host, fails with its named reason.
  */
 export async function readGitLabDeliveredPrs(
   input: GitLabDeliveredPrInput,
   deps: GitLabDeliveredPrDeps = {},
 ): Promise<GitLabDeliveredPrOutcome> {
   if (!isGitLabDiscoveryHost(input.repo.host)) return { kind: 'failed', reason: 'read-failed' };
-  const env = deps.env ?? process.env;
-  const token = gitLabMrReadToken(env);
-  if (token === undefined || token.trim() === '') return { kind: 'failed', reason: 'token-missing' };
   const project = `${input.repo.owner}/${input.repo.repo}`;
-  const projectUrl = `https://${input.repo.host}/api/v4/projects/${encodeURIComponent(project)}`;
-  const fetchImpl = deps.fetch ?? fetch;
-  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
-  const projectRead = await readJson(projectUrl, token, signal, fetchImpl);
+  const run = deps.run ?? (productionRunner ??= glabDiscoveryRunner());
+  const now = deps.now ?? Date.now;
+  const deadline = now() + PROBE_TIMEOUT_MS;
+  const projectRead = await readJson(run, input.repo, '', deadline, now);
   if (projectRead.kind === 'failed') return projectRead;
   if (!record(projectRead.value) || !positiveId(projectRead.value['id']) ||
       !nonempty(projectRead.value['path_with_namespace']) ||
@@ -212,7 +188,7 @@ export async function readGitLabDeliveredPrs(
   let expectedPageSize: number | null = null;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     const params = new URLSearchParams({ state: 'opened', source_branch: input.head, per_page: String(PAGE_SIZE), page: String(page) });
-    const result = await readJson(`${projectUrl}/merge_requests?${params.toString()}`, token, signal, fetchImpl);
+    const result = await readJson(run, input.repo, `/merge_requests?${params.toString()}`, deadline, now);
     if (result.kind === 'failed') return result;
     if (!Array.isArray(result.value) || result.value.length > PAGE_SIZE) return { kind: 'failed', reason: 'invalid-response' };
     count += result.value.length;
@@ -229,18 +205,19 @@ export async function readGitLabDeliveredPrs(
       // even if an earlier candidate or the rest of the listing is unreadable.
       if (matches.length >= 2) return { kind: 'found', pulls: matches };
     }
-    const next = result.headers.get('x-next-page');
-    const current = result.headers.get('x-page');
-    const totalPages = result.headers.get('x-total-pages');
-    const totalCount = result.headers.get('x-total');
-    const pageSize = result.headers.get('x-per-page');
-    const link = result.headers.get('link');
+    const header = (name: string): string | null => result.headers.get(name) ?? null;
+    const next = header('x-next-page');
+    const current = header('x-page');
+    const totalPages = header('x-total-pages');
+    const totalCount = header('x-total');
+    const pageSize = header('x-per-page');
+    const link = header('link');
     if (next === null || (current !== null && (!/^[1-9]\d*$/u.test(current) || Number(current) !== page))) {
       return { kind: 'failed', reason: 'incomplete' };
     }
     const hasNext = next.trim() !== '';
     // Conflicting pagination evidence is not a proof of exhaustion. The
-    // Link header is never followed (so it cannot redirect credentials).
+    // Link header is never followed: every page is asked of the origin.
     const linkSaysNext = link !== null && /;\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/iu.test(link);
     if (!hasNext && linkSaysNext) return { kind: 'failed', reason: 'incomplete' };
     if (totalPages !== null) {

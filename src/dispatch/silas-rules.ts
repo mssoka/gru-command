@@ -148,7 +148,8 @@ export const SILAS_RULES: readonly SilasRuleSpec[] = [
     kind: 'action',
     firesOn:
       'deliveredWithoutPr row on a PR-owing lane: the resolved origin provider proves exactly ONE open change ' +
-      'for the delivered branch (GitLab also proves origin identity and listing completeness)',
+      'for the delivered branch (GitLab, read through the user\'s glab login, also proves origin identity and ' +
+      'listing completeness)',
     receipt: ['silas.pr-registered'],
     summary:
       'Register that one PR or MR through the same function POST /api/dispatch/pr calls; the receipt carries rule_id + url.',

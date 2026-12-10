@@ -85,7 +85,7 @@ export interface SilasAutopilotOpsDeps {
   /** The GitHub port: `gh pr list --head` is asked through this, never by
    * shelling out from the autopilot. */
   readonly gh: Pick<GhApiPort, 'listPullsForHead'>;
-  /** GitLab's host-scoped MR read; production uses the shared-token reader. */
+  /** GitLab's host-scoped MR read; production reads through the user's glab login. */
   readonly gitlab?: GitLabDeliveredPrReader;
   /** Resolves a lane path to its remote (github-poll's own resolver). */
   readonly resolveRemote: (repoPath: string) => RepoRef | null;

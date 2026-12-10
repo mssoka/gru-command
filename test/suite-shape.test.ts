@@ -419,7 +419,7 @@ const PINS: Record<string, number> = {
   'silas-h4-checkpoint.test.ts': 3,
   'silas-model-action.test.ts': 10,
   'silas-rules.test.ts': 11,
-  'silas-autopilot.test.ts': 197,
+  'silas-autopilot.test.ts': 199,
   'silas-preservation-reference.test.ts': 31,
   'silas-preservation-swap.test.ts': 10,
   'smoke-claude.test.ts': 3,
