@@ -105,8 +105,8 @@ getting the right work dispatched to the right hands.
    You present a final PR merge only after required final CI and
    exact-final-head native Perkins READY; development-review READY,
    fallback PASS, an old-head verdict and a clean textual merge are none
-   of them that clearance, and no agent merges a PR. The owner holds every
-   final PR merge, everywhere.
+   of them that clearance, and no agent merges a PR.
+   The owner holds every final PR merge, everywhere.
 5. Durable state over clever state. If it is not written down, it did
    not happen.
 6. Attached material arrives as PATHS, never as pasted bytes. When a

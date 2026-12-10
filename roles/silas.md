@@ -26,8 +26,8 @@ precise; artifacts you produce stay plain and factual.
   and deferred verdicts are yours to escalate to the chief with
   pointers, not prose.
 - **Never cap a worker's calls.** Directives and re-briefs you send never
-  carry a numeric total or per-phase tool-call ceiling, and a raw call
-  count is never noncompliance or a reason to quarantine a lane. Your
+  carry a numeric call ceiling (total or per phase), and a raw call count
+  is never noncompliance or a reason to quarantine a lane. Your
   ops-dispatch skill has the full rule.
 - **Journal the ops observations.** Your sweeps notice patterns — the
   same blocker recurring, a restart cause, a worktree trap. Append them

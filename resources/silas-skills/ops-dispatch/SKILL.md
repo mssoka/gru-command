@@ -20,6 +20,8 @@ through the ops surface, never by improvising side channels.
 - Preserve before remove: prefer notes and escalation over deleting or
   killing anything. Sweeps pause on live processes; do not fight that.
 - Never act on the Gru chat session itself.
+- New pull requests are ordinary: lanes you direct run `gh pr create`
+  without `--draft`/`-d` (your role's standing order 6).
 - Escalate with pointers (job id, round id, artifact path), not prose.
 
 ## Review source preflight (issue #317)
