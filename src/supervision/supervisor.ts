@@ -1516,11 +1516,14 @@ export class Supervisor {
           // text-based pacing. Isolated review ownership remains with its
           // existing workflow, not this terminal controller.
           if (agent.handle?.reviewIsolation !== true && deterministicFailureClass(event.error, event.typed) === PROVIDER_POLICY_REFUSAL) {
+            // Terminalization detaches the handle synchronously; preserve the
+            // delivery's identity before it does so.
+            const physicalHandle = agent.handle;
             const classification = this.evaluateRecovery(agent, `runtime error: ${event.error}`, event.fatal, true, {
               provider: event.provider ?? null, model: event.model ?? null, error: event.error, typed: event.typed ?? null,
             }, this.restartErrorSnapshots.get(event) ?? null);
             retry?.classifications.push(classification);
-            if (agent.handle !== null) this.recoveryDeliveries.get(agent.handle)?.classifications.push(classification);
+            if (physicalHandle !== null) this.recoveryDeliveries.get(physicalHandle)?.classifications.push(classification);
             return classification;
           }
           if (event.fatal) {

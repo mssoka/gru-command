@@ -3415,6 +3415,42 @@ describe('supervisor — provider policy terminality', () => {
     } finally { h.dispose(); }
   });
 
+  it('a refusal during a restarted delivery stops that new attempt before any further replay', async () => {
+    const ownsProviderWall = vi.fn(async () => true);
+    const onProviderWall = vi.fn();
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { providerWalls: { ownsProviderWall, onProviderWall },
+      rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    try {
+      const original = new FakeHandle('minion', 'before-restarted-refusal', null);
+      h.api.registerAgent({ id: original.id, role: 'minion' });
+      original.pendingTurnSnapshot = { text: 'synthetic transport-interrupted work', owner: 'work:transport' };
+      const replacement = new FakeHandle('minion', 'restarted-refusal', null);
+      replacement.promptHook = () => {
+        replacement.emit({ type: 'error', error: 'cyber_policy: synthetic HTTP 429 rate limit', fatal: false });
+        replacement.emit({ type: 'error', error: 'generic exit', fatal: true });
+      };
+      h.registry.spawnImpl = async () => replacement;
+      h.registry.adopt(original);
+      original.emit({ type: 'error', error: 'synthetic transport failure', fatal: true });
+      await flushMicrotasks();
+      expect(h.registry.spawnCalls).toHaveLength(1);
+      expect(replacement.promptCalls).toEqual([{ text: 'synthetic transport-interrupted work', owner: 'work:transport' }]);
+      expect(h.supervisor.viewFor(replacement.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(h.api.listEvents({ limit: 100 }).find((event) => event.kind === 'supervision.guidance' && event.agentId === replacement.id)?.payload)
+        .toMatchObject({ class: 'provider_policy_refusal', restart_advised: false, restart_authorized: false });
+      expect(sleeper.delays).toEqual([]);
+      expect(ownsProviderWall).not.toHaveBeenCalled();
+      expect(onProviderWall).not.toHaveBeenCalled();
+      expect(h.api.openProviderWaitForAgent(replacement.id)).toBeNull();
+      const notice = h.notificationsOfKind(`supervision.provider-wall.${replacement.id}.provider_policy_refusal`)[0]!;
+      expect(h.supervisor.onNotificationDisposed(notice.id)).toMatchObject({ ok: false });
+      await flushMicrotasks();
+      expect(h.registry.spawnCalls).toHaveLength(1);
+      expect(replacement.promptCalls).toHaveLength(1);
+    } finally { h.dispose(); }
+  });
+
   it('provider refusal on a native directive preserves checkpoint ownership without redelivery', async () => {
     const h = boot();
     try {
