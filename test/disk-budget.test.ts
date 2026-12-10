@@ -22,6 +22,7 @@ import {
   createDiskServer,
   DISK_EVENTS,
   DISK_FLOOR_OFF_KIND,
+  DISK_FLOOR_READ_TIMEOUT_MS,
   DISK_FLOOR_SETTLE_MS,
   DISK_FOLLOW_UP_MS,
   DISK_FULL_KIND,
@@ -143,6 +144,8 @@ interface Harness {
   /** Which disk a folder is on (null: the real device). */
   device: ((path: string) => string) | null;
   statfsError: Error | null;
+  /** statfs never answers (a jammed I/O thread pool or a hung mount). */
+  statfsHangs: boolean;
   /** A walk of one of these paths waits until `openSlow()`. */
   readonly slowPaths: Set<string>;
   openSlow: () => void;
@@ -210,6 +213,7 @@ function harness(opts: HarnessOptions = {}): Harness {
     space: null,
     device: null,
     statfsError: null,
+    statfsHangs: false,
     slowPaths: new Set(),
     openSlow,
     slowGate,
@@ -286,6 +290,11 @@ function captured(list: Timer[]): { readonly setTimeout: typeof setTimeout; read
   };
 }
 
+/** Every live timer of that length, oldest first. */
+function live(list: readonly Timer[], ms: number): readonly Timer[] {
+  return list.filter((entry) => entry.ms === ms && !entry.cleared);
+}
+
 /** The newest live timer of that length. */
 function pending(list: readonly Timer[], ms: number): Timer {
   const timer = [...list].reverse().find((entry) => entry.ms === ms && !entry.cleared);
@@ -326,6 +335,7 @@ function service(h: Harness, opts: ServiceOptions): Service {
     statfs: async (path) => {
       h.statfsCalls += 1;
       if (h.statfsError !== null) throw h.statfsError;
+      if (h.statfsHangs) return new Promise<DiskSpace>(() => {});
       return h.space?.(path) ?? { freeBytes: h.free(), totalBytes: 500 * GIB };
     },
     ...(h.device !== null ? { device: async (path: string) => h.device!(path) } : {}),
@@ -492,6 +502,8 @@ const CHECKING = `${FLOOR_NOTE}; GC is checking what it can free`;
 const FREEING = `${FLOOR_NOTE}; GC is freeing space`;
 const PROPOSED = `${FLOOR_NOTE}; the reclaim card is waiting for the owner's decision`;
 const NOTHING = `${FLOOR_NOTE}; nothing more can be freed without losing work; Gru has been told`;
+/** A lane the floor has not judged yet, while its free-space read is out (#625). */
+const READING = 'waiting: GC is reading the free space against the 10 GB floor ([worktrees] min_free_disk_gb)';
 
 describe('disk view (#427 PR 3)', () => {
   it('under budget: 12 GB used of a 30 GB budget reclaims nothing, and the view and GET /api/disk show the numbers, each watched disk and shared bytes apart, walked at most once a minute', async () => {
@@ -596,7 +608,7 @@ describe('disk view (#427 PR 3)', () => {
     let created = false;
     const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' })
       .then((outcome) => { created = true; return outcome; });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     await disk.idle();
 
     // Nothing can be freed (no lane): Gru is told, and the note says so.
@@ -1945,7 +1957,7 @@ describe('disk floor (#427 PR 3)', () => {
     let created = false;
     const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' })
       .then((outcome) => { created = true; return outcome; });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     await disk.idle();
 
     expect(created).toBe(false);
@@ -1991,7 +2003,7 @@ describe('disk floor (#427 PR 3)', () => {
 
     free = 6 * GIB;
     const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     await disk.idle();
 
     expect(h.ledger.getJob('job-new')?.note).toBe(PROPOSED);
@@ -2023,7 +2035,7 @@ describe('disk floor (#427 PR 3)', () => {
     const { floor } = service(h, { budgetGb: 0, floorGb: 10 });
     const stop = new AbortController();
     const dispatched = dispatcher(h, floor, stop.signal).dispatch({ jobId: 'job-stopped', repoPath: h.repo.path, title: 'a stopped heist', briefing: 'b' });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     stop.abort();
     await expect(dispatched).rejects.toThrow('disk floor wait aborted');
     expect(h.ledger.getWorktree('job-stopped')).toBeNull();
@@ -2036,7 +2048,7 @@ describe('disk floor (#427 PR 3)', () => {
     h.free = () => 6 * GIB;
     const { disk, floor } = service(h, { budgetGb: 0, floorGb: 10 });
     const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-binned', repoPath: h.repo.path, title: 'a binned heist', briefing: 'b' });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     await disk.idle();
 
     expect(() => h.ledger.setJobStatus('job-binned', 'binned')).not.toThrow();
@@ -2058,7 +2070,7 @@ describe('disk floor (#427 PR 3)', () => {
     let created = false;
     const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' })
       .then((outcome) => { created = true; return outcome; });
-    await until(() => floor.view().length === 1, 'the lane to wait at the floor');
+    await until(() => floor.view().filter((entry) => entry.queued).length === 1, 'the lane to wait at the floor');
     await disk.idle();
 
     expect(notes(h, 'job-new')).toEqual([CHECKING, FREEING, NOTHING]);
@@ -2126,6 +2138,11 @@ describe('disk floor (#427 PR 3)', () => {
     const c = waiting('lane-c').then((admitted) => { cAdmitted = true; return admitted; });
     await floor.idle();
     expect(cAdmitted).toBe(false);
+    // Never judged below the floor, it still shows while it waits (#625).
+    expect(floor.view()).toEqual([{
+      id: 'lane-c', jobId: null, label: 'lane-c', queuedAt: new Date(0).toISOString(), queued: false,
+      reason: 'waiting: the lane admitted before it (lane-b) is being created; the free space is read again once it is made',
+    }]);
     pending(timeouts, DISK_FLOOR_SETTLE_MS).run();
     await floor.idle();
     await c;
@@ -2154,6 +2171,74 @@ describe('disk floor (#427 PR 3)', () => {
       'a disk\'s free space cannot be read, so the floor cannot be judged on it; lanes are created without it',
     ]);
     floor.stop();
+  });
+
+  it('a free-space read that never answers (a jammed I/O thread pool, #625) cannot hold a lane: the lane is on the board\'s floor queue while the read is out, and is created once the read\'s deadline passes, with the error logged', async () => {
+    const h = harness();
+    h.device = () => 'disk';
+    const { disk, floor, timers } = service(h, { budgetGb: 0, floorGb: 10, fakeFloorTimers: true });
+    h.statfsHangs = true;
+    let created = false;
+    const dispatched = dispatcher(h, floor).dispatch({ jobId: 'job-new', repoPath: h.repo.path, title: 'a new heist', briefing: 'do the work' })
+      .then((outcome) => { created = true; return outcome; });
+    await until(() => h.statfsCalls === 1, 'the floor to ask the free space');
+
+    expect(floor.view()).toEqual([{ id: 'job-new', jobId: 'job-new', label: 'a new heist', queuedAt: new Date(h.clock).toISOString(), reason: READING, queued: false }]);
+    expect(disk.boardView()).toMatchObject({ belowFloor: false, queuedLanes: 1, floorQueue: [{ id: 'job-new', label: 'a new heist', reason: READING }] });
+    expect(created).toBe(false);
+    expect(h.ledger.getWorktree('job-new')).toBeNull();
+    // The board's own refresh asks the same disk, and its read never answers either.
+    await until(() => h.statfsCalls === 2, 'the board view to ask the free space');
+
+    // The read never answers: at its deadline the free space counts as
+    // unreadable, and a lane is never held on a disk that cannot be read.
+    expect(live(timers.floorTimeouts, DISK_FLOOR_READ_TIMEOUT_MS)).toHaveLength(2);
+    for (const timer of live(timers.floorTimeouts, DISK_FLOOR_READ_TIMEOUT_MS)) timer.run();
+    const outcome = await dispatched;
+    await outcome.settled;
+    expect(created).toBe(true);
+    expect(existsSync(outcome.worktree.path)).toBe(true);
+    expect(floor.view()).toEqual([]);
+    const unread = h.logs.filter((line) => line.level === 'error' && line.msg === 'a disk\'s free space cannot be read, so the floor cannot be judged on it; lanes are created without it');
+    expect(unread).toHaveLength(1);
+    expect(unread[0]?.fields?.['disks']).toEqual([{ path: h.lanesRoot, names: ['lanes', 'data_dir'], error: `the free space read did not answer within ${String(DISK_FLOOR_READ_TIMEOUT_MS / 1000)} s (a hung mount or a jammed I/O thread pool)` }]);
+    expect(events(h, DISK_EVENTS.floorQueued)).toEqual([]);
+    expect(notes(h, 'job-new')).toEqual([]);
+
+    // Once the read answers again, a lane goes straight through.
+    h.statfsHangs = false;
+    const next = await dispatcher(h, floor).dispatch({ jobId: 'job-next', repoPath: h.repo.path, title: 'the next heist', briefing: 'do the work' });
+    await next.settled;
+    expect(existsSync(next.worktree.path)).toBe(true);
+    expect(floor.view()).toEqual([]);
+  });
+
+  it('a lane that asks while the check admitting the lane before it is ending is still judged (#625): at whatever turn it asks, it is admitted, and nothing is left waiting unjudged', async () => {
+    const stuck: number[] = [];
+    for (let turns = 0; turns <= 8; turns += 1) {
+      const floor = new DiskFloorGate({
+        floorGb: 10,
+        volumes: [{ name: 'lanes', path: tmpdir() }],
+        statfs: async () => ({ freeBytes: 100 * GIB, totalBytes: 500 * GIB }),
+        device: async () => 'disk',
+        now: () => 0,
+        pollMs: 60_000,
+        ...captured([]),
+      });
+      let admittedB = false;
+      await floor.admitLane({ id: 'lane-a', label: 'a', jobId: null }).then(async (admitted) => {
+        admitted.done();
+        for (let turn = 0; turn < turns; turn += 1) await null;
+        void floor.admitLane({ id: 'lane-b', label: 'b', jobId: null }).then(() => { admittedB = true; });
+      });
+      for (let pass = 0; pass < 5; pass += 1) {
+        await floor.idle();
+        await new Promise((resolveTurn) => setImmediate(resolveTurn));
+      }
+      if (!admittedB || floor.view().length > 0) stuck.push(turns);
+      floor.stop();
+    }
+    expect(stuck).toEqual([]);
   });
 
   it('a floor wait starts the reclaim at once, without waiting for a usage walk that is under way', async () => {

@@ -1819,7 +1819,10 @@ different disks:
 
 A job lane's note is the job's; a writer child's note goes on the child's
 record (`child.note`), never over its parent job's. The board's disk pair
-lists each waiting lane with its note. GC runs the reclaim at once, in any
+lists each waiting lane with its note, and a lane the floor has not judged yet
+too, saying what it waits for (#625): its free-space read ("waiting: GC is
+reading the free space against the 10 GB floor ([worktrees] min_free_disk_gb)")
+or the lane admitted before it, being created. GC runs the reclaim at once, in any
 mode (in `"proposed"` mode it posts the card at once), without waiting for a
 usage walk. Once every watched disk is at or above the floor (read every 15
 seconds, and after each reclaim step), the first lane in the queue is created
@@ -1830,7 +1833,9 @@ fill the disk at once. A lane that arrives with nobody queued and the floor
 met goes straight through. Binning, parking or blocking a job ends its lane's
 wait, and so does cancelling a writer child or stopping the service. Review
 lanes never wait: they help work finish. A free space that cannot be read
-cannot be judged: the lane is created, with an error log. A floor at or above a
+cannot be judged: the lane is created, with an error log. A read that has not
+answered within 10 seconds counts as one that cannot be read (#625): a hung
+mount or a jammed I/O thread pool never answers, and no lane waits on it. A floor at or above a
 watched disk's total size could never be met: GC treats it as off (no lane
 waits for it, and nothing is freed for it), logs an error and posts one
 action-required row for Gru (kind `disk.floor-impossible`, producer-resolved).
@@ -1856,7 +1861,8 @@ the first walk), `volumes [{ names, path, freeBytes, totalBytes, notGcBytes,
 belowFloor }]` (each watched disk), `unreadable` (a watched folder whose disk
 could not be read), `budgetBytes`, `floorBytes`, `floorOff` (why a configured
 floor is treated as off, or null), `reclaimMode`, `overBudget`, `belowFloor`,
-`floorQueue` and the usage `note` (shared bytes, APFS clones). Authenticated
+`floorQueue` (each waiting lane: `id`, `jobId`, `label`, `queuedAt`, `reason`,
+and `queued`, false while the floor has not judged it yet) and the usage `note` (shared bytes, APFS clones). Authenticated
 like every product surface.
 
 `POST /api/dispatch/release` — `{ job_id | round_id | worktree_id,

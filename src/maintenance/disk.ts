@@ -108,6 +108,11 @@ export const DISK_FLOOR_POLL_MS = 15_000;
  * creation finished, or this long, so the next admission reads the free
  * space the new lane left. */
 export const DISK_FLOOR_SETTLE_MS = 30_000;
+/** A free-space read (a disk's `statfs`, or which disk a folder is on) that
+ * has not answered in this long counts as unreadable (#625): a hung mount or
+ * a jammed I/O thread pool never answers, and the floor must not wait on it.
+ * A healthy read answers in about a millisecond. */
+export const DISK_FLOOR_READ_TIMEOUT_MS = 10_000;
 /** A pass that left releases for later checks again this soon. */
 export const DISK_FOLLOW_UP_MS = 15_000;
 /** A declined card holds until GC's usage grows by this share of the budget
@@ -208,6 +213,10 @@ export interface FloorQueueEntry {
   readonly label: string;
   readonly queuedAt: string;
   readonly reason: string;
+  /** True once the floor read its disk below the floor and queued it (its
+   * note says so); false while it waits to be judged: its free-space read
+   * is out, or the lane admitted before it is being made (#625). */
+  readonly queued: boolean;
 }
 
 /** A folder whose disk the floor watches. */
@@ -414,9 +423,19 @@ export interface DiskFloorGateOptions {
   readonly now?: () => number;
   readonly pollMs?: number;
   readonly settleMs?: number;
+  /** Default {@link DISK_FLOOR_READ_TIMEOUT_MS}. */
+  readonly readTimeoutMs?: number;
   readonly setTimeout?: typeof setTimeout;
   readonly clearTimeout?: typeof clearTimeout;
   readonly log?: Log;
+}
+
+/** A free-space read that did not answer within its deadline (#625). */
+export class DiskReadTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`the free space read did not answer within ${String(timeoutMs / 1000)} s (a hung mount or a jammed I/O thread pool)`);
+    this.name = 'DiskReadTimeoutError';
+  }
 }
 
 interface FloorWaiter {
@@ -447,9 +466,14 @@ interface FloorWaiter {
  *
  * A free space that cannot be read cannot be judged: the lane is created,
  * with one error log per failure streak, rather than every heist waiting on
- * a broken `statfs`. A floor at or above a watched disk's total size could
- * never be met: it is treated as off (an error log, and the disk service
- * tells Gru) until the config changes.
+ * a broken `statfs`. A read that does not answer within
+ * {@link DISK_FLOOR_READ_TIMEOUT_MS} counts as one that cannot (#625): the
+ * check is single-flight, so one read that never answered used to hold
+ * every lane, unseen, until a restart. Every waiting lane is in
+ * {@link view} (the board's floor queue), judged or not. A floor at or
+ * above a watched disk's total size could never be met: it is treated as
+ * off (an error log, and the disk service tells Gru) until the config
+ * changes.
  */
 export class DiskFloorGate {
   readonly floorGb: number;
@@ -515,7 +539,7 @@ export class DiskFloorGate {
     for (const { name, path } of this.volumes) {
       let device: string;
       try {
-        device = await this.device(path);
+        device = await this.bounded(() => this.device(path));
       } catch {
         device = `path:${resolve(path)}`;
       }
@@ -525,7 +549,7 @@ export class DiskFloorGate {
         continue;
       }
       try {
-        reads.push({ names: [name], path, device, space: await this.statfs(path), error: null });
+        reads.push({ names: [name], path, device, space: await this.bounded(() => this.statfs(path)), error: null });
       } catch (error) {
         reads.push({ names: [name], path, device, space: null, error: oneLine(error) });
       }
@@ -583,15 +607,41 @@ export class DiskFloorGate {
     if (this.waiters.length > 0) void this.check();
   }
 
-  /** The lanes waiting, in order. */
+  /** Every lane waiting, in order: those the floor queued, and those it
+   * has not judged yet, with what they wait for (#625: a lane waiting for a
+   * read is never invisible). */
   view(): readonly FloorQueueEntry[] {
-    return this.waiters.filter((waiter) => waiter.notified).map((waiter) => ({
+    return this.waiters.map((waiter) => ({
       id: waiter.input.id,
       jobId: waiter.input.jobId,
       label: waiter.input.label,
       queuedAt: new Date(waiter.enqueuedAt).toISOString(),
-      reason: waiter.reason,
+      reason: waiter.notified ? waiter.reason : this.unjudgedReason(),
+      queued: waiter.notified,
     }));
+  }
+
+  /** What a lane the floor has not judged yet waits for. */
+  private unjudgedReason(): string {
+    if (this.holding !== null) {
+      return `waiting: the lane admitted before it (${this.holding.waiter.input.label}) is being created; the free space is read again once it is made`;
+    }
+    return `waiting: GC is reading the free space against the ${String(this.floorGb)} GB floor ([worktrees] min_free_disk_gb)`;
+  }
+
+  /** One read, given at most {@link DISK_FLOOR_READ_TIMEOUT_MS} (#625). A
+   * read that answers after its deadline is ignored. */
+  private bounded<T>(read: () => Promise<T>): Promise<T> {
+    const timeoutMs = this.opts.readTimeoutMs ?? DISK_FLOOR_READ_TIMEOUT_MS;
+    return new Promise<T>((resolveRead, rejectRead) => {
+      const timer = (this.opts.setTimeout ?? setTimeout)(() => { rejectRead(new DiskReadTimeoutError(timeoutMs)); }, timeoutMs);
+      timer.unref?.();
+      const settle = (): void => { (this.opts.clearTimeout ?? clearTimeout)(timer); };
+      Promise.resolve().then(read).then(
+        (value) => { settle(); resolveRead(value); },
+        (error: unknown) => { settle(); rejectRead(error instanceof Error ? error : new Error(String(error))); },
+      );
+    });
   }
 
   /** Stop polling (waiting lanes end with their own signals). */
@@ -649,13 +699,24 @@ export class DiskFloorGate {
       this.again = true;
       return this.checking;
     }
-    this.checking = (async () => {
+    this.checking = this.checkUntilQuiet();
+    return this.checking;
+  }
+
+  /** Check until no call asked for another pass. `checking` is cleared in
+   * the same turn the loop finds `again` unset (#625): cleared a turn later
+   * (a `.finally` on the loop's promise), a lane that asked in between set
+   * `again` on a loop that had already ended, and waited unjudged until the
+   * next lane or a restart. */
+  private async checkUntilQuiet(): Promise<void> {
+    try {
       do {
         this.again = false;
         await this.checkOnce();
       } while (this.again);
-    })().finally(() => { this.checking = null; });
-    return this.checking;
+    } finally {
+      this.checking = null;
+    }
   }
 
   /** Give each waiting lane the note for the free space last read below
@@ -1869,6 +1930,11 @@ export class DiskService {
   // Proposed mode
   // ------------------------------------------------------------------
 
+  /** Lanes the floor queued below it (not those still being judged). */
+  private lanesQueued(): boolean {
+    return this.opts.floor.view().some((entry) => entry.queued);
+  }
+
   /** One card at a time; none within one interval of an Accept carried
    * out; none while a Decline holds (but Gru is told when lanes wait at the
    * floor meanwhile, and when they wait while the open card was posted for
@@ -1879,14 +1945,14 @@ export class DiskService {
       this.opts.floor.setReclaimState('proposed');
       // A card posted before the disk fell below the floor says nothing of
       // it: lanes waiting there are never held silently.
-      if (this.opts.floor.belowFloor(reads).length > 0 && this.opts.floor.view().length > 0 && !open.some((card) => this.coversFloor(card.id))) {
+      if (this.opts.floor.belowFloor(reads).length > 0 && this.lanesQueued() && !open.some((card) => this.coversFloor(card.id))) {
         await this.nothingToFree([], 'proposed-open');
       }
       return;
     }
     if (this.acceptedAt !== null && this.now() - this.acceptedAt < DISK_RECONCILE_INTERVAL_MS) return;
     if (this.declineHolds(usage)) {
-      if (this.opts.floor.view().length > 0) await this.nothingToFree([], 'declined');
+      if (this.lanesQueued()) await this.nothingToFree([], 'declined');
       return;
     }
     const steps = await this.plan(usage, reads, { estimate: true }, ctx);
