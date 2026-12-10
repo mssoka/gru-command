@@ -159,6 +159,121 @@ function rejectedRun(error: unknown): GhCommandResult {
   };
 }
 
+/** Why glab itself cannot read for a host. The message names the fix;
+ * this code lets a caller act on the cause without reading that message. */
+export type GlabAccessFailure = 'glab-missing' | 'glab-not-logged-in' | 'glab-login-rejected' | 'glab-missing-scope';
+
+/** An `auth` failure raised because glab cannot read for the host at all:
+ * missing or not executable, no login for the host, a rejected login, or a
+ * login without the read_api/api scope. */
+export class GlabAccessError extends RepoProviderError {
+  readonly access: GlabAccessFailure;
+
+  constructor(access: GlabAccessFailure, message: string) {
+    super('auth', message);
+    this.access = access;
+  }
+}
+
+/** One successful `glab api --include` read: the parsed JSON body and the
+ * response headers by lowercased name. */
+export interface GlabApiResponse {
+  readonly body: unknown;
+  readonly headers: ReadonlyMap<string, string>;
+}
+
+/**
+ * GET `/api/v4/projects/:path<suffix>` through the user's own glab login
+ * (`glab api --hostname <host> --include`). The one GitLab CLI read the
+ * repository overview and Silas's delivered-branch discovery share. Throws
+ * {@link GlabAccessError} when glab cannot read for the host and
+ * {@link RepoProviderError} for every other failure; never returns a failed
+ * read. glab is only ever run for a plain hostname `isGitLabRemote` accepts.
+ */
+export async function readGlabApi(input: {
+  readonly run: GhCommandRunner;
+  readonly repo: RepoRef;
+  readonly label: string;
+  readonly suffix: string;
+  readonly binary?: string;
+}): Promise<GlabApiResponse> {
+  const { run, repo, label, suffix } = input;
+  const binary = input.binary ?? 'glab';
+  // glab is only ever run for a host isGitLabRemote accepts, named as a
+  // plain hostname, whatever the caller classified.
+  if (!isGitLabRemote(repo.host) || !/^[A-Za-z0-9.-]+$/u.test(repo.host)) {
+    throw new RepoProviderError('other', `${label}: not a GitLab host — glab is never run for it`);
+  }
+  // glab looks logins up by exact hostname, and hostnames are
+  // case-insensitive: `GitLab.Example.com` must find the same login.
+  const host = repo.host.toLowerCase();
+  const login = `\`glab auth login --hostname ${host}\``;
+  const path = `projects/${encodeURIComponent(repoFullName(repo))}${suffix}`;
+  let result: GhCommandResult;
+  try {
+    result = await run(['api', '--hostname', host, '--include', path]);
+  } catch (error) {
+    result = rejectedRun(error);
+  }
+  if (result.error !== undefined && result.error !== '') {
+    const detail = cliText(result.error.replace(/\bgh api\b/gu, `${binary} api`)) ?? 'no detail';
+    if (GLAB_MISSING.test(result.error)) {
+      throw new GlabAccessError(
+        'glab-missing',
+        `glab is unavailable (${detail}) — install the GitLab CLI (or make it executable) and run ${login}`,
+      );
+    }
+    throw new RepoProviderError('other', `${label}: ${detail}`);
+  }
+  const response = parseIncluded(result.stdout);
+  if (response === null) {
+    // The verdict is read from the whole stderr; the bounded text is for
+    // display only, so a long preamble cannot hide it.
+    if (result.status !== 0 && NOT_LOGGED_IN.test(result.stderr.replace(ANSI_SEQUENCE, ''))) {
+      throw new GlabAccessError('glab-not-logged-in', `glab is not logged in to ${host} — run ${login}`);
+    }
+    const stderr = cliText(result.stderr);
+    throw new RepoProviderError(
+      'other',
+      result.status === 0
+        ? `${label}: ${binary} api printed no HTTP status line`
+        : `${label}: ${binary} exited ${result.status}${stderr !== null ? `: ${stderr}` : ''}`,
+    );
+  }
+  if (response.status >= 400) {
+    const { detail, oauthError, accepted } = gitLabErrorOf(response.body);
+    const kind = kindOfStatus(response.status, oauthError);
+    // The remedy leads the message, so the row bound (and the prefix an
+    // aborted row adds) can never cut it off behind a long project path.
+    if (oauthError === 'insufficient_scope') {
+      throw new GlabAccessError('glab-missing-scope', `${missingScopeRemedy(host, accepted)} (${label}: HTTP ${response.status})`);
+    }
+    if (response.status === 401) {
+      throw new GlabAccessError(
+        'glab-login-rejected',
+        `glab's login for ${host} was rejected — run ${login} (a GITLAB_TOKEN in the service environment ` +
+          `overrides glab's login) (${label}: HTTP 401${detail !== null ? ` — ${detail}` : ''})`,
+      );
+    }
+    throw new RepoProviderError(kind, `${label}: HTTP ${response.status}${detail !== null ? ` (${detail})` : ''}`);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new RepoProviderError('other', `${label}: HTTP ${response.status}`);
+  }
+  // A failing glab run is never a success, whatever status line it printed.
+  if (result.status !== 0) {
+    const stderr = cliText(result.stderr);
+    throw new RepoProviderError('other', `${label}: ${binary} exited ${result.status}${stderr !== null ? `: ${stderr}` : ''}`);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(response.body);
+  } catch {
+    throw new RepoProviderError('other', `${label}: response is not valid JSON`);
+  }
+  return { body, headers: response.headers };
+}
+
 export class GitLabRepoOverviewApi implements GitLabRepoOverviewApiPort {
   constructor(
     private readonly run: GhCommandRunner = defaultGhRunner('glab', { timeoutMs: GITLAB_OVERVIEW_TIMEOUT_MS }),
@@ -225,78 +340,7 @@ export class GitLabRepoOverviewApi implements GitLabRepoOverviewApiPort {
     label: string,
     suffix: string,
   ): Promise<{ readonly body: unknown; readonly total: string | null }> {
-    // glab is only ever run for a host isGitLabRemote accepts, named as a
-    // plain hostname, whatever the caller classified.
-    if (!isGitLabRemote(repo.host) || !/^[A-Za-z0-9.-]+$/u.test(repo.host)) {
-      throw new RepoProviderError('other', `${label}: not a GitLab host — glab is never run for it`);
-    }
-    // glab looks logins up by exact hostname, and hostnames are
-    // case-insensitive: `GitLab.Example.com` must find the same login.
-    const host = repo.host.toLowerCase();
-    const login = `\`glab auth login --hostname ${host}\``;
-    const path = `projects/${encodeURIComponent(repoFullName(repo))}${suffix}`;
-    let result: GhCommandResult;
-    try {
-      result = await this.run(['api', '--hostname', host, '--include', path]);
-    } catch (error) {
-      result = rejectedRun(error);
-    }
-    if (result.error !== undefined && result.error !== '') {
-      const detail = cliText(result.error.replace(/\bgh api\b/gu, `${this.binary} api`)) ?? 'no detail';
-      if (GLAB_MISSING.test(result.error)) {
-        throw new RepoProviderError(
-          'auth',
-          `glab is unavailable (${detail}) — install the GitLab CLI (or make it executable) and run ${login}`,
-        );
-      }
-      throw new RepoProviderError('other', `${label}: ${detail}`);
-    }
-    const response = parseIncluded(result.stdout);
-    if (response === null) {
-      // The verdict is read from the whole stderr; the bounded text is for
-      // display only, so a long preamble cannot hide it.
-      if (result.status !== 0 && NOT_LOGGED_IN.test(result.stderr.replace(ANSI_SEQUENCE, ''))) {
-        throw new RepoProviderError('auth', `glab is not logged in to ${host} — run ${login}`);
-      }
-      const stderr = cliText(result.stderr);
-      throw new RepoProviderError(
-        'other',
-        result.status === 0
-          ? `${label}: ${this.binary} api printed no HTTP status line`
-          : `${label}: ${this.binary} exited ${result.status}${stderr !== null ? `: ${stderr}` : ''}`,
-      );
-    }
-    if (response.status >= 400) {
-      const { detail, oauthError, accepted } = gitLabErrorOf(response.body);
-      const kind = kindOfStatus(response.status, oauthError);
-      // The remedy leads the message, so the row bound (and the prefix an
-      // aborted row adds) can never cut it off behind a long project path.
-      if (oauthError === 'insufficient_scope') {
-        throw new RepoProviderError(kind, `${missingScopeRemedy(host, accepted)} (${label}: HTTP ${response.status})`);
-      }
-      if (response.status === 401) {
-        throw new RepoProviderError(
-          kind,
-          `glab's login for ${host} was rejected — run ${login} (a GITLAB_TOKEN in the service environment ` +
-            `overrides glab's login) (${label}: HTTP 401${detail !== null ? ` — ${detail}` : ''})`,
-        );
-      }
-      throw new RepoProviderError(kind, `${label}: HTTP ${response.status}${detail !== null ? ` (${detail})` : ''}`);
-    }
-    if (response.status < 200 || response.status >= 300) {
-      throw new RepoProviderError('other', `${label}: HTTP ${response.status}`);
-    }
-    // A failing glab run is never a success, whatever status line it printed.
-    if (result.status !== 0) {
-      const stderr = cliText(result.stderr);
-      throw new RepoProviderError('other', `${label}: ${this.binary} exited ${result.status}${stderr !== null ? `: ${stderr}` : ''}`);
-    }
-    let body: unknown;
-    try {
-      body = JSON.parse(response.body);
-    } catch {
-      throw new RepoProviderError('other', `${label}: response is not valid JSON`);
-    }
-    return { body, total: response.headers.get('x-total') ?? null };
+    const { body, headers } = await readGlabApi({ run: this.run, binary: this.binary, repo, label, suffix });
+    return { body, total: headers.get('x-total') ?? null };
   }
 }

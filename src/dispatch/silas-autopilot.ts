@@ -82,10 +82,24 @@ export interface AutopilotPull {
 }
 
 /** Only these fixed classifications may cross the lookup boundary: no
- * provider payload, command output or exception text is failure evidence. */
-export type PrLookupFailureReason =
-  | 'read-failed' | 'token-missing' | 'auth' | 'permission' | 'not-found'
-  | 'rate-limit' | 'timeout' | 'network' | 'invalid-response' | 'incomplete';
+ * provider payload, command output or exception text is failure evidence.
+ * The `glab-*` reasons name why the user's glab CLI cannot read GitLab for
+ * the origin host (GitLab discovery uses that login, never a token). */
+export const PR_LOOKUP_FAILURE_REASONS = [
+  'read-failed', 'auth', 'permission', 'not-found', 'rate-limit', 'timeout', 'invalid-response', 'incomplete',
+  'glab-missing', 'glab-not-logged-in', 'glab-login-rejected', 'glab-missing-scope',
+] as const;
+export type PrLookupFailureReason = (typeof PR_LOOKUP_FAILURE_REASONS)[number];
+
+/** What the owner does about a glab reason; fixed text, never glab's own. */
+const GLAB_REMEDIES: Readonly<Partial<Record<PrLookupFailureReason, string>>> = {
+  'glab-missing': 'install the GitLab CLI (glab) for the service user, then run `glab auth login --hostname <origin host>`',
+  'glab-not-logged-in': 'run `glab auth login --hostname <origin host>` as the service user',
+  'glab-login-rejected': "glab's login was rejected: run `glab auth login --hostname <origin host>` again " +
+    "(a GITLAB_TOKEN in the service environment overrides glab's login)",
+  'glab-missing-scope': "glab's login lacks the read_api or api scope: run `glab auth login --hostname <origin host>` " +
+    'with a read_api or api token',
+};
 
 /** Private proof carried to the registration guard, not a provider payload. */
 export interface AutopilotOriginBinding {
@@ -1174,15 +1188,19 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
       plannerFailures[ruleId] = (plannerFailures[ruleId] ?? 0) + 1;
       // Guard even an incorrectly implemented port: only this finite
       // vocabulary, never arbitrary provider strings, enters the log.
-      const reasons: readonly string[] = [
-        'read-failed', 'token-missing', 'auth', 'permission', 'not-found',
-        'rate-limit', 'timeout', 'network', 'invalid-response', 'incomplete',
-      ];
+      const reasons: readonly string[] = PR_LOOKUP_FAILURE_REASONS;
       const provider = resolved.provider === 'github' || resolved.provider === 'gitlab' ? resolved.provider : 'unknown';
       const reason: PrLookupFailureReason = reasons.includes(resolved.reason) ? resolved.reason : 'read-failed';
       const failure: AutopilotLookupFailure = { rule: ruleId, job: jobId, provider, reason };
       lookupFailures.push(failure);
-      log('warn', 'silas autopilot provider lookup failed — the row stays for LLM Silas', { ...failure });
+      // glab that cannot read at all fails every GitLab row the same way
+      // until the owner acts: it is an error naming the fix, not a warning.
+      const remedy = GLAB_REMEDIES[reason];
+      if (remedy === undefined) {
+        log('warn', 'silas autopilot provider lookup failed — the row stays for LLM Silas', { ...failure });
+      } else {
+        log('error', `silas autopilot cannot read GitLab through glab (${reason}) — ${remedy}; the row stays for LLM Silas`, { ...failure, remedy });
+      }
       return;
     }
     if (rule.mode === 'enforce') {

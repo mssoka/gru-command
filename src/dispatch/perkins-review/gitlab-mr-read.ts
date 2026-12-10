@@ -40,17 +40,6 @@ const TOKEN_PLACEHOLDER = '[redacted]';
 
 export type GitLabMrFetch = typeof fetch;
 
-/** Shared service-token precedence and HTTPS read options for GitLab MR
- * observations and delivered-branch discovery. Callers validate the host
- * before attaching these options to a request. */
-export function gitLabMrReadToken(env: NodeJS.ProcessEnv): string | undefined {
-  return env['GITLAB_TOKEN'] ?? env['GL_TOKEN'];
-}
-
-export function gitLabMrReadInit(token: string, signal: AbortSignal): RequestInit {
-  return { headers: { 'PRIVATE-TOKEN': token }, signal, redirect: 'manual' };
-}
-
 /** The merge request the job's link names, as a read request. */
 export interface GitLabMrReadRequest {
   readonly host: string;
@@ -232,7 +221,7 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
       host: request.host, project: request.project, mr_iid: request.iid, error_kind, detail: safeDetail(detail, token),
     },
   });
-  const token = gitLabMrReadToken(env);
+  const token = env['GITLAB_TOKEN'] ?? env['GL_TOKEN'];
   if (token === undefined || token.trim() === '') {
     return failure('token-missing', 'GITLAB_TOKEN or GL_TOKEN is required to read the merge request', null);
   }
@@ -243,9 +232,13 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
     // `redirect: 'manual'`: the credential is never forwarded to a redirect target.
     const response = await fetchImpl(
       `https://${request.host}/api/v4/projects/${encodeURIComponent(request.project)}/merge_requests/${request.iid}`,
-      gitLabMrReadInit(token, deps.signal === undefined
-        ? AbortSignal.timeout(PROBE_TIMEOUT_MS)
-        : AbortSignal.any([AbortSignal.timeout(PROBE_TIMEOUT_MS), deps.signal])),
+      {
+        headers: { 'PRIVATE-TOKEN': token },
+        signal: deps.signal === undefined
+          ? AbortSignal.timeout(PROBE_TIMEOUT_MS)
+          : AbortSignal.any([AbortSignal.timeout(PROBE_TIMEOUT_MS), deps.signal]),
+        redirect: 'manual',
+      },
     );
     status = response.status;
     ok = response.ok;

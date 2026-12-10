@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LIVE_DIRECTIVE_STATES } from '../src/ledger/directives.js';
@@ -23,8 +23,8 @@ import { STOP_AND_SWEEP_OPTION, SWEEP_PAUSED_KIND_PREFIX } from '../src/worktree
 import { postSweepPausedCard } from '../src/worktrees/sweep-decisions.js';
 import { BranchBusyError } from '../src/dispatch/branch-idle.js';
 import { createSilasAutopilotOps, type SilasAutopilotOpsDeps } from '../src/dispatch/silas-autopilot-ops.js';
-import { readGitLabDeliveredPrs, type GitLabDeliveredPrInput } from '../src/dispatch/gitlab-delivered-pr.js';
-import { GhRateLimitedError, type RepoRef } from '../src/dispatch/github-poll.js';
+import { glabDiscoveryRunner, readGitLabDeliveredPrs, type GitLabDeliveredPrDeps, type GitLabDeliveredPrInput } from '../src/dispatch/gitlab-delivered-pr.js';
+import { GhRateLimitedError, type GhCommandResult, type GhCommandRunner, type RepoRef } from '../src/dispatch/github-poll.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, WaveRunner } from '../src/dispatch/perkins.js';
 import { parseRepoRemote, preflightFailure } from '../src/dispatch/review-path.js';
@@ -1335,7 +1335,8 @@ describe('delivered branch discovery: production row boundary', () => {
 });
 
 // The actual GitLab adapter is bound through the production ops and row
-// planner. Only the HTTPS transport and service environment are synthetic.
+// planner. Only the glab CLI run is synthetic (a fake runner, or a fake glab
+// executable for the production runner).
 const GITLAB_ORIGIN: RepoRef = { host: 'gitlab.corp.example', owner: 'group/subgroup', repo: 'app' };
 const GITLAB_PROJECT = 'group/subgroup/app';
 const GITLAB_BRANCH = 'feature/fix/slash';
@@ -1362,28 +1363,78 @@ interface GitLabPageFixture {
   readonly throws?: boolean;
 }
 
+/** What `glab api --include` prints: the status line, headers, a blank line
+ * and the body. glab exits nonzero on an HTTP error, after printing it. */
+function glabOutput(status: number, headers: Readonly<Record<string, string>>, body: unknown): GhCommandResult {
+  const head = [`HTTP/2.0 ${status} ${status < 400 ? 'OK' : 'Error'}`, ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`)];
+  return { status: status < 400 ? 0 : 1, stdout: `${head.join('\r\n')}\r\n\r\n${JSON.stringify(body)}`, stderr: '' };
+}
+
+/** The GitLab API URL one `glab api --hostname <host> --include <path>` run reads. */
+function glabUrl(args: readonly string[]): URL {
+  if (args.length !== 5 || args[0] !== 'api' || args[1] !== '--hostname' || args[3] !== '--include') {
+    throw new Error(`unexpected glab arguments: ${JSON.stringify(args)}`);
+  }
+  return new URL(`https://${args[2]}/api/v4/${args[4]}`);
+}
+
+/** A real executable standing in for glab, for the production runner: it
+ * logs its arguments and answers the project read with the origin's
+ * metadata and the listing with `listing`. */
+function writeFakeGlab(dir: string, listing: 'oversized' | 'invalid-utf8' | readonly unknown[]): {
+  readonly path: string;
+  readonly calls: () => readonly (readonly string[])[];
+} {
+  const path = join(dir, 'glab');
+  const log = join(dir, 'glab-calls.jsonl');
+  writeFileSync(path, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    'const args = process.argv.slice(2);',
+    `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');`,
+    "const head = (extra) => 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n' + extra + '\\r\\n';",
+    `const listing = ${JSON.stringify(listing)};`,
+    "if (!String(args[args.length - 1]).includes('/merge_requests')) {",
+    `  process.stdout.write(head('') + ${JSON.stringify(JSON.stringify({ id: 701, path_with_namespace: 'group/subgroup/app' }))});`,
+    "} else if (listing === 'oversized') {",
+    "  process.stdout.write(head('X-Next-Page: \\r\\n'));",
+    '  process.stdout.write(Buffer.alloc(4 * 1024 * 1024 + 1, 0x20));',
+    "} else if (listing === 'invalid-utf8') {",
+    "  process.stdout.write(head('X-Next-Page: \\r\\n'));",
+    '  process.stdout.write(Buffer.from([0xff]));',
+    '} else {',
+    "  process.stdout.write(head('X-Next-Page: \\r\\n') + JSON.stringify(listing));",
+    '}',
+    '',
+  ].join('\n'));
+  chmodSync(path, 0o755);
+  return {
+    path,
+    calls: () => existsSync(log)
+      ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[])
+      : [],
+  };
+}
+
 function gitlabDiscoveryRig(
   pages: readonly GitLabPageFixture[],
-  env: NodeJS.ProcessEnv = { GITLAB_TOKEN: 'synthetic-primary-token' },
   projectBody: unknown = { id: 701, path_with_namespace: GITLAB_PROJECT },
 ) {
   const ledger = new FakeLedger().job('job-delivered');
   const gh = vi.fn(async () => []);
-  const requests: { readonly url: string; readonly init: RequestInit | undefined }[] = [];
-  const fetchDouble: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    requests.push({ url: url.href, init });
-    if (!url.pathname.endsWith('/merge_requests')) {
-      return new Response(JSON.stringify(projectBody), { status: 200 });
-    }
+  const requests: { readonly url: string; readonly args: readonly string[] }[] = [];
+  const glab: GhCommandRunner = async (args) => {
+    const url = glabUrl(args);
+    requests.push({ url: url.href, args });
+    if (!url.pathname.endsWith('/merge_requests')) return glabOutput(200, {}, projectBody);
     const page = Number(url.searchParams.get('page'));
     const fixture = pages[page - 1];
-    if (fixture === undefined || fixture.throws === true) throw new Error('synthetic-network-error');
-    const headers = new Headers(fixture.headers);
-    if (fixture.next !== null) headers.set('x-next-page', fixture.next ?? '');
-    return new Response(JSON.stringify(fixture.body), { status: fixture.status ?? 200, headers });
+    if (fixture === undefined || fixture.throws === true) return { status: -1, stdout: '', stderr: '', error: 'gh api timed out after 15000 ms' };
+    const headers: Record<string, string> = { ...fixture.headers };
+    if (fixture.next !== null) headers['X-Next-Page'] = fixture.next ?? '';
+    return glabOutput(fixture.status ?? 200, headers, fixture.body);
   };
-  const gitlab = vi.fn((input: GitLabDeliveredPrInput) => readGitLabDeliveredPrs(input, { fetch: fetchDouble, env }));
+  const gitlab = vi.fn((input: GitLabDeliveredPrInput) => readGitLabDeliveredPrs(input, { run: glab }));
   const writes: { readonly jobId: string; readonly url: string }[] = [];
   const ops = createSilasAutopilotOps({
     ...nativeSeams,
@@ -1451,11 +1502,10 @@ describe('GitLab delivered-branch discovery through the production binding', () 
     expect(listing.search).toContain('feature%2Ffix%2Fslash');
     expect(listing.searchParams.get('per_page')).toBe('100');
     expect(listing.searchParams.get('page')).toBe('1');
-    for (const request of rig.requests) {
-      expect(new Headers(request.init?.headers).get('PRIVATE-TOKEN')).toBe('synthetic-primary-token');
-      expect(request.init?.redirect).toBe('manual');
-      expect(request.init?.signal).toBeInstanceOf(AbortSignal);
-    }
+    // Both reads are the user's own glab login on the origin host: no token
+    // is read or passed, and no other host is named.
+    expect(rig.requests[0]!.args).toEqual(['api', '--hostname', GITLAB_ORIGIN.host, '--include', 'projects/group%2Fsubgroup%2Fapp']);
+    expect(rig.requests[1]!.args.slice(0, 4)).toEqual(['api', '--hostname', GITLAB_ORIGIN.host, '--include']);
     expect(rig.writes).toEqual([{ jobId: 'job-delivered', url: GITLAB_URL }]);
     expect(rig.ledger.latestJobEvent('job-delivered', 'silas.pr-registered')?.payload).toMatchObject({
       url: GITLAB_URL, rule_id: 'delivered-pr-register', source: AUTOPILOT_SOURCE,
@@ -1621,45 +1671,75 @@ describe('GitLab delivered-branch discovery through the production binding', () 
     expect(rig.writes).toEqual([]);
   });
 
-  const expectToken = async (env: NodeJS.ProcessEnv, token: string): Promise<void> => {
-    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], env);
-    expect(await rig.run()).toMatchObject({ ok: true, enforced: 1 });
-    expect(rig.requests.map((request) => new Headers(request.init?.headers).get('PRIVATE-TOKEN'))).toEqual([token, token]);
+  const expectGlabAccessFailure = async (answer: GhCommandResult, reason: string): Promise<void> => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const runs: (readonly string[])[] = [];
+    const logs: { readonly level: string; readonly msg: string }[] = [];
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
+      dispatch: { recordPr: () => { throw new Error('must not register'); } },
+      gh: { listPullsForHead: async () => { throw new Error('wrong provider'); } },
+      gitlab: (input) => readGitLabDeliveredPrs(input, { run: async (args) => { runs.push(args); return answer; } }),
+      resolveRemote: () => GITLAB_ORIGIN,
+    });
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops,
+      log: (level, msg) => { logs.push({ level, msg }); } });
+    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0,
+      lookupFailures: [{ rule: 'delivered-pr-register', job: 'job-delivered', provider: 'gitlab', reason }] });
+    // The first glab run already names the cause; nothing more is asked.
+    expect(runs).toEqual([['api', '--hostname', GITLAB_ORIGIN.host, '--include', 'projects/group%2Fsubgroup%2Fapp']]);
+    const loud = logs.filter((entry) => entry.level === 'error');
+    expect(loud).toHaveLength(1);
+    expect(loud[0]!.msg).toContain(reason);
+    expect(loud[0]!.msg).toContain('glab auth login --hostname <origin host>');
+    expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
   };
-  it('uses GITLAB_TOKEN precedence', async () => { await expectToken({ GITLAB_TOKEN: 'synthetic-primary-token', GL_TOKEN: 'synthetic-fallback-token' }, 'synthetic-primary-token'); });
-  it('uses GL_TOKEN only when GITLAB_TOKEN is absent', async () => { await expectToken({ GL_TOKEN: 'synthetic-fallback-token' }, 'synthetic-fallback-token'); });
-
-  const expectMissingToken = async (env: NodeJS.ProcessEnv): Promise<void> => {
-    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], env);
-    const result = await rig.run();
-    expect(result).toMatchObject({ ok: false, failures: 1, decisions: 0 });
-    expect(result.lookupFailures[0]).toMatchObject({ job: 'job-delivered', provider: 'gitlab', reason: 'token-missing' });
-    expect(rig.requests).toEqual([]);
-    expect(rig.writes).toEqual([]);
-  };
-  it('does not request anything without a service token', async () => { await expectMissingToken({}); });
-  it('does not fall back when a present GITLAB_TOKEN is empty', async () => { await expectMissingToken({ GITLAB_TOKEN: '', GL_TOKEN: 'synthetic-fallback-token' }); });
+  it('fails loud as glab-missing when glab cannot be run', async () => {
+    await expectGlabAccessFailure({ status: -1, stdout: '', stderr: '', error: 'Error: spawn glab ENOENT' }, 'glab-missing');
+  });
+  it('fails loud as glab-not-logged-in when glab has no login for the origin host', async () => {
+    await expectGlabAccessFailure({ status: 1, stdout: '', stderr: 'You are not logged into any GitLab hosts. Run glab auth login to authenticate.' }, 'glab-not-logged-in');
+  });
+  it('fails loud as glab-login-rejected when GitLab rejects the login', async () => {
+    await expectGlabAccessFailure(glabOutput(401, {}, { message: '401 Unauthorized' }), 'glab-login-rejected');
+  });
+  it('fails loud as glab-missing-scope when the login lacks read_api', async () => {
+    await expectGlabAccessFailure(glabOutput(403, {}, { error: 'insufficient_scope', scope: 'read_api api' }), 'glab-missing-scope');
+  });
+  it('never falls back to a GitLab token in the environment when glab is missing', async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    vi.stubEnv('GITLAB_TOKEN', 'synthetic-env-token');
+    vi.stubEnv('GL_TOKEN', 'synthetic-env-token');
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      await expectGlabAccessFailure({ status: -1, stdout: '', stderr: '', error: 'Error: spawn glab ENOENT' }, 'glab-missing');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 
   const expectUntrustedHost = async (host: string): Promise<void> => {
-    const fetchDouble = vi.fn<typeof fetch>();
-    const outcome = await readGitLabDeliveredPrs({ repo: { ...GITLAB_ORIGIN, host }, head: GITLAB_BRANCH }, {
-      fetch: fetchDouble, env: { GITLAB_TOKEN: 'synthetic-token' },
-    });
+    const run = vi.fn<GhCommandRunner>();
+    const outcome = await readGitLabDeliveredPrs({ repo: { ...GITLAB_ORIGIN, host }, head: GITLAB_BRANCH }, { run });
     expect(outcome).toEqual({ kind: 'failed', reason: 'read-failed' });
-    expect(fetchDouble).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   };
-  it('never sends a token to a lookalike host', async () => { await expectUntrustedHost('evil.gitlab.attacker.test'); });
-  it('never sends a token through host userinfo', async () => { await expectUntrustedHost('gitlab.example.test@attacker.test'); });
-  it('never sends a token to a host with query delimiters', async () => { await expectUntrustedHost('gitlab.example.test?redirect=attacker'); });
+  it('never runs glab for a lookalike host', async () => { await expectUntrustedHost('evil.gitlab.attacker.test'); });
+  it('never runs glab for host userinfo', async () => { await expectUntrustedHost('gitlab.example.test@attacker.test'); });
+  it('never runs glab for a host with query delimiters', async () => { await expectUntrustedHost('gitlab.example.test?redirect=attacker'); });
+  it('never runs glab for a host with a port (glab logins are by plain hostname)', async () => { await expectUntrustedHost('gitlab.example.test:8443'); });
 
-  const expectStreamFailureAndLaterSuccess = async (fakeFetch: typeof fetch, reason: 'invalid-response' | 'timeout'): Promise<void> => {
+  const expectStreamFailureAndLaterSuccess = async (deps: GitLabDeliveredPrDeps, reason: 'read-failed' | 'timeout'): Promise<void> => {
     const ledger = new FakeLedger().job('job-stream').job('job-after-stream');
     const ops = createSilasAutopilotOps({
       ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
       dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
       gh: { listPullsForHead: async ({ head }) => [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
         mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }] },
-      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-stream-token' } }),
+      gitlab: (input) => readGitLabDeliveredPrs(input, deps),
       resolveRemote: (path) => path === '/gitlab' ? GITLAB_ORIGIN : { host: 'github.com', owner: 'group', repo: 'app' },
     });
     const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [
@@ -1673,49 +1753,43 @@ describe('GitLab delivered-branch discovery through the production binding', () 
     expect(ledger.latestJobEvent('job-after-stream', 'silas.pr-registered')).not.toBeNull();
   };
 
-  it('rejects an oversized successful streaming response and continues a later row', async () => {
-    let cancelled = false;
-    const fakeFetch: typeof fetch = async (target) => {
-      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
-      return new Response(new ReadableStream<Uint8Array>({
-        start(controller) { controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1)); },
-        cancel() { cancelled = true; },
-      }), { headers: { 'x-next-page': '' } });
-    };
-    await expectStreamFailureAndLaterSuccess(fakeFetch, 'invalid-response');
-    expect(cancelled).toBe(true);
-  });
-
-  it('cancels an invalid UTF-8 body that stays open and reports invalid-response', async () => {
-    let cancelled = false;
-    const fakeFetch: typeof fetch = async (target) => {
-      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
-      return new Response(new ReadableStream<Uint8Array>({
-        start(controller) { controller.enqueue(Uint8Array.of(0xff)); },
-        cancel() { cancelled = true; },
-      }), { headers: { 'x-next-page': '' } });
-    };
-    await expectStreamFailureAndLaterSuccess(fakeFetch, 'invalid-response');
-    expect(cancelled).toBe(true);
-  });
-
-  it('honors the lookup timeout and continues the later row', async () => {
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    const fakeFetch: typeof fetch = async (_target, init) => new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(new DOMException('synthetic timeout', 'AbortError')), { once: true });
-      queueMicrotask(() => controller.abort());
-    });
+  const withFakeGlab = async (listing: 'oversized' | 'invalid-utf8', check: (fake: ReturnType<typeof writeFakeGlab>) => Promise<void>): Promise<void> => {
+    const dir = mkdtempSync(join(tmpdir(), 'gc-fake-glab-'));
     try {
-      await expectStreamFailureAndLaterSuccess(fakeFetch, 'timeout');
-      expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+      await check(writeFakeGlab(dir, listing));
     } finally {
-      timeout.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  it('the production glab runner rejects an oversized listing and a later row continues', async () => {
+    await withFakeGlab('oversized', async (fake) => {
+      await expectStreamFailureAndLaterSuccess({ run: glabDiscoveryRunner(fake.path) }, 'read-failed');
+      expect(fake.calls()).toHaveLength(2);
+    });
+  });
+
+  it('the production glab runner rejects invalid UTF-8 and a later row continues', async () => {
+    await withFakeGlab('invalid-utf8', async (fake) => {
+      await expectStreamFailureAndLaterSuccess({ run: glabDiscoveryRunner(fake.path) }, 'read-failed');
+      expect(fake.calls()).toHaveLength(2);
+    });
+  });
+
+  it('stops at the whole-lookup deadline and continues the later row', async () => {
+    let clock = 0;
+    const runs: (readonly string[])[] = [];
+    const run: GhCommandRunner = async (args) => {
+      runs.push(args);
+      clock += 30_000;
+      return glabOutput(200, {}, { id: 701, path_with_namespace: GITLAB_PROJECT });
+    };
+    await expectStreamFailureAndLaterSuccess({ run, now: () => clock }, 'timeout');
+    expect(runs).toHaveLength(1);
   });
 
   it('refuses to use project metadata that cannot bind the origin ID', async () => {
-    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], { GL_TOKEN: 'synthetic-token' }, { id: 701, path_with_namespace: 'group/other/app' });
+    const rig = gitlabDiscoveryRig([{ body: [gitlabMr()] }], { id: 701, path_with_namespace: 'group/other/app' });
     expect(await rig.run()).toMatchObject({ ok: false, failures: 1 });
     expect(rig.requests).toHaveLength(1);
     expect(rig.writes).toEqual([]);
@@ -1759,25 +1833,24 @@ describe('delivered discovery freshness and provider boundaries', () => {
     expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).not.toBeNull();
   });
 
-  it('uses the live origin rather than a stale poll cache before sending a token', async () => {
+  it('uses the live origin rather than a stale poll cache before running glab', async () => {
     const ledger = new FakeLedger().job('job-delivered');
     const oldOrigin = { host: 'gitlab.old.example', owner: 'old', repo: 'app' };
     const liveOrigin = { host: 'gitlab.new.example', owner: 'new', repo: 'app' };
     const url = 'https://gitlab.new.example/new/app/-/merge_requests/17';
     const requestedHosts: string[] = [];
-    const fakeFetch: typeof fetch = async (target, init) => {
-      const u = new URL(String(target));
+    const run: GhCommandRunner = async (args) => {
+      const u = glabUrl(args);
       requestedHosts.push(u.host);
-      expect(new Headers(init?.headers).get('PRIVATE-TOKEN')).toBe('synthetic-live-token');
       return u.pathname.endsWith('/merge_requests')
-        ? new Response(JSON.stringify([gitlabMr({ web_url: url })]), { headers: { 'x-next-page': '' } })
-        : new Response(JSON.stringify({ id: 701, path_with_namespace: 'new/app' }));
+        ? glabOutput(200, { 'X-Next-Page': '' }, [gitlabMr({ web_url: url })])
+        : glabOutput(200, {}, { id: 701, path_with_namespace: 'new/app' });
     };
     const ops = createSilasAutopilotOps({
       ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
       dispatch: { recordPr: (id, link) => { ledger.state.jobs.get(id)!.prUrl = link; return { prUrl: link }; } },
       gh: { listPullsForHead: async () => [] }, resolveRemote: () => oldOrigin, resolveDiscoveryRemote: () => liveOrigin,
-      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-live-token' } }),
+      gitlab: (input) => readGitLabDeliveredPrs(input, { run }),
     });
     expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ branch: GITLAB_BRANCH })] }),
       config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops })).toMatchObject({ ok: true, enforced: 1 });
@@ -1849,15 +1922,13 @@ describe('delivered discovery freshness and provider boundaries', () => {
     expect(ledger.latestJobEvent('job-delivered', 'silas.pr-registered')).toBeNull();
   });
 
-  it('uses the deployed default GitLab reader and the real service to persist the link before its receipt', async () => {
+  it('uses the deployed default GitLab reader (glab on PATH) and the real service to persist the link before its receipt', async () => {
     const ledger = newRealLedger();
     const job = ledger.addJob({ id: 'job-gitlab-durable', repo: 'app', title: 'gitlab', baseBranch: 'main', briefing: 'x' });
     ledger.setJobStatus(job.id, 'working');
-    const fetchDouble = vi.fn<typeof fetch>(async (target) => new URL(String(target)).pathname.endsWith('/merge_requests')
-      ? new Response(JSON.stringify([gitlabMr()]), { headers: { 'x-next-page': '' } })
-      : new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT })));
-    vi.stubEnv('GITLAB_TOKEN', 'synthetic-service-token');
-    vi.stubGlobal('fetch', fetchDouble);
+    const dir = mkdtempSync(join(tmpdir(), 'gc-fake-glab-'));
+    const fake = writeFakeGlab(dir, [gitlabMr()]);
+    vi.stubEnv('PATH', `${dir}${delimiter}${process.env['PATH'] ?? ''}`);
     try {
       const service = new DispatchService({ ledger, worktrees: {} as never, spawner: {} as never });
       const ops = createSilasAutopilotOps({
@@ -1867,7 +1938,8 @@ describe('delivered discovery freshness and provider boundaries', () => {
       });
       expect(await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow({ jobId: job.id, branch: GITLAB_BRANCH })] }),
         config: enabled({ 'delivered-pr-register': 'enforce' }), ledger, ops })).toMatchObject({ ok: true, enforced: 1 });
-      expect(fetchDouble).toHaveBeenCalledTimes(2);
+      expect(fake.calls()).toHaveLength(2);
+      expect(fake.calls()[0]).toEqual(['api', '--hostname', GITLAB_ORIGIN.host, '--include', 'projects/group%2Fsubgroup%2Fapp']);
       expect(ledger.getJob(job.id)).toMatchObject({ prUrl: GITLAB_URL, status: 'in-review' });
       const link = ledger.latestJobEvent(job.id, 'job.pr-linked');
       const receipt = ledger.latestJobEvent(job.id, 'silas.pr-registered');
@@ -1875,8 +1947,8 @@ describe('delivered discovery freshness and provider boundaries', () => {
       expect(receipt?.payload).toMatchObject({ url: GITLAB_URL, rule_id: 'delivered-pr-register', source: AUTOPILOT_SOURCE });
       expect(receipt!.seq).toBeGreaterThan(link!.seq);
     } finally {
-      vi.unstubAllGlobals();
       vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -1906,7 +1978,7 @@ describe('delivered lookup failures preserve pass accounting', () => {
     const rows = Array.from({ length: 21 }, (_, index) => deliveredRow({ jobId: `job-fair-${index}`,
       branch: `branch/${index}`, lanePath: index === 20 ? '/github' : '/gitlab' }));
     rows.forEach((row) => ledger.job(row.jobId));
-    const gitlab = vi.fn(async () => ({ kind: 'failed' as const, reason: 'token-missing' as const }));
+    const gitlab = vi.fn(async () => ({ kind: 'failed' as const, reason: 'glab-not-logged-in' as const }));
     const gh = vi.fn(async () => [{ number: 7, headRef: 'branch/20', headSha: null, state: 'open', merged: false,
       mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }]);
     const ops = createSilasAutopilotOps({
@@ -2005,18 +2077,18 @@ describe('delivered lookup failures preserve pass accounting', () => {
     let fail = true;
     const logs: unknown[] = [];
     const log = (level: string, msg: string, fields?: Record<string, unknown>): void => { logs.push({ level, msg, fields }); };
-    const fakeFetch: typeof fetch = async (target) => {
-      if (!new URL(String(target)).pathname.endsWith('/merge_requests')) return new Response(JSON.stringify({ id: 701, path_with_namespace: GITLAB_PROJECT }));
+    const run: GhCommandRunner = async (args) => {
+      if (!glabUrl(args).pathname.endsWith('/merge_requests')) return glabOutput(200, {}, { id: 701, path_with_namespace: GITLAB_PROJECT });
       return fail
-        ? new Response(JSON.stringify({ detail: `${marker}${'oversized'.repeat(5000)}` }), { status: 500 })
-        : new Response(JSON.stringify([gitlabMr()]), { headers: { 'x-next-page': '' } });
+        ? glabOutput(500, {}, { detail: `${marker}${'oversized'.repeat(5000)}` })
+        : glabOutput(200, { 'X-Next-Page': '' }, [gitlabMr()]);
     };
     const service = new DispatchService({ ledger, worktrees: {} as never, spawner: {} as never });
     const ops = createSilasAutopilotOps({
       ...nativeSeams, ledger, wave: waveStub(), registry: {} as never, worktrees: {} as never, dispatch: service,
       gh: { listPullsForHead: async ({ head }) => [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
         mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }] },
-      gitlab: (input) => readGitLabDeliveredPrs(input, { fetch: fakeFetch, env: { GITLAB_TOKEN: 'synthetic-service-token' } }),
+      gitlab: (input) => readGitLabDeliveredPrs(input, { run }),
       resolveRemote: (path) => path === '/gitlab' ? GITLAB_ORIGIN : { host: 'github.com', owner: 'group', repo: 'app' },
     });
     const hook = createSilasAutopilotHook({ ledger, config: enabled({ 'delivered-pr-register': 'enforce' }), ops, digest: compute, log });
