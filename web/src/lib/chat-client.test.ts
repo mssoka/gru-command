@@ -36,6 +36,8 @@ class TestServer {
   deferredNewChat: { socket: WebSocket; request_id: string } | null = null;
   deferredCompact: { socket: WebSocket; request_id: string } | null = null;
   sockets = new Set<WebSocket>();
+  /** When set, user frames and acks carry this log stamp (`at`). */
+  stampAt: string | undefined = undefined;
 
   async start(): Promise<void> {
     this.wss = new WebSocketServer({ port: 0, path: '/ws' });
@@ -147,8 +149,14 @@ class TestServer {
           epoch: frame.epoch,
           ...(frame.attachments !== undefined ? { attachments: frame.attachments } : {}),
           seq: ++this.seq,
+          ...(this.stampAt !== undefined ? { at: this.stampAt } : {}),
         });
-        this.send(socket, { type: 'ack', client_msg_id: frame.client_msg_id, seq: ++this.seq });
+        this.send(socket, {
+          type: 'ack',
+          client_msg_id: frame.client_msg_id,
+          seq: ++this.seq,
+          ...(this.stampAt !== undefined ? { at: this.stampAt } : {}),
+        });
         this.reply(socket, frame.text);
       });
       socket.on('close', () => this.sockets.delete(socket));
@@ -381,6 +389,25 @@ describe('ChatClient', () => {
     const deltaTexts = h.frames.filter((f) => f.type === 'delta').map((f) => f.text);
     expect(deltaTexts.join('')).toContain('echo:hello boss');
     expect(h.frames.some((f) => f.type === 'tool' && f.name === 'echo-tool')).toBe(true);
+  });
+
+  it('ACK TIME: a sent message takes its time from the server ack; an unstamped ack leaves none', async () => {
+    const h = makeClient(server, memStorage());
+    clients.push(h.client);
+    h.client.connect();
+    await waitFor(() => h.client.getState() === 'open' && h.replayEnds === 1);
+    h.client.send('from before stamping');
+    await waitFor(() => h.statuses.some((m) => m.status === 'acked'));
+    expect(h.statuses.find((m) => m.status === 'acked')?.at).toBeUndefined();
+
+    server.stampAt = '2026-12-03T14:05:07.123Z';
+    const stamped = h.client.send('is the image ready?');
+    await waitFor(() => h.statuses.some((m) => m.client_msg_id === stamped.client_msg_id && m.status === 'acked'));
+    const acked = h.statuses.find((m) => m.client_msg_id === stamped.client_msg_id && m.status === 'acked');
+    expect(acked?.at).toBe('2026-12-03T14:05:07.123Z');
+    // Earlier statuses (queued, sent) never claimed a time.
+    expect(h.statuses.filter((m) => m.client_msg_id === stamped.client_msg_id && m.status !== 'acked')
+      .map((m) => m.at)).toEqual([undefined, undefined]);
   });
 
   it('delivers authoritative non-null provider usage through the protocol seam', async () => {

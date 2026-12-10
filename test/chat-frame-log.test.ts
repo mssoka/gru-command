@@ -19,6 +19,11 @@ function fixture(): string {
   return dir;
 }
 
+/** A pinned clock for the frames' `at` stamps. */
+const NOW = Date.UTC(2026, 11, 3, 14, 5, 7, 123);
+const AT = '2026-12-03T14:05:07.123Z';
+const clock = (): number => NOW;
+
 function seedFile(dir: string, frames: readonly unknown[]): void {
   writeFileSync(
     join(dir, FRAME_LOG_NAME),
@@ -29,31 +34,31 @@ function seedFile(dir: string, frames: readonly unknown[]): void {
 
 describe('ChatFrameLog', () => {
   it('loads empty on a missing file and assigns seqs from 1', () => {
-    const log = ChatFrameLog.load(fixture());
+    const log = ChatFrameLog.load(fixture(), () => {}, {}, clock);
     expect(log.highWaterSeq).toBe(0);
     expect(log.history).toEqual([]);
     const first = log.append({ type: 'turn', state: 'start' });
-    expect(first).toEqual({ type: 'turn', state: 'start', seq: 1 });
+    expect(first).toEqual({ type: 'turn', state: 'start', seq: 1, at: AT });
     expect(log.highWaterSeq).toBe(1);
   });
 
   it('persists every append and reloads with the counter at the high-water mark', () => {
     const dir = fixture();
-    const log = ChatFrameLog.load(dir);
+    const log = ChatFrameLog.load(dir, () => {}, {}, clock);
     log.append({ type: 'user', text: 'hello', client_msg_id: 'id-1', epoch: 0 });
     log.append({ type: 'ack', client_msg_id: 'id-1' });
     log.append({ type: 'delta', text: 'chunk' });
 
-    const reloaded = ChatFrameLog.load(dir);
+    const reloaded = ChatFrameLog.load(dir, () => {}, {}, clock);
     expect(reloaded.highWaterSeq).toBe(3);
     expect(reloaded.history).toEqual([
-      { type: 'user', text: 'hello', client_msg_id: 'id-1', epoch: 0, seq: 1 },
-      { type: 'ack', client_msg_id: 'id-1', seq: 2 },
+      { type: 'user', text: 'hello', client_msg_id: 'id-1', epoch: 0, seq: 1, at: AT },
+      { type: 'ack', client_msg_id: 'id-1', seq: 2, at: AT },
       { type: 'delta', text: 'chunk', seq: 3 },
     ]);
     // The counter continues where the previous process left off.
     const next = reloaded.append({ type: 'turn', state: 'end' });
-    expect(next).toEqual({ type: 'turn', state: 'end', seq: 4 });
+    expect(next).toEqual({ type: 'turn', state: 'end', seq: 4, at: AT });
   });
 
   it('replayAfter returns exactly the frames above the watermark in order', () => {
@@ -310,6 +315,54 @@ describe('ChatFrameLog', () => {
     expect(again.hasOpenTurn).toBe(false);
   });
 
+  it('stamps every frame but a delta with the time it was logged, on disk and in replay', () => {
+    const dir = fixture();
+    const log = ChatFrameLog.load(dir, () => {}, {}, clock);
+    log.append({ type: 'user', text: 'is the image ready?', client_msg_id: 'id-1', epoch: 0 });
+    log.append({ type: 'ack', client_msg_id: 'id-1' });
+    log.append({ type: 'turn', state: 'start' });
+    log.append({ type: 'tool', name: 'render', state: 'start' });
+    log.append({ type: 'tool', name: 'render', state: 'end' });
+    log.append({ type: 'delta', text: 'ready' });
+    log.append({ type: 'notice', text: 'For you: #841' });
+    log.append({ type: 'error', message: 'render slow' });
+    log.append({ type: 'turn', state: 'end' });
+    const onDisk = readFileSync(join(dir, FRAME_LOG_NAME), 'utf-8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { type: string; at?: string });
+    expect(onDisk.map((frame) => [frame.type, frame.at ?? null])).toEqual([
+      ['user', AT], ['ack', AT], ['turn', AT], ['tool', AT], ['tool', AT],
+      ['delta', null], ['notice', AT], ['error', AT], ['turn', AT],
+    ]);
+    // The stamp is part of the frame the clients replay after a restart.
+    expect(ChatFrameLog.load(dir).replayAfter(0)).toEqual(log.history);
+  });
+
+  it('a turn settled at boot is undated; one a running server settles is stamped now', () => {
+    const dir = fixture();
+    seedFile(dir, [
+      { type: 'turn', state: 'start', seq: 1, at: '2026-12-03T09:00:00.000Z' },
+      { type: 'tool', name: 'render', state: 'start', seq: 2, at: '2026-12-03T09:00:01.000Z' },
+    ]);
+    // The process died at some unknown moment after 09:00:01; the boot
+    // (at NOW, hours later) must not date the reply to itself.
+    const booted = ChatFrameLog.load(dir, () => {}, {}, clock);
+    expect(booted.history.slice(2)).toEqual([
+      { type: 'tool', name: 'render', state: 'end', seq: 3 },
+      { type: 'turn', state: 'end', seq: 4 },
+    ]);
+    // A live server settles the moment it learns the session ended.
+    booted.append({ type: 'turn', state: 'start' });
+    expect(booted.settleOpenTurn()).toEqual([{ type: 'turn', state: 'end', seq: 6, at: AT }]);
+  });
+
+  it('a malformed stamp is corruption: load refuses it loud', () => {
+    for (const at of ['yesterday', '2026-12-03T14:05:07Z', '2026-12-03 14:05:07.123Z', '2026-02-30T00:00:00.000Z', 1764770707123, '']) {
+      const dir = fixture();
+      seedFile(dir, [{ type: 'turn', state: 'start', seq: 1, at }]);
+      expect(() => ChatFrameLog.load(dir), String(at)).toThrowError(FrameLogCorruptError);
+    }
+  });
+
   it('tracks hasOpenTurn across the turn lifecycle', () => {
     const log = ChatFrameLog.load(fixture());
     expect(log.hasOpenTurn).toBe(false);
@@ -362,7 +415,7 @@ describe('ChatFrameLog rotation (E7)', () => {
 
   it('a rotation shard ending mid-turn is settled by the LIVE file continuation (no false close)', () => {
     const dir = fixture();
-    const log = ChatFrameLog.load(dir, () => {}, { maxBytes: 220, keep: 1 });
+    const log = ChatFrameLog.load(dir, () => {}, { maxBytes: 220, keep: 1 }, clock);
     log.append({ type: 'turn', state: 'start' });
     for (let i = 0; i < 12; i += 1) {
       log.append({ type: 'delta', text: `spin-${i}-xxxxxxxx` }); // forces rotation mid-turn
@@ -372,7 +425,7 @@ describe('ChatFrameLog rotation (E7)', () => {
     // boot-settle must NOT append a bogus turn end.
     const reloaded = ChatFrameLog.load(dir);
     expect(reloaded.hasOpenTurn).toBe(false);
-    expect(reloaded.history.at(-1)).toEqual({ type: 'turn', state: 'end', seq: reloaded.highWaterSeq });
+    expect(reloaded.history.at(-1)).toEqual({ type: 'turn', state: 'end', seq: reloaded.highWaterSeq, at: AT });
     expect(reloaded.history.filter((f) => f.type === 'turn' && f.state === 'end').length).toBe(1);
   });
 });

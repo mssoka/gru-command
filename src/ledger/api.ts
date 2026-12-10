@@ -982,6 +982,30 @@ export class JobParentError extends Error {
   }
 }
 
+/** A job id that is already taken. */
+export class JobExistsError extends Error {
+  constructor(readonly jobId: string) {
+    super(`job "${jobId}" already exists`);
+    this.name = 'JobExistsError';
+  }
+}
+
+/** #678: the identity of an asynchronous review request — the caller's
+ * request id and the SHA-256 of the exact request body. It is recorded
+ * with the review job's row, so a retry can be told from a new request. */
+export interface ReviewRequestIdentity {
+  readonly requestId: string;
+  readonly payloadSha256: string;
+}
+
+/** #678: a review request id that already names another job. */
+export class ReviewRequestConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReviewRequestConflictError';
+  }
+}
+
 /** An accepted pipeline request was replayed with changed content, or a
  * stable id collides with existing work — the accepted brief is never
  * silently overwritten. */
@@ -2195,6 +2219,29 @@ export class LedgerApi {
     });
   }
 
+  /** #678: the review request a job was created to answer, read from its
+   * `job.created` event; null for a job dispatched without one. */
+  getJobReviewRequest(jobId: string): ReviewRequestIdentity | null {
+    const created = this.latestJobEvent(jobId, 'job.created');
+    const raw = (created?.payload as Record<string, unknown> | null | undefined)?.['review_request'];
+    if (raw === undefined || raw === null) return null;
+    const record = typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const requestId = record['request_id'];
+    const payloadSha256 = record['payload_sha256'];
+    if (typeof requestId !== 'string' || typeof payloadSha256 !== 'string') {
+      throw new Error(`job "${jobId}" has a malformed review request record on its job.created event (seq ${String(created?.seq)})`);
+    }
+    return { requestId, payloadSha256 };
+  }
+
+  /** #678: the job a review request id names, or null when it names none. */
+  reviewRequestJob(requestId: string): string | null {
+    const row = this.db.prepare(
+      "SELECT job_id FROM events WHERE kind = 'job.created' AND json_extract(payload, '$.review_request.request_id') = ? ORDER BY seq ASC LIMIT 1",
+    ).get(requestId) as { job_id: string | null } | undefined;
+    return row?.job_id ?? null;
+  }
+
   /** Latest durable event for one job/kind (ops follow-through checks). */
   latestJobEvent(jobId: string, kind: string): EventRecord | null {
     const row = this.db
@@ -2793,11 +2840,24 @@ export class LedgerApi {
      * the same transaction, so a job created by a corrected dispatch never
      * exists without it. A refused correction creates no job. */
     correction?: DispatchCorrection;
+    /** #678: the asynchronous review request this job answers, recorded on
+     * its `job.created` event in the same transaction. Review jobs only; a
+     * request id names one job, ever. */
+    reviewRequest?: ReviewRequestIdentity;
   }): JobRecord {
     if (input.id === '' || input.repo === '' || input.title === '') {
       throw new Error('job id, repo, and title must be non-empty');
     }
     requireSafeRecordId(input.id, 'job id');
+    if (input.reviewRequest !== undefined) {
+      if (input.deliverable !== 'review') {
+        throw new Error(`job "${input.id}": a review request id applies to deliverable "review" only`);
+      }
+      requireSafeRecordId(input.reviewRequest.requestId, 'review request id');
+      if (!/^[a-f0-9]{64}$/u.test(input.reviewRequest.payloadSha256)) {
+        throw new Error(`job "${input.id}": a review request's payload identity must be a SHA-256 hex digest`);
+      }
+    }
     // Runtime callers (direct dispatch, imported JS) do not share the HTTP
     // validator: refuse an unknown deliverable at the durable write so a
     // bad value can never silently change digest routing.
@@ -2879,7 +2939,15 @@ export class LedgerApi {
     }
     return this.transaction(() => {
       if (this.getJob(input.id) !== null) {
-        throw new Error(`job "${input.id}" already exists`);
+        throw new JobExistsError(input.id);
+      }
+      if (input.reviewRequest !== undefined) {
+        const owner = this.reviewRequestJob(input.reviewRequest.requestId);
+        if (owner !== null) {
+          throw new ReviewRequestConflictError(
+            `review request id "${input.reviewRequest.requestId}" already names job "${owner}" — a request id names one review, so pick a new one for a new review`,
+          );
+        }
       }
       // Reservation fence (Perkins r3 blocker 1): an accepted pipeline
       // entry owns its id across BOTH creation surfaces. The only seam
@@ -2944,6 +3012,9 @@ export class LedgerApi {
             ? { commissioner: input.commissioner ?? null, target_ref: input.targetRef ?? null, target_sha: input.targetSha ?? null }
             : {}),
           ...(parentJobId !== null ? { parent_job_id: parentJobId } : {}),
+          ...(input.reviewRequest !== undefined
+            ? { review_request: { request_id: input.reviewRequest.requestId, payload_sha256: input.reviewRequest.payloadSha256 } }
+            : {}),
         },
       });
       if (input.correction !== undefined) {

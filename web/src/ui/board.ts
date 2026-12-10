@@ -81,7 +81,7 @@ import {
 } from '../lib/board-update.js';
 import { BOARD_WORDS, heistCount, megaminionCount } from '../lib/board-vocabulary.js';
 import { familyStatusBreakdown, isLiveMegaminion, subMinionTree } from '../lib/board-family.js';
-import { formatAge } from '../lib/board-time.js';
+import { formatAge, formatClockTime } from '../lib/board-time.js';
 import { prLinkLabel } from '../lib/pr-link.js';
 import {
   jobSignal,
@@ -1209,7 +1209,7 @@ export class BoardView {
     strip.append(
       el('span', 'pp-chip board-lessons__kind', '📖 Book of Lessons'),
       el('div', 'board-owner__title board-lessons__headline', analysis === null ? item.title : proposalHeadline(analysis)),
-      el('span', 'board-owner__meta lbl board-lessons__when', `${formatTs(item.ts)} · owner decision owed`),
+      el('span', 'board-owner__meta lbl board-lessons__when', `${formatClockTime(item.ts)} · owner decision owed`),
     );
     const body = el('div', 'board-lessons__body');
     const story = el('div', 'board-lessons__story');
@@ -1539,7 +1539,7 @@ export class BoardView {
     const node = el('article', 'board-owner__row board-owner__row--pointer');
     node.append(
       el('div', 'board-owner__title', `📖 ${item.title}`),
-      el('div', 'board-owner__meta lbl', `${formatTs(item.ts)} · waiting for you`),
+      el('div', 'board-owner__meta lbl', `${formatClockTime(item.ts)} · waiting for you`),
       el('div', 'board-owner__pointer-text', 'Review the changes and decide in FOR YOU — the bell is only a pointer.'),
     );
     const go = document.createElement('button');
@@ -2152,7 +2152,7 @@ export class BoardView {
       );
       if (parsed !== null) {
         this.wakesChip.append(this.ageSplitNode('wake', parsed, ' ago'));
-        this.wakesChip.title = `${wakes.count} autonomous Gru wake turn${wakes.count === 1 ? '' : 's'} opened; last ${formatTs(parsed)}.`;
+        this.wakesChip.title = `${wakes.count} autonomous Gru wake turn${wakes.count === 1 ? '' : 's'} opened; last ${formatClockTime(parsed)}.`;
       } else {
         this.wakesChip.append(el('span', 'board-wakes__unknown', 'last wake unknown'));
         this.wakesChip.title = `${wakes.count} autonomous Gru wake turn${wakes.count === 1 ? '' : 's'} opened; last wake time unknown.`;
@@ -3605,7 +3605,7 @@ export class BoardView {
     // Metadata stays a SHORT label line: timestamp + attention channel —
     // never prose, never the long detail. On the owner face it rides the
     // headline strip; the compact card keeps it on its own line.
-    const meta = el('div', 'board-notification__meta lbl', `${formatTs(item.ts)} · ${ROUTING_LABEL[item.routing]}`);
+    const meta = el('div', 'board-notification__meta lbl', `${formatClockTime(item.ts)} · ${ROUTING_LABEL[item.routing]}`);
     if (ownerFace) head.append(meta);
     card.append(head);
     if (!ownerFace) card.append(meta);
@@ -4324,12 +4324,6 @@ function duplicatedSingletonRoles(liveAgents: readonly AgentView[]): Set<string>
     if (ids.length > 1) for (const id of ids) duplicated.add(id);
   }
   return duplicated;
-}
-
-function formatTs(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
 /** UI state of one lesson proposal row (see BoardView.proposalStates). */

@@ -113,6 +113,12 @@ this is routing compatibility, not an external BMAD dependency.
   repository opts out with `[review] carry = false` in
   `.gru-command/worktree.toml` (dispatch contract and proof in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#9-coverage-carry-issue-644)).
+- Since `gru-command-workflows@10`, `review.md` gives every lens dispatch its
+  own `request_id` (#678): the service answers at acceptance instead of once a
+  worker slot frees, the lane reads each request back, a queued request is
+  never sent again, and a lens counts only when its readback says
+  `counts_as_coverage: true` (contract in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

@@ -1443,6 +1443,11 @@ async function main(): Promise<number> {
     reviewEvidence: prEvidenceReviewGate({ ledger, readPrBody: readGitHubPrBody, readStatusCount: readGitHubCommitStatusCount }),
     preBootstrapPatchRoot,
     ...(config.lessons.enabled ? { lessons: lessonReferences, lessonsCapture } : {}),
+    // #678: a review request waiting for a worker slot reports the pool.
+    residency: () => {
+      const { capacity, occupied, queued } = registry.residencySnapshot();
+      return { capacity, occupied, queued };
+    },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // A Vector break-in's fix heist goes through the same dispatch path as POST /api/dispatch (#351).

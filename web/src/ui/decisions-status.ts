@@ -1,4 +1,5 @@
 import type { DecisionStatusView } from '../lib/board-protocol.js';
+import { formatClockTime } from '../lib/board-time.js';
 import { mustGet } from './dom.js';
 
 const REASONS: Readonly<Record<string, string>> = {
@@ -96,7 +97,7 @@ export class DecisionStatusCard {
     const credential = status.credentialPresent
       ? `${status.credentialSource} credential`
       : status.enabled ? 'credential unavailable' : 'credential not inspected';
-    this.meta.textContent = `${status.model} · ${credential}${status.checkedAt === null ? '' : ` · checked ${new Date(status.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}`;
+    this.meta.textContent = `${status.model} · ${credential}${status.checkedAt === null ? '' : ` · checked ${formatClockTime(status.checkedAt)}`}`;
     this.setup.hidden = status.status === 'ready';
     this.syncRecheckButton();
   }
