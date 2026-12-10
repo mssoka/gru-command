@@ -1416,7 +1416,13 @@ look like a job token is still the instance token. Refusals are logged with
 the job and the path, never the token. `/health` stays a liveness answer for
 any caller: a job token gets the public shape.
 
+**Never printed.** Logs, events, prompts and the board carry the job a token
+belongs to, never the token. The credential redaction that GC applies to what
+it publishes or hands on also masks a bare job token (`gcjob.<job>.<mac>`).
+
 **Stated limit.** A worker runs as the owner's OS user and could read the
 instance token from the config file. A job token guards against mistakes, such
 as a lane acting on another job's reviews. It does not guard against a hostile
-worker.
+worker. The prompts pass the token to `curl` in a header argument, as they
+did the instance token, so another account on the same machine could see it
+with `ps` while the call runs.
