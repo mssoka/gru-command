@@ -6,6 +6,7 @@ import {
   codexUsageOutcome,
   metadataFingerprint,
   metadataStatusOutcome,
+  redactedBodyShape,
   validateClaudeUsageBody,
   validateCodexUsageBody,
   type MetadataCredential,
@@ -117,7 +118,8 @@ describe('claude oauth/usage schema validation (strict, fail closed)', () => {
   it('accepts the traced contract shape', () => {
     const body = validateClaudeUsageBody(CLAUDE_BODY);
     expect(body).not.toBeNull();
-    expect(body?.windows.five_hour.utilization).toBe(1);
+    expect(body?.contract).toBe('traced-windows');
+    expect(body?.fiveHour?.usedFraction).toBe(1);
   });
 
   it('rejects malformed bodies, bad utilization ranges, and missing required windows', () => {
@@ -150,6 +152,183 @@ describe('claude oauth/usage schema validation (strict, fail closed)', () => {
       }),
     )!;
     expect(claudeUsageOutcome(open).kind).toBe('available');
+  });
+});
+
+/** The body /api/oauth/usage serves today (#610). Every KEY below was read
+ * on 2026-12-10 through the sensor's own read path, printing key names and
+ * JSON types only; every VALUE is synthetic (strings such as `kind`,
+ * `group` and `severity` included — the read never saw a value). */
+const LIVE_WINDOW = {
+  utilization: 41,
+  utilization_precise: 41.3,
+  resets_at: '2026-12-14T19:00:00.000000+00:00',
+  limit_dollars: null,
+  used_dollars: null,
+  remaining_dollars: null,
+  locked_reason: null,
+};
+const LIVE_NULL_KEYS = [
+  'seven_day_oauth_apps', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_cowork', 'seven_day_omelette', 'tangelo',
+  'iguana_necktie', 'omelette_promotional', 'nimbus_quill', 'cinder_cove', 'copper_kite', 'brass_thimble',
+  'harbor_lantern', 'maple_sundial', 'wattle_ember', 'promo_credits', 'amber_ladder', 'granite_teacup', 'amber_cistern',
+  'amber_cistern_offer', 'juniper_tide', 'cedar_ember', 'starry_waterfall', 'amber_gauge', 'pace', 'indicator',
+  'message_limit', 'usage_scopes',
+] as const;
+const liveLimit = (percent: number, scope: unknown): Record<string, unknown> => ({
+  kind: 'fixture-kind',
+  group: 'fixture-group',
+  percent,
+  severity: 'fixture-severity',
+  resets_at: '2026-12-14T19:00:00.000000+00:00',
+  scope,
+  is_active: true,
+  percent_precise: percent,
+});
+function liveClaudeBody(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    five_hour: null,
+    seven_day: LIVE_WINDOW,
+    ...Object.fromEntries(LIVE_NULL_KEYS.map((key) => [key, null])),
+    extra_usage: {
+      is_enabled: false, monthly_limit: null, used_credits: null, utilization: null, currency: null, decimal_places: null,
+      disabled_reason: null, user_disabled: false, spend_limit_reached: false, credits_can_pay: 'fixture', credits_ever_enabled: false,
+      daily: null, weekly: null,
+    },
+    limits: [liveLimit(41, null), liveLimit(12, { model: { id: null, display_name: 'Opus' }, surface: null })],
+    meter: { show_from: 50, warning: 75, critical: 90 },
+    spend: { used: { amount_minor: 0, currency: 'USD', exponent: 2 }, limit: null },
+    ...overrides,
+  });
+}
+
+describe('#610 — the 2026-12 root-windows body (the shape the endpoint serves today)', () => {
+  const at = () => new Date('2026-12-12T19:00:00Z');
+
+  it('validates strictly and reads available under its caps, through the one GET', async () => {
+    const body = validateClaudeUsageBody(liveClaudeBody());
+    expect(body).toMatchObject({ contract: 'root-windows', fiveHour: null, sevenDay: { usedFraction: 0.41 } });
+    // The windows plus every listed limit; null codename keys carry none.
+    expect(body?.limits.map((limit) => limit.source)).toEqual(['seven_day', 'limits[0]', 'limits[1]']);
+    expect(claudeUsageOutcome(body!, at, 'claude-sonnet-5-5')).toMatchObject({
+      kind: 'available',
+      evidence: { adapter: 'claude-oauth-usage', contract: 'root-windows', five_hour_used_fraction: null, seven_day_used_fraction: 0.41 },
+    });
+    // A five-hour window, when one applies, is read the same way.
+    expect(validateClaudeUsageBody(liveClaudeBody({ five_hour: { ...LIVE_WINDOW, utilization: 7 } }))?.fiveHour?.usedFraction).toBe(0.07);
+    const fetch = new FakeFetch();
+    fetch.responses.push({ status: 200, body: liveClaudeBody() });
+    const adapter = new ClaudeUsageAdapter({ fetch, resolveCredential: () => Promise.resolve(CLAUDE_CREDENTIAL), now: at, model: 'claude-sonnet-5-5' });
+    expect((await adapter.read()).kind).toBe('available');
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('a window or unscoped limit at its cap, or a locked window, holds; a model-scoped limit holds only its own family', () => {
+    const outcome = (raw: string, model?: string) => claudeUsageOutcome(validateClaudeUsageBody(raw)!, at, model);
+    const weekly = outcome(liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5');
+    expect(weekly).toMatchObject({ kind: 'exhausted', retryAfterMs: 2 * 24 * 3_600_000 });
+    // Past 100 is a legitimate over-cap reading, still held.
+    expect(outcome(liveClaudeBody({ five_hour: { ...LIVE_WINDOW, utilization: 104 } }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    // A locked window holds whatever it reads.
+    expect(outcome(liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 99, locked_reason: 'fixture-reason' } }), 'claude-sonnet-5-5').kind)
+      .toBe('exhausted');
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, null)] }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    // An Opus-scoped limit at its cap: an opus route holds, a sonnet route does not...
+    const opusCapped = liveClaudeBody({ limits: [liveLimit(100, { model: { id: null, display_name: 'Opus' }, surface: null })] });
+    expect(outcome(opusCapped, 'claude-opus-5-5').kind).toBe('exhausted');
+    expect(outcome(opusCapped, 'claude-sonnet-5-5').kind).toBe('available');
+    // ...and with no route model, or a model scope naming no family, coverage is unknown: hold.
+    expect(outcome(opusCapped).kind).toBe('exhausted');
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, { model: { id: null, display_name: 'Frontier' }, surface: null })] }),
+      'claude-sonnet-5-5').kind).toBe('exhausted');
+    // A surface scope, or a window-shaped bucket of an unknown name, may cover any route.
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, { model: null, surface: 'fixture-surface' })] }), 'claude-sonnet-5-5').kind)
+      .toBe('exhausted');
+    expect(outcome(liveClaudeBody({ copper_kite: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    expect(outcome(liveClaudeBody({ seven_day_opus: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5').kind).toBe('available');
+    // The latest reset among the holding limits is the hint; an unknown one gives none.
+    const two = outcome(liveClaudeBody({
+      seven_day: { ...LIVE_WINDOW, utilization: 100, resets_at: '2026-12-12T20:00:00Z' },
+      limits: [{ ...liveLimit(100, null), resets_at: '2026-12-12T22:00:00Z' }],
+    }), 'claude-sonnet-5-5');
+    expect(two).toMatchObject({ kind: 'exhausted', retryAfterMs: 3 * 3_600_000 });
+    expect(outcome(liveClaudeBody({ limits: [{ ...liveLimit(100, null), resets_at: null }] }), 'claude-sonnet-5-5'))
+      .toMatchObject({ kind: 'exhausted', retryAfterMs: null });
+  });
+
+  it('every field it reads is checked: a missing or mistyped one fails the read closed', () => {
+    const rejected: Record<string, unknown>[] = [
+      { seven_day: null },
+      { seven_day: { ...LIVE_WINDOW, utilization: '41' } },
+      { seven_day: { ...LIVE_WINDOW, utilization: -1 } },
+      { seven_day: { ...LIVE_WINDOW, resets_at: 'next week' } },
+      { seven_day: { ...LIVE_WINDOW, resets_at: undefined } },
+      { five_hour: { ...LIVE_WINDOW, utilization: null } },
+      { limits: undefined },
+      { limits: {} },
+      { limits: [{ ...liveLimit(10, null), percent: '10' }] },
+      { limits: [{ ...liveLimit(10, null), scope: undefined }] },
+      { limits: [liveLimit(10, 'all')] },
+      { limits: [liveLimit(10, { model: { id: 7, display_name: null }, surface: null })] },
+      // A bucket in use must be a whole window.
+      { nimbus_quill: { utilization: 'high' } },
+      { nimbus_quill: { utilization: 100 } },
+      // Both shapes at once is contradictory.
+      { windows: { five_hour: { utilization: 0.1, resetsAtUtc: '2026-12-12T20:00:00Z' }, seven_day: { utilization: 0.1, resetsAtUtc: '2026-12-14T19:00:00Z' } } },
+    ];
+    for (const override of rejected) {
+      expect(validateClaudeUsageBody(liveClaudeBody(override)), JSON.stringify(override)).toBeNull();
+    }
+    const { five_hour: _five, ...noFive } = JSON.parse(liveClaudeBody()) as Record<string, unknown>;
+    expect(validateClaudeUsageBody(JSON.stringify(noFive))).toBeNull();
+    // A bucket whose utilization is null is not in use, like a null bucket:
+    // unknown, never "unlimited", and it adds nothing.
+    expect(validateClaudeUsageBody(liveClaudeBody({ nimbus_quill: { utilization: null, resets_at: null } }))?.limits).toHaveLength(3);
+  });
+
+  it('a body of no supported shape fails closed with its key names recorded — never a value, a token or an id-like key', async () => {
+    const secretBody = JSON.stringify({
+      usage: { five_hour_pct: 99.5, resets: '2026-12-12T20:00:00Z', owner: 'fixture-person@example.invalid' },
+      account_uuid: 'acct-7c1e0f3a-secret-value',
+      'fixture-person@example.invalid': { plan: 'max-secret-plan' },
+      org_20261212: true,
+      limits: [{ percent: 42.75, label: 'secret-label-one' }, { percent: 1, label: 'secret-label-two', extra: null }],
+    });
+    const fetch = new FakeFetch();
+    fetch.responses.push({ status: 200, body: secretBody });
+    const adapter = new ClaudeUsageAdapter({ fetch, resolveCredential: () => Promise.resolve(CLAUDE_CREDENTIAL) });
+    const outcome = await adapter.read();
+    expect(outcome).toMatchObject({ kind: 'owner-controlled', reason: 'unsupported-contract' });
+    if (outcome.kind !== 'owner-controlled' || outcome.diagnostic === undefined) throw new Error('no diagnostic recorded');
+    expect(outcome.diagnostic.mismatch).toContain('neither');
+    expect(outcome.diagnostic.bodyShape).toEqual([
+      '<root>: object',
+      'usage: object',
+      'usage.five_hour_pct: number',
+      'usage.resets: string',
+      'usage.owner: string',
+      'account_uuid: string',
+      '<key>: object',
+      '<key>.plan: string',
+      '<key>: boolean',
+      'limits: array',
+      'limits[]: object',
+      'limits[].percent: number',
+      'limits[].label: string',
+      'limits[].extra: null',
+    ]);
+    const recorded = JSON.stringify(outcome);
+    for (const value of ['99.5', '2026-12-12', 'fixture-person', 'example.invalid', 'acct-7c1e', 'secret', '42.75', '20261212', 'fake-claude-oauth-token']) {
+      expect(recorded).not.toContain(value);
+    }
+    // A mismatch inside a recognized shape names the key path and the
+    // expected type, never the value it found.
+    fetch.responses.push({ status: 200, body: liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 'secret-41' } }) });
+    const typed = await adapter.read();
+    expect(typed).toMatchObject({ kind: 'owner-controlled', reason: 'unsupported-contract',
+      diagnostic: { mismatch: 'seven_day.utilization: expected a percentage from 0' } });
+    expect(JSON.stringify(typed)).not.toContain('secret-41');
+    expect(redactedBodyShape('not json at all: secret')).toEqual(['<the body is not JSON>']);
   });
 });
 
