@@ -2998,4 +2998,166 @@ describe('native Claude quota walls (claude-code lanes)', () => {
       expect(await h.establishMinionWait(claudeWall)).toBeNull();
     }
   });
+
+  /** The usage body the endpoint serves today (#610): its keys as read on
+   * 2026-12-10 (key names only), synthetic values. */
+  const liveUsage = (sevenDayPercent: number): string => {
+    const window = { utilization: sevenDayPercent, utilization_precise: sevenDayPercent, resets_at: '2026-10-05T19:00:00Z',
+      limit_dollars: null, used_dollars: null, remaining_dollars: null, locked_reason: null };
+    return JSON.stringify({
+      five_hour: null, seven_day: window, seven_day_oauth_apps: null, seven_day_opus: null, seven_day_sonnet: null,
+      seven_day_cowork: null, seven_day_omelette: null, tangelo: null, iguana_necktie: null, cedar_ember: null, usage_scopes: null,
+      extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null, user_disabled: false },
+      limits: [{ kind: 'fixture', group: 'fixture', percent: sevenDayPercent, severity: 'fixture', resets_at: '2026-10-05T19:00:00Z',
+        scope: null, is_active: true, percent_precise: sevenDayPercent }],
+      meter: { show_from: 50, warning: 75, critical: 90 },
+      spend: { used: { amount_minor: 0, currency: 'USD', exponent: 2 }, limit: null },
+    });
+  };
+
+  it('a Claude wait reads the usage body the endpoint serves today: held at the cap, recovered when the window reopens (#610)', async () => {
+    const bodies = [liveUsage(100), liveUsage(3)];
+    const reads: string[] = [];
+    const h = new Harness({ enabled: false, claudeNative: true, glmGenerationFallback: false }, readers(false, keychain, {
+      get: ({ url }) => { reads.push(url); return Promise.resolve({ status: 200, body: bodies.shift()! }); },
+    }));
+    h.probe.resolveRouteImpl = () => Promise.resolve(null);
+    h.makeJob('job-1');
+    const wait = await h.establishMinionWait(claudeWall);
+    const due = () => h.advance(Math.max(0, Date.parse(h.ledger.getProviderRoute(wait!.routeKey)!.nextCheckAt) - h.now) + 1);
+    due();
+    await h.sensor.tick();
+    expect(h.ledger.getProviderRoute(wait!.routeKey)?.lastResult).toBe('still-limited');
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('waiting');
+    due();
+    await h.sensor.tick();
+    expect(reads).toEqual([CLAUDE_METADATA_ENDPOINT, CLAUDE_METADATA_ENDPOINT]);
+    expect(h.probe.calls).toEqual([]); // usage reads, never generation
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('recovered-pending');
+    const recovered = h.ledger.listEvents({ limit: 50 }).find((event) =>
+      event.kind === 'provider.probe-result' && (event.payload as Record<string, unknown>)['result'] === 'recovered');
+    expect((recovered?.payload as Record<string, unknown>)['evidence']).toMatchObject({ adapter: 'claude-oauth-usage', contract: 'root-windows' });
+    expect(h.ledger.listEvents({ limit: 50 }).some((event) => event.kind === 'provider.restored')).toBe(true);
+  });
+
+  it('a usage body of no supported shape holds the wait and records its key names on the probe-result event and the log — never a value (#610)', async () => {
+    const unknownBody = JSON.stringify({
+      quota: { remaining_pct: 0.375, resets: '2026-10-05T19:00:00Z', holder: 'fixture-person@example.invalid' },
+      account_id: 'acct-secret-4f2a',
+      'fixture-person@example.invalid': { tier: 'secret-tier' },
+    });
+    const logs: { msg: string; fields?: Record<string, unknown> }[] = [];
+    const composed = composeMetadataReaders({
+      config: { ...DEFAULT_PROVIDER_RECOVERY_CONFIG, probeTimeoutMs: 30_000 },
+      fetch: { get: () => Promise.resolve({ status: 200, body: unknownBody }) },
+      claude: { command: keychain, context: () => ({ overridesPresent: false }), account: () => 'fixture-user' },
+      log: (_level, msg, fields) => logs.push({ msg, ...(fields !== undefined ? { fields } : {}) }),
+    });
+    const h = new Harness({ enabled: false, claudeNative: true, glmGenerationFallback: false }, composed);
+    h.probe.resolveRouteImpl = () => Promise.resolve(null);
+    h.makeJob('job-1');
+    const wait = await h.establishMinionWait(claudeWall);
+    h.advance(Math.max(0, Date.parse(h.ledger.getProviderRoute(wait!.routeKey)!.nextCheckAt) - h.now) + 1);
+    await h.sensor.tick();
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('waiting');
+    const failed = h.ledger.listEvents({ limit: 50 }).find((event) =>
+      event.kind === 'provider.probe-result' && (event.payload as Record<string, unknown>)['result'] === 'probe-failed');
+    expect(failed?.payload).toMatchObject({
+      reason: 'owner-controlled (unsupported-contract) — hold preserved',
+      diagnostic: {
+        mismatch: 'neither a `windows` object (traced shape) nor a root `seven_day` window (2026-12 shape)',
+        body_shape: ['<root>: object', 'quota: object', 'quota.remaining_pct: number', 'quota.resets: string', 'quota.holder: string',
+          'account_id: string', '<key>: object', '<key>.tier: string'],
+      },
+    });
+    const logged = logs.find((entry) => entry.msg.includes('fits no supported contract'));
+    expect(logged?.fields).toMatchObject({ provider: 'anthropic-claude-native', body_shape: expect.arrayContaining(['quota.resets: string']) });
+    const recorded = JSON.stringify([h.ledger.listEvents({ limit: 200 }), logs]);
+    for (const value of ['0.375', '2026-10-05', 'fixture-person', 'example.invalid', 'acct-secret', 'secret-tier', 'claude-access-token']) {
+      expect(recorded).not.toContain(value);
+    }
+  });
+});
+
+describe('#610 — a slot wait outlived by a later healthy session of its slot settles', () => {
+  const silasWall = (agentId: string): ProviderWallObservation => ({
+    agentId,
+    role: 'silas',
+    slotId: 'silas-ops',
+    jobId: null,
+    sessionFile: `/tmp/${agentId}.jsonl`,
+    failureClass: 'quota_wall',
+    provider: 'zai-coding-cn',
+    model: 'glm-5.3',
+    errorMessage: '429: {"error":{"code":"1302"}}',
+    typed: { origin: 'provider-message', status: 429, bodyCode: '1302' },
+    incidentId: `supervision.provider-wall.${agentId}.quota_wall`,
+    continuation: { promptText: 'run the sweep', promptOwner: 'silas-driver', hadOpenTurn: true },
+  });
+  /** One turn as the board records it: streaming, then idle. */
+  const turn = (h: Harness, agentId: string): void => {
+    h.ledger.setAgentState(agentId, 'streaming');
+    h.ledger.setAgentState(agentId, 'idle');
+  };
+
+  it('superseded with the outliving session recorded, its stop alert resolved — nothing resumed, re-armed, woken or replayed', async () => {
+    const h = new Harness();
+    h.ledger.registerAgent({ id: 'agent-silas-old', role: 'silas' });
+    const wait = await establishProviderWait(h.sensor, silasWall('agent-silas-old'));
+    const stop = h.notifications.postIncident({ kind: 'supervision.provider-wall.agent-silas-old.quota_wall', routing: 'action-required',
+      severity: 'error', title: 'Agent agent-silas-old stopped: quota wall', agentId: 'agent-silas-old', dedupe: 'unacked' });
+    h.ledger.setProviderWaitIncident(wait!.id, stop.id);
+    h.ledger.setAgentState('agent-silas-old', 'disposed');
+    // A later session of the slot whose turn ended in a provider error
+    // (idle, then error) has not outlived it: the wait stays and is read.
+    h.ledger.registerAgent({ id: 'agent-silas-new', role: 'silas' });
+    turn(h, 'agent-silas-new');
+    h.ledger.setAgentState('agent-silas-new', 'error', 'fixture provider wall');
+    await h.sensor.tick();
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('waiting');
+    expect(h.probe.calls).toHaveLength(1);
+    // Its next turn completes without an error: the slot runs again.
+    turn(h, 'agent-silas-new');
+    await h.sensor.tick();
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('superseded');
+    const settled = h.ledger.listEvents({ limit: 100 }).find((event) => event.kind === 'provider.wait-status' &&
+      (event.payload as Record<string, unknown>)['id'] === wait!.id);
+    expect(settled?.payload).toEqual({ id: wait!.id, from: 'waiting', to: 'superseded', why: 'outlived', outlived_by: 'agent-silas-new' });
+    // The stop is freed and its alert resolved by the wait's own lifecycle.
+    expect(h.ledger.openProviderWaitForAgent('agent-silas-old')).toBeNull();
+    expect(h.ledger.getNotification(stop.id)?.resolvedAt).not.toBeNull();
+    // Nothing resumed, re-armed, woken or replayed, and no further read.
+    expect(h.probe.calls).toHaveLength(1);
+    expect(h.reArms).toEqual([]);
+    expect(h.wakes).toEqual([]);
+    expect(h.ledger.listPendingProviderRecoveries()).toEqual([]);
+    expect(h.ledger.listEvents({ limit: 100 }).some((event) => event.kind === 'provider.restored')).toBe(false);
+  });
+
+  it('never by a session that predates the waiter, a turn before the wait opened, another role, or while the waiter is not disposed', async () => {
+    const h = new Harness();
+    h.makeJob('job-1');
+    h.ledger.registerAgent({ id: 'agent-silas-early', role: 'silas' }); // predates the waiter
+    h.ledger.registerAgent({ id: 'agent-silas-old', role: 'silas' }); // the waiter
+    h.ledger.registerAgent({ id: 'agent-silas-pre', role: 'silas' }); // later, but its turn predates the wait
+    turn(h, 'agent-silas-pre');
+    const wait = await establishProviderWait(h.sensor, silasWall('agent-silas-old'));
+    h.ledger.registerAgent({ id: 'agent-minion-1', role: 'minion', jobId: 'job-1' }); // another role
+    turn(h, 'agent-silas-early');
+    turn(h, 'agent-minion-1');
+    h.ledger.setAgentState('agent-silas-old', 'error', 'fixture provider wall');
+    h.ledger.registerAgent({ id: 'agent-silas-new', role: 'silas' });
+    turn(h, 'agent-silas-new');
+    // A later healthy session exists, but the waiter is not disposed.
+    await h.sensor.tick();
+    expect(h.ledger.getProviderWait(wait!.id)?.status).toBe('waiting');
+    // Disposed: the wait settles, and only the later session of the slot
+    // whose turn came after the wait counts — every other session above
+    // was registered before it, so any of them counting would be named.
+    h.ledger.setAgentState('agent-silas-old', 'disposed');
+    await h.sensor.tick();
+    const settled = h.ledger.listEvents({ limit: 100 }).find((event) => event.kind === 'provider.wait-status' &&
+      (event.payload as Record<string, unknown>)['id'] === wait!.id);
+    expect(settled?.payload).toMatchObject({ to: 'superseded', why: 'outlived', outlived_by: 'agent-silas-new' });
+  });
 });

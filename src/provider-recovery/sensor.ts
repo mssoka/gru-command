@@ -293,6 +293,15 @@ const WINDOW_MS = 3_600_000;
 const WAITER_GONE_WHY = 'waiter-gone';
 const WAITER_GONE_DURING_CHECK_WHY = 'waiter-gone-during-check';
 
+/** Recorded reasons for settling a slot wait that a later healthy session of
+ * the same slot has outlived (#610), by the disposition caller as above. */
+const OUTLIVED_WHY = 'outlived';
+const OUTLIVED_DURING_CHECK_WHY = 'outlived-during-check';
+
+/** A waiter's disposition: probe it, settle it one of the recorded ways, or
+ * hold it; `outlivedBy` names the later session of its slot that outlived it. */
+type WaiterDisposition = 'eligible' | 'cancel' | 'retire' | 'supersede' | 'hold' | { readonly outlivedBy: string };
+
 export class ProviderRecoverySensor {
   readonly enabled: boolean;
   private readonly cfg: ProviderRecoveryConfig;
@@ -478,6 +487,8 @@ export class ProviderRecoverySensor {
         this.ledger.setProviderWaitStatus(wait.id, 'cancelled', { why: WAITER_GONE_WHY });
       } else if (disposition === 'supersede') {
         this.ledger.setProviderWaitStatus(wait.id, 'superseded', { why: 'replaced' });
+      } else if (typeof disposition === 'object') {
+        this.settleOutlived(wait, disposition.outlivedBy, OUTLIVED_WHY);
       }
       // 'hold': kept, but not probed — ambiguous state never retires the
       // provider blocker and never spends a check on an unactionable wait.
@@ -559,8 +570,10 @@ export class ProviderRecoverySensor {
    * Active review gates, stale incidents and suspensions also HOLD. The
    * disposed carve-out never pre-empts an otherwise eligible wait: a
    * normal wall stop establishes its wait before disposing its own minion,
-   * so that continuation is still probed and recovered. */
-  private validateWaiter(wait: ProviderWaitRecord): 'eligible' | 'cancel' | 'retire' | 'supersede' | 'hold' {
+   * so that continuation is still probed and recovered. A slot wait is
+   * eligible while its slot is hosted, until a later healthy session of the
+   * same slot outlives its disposed waiter (#610). */
+  private validateWaiter(wait: ProviderWaitRecord): WaiterDisposition {
     if (wait.waiterKind === 'job-minion') {
       const job = wait.jobId !== null ? this.ledger.getJob(wait.jobId) : null;
       if (job === null || isJobTerminal(job.status)) return 'cancel';
@@ -645,7 +658,41 @@ export class ProviderRecoverySensor {
       // expected post-establishment status churn.
       return 'eligible';
     }
-    return this.silasHosted() ? 'eligible' : 'cancel';
+    if (!this.silasHosted()) return 'cancel';
+    // #610: a slot wait whose stopped session is disposed, and which a later
+    // session of the same slot outlived by completing a turn without an
+    // error after the wait opened, owns nothing any more — the slot already
+    // runs again. It settles as superseded, independent of any usage read
+    // (one that cannot prove recovery never strands the slot's stop again),
+    // and nothing is resumed, re-armed or replayed.
+    const outlivedBy = this.outlivedBy(wait);
+    return outlivedBy === null ? 'eligible' : { outlivedBy };
+  }
+
+  /** The later session that outlived a slot wait, or null — also when the
+   * ledger cannot say (logged; the wait keeps waiting). */
+  private outlivedBy(wait: ProviderWaitRecord): string | null {
+    try {
+      return this.ledger.providerWaitOutlivedBy(wait);
+    } catch (error) {
+      this.log('error', 'provider wait outlived check unreadable — wait kept', { wait_id: wait.id, error: String(error) });
+      return null;
+    }
+  }
+
+  /** Settle a slot wait a later healthy session outlived (#610): superseded
+   * with the reason and that session recorded on the wait's
+   * `provider.wait-status` event. No resume, no re-arm, no wake, no replay;
+   * the terminal transition resolves the wait's own machine-owned stop alert
+   * and frees the stop for a disposition. */
+  private settleOutlived(wait: ProviderWaitRecord, outlivedBy: string, why: string): void {
+    this.ledger.setProviderWaitStatus(wait.id, 'superseded', { why, outlived_by: outlivedBy });
+    this.log('info', 'provider wait settled — a later healthy session of its slot outlived it', {
+      wait_id: wait.id,
+      slot: wait.slotId,
+      agent_id: wait.agentId,
+      outlived_by: outlivedBy,
+    });
   }
 
   private hasActiveReviewRound(jobId: string | null): boolean {
@@ -805,7 +852,17 @@ export class ProviderRecoverySensor {
       nowIso,
       {
         kind: 'provider.probe-result',
-        payload: { route: routeKey, result: 'probe-failed', reason: outcome.reason, retry_in_ms: backoff },
+        payload: {
+          route: routeKey,
+          result: 'probe-failed',
+          reason: outcome.reason,
+          retry_in_ms: backoff,
+          // A read that failed closed on an unsupported body names what it
+          // saw (#610): the failed check and the key names, never a value.
+          ...(outcome.diagnostic !== undefined
+            ? { diagnostic: { mismatch: outcome.diagnostic.mismatch, body_shape: outcome.diagnostic.bodyShape } }
+            : {}),
+        },
       },
     );
     if (outcome.reason.includes('credential rotated')) {
@@ -853,6 +910,8 @@ export class ProviderRecoverySensor {
         this.ledger.setProviderWaitStatus(wait.id, 'cancelled', { why: WAITER_GONE_DURING_CHECK_WHY });
       } else if (disposition === 'supersede') {
         this.ledger.setProviderWaitStatus(wait.id, 'superseded', { why: 'replaced-during-check' });
+      } else if (typeof disposition === 'object') {
+        this.settleOutlived(wait, disposition.outlivedBy, OUTLIVED_DURING_CHECK_WHY);
       }
     }
     return eligible;

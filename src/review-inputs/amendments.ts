@@ -244,7 +244,8 @@ export type CorrectionRefusalCode =
   | 'correction_invalid'
   | 'correction_unsupported_lane'
   | 'pipeline_correction_too_late'
-  | 'pipeline_correction_conflict';
+  | 'pipeline_correction_conflict'
+  | 'pipeline_supersession_conflict';
 
 /** A refused dispatch correction: named, and nothing was written. */
 export class CorrectionRefusedError extends Error {

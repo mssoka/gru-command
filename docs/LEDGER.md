@@ -327,7 +327,9 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `briefing.review-refused` | a readiness refusal at an enforced stage, recorded BEFORE any job row: `repo_path`, `title`, `briefing_sha_256`, `job_id`, `tier` (the review's tier; for `missing`, the chain's newest enforced review), `reason` (`missing` \| `pending` \| `changes-needed`) |
 | `briefing.review-pushback` | Gru's recorded override of a non-READY review: `review_id`, `briefing_sha_256`, `generation`, `reason`, `by`. Idempotent by reason; it admits the exact sha at an enforced stage and never changes the review's findings |
 | `briefing.review-dispatched` | the provenance a dispatched lane carries: `job_id`, `review_id`, `briefing_sha_256`, `round`, `generation`, `verdict` (`READY` \| `CHANGES-NEEDED` \| `PUSHED-BACK`), `tier`, and `pushback_reason` when pushed back |
+| `briefing.review-lens-closed` | a delivered Nefario lens job closed delivered → done because its review round ended (#612, docs/BRIEFING-REVIEW.md), in one transaction with the status change: `review_id`, `chain_key`, `round`, `lens`, `ended` (`decided` \| `pushed-back` \| `superseded`), `evidence_seq` and `evidence_kind` (the decisive verdict, the push-back or the newer review's first armed record), `result_seq` (the lens's own accepted result, null when it never submitted), `reason`, and `obligation_id` (a report debt still open that the close settled as superseded, else null) |
 | `pipeline.correction-attached` | a pipeline entry took its one dispatch correction (#640, docs/PIPELINE.md): `entry_id`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never the body |
+| `pipeline.correction-superseded` | an operator replaced a held, unadmitted entry's correction, once (docs/PIPELINE.md, "Guarded replacement on a held entry"): `entry_id`, `predecessor_version`, `correction_version`, `hold_witness`, `body_sha256`, `body_bytes`, `supersedes`, `approval_by`, `approval_reference`, `by`; never either body |
 | `job.obligation-raised` | a report debt held for its commissioning job became Gru's before its due time (#642): `id` (the obligation), `reason` (that job ended or no longer exists), `due_at`, `was_due_at`; next action, plan revision and claim are unchanged. A held debt's `job.obligation-recorded` carries the future `due_at` |
 | `ledger.migration-started` / `ledger.migration-completed` | an update that migrates an existing ledger ([Copy before a migration](#copy-before-a-migration)), written by the migration runner inside the migrations' own transactions. Started, with the first migration the update commits: `copy` (the copy taken before it, null when the copy is off), `from_version`, `to_version`. Completed, with its last: `copy` (what the build that ran before the update opens), `previous_copy` (the previous update's), `from_version`, `to_version`, `start_copy` (the completing start's own copy), `kept`, `to_remove` (retention's plan, carried out right after the commit) |
 
@@ -619,7 +621,11 @@ findings were routed to, or `dismissed`/`superseded` with a reason) and moves
 the job delivered → done; only the commissioner or Gru may settle. The
 deterministic pass retires it as `superseded` when the ledger proves the
 target PR merged or its head moved past the reviewed sha. A Nefario lens's
-debt is settled by its accepted result.
+debt is settled by its accepted result, and the pass closes a delivered lens
+job (delivered → done, `briefing.review-lens-closed`) once its review round has
+ended (#612). A lens that never answered closes only with a decided round,
+which settles its debt as superseded; after a push-back or a later review it
+keeps its debt and card.
 
 The obligation's `dueAt` says when the debt becomes Gru's:
 
@@ -1058,7 +1064,8 @@ Migration 41 (`pipeline-correction`) adds the nullable
 `pipeline_entries.correction`: the one dispatch correction an entry carries to
 its admission (#640), as JSON `{ body, supersedes, approval: { by, reference },
 attached_at }`. It is set once, only while the entry is `waiting` or `ready`,
-and the accepted briefing is never edited. A row written before the migration
+and the accepted briefing is never edited (migration 44 below adds the one
+guarded replacement of a held entry's correction). A row written before the migration
 reads null; a damaged value fails the read by name. See
 [PIPELINE.md](./PIPELINE.md#correction).
 
@@ -1373,6 +1380,37 @@ table is additive: no existing table changes.
 **Rolling back.** A build without migration 43 refuses this ledger when it opens
 it (`ledger schema version 43 is applied but unknown to this build`), so it does
 not start. As with migration 42 above, the build that migrates takes the
+[copy before a migration](#copy-before-a-migration) first; [go
+back](#going-back-to-the-previous-build) with it (everything recorded since the
+copy is lost), or fix forward.
+
+## A held pipeline correction can be replaced once (migration 44)
+
+Migration 44 (`pipeline-held-correction-supersession`) is additive. It adds two
+nullable columns to `pipeline_entries` and two tables
+([PIPELINE.md](./PIPELINE.md#guarded-replacement-on-a-held-entry)):
+
+- `hold_witness`: a random identity for the entry's current hold, written by
+  every hold (at enqueue or later) and cleared by a hold release or a cancel.
+  The migration gives every entry already held a witness. A replacement must
+  name it, so a hold released and set again in between makes the request stale.
+- `protected_claim_token`: the admission claim's capability for a superseded
+  entry. The pipeline writes it with the claim and clears it when the claim is
+  released; it is never read back through any route or event.
+- `pipeline_correction_supersessions`, one row per entry at most: the original
+  correction and its version and attaching actor, the complete replacement and
+  its version, the hold witness, the operator and the time. The entry's
+  `correction` column holds the replacement, which is the one its dispatch
+  carries.
+- `pipeline_protected_admissions`, one row per superseded entry that created its
+  job: the job, the claim token, the correction version, repository path,
+  briefing hash and the id of the job's first amendment, written in the job's
+  creating transaction. Boot and live recovery adopt a superseded entry's job
+  only when this proof matches the live claim.
+
+**Rolling back.** A build without migration 44 refuses this ledger when it opens
+it (`ledger schema version 44 is applied but unknown to this build`), so it does
+not start. The build that migrates takes the
 [copy before a migration](#copy-before-a-migration) first; [go
 back](#going-back-to-the-previous-build) with it (everything recorded since the
 copy is lost), or fix forward.

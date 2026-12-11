@@ -25,6 +25,7 @@
  *   lifecycle; `failed`/`cancelled` are terminal history.
  */
 
+import { createHash } from 'node:crypto';
 import { amendmentBodySha256, type DispatchCorrection, type JobAmendmentApproval } from '../review-inputs/amendments.js';
 import { isJobTerminal, type JobStatus } from './states.js';
 
@@ -62,12 +63,20 @@ export interface PipelineClaim {
   readonly since: string;
 }
 
-/** A dispatch correction attached to a held or waiting entry (#640): set
- * once, handed to the dispatch that admits it. The briefing stays the exact
- * accepted (and reviewed) text. */
+/** A dispatch correction attached to a held or waiting entry (#640). A
+ * guarded held replacement may change the effective version once; the
+ * briefing stays the exact accepted (and reviewed) text. */
 export interface PipelineCorrection extends DispatchCorrection {
   readonly supersedes: readonly string[];
   readonly attachedAt: string;
+}
+
+/** A private canonical version in the one permitted replacement lineage. */
+export interface PipelineCorrectionVersion {
+  readonly version: string;
+  readonly predecessorVersion: string | null;
+  readonly correction: PipelineCorrection;
+  readonly by: string | null;
 }
 
 /** What a list projection says about an attached correction: never its body. */
@@ -92,11 +101,15 @@ export interface PipelineEntryRecord {
   readonly enqueueSeq: number;
   readonly state: PipelineState;
   readonly holdReason: string | null;
+  /** Durable identity of this exact hold incarnation, or null when unheld. */
+  readonly holdWitness: string | null;
   readonly prerequisites: readonly PipelinePrerequisite[];
   /** Exclusive resource/scope names; entries sharing one serialize. */
   readonly exclusiveScopes: readonly string[];
   /** The correction that travels with this entry's dispatch (#640), or null. */
   readonly correction: PipelineCorrection | null;
+  /** Canonical body, ordered anchors and approval identity; not a body hash. */
+  readonly correctionVersion: string | null;
   /** Idempotency identity of the accepted request (defaults to the id). */
   readonly requestId: string;
   /** sha256 of the canonical accepted payload; a changed replay conflicts. */
@@ -272,6 +285,16 @@ export function summarizePipelineCorrection(correction: PipelineCorrection): Pip
     bodyBytes: Buffer.byteLength(correction.body, 'utf8'),
     approval: correction.approval,
   };
+}
+
+/** Stable identity for the canonical approved content, independent of the
+ * storage timestamp. Ordered anchors and both approval fields are bound. */
+export function pipelineCorrectionVersion(correction: DispatchCorrection): string {
+  const canonical = JSON.stringify([
+    'pipeline-correction-v1', correction.body, [...(correction.supersedes ?? [])],
+    correction.approval.by, correction.approval.reference,
+  ]);
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
 /** Whether two corrections are the same request (an identical replay): body,

@@ -281,8 +281,18 @@ class BoundMetadataReader implements MetadataReaderPort {
       }
       case 'exhausted':
         return { kind: 'still-limited', status: 429, retryAfterMs: outcome.retryAfterMs, detail: outcome.detail };
-      case 'owner-controlled':
-        return { kind: 'probe-failed', reason: `owner-controlled (${outcome.reason}) — hold preserved`, retryAfterMs: null };
+      case 'owner-controlled': {
+        const reason = `owner-controlled (${outcome.reason}) — hold preserved`;
+        if (outcome.diagnostic === undefined) return { kind: 'probe-failed', reason, retryAfterMs: null };
+        // A body of no supported contract (#610): say what was seen — the
+        // failed check and the body's key names, never a value.
+        this.log?.('warn', 'usage read failed closed: the response body fits no supported contract (key names only)', {
+          provider: this.provider,
+          mismatch: outcome.diagnostic.mismatch,
+          body_shape: outcome.diagnostic.bodyShape,
+        });
+        return { kind: 'probe-failed', reason, retryAfterMs: null, diagnostic: outcome.diagnostic };
+      }
       case 'read-failed':
       default:
         return { kind: 'probe-failed', reason: outcome.reason, retryAfterMs: outcome.retryAfterMs ?? null };

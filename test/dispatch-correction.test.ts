@@ -5,9 +5,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BriefingReviewService } from '../src/briefing-review/service.js';
+import { lensJobId, type BriefingReviewLens } from '../src/briefing-review/types.js';
 import { DEFAULT_SILAS_CONFIG, loadConfig } from '../src/config.js';
 import { findBusyLanes } from '../src/dispatch/branch-idle.js';
-import { PipelineService, type PipelineDispatchPort } from '../src/dispatch/pipeline.js';
+import { PipelineService, type PipelineBriefingReviewGatePort, type PipelineDispatchPort } from '../src/dispatch/pipeline.js';
 import { createDispatchServer, type DispatchServer } from '../src/dispatch/server.js';
 import { DispatchService, renderMinionBriefing } from '../src/dispatch/service.js';
 import { computeSilasDigest } from '../src/dispatch/silas-driver.js';
@@ -15,6 +17,8 @@ import { renderFreshRevisionNote, renderRevisionContinuation } from '../src/disp
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
+import { pipelineCorrectionVersion, type PipelineEntryRecord } from '../src/ledger/pipeline.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { amendmentRequestSha256, amendmentSupersessions, pendingMaterialAmendments } from '../src/review-inputs/amendments.js';
 import type { AgentHandle } from '../src/runtime/types.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
@@ -132,11 +136,17 @@ function amend(h: Harness, jobId: string, body: string): void {
 
 function pipelineOn(
   h: Harness,
-  options: { readonly dispatch?: PipelineDispatchPort; readonly available?: () => number; readonly retryBackoffMs?: number } = {},
+  options: {
+    readonly dispatch?: PipelineDispatchPort;
+    readonly available?: () => number;
+    readonly retryBackoffMs?: number;
+    readonly briefingReview?: PipelineBriefingReviewGatePort;
+  } = {},
 ): PipelineService {
   const pipeline = new PipelineService({
     ledger: h.ledger,
     dispatch: options.dispatch ?? h.dispatch,
+    ...(options.briefingReview === undefined ? {} : { briefingReview: options.briefingReview }),
     ...(options.retryBackoffMs === undefined ? {} : { retryBackoffMs: options.retryBackoffMs }),
     capacity: () => {
       const available = options.available?.() ?? 4;
@@ -148,7 +158,7 @@ function pipelineOn(
   return pipeline;
 }
 
-async function serve(h: Harness, pipeline: PipelineService) {
+async function serve(h: Harness, pipeline: PipelineService, briefingReview?: BriefingReviewService) {
   writeFileSync(join(h.dir, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
   const hook = createDispatchServer({
     config: loadConfig({ GRU_COMMAND_HOME: h.dir }, h.dir),
@@ -156,6 +166,7 @@ async function serve(h: Harness, pipeline: PipelineService) {
     wave: {} as never,
     ledger: h.ledger,
     pipeline,
+    ...(briefingReview === undefined ? {} : { briefingReview }),
     pendingProducerBlockers: () => [],
   });
   const server = createServer((req, res) => {
@@ -511,5 +522,444 @@ describe('a dispatch carries its correction (#640)', () => {
     expect(h.ledger.listJobAmendments('pipe-crash')).toMatchObject([{ version: 1, body: CORRECTION.body }]);
     expect(h.ledger.dispatchCarriedAmendmentIds('pipe-crash').size).toBe(1);
     expect(h.ledger.workRevisionState('pipe-crash')).toEqual({ required: 1, delivered: 1 });
+  });
+});
+
+const OPERATIVE_REQUIREMENT = 'answer an empty list, never a 404';
+const OBSOLETE_MARKER = 'obsolete-a-only-kiwi-marker';
+const HELD_A = {
+  body: `Acceptance 1 covers empty history: ${OPERATIVE_REQUIREMENT}. ${OBSOLETE_MARKER}`,
+  supersedes: ['original:Acceptance 1'],
+  approval: { by: 'review-owner', reference: 'approval A' },
+};
+const HELD_B = {
+  body: `Acceptance 1 covers empty history: ${OPERATIVE_REQUIREMENT}. Also page at fifty.`,
+  supersedes: ['original:Goal'],
+  approval: { by: 'gru', reference: 'approval B — consolidated' },
+};
+
+/** Arm the real enforced gate before fixture setup; its lens jobs are not the
+ * pipeline's worker. Results are submitted independently after release. */
+async function armEnforcedReview(h: Harness) {
+  const repo = makeFixtureRepo('refunds-reviewed');
+  cleanup.repos.push(repo);
+  const notifications = new NotificationCenter({ ledger: h.ledger, bus: h.bus });
+  const review = new BriefingReviewService({
+    config: { enabled: true, stage: 3 },
+    ledger: h.ledger,
+    notifications,
+    dispatch: async (input) => {
+      h.ledger.addJob({
+        id: input.jobId, repo: basename(repo.path), title: input.title,
+        briefing: input.briefing, deliverable: input.deliverable,
+      });
+      return { settled: Promise.resolve() };
+    },
+    apiBase: () => 'http://127.0.0.1:4100',
+    headSha: () => repo.head(),
+  });
+  const armed = (await review.commission({
+    repoPath: repo.path, title: 'Refunds', briefing: BRIEFING, tier: 'medium',
+    justification: 'The fixture changes the refunds endpoint.',
+  })).body;
+  const ready = () => {
+    for (const lens of armed.lenses) {
+      review.submitResult({
+        repoPath: repo.path, briefingSha256: armed.briefingSha256,
+        jobId: lensJobId(armed.reviewId, lens as BriefingReviewLens),
+        lens, verdict: 'READY', findings: [],
+      });
+    }
+  };
+  return { repo, review, armed, ready };
+}
+
+function attachAndSupersede(pipeline: PipelineService, repoPath: string, id: string): PipelineEntryRecord {
+  pipeline.enqueue({ id, repoPath, title: 'Refunds', briefing: BRIEFING, holdReason: 'review pending', by: 'hold-owner' });
+  const a = pipeline.attachCorrection(id, HELD_A, { by: 'attacher' });
+  return pipeline.supersedeCorrection({
+    id, expectedCorrectionVersion: a.correctionVersion!, expectedHoldWitness: a.holdWitness!,
+    correction: HELD_B, by: 'operator',
+  });
+}
+
+function assertDeliveredB(h: Harness, id: string): void {
+  expect(h.ledger.getJobWithBriefing(id)).toMatchObject({ id, briefing: BRIEFING });
+  expect(h.ledger.listJobAmendments(id)).toMatchObject([
+    { version: 1, effect: 'material', body: HELD_B.body, supersedes: HELD_B.supersedes, approval: HELD_B.approval },
+  ]);
+  expect(h.ledger.listJobAmendments(id)).toHaveLength(1);
+  expect(h.ledger.dispatchCarriedAmendmentIds(id).size).toBe(1);
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain(firstPromptBlock(h, id, 1));
+  expect(h.prompts[0]).toContain(OPERATIVE_REQUIREMENT);
+  expect(h.prompts[0]).toContain(HELD_B.body);
+  expect(h.prompts[0]).not.toContain(OBSOLETE_MARKER);
+  expect(payloadOf(h, id, 'job.delivered')).toMatchObject({ source: 'dispatch', work_revision: 1 });
+  expect(h.ledger.workRevisionState(id)).toEqual({ required: 1, delivered: 1 });
+}
+
+describe('authenticated held correction supersession and protected admission', () => {
+  it('only the consolidated correction reaches the first prompt through the enforced briefing gate', async () => {
+    const h = boot();
+    const { repo, review, armed, ready } = await armEnforcedReview(h);
+    const pipeline = pipelineOn(h, { briefingReview: review });
+    pipeline.enqueue({
+      id: 'held-http', requestId: 'request-held', repoPath: repo.path, title: 'Refunds', briefing: BRIEFING,
+      holdReason: 'review pending', by: 'hold-owner',
+    });
+    const a = pipeline.attachCorrection('held-http', HELD_A, { by: 'attacher' });
+    await pipeline.whenIdle();
+    const api = await serve(h, pipeline, review);
+    const scheduled = vi.spyOn(pipeline, 'schedule');
+    const before = h.ledger.getPipelineEntry('held-http')!;
+    const forbidden = ['briefing.review-verdict', 'briefing.review-pushback', 'pipeline.held',
+      'pipeline.hold-cleared', 'pipeline.claimed', 'pipeline.admitted', 'job.created'];
+    const forbiddenBefore = h.ledger.listEventsAfter(0, { kinds: forbidden });
+    const existingJobs = h.ledger.listJobs();
+    const detail = await api('GET', '/api/pipeline/entries/held-http');
+    expect(detail.status).toBe(200);
+    const witnesses = detail.body['entry'] as PipelineEntryRecord;
+    expect(witnesses).toMatchObject({ correctionVersion: pipelineCorrectionVersion(HELD_A), holdWitness: a.holdWitness });
+    const request = {
+      expected_correction_version: witnesses.correctionVersion, expected_hold_witness: witnesses.holdWitness,
+      correction: HELD_B, by: 'operator',
+    };
+    const endpoint = '/api/pipeline/entries/held-http/correction/supersede';
+    expect((await api('GET', '/api/pipeline/entries/held-http', undefined, null)).status).toBe(401);
+    expect((await api('POST', endpoint, request, null)).status).toBe(401);
+    expect(await api('POST', endpoint, { ...request, by: '' })).toMatchObject({ status: 400, body: { error: 'correction_invalid' } });
+    expect(await api('POST', endpoint, { ...request, correction: { ...HELD_B, approval: null } }))
+      .toMatchObject({ status: 400, body: { error: 'correction_invalid' } });
+    expect(await api('POST', endpoint, { ...request, correction: { ...HELD_B, supersedes: ['original:missing'] } }))
+      .toMatchObject({ status: 400, body: { error: 'correction_invalid' } });
+    // State and both witnesses are checked before the replacement's content.
+    expect(await api('POST', endpoint, {
+      ...request, expected_hold_witness: 'stale-witness', correction: { ...HELD_B, supersedes: ['original:missing'] },
+    })).toMatchObject({ status: 409, body: { error: 'pipeline_supersession_conflict' } });
+    for (const stale of [
+      pipelineCorrectionVersion({ ...HELD_A, approval: { ...HELD_A.approval, reference: 'different approval' } }),
+      pipelineCorrectionVersion({ ...HELD_A, supersedes: ['original:Goal'] }),
+    ]) {
+      expect(await api('POST', endpoint, { ...request, expected_correction_version: stale }))
+        .toMatchObject({ status: 409, body: { error: 'pipeline_supersession_conflict' } });
+    }
+    expect(h.ledger.getPipelineEntry('held-http')).toEqual(before);
+    expect(h.ledger.pipelineCorrectionHistory('held-http')).toEqual([]);
+    const accepted = await api('POST', endpoint, request);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toMatchObject({
+      id: 'held-http', requestId: 'request-held', briefing: BRIEFING, briefingHash: before.briefingHash,
+      holdReason: before.holdReason, holdWitness: before.holdWitness, correction: HELD_B,
+      correctionVersion: pipelineCorrectionVersion(HELD_B), claim: null, jobId: null,
+    });
+    const acceptedEntry = h.ledger.getPipelineEntry('held-http');
+    const acceptedEvents = h.ledger.listEventsAfter(0);
+    expect(await api('POST', endpoint, request)).toMatchObject({ status: 409, body: { error: 'pipeline_supersession_conflict' } });
+    expect(await api('POST', endpoint, { ...request, expected_correction_version: pipelineCorrectionVersion(HELD_B), correction: HELD_A }))
+      .toMatchObject({ status: 409, body: { error: 'pipeline_supersession_conflict' } });
+    expect(await api('POST', '/api/pipeline/entries/held-http/correction', HELD_A))
+      .toMatchObject({ status: 409, body: { error: 'pipeline_correction_conflict' } });
+    expect(h.ledger.getPipelineEntry('held-http')).toEqual(acceptedEntry);
+    expect(h.ledger.listEventsAfter(0)).toEqual(acceptedEvents);
+    const readback = await api('GET', '/api/pipeline/entries/held-http');
+    expect(readback.body['correction_history']).toMatchObject([
+      { version: pipelineCorrectionVersion(HELD_A), predecessorVersion: null, correction: HELD_A, by: 'attacher' },
+      { version: pipelineCorrectionVersion(HELD_B), predecessorVersion: pipelineCorrectionVersion(HELD_A), correction: HELD_B, by: 'operator' },
+    ]);
+    const list = await api('GET', '/api/pipeline');
+    expect(list.body['entries']).toMatchObject([{ id: 'held-http', correction: {
+      bodySha256: sha256(HELD_B.body), bodyBytes: Buffer.byteLength(HELD_B.body), approval: HELD_B.approval,
+    } }]);
+    expect(JSON.stringify(list.body)).not.toContain(HELD_A.body);
+    expect(JSON.stringify(list.body)).not.toContain(HELD_B.body);
+    expect(h.ledger.listEventsAfter(0, { kinds: forbidden })).toEqual(forbiddenBefore);
+    expect(h.ledger.listJobs()).toEqual(existingJobs);
+    expect(scheduled).not.toHaveBeenCalled();
+    expect(h.ledger.getJob('held-http')).toBeNull();
+    expect(h.worktrees.listWorktrees()).toEqual([]);
+    expect(h.prompts).toEqual([]);
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.enqueued'] }).find(
+      (event) => (event.payload as Record<string, unknown>)['entry_id'] === 'held-http',
+    )!.payload).toMatchObject({ by: 'hold-owner', hold: true });
+    scheduled.mockRestore();
+
+    // Separate ordinary release: the unchanged review still holds admission.
+    expect((await api('POST', '/api/pipeline/entries/held-http/clear-hold', { reason: 'test release', by: 'hold-owner' })).status).toBe(200);
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('held-http')).toMatchObject({ state: 'waiting', claim: null, jobId: null });
+    expect(h.ledger.getPipelineEntry('held-http')!.deferReason).toContain('briefing_review_pending');
+    expect(h.ledger.getJob('held-http')).toBeNull();
+    expect(h.prompts).toEqual([]);
+    ready(); // independent review result, not a side effect of supersession
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('held-http', 'job.delivered')).not.toBeNull());
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('held-http')).toMatchObject({ state: 'admitted', jobId: 'held-http', briefing: BRIEFING });
+    expect(h.ledger.latestJobEvent('held-http', 'briefing.review-dispatched')!.payload).toMatchObject({
+      job_id: 'held-http', review_id: armed.reviewId, briefing_sha_256: armed.briefingSha256,
+      round: armed.round, generation: armed.generation, tier: armed.tier, verdict: 'READY',
+    });
+    assertDeliveredB(h, 'held-http');
+  });
+
+  it('blocks a competing direct dispatch at the protected creation boundary during a live claim', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    let interleaved = 0;
+    const pipeline = pipelineOn(h, {
+      briefingReview: review,
+      dispatch: {
+        async dispatch(input) {
+          interleaved += 1;
+          expect(h.ledger.getPipelineEntry(input.jobId)).toMatchObject({ state: 'admitting', claim: { holder: 'silas-pipeline' } });
+          expect(input.pipelineAdmission?.token).toEqual(expect.any(String));
+          for (const correction of [undefined, HELD_A, HELD_B]) {
+            const attempt = await api('POST', '/api/dispatch', {
+              job_id: input.jobId, repo_path: repo.path, title: 'Refunds', briefing: BRIEFING,
+              ...(correction === undefined ? {} : { correction }),
+              // Even a guessed internal-looking field is not an HTTP capability.
+              pipelineAdmission: { token: input.pipelineAdmission!.token },
+            });
+            expect(attempt.status).toBeGreaterThanOrEqual(400);
+            expect(h.ledger.getJob(input.jobId)).toBeNull();
+            expect(h.prompts).toEqual([]);
+          }
+          // Even the genuine capability cannot authorize the wrong correction
+          // or a different full repository path with the same basename.
+          await expect(h.dispatch.dispatch({ ...input, correction: HELD_A })).rejects.toThrow(/protected pipeline claim/u);
+          await expect(h.dispatch.dispatch({ ...input, repoPath: join(h.dir, 'elsewhere', basename(repo.path)) }))
+            .rejects.toThrow(/protected pipeline claim/u);
+          expect(h.ledger.getJob(input.jobId)).toBeNull();
+          return h.dispatch.dispatch(input);
+        },
+      },
+    });
+    attachAndSupersede(pipeline, repo.path, 'protected-race');
+    await pipeline.whenIdle();
+    const api = await serve(h, pipeline, review);
+    pipeline.clearHold('protected-race', 'test release', { by: 'hold-owner' });
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('protected-race', 'job.delivered')).not.toBeNull());
+    await pipeline.whenIdle();
+    expect(interleaved).toBe(1);
+    expect(h.ledger.getPipelineEntry('protected-race')).toMatchObject({ state: 'admitted', jobId: 'protected-race' });
+    assertDeliveredB(h, 'protected-race');
+  });
+
+  it('retains B across a gate deferral and failed pre-job admission retry', async () => {
+    const h = boot();
+    const { repo, review, armed, ready } = await armEnforcedReview(h);
+    const offers: unknown[] = [];
+    const pipeline = pipelineOn(h, {
+      briefingReview: review, retryBackoffMs: 60_000,
+      dispatch: { async dispatch(input) {
+        offers.push(input.correction);
+        if (offers.length === 1) throw new Error('fixture failure before job creation');
+        return h.dispatch.dispatch(input);
+      } },
+    });
+    const effective = attachAndSupersede(pipeline, repo.path, 'protected-retry');
+    pipeline.clearHold('protected-retry', 'test release');
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('protected-retry')!.deferReason).toContain('briefing_review_pending');
+    expect(offers).toEqual([]);
+    expect(h.ledger.getJob('protected-retry')).toBeNull();
+    ready();
+    await pipeline.whenIdle();
+    expect(h.ledger.getPipelineEntry('protected-retry')).toMatchObject({ state: 'waiting', failureCount: 1, correction: effective.correction });
+    expect(h.ledger.getJob('protected-retry')).toBeNull();
+    pipeline.schedule();
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('protected-retry', 'job.delivered')).not.toBeNull());
+    await pipeline.whenIdle();
+    expect(offers).toEqual([HELD_B, HELD_B]);
+    expect(h.ledger.latestJobEvent('protected-retry', 'briefing.review-dispatched')!.payload)
+      .toMatchObject({ review_id: armed.reviewId, briefing_sha_256: armed.briefingSha256, verdict: 'READY' });
+    assertDeliveredB(h, 'protected-retry');
+  });
+
+  it('adopts only the proven B job after restart, without sending another prompt', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    const dying = pipelineOn(h, { briefingReview: review, dispatch: {
+      async dispatch(input) {
+        await (await h.dispatch.dispatch(input)).settled;
+        return new Promise<never>(() => {});
+      },
+    } });
+    attachAndSupersede(dying, repo.path, 'protected-crash');
+    dying.clearHold('protected-crash', 'test release');
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('protected-crash', 'job.delivered')).not.toBeNull());
+    dying.dispose();
+    expect(h.ledger.getPipelineEntry('protected-crash')!.state).toBe('admitting');
+    const reopened = new LedgerDb(h.dir);
+    cleanup.dbs.push(reopened);
+    const ledger = new LedgerApi(reopened.handle, { bus: h.bus });
+    const restarted = new PipelineService({
+      ledger, briefingReview: review,
+      dispatch: { dispatch: async () => { throw new Error('an adopted job must never be dispatched again'); } },
+      capacity: () => ({ capacity: 4, occupied: 0, queued: 0, available: 4 }),
+    });
+    cleanup.pipelines.push(restarted);
+    expect(restarted.reconcileAtBoot()).toMatchObject({ examined: 1, adopted: 1, requeued: 0 });
+    await restarted.whenIdle();
+    expect(ledger.getPipelineEntry('protected-crash')).toMatchObject({ state: 'admitted', jobId: 'protected-crash' });
+    assertDeliveredB(h, 'protected-crash');
+  });
+
+  it('preserves interrupted-startup recovery for a proven B job with no worker', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    vi.spyOn(h.worktrees, 'createJobWorktree').mockRejectedValueOnce(new Error('fixture worktree unavailable'));
+    const pipeline = pipelineOn(h, { briefingReview: review });
+    attachAndSupersede(pipeline, repo.path, 'protected-no-worker');
+    pipeline.clearHold('protected-no-worker', 'test release');
+    await vi.waitFor(() => expect(h.ledger.getPipelineEntry('protected-no-worker')!.state).toBe('admitted'));
+    await pipeline.whenIdle();
+    expect(h.ledger.getJobWithBriefing('protected-no-worker')).toMatchObject({
+      status: 'blocked', briefing: BRIEFING, repo: basename(repo.path),
+    });
+    expect(h.ledger.jobHasWorkerStart('protected-no-worker')).toBe(false);
+    expect(h.ledger.listJobAmendments('protected-no-worker')).toMatchObject([
+      { version: 1, body: HELD_B.body, supersedes: HELD_B.supersedes, approval: HELD_B.approval },
+    ]);
+    expect(h.ledger.dispatchCarriedAmendmentIds('protected-no-worker').size).toBe(1);
+    expect(h.prompts).toEqual([]);
+    expect(h.ledger.latestJobEvent('protected-no-worker', 'job.delivered')).toBeNull();
+  });
+
+  it('refuses adoption without the protected proof and never repairs an already-sent prompt', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    const dying = pipelineOn(h, { briefingReview: review, dispatch: {
+      async dispatch(input) {
+        await (await h.dispatch.dispatch(input)).settled;
+        return new Promise<never>(() => {});
+      },
+    } });
+    attachAndSupersede(dying, repo.path, 'unproven-crash');
+    dying.clearHold('unproven-crash', 'test release');
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('unproven-crash', 'job.delivered')).not.toBeNull());
+    dying.dispose();
+    // Simulate missing provenance after corruption: matching repo/briefing and
+    // an actual B amendment are still not proof of protected admission.
+    h.db.handle.prepare('DELETE FROM pipeline_protected_admissions WHERE entry_id = ?').run('unproven-crash');
+    expect(() => h.ledger.markPipelineAdmitted({ id: 'unproven-crash', jobId: 'unproven-crash' })).toThrow(/lacks the protected claim/u);
+    const restarted = pipelineOn(h, { briefingReview: review, retryBackoffMs: 60_000,
+      dispatch: { dispatch: async () => { throw new Error('unproven job must not be re-dispatched'); } } });
+    expect(restarted.reconcileAtBoot()).toMatchObject({ examined: 1, adopted: 0 });
+    await restarted.whenIdle();
+    expect(h.ledger.getPipelineEntry('unproven-crash')).toMatchObject({ state: 'admitting', jobId: null });
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.admitted'] })).toEqual([]);
+    assertDeliveredB(h, 'unproven-crash');
+  });
+
+  it('releases at boot a protected claim that never created its job, then admits B under a fresh claim', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    let reached = 0;
+    const dying = pipelineOn(h, { briefingReview: review, dispatch: {
+      // The process dies after the claim and before any job row commits.
+      dispatch: async () => { reached += 1; return new Promise<never>(() => {}); },
+    } });
+    attachAndSupersede(dying, repo.path, 'protected-no-job');
+    dying.clearHold('protected-no-job', 'test release');
+    await vi.waitFor(() => expect(reached).toBe(1));
+    dying.dispose();
+    expect(h.ledger.getPipelineEntry('protected-no-job')).toMatchObject({ state: 'admitting', claim: { holder: 'silas-pipeline' }, jobId: null });
+    expect(h.ledger.getJob('protected-no-job')).toBeNull();
+    const claimToken = (): unknown => (h.db.handle.prepare(
+      'SELECT protected_claim_token FROM pipeline_entries WHERE id = ?',
+    ).get('protected-no-job') as { protected_claim_token: unknown }).protected_claim_token;
+    const staleToken = claimToken();
+    expect(staleToken).toEqual(expect.any(String));
+    const fresh: string[] = [];
+    const restarted = pipelineOn(h, { briefingReview: review, dispatch: {
+      async dispatch(input) {
+        fresh.push(input.pipelineAdmission!.token);
+        // The dead process's capability ended with its claim.
+        await expect(h.dispatch.dispatch({ ...input, pipelineAdmission: { token: String(staleToken) } }))
+          .rejects.toThrow(/protected pipeline claim/u);
+        expect(h.ledger.getJob(input.jobId)).toBeNull();
+        return h.dispatch.dispatch(input);
+      },
+    } });
+    expect(restarted.reconcileAtBoot()).toMatchObject({ examined: 1, adopted: 0, requeued: 1 });
+    await vi.waitFor(() => expect(h.ledger.latestJobEvent('protected-no-job', 'job.delivered')).not.toBeNull());
+    await restarted.whenIdle();
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.reconciled'] }).map((event) => event.payload)).toMatchObject([
+      { entry_id: 'protected-no-job', reason: 'admission recovery: no committed job for the claim' },
+    ]);
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.claimed'] })).toHaveLength(2);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(staleToken);
+    expect(claimToken()).toBe(fresh[0]);
+    expect(h.db.handle.prepare('SELECT claim_token FROM pipeline_protected_admissions WHERE entry_id = ?').get('protected-no-job'))
+      .toEqual({ claim_token: fresh[0] });
+    expect(h.ledger.getPipelineEntry('protected-no-job')).toMatchObject({ state: 'admitted', jobId: 'protected-no-job', failureCount: 0 });
+    assertDeliveredB(h, 'protected-no-job');
+  });
+
+  it('keeps the claim when a live dispatch fails after an unproven same-id job committed, and never dispatches again', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    let dispatched = 0;
+    const pipeline = pipelineOn(h, { briefingReview: review, retryBackoffMs: 60_000, dispatch: {
+      async dispatch(input) {
+        dispatched += 1;
+        await (await h.dispatch.dispatch(input)).settled;
+        // Damaged provenance: the committed job no longer proves its protected admission.
+        h.db.handle.prepare('DELETE FROM pipeline_protected_admissions WHERE entry_id = ?').run(input.jobId);
+        throw new Error('fixture failure after the job committed');
+      },
+    } });
+    attachAndSupersede(pipeline, repo.path, 'unproven-live');
+    pipeline.clearHold('unproven-live', 'test release');
+    await vi.waitFor(() => expect(dispatched).toBe(1));
+    await pipeline.whenIdle();
+    const kept = { state: 'admitting', claim: { holder: 'silas-pipeline' }, jobId: null, failureCount: 0 };
+    expect(h.ledger.getPipelineEntry('unproven-live')).toMatchObject(kept);
+    // A later pass meets the same claim as live recovery debt: still no adoption and no second dispatch.
+    pipeline.schedule();
+    await pipeline.whenIdle();
+    expect(dispatched).toBe(1);
+    expect(h.ledger.getPipelineEntry('unproven-live')).toMatchObject(kept);
+    expect(h.ledger.listEventsAfter(0, {
+      kinds: ['pipeline.admitted', 'pipeline.requeued', 'pipeline.failed', 'pipeline.reconciled'],
+    })).toEqual([]);
+    expect(h.ledger.listEventsAfter(0, { kinds: ['pipeline.claimed'] })).toHaveLength(1);
+    assertDeliveredB(h, 'unproven-live');
+  });
+
+  it('preserves the ordinary direct-dispatch and adoption exception for entries never superseded', async () => {
+    const h = boot();
+    const { repo, review, ready } = await armEnforcedReview(h);
+    ready();
+    const pipeline = pipelineOn(h, { briefingReview: review, dispatch: {
+      async dispatch(input) {
+        const direct = await api('POST', '/api/dispatch', {
+          job_id: input.jobId, repo_path: repo.path, title: 'Refunds', briefing: BRIEFING,
+        });
+        expect(direct.status).toBe(202);
+        await vi.waitFor(() => expect(h.ledger.latestJobEvent(input.jobId, 'job.delivered')).not.toBeNull());
+        throw new Error('pipeline lost the documented direct-dispatch race');
+      },
+    } });
+    pipeline.enqueue({ id: 'ordinary-race', repoPath: repo.path, title: 'Refunds', briefing: BRIEFING, holdReason: 'held' });
+    pipeline.attachCorrection('ordinary-race', HELD_A);
+    await pipeline.whenIdle();
+    const api = await serve(h, pipeline, review);
+    pipeline.clearHold('ordinary-race', 'test release');
+    await vi.waitFor(() => expect(h.ledger.getPipelineEntry('ordinary-race')!.state).toBe('admitted'));
+    await pipeline.whenIdle();
+    expect(h.ledger.listJobAmendments('ordinary-race')).toEqual([]);
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain(BRIEFING);
+    expect(h.prompts[0]).not.toContain(HELD_A.body);
+    expect(payloadOf(h, 'ordinary-race', 'job.delivered')['work_revision']).toBe(0);
   });
 });
