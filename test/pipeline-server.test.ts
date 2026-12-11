@@ -332,7 +332,8 @@ describe('pipeline HTTP surface', () => {
     });
     // The documented readback shape: the stored record plus the live view.
     const read = await api(h, 'GET', '/api/pipeline/entries/doc-a');
-    expect(Object.keys(read.body).sort()).toEqual(['entry', 'live_reason', 'live_state']);
+    expect(Object.keys(read.body).sort()).toEqual(['correction_history', 'entry', 'live_reason', 'live_state']);
+    expect(read.body.correction_history).toEqual([]);
     expect(read.body.live_reason).toBe('owner hold: doc hold');
     // `by` is recorded on the event of the call that carried it, enqueue and the three mutations.
     const byOf = (kind: string): unknown => (h.ledger.latestEventOfKind(kind)?.payload as Record<string, unknown> | undefined)?.by;

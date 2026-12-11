@@ -127,9 +127,9 @@ describe('the job_verify_scopes table (migration 43)', () => {
    * without the migration, so every case below fails there). */
   const PREVIOUS = at === -1 ? MIGRATIONS : MIGRATIONS.slice(0, at);
 
-  it('is migration 43, the last one, one row per job, scope and revision with the command last', () => {
+  it('is migration 43, one row per job, scope and revision with the command last', () => {
     expect(MIGRATIONS[at]).toMatchObject({ id: 43, name: 'job-verify-scopes' });
-    expect(at).toBe(MIGRATIONS.length - 1);
+    expect(at).toBe(42);
     const { db } = openLedger();
     const columns = db.handle.prepare('PRAGMA table_info(job_verify_scopes)').all() as { name: string; pk: number }[];
     expect(columns.map((column) => column.name)).toEqual(['job_id', 'scope', 'revision', 'declared_at', 'command_sha256', 'command_bytes', 'lint', 'command']);
