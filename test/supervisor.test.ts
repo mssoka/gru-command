@@ -958,6 +958,10 @@ describe('supervisor — watchdog + restart ladder', () => {
     const center = new NotificationCenter({ ledger: api, bus });
     const registry = new FakeRegistry();
     let nowMs = 2_000_000;
+    // Fake timers: the watchdog tick, rung backoffs and the waits below run on
+    // one deterministic clock, so a stalled CI worker cannot let a wait expire
+    // before the rung chain it waits for (a wall-clock sleep raced it).
+    vi.useFakeTimers();
     // Spawn always fails: the crash loop is instant.
     registry.spawnImpl = async () => {
       throw new Error('spawn exploded');
@@ -977,60 +981,62 @@ describe('supervisor — watchdog + restart ladder', () => {
       now: () => nowMs,
     });
     supervisor.start();
+    try {
+      const handle = new FakeHandle('minion', 'minion-crashloop', null);
+      registry.adopt(handle);
+      hang(handle);
+      nowMs += 60; // silence trips rung 1; failures cascade via backoff
+      await vi.advanceTimersByTimeAsync(250); // 3 failed rungs + the 4th attempt trips the breaker
 
-    const handle = new FakeHandle('minion', 'minion-crashloop', null);
-    registry.adopt(handle);
-    hang(handle);
-    nowMs += 60; // silence trips rung 1; failures cascade via backoff
-    await sleep(250); // 3 failed rungs + the 4th attempt trips the breaker
+      const breakerEvents = api.listEvents({ limit: 50 }).filter((e) => e.kind === 'supervision.breaker');
+      expect(breakerEvents.length).toBe(1);
+      const escalations = api
+        .listNotifications({ limit: 50 })
+        .filter((n) => n.kind === 'supervision.breaker');
+      expect(escalations.length).toBe(1);
+      // Routine recovery belongs to the machine chain (owner release
+      // 2026-10-11): the breaker alert wakes Gru and never rings the owner.
+      expect(escalations[0]?.routing).toBe('action-required');
+      expect(escalations[0]?.agentId).toBe('minion-crashloop');
+      // Exactly 3 spawns attempted, then STOPPED.
+      expect(registry.spawnCalls.length).toBe(3);
+      const view = supervisor.viewFor('minion-crashloop') as AgentSupervisionView;
+      expect(view.state).toBe('stopped');
+      expect(view.breakerOpen).toBe(true);
+      expect(view.stopReason).toBe('crash loop');
 
-    const breakerEvents = api.listEvents({ limit: 50 }).filter((e) => e.kind === 'supervision.breaker');
-    expect(breakerEvents.length).toBe(1);
-    const escalations = api
-      .listNotifications({ limit: 50 })
-      .filter((n) => n.kind === 'supervision.breaker');
-    expect(escalations.length).toBe(1);
-    // Routine recovery belongs to the machine chain (owner release
-    // 2026-10-11): the breaker alert wakes Gru and never rings the owner.
-    expect(escalations[0]?.routing).toBe('action-required');
-    expect(escalations[0]?.agentId).toBe('minion-crashloop');
-    // Exactly 3 spawns attempted, then STOPPED.
-    expect(registry.spawnCalls.length).toBe(3);
-    const view = supervisor.viewFor('minion-crashloop') as AgentSupervisionView;
-    expect(view.state).toBe('stopped');
-    expect(view.breakerOpen).toBe(true);
-    expect(view.stopReason).toBe('crash loop');
-
-    // ---- Gru disposition re-arms: fresh window, resume succeeds -------
-    registry.spawnImpl = async (role) => new FakeHandle(role, 'minion-crashloop-resumed', null);
-    supervisor.onNotificationDisposed(escalations[0]!.id);
-    await sleep(50);
-    const rearmView = supervisor.viewFor('minion-crashloop-resumed') as AgentSupervisionView;
-    expect(rearmView.state).toBe('watching');
-    expect(rearmView.breakerOpen).toBe(false);
-    // A re-armed agent is running again — no stop reason lingers.
-    expect(rearmView.stopReason).toBeNull();
-    expect(rearmView.restarts).toBe(1); // ring cleared, one fresh rung
-    expect(registry.spawnCalls.length).toBe(4);
-    // The stopped record for the OLD agent id is gone (new session id) —
-    // the re-armed agent is the resumed one.
-    expect(supervisor.viewFor('minion-crashloop')).toBeNull();
-    // A SECOND trip after re-arm escalates a NEW notification (no silent flapping).
-    registry.spawnImpl = async () => {
-      throw new Error('spawn exploded again');
-    };
-    const resumed = registry.getHandle('minion-crashloop-resumed') as FakeHandle;
-    hang(resumed);
-    nowMs += 60;
-    await sleep(250);
-    const secondEscalations = api
-      .listNotifications({ limit: 50 })
-      .filter((n) => n.kind === 'supervision.breaker');
-    expect(secondEscalations.length).toBe(2);
-    expect(supervisor.viewFor('minion-crashloop-resumed')?.state).toBe('stopped');
-
-    supervisor.dispose();
-    db.close();
+      // ---- Gru disposition re-arms: fresh window, resume succeeds -------
+      registry.spawnImpl = async (role) => new FakeHandle(role, 'minion-crashloop-resumed', null);
+      supervisor.onNotificationDisposed(escalations[0]!.id);
+      await vi.advanceTimersByTimeAsync(50);
+      const rearmView = supervisor.viewFor('minion-crashloop-resumed') as AgentSupervisionView;
+      expect(rearmView.state).toBe('watching');
+      expect(rearmView.breakerOpen).toBe(false);
+      // A re-armed agent is running again — no stop reason lingers.
+      expect(rearmView.stopReason).toBeNull();
+      expect(rearmView.restarts).toBe(1); // ring cleared, one fresh rung
+      expect(registry.spawnCalls.length).toBe(4);
+      // The stopped record for the OLD agent id is gone (new session id) —
+      // the re-armed agent is the resumed one.
+      expect(supervisor.viewFor('minion-crashloop')).toBeNull();
+      // A SECOND trip after re-arm escalates a NEW notification (no silent flapping).
+      registry.spawnImpl = async () => {
+        throw new Error('spawn exploded again');
+      };
+      const resumed = registry.getHandle('minion-crashloop-resumed') as FakeHandle;
+      hang(resumed);
+      nowMs += 60;
+      await vi.advanceTimersByTimeAsync(250);
+      const secondEscalations = api
+        .listNotifications({ limit: 50 })
+        .filter((n) => n.kind === 'supervision.breaker');
+      expect(secondEscalations.length).toBe(2);
+      expect(supervisor.viewFor('minion-crashloop-resumed')?.state).toBe('stopped');
+    } finally {
+      supervisor.dispose();
+      db.close();
+      vi.useRealTimers();
+    }
   });
 
   it('a fatal error during open compaction still climbs the ladder (the wait is silence-only)', async () => {
