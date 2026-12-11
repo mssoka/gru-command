@@ -140,12 +140,26 @@ function positiveSafeInteger(value: unknown): number | null {
   return integer !== null && integer > 0 ? integer : null;
 }
 
-/** A generic blocker, a missing field, or a contradictory answer proves
- * neither conflict nor a clean interval. Literal booleans only. */
+/** Detailed statuses under which the legacy `merge_status` is not read for
+ * a clean merge: GitLab reports a conflict, or has not finished checking. */
+const NO_LEGACY_CLEAN_PROOF: ReadonlySet<string> = new Set(['conflict', 'checking', 'unchecked', 'preparing']);
+
+/** Git mergeability only, from exact literal conjunctions. A conflict is
+ * `detailed_merge_status: conflict` with `has_conflicts: true`. A clean
+ * merge is `has_conflicts: false` with `detailed_merge_status: mergeable`,
+ * or with `merge_status: can_be_merged` while GitLab reports neither a
+ * conflict nor an unfinished check: approval, CI and discussion rules
+ * (`not_approved`, `ci_must_pass`, ...) block the merge button, not the
+ * merge, so they do not hide a settled no-conflict answer. Anything else (a
+ * missing field, a check in progress, a contradictory answer) proves
+ * neither. This is not the owner gate's `mergeable`, which stays strict. */
 function conflictProof(response: Record<string, unknown>): GitLabMrObservedFacts['conflict_proof'] {
-  if (response['detailed_merge_status'] === 'conflict' && response['has_conflicts'] === true) return 'conflict';
-  if (response['detailed_merge_status'] === 'mergeable' && response['has_conflicts'] === false) return 'clean';
-  return 'unknown';
+  const detailed = response['detailed_merge_status'];
+  if (detailed === 'conflict' && response['has_conflicts'] === true) return 'conflict';
+  if (response['has_conflicts'] !== false) return 'unknown';
+  if (detailed === 'mergeable') return 'clean';
+  return response['merge_status'] === 'can_be_merged' && !(typeof detailed === 'string' && NO_LEGACY_CLEAN_PROOF.has(detailed))
+    ? 'clean' : 'unknown';
 }
 
 function describeError(error: unknown): string {

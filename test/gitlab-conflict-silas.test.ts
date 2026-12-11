@@ -463,7 +463,7 @@ describe('GitLab conflict evidence through the Silas seams', () => {
       expect(staleClean).toMatchObject({ status: 409, body: { error: 'conflict_offer_stale' } });
       expect(staleClean.body['detail']).toContain(`the newest GitLab read of ${MR_URL} proves the MR has no conflict`);
       await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
-      expect((await server.post(ask(h.head, 'stale-unsettled'))).body['detail']).toContain('does not prove a conflict');
+      expect((await server.post(ask(h.head, 'stale-unproved'))).body['detail']).toContain('proves neither a conflict nor a clean merge');
       await h.read({}, 503);
       expect((await server.post(ask(h.head, 'stale-failed'))).body['detail']).toContain(`the newest GitLab read of ${MR_URL} failed`);
       await h.read(); await h.read({ sha: 'b'.repeat(40), head_pipeline: { id: 77, sha: 'b'.repeat(40), status: 'running' } });
@@ -535,7 +535,7 @@ describe('GitLab conflict evidence through the Silas seams', () => {
 
   it('rechecks accepted GitLab identity and holds after writer clearance for both real writers', async () => {
     for (const writer of ['deterministic', 'modeled'] as const) {
-      for (const change of ['unchanged', 'unsettled', 'failed', 'clean', 'clean-then-unsettled', 'head', 'mr', 'hold'] as const) {
+      for (const change of ['unchanged', 'unproved', 'failed', 'clean', 'clean-behind-approval', 'clean-then-unproved', 'head', 'mr', 'hold'] as const) {
         const h = await fixture(); await h.read();
         const offered = (await h.digest()).conflictingPrs[0]!;
         let release!: () => void;
@@ -555,12 +555,17 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           expect(JSON.parse(request.payload)).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
             gitlab_conflict: { prUrl: MR_URL, episodeStartSeq: offered.gitlabEpisodeStartSeq } });
           expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
-          // GitLab rechecks an open MR after every push to its base: an
-          // unsettled or failed newest read is not contrary proof.
-          if (change === 'unsettled') await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
+          // GitLab rechecks an open MR after every push to its base: a failed
+          // newest read, or one that proves neither a conflict nor a clean
+          // merge, is not contrary proof.
+          if (change === 'unproved') await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
           if (change === 'failed') await h.read({}, 503);
-          if (change === 'clean' || change === 'clean-then-unsettled') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
-          if (change === 'clean-then-unsettled') { await h.read({ detailed_merge_status: 'checking', has_conflicts: false }); await h.read({}, 503); }
+          if (change === 'clean' || change === 'clean-then-unproved') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
+          // Approval rules block the merge button, not the merge: still clean.
+          if (change === 'clean-behind-approval') {
+            await h.read({ detailed_merge_status: 'not_approved', merge_status: 'can_be_merged', has_conflicts: false });
+          }
+          if (change === 'clean-then-unproved') { await h.read({ detailed_merge_status: 'checking', has_conflicts: false }); await h.read({}, 503); }
           if (change === 'head') await h.read({ sha: 'b'.repeat(40) });
           if (change === 'mr') {
             const mr8 = `https://${HOST}/${PROJECT}/-/merge_requests/8`;
@@ -571,7 +576,7 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           release();
           if (server === null) await h.ops.drain();
           else await vi.waitFor(() => expect(h.ledger.listJobAdmissions(JOB)).toEqual([]), { timeout: 10_000 });
-          if (change === 'unchanged' || change === 'unsettled' || change === 'failed') {
+          if (change === 'unchanged' || change === 'unproved' || change === 'failed') {
             expect(h.prompts, `${writer}/${change}`).toHaveLength(1);
             expect(sent(h)?.payload, `${writer}/${change}`).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
               conflict_pr_url: MR_URL, conflict_episode_start_seq: String(offered.gitlabEpisodeStartSeq) });
@@ -585,7 +590,7 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           }
           // The deterministic writer fails a refused request by name; the
           // modeled one defers it for reconciliation.
-          if (change === 'clean-then-unsettled' && writer === 'deterministic') {
+          if ((change === 'clean-then-unproved' || change === 'clean-behind-approval') && writer === 'deterministic') {
             expect(h.ledger.getDirective(request.requestId)?.failReason, `${writer}/${change}`)
               .toContain(`the newest decisive GitLab read of ${MR_URL} proves the MR has no conflict`);
           }
@@ -626,8 +631,9 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           expect(h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!.seq).toBeGreaterThan(previous.seq);
           expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
           h.ledger.clearDecision({ id: hold.id, by: 'silas', reason: 'fixture hold released' });
-          // An unsettled then failed newest read is not contrary proof: the
-          // continuation is admitted in the episode it was accepted for.
+          // A newest read that proves neither a conflict nor a clean merge,
+          // then a failed one, is not contrary proof: the continuation is
+          // admitted in the episode it was accepted for.
           await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
           await h.read({}, 503);
           progress.reconsider(); await progress.settled();

@@ -1142,9 +1142,13 @@ the judgment; the dispatch surface is the mechanical hand.
   no lane and wakes nobody either, but it can give Silas a
   `conflictingPrs` row. That row needs the newest read of the lane's
   registered MR to be a fresh proved conflict (`detailed_merge_status:
-  conflict` with `has_conflicts: true`; `mergeable` with `false` proves it
-  clean, anything else proves nothing) for an open, same-project MR whose
-  source branch is the lane's checked-out branch and whose origin matches.
+  conflict` with `has_conflicts: true`). A clean merge is git mergeability
+  only: `has_conflicts: false` with `detailed_merge_status: mergeable`, or
+  with `merge_status: can_be_merged` while GitLab reports neither a conflict
+  nor an unfinished check, so approval, CI and discussion rules
+  (`not_approved`, `ci_must_pass`, ...) do not hide it; anything else
+  proves nothing. The MR must be open and same-project, with a source
+  branch that is the lane's checked-out branch and an origin that matches.
   The row is anchored to the first proved conflict of that MR/head episode
   (a clean read of the head, or any matched read of another head, ends
   the episode) and is retired by a directive sent for that MR and episode.
@@ -1153,8 +1157,8 @@ the judgment; the dispatch surface is the mechanical hand.
   both re-prove the MR, episode and head before the intent. Before the
   prompt only contrary proof refuses (a clean read, another head, a closed
   MR, another MR): GitLab rechecks an open MR after every push to its base,
-  so an unsettled or failed newest read neither refuses the request nor
-  spends an attempt. Only a lane registered to a GitLab MR link takes this
+  so a failed newest read, or one that proves neither a conflict nor a
+  clean merge, neither refuses the request nor spends an attempt. Only a lane registered to a GitLab MR link takes this
   path; every other link keeps the GitHub cursor. The token never leaves
   the lane's own origin host: only a link that `isGitLabMrHost` accepts
   AND names the lane's origin remote is read (a lane with no resolvable

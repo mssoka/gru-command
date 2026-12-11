@@ -357,8 +357,9 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
     if (acceptedPayload.gitlab_conflict !== undefined && acceptedConflict === null) {
       throw new DirectivePromptRefusedError('the accepted GitLab conflict identity is malformed');
     }
-    // Only contrary proof refuses here: an unsettled or failed newest GitLab
-    // read is not one, so it never fails the request or spends an attempt.
+    // Only contrary proof refuses here: a failed newest GitLab read, or one
+    // that proves neither a conflict nor a clean merge, is not one, so it
+    // never fails the request or spends an attempt.
     const result = gitLabConflictIntent({ ledger: deps.ledger, worktrees: deps.worktrees, jobId: row.jobId,
       fingerprint: typeof acceptedPayload.blocker_fingerprint === 'string' ? acceptedPayload.blocker_fingerprint : undefined,
       conflictPrUrl: acceptedConflict?.prUrl, accepted: { requestId, binding: acceptedConflict } });

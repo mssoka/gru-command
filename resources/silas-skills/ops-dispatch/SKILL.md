@@ -398,7 +398,9 @@ The integration routes `fyi` and never wakes the chief:
   For a GitLab MR include `"conflict_pr_url":"<exact prUrl from the row>"`
   in that request; the service refuses a stale MR or head before creating an
   intent. A `409 conflict_offer_stale` names what moved (re-read the digest,
-  do not retry the same ask); a `400` names what to fix in the ask. The rule id is historical (`pr-conflict-rebase`); the remediation is
+  do not retry the same ask); a `400` names what to fix in the ask. A
+  `409 lane_fenced` means the lane is held or the failure cutoff is reached;
+  do not ask again until it clears, and escalate on the cutoff. The rule id is historical (`pr-conflict-rebase`); the remediation is
   branch integration, never history rewriting. The exact fingerprint is
   what retires the proved MR/head episode when your rung lands; a new dirty
   head re-arms it. For GitLab, a positively clean same-head read followed by

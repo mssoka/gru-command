@@ -130,6 +130,17 @@ describe('readGitLabMr', () => {
       [{ detailed_merge_status: 'conflict', has_conflicts: 'true' }, 'unknown'],
       [{ detailed_merge_status: 'mergeable', has_conflicts: false }, 'clean'],
       [{ detailed_merge_status: 'mergeable', has_conflicts: true }, 'unknown'],
+      // A settled no-conflict answer behind approval/CI rules is a clean merge.
+      [{ detailed_merge_status: 'not_approved', merge_status: 'can_be_merged', has_conflicts: false }, 'clean'],
+      [{ detailed_merge_status: 'ci_must_pass', merge_status: 'can_be_merged', has_conflicts: false }, 'clean'],
+      [{ merge_status: 'can_be_merged', has_conflicts: false }, 'clean'],
+      [{ detailed_merge_status: 'not_approved', has_conflicts: false }, 'unknown'],
+      [{ detailed_merge_status: 'not_approved', merge_status: 'can_be_merged', has_conflicts: true }, 'unknown'],
+      [{ detailed_merge_status: 'not_approved', merge_status: 'cannot_be_merged', has_conflicts: false }, 'unknown'],
+      [{ detailed_merge_status: 'not_approved', merge_status: 'can_be_merged' }, 'unknown'],
+      [{ detailed_merge_status: 'checking', merge_status: 'can_be_merged', has_conflicts: false }, 'unknown'],
+      [{ detailed_merge_status: 'unchecked', merge_status: 'can_be_merged', has_conflicts: false }, 'unknown'],
+      [{ detailed_merge_status: 'conflict', merge_status: 'can_be_merged', has_conflicts: false }, 'unknown'],
     ];
     for (const [fields, expected] of cases) {
       const { fetch } = double(() => json(mrBody({ ...fields, source_branch: 'gru/lane', source_project_id: 23, target_project_id: 23 })));
@@ -137,6 +148,10 @@ describe('readGitLabMr', () => {
       expect(result, JSON.stringify(fields)).toMatchObject({ ok: true, observed: {
         conflict_proof: expected, source_branch: 'gru/lane', source_project_id: 23, target_project_id: 23,
       } });
+      // The owner gate's mergeability is unchanged: approval/CI blockers stay not-clean.
+      if (fields['detailed_merge_status'] === 'not_approved' || fields['detailed_merge_status'] === 'ci_must_pass') {
+        expect(result, JSON.stringify(fields)).toMatchObject({ ok: true, observed: { mergeable: 'not-clean' } });
+      }
     }
     for (const id of [null, undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '23']) {
       const { fetch } = double(() => json(mrBody({ source_project_id: id, target_project_id: id })));

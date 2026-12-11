@@ -103,7 +103,7 @@ function laneMismatch(
 
 function proofProblem(proof: GitLabConflictEvidence['conflictProof']): string | null {
   if (proof === 'conflict') return null;
-  return proof === 'clean' ? 'proves the MR has no conflict' : 'does not prove a conflict (GitLab has not settled its merge status)';
+  return proof === 'clean' ? 'proves the MR has no conflict' : 'proves neither a conflict nor a clean merge';
 }
 
 /** The single evidence and lane-ownership predicate used by the digest and
@@ -114,8 +114,9 @@ function proofProblem(proof: GitLabConflictEvidence['conflictProof']): string | 
  * must be a fresh proved conflict. With `accepted` (an accepted request's
  * own pre-prompt re-check) only contrary proof withholds: GitLab rechecks an
  * open MR after every push to its base, so a failed read or an otherwise
- * matching same-head read whose merge status is not settled is skipped, and
- * the newest decisive read must still be a conflict on the accepted head.
+ * matching same-head read that proves neither a conflict nor a clean merge
+ * is skipped, and the newest decisive read must still be a conflict on the
+ * accepted head.
  * That read is not aged out: age is not contrary proof. */
 export function assessGitLabConflict(input: {
   readonly ledger: ConflictLedger;
@@ -150,8 +151,9 @@ export function assessGitLabConflict(input: {
   if (branch === null || branch.trim() === '') return withheld("the lane's implementing worktree has no branch");
   const mismatch = (evidence: GitLabConflictEvidence): string | null => laneMismatch(evidence, link, branch);
 
-  // Ledger reads decide first, so a lane without a current proved conflict
-  // spawns no git process.
+  // Ledger reads decide first (the evidence, the episode and its receipt),
+  // so a lane without an open, undirected proved conflict spawns no git
+  // process.
   let current: { readonly event: EventRecord; readonly evidence: GitLabConflictEvidence };
   if (accepted === undefined) {
     const newest = newestRead(ledger, jobId);
@@ -184,14 +186,6 @@ export function assessGitLabConflict(input: {
     current = { event, evidence };
   }
 
-  if (originMismatch(link, repoRemote(lane.path)) !== null) {
-    return withheld(`the implementing worktree's origin is not ${normalizedHost(link.host)}/${link.project}`);
-  }
-  const checkout = spawnSync('git', ['-C', lane.path, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
-  if (checkout.error !== undefined || checkout.status !== 0 || checkout.stdout.trim() !== branch) {
-    return withheld("the implementing worktree is not checked out on the lane's branch");
-  }
-
   // Anchor to the first proved conflict of this MR/head episode. Neither a
   // refresh, an unknown/failure, a closed MR, nor an aged-out cursor starts
   // a new episode; a positively clean read of this head or any matched read
@@ -209,6 +203,15 @@ export function assessGitLabConflict(input: {
     { key: 'conflict_episode_start_seq', value: String(first.seq) },
   ], first.seq)) {
     return withheld(`a conflict-integration directive was already sent for this conflict episode of ${canonical}`);
+  }
+
+  // Only now the lane's own Git: origin and checked-out branch.
+  if (originMismatch(link, repoRemote(lane.path)) !== null) {
+    return withheld(`the implementing worktree's origin is not ${normalizedHost(link.host)}/${link.project}`);
+  }
+  const checkout = spawnSync('git', ['-C', lane.path, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
+  if (checkout.error !== undefined || checkout.status !== 0 || checkout.stdout.trim() !== branch) {
+    return withheld("the implementing worktree is not checked out on the lane's branch");
   }
   return {
     row: {
