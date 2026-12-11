@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { JOB_TOKEN_ENV, type JobToken } from '../job-token.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { LogLevel } from '../logger.js';
 
@@ -56,6 +57,21 @@ export function laneProvenanceEnv(lane: LaneProvenance): Readonly<Record<string,
   return { [LANE_TOKEN_ENV]: lane.token, ...(lane.jobId !== null ? { [LANE_JOB_ENV]: lane.jobId } : {}) };
 }
 
+/** The variables a session spawned in a lane carries: the lane's provenance
+ * and, for a session in a job's own lane, its job token (#678). A job token
+ * rides only a lane of its own job; anything else is a GC bug and fails. */
+export function sessionLaneEnv(lane: LaneProvenance | undefined, jobToken: JobToken | undefined): Readonly<Record<string, string>> | undefined {
+  if (lane === undefined) {
+    if (jobToken !== undefined) throw new Error(`the job token of ${jobToken.jobId} was handed to a session outside any lane`);
+    return undefined;
+  }
+  if (jobToken === undefined) return laneProvenanceEnv(lane);
+  if (jobToken.jobId !== lane.jobId) {
+    throw new Error(`the job token of ${jobToken.jobId} was handed to a session in lane ${lane.laneId} of job ${String(lane.jobId)}`);
+  }
+  return { ...laneProvenanceEnv(lane), [JOB_TOKEN_ENV]: jobToken.reveal() };
+}
+
 /** The lane a session spawned at `cwd` belongs to: the lane not yet
  * swept whose registered path is exactly that cwd (GC spawns sessions at
  * their lane's registered path), or null. A live lane with no token (its
@@ -76,15 +92,15 @@ export function laneProvenanceFromLedger(
 }
 
 /** Whether an environment carries lane variables (GC itself inherited them
- * when it was started from inside a lane). */
+ * when it was started from inside a lane), a job token (#678) included. */
 export function carriesLaneEnv(env: NodeJS.ProcessEnv): boolean {
-  return env[LANE_TOKEN_ENV] !== undefined || env[LANE_JOB_ENV] !== undefined;
+  return env[LANE_TOKEN_ENV] !== undefined || env[LANE_JOB_ENV] !== undefined || env[JOB_TOKEN_ENV] !== undefined;
 }
 
 /** `env` without lane variables: a session carries only the lane GC
- * assigned it, never one GC inherited. */
+ * assigned it, never one GC inherited, and never a job token GC inherited. */
 export function withoutLaneEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { [LANE_TOKEN_ENV]: _token, [LANE_JOB_ENV]: _job, ...rest } = env;
+  const { [LANE_TOKEN_ENV]: _token, [LANE_JOB_ENV]: _job, [JOB_TOKEN_ENV]: _jobToken, ...rest } = env;
   return rest;
 }
 

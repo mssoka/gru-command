@@ -122,9 +122,15 @@ untracked file in the reviewer's tree is a contract violation. Read-only
 scope is a brief-level instruction, not an enforced tool restriction:
 confirm the reviewed head is unchanged and the reviewer's tree carries no
 modifications when you collect its findings.
-Authenticate local service calls with the `[auth]` token from the
-service's instance config (`Authorization: Bearer`) — never echo or copy
-it. An untracked one-shot launcher, an extension subagent, or a
+Authenticate these review calls with your job token, which GC puts in
+your environment as `GRU_JOB_TOKEN` (`Authorization: Bearer
+$GRU_JOB_TOKEN`) — never echo or copy it, and never read the `[auth]`
+token from the service's instance config. It covers your own job's
+reviews only: a review dispatch whose `"parent_job_id"` is your job, and
+the readback and disposition of the reviews your job commissioned. Any
+other job or route is refused `403` with a named `job_token_*` error;
+`401 job_token_invalid` means GC restarted, and your next turn carries
+the current token. An untracked one-shot launcher, an extension subagent, or a
 model-native child session is not a substitute; an inline self-review is
 not a substitute. If the dispatch cannot create a fresh tracked reviewer
 at all, stop and report that exact capability gap loudly.
