@@ -3,7 +3,7 @@ import type { AutopilotPull, PrLookupFailureReason } from './silas-autopilot.js'
 import { isGitLabMrHost, parseGitLabMrPath } from './review-path.js';
 import { normalizedHost } from './perkins-review/gitlab-mr-read.js';
 import { PROBE_TIMEOUT_MS } from './perkins-review/fresh-head.js';
-import { GITLAB_OVERVIEW_TIMEOUT_MS, GlabAccessError, readGlabApi } from '../repos/gitlab-overview.js';
+import { GITLAB_OVERVIEW_TIMEOUT_MS, GlabAccessError, GlabTimeoutError, readGlabApi } from '../repos/gitlab-overview.js';
 import { RepoProviderError } from '../repos/overview.js';
 
 /** A bounded read only. Nothing returned here contains provider error text. */
@@ -67,6 +67,8 @@ function validBranch(value: unknown): value is string {
  * fix rather than a generic auth failure; no glab or GitLab text crosses. */
 function failureReason(error: unknown): PrLookupFailureReason {
   if (error instanceof GlabAccessError) return error.access;
+  // A run killed at the runner's time bound is a slow host, not a bad answer.
+  if (error instanceof GlabTimeoutError) return 'timeout';
   if (!(error instanceof RepoProviderError)) return 'read-failed';
   switch (error.kind) {
     case 'auth': return 'auth';
@@ -83,7 +85,10 @@ type JsonRead =
 
 /** One read through the user's glab login (the repos overview's reader). The
  * runner bounds each run's time and bytes; the caller's deadline bounds the
- * whole lookup, pages included. */
+ * whole lookup, pages included. The deadline is checked only before each run
+ * starts, so a run that starts just before it can still use its whole runner
+ * bound: a lookup takes at most about the deadline plus one run's bound
+ * (30 s + 15 s), not exactly the deadline. */
 async function readJson(run: GhCommandRunner, repo: RepoRef, suffix: string, deadline: number, now: () => number): Promise<JsonRead> {
   if (now() >= deadline) return { kind: 'failed', reason: 'timeout' };
   try {
@@ -171,6 +176,8 @@ export async function readGitLabDeliveredPrs(
   const project = `${input.repo.owner}/${input.repo.repo}`;
   const run = deps.run ?? (productionRunner ??= glabDiscoveryRunner());
   const now = deps.now ?? Date.now;
+  // Checked before each glab run starts (see readJson), so one run started
+  // just inside it can carry the lookup to about 45 s.
   const deadline = now() + PROBE_TIMEOUT_MS;
   const projectRead = await readJson(run, input.repo, '', deadline, now);
   if (projectRead.kind === 'failed') return projectRead;

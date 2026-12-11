@@ -175,6 +175,16 @@ export class GlabAccessError extends RepoProviderError {
   }
 }
 
+/** A glab run the runner killed at its time bound. The overview still reads
+ * it as an `other` failure; a caller that acts per host (Silas's delivered-
+ * branch discovery) names it a timeout without reading the message. */
+export class GlabTimeoutError extends RepoProviderError {
+  constructor(message: string) {
+    super('other', message);
+    this.name = 'GlabTimeoutError';
+  }
+}
+
 /** One successful `glab api --include` read: the parsed JSON body and the
  * response headers by lowercased name. */
 export interface GlabApiResponse {
@@ -217,6 +227,7 @@ export async function readGlabApi(input: {
   }
   if (result.error !== undefined && result.error !== '') {
     const detail = cliText(result.error.replace(/\bgh api\b/gu, `${binary} api`)) ?? 'no detail';
+    if (result.timedOut === true) throw new GlabTimeoutError(`${label}: ${detail}`);
     if (GLAB_MISSING.test(result.error)) {
       throw new GlabAccessError(
         'glab-missing',

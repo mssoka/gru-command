@@ -556,6 +556,9 @@ export interface GhCommandResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly error?: string;
+  /** Set only when the runner killed the command at its time bound, so a
+   * caller can name a timeout without reading the error text. */
+  readonly timedOut?: true;
 }
 
 export type GhCommandRunner = (args: readonly string[]) => Promise<GhCommandResult>;
@@ -606,7 +609,7 @@ export function defaultGhRunner(binary = 'gh', limits: GhRunnerLimits = {}): GhC
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
         const output = captured();
-        finish({ status: -1, ...output, error: `gh api timed out after ${timeoutMs} ms${output.error === undefined ? '' : `; ${output.error}`}` });
+        finish({ status: -1, ...output, error: `gh api timed out after ${timeoutMs} ms${output.error === undefined ? '' : `; ${output.error}`}`, timedOut: true });
       }, timeoutMs);
       child.stdout.on('data', (chunk: Buffer) => {
         if (settled) return;

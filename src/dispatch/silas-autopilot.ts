@@ -91,6 +91,15 @@ export const PR_LOOKUP_FAILURE_REASONS = [
 ] as const;
 export type PrLookupFailureReason = (typeof PR_LOOKUP_FAILURE_REASONS)[number];
 
+/** Failures that speak for the whole origin host, not the one row: a rate
+ * limit, a timeout (a hung or slow host) and every reason glab cannot read
+ * for the host. After one, the pass asks that host nothing more, so it costs
+ * one failure per pass instead of one per row. A missing glab speaks for
+ * every GitLab host. */
+export const HOST_WIDE_LOOKUP_FAILURES: ReadonlySet<PrLookupFailureReason> = new Set<PrLookupFailureReason>([
+  'rate-limit', 'timeout', 'glab-missing', 'glab-not-logged-in', 'glab-login-rejected', 'glab-missing-scope',
+]);
+
 /** What the owner does about a glab reason; fixed text, never glab's own. */
 const GLAB_REMEDIES: Readonly<Partial<Record<PrLookupFailureReason, string>>> = {
   'glab-missing': 'install the GitLab CLI (glab) for the service user, then run `glab auth login --hostname <origin host>`',
@@ -109,10 +118,14 @@ export interface AutopilotOriginBinding {
 
 export type AutopilotPrLookup =
   | { readonly kind: 'found'; readonly pulls: readonly AutopilotPull[]; readonly origin?: AutopilotOriginBinding }
-  | { readonly kind: 'refused'; readonly reason: 'unresolved-origin' | 'unsupported-origin' | 'changed-origin' | 'rate-limited-origin' }
+  | { readonly kind: 'refused'; readonly reason: 'unresolved-origin' | 'unsupported-origin' | 'changed-origin' }
+  /** A host-wide failure earlier in this pass: the host was not asked. */
+  | { readonly kind: 'refused'; readonly reason: 'skipped-origin'; readonly skippedFor: PrLookupFailureReason }
   | { readonly kind: 'failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason;
-      /** Ephemeral host key, never included in logs or persisted health. */
-      readonly rateLimitKey?: string };
+      /** Set only for a host-wide reason: the ephemeral key of the host (or
+       * of every GitLab host) to skip for the rest of the pass. Never
+       * included in logs or persisted health. */
+      readonly skipKey?: string };
 
 /** A review request that recorded a deferral instead of arming a round. */
 export type ReviewTriggerOutcome = 'deferred';
@@ -130,8 +143,9 @@ export interface SilasAutopilotOps {
   readonly listOpenPrsForHead: (input: {
     readonly repoPath: string;
     readonly branch: string;
-    /** Hosts that explicitly throttled this pass; other hosts still run. */
-    readonly rateLimitedHosts?: ReadonlySet<string>;
+    /** Host keys that failed host-wide earlier in this pass, with the
+     * reason; other hosts still run. */
+    readonly skippedHosts?: ReadonlyMap<string, PrLookupFailureReason>;
   }) => Promise<AutopilotPrLookup>;
   /** The function `POST /api/dispatch/pr` calls. `hold` carries the row's
    * #218 coverage identity so the mutation boundary re-proves it after every
@@ -356,7 +370,7 @@ interface AutopilotCall {
 type Verdict =
   | { readonly kind: 'act'; readonly call: AutopilotCall }
   | { readonly kind: 'refuse'; readonly reason: string }
-  | { readonly kind: 'lookup-failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason; readonly rateLimitKey?: string };
+  | { readonly kind: 'lookup-failed'; readonly provider: 'github' | 'gitlab'; readonly reason: PrLookupFailureReason; readonly skipKey?: string };
 
 const refuse = (reason: string): Verdict => ({ kind: 'refuse', reason });
 const act = (action: string, wouldCall: Record<string, unknown>): Verdict => ({ kind: 'act', call: { action, wouldCall } });
@@ -841,7 +855,7 @@ async function planDeliveredPrRegister(
   row: DeliveredWithoutPrRow,
   ledger: AutopilotLedger,
   listOpenPrsForHead: SilasAutopilotOps['listOpenPrsForHead'],
-  rateLimitedHosts: ReadonlySet<string>,
+  skippedHosts: ReadonlyMap<string, PrLookupFailureReason>,
 ): Promise<Verdict> {
   const hold = deliveredPrRegisterHold(ledger, row.jobId);
   const eligible = reviewEligible(ledger, row.jobId);
@@ -860,15 +874,17 @@ async function planDeliveredPrRegister(
     return refuse('the delivered lane has no worktree path to resolve its remote from');
   }
   const lookup = await listOpenPrsForHead({ repoPath: row.lanePath, branch: row.branch,
-    ...(rateLimitedHosts.size === 0 ? {} : { rateLimitedHosts }) });
+    ...(skippedHosts.size === 0 ? {} : { skippedHosts }) });
   if (lookup.kind === 'refused') {
     if (lookup.reason === 'unresolved-origin') return refuse('the delivered lane has no resolvable origin — no provider was asked');
     if (lookup.reason === 'changed-origin') return refuse('the delivered lane origin changed during discovery');
-    if (lookup.reason === 'rate-limited-origin') return refuse('this origin provider rate limited the pass — its remaining reads wait');
+    if (lookup.reason === 'skipped-origin') {
+      return refuse(`this origin host already failed this pass (${lookup.skippedFor}) — its remaining reads wait for the next pass`);
+    }
     return refuse('the delivered lane origin has an unsupported provider — no provider was asked');
   }
   if (lookup.kind === 'failed') return { kind: 'lookup-failed', provider: lookup.provider, reason: lookup.reason,
-    ...(lookup.rateLimitKey === undefined ? {} : { rateLimitKey: lookup.rateLimitKey }) };
+    ...(lookup.skipKey === undefined ? {} : { skipKey: lookup.skipKey }) };
   const pulls = lookup.pulls;
   if (pulls.length === 0) return refuse('no open PR was found for the delivered branch');
   const [pull] = pulls;
@@ -1085,7 +1101,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   // decision or refusal, so count them separately for the existing row cap.
   const plannerFailures: Partial<Record<SilasAutopilotRuleId, number>> = {};
   const lookupFailures: AutopilotLookupFailure[] = [];
-  const rateLimitedHosts = new Set<string>();
+  const skippedHosts = new Map<string, PrLookupFailureReason>();
   for (const ruleId of SILAS_AUTOPILOT_RULE_IDS) {
     counts[ruleId] = {
       mode: autopilotRuleMode(input.config, ruleId),
@@ -1183,7 +1199,6 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
       return;
     }
     if (resolved.kind === 'lookup-failed') {
-      if (resolved.reason === 'rate-limit' && resolved.rateLimitKey !== undefined) rateLimitedHosts.add(resolved.rateLimitKey);
       rule.failures += 1;
       plannerFailures[ruleId] = (plannerFailures[ruleId] ?? 0) + 1;
       // Guard even an incorrectly implemented port: only this finite
@@ -1191,6 +1206,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
       const reasons: readonly string[] = PR_LOOKUP_FAILURE_REASONS;
       const provider = resolved.provider === 'github' || resolved.provider === 'gitlab' ? resolved.provider : 'unknown';
       const reason: PrLookupFailureReason = reasons.includes(resolved.reason) ? resolved.reason : 'read-failed';
+      if (resolved.skipKey !== undefined && HOST_WIDE_LOOKUP_FAILURES.has(reason)) skippedHosts.set(resolved.skipKey, reason);
       const failure: AutopilotLookupFailure = { rule: ruleId, job: jobId, provider, reason };
       lookupFailures.push(failure);
       // glab that cannot read at all fails every GitLab row the same way
@@ -1253,7 +1269,7 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
   const deliveredRows = rotation.order(digest.deliveredWithoutPr);
   for (const row of deliveredRows) {
     await plan('delivered-pr-register', row.jobId, () =>
-      planDeliveredPrRegister(row, input.ledger, input.ops.listOpenPrsForHead, rateLimitedHosts),
+      planDeliveredPrRegister(row, input.ledger, input.ops.listOpenPrsForHead, skippedHosts),
     );
   }
   const deliveredCounts = counts['delivered-pr-register']!;

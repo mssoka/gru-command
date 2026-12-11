@@ -178,7 +178,10 @@ without a named rule is not yours to invent:
   for transcript/lane search in step 1 below or escalation — never guess a
   URL, ask the wrong provider, or improvise a credential fallback. A glab
   that is missing or has no usable login for the host fails the pass with a
-  named `glab-*` reason, never silently.
+  named `glab-*` reason, never silently. A host-wide failure (a rate limit,
+  a timeout, or a `glab-*` reason; a missing glab covers every GitLab host)
+  costs one failure per pass: that host's other rows are not read and stay
+  for you or the next pass.
 - **`pr-review-trigger` — arm the review on a green delivered head.**
   Fires on a `prWithoutReview` row that carries NO `cleanAbort` and whose
   delivered head has a `github.ci-green` observation. After the eligibility
