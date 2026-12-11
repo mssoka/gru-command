@@ -260,6 +260,15 @@ describe('gru role definition', () => {
     expect(section).toContain("A briefing review's correction is not a change to the briefing (see On CHANGES-NEEDED)");
     expect(section).toContain("Do not cancel and re-enqueue to correct a briefing a review flagged: a cancelled entry keeps its id (a re-enqueue needs a fresh id and request id), and dependents' prerequisites are immutable");
     expect(section).toContain("If the review disagrees with the owner's intent, escalate it as `scope-design` and never release it");
+    // A held, unadmitted entry's correction is replaced once, through the guarded route, never re-attached.
+    expect(section).toContain(
+      'When a correction you already attached must be replaced while the entry is still held and unadmitted, supersede it once with ' +
+        '`POST /api/pipeline/entries/<id>/correction/supersede` ' +
+        '`{ "expected_correction_version", "expected_hold_witness", "correction": { "body", "supersedes", "approval": { "by", "reference" } }, "by": "gru" }`',
+    );
+    expect(section).toContain('copying `correctionVersion` and `holdWitness` from `GET /api/pipeline/entries/<id>`');
+    expect(section).toContain('never attach again');
+    expect(section).toContain('After a supersession a replayed attach of the old correction answers `409 pipeline_correction_conflict`');
     expect(section).toContain('**`/cancel` is only for an entry that is no longer owed.**');
     expect(section).toContain('A dependent of a cancelled entry stays waiting, so cancel or re-enqueue that dependent explicitly');
     expect(section).toContain('**Own holds only.** Clear only holds you placed yourself: the ones whose `hold_reason` names the release condition you recorded (`by: "gru"`), never an owner\'s hold');
@@ -298,6 +307,7 @@ describe('gru role definition', () => {
       'POST /api/pipeline/entries/<id>/clear-hold',
       'POST /api/pipeline/entries/<id>/cancel',
       'POST /api/pipeline/entries/<id>/correction',
+      'POST /api/pipeline/entries/<id>/correction/supersede',
     ]) {
       expect(endpoints, `docs/PIPELINE.md missing ${route}`).toContain(`| \`${route}\` |`);
     }
@@ -394,6 +404,9 @@ describe('gru role definition', () => {
       '`409 pipeline_correction_conflict`', '`409 pipeline_correction_too_late`', 'use `POST /api/dispatch/amendment`',
       '`400 correction_invalid`', '`404 not_found`',
       'For every entry, held or not, attach the correction first, then record the push-back, and clear the hold last',
+      // The guarded replacement checks state and witnesses before the content.
+      'the request\'s shape first, then the entry\'s state and both witnesses, and only then the replacement\'s content against the briefing',
+      'therefore answers `409 pipeline_supersession_conflict`, not `400`',
     ]) {
       expect(correctionRoute, `docs/PIPELINE.md correction section missing ${phrase}`).toContain(phrase);
     }

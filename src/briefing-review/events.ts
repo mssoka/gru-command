@@ -13,7 +13,7 @@ import {
 } from './types.js';
 
 /**
- * Nefario's durable facts: five ledger event kinds, their snake_case payloads
+ * Nefario's durable facts: six ledger event kinds, their snake_case payloads
  * and the readers over them. Payload keys are snake_case so the ledger's
  * payload-field guard applies; API bodies stay camelCase.
  *
@@ -27,6 +27,9 @@ export const BRIEFING_REVIEW_VERDICT = 'briefing.review-verdict';
 export const BRIEFING_REVIEW_REFUSED = 'briefing.review-refused';
 export const BRIEFING_REVIEW_PUSHBACK = 'briefing.review-pushback';
 export const BRIEFING_REVIEW_DISPATCHED = 'briefing.review-dispatched';
+/** A delivered lens job closed (delivered → done) because its review round
+ * ended (#612); the lane is then the ordinary lane release's. */
+export const BRIEFING_REVIEW_LENS_CLOSED = 'briefing.review-lens-closed';
 
 /** The action recorded when an accepted lens result settles its own job's
  * report debt, so a commission never leaves one action-required row per lens. */
@@ -314,6 +317,74 @@ export function caughtByRevision(input: {
     const latest = latestLensVerdict(previousVerdicts, lens);
     return sum + (latest === null ? 0 : blockingFindings(latest.findings));
   }, 0);
+}
+
+export type LensRoundEndReason = 'decided' | 'pushed-back' | 'superseded';
+
+/** Why one review's round is over for its lens jobs (#612). */
+export interface LensRoundEnd {
+  readonly review: ArmedReview;
+  readonly reason: LensRoundEndReason;
+  /** The record that ended it: the decisive verdict, the push-back, or the
+   * newer review's first armed record. */
+  readonly evidenceSeq: number;
+  readonly evidenceKind: string;
+  /** One sentence naming what ended it. */
+  readonly detail: string;
+}
+
+/** Whether one review's round is over, so its delivered lens jobs owe
+ * nothing more (#612): its newest generation holds a decisive verdict, Gru
+ * recorded a push-back on that generation, or another review of the same
+ * chain (a revised briefing) was first commissioned after that generation was
+ * armed. Null while the round is in progress, and for a review with no
+ * readable armed record. Every lens result, findings included, stays on the
+ * review's verdict events.
+ *
+ * Only `decided` is final. A tier raise re-opens a pushed-back review (the
+ * push-back names the older generation), and a chain is keyed by repository
+ * and title, so a "newer review" can be another heist under the same title;
+ * the caller treats those two as final only for a lens that already answered. */
+export function lensRoundEnd(ledger: BriefingReviewLedgerPort, reviewId: string): LensRoundEnd | null {
+  const review = latestArmed(ledger, reviewId);
+  if (review === null) return null;
+  const label = `review ${reviewId} (round ${String(review.round)})`;
+  const decisive = decisiveVerdict(reviewVerdicts(ledger, reviewId), review.generation);
+  if (decisive !== null) {
+    return {
+      review,
+      reason: 'decided',
+      evidenceSeq: decisive.seq,
+      evidenceKind: BRIEFING_REVIEW_VERDICT,
+      detail: `${label} decided ${decisive.aggregate ?? decisive.verdict}`,
+    };
+  }
+  const pushback = reviewPushbacks(ledger, reviewId).filter((record) => record.generation === review.generation).at(-1);
+  if (pushback !== undefined) {
+    return {
+      review,
+      reason: 'pushed-back',
+      evidenceSeq: pushback.seq,
+      evidenceKind: BRIEFING_REVIEW_PUSHBACK,
+      detail: `${label} was pushed back by ${pushback.by}`,
+    };
+  }
+  // Each other review's commission (its first armed record), oldest first. A
+  // review commissioned before this review's newest generation does not
+  // supersede it: a tier raise after a newer review re-opens this one.
+  const commissions = new Map<string, ArmedReview>();
+  for (const record of armedChain(ledger, review.chainKey)) {
+    if (!commissions.has(record.reviewId)) commissions.set(record.reviewId, record);
+  }
+  const successor = [...commissions.values()].find((record) => record.reviewId !== reviewId && record.seq > review.seq);
+  if (successor === undefined) return null;
+  return {
+    review,
+    reason: 'superseded',
+    evidenceSeq: successor.seq,
+    evidenceKind: BRIEFING_REVIEW_ARMED,
+    detail: `${label} was superseded by review ${successor.reviewId} (round ${String(successor.round)})`,
+  };
 }
 
 /** The trailing run of CHANGES-NEEDED rounds at the head of one chain. A

@@ -19,6 +19,7 @@ import { decisionRoute, validateThresholdConfig } from '../decisions/service.js'
 import type { Answer, DecisionRoute, RiskClass, ThresholdsConfig } from '../decisions/types.js';
 import { BOB_CONSOLIDATION_PROMPT } from '../dispatch/bob-scheduler.js';
 import { TERMINAL_JOB_STATUSES } from '../ledger/states.js';
+import { parseLensJobId } from '../briefing-review/types.js';
 
 // ------------------------------------------------------------------
 // Vocabulary
@@ -1127,10 +1128,17 @@ export function computeLedgerMeasures(
   // discarded `binned` lane leaves the flow. FINISHED throughput stays
   // merged/done only: a discard is a disposition, not a success, and must
   // never inflate the finished count or deflate cost-per-finished.
+  // A Nefario lens job reviews a briefing before its heist exists: it is
+  // no heist, so it is neither finished, nor a lead time, nor WIP (#612:
+  // lens jobs that sat delivered for weeks all close at once after the
+  // update, and must not read as a burst of finished heists).
   const terminal = new Set<string>(TERMINAL_JOB_STATUSES);
   const finished = new Set<string>(['merged', 'done']);
+  // The exact lens id shape, not the prefix: a heist may be named
+  // `briefing-review-…` and still counts.
+  const heist = (jobId: string): boolean => parseLensJobId(jobId) === null;
   const statusEvents = events
-    .filter((event) => event.kind === 'job.status' && event.jobId !== null)
+    .filter((event) => event.kind === 'job.status' && event.jobId !== null && heist(event.jobId))
     .sort((a, b) => a.ts.localeCompare(b.ts) || a.seq - b.seq)
     .map((event) => ({ ts: event.ts, jobId: event.jobId as string, to: toStatus(event.payload) }));
 
@@ -1155,7 +1163,7 @@ export function computeLedgerMeasures(
 
   const statusAtUntil = new Map<string, string>();
   for (const job of jobs) {
-    if (job.createdAt <= until) statusAtUntil.set(job.id, 'dispatched');
+    if (job.createdAt <= until && heist(job.id)) statusAtUntil.set(job.id, 'dispatched');
   }
   for (const event of statusEvents) {
     if (event.ts > until) continue;
