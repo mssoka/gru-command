@@ -3998,6 +3998,39 @@ describe('canceled-request closeout readback (#523)', () => {
 });
 
 describe('#680 M1 a lane under an open provider policy stop', () => {
+  it('a re-brief accepted before the stop fails by name at execution, before its lane\'s reviews are cleared or any spawn', async () => {
+    const repo = makeFixtureRepo('policy-stopped-rebrief');
+    cleanupRepos.push(repo);
+    let stopAt: string | null = null;
+    const h = await boot({
+      wrapLedger: (ledger) => {
+        const view = Object.create(ledger) as LedgerApi;
+        Object.defineProperty(view, 'claimDirectiveDispatch', {
+          value: (requestId: string) => {
+            if (requestId === stopAt) {
+              ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-rebrief', jobId: 'job-rebrief',
+                payload: { class: 'provider_policy_refusal', restarts: 0, slot: null } });
+            }
+            return ledger.claimDirectiveDispatch(requestId);
+          },
+        });
+        return view;
+      },
+    });
+    seedJob(h, 'job-rebrief');
+    await seedLane(h, repo, 'job-rebrief');
+    h.ledger.registerAgent({ id: 'minion-rebrief', role: 'minion', jobId: 'job-rebrief' });
+    const cleared = vi.spyOn(h.wave, 'clearLaneForWriter');
+    stopAt = 'req-policy-rebrief-accepted';
+    const accepted = await call(h.port, 'POST', '/api/silas/rebrief', { job_id: 'job-rebrief', note: 'start over', request_id: 'req-policy-rebrief-accepted' }, TOKEN);
+    expect(accepted.status, JSON.stringify(accepted.json)).toBe(202);
+    await waitFor(() => h.ledger.getDirective('req-policy-rebrief-accepted')?.state === 'failed', 'the accepted re-brief failing by name');
+    expect(h.ledger.latestJobEventByPayloadField('job-rebrief', 'silas.directive-failed', 'request_id', 'req-policy-rebrief-accepted')?.payload)
+      .toMatchObject({ reason: expect.stringContaining('the lane takes no re-brief') });
+    expect(cleared).not.toHaveBeenCalled();
+    expect(h.spawns).toEqual([]);
+  });
+
   it('refuses a new directive and re-brief with a named 409 before any request or spawn, and fails one accepted before the stop by name', async () => {
     const repo = makeFixtureRepo('policy-stopped-lane');
     cleanupRepos.push(repo);

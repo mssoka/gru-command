@@ -3729,8 +3729,8 @@ describe('supervisor — policy stops an earlier process left (#680 M2) and refu
       .toMatchObject({ ok: false, problem: expect.stringMatching(/its host is this process/) });
   });
 
-  it('at start a later process records the cessation of each runtime\'s policy stop it proves gone, and Gru\'s chat slot serves fresh user intent again', async () => {
-    const { provePolicyProducerExit } = await import('../src/runtime/review-host-exit.js');
+  it('start alone records the cessation of each runtime\'s policy stop it proves gone, and Gru\'s chat slot serves fresh user intent again', async () => {
+    const { policyProducerExitPass } = await import('../src/runtime/review-host-exit.js');
     for (const runtime of ['pi', 'claude-code'] as const) {
       const dir = tmpDir();
       const refusedId = await earlierProcessStop(dir, runtime);
@@ -3739,11 +3739,11 @@ describe('supervisor — policy stops an earlier process left (#680 M2) and refu
       const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => runtime });
       registry.spawnImpl = async (role) => new FakeHandle(role, `gru-fresh-${runtime}`, null);
       const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
-        config: supervisionConfig, policyProducerExit: (input) => provePolicyProducerExit(input, probes(null)) });
+        config: supervisionConfig, policyProducerExitPass: () => policyProducerExitPass(probes(null)) });
       try {
+        // Only start(): the automatic pass records the proof on its own.
         supervisor.start();
-        await supervisor.dischargePolicyStops();
-        expect(api.policyRefusalCessationConfirmed(refusedId), runtime).toBe(true);
+        await vi.waitFor(() => expect(api.policyRefusalCessationConfirmed(refusedId), runtime).toBe(true));
         expect(api.listEvents({ limit: 200 }).find((event) => event.kind === 'supervision.policy-cessation-confirmed')?.payload, runtime)
           .toMatchObject({ cessation: 'ceased', basis: 'host-exit', evidence: { runtimeId: runtime, host: 'dead' } });
         const wiring = supervisedGruSlotOptions(supervisor.declareSlot({ id: 'gru-main', role: 'gru', spawn: (options) => registry.spawn('gru', options) }));
@@ -3759,28 +3759,143 @@ describe('supervisor — policy stops an earlier process left (#680 M2) and refu
     }
   });
 
-  it('a Claude CLI that outlived the earlier process keeps the stop until a later check proves it gone', async () => {
-    const { provePolicyProducerExit } = await import('../src/runtime/review-host-exit.js');
+  it('a Claude CLI that outlived the earlier process keeps the stop; a slot refusal more than 30 s later re-checks and the next use passes', async () => {
+    const { policyProducerExitPass } = await import('../src/runtime/review-host-exit.js');
     const dir = tmpDir();
     const refusedId = await earlierProcessStop(dir, 'claude-code');
     const db = new LedgerDb(dir);
     const api = new LedgerApi(db.handle);
     const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => 'claude-code' });
     let liveSession: string | null = SESSION_ID;
+    let listings = 0;
+    let nowMs = 5_000_000;
+    const counted = () => {
+      const base = probes(liveSession);
+      return { ...base, processTable: async () => { listings += 1; return base.processTable(); } };
+    };
     const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
-      config: supervisionConfig, policyProducerExit: (input) => provePolicyProducerExit(input, probes(liveSession)) });
+      config: supervisionConfig, now: () => nowMs, policyProducerExitPass: () => policyProducerExitPass(counted()) });
     try {
       supervisor.start();
-      await supervisor.dischargePolicyStops();
+      await vi.waitFor(() => expect(listings).toBe(1));
+      // Settle the startup pass without starting another (an infinite interval never re-runs).
+      await supervisor.dischargePolicyStops(Number.POSITIVE_INFINITY);
       expect(api.policyRefusalCessationConfirmed(refusedId)).toBe(false);
       const wiring = supervisedGruSlotOptions(supervisor.declareSlot({ id: 'gru-main', role: 'gru', spawn: (options) => registry.spawn('gru', options) }));
       await expect(wiring.spawnGru(null, 'chat')).rejects.toThrow(/cessation is not proven/);
-      expect(registry.spawnCalls).toEqual([]);
-      // The CLI exits; the next check (here run directly) proves it gone.
+      // The CLI exits. A refusal inside the 30 s window does not re-check.
       liveSession = null;
-      await supervisor.dischargePolicyStops();
-      expect(api.policyRefusalCessationConfirmed(refusedId)).toBe(true);
+      await expect(wiring.spawnGru(null, 'chat')).rejects.toThrow(/cessation is not proven/);
+      await supervisor.dischargePolicyStops(Number.POSITIVE_INFINITY);
+      expect(listings).toBe(1);
+      // One more than 30 s later re-checks; the use after it passes.
+      nowMs += 30_001;
+      await expect(wiring.spawnGru(null, 'chat')).rejects.toThrow(/cessation is not proven/);
+      await vi.waitFor(() => expect(api.policyRefusalCessationConfirmed(refusedId)).toBe(true));
+      expect(listings).toBe(2);
+      expect(registry.spawnCalls).toEqual([]);
       await expect(wiring.spawnGru(null, 'chat')).resolves.toBeInstanceOf(FakeHandle);
+    } finally { supervisor.dispose(); db.close(); }
+  });
+
+  /** An earlier process stops `count` job-bound Claude minions on a refusal
+   * and exits before cessation is proven. */
+  async function earlierJobStops(dir: string, jobId: string, count: number): Promise<string[]> {
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => 'claude-code' });
+    const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+      config: supervisionConfig, hostProcess: () => ({ pid: EARLIER_PID, identity: 'earlier-boot' }) });
+    try {
+      supervisor.start();
+      if (api.getJob(jobId) === null) { api.addJob({ id: jobId, repo: 'fixture', title: 'refused lane' }); api.setJobStatus(jobId, 'working'); }
+      const ids: string[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const sessionId = `${String(index)}a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d`;
+        const handle = new FakeHandle('minion', `minion-refused-${String(index)}`, `/sessions/2026-12-11T00-00-00-000Z_${sessionId}.jsonl`);
+        api.registerAgent({ id: handle.id, role: 'minion', jobId });
+        handle.dispose = async () => { throw new Error('synthetic exit before cessation'); };
+        handle.promptHook = () => handle.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+        registry.adopt(handle);
+        await handle.prompt('refused synthetic prompt');
+        await flushMicrotasks();
+        ids.push(handle.id);
+      }
+      expect(api.unprovenPolicyRefusals(jobId)).toHaveLength(count);
+      return ids;
+    } finally { supervisor.dispose(); db.close(); }
+  }
+
+  it('a job lane\'s stop the startup check could not prove is re-checked by a closeout attempt more than 30 s later, and the next attempt passes', async () => {
+    const { policyProducerExitPass } = await import('../src/runtime/review-host-exit.js');
+    const dir = tmpDir();
+    const [refusedId] = await earlierJobStops(dir, 'job-policy-closeout', 1);
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    let liveSession: string | null = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    let listings = 0;
+    let nowMs = 5_000_000;
+    const counted = () => {
+      const base = probes(liveSession);
+      return { ...base, processTable: async () => { listings += 1; return base.processTable(); } };
+    };
+    const supervisor = new Supervisor({ registry: Object.assign(new FakeRegistry(), { runtimeIdFor: () => 'claude-code' }), ledger: api,
+      notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }), config: supervisionConfig, now: () => nowMs,
+      policyProducerExitPass: () => policyProducerExitPass(counted()) });
+    const policyDebt = (): string[] => supervisor.pendingProducerBlockers('job-policy-closeout')
+      .filter((blocker) => blocker.startsWith('provider policy refusal predecessor cessation unproven'));
+    try {
+      supervisor.start();
+      await vi.waitFor(() => expect(listings).toBe(1));
+      await supervisor.dischargePolicyStops(Number.POSITIVE_INFINITY);
+      // The startup proof failed (the CLI is alive); the producer then exits.
+      expect(policyDebt()).toEqual([`provider policy refusal predecessor cessation unproven: ${refusedId!} (stop ${String(api.unprovenPolicyRefusals('job-policy-closeout')[0]!.stopSeq)})`]);
+      liveSession = null;
+      await supervisor.dischargePolicyStops(Number.POSITIVE_INFINITY);
+      expect(listings).toBe(1);
+      // A closeout attempt more than 30 s later names the debt and re-checks.
+      nowMs += 30_001;
+      expect(policyDebt()).toHaveLength(1);
+      await vi.waitFor(() => expect(api.policyRefusalCessationConfirmed(refusedId!)).toBe(true));
+      expect(listings).toBe(2);
+      // The next attempt is clear of it.
+      expect(policyDebt()).toEqual([]);
+    } finally { supervisor.dispose(); db.close(); }
+  });
+
+  it('one discharge pass lists the process table once for every Claude stop it checks', async () => {
+    const { policyProducerExitPass } = await import('../src/runtime/review-host-exit.js');
+    const dir = tmpDir();
+    const ids = await earlierJobStops(dir, 'job-policy-pass', 3);
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    let listings = 0;
+    const base = probes(null);
+    const supervisor = new Supervisor({ registry: new FakeRegistry(), ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+      config: supervisionConfig, policyProducerExitPass: () => policyProducerExitPass({ ...base, processTable: async () => { listings += 1; return base.processTable(); } }) });
+    try {
+      supervisor.start();
+      await vi.waitFor(() => expect(ids.every((id) => api.policyRefusalCessationConfirmed(id))).toBe(true));
+      expect(listings).toBe(1);
+    } finally { supervisor.dispose(); db.close(); }
+  });
+
+  it('a policy stop records the producer\'s session file even when its handle is already gone', () => {
+    const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => 'claude-code' });
+    const dir = tmpDir();
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }), config: supervisionConfig });
+    try {
+      supervisor.start();
+      const handle = new FakeHandle('minion', 'minion-detached', SESSION_FILE);
+      api.registerAgent({ id: handle.id, role: 'minion' });
+      registry.adopt(handle);
+      const internals = supervisor as unknown as { agents: Map<string, { handle: unknown }>; stopForProviderPolicy(agent: unknown): void };
+      const agent = internals.agents.get(handle.id)!;
+      agent.handle = null; // the producer was already detached when the refusal is decided
+      internals.stopForProviderPolicy(agent);
+      expect(api.unprovenPolicyStops()).toEqual([expect.objectContaining({ agentId: handle.id, payload: expect.objectContaining({ runtime: 'claude-code', session_file: SESSION_FILE }) })]);
     } finally { supervisor.dispose(); db.close(); }
   });
 

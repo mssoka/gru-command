@@ -18,6 +18,7 @@ vi.mock('node:fs', async (importOriginal) => {
 afterEach(() => { fsHooks.beforeRm = null; fsHooks.beforeWrite = null; });
 import { createPropertyCampaignService, evictable, PropertyOwnerActionError, EVICTED_IDS_REMEMBERED, evictionVictim, nextAction, rememberEvicted } from '../src/dispatch/property-campaigns.js';
 import { forceCoversBlocker, laneIsBusy, snapshotForceAuthorization } from '../src/dispatch/branch-idle.js';
+import { ProviderPolicyStoppedError } from '../src/dispatch/fix-directive.js';
 import { unitCampaign, commit, UNIT_PATH } from './fixtures/property/executor/campaign.js';
 import { ownerService } from './fixtures/property/owner-service.js';
 
@@ -78,6 +79,22 @@ describe('ordinary owner HTTP property actions (controlled minion; no JSON issua
     const retained = await h.request(`${h.path}/${id}/retain`, { decision: 'approve', expectedHead: repaired.body.candidateSha });
     expect(retained.status, JSON.stringify(retained.body)).toBe(200); expect(retained.body.retainedPaths).toHaveLength(3);
     expect(readFileSync(join(f.candidate.root, UNIT_PATH), 'utf8')).toBe(f.reviewed.overlayFiles[0]!.content);
+  });
+
+  it('#680 M1 refuses a repair on a lane under an open provider policy stop before its reviews are superseded or any directive exists', async () => {
+    const { h, id, expectedHead } = await setup('enforced');
+    const executed = await h.request(`${h.path}/${id}/execute`, { decision: 'approve', expectedHead });
+    expect(executed.status, JSON.stringify(executed.body)).toBe(200);
+    const stop = h.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'property-minion', jobId: h.jobId,
+      payload: { class: 'provider_policy_refusal', restarts: 0, slot: null } });
+    const cleared = vi.spyOn(h.wave, 'clearLaneForWriter');
+    const refusal = await h.propertyCampaigns.decide(h.jobId, id, 'repair', { decision: 'approve', expectedHead: executed.body.candidateSha, maxAttempts: 1 })
+      .then(() => null, (error: unknown) => error);
+    expect(refusal).toBeInstanceOf(ProviderPolicyStoppedError);
+    expect(refusal).toMatchObject({ code: 'provider_policy_stopped', stopSeq: stop.seq, writer: 'property repair' });
+    expect(cleared).not.toHaveBeenCalled();
+    expect(h.ledger.listPendingDirectives({ jobId: h.jobId })).toEqual([]);
+    expect(h.prompts).toEqual([]);
   });
 
   it('requires both documented config opt-in and an owner repair allocation for autonomous follow-through', async () => {

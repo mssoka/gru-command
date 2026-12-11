@@ -591,15 +591,18 @@ deterministic signature can.
   spawn: the HTTP routes answer `409 provider_policy_stopped` naming the stop,
   routing throws `ProviderPolicyStoppedError`, a request accepted before the
   stop fails by name, and Silas's autopilot refuses the row every pass (never
-  sent, never retried) and escalates once per stop. The exit is to bin the job
+  sent, never retried) and, in enforce mode, escalates once per stop. A
+  property repair on such a lane is refused the same way. The exit is to bin the job
   and dispatch fresh work (the owner can overrule this ruling).
 - *A stop left by an earlier process is discharged automatically.* The stop
   event records its host (pid and start identity), runtime and session file.
-  At start, and again (at most every 30 s) when a refusal names an unproven
-  stop, the supervisor runs the dead-host proof (#464 ruling; no attestation
+  At start, and again (at most every 30 s) when a slot refusal or a job's
+  producer blockers (closeout, retirement, binning) name an unproven stop, the
+  supervisor runs the dead-host proof (#464 ruling; no attestation
   endpoint): the host must be gone; a Pi producer ran inside it, so it is gone
   too; a Claude CLI can outlive its host, so no live process may name its
-  session id and no live pid may hold its session lock. A passing proof is
+  session id and no live pid may hold its session lock (the process table is
+  listed once per pass). A passing proof is
   recorded as the cessation record (`basis: host-exit`), which unblocks
   close-stop, New chat, cancel closeout and directive retirement.
 - *Pi codex stream refusals keep their code.* pi-ai's openai-codex transport

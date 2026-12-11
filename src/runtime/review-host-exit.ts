@@ -385,3 +385,12 @@ export async function provePolicyProducerExit(
   if (held !== null) return { ok: false, problem: held };
   return { ok: true, evidence: { runtimeId: 'claude-code', host: host.gone, ...identities, sessionId } };
 }
+
+/** One pass of {@link provePolicyProducerExit} over many stops: the process
+ * table is listed at most once for the whole pass (its first answer, a
+ * failure included, serves every Claude stop the pass checks). */
+export function policyProducerExitPass(probes: PolicyProducerExitProbes): (input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult> {
+  let table: Promise<ProcessTable> | null = null;
+  const passProbes: PolicyProducerExitProbes = { ...probes, processTable: () => (table ??= probes.processTable()) };
+  return (input) => provePolicyProducerExit(input, passProbes);
+}

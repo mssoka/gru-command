@@ -487,6 +487,10 @@ service enforces the rest — you never decide it from a status:
 - **One writer per lane.** A directive while a re-brief request stands (or
   a re-brief while a directive is live) answers `409 writer_conflict` — wait
   for the live request to settle.
+- **A refused lane takes no writer.** A directive or re-brief on a lane whose
+  implementer holds an open provider policy stop answers
+  `409 provider_policy_stopped`, naming the stop. It is final: never resend
+  it. Bin the job and dispatch fresh work.
 
 ## Ops holds are decisions, not prose (decision memory, issue #218)
 

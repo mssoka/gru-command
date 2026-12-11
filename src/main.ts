@@ -1062,7 +1062,7 @@ async function main(): Promise<number> {
     decisions: decisionRuntime,
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
-    policyProducerExit: (input) => registry.provePolicyProducerExit(input),
+    policyProducerExitPass: () => registry.policyProducerExitPass(),
     // A stall must name its cause: a watchdog thread captures what the main
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no

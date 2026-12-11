@@ -24,7 +24,7 @@ import { processTableAsync, type ProcessTable } from '../worktrees/manager.js';
 import type { JobToken } from '../job-token.js';
 import type { LaneProvenance } from '../worktrees/lane-provenance.js';
 import {
-  pidState, processIdentity, provePolicyProducerExit, proveReviewHostExit,
+  pidState, policyProducerExitPass, processIdentity, proveReviewHostExit,
   type PolicyProducerExitInput, type PolicyProducerExitResult,
   type ReviewHostExitEvidence, type ReviewHostExitInput, type ReviewHostExitResult,
 } from './review-host-exit.js';
@@ -341,12 +341,13 @@ export class RuntimeRegistry {
     });
     return result;
   }
-  /** The automatic producer-exit proof for a provider policy stop a
-   * previous process recorded (#680 M2). The supervisor keeps the durable
-   * record; this only decides from OS evidence, with the same probes as the
-   * review dead-host proof. */
-  async provePolicyProducerExit(input: PolicyProducerExitInput): Promise<PolicyProducerExitResult> {
-    return provePolicyProducerExit(input, {
+  /** One pass of the automatic producer-exit proof for provider policy
+   * stops a previous process recorded (#680 M2), with the process table
+   * listed at most once per pass. The supervisor keeps the durable record;
+   * this only decides from OS evidence, with the same probes as the review
+   * dead-host proof. */
+  policyProducerExitPass(): (input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult> {
+    return policyProducerExitPass({
       pidState: this.opts.ownerProcessProbe ?? pidState,
       processIdentity: this.opts.processIdentity ?? processIdentity,
       processTable: this.opts.processTable ?? (() => processTableAsync({
