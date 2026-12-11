@@ -580,7 +580,16 @@ Fields, states and the read routes are in docs/PIPELINE.md.
   admission. Do not cancel and re-enqueue to correct a briefing a review flagged:
   a cancelled entry keeps its id (a re-enqueue needs a fresh id and request id),
   and dependents' prerequisites are immutable. If the review disagrees with the
-  owner's intent, escalate it as `scope-design` and never release it.
+  owner's intent, escalate it as `scope-design` and never release it. When a
+  correction you already attached must be replaced while the entry is still held
+  and unadmitted, supersede it once with
+  `POST /api/pipeline/entries/<id>/correction/supersede`
+  `{ "expected_correction_version", "expected_hold_witness", "correction": { "body", "supersedes", "approval": { "by", "reference" } }, "by": "gru" }`,
+  copying `correctionVersion` and `holdWitness` from
+  `GET /api/pipeline/entries/<id>` and restating in the replacement everything
+  from the first correction that still applies; never attach again. After a
+  supersession a replayed attach of the old correction answers
+  `409 pipeline_correction_conflict`.
 - **`/cancel` is only for an entry that is no longer owed.** A dependent of a
   cancelled entry stays waiting, so cancel or re-enqueue that dependent
   explicitly.

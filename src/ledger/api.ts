@@ -164,6 +164,7 @@ import {
   parsePipelineCorrection,
   parsePipelinePrerequisites,
   pipelineOrder,
+  pipelineCorrectionVersion,
   PIPELINE_PRIORITY_DEFAULT,
   samePipelineCorrection,
   summarizePipelineCorrection,
@@ -174,6 +175,7 @@ import {
   type PipelineBoardView,
   type PipelineEntryBoardView,
   type PipelineEntryRecord,
+  type PipelineCorrectionVersion,
   type PipelineEvaluationContext,
   type PipelinePrerequisite,
   type PipelineState,
@@ -2840,6 +2842,8 @@ export class LedgerApi {
      * the same transaction, so a job created by a corrected dispatch never
      * exists without it. A refused correction creates no job. */
     correction?: DispatchCorrection;
+    /** Internal pipeline-only capability; never accepted from HTTP dispatch. */
+    pipelineAdmission?: { readonly token: string; readonly repoPath: string };
     /** #678: the asynchronous review request this job answers, recorded on
      * its `job.created` event in the same transaction. Review jobs only; a
      * request id names one job, ever. */
@@ -2960,6 +2964,22 @@ export class LedgerApi {
           `job id "${input.id}" is reserved by an accepted pipeline entry (${reserved.state}) — a direct job cannot take it`,
         );
       }
+      const protectedEntry = reserved !== null && this.hasPipelineCorrectionSupersession(input.id);
+      if (protectedEntry && reserved !== null) {
+        const tokenRow = this.db.prepare('SELECT protected_claim_token FROM pipeline_entries WHERE id = ?').get(input.id) as Row;
+        const history = this.pipelineCorrectionHistory(input.id);
+        const effective = history[1];
+        if (reserved.claim === null || reserved.holdReason !== null || reserved.jobId !== null ||
+            input.pipelineAdmission === undefined || nstr(tokenRow.protected_claim_token) === null ||
+            input.pipelineAdmission.token !== tokenRow.protected_claim_token || input.pipelineAdmission.repoPath !== reserved.repoPath ||
+            input.repo !== reserved.repo || input.title !== reserved.title || input.briefing !== reserved.briefing ||
+            reserved.correction === null || input.correction === undefined || effective === undefined ||
+            reserved.correctionVersion !== effective.version || !samePipelineCorrection(reserved.correction, input.correction)) {
+          throw new PipelineConflictError(
+            `job id "${input.id}" requires its protected pipeline claim and the exact approved correction — direct creation is refused`,
+          );
+        }
+      }
       if (parentJobId !== null) {
         const parent = this.getJob(parentJobId);
         if (parent === null) {
@@ -3020,6 +3040,14 @@ export class LedgerApi {
       if (input.correction !== undefined) {
         const amendment = this.composeDispatchCorrection(input.id, input.briefing ?? null, input.correction, ts);
         this.insertAcceptedAmendment(amendment, [amendment], true);
+        if (protectedEntry && reserved !== null && input.pipelineAdmission !== undefined) {
+          this.db.prepare(
+            `INSERT INTO pipeline_protected_admissions
+             (entry_id, job_id, claim_token, correction_version, repo_path, briefing_hash, amendment_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(input.id, input.id, input.pipelineAdmission.token, reserved.correctionVersion, reserved.repoPath,
+            reserved.briefingHash, amendment.id);
+        }
       }
       return this.getJobWithBriefing(input.id) as JobRecord;
     });
@@ -9073,6 +9101,47 @@ export class LedgerApi {
     });
   }
 
+  /** Retire a delivered report whose work is over by a rule its own module
+   * proves (issue #612: a Nefario lens job whose review round ended, its
+   * result already on the review's verdict events). ONE transaction: a report
+   * debt still open settles as superseded with the reason, `event` records
+   * the rule and its evidence (through the custom-event guards), and the job
+   * moves delivered → done, so its lane is the ordinary lane release's.
+   * Fails loud when the job is not a delivered report-type job, and `done`
+   * refuses live directive control here as everywhere. */
+  retireDeliveredReport(input: {
+    readonly jobId: string;
+    readonly reason: string;
+    readonly event: { readonly kind: string; readonly lens?: string | null; readonly payload: Readonly<Record<string, unknown>> };
+  }): { readonly job: JobSummary; readonly obligation: ObligationRecord | null } {
+    const reason = input.reason.trim();
+    if (reason === '') throw new Error('retireDeliveredReport requires a non-empty reason');
+    return this.transaction(() => {
+      const job = this.getJob(input.jobId);
+      if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
+      if (job.status !== 'delivered') {
+        throw new Error(`job "${input.jobId}" is ${job.status} — only a DELIVERED report is retired`);
+      }
+      if (job.deliverable === null || !isReportDeliverable(job.deliverable)) {
+        throw new Error(
+          `job "${input.jobId}" has deliverable "${String(job.deliverable)}" — only ${REPORT_DELIVERABLES.join('/')} jobs are retired this way`,
+        );
+      }
+      const debt = this.findReportObligation(job.id);
+      const settled = debt !== null && (debt.state === 'open' || debt.state === 'waiting' || debt.state === 'suspended')
+        ? this.settleObligation({ obligationId: debt.id, settlement: { kind: 'superseded', byObligationId: null, reason } })
+        : null;
+      this.appendCustomEvent({
+        kind: input.event.kind,
+        jobId: job.id,
+        lens: input.event.lens ?? null,
+        payload: { ...input.event.payload, reason, obligation_id: settled?.id ?? null },
+      });
+      const done = this.setJobStatus(job.id, 'done');
+      return { job: done, obligation: settled };
+    });
+  }
+
   /** Resolve the job's stable-kind handback card, if one was posted and is
    * still open — called from every settlement path so a closed debt never
    * leaves a false outstanding action. */
@@ -13104,6 +13173,9 @@ export class LedgerApi {
           ts,
           ts,
         );
+      if (holdReason !== null && this.hasPipelineSupersessionSchema()) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.enqueued',
         payload: {
@@ -13225,6 +13297,25 @@ export class LedgerApi {
     return this.pipelineTableReady;
   }
 
+  /** Prefix-schema upgrade fixtures may still write ordinary entries before
+   * this migration; protected operations themselves require the new schema. */
+  private pipelineSupersessionReady: boolean | null = null;
+
+  private hasPipelineSupersessionSchema(): boolean {
+    if (this.pipelineSupersessionReady === null) {
+      this.pipelineSupersessionReady = this.db.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pipeline_correction_supersessions'",
+      ).get() !== undefined;
+    }
+    return this.pipelineSupersessionReady;
+  }
+
+  hasPipelineCorrectionSupersession(id: string): boolean {
+    return this.hasPipelineSupersessionSchema() && this.db.prepare(
+      'SELECT 1 FROM pipeline_correction_supersessions WHERE entry_id = ?',
+    ).get(id) !== undefined;
+  }
+
   private getPipelineEntryByRequestId(requestId: string): PipelineEntryRecord | null {
     const row = this.db.prepare('SELECT * FROM pipeline_entries WHERE request_id = ?').get(requestId) as Row | undefined;
     return row === undefined ? null : this.pipelineEntryFromRow(row);
@@ -13247,12 +13338,16 @@ export class LedgerApi {
    * `admitting` with the claim persisted BEFORE any side effect. A
    * non-claimable row returns null (never a silent no-op throw); a
    * concurrent claimer loses the race through the WHERE guard. */
-  claimPipelineEntry(input: { id: string; holder: string }): PipelineEntryRecord | null {
+  claimPipelineEntry(input: { id: string; holder: string; protectedToken?: string }): PipelineEntryRecord | null {
     if (input.holder.trim() === '') throw new Error('pipeline claim requires a non-empty holder');
     return this.transaction(() => {
       const row = this.getPipelineEntry(input.id);
       if (row === null) throw new RecordNotFound(`pipeline entry "${input.id}" not found`);
       if ((row.state !== 'waiting' && row.state !== 'ready') || row.holdReason !== null) return null;
+      const protectedEntry = this.hasPipelineCorrectionSupersession(input.id);
+      if (protectedEntry && (typeof input.protectedToken !== 'string' || input.protectedToken.trim() === '')) {
+        throw new Error(`pipeline entry "${input.id}" needs a protected admission capability to claim`);
+      }
       const ts = nowIso();
       const info = this.db
         .prepare(
@@ -13262,12 +13357,37 @@ export class LedgerApi {
         )
         .run(JSON.stringify({ holder: input.holder, since: ts }), ts, ts, input.id);
       if (Number(info.changes) === 0) return null;
+      if (protectedEntry) {
+        this.db.prepare('UPDATE pipeline_entries SET protected_claim_token = ? WHERE id = ?').run(input.protectedToken!, input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.claimed',
         payload: { entry_id: input.id, holder: input.holder },
       });
       return this.getPipelineEntry(input.id) as PipelineEntryRecord;
     });
+  }
+
+  /** For a superseded entry, repo/briefing equality is not enough: the job,
+   * first amendment and proof must have committed under this very claim. */
+  pipelineProtectedAdmissionMatches(id: string, jobId: string): boolean {
+    if (!this.hasPipelineCorrectionSupersession(id)) return true;
+    if (id !== jobId) return false;
+    const entry = this.getPipelineEntry(id);
+    const job = this.getJobWithBriefing(jobId);
+    const proof = this.db.prepare('SELECT * FROM pipeline_protected_admissions WHERE entry_id = ?').get(id) as Row | undefined;
+    const claim = this.db.prepare('SELECT protected_claim_token FROM pipeline_entries WHERE id = ?').get(id) as Row | undefined;
+    const history = this.pipelineCorrectionHistory(id);
+    if (entry === null || job === null || proof === undefined || claim === undefined || history[1] === undefined ||
+        entry.state !== 'admitting' || entry.claim === null || entry.correction === null ||
+        nstr(claim.protected_claim_token) === null || proof.claim_token !== claim.protected_claim_token ||
+        proof.job_id !== id || proof.repo_path !== entry.repoPath || proof.briefing_hash !== entry.briefingHash ||
+        proof.correction_version !== entry.correctionVersion || history[1].version !== entry.correctionVersion ||
+        job.repo !== entry.repo || job.briefing !== entry.briefing) return false;
+    const first = this.listJobAmendments(jobId)[0];
+    return first !== undefined && first.version === 1 && first.effect === 'material' &&
+      first.id === proof.amendment_id && pipelineCorrectionVersion(first) === entry.correctionVersion &&
+      this.dispatchCarriedAmendmentIds(jobId).has(first.id);
   }
 
   /** Bind the claim to the actual job that owns the lifecycle from now
@@ -13288,6 +13408,9 @@ export class LedgerApi {
         throw new Error(
           `job "${input.jobId}" does not carry the accepted pipeline entry's briefing/repository — refusing adoption`,
         );
+      }
+      if (!this.pipelineProtectedAdmissionMatches(input.id, input.jobId)) {
+        throw new Error(`job "${input.jobId}" lacks the protected claim and correction proof — refusing adoption`);
       }
       const ts = nowIso();
       this.db
@@ -13367,6 +13490,9 @@ export class LedgerApi {
               WHERE id = ?`,
           )
           .run(input.note ?? input.reason, ts, input.id);
+      }
+      if (this.hasPipelineSupersessionSchema()) {
+        this.db.prepare('UPDATE pipeline_entries SET protected_claim_token = NULL WHERE id = ?').run(input.id);
       }
       this.appendEvent({
         kind:
@@ -13511,6 +13637,99 @@ export class LedgerApi {
     });
   }
 
+  /** Private, authenticated readback of the retained A -> B lineage. An
+   * ordinary first attach has no transition and therefore returns no history. */
+  pipelineCorrectionHistory(id: string): readonly PipelineCorrectionVersion[] {
+    if (!this.hasPipelineSupersessionSchema()) return [];
+    const row = this.db.prepare('SELECT * FROM pipeline_correction_supersessions WHERE entry_id = ?').get(id) as Row | undefined;
+    if (row === undefined) return [];
+    const before = parsePipelineCorrection(str(row.predecessor_correction));
+    const after = parsePipelineCorrection(str(row.correction));
+    const beforeVersion = str(row.predecessor_version);
+    const afterVersion = str(row.correction_version);
+    if (before === null || after === null || pipelineCorrectionVersion(before) !== beforeVersion ||
+        pipelineCorrectionVersion(after) !== afterVersion) {
+      throw new Error(`pipeline correction history for "${id}" is damaged — restore the ledger`);
+    }
+    return [
+      { version: beforeVersion, predecessorVersion: null, correction: before, by: nstr(row.predecessor_actor) },
+      { version: afterVersion, predecessorVersion: beforeVersion, correction: after, by: str(row.actor) },
+    ];
+  }
+
+  /** Explicit, attributable A -> B transition. The witnesses, hold, absence
+   * of any same-id job, history, effective switch and audit share one SQLite
+   * transaction. It changes no eligibility and never schedules admission. */
+  supersedePipelineCorrection(input: {
+    id: string;
+    expectedCorrectionVersion: string;
+    expectedHoldWitness: string;
+    correction: DispatchCorrection;
+    by: string;
+  }): PipelineEntryRecord {
+    if (!this.hasPipelineSupersessionSchema()) {
+      throw new Error('pipeline correction supersession requires migration pipeline-held-correction-supersession');
+    }
+    if (typeof input.by !== 'string' || input.by.trim() === '' ||
+        typeof input.expectedCorrectionVersion !== 'string' || input.expectedCorrectionVersion.trim() === '' ||
+        typeof input.expectedHoldWitness !== 'string' || input.expectedHoldWitness.trim() === '') {
+      throw new CorrectionRefusedError('correction_invalid', 'supersession requires a caller, current correction version and hold witness');
+    }
+    return this.transaction(() => {
+      const row = this.getPipelineEntry(input.id);
+      if (row === null) throw new RecordNotFound(`pipeline entry "${input.id}" not found`);
+      const conflict = (detail: string): never => {
+        throw new CorrectionRefusedError('pipeline_supersession_conflict', `pipeline entry "${input.id}": ${detail}`);
+      };
+      if ((row.state !== 'waiting' && row.state !== 'ready') || row.holdReason === null ||
+          row.holdWitness === null || row.claim !== null || row.jobId !== null || this.getJob(input.id) !== null) {
+        return conflict('supersession requires the explicitly held, unclaimed entry with no same-id job');
+      }
+      if (row.correction === null || row.correctionVersion !== input.expectedCorrectionVersion ||
+          row.holdWitness !== input.expectedHoldWitness) {
+        return conflict('correction or hold witness is stale — read the entry again');
+      }
+      if (this.hasPipelineCorrectionSupersession(input.id)) {
+        return conflict('a correction has already been superseded — a second replacement is refused');
+      }
+      this.assertDispatchCorrection(row.briefing, input.correction);
+      if (samePipelineCorrection(row.correction, input.correction)) {
+        return conflict('the replacement must differ from the current correction');
+      }
+      const ts = nowIso();
+      const stored = {
+        body: input.correction.body,
+        supersedes: [...(input.correction.supersedes ?? [])],
+        approval: { by: input.correction.approval.by, reference: input.correction.approval.reference },
+        attached_at: ts,
+      };
+      const version = pipelineCorrectionVersion(input.correction);
+      const original = this.db.prepare('SELECT correction FROM pipeline_entries WHERE id = ?').get(input.id) as Row;
+      const attachedEvent = this.db.prepare(
+        "SELECT json_extract(payload, '$.by') AS actor FROM events WHERE kind = 'pipeline.correction-attached' " +
+        "AND json_valid(payload) AND json_extract(payload, '$.entry_id') = ? ORDER BY seq DESC LIMIT 1",
+      ).get(input.id) as Row | undefined;
+      this.db.prepare(
+        `INSERT INTO pipeline_correction_supersessions
+         (entry_id, predecessor_version, predecessor_correction, predecessor_actor, correction_version, correction,
+          hold_witness, actor, superseded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(input.id, row.correctionVersion, str(original.correction), nstr(attachedEvent?.actor), version,
+        JSON.stringify(stored), row.holdWitness, input.by, ts);
+      this.db.prepare('UPDATE pipeline_entries SET correction = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(stored), ts, input.id);
+      this.appendEvent({
+        kind: 'pipeline.correction-superseded',
+        payload: {
+          entry_id: input.id, predecessor_version: row.correctionVersion, correction_version: version,
+          hold_witness: row.holdWitness, body_sha256: amendmentBodySha256(stored.body),
+          body_bytes: Buffer.byteLength(stored.body, 'utf8'), supersedes: stored.supersedes,
+          approval_by: stored.approval.by, approval_reference: stored.approval.reference, by: input.by,
+        },
+      });
+      return this.getPipelineEntry(input.id) as PipelineEntryRecord;
+    });
+  }
+
   /** Explicit owner hold: the entry stays waiting with the reason; no
    * reclaim path bypasses it (only `clearPipelineHold` leaves it, and
    * that is a deliberate supported mutation, never an inferred ACK). */
@@ -13530,6 +13749,9 @@ export class LedgerApi {
       this.db
         .prepare("UPDATE pipeline_entries SET hold_reason = ?, state = 'waiting', updated_at = ? WHERE id = ?")
         .run(reason, ts, input.id);
+      if (this.hasPipelineSupersessionSchema()) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.held',
         payload: { entry_id: input.id, reason, by: input.by ?? null },
@@ -13549,6 +13771,9 @@ export class LedgerApi {
       if (row.holdReason === null) return row; // idempotent
       const ts = nowIso();
       this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, input.id);
+      if (this.hasPipelineSupersessionSchema()) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.hold-cleared',
         payload: { entry_id: input.id, reason: input.reason ?? null, by: input.by ?? null },
@@ -13585,6 +13810,9 @@ export class LedgerApi {
           "UPDATE pipeline_entries SET state = 'cancelled', hold_reason = NULL, failure_reason = ?, updated_at = ? WHERE id = ?",
         )
         .run(input.reason.trim().slice(0, 500), ts, input.id);
+      if (this.hasPipelineSupersessionSchema()) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(input.id);
+      }
       this.appendEvent({
         kind: 'pipeline.cancelled',
         payload: { entry_id: input.id, reason: input.reason, by: input.by ?? null },
@@ -13657,6 +13885,7 @@ export class LedgerApi {
   private pipelineEntryFromRow(row: Row): PipelineEntryRecord {
     const state = str(row.state);
     if (!isPipelineState(state)) throw new Error(`pipeline_entries row "${str(row.id)}" has unknown state "${state}"`);
+    const correction = parsePipelineCorrection(nstr(row.correction));
     return {
       id: str(row.id),
       repoPath: str(row.repo_path),
@@ -13668,6 +13897,7 @@ export class LedgerApi {
       enqueueSeq: Number(row.enqueue_seq),
       state,
       holdReason: nstr(row.hold_reason),
+      holdWitness: nstr(row.hold_witness),
       prerequisites: parsePipelinePrerequisites(str(row.prerequisites)),
       exclusiveScopes: parseExclusiveScopes(str(row.exclusive_scopes)),
       requestId: str(row.request_id),
@@ -13677,7 +13907,8 @@ export class LedgerApi {
       failureReason: nstr(row.failure_reason),
       failureCount: Number(row.failure_count),
       deferReason: nstr(row.defer_reason),
-      correction: parsePipelineCorrection(nstr(row.correction)),
+      correction,
+      correctionVersion: correction === null ? null : pipelineCorrectionVersion(correction),
       reconcileNote: nstr(row.reconcile_note),
       queuedAt: str(row.queued_at),
       claimedAt: nstr(row.claimed_at),

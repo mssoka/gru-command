@@ -717,6 +717,9 @@ export class DispatchService {
      * amendment #1, so the first prompt carries it and the dispatch delivery
      * proves that revision. Ordinary implementation dispatches only. */
     correction?: DispatchCorrection;
+    /** Internal-only capability issued with a superseded entry's claim; the
+     * HTTP dispatch route never accepts this field. */
+    pipelineAdmission?: { readonly token: string };
     /** #678: answer at acceptance. The request's identity is recorded with
      * the job row and `accepted` fires before any wait. Review jobs only. */
     reviewRequest?: ReviewRequestIntake;
@@ -936,6 +939,7 @@ export class DispatchService {
       ...(recordedTargetSha !== undefined ? { targetSha: recordedTargetSha } : {}),
       ...(input.parentJobId !== undefined ? { parentJobId: input.parentJobId } : {}),
       ...(input.correction !== undefined ? { correction: input.correction } : {}),
+      ...(input.pipelineAdmission !== undefined ? { pipelineAdmission: { token: input.pipelineAdmission.token, repoPath: input.repoPath } } : {}),
       ...(input.reviewRequest !== undefined
         ? { reviewRequest: { requestId: input.reviewRequest.requestId, payloadSha256: input.reviewRequest.payloadSha256 } }
         : {}),

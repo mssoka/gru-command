@@ -1674,4 +1674,41 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // Guarded, one-time replacement of a held pipeline correction. The hold
+    // witness is an incarnation, not a timestamp or a reason: even a hold
+    // released and re-established in the same millisecond is different.
+    // Existing held rows (including enqueue-held rows) receive one at upgrade.
+    // The private transition preserves both complete canonical versions; the
+    // admission proof is written with the same-id job and its first amendment.
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 44 first.
+    id: 44,
+    name: 'pipeline-held-correction-supersession',
+    sql: `
+      ALTER TABLE pipeline_entries ADD COLUMN hold_witness TEXT;
+      ALTER TABLE pipeline_entries ADD COLUMN protected_claim_token TEXT;
+      UPDATE pipeline_entries SET hold_witness = lower(hex(randomblob(16))) WHERE hold_reason IS NOT NULL;
+      CREATE TABLE pipeline_correction_supersessions (
+        entry_id TEXT PRIMARY KEY REFERENCES pipeline_entries(id),
+        predecessor_version TEXT NOT NULL,
+        predecessor_correction TEXT NOT NULL,
+        predecessor_actor TEXT,
+        correction_version TEXT NOT NULL,
+        correction TEXT NOT NULL,
+        hold_witness TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        superseded_at TEXT NOT NULL
+      );
+      CREATE TABLE pipeline_protected_admissions (
+        entry_id TEXT PRIMARY KEY REFERENCES pipeline_entries(id),
+        job_id TEXT NOT NULL REFERENCES jobs(id),
+        claim_token TEXT NOT NULL,
+        correction_version TEXT NOT NULL,
+        repo_path TEXT NOT NULL,
+        briefing_hash TEXT NOT NULL,
+        amendment_id TEXT NOT NULL REFERENCES job_amendments(id)
+      );
+    `,
+  },
 ];

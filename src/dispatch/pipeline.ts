@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { LogLevel } from '../logger.js';
 import type { BriefingReviewGateResult, BriefingReviewProvenance, BriefingReviewRequestedProvenance } from '../briefing-review/gate.js';
 import type { EventBus } from '../events/bus.js';
@@ -58,6 +59,8 @@ export interface PipelineDispatchPort {
     readonly briefingReview?: BriefingReviewProvenance;
     /** The entry's attached dispatch correction (#640); omitted without one. */
     readonly correction?: DispatchCorrection;
+    /** Internal capability for an entry that underwent guarded supersession. */
+    readonly pipelineAdmission?: { readonly token: string };
   }): Promise<{ readonly settled: Promise<unknown> }>;
 }
 
@@ -269,6 +272,21 @@ export class PipelineService {
     return this.opts.ledger.attachPipelineCorrection({ id, correction, by: caller.by ?? null });
   }
 
+  correctionHistory(id: string) {
+    return this.opts.ledger.pipelineCorrectionHistory(id);
+  }
+
+  /** This operation preserves the hold and eligibility: no pass is scheduled. */
+  supersedeCorrection(input: {
+    readonly id: string;
+    readonly expectedCorrectionVersion: string;
+    readonly expectedHoldWitness: string;
+    readonly correction: DispatchCorrection;
+    readonly by: string;
+  }): PipelineEntryRecord {
+    return this.opts.ledger.supersedePipelineCorrection(input);
+  }
+
   hold(id: string, reason: string, caller: PipelineCaller = {}): PipelineEntryRecord {
     const record = this.opts.ledger.holdPipelineEntry({ id, reason, by: caller.by ?? null });
     this.schedule();
@@ -317,7 +335,8 @@ export class PipelineService {
 
   /** Whether a committed job carries THIS entry's accepted identity. */
   private adoptionMatches(entry: PipelineEntryRecord, job: { readonly briefing: string | null; readonly repo: string }): boolean {
-    return job.briefing === entry.briefing && job.repo === entry.repo;
+    return job.briefing === entry.briefing && job.repo === entry.repo &&
+      this.opts.ledger.pipelineProtectedAdmissionMatches(entry.id, entry.id);
   }
 
   /** Make the interrupted-startup recovery obligation DURABLE before an
@@ -382,6 +401,13 @@ export class PipelineService {
       // (Perkins r3 blocker 3).
       if (!this.surfaceInterruptedStartup(entry, job)) return 'failed';
       return this.finalizeAdmission(entry) ? 'adopted' : 'failed';
+    }
+    if (job !== null && this.opts.ledger.hasPipelineCorrectionSupersession(entry.id)) {
+      // An unproven same-id job must not be adopted or retried as new work.
+      // Keep its claim as recovery debt; never repair an already-sent prompt.
+      this.consecutiveFinalizeFailures += 1;
+      this.log('error', 'protected pipeline admission has an unproven job — claim kept', { entry: entry.id });
+      return 'failed';
     }
     try {
       this.opts.ledger.releasePipelineClaim({
@@ -532,9 +558,10 @@ export class PipelineService {
         return;
       }
       this.disarmWake();
-      const claimed = this.opts.ledger.claimPipelineEntry({ id: next.id, holder: ADMISSION_HOLDER });
+      const protectedToken = randomUUID();
+      const claimed = this.opts.ledger.claimPipelineEntry({ id: next.id, holder: ADMISSION_HOLDER, protectedToken });
       if (claimed === null) continue; // raced; re-read and pick the next entry
-      const outcome = await this.admit(claimed);
+      const outcome = await this.admit(claimed, protectedToken);
       // A requeued attempt (or a failed finalization — Perkins r1
       // blocker 4) never retries inside the same pass: the bounded
       // backoff (or any natural trigger) spaces the next attempt
@@ -586,6 +613,7 @@ export class PipelineService {
 
   private async admit(
     entry: PipelineEntryRecord,
+    protectedToken: string,
   ): Promise<'admitted' | 'adopted' | 'requeued' | 'failed' | 'deferred'> {
     this.inFlightAdmissions.add(entry.id);
     try {
@@ -614,6 +642,9 @@ export class PipelineService {
           ...(entry.correction === null ? {} : {
             correction: { body: entry.correction.body, supersedes: entry.correction.supersedes, approval: entry.correction.approval },
           }),
+          ...(this.opts.ledger.hasPipelineCorrectionSupersession(entry.id)
+            ? { pipelineAdmission: { token: protectedToken } }
+            : {}),
         });
         settled = outcome.settled;
         // Observe the background settlement IMMEDIATELY (Perkins r2
@@ -641,6 +672,11 @@ export class PipelineService {
             error: detail,
           });
           return 'adopted';
+        }
+        if (job !== null && this.opts.ledger.hasPipelineCorrectionSupersession(entry.id)) {
+          this.consecutiveFinalizeFailures += 1;
+          this.log('error', 'protected pipeline admission has an unproven job — claim kept', { entry: entry.id });
+          return 'requeued';
         }
         const failures = entry.failureCount + 1;
         if (failures >= this.maxAdmissionFailures) {
