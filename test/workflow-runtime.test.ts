@@ -43,7 +43,7 @@ function textAt(snapshot: string, name: string): string { return readFileSync(jo
 describe('GC-owned workflow resources', () => {
   it('has a GC identity, ordinary local integrity, license/attribution and its own build verifier', () => {
     const bundle = loadBundledWorkflowRuntime(repoRoot);
-    expect(bundle.id).toBe('gru-command-workflows@10');
+    expect(bundle.id).toBe('gru-command-workflows@11');
     expect(bundle.manifest).not.toHaveProperty('upstream');
     expect(bundle.manifest).not.toHaveProperty('customization');
     expect(bundle.files.get('LICENSE')!.toString()).toContain('MIT License');
@@ -64,9 +64,9 @@ describe('GC-owned workflow resources', () => {
     appendFileSync(join(root, WORKFLOW_RESOURCE_DIR, 'scripts/render.mjs'), '\n// GC-maintained helper change.\n');
     expect(() => loadBundledWorkflowRuntime(root)).toThrow(/does not match its sha256/u);
     const lines: string[] = [];
-    runWorkflowRuntimeCli(['manifest', root, '--version', '11'], (line) => lines.push(line));
+    runWorkflowRuntimeCli(['manifest', root, '--version', '12'], (line) => lines.push(line));
     const after = loadBundledWorkflowRuntime(root);
-    expect(after.id).toBe('gru-command-workflows@11');
+    expect(after.id).toBe('gru-command-workflows@12');
     expect(after.contentSha256).not.toBe(before.contentSha256);
     expect(lines[0]).toContain('owned local resources');
     const invocation = renderWorkflow(materializeBmadRuntime(after, temp()), fixture());
@@ -183,6 +183,9 @@ describe('GC-owned workflow resources', () => {
     expect(flatReview).toContain('A `stopped` request (blocked, parked, or interrupted by a restart) may still be resumed: report it, never replace it.');
     expect(flatReview).toContain('only a `failed` request is replaced, by the lane that commissioned it, with a new request and a new job id');
     expect(flatReview).toContain('A lens counts as coverage only when its readback says `counts_as_coverage: true`');
+    // #678: the lane authenticates with its own job token, never the instance token.
+    expect(flatReview).toContain('`Authorization: Bearer $GRU_JOB_TOKEN`');
+    expect(flatReview).toContain('Never read the instance `[auth]` token and never print the job token.');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.
     expect(bullet('adversarial')).toContain('"review_role": "blind"');
     for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {
@@ -452,7 +455,7 @@ describe('GC-owned workflow resources', () => {
     cpSync(join(repoRoot, WORKFLOW_RESOURCE_DIR), join(installed, WORKFLOW_RESOURCE_DIR), { recursive: true });
     const current = createWorkflowRuntimeBinder(store, installed);
     expect(current(old)).toEqual(a);
-    expect(current(fresh).runtimeId).toBe('gru-command-workflows@10');
+    expect(current(fresh).runtimeId).toBe('gru-command-workflows@11');
     const rendered = renderWorkflow({ id: a.runtimeId, dir: a.root, contentSha256: a.contentSha256, skillsDir: a.skillsDir, skills: a.skills },
       { ...context, worktreeRoot: old, knowledgeRoot: join(old, 'gru-output') }, 'review');
     const review = readFileSync(rendered.entrypoint, 'utf-8');
@@ -540,13 +543,13 @@ describe('GC-owned workflow resources', () => {
     git(context.projectRoot, ['worktree', 'add', '-qb', 'two', two]);
     const store = temp();
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 11);
+    writeWorkflowManifest(rootB, 12);
     const bindA = createWorkflowRuntimeBinder(store, repoRoot);
     const bindB = createWorkflowRuntimeBinder(store, rootB);
     const a = bindA(one);
     expect(bindB(one)).toEqual(a);
-    expect(bindB(two).runtimeId).toBe('gru-command-workflows@11');
-    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@10', laneBound: true });
+    expect(bindB(two).runtimeId).toBe('gru-command-workflows@12');
+    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@11', laneBound: true });
     const originalRecord = readFileSync(join(git(one, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json'), 'utf-8');
     rmSync(a.root, { recursive: true });
     expect(() => bindB(one)).toThrow(/never switches runtimes/u);
@@ -573,7 +576,7 @@ describe('GC-owned workflow resources', () => {
     const store = temp();
     const a = loadBundledWorkflowRuntime(repoRoot);
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 11);
+    writeWorkflowManifest(rootB, 12);
     const b = loadBundledWorkflowRuntime(rootB);
     const result = bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => b,
       beforePublish: () => { bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => a }); } });
@@ -620,12 +623,12 @@ describe('GC-owned workflow resources', () => {
       expect(existsSync(valid.artifactRoot)).toBe(false);
     }
     const packageB = packageCopy();
-    writeWorkflowManifest(packageB, 11);
+    writeWorkflowManifest(packageB, 12);
     writeFileSync(file, JSON.stringify(valid));
     const output: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageB], (line) => output.push(line));
-    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@11' });
-    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@11' });
+    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@12' });
+    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@12' });
   });
 
   it('CLI invocation validates a bound lane under retained A, not the installed B validator', () => {
@@ -643,18 +646,18 @@ describe('GC-owned workflow resources', () => {
       runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageRoot], (line) => output.push(line));
       return JSON.parse(output[0]!) as { runtimeId: string };
     };
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@10');
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11');
     const bindingFile = join(git(lane, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json');
     const original = readFileSync(bindingFile, 'utf-8');
     rmSync((JSON.parse(original) as { runtime_dir: string }).runtime_dir, { recursive: true });
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@10'); // identical-byte restoration after validation
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11'); // identical-byte restoration after validation
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const packageB = packageCopy();
     const validator = join(packageB, WORKFLOW_RESOURCE_DIR, 'scripts/context.mjs');
     writeFileSync(validator, readFileSync(validator, 'utf-8').replace('export function validateContext(raw, protectedRoots = []) {',
       'export function validateContext(raw, protectedRoots = []) {\n  if (raw?.projectId === "legacy") throw new Error("B rejects legacy");'));
-    writeWorkflowManifest(packageB, 11);
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@10');
+    writeWorkflowManifest(packageB, 12);
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11');
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const next = { ...valid, worktreeRoot: fresh, knowledgeRoot: join(fresh, 'gru-output'), artifactRoot: join(temp(), 'new-job') };
     writeFileSync(file, JSON.stringify(next));
@@ -663,7 +666,7 @@ describe('GC-owned workflow resources', () => {
     expect(existsSync(next.artifactRoot)).toBe(false);
     rmSync(join(packageB, WORKFLOW_RESOURCE_DIR), { recursive: true });
     writeFileSync(file, JSON.stringify(valid));
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@10'); // no current bundle available
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11'); // no current bundle available
   });
 
   it('the explicit render CLI records the bound workflow and rejects incomplete/unknown arguments', () => {
@@ -672,7 +675,7 @@ describe('GC-owned workflow resources', () => {
     writeFileSync(file, JSON.stringify(context));
     const lines: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', temp(), '--package-root', repoRoot, '--route', 'small-change'], (line) => lines.push(line));
-    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@10' });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@11' });
     for (const args of [[], ['verify', '--bogus'], ['manifest', repoRoot, '--version', '0'], ['render', '--context', file], ['render', '--unknown', 'x']]) {
       expect(() => runWorkflowRuntimeCli(args, () => {})).toThrow(/usage:/u);
     }
