@@ -529,6 +529,12 @@ export class GhRateLimitedError extends GhApiError {
   }
 }
 
+/** A gh run the runner killed at its time bound (`timedOut`). Every reader
+ * of GhApiError is unchanged, its `name` included (intake records the name
+ * as a gap code); a caller that acts per host (Silas's delivered-branch
+ * discovery) tells it apart with `instanceof` and names it a timeout. */
+export class GhTimeoutError extends GhApiError {}
+
 /** GitHub's throttling texts: a primary or secondary rate limit, the abuse
  * detection mechanism, and content created too fast (`422 … was submitted
  * too quickly`). */
@@ -684,6 +690,7 @@ function ghResultJson(result: GhCommandResult, binary: string, label: string): u
   if (result.status !== 0) {
     const stderr = result.stderr.trim().slice(0, 300);
     if (result.error !== undefined && result.error !== '') {
+      if (result.timedOut === true) throw new GhTimeoutError(`${label}: gh is unavailable (${result.error})`, result.error);
       throw new GhApiError(`${label}: gh is unavailable (${result.error})`, result.error);
     }
     if (/rate limit/i.test(stderr)) {

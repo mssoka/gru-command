@@ -176,12 +176,12 @@ export class GlabAccessError extends RepoProviderError {
 }
 
 /** A glab run the runner killed at its time bound. The overview still reads
- * it as an `other` failure; a caller that acts per host (Silas's delivered-
- * branch discovery) names it a timeout without reading the message. */
+ * it as an `other` RepoProviderError (name included); a caller that acts per
+ * host (Silas's delivered-branch discovery) tells it apart with `instanceof`
+ * and names it a timeout without reading the message. */
 export class GlabTimeoutError extends RepoProviderError {
   constructor(message: string) {
     super('other', message);
-    this.name = 'GlabTimeoutError';
   }
 }
 

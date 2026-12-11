@@ -211,6 +211,9 @@ inside the SAME round, frozen target and lead. A round is bounded to 16 real
 specialist runs (retries included), two attempts per lens, and two real
 terminal submissions (free preflight is distinct); failed attempts count and
 stay recorded, and a completed lens cannot be rerun for a second opinion.
+An attempt the provider refused on policy grounds (`cyber_policy`) is never
+retried on its handle or admitted again for its lens, even after a restart;
+the lens stays without coverage (#681).
 Every specialist result fits one tool response the lead can read (a larger
 one fails its attempt with feedback to report fewer, shorter findings); a
 response lists any result it could not carry whole as `withheld`, and the

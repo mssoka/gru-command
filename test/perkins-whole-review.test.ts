@@ -34,7 +34,7 @@ import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/f
 import { commitManyPaths, LARGE_UNIT_TIMEOUT_MS } from './helpers/large-integration-unit.js';
 import { PacingGate, type PacingAcquireInput, type PacingLease } from '../src/runtime/pacing.js';
 import { fakeWholeSpawner, groundedFinding, type WholeLeadOptions, type WholeSpawnCall } from './helpers/perkins-whole-double.js';
-import type { NativeAgentTool } from '../src/runtime/types.js';
+import type { AgentHandle, NativeAgentTool, RuntimeEvent } from '../src/runtime/types.js';
 import { minimalPng } from './helpers/images.js';
 import { JOB_VERIFY_SCOPES_OMITTED_NOTICE } from '../src/verify/job-scopes.js';
 
@@ -449,6 +449,59 @@ describe('selective recovery identity and write-once checkpoints', () => {
       lens: 'blind', status: 'valid', findingsDelivered: false, recoveredForLead: true,
     })]);
     expect(result.canonicalVerdict).toBe('READY TO MERGE');
+  });
+
+  it('#681 a refusal recorded before a restart still bars another attempt for its lens, even when the runtime rejected the turn afterwards', async () => {
+    const { repo, base, target } = makeReviewRepo('recovery-policy-refusal');
+    repos.push(repo);
+    const root = temp('recovery-policy-refusal-');
+    const freeze = (roundId: string) => freezeReviewInputs({
+      roundId, repoPath: repo.path, artifactRoot: root, baseRef: base, targetRef: target,
+      spec: 'review', recoveryIdentity,
+    });
+    const first = freeze('first');
+    const prior = fakeWholeSpawner(temp('recovery-policy-refusal-prior-'), {
+      childAnswer: () => '[]', specialists: ['edge'], neverSubmit: true,
+      // Synthetic typed refusal; the runtime then fails the turn on its own.
+      promptError: (call) => call.options.reviewLead !== undefined ? null : {
+        error: 'provider rejected the request', typed: { origin: 'sdk-error', status: 400, bodyCode: 'cyber_policy' },
+        reject: 'turn ended with an API error',
+      },
+    });
+    await expect(new PerkinsWholeReview({ spawner: prior.spawner, policy: loadPerkinsPolicy() }).run({
+      roundId: 'first', roundNumber: 1, frozenReview: first, movementRef: 'feature/review', noSpec: false,
+    })).rejects.toThrow(/without an accepted terminal submission/);
+    expect(prior.childCalls).toHaveLength(1);
+    expect(prior.toolErrors).toEqual([expect.objectContaining({ error: expect.stringMatching(/specialist edge was refused by the provider/) })]);
+    const fresh = freeze('fresh');
+    const lead = fakeWholeSpawner(temp('recovery-policy-refusal-lead-'), { childAnswer: () => '[]', specialists: ['edge'] });
+    const result = await new PerkinsWholeReview({ spawner: lead.spawner, policy: loadPerkinsPolicy() }).run({
+      roundId: 'fresh', roundNumber: 2, frozenReview: fresh, movementRef: 'feature/review', noSpec: false,
+      recoveryDirectory: first.directory, recoveryStarts: [{ lens: 'edge', attempt: 1 }],
+    });
+    expect(lead.childCalls).toHaveLength(0);
+    expect(lead.toolErrors.length).toBeGreaterThan(0);
+    expect(lead.toolErrors.every((entry) => /specialist edge was refused by the provider/.test(entry.error))).toBe(true);
+    expect(result.specialistRuns).toEqual([expect.objectContaining({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'refused' })]);
+
+    // A checkpoint settled before the `refused` kind existed: an ordinary
+    // `error` whose text is the exact refusal. Its text alone still bars
+    // another attempt after the restart.
+    const settledPath = join(first.directory, 'attempts', 'edge-1.settled.json');
+    const settled = JSON.parse(readFileSync(settledPath, 'utf8')) as { result: Record<string, unknown> };
+    expect(settled.result).toMatchObject({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'refused' });
+    writeFileSync(settledPath, `${JSON.stringify({ ...settled, result: { ...settled.result,
+      failureKind: 'error', error: 'cyber_policy: synthetic refusal settled before the refused kind existed' } }, null, 2)}\n`);
+    const legacy = freeze('legacy');
+    const legacyLead = fakeWholeSpawner(temp('recovery-policy-refusal-legacy-'), { childAnswer: () => '[]', specialists: ['edge'] });
+    const legacyResult = await new PerkinsWholeReview({ spawner: legacyLead.spawner, policy: loadPerkinsPolicy() }).run({
+      roundId: 'legacy', roundNumber: 3, frozenReview: legacy, movementRef: 'feature/review', noSpec: false,
+      recoveryDirectory: first.directory, recoveryStarts: [{ lens: 'edge', attempt: 1 }],
+    });
+    expect(legacyLead.childCalls).toHaveLength(0);
+    expect(legacyLead.toolErrors.length).toBeGreaterThan(0);
+    expect(legacyLead.toolErrors.every((entry) => /specialist edge was refused by the provider/.test(entry.error))).toBe(true);
+    expect(legacyResult.specialistRuns).toEqual([expect.objectContaining({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'error' })]);
   });
 
   it('replays text starting with a brace using its recorded protocol, not a native guess', async () => {
@@ -3737,6 +3790,90 @@ describe('provider pacing: workflow rate-limit retry and cleanup', () => {
     });
     await expect(h.run()).rejects.toThrow('401 unauthorized');
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('#681 a refused specialist is neither resent on its handle nor admitted again and gives no coverage; a genuine lens rate limit still retries', async () => {
+    const prompts: string[] = [];
+    const delays: number[] = [];
+    const events: string[] = [];
+    const h = wholeHarness({ childAnswer: () => '[]', specialists: ['edge', 'tests'],
+      promptError: (call) => {
+        if (call.options.reviewLead !== undefined) return null;
+        const lens = call.prompt?.includes('"source": "edge"') === true ? 'edge' : 'tests';
+        prompts.push(lens);
+        // Synthetic refusal: the typed policy code under rate-limit text.
+        if (lens === 'edge') return { error: 'HTTP 429 too many requests', typed: { origin: 'provider-message', status: 429, bodyCode: 'cyber_policy' } };
+        // Control: one genuine rate limit that recovers on its retry.
+        return prompts.filter((entry) => entry === 'tests').length === 1 ? '429 too many requests' : null;
+      },
+    }, { pacing: {
+      rateLimitBackoff: { baseMs: 100, maxMs: 300, maxRetries: 2, patterns: [] },
+      recordPacing: (event) => events.push(event.kind), pacingJitter: () => 0,
+      pacingSleep: async (ms) => { delays.push(ms); },
+    } });
+    const result = await h.run();
+    expect(prompts.filter((lens) => lens === 'edge')).toHaveLength(1);
+    expect(prompts.filter((lens) => lens === 'tests')).toHaveLength(2);
+    expect(delays).toEqual([100]);
+    expect(events).toEqual(['pacing.auto-retry', 'pacing.auto-retry-recovered']);
+    expect(h.childCalls).toHaveLength(2);
+    expect(result.specialistRuns).toHaveLength(2);
+    expect(result.specialistRuns).toEqual(expect.arrayContaining([
+      expect.objectContaining({ lens: 'edge', attempt: 1, status: 'failed', failureKind: 'refused' }),
+      expect.objectContaining({ lens: 'tests', attempt: 1, status: 'valid' }),
+    ]));
+    // The lead's retry of the refused lens is refused before any child starts.
+    expect(h.toolErrors).toEqual([expect.objectContaining({ tool: 'perkins_run_specialists',
+      error: expect.stringMatching(/specialist edge was refused by the provider on policy grounds/) })]);
+  });
+
+  it('#681 a lead refusal is not resent even when its text reads like a rate limit', async () => {
+    let calls = 0;
+    const sleep = vi.fn();
+    const h = wholeHarness({ childAnswer: () => '[]', specialists: [],
+      onLeadStart: () => { calls += 1; throw new Error('cyber_policy: synthetic refusal (HTTP 429 rate limit)'); } }, {
+      pacing: { rateLimitBackoff: { baseMs: 100, maxMs: 150, maxRetries: 2, patterns: [] }, pacingSleep: sleep },
+    });
+    await expect(h.run()).rejects.toThrow('cyber_policy: synthetic refusal');
+    expect(calls).toBe(1);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(h.leadCalls).toHaveLength(1);
+  });
+
+  it('#681 after a refusal on the turn, cancellation and the turn budget keep their own outcome; a runtime rejection reads as the refusal', async () => {
+    const { boundedPrompt } = await import('../src/dispatch/perkins-review/whole.js');
+    const { ProviderPolicyRefusalError } = await import('../src/runtime/rate-limit-retry.js');
+    const refusal = 'provider rejected the request';
+    // A turn that reports a typed refusal, then either never settles (the
+    // budget or a cancellation decides it) or is rejected by its runtime.
+    const refusedTurn = (settle: 'never' | 'reject'): AgentHandle => {
+      const listeners = new Set<(event: RuntimeEvent) => void>();
+      return {
+        subscribe(listener: (event: RuntimeEvent) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        async prompt() {
+          for (const listener of listeners) {
+            listener({ type: 'error', error: refusal, fatal: false, typed: { origin: 'sdk-error', status: 400, bodyCode: 'cyber_policy' } });
+          }
+          if (settle === 'reject') throw new Error('turn ended with an API error');
+          await new Promise<never>(() => {});
+        },
+      } as unknown as AgentHandle;
+    };
+    const timedOut = await boundedPrompt(refusedTurn('never'), 'review', 20).then(() => null, (error: unknown) => error);
+    expect(timedOut).toBeInstanceOf(Error);
+    expect((timedOut as Error).name).toBe('ReviewTurnTimeoutError');
+    expect(timedOut).not.toBeInstanceOf(ProviderPolicyRefusalError);
+
+    const controller = new AbortController();
+    const cancelReason = new Error('synthetic review cancellation');
+    const cancelled = boundedPrompt(refusedTurn('never'), 'review', null, [controller.signal]).then(() => null, (error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort(cancelReason);
+    expect(await cancelled).toBe(cancelReason);
+
+    const rejected = await boundedPrompt(refusedTurn('reject'), 'review', null).then(() => null, (error: unknown) => error);
+    expect(rejected).toBeInstanceOf(ProviderPolicyRefusalError);
+    expect((rejected as Error).message).toBe(refusal);
   });
 
   it('#86 preserves an accepted review despite lead disposal failure and records the failure', async () => {

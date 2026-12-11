@@ -62,7 +62,9 @@ fails a freeze: what it could not check is counted in the notice.
 Non-blind specialists get confined read/grep/find/list; blind gets no
 tools. Specialists are optional and each reviews the WHOLE change (eight
 available only for explicit no-spec); each failed specialist attempt may
-be retried within the policy limit as a new tracked child. No reviewer
+be retried within the policy limit as a new tracked child, except an
+attempt the provider refused on policy grounds (`cyber_policy`), which is
+never resent or admitted again for that lens (#681). No reviewer
 gets bash, edit, write, general tasks, or nested delegation. Minions get
 the full editing set; Gru/Silas/Bob carry operational tool sets. Runtime
 adapters enforce the same policy natively.
