@@ -71,7 +71,7 @@ export interface DirectiveRoutingDeps {
   readonly registry: DirectiveRegistry;
   readonly ledger: Pick<
     LedgerApi,
-    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getJobWithBriefing' | 'getAgent' | 'latestJobEvent' | 'jobVerifyScopesView'
+    'listImplementerMinions' | 'listAgents' | 'registerAgent' | 'getJob' | 'getJobWithBriefing' | 'getAgent' | 'latestJobEvent' | 'jobVerifyScopesView' | 'openPolicyStop'
   >;
   readonly worktrees: WorktreePort;
   /** Book of Lessons injection: pointer lines only, never chapter bodies. */
@@ -138,6 +138,27 @@ export class DirectiveDispatchDeferredError extends Error {
  * code, not a retry. */
 export class DirectiveRoutingContractError extends Error {
   constructor(message: string) { super(message); this.name = 'DirectiveRoutingContractError'; }
+}
+
+/** The lane's implementer holds an open provider policy stop (#680 M1). A
+ * refused lane is terminal for every automatic writer: resending refused
+ * work risks the account's standing with the provider, and the stopped id
+ * would only be quarantined and disposed. Refused before any effect; the
+ * exit is to bin the job and dispatch fresh work. */
+export class ProviderPolicyStoppedError extends Error {
+  readonly status = 409;
+  readonly code = 'provider_policy_stopped';
+  constructor(readonly jobId: string, readonly agentId: string, readonly stopSeq: number, readonly writer: string) {
+    super(`409 provider_policy_stopped: job "${jobId}" is under provider policy stop ${String(stopSeq)} ` +
+      `(implementer ${agentId}); the lane takes no ${writer}. Bin the job and dispatch fresh work.`);
+    this.name = 'ProviderPolicyStoppedError';
+  }
+}
+
+/** Refuse a writer on a lane whose implementer holds an open policy stop. */
+export function assertNoProviderPolicyStop(ledger: Pick<LedgerApi, 'openPolicyStop'>, jobId: string, writer: string): void {
+  const stop = ledger.openPolicyStop(jobId);
+  if (stop !== null) throw new ProviderPolicyStoppedError(jobId, stop.agentId, stop.stopSeq, writer);
 }
 
 /** A caller's admission re-check (`beforeWriterSideEffect`) refused at a
@@ -317,6 +338,7 @@ export async function routeFixDirectiveToMinion(
   if (input.directiveTurn !== undefined && input.onPrepared === undefined) {
     throw new DirectiveRoutingContractError(`job "${input.jobId}": a native directive turn needs onPrepared — its target and producer start must commit before the prompt`);
   }
+  assertNoProviderPolicyStop(input.ledger, input.jobId, 'directive');
   const disposeAndRecord = async (handle: AgentHandle, viaRegistry = false): Promise<void> => {
     const failures: unknown[] = [];
     try { await (viaRegistry ? input.registry.disposeHandle(handle) : handle.dispose()); } catch (error) { failures.push(error); }
@@ -965,6 +987,7 @@ export async function rebriefFreshMinion(
   outcome: 'completed' | 'error';
   error?: string;
 }> {
+  assertNoProviderPolicyStop(input.ledger, input.jobId, 're-brief');
   const lane = input.worktrees
     .listWorktrees({ jobId: input.jobId })
     .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');

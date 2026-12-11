@@ -6,6 +6,7 @@ import type { LogLevel } from '../logger.js';
 import type { AgentHandle, AgentState, PendingTurn, RuntimeEvent, SpawnOptions } from '../runtime/types.js';
 import { adapterCessationEvidence } from '../runtime/types.js';
 import type { AgentEventEnvelope } from '../runtime/registry.js';
+import { thisProcessIdentity, type PolicyProducerExitInput, type PolicyProducerExitResult } from '../runtime/review-host-exit.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { LIVE_DIRECTIVE_STATES, RESTART_CLEANUP_UNCONFIRMED, UNPROVEN_DIRECTIVE_CESSATION } from '../ledger/directives.js';
@@ -85,6 +86,9 @@ export interface SupervisorRegistry {
    * previous process's open turns reads it (issue #547); a registry without it
    * makes that settlement refuse by name rather than guess. */
   listHandles?(): readonly AgentHandle[];
+  /** The runtime that hosts a role. A provider policy stop records it, so a
+   * later process knows which producer-exit proof applies (#680 M2). */
+  runtimeIdFor?(role: Role): string;
 }
 
 /**
@@ -136,6 +140,16 @@ const REVIEW_ABORTED_STOP_REASON = 'review aborted';
 /** A provider refusal terminates this attempt, not every future use of its slot. */
 const PROVIDER_POLICY_REFUSAL = 'provider_policy_refusal';
 const POLICY_REARM_REFUSAL = 'the provider refused this attempt; a disposition cannot restart or replay it';
+/** How often a refusal may re-run the producer-exit discharge (#680 M2). */
+const POLICY_DISCHARGE_RETRY_MS = 30_000;
+
+/** The host facts a policy stop event recorded, or null when it has none. */
+function policyProducerExitInput(payload: Readonly<Record<string, unknown>>): PolicyProducerExitInput | null {
+  const hostPid = payload['host_pid'];
+  if (typeof hostPid !== 'number' || !Number.isSafeInteger(hostPid)) return null;
+  const text = (key: string): string | null => typeof payload[key] === 'string' ? payload[key] : null;
+  return { hostPid, hostIdentity: text('host_identity'), runtimeId: text('runtime'), sessionFile: text('session_file') };
+}
 
 /** Per-agent supervision view (board + /health). */
 export interface AgentSupervisionView {
@@ -517,6 +531,15 @@ export interface SupervisorOptions {
    * owner has already terminalized the record honestly).
    */
   readonly restartPolicyFor?: (agentId: string, role: Role) => SupervisorRestartPolicy | undefined;
+  /** #680 M2: the automatic producer-exit proof (the registry's OS
+   * evidence) for a provider policy stop a previous process recorded. At
+   * start, and again when a refusal names an unproven stop, each such stop
+   * whose producer is proven gone gets its durable cessation record. Absent
+   * = only in-process adapter evidence discharges a policy stop. */
+  readonly policyProducerExit?: (input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult>;
+  /** Test seam: the host facts a policy stop records (default: this
+   * process's pid and start identity). */
+  readonly hostProcess?: () => { readonly pid: number; readonly identity: string | null };
 }
 
 /** One restart specialization decision (see SupervisorOptions). */
@@ -625,6 +648,11 @@ export class Supervisor {
   private readonly jitter: (capMs: number) => number;
   /** Late-bound restart specialization (issue #161; see the option doc). */
   private restartPolicyFor: (agentId: string, role: Role) => SupervisorRestartPolicy | undefined;
+  private readonly policyProducerExit: ((input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult>) | undefined;
+  private readonly hostProcess: () => { readonly pid: number; readonly identity: string | null };
+  /** The running producer-exit discharge, and when the last one started. */
+  private policyDischarge: Promise<void> | null = null;
+  private policyDischargeStartedAt = Number.NEGATIVE_INFINITY;
   /** Late-bound Perkins ownership probe: the review wave is assembled after
    * the supervisor, but notification re-arms must honor its writer fence. */
   private activeReviewFor: (jobId: string) => boolean = () => false;
@@ -689,6 +717,8 @@ export class Supervisor {
     this.sleep = opts.sleep ?? defaultSleep;
     this.jitter = opts.jitter ?? ((capMs: number) => Math.random() * capMs);
     this.restartPolicyFor = opts.restartPolicyFor ?? (() => undefined);
+    this.policyProducerExit = opts.policyProducerExit;
+    this.hostProcess = opts.hostProcess ?? (() => ({ pid: process.pid, identity: thisProcessIdentity() }));
     // Cadence: a quarter of the silence window, capped at 5 s so a tight
     // window still ticks promptly.
     this.tickMs = opts.tickMs ?? Math.min(this.cfg.turnSilenceMs / 4, 5_000);
@@ -726,6 +756,9 @@ export class Supervisor {
     // could wake) until the next live event (code review 2026-10-04).
     this.restoredStops = this.hydrateRestoredStops();
     for (const agent of this.agents.values()) this.restoreDurableStop(agent);
+    // #680 M2: a policy stop a previous process left without its proof is
+    // discharged automatically once its producer is proven gone.
+    void this.dischargePolicyStops();
     this.ticker = setInterval(() => {
       try {
         this.tick();
@@ -2876,8 +2909,12 @@ export class Supervisor {
     let stopJobId: string | null = null;
     try {
       stopJobId = this.ledger.getAgent(agent.agentId)?.jobId ?? null;
+      // #680 M2: the host facts a later process needs to prove this
+      // producer gone once this process is.
+      const host = this.hostProcess();
       stopSeq = this.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: agent.agentId, jobId: stopJobId,
-        payload: { class: PROVIDER_POLICY_REFUSAL, restarts: agent.restartRing.length, slot: agent.slot?.id ?? null } }).seq;
+        payload: { class: PROVIDER_POLICY_REFUSAL, restarts: agent.restartRing.length, slot: agent.slot?.id ?? null,
+          host_pid: host.pid, host_identity: host.identity, runtime: this.runtimeIdOf(agent.role), session_file: handle?.sessionFile ?? null } }).seq;
     } catch (error) {
       this.log('error', 'policy refusal stop could not be recorded — custody retained', { agent_id: agent.agentId, error: String(error) });
     }
@@ -4458,6 +4495,75 @@ export class Supervisor {
     }
   }
 
+  /** The runtime hosting a role, or null when the registry cannot say. */
+  private runtimeIdOf(role: Role): string | null {
+    try {
+      return this.registry.runtimeIdFor?.(role) ?? null;
+    } catch (error) {
+      this.log('warn', 'runtime of a policy-stopped role could not be read', { role, error: String(error) });
+      return null;
+    }
+  }
+
+  /**
+   * #680 M2 (follows the owner's #464 ruling: automatic dead-host proof plus
+   * a durable ceased record, no attestation endpoint): every provider policy
+   * stop without its cessation record whose producer an earlier service
+   * process hosted is checked with {@link SupervisorOptions.policyProducerExit};
+   * a passing proof is recorded as `supervision.policy-cessation-confirmed`
+   * bound to the exact stop seq, so close-stop, a fresh user slot use, New
+   * chat, cancel closeout and directive retirement can proceed. A stop this
+   * process still holds is left to its own adapter evidence. Runs at start
+   * and, at most once per `minIntervalMs`, when a refusal names an unproven
+   * stop. Resolves when the pass ends; failures are logged, never thrown.
+   */
+  dischargePolicyStops(minIntervalMs = 0): Promise<void> {
+    const prove = this.policyProducerExit;
+    if (prove === undefined || this.disposed || !this.cfg.enabled) return Promise.resolve();
+    if (this.policyDischarge !== null) return this.policyDischarge;
+    if (Date.now() - this.policyDischargeStartedAt < minIntervalMs) return Promise.resolve();
+    this.policyDischargeStartedAt = Date.now();
+    const run = (async (): Promise<void> => {
+      let stops: ReturnType<LedgerApi['unprovenPolicyStops']>;
+      try {
+        stops = this.ledger.unprovenPolicyStops();
+      } catch (error) {
+        this.log('error', 'unproven policy stops could not be read — none discharged', { error: String(error) });
+        return;
+      }
+      for (const stop of stops) {
+        if (this.disposed) return;
+        if ([...this.agents.values()].some((agent) => agent.unprovenStop?.policyStopSeq === stop.stopSeq)) continue;
+        const input = policyProducerExitInput(stop.payload);
+        let result: PolicyProducerExitResult;
+        try {
+          result = input === null ? { ok: false, problem: 'the stop event records no host facts' } : await prove(input);
+        } catch (error) {
+          result = { ok: false, problem: `the producer-exit proof failed: ${String(error)}` };
+        }
+        if (!result.ok) {
+          this.log('warn', 'policy-refused producer not proven gone — its stop stays', {
+            agent_id: stop.agentId, stop_seq: stop.stopSeq, problem: result.problem,
+          });
+          continue;
+        }
+        try {
+          this.ledger.appendCustomEvent({ kind: 'supervision.policy-cessation-confirmed', agentId: stop.agentId, jobId: stop.jobId,
+            payload: { stop_seq: stop.stopSeq, cessation: 'ceased', basis: 'host-exit', evidence: result.evidence } });
+          this.log('info', 'policy-refused producer proven gone with its host — cessation recorded', {
+            agent_id: stop.agentId, stop_seq: stop.stopSeq, runtime: result.evidence.runtimeId, host: result.evidence.host,
+          });
+        } catch (error) {
+          this.log('error', 'policy cessation proof passed but could not be recorded — the stop stays', {
+            agent_id: stop.agentId, stop_seq: stop.stopSeq, error: String(error),
+          });
+        }
+      }
+    })().finally(() => { this.policyDischarge = null; });
+    this.policyDischarge = run;
+    return run;
+  }
+
   /** A new user-requested slot use may serve unrelated work only after the
    * refused producer's exact stop has durable adapter cessation evidence and
    * the existing authority gates pass. A restored job-bound stop needs its
@@ -4468,7 +4574,9 @@ export class Supervisor {
     }
     try {
       if (!this.ledger.policyRefusalCessationConfirmed(agentId)) {
-        return 'provider policy refusal cessation is not proven for this stop; no successor may spawn';
+        void this.dischargePolicyStops(POLICY_DISCHARGE_RETRY_MS);
+        return 'provider policy refusal cessation is not proven for this stop; no successor may spawn ' +
+          '(a stop left by an earlier service process is re-checked automatically; retry once its producer is proven gone)';
       }
       if ([...this.rejectedRestartCleanup].some(([handle, cleanup]) => handle.id === agentId || cleanup.agent.agentId === agentId) ||
         this.cleanupJournal.unresolvedForAgent(agentId).length > 0) {

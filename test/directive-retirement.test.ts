@@ -3996,3 +3996,53 @@ describe('canceled-request closeout readback (#523)', () => {
     expect(body).not.toHaveProperty('closeout');
   });
 });
+
+describe('#680 M1 a lane under an open provider policy stop', () => {
+  it('refuses a new directive and re-brief with a named 409 before any request or spawn, and fails one accepted before the stop by name', async () => {
+    const repo = makeFixtureRepo('policy-stopped-lane');
+    cleanupRepos.push(repo);
+    let stopAt: string | null = null;
+    const h = await boot({
+      // A stop that lands after a request was accepted, before it runs.
+      wrapLedger: (ledger) => {
+        const view = Object.create(ledger) as LedgerApi;
+        Object.defineProperty(view, 'claimDirectiveDispatch', {
+          value: (requestId: string) => {
+            if (requestId === stopAt) {
+              ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-policy', jobId: 'job-policy',
+                payload: { class: 'provider_policy_refusal', restarts: 0, slot: null } });
+            }
+            return ledger.claimDirectiveDispatch(requestId);
+          },
+        });
+        return view;
+      },
+    });
+    seedJob(h, 'job-policy');
+    await seedLane(h, repo, 'job-policy');
+    h.ledger.registerAgent({ id: 'minion-policy', role: 'minion', jobId: 'job-policy' });
+
+    stopAt = 'req-policy-accepted';
+    const accepted = await call(h.port, 'POST', '/api/silas/directive', { job_id: 'job-policy', directive: 'repair it', request_id: 'req-policy-accepted' }, TOKEN);
+    expect(accepted.status, JSON.stringify(accepted.json)).toBe(202);
+    await waitFor(() => h.ledger.getDirective('req-policy-accepted')?.state === 'failed', 'the accepted directive failing by name');
+    const stop = h.ledger.openPolicyStop('job-policy')!;
+    expect(stop).toMatchObject({ agentId: 'minion-policy' });
+    expect(h.ledger.latestJobEventByPayloadField('job-policy', 'silas.directive-failed', 'request_id', 'req-policy-accepted')?.payload)
+      .toMatchObject({ reason: expect.stringContaining('409 provider_policy_stopped') });
+    expect(h.spawns).toEqual([]);
+
+    for (const [path, body, writer] of [
+      ['/api/silas/directive', { job_id: 'job-policy', directive: 'more work', request_id: 'req-policy-new' }, 'directive'],
+      ['/api/silas/rebrief', { job_id: 'job-policy', note: 'start over', request_id: 'req-policy-rebrief' }, 're-brief'],
+    ] as const) {
+      const refused = await call(h.port, 'POST', path, body, TOKEN);
+      expect(refused.status, path).toBe(409);
+      expect(refused.json, path).toMatchObject({ error: 'provider_policy_stopped', agent_id: 'minion-policy', stop_seq: stop.stopSeq,
+        detail: `409 provider_policy_stopped: job "job-policy" is under provider policy stop ${String(stop.stopSeq)} ` +
+          `(implementer minion-policy); the lane takes no ${writer}. Bin the job and dispatch fresh work.` });
+      expect(h.ledger.getDirective(body.request_id), path).toBeNull();
+    }
+    expect(h.spawns).toEqual([]);
+  });
+});

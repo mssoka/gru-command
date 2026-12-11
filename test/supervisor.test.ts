@@ -1,5 +1,5 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../src/events/bus.js';
@@ -3653,6 +3653,155 @@ describe('supervisor — provider policy terminality', () => {
       expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind === 'pacing.auto-retry-recovered')).toBe(true);
       expect(h.supervisor.viewFor(fresh.id)).toMatchObject({ state: 'watching', breakerOpen: false });
     } finally { reader?.supervisor.dispose(); reader?.db.close(); h.dispose(); }
+  });
+});
+
+describe('supervisor — policy stops an earlier process left (#680 M2) and refused lanes (#680 M1)', () => {
+  const SESSION_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const SESSION_FILE = `/sessions/2026-12-11T00-00-00-000Z_${SESSION_ID}.jsonl`;
+  const EARLIER_PID = 999_991;
+  const supervisionConfig = { enabled: true, turnSilenceMs: 50, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 };
+  /** OS evidence as a later process reads it: the earlier host is dead, and
+   * the process table names `liveSession` when a Claude CLI outlived it. */
+  const probes = (liveSession: string | null) => ({
+    pidState: (pid: number) => (pid === EARLIER_PID ? 'dead' as const : 'alive' as const),
+    processIdentity: async () => null,
+    processTable: async () => ({
+      rootedIn: () => [],
+      naming: (token: string) => token === liveSession ? [{ pid: 4242, command: `claude --resume ${token}`, evidence: 'argv' as const }] : [],
+      cwdsListed: true,
+    }),
+    lockFileFor: (sessionFile: string) => `${sessionFile}.absent-lock`,
+    heldHere: () => false,
+  });
+
+  /** An earlier service process stops Gru's chat slot on a refusal and exits
+   * before its adapter could prove the producer ceased. */
+  async function earlierProcessStop(dir: string, runtime: string): Promise<string> {
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => runtime });
+    registry.spawnImpl = async (role) => new FakeHandle(role, 'gru-refused', SESSION_FILE);
+    const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+      config: supervisionConfig, hostProcess: () => ({ pid: EARLIER_PID, identity: 'earlier-boot' }) });
+    try {
+      supervisor.start();
+      const slot = supervisor.declareSlot({ id: 'gru-main', role: 'gru', spawn: (options) => registry.spawn('gru', options) });
+      const refused = await supervisedGruSlotOptions(slot).spawnGru(null, 'chat') as FakeHandle;
+      api.registerAgent({ id: refused.id, role: 'gru' });
+      // The process exits before its disposal can prove the producer ceased.
+      refused.dispose = async () => { throw new Error('synthetic exit before cessation'); };
+      refused.promptHook = () => refused.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await refused.prompt('refused synthetic prompt');
+      await flushMicrotasks();
+      expect(api.durableSupervisionStops().get(refused.id)).toMatchObject({ reason: 'provider_policy_refusal', slotId: 'gru-main' });
+      expect(api.policyRefusalCessationConfirmed(refused.id)).toBe(false);
+      expect(api.unprovenPolicyStops()).toEqual([expect.objectContaining({ agentId: refused.id, jobId: null,
+        payload: expect.objectContaining({ host_pid: EARLIER_PID, host_identity: 'earlier-boot', runtime, session_file: SESSION_FILE }) })]);
+      return refused.id;
+    } finally { supervisor.dispose(); db.close(); }
+  }
+
+  it('the producer-exit proof: a dead host frees a Pi producer; a Claude producer also needs its session unnamed and unlocked; anything else refuses', async () => {
+    const { provePolicyProducerExit, thisProcessIdentity } = await import('../src/runtime/review-host-exit.js');
+    const base = { hostPid: EARLIER_PID, hostIdentity: 'earlier-boot', sessionFile: SESSION_FILE };
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'pi' }, probes(null))).toEqual({ ok: true, evidence: { runtimeId: 'pi', host: 'dead' } });
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'claude-code' }, probes(null)))
+      .toEqual({ ok: true, evidence: { runtimeId: 'claude-code', host: 'dead', sessionId: SESSION_ID } });
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'claude-code' }, probes(SESSION_ID)))
+      .toEqual({ ok: false, problem: `pid 4242 (argv) still names Claude session ${SESSION_ID}` });
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'claude-code', sessionFile: null }, probes(null)))
+      .toMatchObject({ ok: false, problem: expect.stringMatching(/no Claude session id/) });
+    const lockDir = mkdtempSync(join(tmpdir(), 'gru-policy-lock-'));
+    try {
+      const sessionFile = join(lockDir, `2026-12-11T00-00-00-000Z_${SESSION_ID}.jsonl`);
+      writeFileSync(`${sessionFile}.lock`, JSON.stringify({ host: hostname(), pid: 4243 }));
+      expect(await provePolicyProducerExit({ ...base, runtimeId: 'claude-code', sessionFile },
+        { ...probes(null), lockFileFor: (file: string) => `${file}.lock` }))
+        .toMatchObject({ ok: false, problem: expect.stringMatching(/held by alive pid 4243/) });
+    } finally { rmSync(lockDir, { recursive: true, force: true }); }
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'some-other-runtime' }, probes(null)))
+      .toMatchObject({ ok: false, problem: expect.stringMatching(/has no producer-exit proof/) });
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'pi' },
+      { ...probes(null), pidState: () => 'alive' as const, processIdentity: async () => 'earlier-boot' }))
+      .toMatchObject({ ok: false, problem: expect.stringMatching(/still running/) });
+    expect(await provePolicyProducerExit({ ...base, runtimeId: 'pi', hostPid: process.pid, hostIdentity: thisProcessIdentity() }, probes(null)))
+      .toMatchObject({ ok: false, problem: expect.stringMatching(/its host is this process/) });
+  });
+
+  it('at start a later process records the cessation of each runtime\'s policy stop it proves gone, and Gru\'s chat slot serves fresh user intent again', async () => {
+    const { provePolicyProducerExit } = await import('../src/runtime/review-host-exit.js');
+    for (const runtime of ['pi', 'claude-code'] as const) {
+      const dir = tmpDir();
+      const refusedId = await earlierProcessStop(dir, runtime);
+      const db = new LedgerDb(dir);
+      const api = new LedgerApi(db.handle);
+      const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => runtime });
+      registry.spawnImpl = async (role) => new FakeHandle(role, `gru-fresh-${runtime}`, null);
+      const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+        config: supervisionConfig, policyProducerExit: (input) => provePolicyProducerExit(input, probes(null)) });
+      try {
+        supervisor.start();
+        await supervisor.dischargePolicyStops();
+        expect(api.policyRefusalCessationConfirmed(refusedId), runtime).toBe(true);
+        expect(api.listEvents({ limit: 200 }).find((event) => event.kind === 'supervision.policy-cessation-confirmed')?.payload, runtime)
+          .toMatchObject({ cessation: 'ceased', basis: 'host-exit', evidence: { runtimeId: runtime, host: 'dead' } });
+        const wiring = supervisedGruSlotOptions(supervisor.declareSlot({ id: 'gru-main', role: 'gru', spawn: (options) => registry.spawn('gru', options) }));
+        expect(wiring.gruStop?.(), runtime).toMatchObject({ agentId: refusedId, stopReason: 'provider_policy_refusal' });
+        // The stop stays closed to autonomous use; fresh user intent reopens the slot.
+        await expect(wiring.spawnGru(null, 'wake'), runtime).rejects.toThrow(SupervisedSlotStoppedError);
+        expect(registry.spawnCalls, runtime).toEqual([]);
+        const fresh = await wiring.spawnGru(null, 'chat') as FakeHandle;
+        expect(fresh.id, runtime).toBe(`gru-fresh-${runtime}`);
+        expect(registry.spawnCalls, runtime).toHaveLength(1);
+        expect(wiring.gruStop?.(), runtime).toBeNull();
+      } finally { supervisor.dispose(); db.close(); }
+    }
+  });
+
+  it('a Claude CLI that outlived the earlier process keeps the stop until a later check proves it gone', async () => {
+    const { provePolicyProducerExit } = await import('../src/runtime/review-host-exit.js');
+    const dir = tmpDir();
+    const refusedId = await earlierProcessStop(dir, 'claude-code');
+    const db = new LedgerDb(dir);
+    const api = new LedgerApi(db.handle);
+    const registry = Object.assign(new FakeRegistry(), { runtimeIdFor: () => 'claude-code' });
+    let liveSession: string | null = SESSION_ID;
+    const supervisor = new Supervisor({ registry, ledger: api, notifications: new NotificationCenter({ ledger: api, bus: new EventBus() }),
+      config: supervisionConfig, policyProducerExit: (input) => provePolicyProducerExit(input, probes(liveSession)) });
+    try {
+      supervisor.start();
+      await supervisor.dischargePolicyStops();
+      expect(api.policyRefusalCessationConfirmed(refusedId)).toBe(false);
+      const wiring = supervisedGruSlotOptions(supervisor.declareSlot({ id: 'gru-main', role: 'gru', spawn: (options) => registry.spawn('gru', options) }));
+      await expect(wiring.spawnGru(null, 'chat')).rejects.toThrow(/cessation is not proven/);
+      expect(registry.spawnCalls).toEqual([]);
+      // The CLI exits; the next check (here run directly) proves it gone.
+      liveSession = null;
+      await supervisor.dischargePolicyStops();
+      expect(api.policyRefusalCessationConfirmed(refusedId)).toBe(true);
+      await expect(wiring.spawnGru(null, 'chat')).resolves.toBeInstanceOf(FakeHandle);
+    } finally { supervisor.dispose(); db.close(); }
+  });
+
+  it('a job lane is open to writers only until its implementer\'s policy stop, and a closed stop reopens it', () => {
+    const h = boot();
+    try {
+      h.api.addJob({ id: 'job-policy-lane', repo: 'fixture', title: 'refused lane' });
+      h.api.registerAgent({ id: 'minion-policy-lane', role: 'minion', jobId: 'job-policy-lane' });
+      expect(h.api.openPolicyStop('job-policy-lane')).toBeNull();
+      h.api.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-policy-lane', jobId: 'job-policy-lane', payload: { class: 'quota_wall', restarts: 0 } });
+      expect(h.api.openPolicyStop('job-policy-lane')).toBeNull();
+      const stop = h.api.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-policy-lane', jobId: 'job-policy-lane',
+        payload: { class: 'provider_policy_refusal', restarts: 0 } });
+      expect(h.api.openPolicyStop('job-policy-lane')).toEqual({ agentId: 'minion-policy-lane', stopSeq: stop.seq });
+      // A cessation proof frees the slot's predecessor; the lane stays refused.
+      h.api.appendCustomEvent({ kind: 'supervision.policy-cessation-confirmed', agentId: 'minion-policy-lane', jobId: 'job-policy-lane',
+        payload: { stop_seq: stop.seq, cessation: 'ceased' } });
+      expect(h.api.openPolicyStop('job-policy-lane')).toEqual({ agentId: 'minion-policy-lane', stopSeq: stop.seq });
+      h.api.appendCustomEvent({ kind: 'supervision.stop-closed', agentId: 'minion-policy-lane', jobId: 'job-policy-lane', payload: {} });
+      expect(h.api.openPolicyStop('job-policy-lane')).toBeNull();
+    } finally { h.dispose(); }
   });
 });
 

@@ -67,6 +67,15 @@ import {
 
 export { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE };
 
+/** #680 M1: the once-per-stop marker of a policy-stopped lane's escalation. */
+export const POLICY_STOPPED_LANE_EVENT = 'silas.autopilot-policy-stopped-lane';
+
+/** The families that send the lane's implementer work: a lane under an open
+ * provider policy stop is terminal for each of them. */
+const WRITER_FAMILIES: ReadonlySet<SilasAutopilotRuleId> = new Set<SilasAutopilotRuleId>([
+  'verdict-rung-directive', 'verdict-rung-rebrief', 'verification-repair', 'pr-conflict-rebase',
+]);
+
 /** Bound on the rows one family PLANS per pass (decisions + refusals): the
  * pass runs inside the driver's deterministic hook and must stay bounded.
  * It is applied BEFORE the planner runs, so a surplus row never spends a
@@ -152,6 +161,15 @@ export interface SilasAutopilotOps {
     readonly hold?: DecisionHoldTriple;
     readonly preservationReference?: PreservationReference;
   }) => Promise<void>;
+  /** #680 M1: raise one action-required card for a lane under an open
+   * provider policy stop (idempotent per stop): the stop and its exit, bin
+   * the job and dispatch fresh work. */
+  readonly escalatePolicyStoppedLane: (input: {
+    readonly jobId: string;
+    readonly agentId: string;
+    readonly stopSeq: number;
+    readonly ruleId: SilasAutopilotRuleId;
+  }) => void;
 }
 
 /** The ledger surface the families read and receipt through. */
@@ -168,6 +186,7 @@ export type AutopilotLedger = Pick<
   | 'listPendingDirectives'
   | 'hasOpenDirectiveRecoveryHold'
   | 'hasUnsettledVerificationRun'
+  | 'openPolicyStop'
   | 'coveringDecision'
   | 'listWorktrees'
   | 'getNotification'
@@ -1070,6 +1089,25 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     // An enforced release asks origin on the event loop, so one pass makes
     // only as many as the disk budget's; the rest wait for later passes.
     if (ruleId === 'sweep-ack' && rule.mode === 'enforce' && rule.enforced + rule.failures >= MAX_RELEASES_PER_PASS) return;
+    // #680 M1: a lane whose implementer holds an open provider policy stop
+    // is terminal for every writer family: refused each pass (never sent,
+    // never retried) and escalated once per stop in enforce mode.
+    const policyStop = WRITER_FAMILIES.has(ruleId) ? input.ledger.openPolicyStop(jobId) : null;
+    if (policyStop !== null) {
+      decline(ruleId, jobId, `the lane is under provider policy stop ${String(policyStop.stopSeq)} (implementer ${policyStop.agentId}); ` +
+        'it takes no directive or re-brief — bin the job and dispatch fresh work');
+      if (rule.mode === 'enforce') {
+        try {
+          input.ops.escalatePolicyStoppedLane({ jobId, agentId: policyStop.agentId, stopSeq: policyStop.stopSeq, ruleId });
+        } catch (error) {
+          rule.failures += 1;
+          log('warn', 'silas autopilot could not escalate a policy-stopped lane — retried next pass', {
+            rule: ruleId, job: jobId, error: String(error).slice(0, 300),
+          });
+        }
+      }
+      return;
+    }
     const resolved = await settle();
     if (resolved.kind === 'refuse') {
       decline(ruleId, jobId, resolved.reason);

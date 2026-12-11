@@ -655,6 +655,7 @@ describe('a moved repository\'s lanes are repaired by identity (#427 PR 2b)', ()
       ledger: {
         listImplementerMinions: () => [{ id: handle.id, jobId: 'job-moved', role: 'minion' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number]],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (() => undefined) as unknown as LedgerApi['registerAgent'],
         getJob: (id: string) => h.ledger.getJob(id),

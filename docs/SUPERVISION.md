@@ -563,6 +563,50 @@ typed evidence, or a fatal error — still stops with the durable provider-wall
 row. Provider pacing still spends its bounded retry budget before the settle
 path is reached.
 
+**A provider policy refusal ends the attempt (#680).** A failure carrying the
+provider's exact `cyber_policy` code (typed body code, or text starting
+`cyber_policy:` behind GC's own wrappers) is the terminal class
+`provider_policy_refusal`, decided before fatal restart, pacing or a provider
+wait. The ordinary (non-review) attempt stops once: its automatic retry and
+recovery admission are cancelled, no prompt is kept for replay, no provider
+wait opens, and its guidance records both restart flags false
+(`supervision.escalated` with `class: provider_policy_refusal`, plus one
+`action-required` card). A model guess cannot create this class; only the
+deterministic signature can.
+- *Dispositions are refused.* Disposing the card, a provider re-arm and an
+  ordinary re-arm answer `ok: false` ("the provider refused this attempt; a
+  disposition cannot restart or replay it"). Closing the stop (`closeStop`)
+  needs the stop's cessation proof first.
+- *Fresh user intent plus proof reopens a slot.* A new user-requested use of
+  the slot (a chat message to Gru, `ensure({intent: 'user'})`) is separate
+  work: it spawns only once the refused producer's exact stop has a durable
+  `supervision.policy-cessation-confirmed` record bound to its `stop_seq`, and
+  the ordinary gates pass. Gru's autonomous ensures (a wake) stay refused
+  while the stop is open.
+- *A job lane is terminal for automatic writers.* A directive or re-brief on
+  a lane whose implementer holds an open policy stop is refused before any
+  spawn: the HTTP routes answer `409 provider_policy_stopped` naming the stop,
+  routing throws `ProviderPolicyStoppedError`, a request accepted before the
+  stop fails by name, and Silas's autopilot refuses the row every pass (never
+  sent, never retried) and escalates once per stop. The exit is to bin the job
+  and dispatch fresh work (the owner can overrule this ruling).
+- *A stop left by an earlier process is discharged automatically.* The stop
+  event records its host (pid and start identity), runtime and session file.
+  At start, and again (at most every 30 s) when a refusal names an unproven
+  stop, the supervisor runs the dead-host proof (#464 ruling; no attestation
+  endpoint): the host must be gone; a Pi producer ran inside it, so it is gone
+  too; a Claude CLI can outlive its host, so no live process may name its
+  session id and no live pid may hold its session lock. A passing proof is
+  recorded as the cessation record (`basis: host-exit`), which unblocks
+  close-stop, New chat, cancel closeout and directive retirement.
+- *Pi codex stream refusals keep their code.* pi-ai's openai-codex transport
+  keeps a stream failure's code in a separate field; the Pi adapter reads it
+  from the raw stream event and types the terminal error with it. A codex
+  refusal sent as an HTTP error instead (not a stream event) loses its code in
+  pi-ai and classifies from its text alone; pi-ai does not retry it (codex
+  `DEFAULT_MAX_RETRIES = 0`).
+- Isolated Perkins review attempts follow the review workflow (#681).
+
 **Ack ids — nothing shown is unproven.** Every notification carries a
 stable id (the ack contract). When a client displays one — a toast, the
 bell panel, a browser notification — it posts

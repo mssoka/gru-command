@@ -4958,6 +4958,44 @@ export class LedgerApi {
       ORDER BY s.seq ASC`).all(jobId) as { agentId: string; stopSeq: number }[];
   }
 
+  /** Every policy stop, on any job or none, whose exact stop has no
+   * cessation receipt, with the host facts its stop event recorded (#680
+   * M2: the boot discharge proves a previous host's producer gone). */
+  unprovenPolicyStops(): readonly {
+    readonly agentId: string; readonly stopSeq: number; readonly jobId: string | null; readonly payload: Readonly<Record<string, unknown>>;
+  }[] {
+    const rows = this.db.prepare(`SELECT s.agent_id AS agentId, s.seq AS stopSeq, s.job_id AS jobId, s.payload AS payload FROM events s
+      WHERE s.agent_id IS NOT NULL AND s.kind = 'supervision.escalated'
+        AND json_extract(s.payload, '$.class') = 'provider_policy_refusal'
+        AND NOT EXISTS (SELECT 1 FROM events p WHERE p.kind = 'supervision.policy-cessation-confirmed'
+          AND p.agent_id = s.agent_id AND p.job_id IS s.job_id AND p.seq > s.seq
+          AND json_extract(p.payload, '$.stop_seq') = s.seq AND json_extract(p.payload, '$.cessation') = 'ceased')
+      ORDER BY s.seq ASC`).all() as { agentId: string; stopSeq: number; jobId: string | null; payload: string }[];
+    return rows.map((row) => {
+      let payload: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = JSON.parse(row.payload);
+        if (typeof parsed === 'object' && parsed !== null) payload = parsed as Record<string, unknown>;
+      } catch {
+        // A malformed stop names no host: its proof refuses.
+      }
+      return { agentId: row.agentId, stopSeq: row.stopSeq, jobId: row.jobId, payload };
+    });
+  }
+
+  /** The job's implementer still under an open provider policy stop (#680
+   * M1): its newest policy stop on this job has no later re-arm, closure or
+   * supersession. Such a lane takes no directive or re-brief. */
+  openPolicyStop(jobId: string): { readonly agentId: string; readonly stopSeq: number } | null {
+    const row = this.db.prepare(`SELECT s.agent_id AS agentId, s.seq AS stopSeq FROM events s
+      WHERE s.job_id = ? AND s.agent_id IS NOT NULL AND s.kind = 'supervision.escalated'
+        AND json_extract(s.payload, '$.class') = 'provider_policy_refusal'
+        AND NOT EXISTS (SELECT 1 FROM events c WHERE c.agent_id = s.agent_id AND c.seq > s.seq
+          AND c.kind IN ('supervision.rearmed', 'supervision.stop-superseded', 'supervision.stop-closed'))
+      ORDER BY s.seq DESC LIMIT 1`).get(jobId) as { agentId: string; stopSeq: number } | undefined;
+    return row ?? null;
+  }
+
   setAgentState(id: string, state: AgentState, error?: string): AgentRecord {
     return this.transaction(() => {
       const agent = this.getAgent(id);
