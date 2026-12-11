@@ -257,7 +257,7 @@ function recordInvocation(prompt, images) {
   appendFileSync(
     logFile,
     `${JSON.stringify({ argv, cwd: process.cwd(), prompt, images, sessionId, stdin: stdinText, backgroundTasks: resolvedBackgroundSwitch(),
-      laneToken: process.env['GRU_LANE_TOKEN'] ?? null, laneJob: process.env['GRU_LANE_JOB'] ?? null })}\n`,
+      laneToken: process.env['GRU_LANE_TOKEN'] ?? null, laneJob: process.env['GRU_LANE_JOB'] ?? null, jobToken: process.env['GRU_JOB_TOKEN'] ?? null })}\n`,
     'utf8',
   );
 }

@@ -21,6 +21,7 @@ import { disposePhases, type DisposableTarget } from './disposal.js';
 import { publishSpawnRegistration } from './spawn-registration.js';
 import { notifyDisposalSettlement } from './disposal-observation.js';
 import { processTableAsync, type ProcessTable } from '../worktrees/manager.js';
+import type { JobToken } from '../job-token.js';
 import type { LaneProvenance } from '../worktrees/lane-provenance.js';
 import {
   pidState, processIdentity, proveReviewHostExit,
@@ -173,6 +174,11 @@ export interface RuntimeRegistryOptions {
    * rides the session's environment ({@link SpawnOptions.laneProvenance}).
    * The host wires the ledger; omitted = no lane provenance. */
   readonly laneProvenanceFor?: (cwd: string) => LaneProvenance | null;
+  /** #678: the job token of a session's lane, null for a lane that is not
+   * a job's own. Asked for every non-review session spawned in a lane; it
+   * rides the session's environment ({@link SpawnOptions.jobToken}). The
+   * host wires the boot's job token authority; omitted = no job tokens. */
+  readonly jobTokenFor?: (lane: LaneProvenance) => JobToken | null;
   /** #486: every session on a lane has settled its turns (or is gone):
    * no session's turn, compaction or spawn is in flight there
    * ({@link RuntimeRegistry.laneQuiet}). The host reaps the processes left
@@ -184,7 +190,7 @@ export interface RuntimeRegistryOptions {
 /** New jobs use GC-owned resources; retained historical bindings keep their bytes.
  * The caller supplies ledger/registry authority, never a directory-name guess. */
 export function serviceRegistryOptions(
-  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'onLaneQuiet'> & {
+  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet'> & {
     /** Required (#464): a service registry without it loses review-owner
      * cessation on every restart. */
     readonly reviewOwnerCessation: ReviewOwnerCessationLedger;
@@ -824,6 +830,10 @@ export class RuntimeRegistry {
     assertHandoff();
     // #486: a session in a registered lane carries the lane's token.
     const laneProvenance = options.laneProvenance ?? (cwd === undefined ? undefined : this.opts.laneProvenanceFor?.(cwd) ?? undefined);
+    // #678: a worker in its job's own lane carries that job's token; a
+    // review session never does.
+    const jobToken = (options.reviewLead ?? options.isolatedReview) !== undefined || laneProvenance === undefined ? undefined
+      : options.jobToken ?? this.opts.jobTokenFor?.(laneProvenance) ?? undefined;
     const handle = await adapter.spawn(role, {
       ...(options.resumeFile !== undefined ? { resumeFile: options.resumeFile } : {}),
       ...(options.directiveRecoveryProducer !== undefined ? { directiveRecoveryProducer: options.directiveRecoveryProducer } : {}),
@@ -838,6 +848,7 @@ export class RuntimeRegistry {
       ...(options.reviewModel !== undefined ? { reviewModel: options.reviewModel } : {}),
       ...(managedSkills !== undefined ? { managedSkills } : {}),
       ...(laneProvenance !== undefined ? { laneProvenance } : {}),
+      ...(jobToken !== undefined ? { jobToken } : {}),
       model: options.reviewModel !== undefined && this.runtimeIdFor(role) === 'pi'
         ? options.reviewModel.modelRef : policy.model,
       thinkingLevel,
