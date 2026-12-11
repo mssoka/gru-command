@@ -335,10 +335,16 @@ export interface LensRoundEnd {
 
 /** Whether one review's round is over, so its delivered lens jobs owe
  * nothing more (#612): its newest generation holds a decisive verdict, Gru
- * recorded a push-back on that generation, or a newer review of the same heist
- * (a revised briefing) was commissioned after it. Null while the round is in
- * progress, and for a review with no readable armed record. Every lens
- * result, findings included, stays on the review's verdict events. */
+ * recorded a push-back on that generation, or another review of the same
+ * chain (a revised briefing) was first commissioned after that generation was
+ * armed. Null while the round is in progress, and for a review with no
+ * readable armed record. Every lens result, findings included, stays on the
+ * review's verdict events.
+ *
+ * Only `decided` is final. A tier raise re-opens a pushed-back review (the
+ * push-back names the older generation), and a chain is keyed by repository
+ * and title, so a "newer review" can be another heist under the same title;
+ * the caller treats those two as final only for a lens that already answered. */
 export function lensRoundEnd(ledger: BriefingReviewLedgerPort, reviewId: string): LensRoundEnd | null {
   const review = latestArmed(ledger, reviewId);
   if (review === null) return null;
@@ -363,11 +369,14 @@ export function lensRoundEnd(ledger: BriefingReviewLedgerPort, reviewId: string)
       detail: `${label} was pushed back by ${pushback.by}`,
     };
   }
-  const chain = armedChain(ledger, review.chainKey);
-  const order = [...new Set(chain.map((record) => record.reviewId))];
-  const index = order.indexOf(reviewId);
-  const newer = index < 0 ? undefined : order[index + 1];
-  const successor = newer === undefined ? undefined : chain.find((record) => record.reviewId === newer);
+  // Each other review's commission (its first armed record), oldest first. A
+  // review commissioned before this review's newest generation does not
+  // supersede it: a tier raise after a newer review re-opens this one.
+  const commissions = new Map<string, ArmedReview>();
+  for (const record of armedChain(ledger, review.chainKey)) {
+    if (!commissions.has(record.reviewId)) commissions.set(record.reviewId, record);
+  }
+  const successor = [...commissions.values()].find((record) => record.reviewId !== reviewId && record.seq > review.seq);
   if (successor === undefined) return null;
   return {
     review,

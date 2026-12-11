@@ -273,16 +273,23 @@ The job itself closes (delivered → `done`) once its review's round has ended
 
 - its newest generation holds a decisive verdict (READY or CHANGES-NEEDED);
 - Gru recorded a push-back on that generation;
-- a newer review of the same heist (a revised briefing in the same chain) was
-  commissioned.
+- another review of the same chain (a revised briefing) was first commissioned
+  after that generation was armed. A tier raise after a newer review therefore
+  re-opens the older one.
 
 The deterministic report-closure pass closes each delivered lens job of an
 ended round with one `briefing.review-lens-closed` event. That event names the
-review, the lens, why the round ended and the record that ended it. A lens that
-delivered without submitting a result still owes its debt; the close settles
-that debt as superseded rather than carding it to Gru. The pass runs on every
-Silas tick (each sweep and each report delivery); with `[silas] enabled = false`
-it does not run, as for every other report closure.
+review, the lens, why the round ended and the record that ended it. The pass
+runs on every Silas tick (each sweep and each report delivery); with
+`[silas] enabled = false` it does not run, as for every other report closure.
+
+A lens that delivered without submitting a result still owes its debt. Only a
+decision is final for it: the close of a decided round settles that debt as
+superseded rather than carding it to Gru. A push-back or a later review leaves
+that lens open with its card, because neither is final: a tier raise re-opens a
+pushed-back review, and a chain is keyed by repository and title, so a later
+review can be a different heist under the same title. Gru disposes of it as any
+report, or the review's verdict closes it.
 
 Once the job is `done`, ordinary lane housekeeping releases its lane about ten
 minutes later ([WORKTREES.md §8](./WORKTREES.md#8-disk-view-budget-and-floor-427),

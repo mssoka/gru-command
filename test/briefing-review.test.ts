@@ -1304,12 +1304,13 @@ describe('Nefario briefing review — lens jobs end with their round (#612)', ()
     deliver(h, jobOf(armed, lens));
   };
 
-  /** One deterministic report-closure pass, its card sink observed. */
+  /** One deterministic report-closure pass, the kinds of the cards it posted observed. */
   const pass = (h: Harness, budget: { readonly pageSize?: number; readonly maxPages?: number } = {}) => {
-    const postIncident = vi.fn(() => ({ id: 'incident' }));
+    const postIncident = vi.fn((input: { readonly kind: string }) => ({ id: `incident:${input.kind}` }));
     const report = reconcileReportClosures({ ledger: h.ledger, notifications: { postIncident } }, { ...budget });
-    return { report, postIncident };
+    return { report, postIncident, cards: postIncident.mock.calls.map(([input]) => input.kind) };
   };
+  const cardKind = (jobId: string): string => `silas.report-handback.${jobId}`;
 
   const verdictOf = (h: Harness, jobId: string) =>
     h.ledger.listEventsAfter(0, { kinds: [BRIEFING_REVIEW_VERDICT] }).find((event) => event.jobId === jobId);
@@ -1384,12 +1385,13 @@ describe('Nefario briefing review — lens jobs end with their round (#612)', ()
     expect(closedFor(h, jobOf(round2, 'stranger'))).toBeUndefined();
   });
 
-  it('a round superseded while pending: a revised briefing\'s commission closes the earlier round\'s delivered lens jobs, and its late deliveries too', async () => {
+  it('a round superseded while pending: a revised briefing\'s commission closes the earlier round\'s answered lens jobs, a late answer too, and leaves a lens that never answered with Gru', async () => {
     const h = harness();
     await h.service.commission(commission(h, { tier: 'medium' }));
     const round1 = armedOf(h);
     answer(h, round1, 'stranger');
     start(h, jobOf(round1, 'acceptance'));
+    start(h, jobOf(round1, 'verification'));
     // Two lenses have not answered: the round is pending and nothing closes.
     expect(pass(h).report).toMatchObject({ lensesClosed: 0, failed: 0 });
     expect(status(h, jobOf(round1, 'stranger'))).toBe('delivered');
@@ -1404,16 +1406,73 @@ describe('Nefario briefing review — lens jobs end with their round (#612)', ()
       evidence_seq: round2.seq,
       evidence_kind: BRIEFING_REVIEW_ARMED,
     });
-    // A lane of the superseded round still in its turn is left to finish it.
+    // Lanes of the superseded round still in their turn are left to finish it.
     expect(status(h, jobOf(round1, 'acceptance'))).toBe('working');
-    // It delivers without a result: the next pass closes it, debt superseded, no card.
+    expect(status(h, jobOf(round1, 'verification'))).toBe('working');
+    // The acceptance lens answers late: its result lands on round 1, and the
+    // next pass closes the job.
+    h.service.submitResult(resultFor(h, round1, { lens: 'acceptance', findings: [] }));
     deliver(h, jobOf(round1, 'acceptance'));
+    // The verification lens delivers without a result: a later review does not
+    // settle its debt, so it is carded to Gru as any unanswered report is.
+    deliver(h, jobOf(round1, 'verification'));
     const later = pass(h);
-    expect(later.report).toMatchObject({ lensesClosed: 1, failed: 0 });
-    expect(later.postIncident).not.toHaveBeenCalled();
+    expect(later.report).toMatchObject({ answered: 1, lensesClosed: 1, failed: 0 });
     expect(status(h, jobOf(round1, 'acceptance'))).toBe('done');
+    expect(status(h, jobOf(round1, 'verification'))).toBe('delivered');
+    expect(h.ledger.findReportObligation(jobOf(round1, 'verification'))?.state).toBe('open');
+    expect(later.cards).toEqual([cardKind(jobOf(round1, 'verification'))]);
     // The revised round's lens jobs were never touched.
     expect(closed(h).every((event) => (event.payload as { review_id?: string }).review_id === round1.reviewId)).toBe(true);
+  });
+
+  it('a different heist commissioned under the same title: the answered lens closes, the one that never answered stays with Gru until the review decides', async () => {
+    const h = harness();
+    await h.service.commission(commission(h, { tier: 'medium' }));
+    const refunds = armedOf(h);
+    answer(h, refunds, 'stranger');
+    deliver(h, jobOf(refunds, 'acceptance'));
+    start(h, jobOf(refunds, 'verification'));
+    // Another heist reuses the title in the same repository. A chain is keyed
+    // by repository and title, so its review reads as a newer revision.
+    await h.service.commission(commission(h, { tier: 'low', briefing: 'Heist: rename the payments module.\n- Keep every public export.' }));
+    expect(armedByRound(h, 2).reviewId).not.toBe(refunds.reviewId);
+
+    const first = pass(h);
+    expect(first.report).toMatchObject({ lensesClosed: 1, failed: 0 });
+    expect(status(h, jobOf(refunds, 'stranger'))).toBe('done');
+    expect(closedFor(h, jobOf(refunds, 'stranger'))).toMatchObject({ review_id: refunds.reviewId, ended: 'superseded' });
+    // The refunds review may still be live: the lens that never answered keeps
+    // its debt, and Gru its card.
+    expect(status(h, jobOf(refunds, 'acceptance'))).toBe('delivered');
+    expect(h.ledger.findReportObligation(jobOf(refunds, 'acceptance'))?.state).toBe('open');
+    expect(first.cards).toEqual([cardKind(jobOf(refunds, 'acceptance'))]);
+    // Its result still lands and decides the review; the next pass closes it.
+    h.service.submitResult(resultFor(h, refunds, { lens: 'acceptance', findings: [blocking()] }));
+    const decided = pass(h);
+    expect(decided.report).toMatchObject({ lensesClosed: 1, failed: 0 });
+    expect(status(h, jobOf(refunds, 'acceptance'))).toBe('done');
+    expect(closedFor(h, jobOf(refunds, 'acceptance'))).toMatchObject({ ended: 'decided' });
+  });
+
+  it('a tier raise after a newer review re-opens the older review: its lens jobs stay open until a review commissioned after the raise supersedes it', async () => {
+    const h = harness();
+    await h.service.commission(commission(h, { tier: 'medium' }));
+    const older = armedOf(h);
+    answer(h, older, 'stranger');
+    await h.service.commission(commission(h, { tier: 'medium', briefing: REVISED }));
+    // Gru raises the older, still undecided review after the newer one exists.
+    const raised = await h.service.commission(commission(h, { tier: 'high' }));
+    expect(raised.body).toMatchObject({ reviewId: older.reviewId, upgraded: true, generation: 2 });
+    expect(pass(h).report).toMatchObject({ lensesClosed: 0, failed: 0 });
+    expect(status(h, jobOf(older, 'stranger'))).toBe('delivered');
+
+    // A review commissioned after the raise supersedes it.
+    await h.service.commission(commission(h, { tier: 'medium', briefing: `${REVISED}\n- One more revision.` }));
+    const third = armedByRound(h, 3) as ArmedReview;
+    expect(pass(h).report).toMatchObject({ lensesClosed: 1, failed: 0 });
+    expect(status(h, jobOf(older, 'stranger'))).toBe('done');
+    expect(closedFor(h, jobOf(older, 'stranger'))).toMatchObject({ ended: 'superseded', evidence_seq: third.seq });
   });
 
   it('a push-back ends a pending round: its delivered lens jobs close', async () => {
@@ -1438,6 +1497,44 @@ describe('Nefario briefing review — lens jobs end with their round (#612)', ()
       evidence_seq: pushback.seq,
       evidence_kind: BRIEFING_REVIEW_PUSHBACK,
     });
+  });
+
+  it('a push-back followed by a tier raise: the answered lens closes, the one that never answered stays with Gru, and the raised round runs on until its verdict', async () => {
+    const h = harness();
+    await h.service.commission(commission(h, { tier: 'medium' }));
+    const armed = armedOf(h);
+    answer(h, armed, 'stranger');
+    deliver(h, jobOf(armed, 'acceptance'));
+    start(h, jobOf(armed, 'verification'));
+    h.service.pushback({
+      repoPath: h.repo.path,
+      briefingSha256: armed.briefingSha256,
+      reason: 'Owner ruled the refunds shape in the consult; ship it as written.',
+      by: 'gru',
+    });
+    const pushedBack = pass(h);
+    expect(pushedBack.report).toMatchObject({ lensesClosed: 1, failed: 0 });
+    expect(status(h, jobOf(armed, 'stranger'))).toBe('done');
+    expect(status(h, jobOf(armed, 'acceptance'))).toBe('delivered');
+    expect(h.ledger.findReportObligation(jobOf(armed, 'acceptance'))?.state).toBe('open');
+    expect(pushedBack.cards).toEqual([cardKind(jobOf(armed, 'acceptance'))]);
+
+    // Gru raises the tier: the push-back named generation 1, so the review is live again.
+    const raised = await h.service.commission(commission(h, { tier: 'high' }));
+    expect(raised.body).toMatchObject({ upgraded: true, generation: 2 });
+    expect(pass(h).report).toMatchObject({ lensesClosed: 0, failed: 0 });
+    expect(status(h, jobOf(armed, 'acceptance'))).toBe('delivered');
+
+    // The raised round answers (acceptance on a follow-up turn); its verdict
+    // closes every lens job left.
+    const generation2 = armedOf(h);
+    for (const lens of ['acceptance', 'verification', 'repo', 'scope']) answer(h, generation2, lens);
+    const decided = pass(h);
+    expect(decided.report).toMatchObject({ lensesClosed: 4, failed: 0 });
+    for (const lens of ['acceptance', 'verification', 'repo', 'scope']) {
+      expect(status(h, jobOf(armed, lens)), lens).toBe('done');
+      expect(closedFor(h, jobOf(armed, lens)), lens).toMatchObject({ ended: 'decided' });
+    }
   });
 
   it('backfill: lens jobs of rounds that ended before this rule existed, their debts long answered, close on the next passes through the paged cursor', async () => {
@@ -1470,35 +1567,46 @@ describe('Nefario briefing review — lens jobs end with their round (#612)', ()
     expect(jobs.map((jobId) => (closedFor(h, jobId) as { ended?: string } | undefined)?.ended)).toEqual(['decided', 'decided', 'decided']);
   });
 
-  it('a round in progress is left alone until its verdict lands; then a lens under live directive control and a job that only borrows a lens id stay open', async () => {
+  it('a round in progress is left alone until its verdict lands; then a lens under live directive control stays open, and so does a job made under an armed lens\'s id without the review markers', async () => {
     const h = harness();
+    // Created before the commission, under the id the verification lens is
+    // about to be armed with, and carrying no review markers: the id alone
+    // must never bind it.
+    const { reviewId } = briefingReviewIdentity({ briefing: BRIEFING, repoPath: h.repo.path, title: 'Refunds endpoint', tier: 'medium' });
+    const borrowed = lensJobId(reviewId, 'verification');
+    h.ledger.addJob({ id: borrowed, repo: 'refunds-api', title: 'Not a lens', briefing: 'An ordinary investigation that predates the review.', deliverable: 'investigation' });
     await h.service.commission(commission(h, { tier: 'medium' }));
     const armed = armedOf(h);
+    expect(armed.reviewId).toBe(reviewId);
+    expect(armed.lenses).toContain('verification');
+    expect(h.dispatchedJobIds).not.toContain(borrowed);
     answer(h, armed, 'stranger');
-    answer(h, armed, 'acceptance');
-    start(h, jobOf(armed, 'verification'));
-    // An unarmed lens's id on a job that carries no review markers.
-    const borrowed = jobOf(armed, 'scope');
-    h.ledger.addJob({ id: borrowed, repo: 'refunds-api', title: 'Not a lens', briefing: 'An ordinary investigation.', deliverable: 'investigation' });
+    start(h, jobOf(armed, 'acceptance'));
     deliver(h, borrowed);
 
     expect(pass(h).report).toMatchObject({ lensesClosed: 0, failed: 0 });
-    expect(LENSES.map((lens) => status(h, jobOf(armed, lens)))).toEqual(['delivered', 'delivered', 'working']);
+    expect([status(h, jobOf(armed, 'stranger')), status(h, jobOf(armed, 'acceptance')), status(h, borrowed)])
+      .toEqual(['delivered', 'working', 'delivered']);
     expect(closed(h)).toHaveLength(0);
     // The ledger refuses to retire a lens job that has not delivered.
     expect(() => h.ledger.retireDeliveredReport({
-      jobId: jobOf(armed, 'verification'),
+      jobId: jobOf(armed, 'acceptance'),
       reason: 'not yet',
       event: { kind: BRIEFING_REVIEW_LENS_CLOSED, payload: {} },
     })).toThrow(/only a DELIVERED report is retired/u);
 
-    // A follow-up is live on the acceptance lane when the last lens answers.
-    h.ledger.beginDirectiveIntent({ jobId: jobOf(armed, 'acceptance'), requestId: 'live-follow-up', directive: 'say more about the empty case', holder: 'fixture' });
-    answer(h, armed, 'verification');
-    expect(pass(h).report).toMatchObject({ lensesClosed: 2, failed: 0 });
-    expect(LENSES.map((lens) => status(h, jobOf(armed, lens)))).toEqual(['done', 'delivered', 'done']);
-    expect(status(h, borrowed)).toBe('delivered');
+    // A follow-up is live on the stranger lane when acceptance's
+    // CHANGES-NEEDED decides the round.
+    h.ledger.beginDirectiveIntent({ jobId: jobOf(armed, 'stranger'), requestId: 'live-follow-up', directive: 'say more about the empty case', holder: 'fixture' });
+    h.service.submitResult(result(h, { lens: 'acceptance', findings: [blocking()] }));
+    deliver(h, jobOf(armed, 'acceptance'));
+    const decided = pass(h);
+    expect(decided.report).toMatchObject({ lensesClosed: 1, failed: 0 });
+    expect([status(h, jobOf(armed, 'stranger')), status(h, jobOf(armed, 'acceptance')), status(h, borrowed)])
+      .toEqual(['delivered', 'done', 'delivered']);
     expect(closedFor(h, borrowed)).toBeUndefined();
+    // The decided round's id did not bind it: its debt reaches Gru like any report's.
+    expect(decided.cards).toEqual([cardKind(borrowed)]);
   });
 });
 

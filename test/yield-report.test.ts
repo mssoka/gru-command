@@ -728,6 +728,31 @@ describe('computeLedgerMeasures', () => {
       { status: 'working', jobs: 1, medianAgeHours: 408 },
     ]);
   });
+
+  it('leaves Nefario lens jobs out of M0: no heist, so neither a finished heist, a lead time nor WIP (#612)', () => {
+    // A lens job left delivered for weeks closes inside the window (the
+    // one-time settle after the update); another still sits delivered.
+    const closedLens = 'briefing-review-0123456789abcdef0123456789abcdef-stranger';
+    const deliveredLens = 'briefing-review-0123456789abcdef0123456789abcdef-acceptance';
+    const input = measureInput([
+      event('job.status', '2026-10-01T09:00:00.000Z', { jobId: 'finished-1', payload: { from: 'in-review', to: 'merged' } }),
+      event('job.status', '2026-10-01T10:00:00.000Z', { jobId: closedLens, payload: { from: 'delivered', to: 'done' } }),
+      event('job.status', '2026-09-02T00:00:00.000Z', { jobId: deliveredLens, payload: { from: 'working', to: 'delivered' } }),
+    ]);
+    input.jobs = [
+      ...input.jobs,
+      { id: closedLens, createdAt: '2026-09-01T00:00:00.000Z' },
+      { id: deliveredLens, createdAt: '2026-09-01T00:00:00.000Z' },
+    ];
+    const measures = computeLedgerMeasures(input, []);
+    expect(measures.m0.finishedJobs).toBe(1);
+    // finished-1 alone: 09-30T00:00 → 10-01T09:00 = 33h (the lens's 730h is not a heist's).
+    expect(measures.m0.leadTimeHours).toEqual({ median: 33, max: 33 });
+    // Every other job counts as before: finished-2, wip-1, wip-2 and old-done
+    // have no status event here, so they are dispatched at the window end.
+    expect(measures.m0.wipTotal).toBe(4);
+    expect(measures.m0.wipByStatus.map((entry) => entry.status)).toEqual(['dispatched']);
+  });
 });
 
 // ------------------------------------------------------------------

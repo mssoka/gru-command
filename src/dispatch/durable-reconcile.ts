@@ -17,6 +17,7 @@ import {
   BRIEFING_REVIEW_VERDICT,
   lensRoundEnd,
   readVerdict,
+  type LensRoundEnd,
 } from '../briefing-review/events.js';
 import {
   BRIEFING_REVIEW_JOB_PREFIX,
@@ -276,6 +277,9 @@ export function reconcileReportClosures(
   let lensesClosed = 0;
   let raised = 0;
   let published = 0;
+  // One review's round end, read once per pass for all of its lens jobs. Safe
+  // to hold for the pass: nothing it writes arms, decides or pushes back a review.
+  const roundEnds = new Map<string, LensRoundEnd | null>();
 
   // (1+2) Backstop + card, paged under a durable cursor.
   let backstopCursor = deps.ledger.readReconcileCursor(REPORT_BACKSTOP_SCOPE) ?? 0;
@@ -293,7 +297,7 @@ export function reconcileReportClosures(
         if (recovered?.created === true) opened += 1;
         const live = active !== null && (active.state === 'open' || active.state === 'waiting' || active.state === 'suspended');
         if (job.id.startsWith(BRIEFING_REVIEW_JOB_PREFIX)) {
-          const lens = reconcileLensJob(deps, job.id, live ? active : null);
+          const lens = reconcileLensJob(deps, job.id, live ? active : null, roundEnds);
           if (lens.answered) answered += 1;
           if (lens.closed) lensesClosed += 1;
           if (lens.answered || lens.closed) continue;
@@ -413,20 +417,26 @@ export function reconcileReportClosures(
  * it is settled as acted instead of paging Gru once per lens.
  *
  * A delivered lens job whose review round has ended ({@link lensRoundEnd}:
- * decided, pushed back, or superseded by a revised briefing's review) owes
+ * decided, pushed back, or superseded by a later review in its chain) owes
  * nothing more, so it closes delivered → done with one
- * `briefing.review-lens-closed` event, a debt still open (a lens that never
- * submitted) settling as superseded, and the ordinary lane release then
+ * `briefing.review-lens-closed` event, and the ordinary lane release then
  * frees its lane. The result itself, findings included, stays on the
  * review's `briefing.review-verdict` events. The same rule closes the lens
- * jobs of rounds that ended before it existed. A round still in progress, a
- * lens job with live directive control (its follow-through delivers first),
- * and a job that only borrows the id prefix are left alone.
+ * jobs of rounds that ended before it existed.
+ *
+ * A lens that never submitted still has its debt open. A decided round
+ * settles that debt as superseded with the close. A push-back or a later
+ * review does not: a tier raise re-opens a pushed-back review, and a later
+ * review in the chain can be another heist under the same title, so that
+ * lens stays with the ordinary card path for Gru to judge. A round still in
+ * progress, a lens job with live directive control (its follow-through
+ * delivers first), and a job that only borrows a lens id are left alone.
  */
 function reconcileLensJob(
   deps: Pick<DurableReconcileDeps, 'ledger'>,
   jobId: string,
   liveDebt: ObligationRecord | null,
+  roundEnds: Map<string, LensRoundEnd | null>,
 ): { readonly answered: boolean; readonly closed: boolean } {
   const accepted = deps.ledger.latestJobEvent(jobId, BRIEFING_REVIEW_VERDICT);
   const answered = liveDebt !== null && accepted !== null;
@@ -441,7 +451,7 @@ function reconcileLensJob(
       },
     });
   }
-  return { answered, closed: closeEndedLensJob(deps, jobId, accepted) };
+  return { answered, closed: closeEndedLensJob(deps, { jobId, accepted, debtOpen: liveDebt !== null && !answered, roundEnds }) };
 }
 
 /** The review and lens one lens job serves: from its own accepted result,
@@ -461,14 +471,23 @@ function lensBindingOf(
 
 function closeEndedLensJob(
   deps: Pick<DurableReconcileDeps, 'ledger'>,
-  jobId: string,
-  accepted: EventRecord | null,
+  input: {
+    readonly jobId: string;
+    readonly accepted: EventRecord | null;
+    /** The lens never answered and its report debt is still owed. */
+    readonly debtOpen: boolean;
+    readonly roundEnds: Map<string, LensRoundEnd | null>;
+  },
 ): boolean {
+  const { jobId, accepted, debtOpen, roundEnds } = input;
   if (deps.ledger.getJob(jobId)?.status !== 'delivered') return false;
   const binding = lensBindingOf(deps, jobId, accepted);
   if (binding === null) return false;
-  const end = lensRoundEnd(deps.ledger, binding.reviewId);
+  if (!roundEnds.has(binding.reviewId)) roundEnds.set(binding.reviewId, lensRoundEnd(deps.ledger, binding.reviewId));
+  const end = roundEnds.get(binding.reviewId) ?? null;
   if (end === null || !end.review.lenses.includes(binding.lens)) return false;
+  // Only a decision is final for a lens that never answered.
+  if (debtOpen && end.reason !== 'decided') return false;
   if (deps.ledger.doneBlockers(jobId).length > 0) return false;
   deps.ledger.retireDeliveredReport({
     jobId,

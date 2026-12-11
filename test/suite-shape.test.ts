@@ -200,7 +200,7 @@ const PINS: Record<string, number> = {
   'awareness-boot-mailbox-reads.test.ts': 2,
 
 
-  'briefing-review.test.ts': 38,
+  'briefing-review.test.ts': 41,
   'briefing-review-board.test.ts': 4,
   'briefing-review-server.test.ts': 6,
   'blind-coverage-release.test.ts': 15,
@@ -455,7 +455,7 @@ const PINS: Record<string, number> = {
   'worktree-manifest.test.ts': 18,
   'worktree-port.test.ts': 4,
   'worktrees-server.test.ts': 15,
-  'yield-report.test.ts': 55,
+  'yield-report.test.ts': 56,
   'assert-for-you-plain-language-baseline.test.ts': 7,
   'assert-formal-verdicts-baseline.test.ts': 5,
   'publication-evidence.test.ts': 13,

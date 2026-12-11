@@ -622,7 +622,9 @@ deterministic pass retires it as `superseded` when the ledger proves the
 target PR merged or its head moved past the reviewed sha. A Nefario lens's
 debt is settled by its accepted result, and the pass closes a delivered lens
 job (delivered → done, `briefing.review-lens-closed`) once its review round has
-ended, settling a debt still open as superseded (#612).
+ended (#612). A lens that never answered closes only with a decided round,
+which settles its debt as superseded; after a push-back or a later review it
+keeps its debt and card.
 
 The obligation's `dueAt` says when the debt becomes Gru's:
 

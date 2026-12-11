@@ -64,7 +64,12 @@ mode (never written, never migrated) and session JSONL is only streamed.
   finished heist. A DISCARDED lane (`binned`) leaves neither side: it is
   terminal, so it is no longer WIP, but a discard is not a finished
   success, so it never joins the finished count, the lead-time sample or
-  the cost-per-finished denominator.
+  the cost-per-finished denominator. A Nefario lens job
+  (`briefing-review-…`, docs/BRIEFING-REVIEW.md) is no heist: it is
+  neither finished, nor a lead time, nor WIP. Lens jobs never finished
+  before #612, and the ones left `delivered` close together after that
+  update, so counting them would read as a burst of finished heists with
+  weeks-long lead times.
 
 ## Reproducing the GH-213 baseline
 
