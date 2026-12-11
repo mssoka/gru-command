@@ -15,7 +15,7 @@ import { createDispatchServer } from '../src/dispatch/server.js';
 import { INTERRUPTED_DISPATCH_NOTE, reconcileInterruptedDispatches } from '../src/dispatch/interrupted-dispatch.js';
 import type { ObservedToolResult } from '../src/dispatch/blind-input.js';
 import type { WorkerPoolOccupancy } from '../src/dispatch/review-request.js';
-import type { DiskFloorGate } from '../src/maintenance/disk.js';
+import { DISK_FLOOR_READ_TIMEOUT_MS, DiskFloorGate, GIB, type DiskSpace } from '../src/maintenance/disk.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 import { RuntimeRegistry } from '../src/runtime/registry.js';
@@ -322,6 +322,47 @@ describe('asynchronous review requests (#678)', () => {
     await waitFor(() => h.ledger.latestJobEvent('rv-gates', 'job.delivered') !== null);
     expect((await call(h.port, 'GET', '/api/dispatch/jobs/rv-gates/review-request')).json).toMatchObject({ state: 'delivered', counts_as_coverage: true });
     expect(h.spawnsFor('rv-gates')).toBe(1);
+  });
+
+  it('a request whose disk-floor read never answers (#625) shows on the floor queue while it waits, and is admitted and delivered once the read\'s deadline passes', async () => {
+    const timers: { readonly ms: number; readonly run: () => void; cleared: boolean }[] = [];
+    let hangs = false;
+    const floor = new DiskFloorGate({
+      floorGb: 10,
+      volumes: [{ name: 'lanes', path: tmpdir() }],
+      // A jammed I/O thread pool: statfs is asked and never answers.
+      statfs: () => (hangs ? new Promise<DiskSpace>(() => {}) : Promise.resolve({ freeBytes: 115 * GIB, totalBytes: 500 * GIB })),
+      device: async () => 'disk',
+      pollMs: 60_000,
+      setTimeout: ((run: () => void, ms: number) => {
+        const timer = { ms, run, cleared: false };
+        timers.push(timer);
+        return Object.assign(timer, { unref: () => {} });
+      }) as unknown as typeof setTimeout,
+      clearTimeout: ((timer: { cleared: boolean } | undefined) => { if (timer !== undefined) timer.cleared = true; }) as unknown as typeof clearTimeout,
+    });
+    const h = await boot({ diskFloor: floor });
+    await dispatchParent(h);
+    hangs = true;
+
+    // Answered at acceptance; the admission goes on in the background.
+    expect((await call(h.port, 'POST', '/api/dispatch', review(h, 'rv-floor-read'))).status).toBe(202);
+    await waitFor(() => floor.view().length === 1);
+    expect(floor.view()).toMatchObject([{
+      id: 'rv-floor-read', jobId: 'rv-floor-read', queued: false,
+      reason: 'waiting: GC is reading the free space against the 10 GB floor ([worktrees] min_free_disk_gb)',
+    }]);
+    expect(await waitForState(h, 'rv-floor-read', 'accepted', 'preparing-lane')).toMatchObject({ admission: null });
+    expect(h.spawnsFor('rv-floor-read')).toBe(0);
+
+    // The read's deadline passes: a disk that cannot be read holds no lane.
+    const deadlines = timers.filter((timer) => timer.ms === DISK_FLOOR_READ_TIMEOUT_MS && !timer.cleared);
+    expect(deadlines).toHaveLength(1);
+    deadlines[0]!.run();
+    await waitFor(() => h.ledger.latestJobEvent('rv-floor-read', 'job.delivered') !== null);
+    expect((await call(h.port, 'GET', '/api/dispatch/jobs/rv-floor-read/review-request')).json).toMatchObject({ state: 'delivered', counts_as_coverage: true });
+    expect(floor.view()).toEqual([]);
+    expect(h.spawnsFor('rv-floor-read')).toBe(1);
   });
 
   it('the same request again starts no second reviewer; a changed or reused one is refused and writes nothing', async () => {
