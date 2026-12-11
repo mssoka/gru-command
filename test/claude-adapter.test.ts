@@ -48,6 +48,7 @@ import { isUnusableBoundaryError } from '../src/runtime/session-tree.js';
 import { DirectiveBookkeepingError, DirectiveCheckpointError, inspectDirectiveProducers, prepareClaudeDirectiveBinding, readDirectiveBinding, readDirectiveCompletion, type DirectiveNativeBinding, type DirectiveTurnIdentity } from '../src/runtime/directive-checkpoint.js';
 import type { AgentHandle, RuntimeEvent } from '../src/runtime/types.js';
 import { ReviewMcpBridge } from '../src/runtime/review-mcp-bridge.js';
+import { createJobTokenAuthority } from '../src/job-token.js';
 import { PerkinsWholeReview } from '../src/dispatch/perkins-review/whole.js';
 import { loadPerkinsPolicy } from '../src/dispatch/perkins-review/policy.js';
 import { freezeReviewInputs } from '../src/dispatch/perkins-review/artifacts.js';
@@ -225,6 +226,7 @@ function doubleInvocations(fx: Fixture): {
   backgroundTasks: string | null;
   laneToken: string | null;
   laneJob: string | null;
+  jobToken: string | null;
 }[] {
   if (!existsSync(fx.doubleLog)) return [];
   const records: {
@@ -237,6 +239,7 @@ function doubleInvocations(fx: Fixture): {
     backgroundTasks: string | null;
     laneToken: string | null;
     laneJob: string | null;
+    jobToken: string | null;
   }[] = [];
   for (const raw of readFileSync(fx.doubleLog, 'utf-8').split('\n')) {
     const line = raw.trim();
@@ -5457,6 +5460,40 @@ describe('#486: lane provenance rides the CLI environment', () => {
       ['a lane with no job', 'b2'.repeat(16), null],
       ['no lane', null, null],
     ]);
+  });
+
+  it('#678: a session in its job\'s own lane hands every CLI child its job token, never one the service inherited; a review session never carries one #contract:job-token:claude-code', async () => {
+    const inherited = process.env['GRU_JOB_TOKEN'];
+    const authority = createJobTokenAuthority();
+    process.env['GRU_JOB_TOKEN'] = authority.mint('outer-job').reveal();
+    onTestFinished(() => {
+      if (inherited === undefined) delete process.env['GRU_JOB_TOKEN']; else process.env['GRU_JOB_TOKEN'] = inherited;
+    });
+    const fx = fixture();
+    const project = join(fx.workspace, 'job-token-project');
+    mkdirSync(project, { recursive: true });
+    const jobToken = authority.mint(lane.jobId);
+    const inLane = await fx.runtime.spawn('minion', { cwd: project, laneProvenance: lane, jobToken });
+    await inLane.prompt('first turn');
+    await inLane.compact?.();
+    await inLane.prompt('second turn');
+    await inLane.dispose();
+    const noToken = await fx.runtime.spawn('minion', { cwd: project, laneProvenance: lane });
+    await noToken.prompt('no job token');
+    await noToken.dispose();
+    expect(doubleInvocations(fx).map((call) => [call.prompt, call.jobToken])).toEqual([
+      ['first turn', jobToken.reveal()],
+      ['/compact', jobToken.reveal()],
+      ['second turn', jobToken.reveal()],
+      ['no job token', null],
+    ]);
+    // A token never rides a session outside its lane, another job's lane, or a review.
+    await expect(fx.runtime.spawn('minion', { cwd: project, jobToken })).rejects.toThrow(/outside any lane/u);
+    await expect(fx.runtime.spawn('minion', { cwd: project, laneProvenance: { ...lane, laneId: 'job-b', jobId: 'job-b' }, jobToken }))
+      .rejects.toThrow(/handed to a session in lane job-b/u);
+    await expect(fx.runtime.spawn('minion', { cwd: project, laneProvenance: lane, jobToken, isolatedReview: { systemPrompt: 'lens', tools: [] } }))
+      .rejects.toThrow(/never carries a job token/u);
+    expect(doubleInvocations(fx)).toHaveLength(4);
   });
 
   it('the lane variables go on top of the review credentials\' environment, never in its place', () => {

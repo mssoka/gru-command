@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
+import { bearerOf, isJobTokenShaped, JOB_TOKEN_ROUTE_REFUSED, type JobTokenAuthority } from '../job-token.js';
 import type { GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import type { ChildWorkerRecord, EventRecord, JobDeliverable, LedgerApi } from '../ledger/api.js';
@@ -95,6 +96,10 @@ export interface DispatchServerOptions {
   readonly wave: WaveRunner;
   /** The record of record — silas.* attribution events land here. */
   readonly ledger: LedgerApi;
+  /** #678: this boot's job tokens. A job token is accepted on a lane's
+   * review routes only, for its own job (the list is in src/job-token.ts);
+   * anywhere else it is a named 403. Absent = no job token verifies (401). */
+  readonly jobTokens?: JobTokenAuthority;
   /** Provider pacing: worker (minion turn) admission gate for directive
    * deliveries and re-briefs. Absent = off. */
   readonly workerGate?: PacingGate;
@@ -149,6 +154,35 @@ export interface DispatchServer {
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
+}
+
+/** #678: who calls a route that takes a job token as well as the instance token. */
+type Caller = { readonly kind: 'instance' } | { readonly kind: 'job'; readonly jobId: string };
+
+/** #678: why a job token may not make this dispatch, or null when it may: a
+ * review (`deliverable: "review"`) of its own job (`parent_job_id`), owed to
+ * its own job (`commissioner`/`by`, when given), and not under the id of a
+ * job that is not one of its reviews. */
+function jobTokenDispatchRefusal(body: Record<string, unknown>, jobId: string, existingParent: (id: string) => string | null | undefined): string | null {
+  if (body['deliverable'] !== 'review') {
+    return `a job token commissions review dispatches only (deliverable "review"), got ${JSON.stringify(body['deliverable'] ?? null)}`;
+  }
+  if (body['parent_job_id'] !== jobId) {
+    return `a job token commissions reviews of its own job only: parent_job_id must be "${jobId}", got ${JSON.stringify(body['parent_job_id'] ?? null)}`;
+  }
+  for (const field of ['commissioner', 'by'] as const) {
+    if (Object.hasOwn(body, field) && body[field] !== null && body[field] !== jobId) {
+      return `a job token's reviews are owed to its own job: ${field} must be "${jobId}" when given, got ${JSON.stringify(body[field])}`;
+    }
+  }
+  const reviewJobId = body['job_id'];
+  if (typeof reviewJobId === 'string') {
+    const parent = existingParent(reviewJobId);
+    if (parent !== undefined && parent !== jobId) {
+      return `job "${reviewJobId}" exists and is not a review job "${jobId}" commissioned`;
+    }
+  }
+  return null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -497,9 +531,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
   const directiveControllers = new Set<AbortController>();
 
   function bearerToken(req: IncomingMessage): string | null {
-    const header = req.headers.authorization;
-    const match = typeof header === 'string' ? /^Bearer (.+)$/.exec(header.trim()) : null;
-    return match === null ? null : match[1] ?? null;
+    return bearerOf(req);
   }
 
   /**
@@ -515,11 +547,75 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       return false;
     }
     const token = bearerToken(req);
+    if (token !== null && !tokenMatches(token, tokenHash) && isJobTokenShaped(token)) {
+      // #678: a job token is refused by name off its own routes, never
+      // treated as (or retried against) instance authority.
+      json(res, 403, JOB_TOKEN_ROUTE_REFUSED);
+      return false;
+    }
     if (token === null || !tokenMatches(token, tokenHash)) {
       json(res, 401, { error: 'unauthorized' });
       return false;
     }
     return true;
+  }
+
+  /**
+   * #678: who calls a route that also takes a job token — the instance, or
+   * the job a current job token names — or null with the refusal written. A
+   * token GC did not mint in this boot is `401 job_token_invalid`; one whose
+   * job is terminal is `403 job_token_expired`.
+   */
+  function caller(req: IncomingMessage, res: ServerResponse, path: string): Caller | null {
+    if (!configured) {
+      json(res, 503, { error: 'not_configured', detail: 'no pairing token configured' });
+      return null;
+    }
+    const token = bearerToken(req);
+    if (token !== null && tokenMatches(token, tokenHash)) return { kind: 'instance' };
+    if (token === null || !isJobTokenShaped(token)) {
+      json(res, 401, { error: 'unauthorized' });
+      return null;
+    }
+    const jobId = options.jobTokens?.jobOf(token) ?? null;
+    const job = jobId === null ? null : options.ledger.getJob(jobId);
+    if (jobId === null || job === null) {
+      log('warn', 'job token refused', { code: 'job_token_invalid', path });
+      json(res, 401, {
+        error: 'job_token_invalid',
+        detail: 'This job token is not current: GC mints new job tokens when the service restarts, and the next turn of your lane carries the current one in GRU_JOB_TOKEN.',
+      });
+      return null;
+    }
+    if (isJobTerminal(job.status)) {
+      log('warn', 'job token refused', { code: 'job_token_expired', job: jobId, status: job.status, path });
+      json(res, 403, {
+        error: 'job_token_expired', job_id: jobId,
+        detail: `job "${jobId}" is ${job.status}: its job token no longer authorizes anything`,
+      });
+      return null;
+    }
+    return { kind: 'job', jobId };
+  }
+
+  /** #678: a job token used on another job — refused by name, nothing written. */
+  function refuseJobScope(res: ServerResponse, jobId: string, path: string, detail: string): true {
+    log('warn', 'job token refused', { code: 'job_token_scope_refused', job: jobId, path, detail });
+    json(res, 403, { error: 'job_token_scope_refused', job_id: jobId, detail, retry_authorized: false });
+    return true;
+  }
+
+  /** #678: whether a caller may see a job's review: the instance always, a
+   * job token only for a review its own job commissioned as parent. */
+  function seesReview(who: Caller, reviewJobId: string): boolean {
+    return who.kind === 'instance' || options.ledger.getJob(reviewJobId)?.parentJobId === who.jobId;
+  }
+
+  /** #678: whether a job token's job commissioned a report and owes its
+   * disposition: the report is nested under it and owed to it. */
+  function commissionedBy(who: Caller & { readonly kind: 'job' }, reportJobId: string): boolean {
+    const report = options.ledger.getJob(reportJobId);
+    return report !== null && report.parentJobId === who.jobId && report.commissioner === who.jobId;
   }
 
   function readBody(req: IncomingMessage, destroyOnLimit = true): Promise<Record<string, unknown>> {
@@ -577,7 +673,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
    * id another job already holds — the recorded request when this is the
    * same one again, else a named conflict. Null for a new request. Neither
    * answer writes anything. */
-  function reviewRequestReplay(jobId: string, requestId: string, payloadSha256: string): { readonly status: number; readonly body: Record<string, unknown> } | null {
+  function reviewRequestReplay(jobId: string, requestId: string, payloadSha256: string, who: Caller): { readonly status: number; readonly body: Record<string, unknown> } | null {
     const conflict = (detail: string) => ({
       status: 409,
       body: { error: 'review_request_conflict', job_id: jobId, request_id: requestId, detail, retry_authorized: false },
@@ -589,8 +685,17 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     if (options.ledger.getJob(jobId) === null) {
       const owner = options.ledger.reviewRequestJob(requestId);
       if (owner === null) return null;
+      // #678: a job token is told nothing about another job's review.
+      if (!seesReview(who, owner)) {
+        return conflict(`request id "${requestId}" is already used by another job's review; a different review takes a new request id.`);
+      }
       const answer = conflict(`request id "${requestId}" already names job "${owner}". If this is the same review, read it back there; a different review takes a new request id.`);
       return { ...answer, body: { ...answer.body, ...existing(owner, requestId) } };
+    }
+    // #678: a job a job token may not see (another lane created it first in a
+    // race) is a conflict that names none of its records.
+    if (!seesReview(who, jobId)) {
+      return conflict(`job "${jobId}" already exists and is not a review of your job; a different review takes a new job id and request id.`);
     }
     const recorded = options.ledger.getJobReviewRequest(jobId);
     if (recorded === null) {
@@ -863,8 +968,17 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       return true;
     }
     if (req.method === 'POST' && path === '/api/dispatch') {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const body = await readBody(req);
+      // #678: a job token commissions reviews of its own job, and nothing else.
+      if (who.kind === 'job') {
+        const refusal = jobTokenDispatchRefusal(body, who.jobId, (id) => {
+          const job = options.ledger.getJob(id);
+          return job === null ? undefined : job.parentJobId;
+        });
+        if (refusal !== null) return refuseJobScope(res, who.jobId, path, refusal);
+      }
       // #678: a review request answered at acceptance. The same request again
       // reads back the one already made and starts no second reviewer.
       let reviewRequest: { readonly requestId: string; readonly payloadSha256: string } | undefined;
@@ -880,7 +994,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         }
         requireSafeRecordId(requestId, 'request_id');
         reviewRequest = { requestId, payloadSha256: reviewRequestPayloadSha256(body) };
-        const answer = reviewRequestReplay(strField(body, 'job_id'), requestId, reviewRequest.payloadSha256);
+        const answer = reviewRequestReplay(strField(body, 'job_id'), requestId, reviewRequest.payloadSha256, who);
         if (answer !== null) {
           json(res, answer.status, answer.body);
           return true;
@@ -1023,10 +1137,12 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         // #678: the same request made twice at once — the other call created
         // the job; answer with its record (or the named conflict).
         if (reviewRequest !== undefined && !accepted && (error instanceof JobExistsError || error instanceof ReviewRequestConflictError)) {
-          const answer = reviewRequestReplay(strField(body, 'job_id'), reviewRequest.requestId, reviewRequest.payloadSha256);
+          const answer = reviewRequestReplay(strField(body, 'job_id'), reviewRequest.requestId, reviewRequest.payloadSha256, who);
           json(res, answer?.status ?? 409, answer?.body ?? {
             error: 'review_request_conflict', job_id: strField(body, 'job_id'), request_id: reviewRequest.requestId,
-            detail: error.message, retry_authorized: false,
+            // Fixed text: the error's own message names the job holding the request id.
+            detail: 'this job id or request id is already taken by another review; read it back or take a new request id',
+            retry_authorized: false,
           });
           return true;
         }
@@ -1131,7 +1247,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       return true;
     }
     if (req.method === 'POST' && path.startsWith('/api/jobs/') && path.endsWith('/disposition')) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       // Issue #220: the commissioner settles a delivered report. The whole
       // action rides one ledger transaction (disposition event + typed
       // settlement + delivered → done), so a crash can never leave the
@@ -1142,6 +1259,24 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       const body = await readBody(req);
+      const note = optStrField(body, 'note');
+      const directiveJobId = optStrField(body, 'directive_job_id');
+      let by = optStrField(body, 'by');
+      // #678: a job token settles only a report its own job commissioned,
+      // acts for that job alone, and routes the findings to that job —
+      // checked before anything else about the request.
+      if (who.kind === 'job') {
+        if (!commissionedBy(who, jobId)) {
+          return refuseJobScope(res, who.jobId, path, `job "${jobId}" is not a report job "${who.jobId}" commissioned`);
+        }
+        if (by !== undefined && by !== who.jobId) {
+          return refuseJobScope(res, who.jobId, path, `a job token settles as its own job: by must be "${who.jobId}" when given, got ${JSON.stringify(by)}`);
+        }
+        if (directiveJobId !== undefined && directiveJobId !== who.jobId) {
+          return refuseJobScope(res, who.jobId, path, `a job token routes findings to its own job: directive_job_id must be "${who.jobId}", got ${JSON.stringify(directiveJobId)}`);
+        }
+        by = who.jobId;
+      }
       const rawOutcome = body['outcome'];
       if (typeof rawOutcome !== 'string' || !isReportDispositionOutcome(rawOutcome)) {
         json(res, 400, {
@@ -1150,9 +1285,6 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         });
         return true;
       }
-      const note = optStrField(body, 'note');
-      const directiveJobId = optStrField(body, 'directive_job_id');
-      const by = optStrField(body, 'by');
       try {
         const settled = options.ledger.settleReportDisposition({
           jobId,
@@ -1660,8 +1792,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // delivered, stopped or failed — and whether it counts as coverage.
     const reviewRequestMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-request$/.exec(path);
     if (req.method === 'GET' && reviewRequestMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(reviewRequestMatch[1] ?? '');
+      // #678: a job token reads back only the reviews its own job commissioned.
+      if (who.kind === 'job' && !seesReview(who, jobId)) {
+        return refuseJobScope(res, who.jobId, path, `job "${jobId}" is not a review job "${who.jobId}" commissioned`);
+      }
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;
@@ -1678,8 +1815,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // reviewer's observed access — settlement/disposition are not inputs.
     const blindCoverageMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/blind-coverage$/.exec(path);
     if (req.method === 'GET' && blindCoverageMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(blindCoverageMatch[1] ?? '');
+      // #678: a job token reads only the coverage of reviews its job commissioned.
+      if (who.kind === 'job' && !seesReview(who, jobId)) {
+        return refuseJobScope(res, who.jobId, path, `job "${jobId}" is not a review job "${who.jobId}" commissioned`);
+      }
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;
@@ -1693,8 +1835,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // answer that writes no event.
     const blindCoverageReleaseMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/blind-coverage\/release$/.exec(path);
     if (req.method === 'POST' && blindCoverageReleaseMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(blindCoverageReleaseMatch[1] ?? '');
+      // #678: a job token releases only a report its own job commissioned.
+      if (who.kind === 'job' && !commissionedBy(who, jobId)) {
+        return refuseJobScope(res, who.jobId, path, `job "${jobId}" is not a report job "${who.jobId}" commissioned`);
+      }
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;
@@ -1711,7 +1858,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       try {
-        const released = options.dispatch.releaseBlindCoverage(jobId, { reason: body['reason'], by: body['by'] });
+        const released = options.dispatch.releaseBlindCoverage(jobId, {
+          reason: body['reason'], by: body['by'], ...(who.kind === 'job' ? { jobTokenOf: who.jobId } : {}),
+        });
         json(res, 200, {
           job_id: jobId,
           idempotent: released.idempotent,
@@ -1731,8 +1880,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // one? "Not carried" is an ordinary 200 answer: run the review round.
     const coverageCarryMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/coverage-carry$/.exec(path);
     if (req.method === 'POST' && coverageCarryMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(coverageCarryMatch[1] ?? '');
+      // #678: a job token asks about its own job's coverage only.
+      if (who.kind === 'job' && jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token asks about its own job's coverage only: the path names "${jobId}"`);
+      }
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;
@@ -1975,8 +2129,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // recorded but never inferred from body text or a caller-declared role.
     const contractMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/contract$/.exec(path);
     if (req.method === 'GET' && contractMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(contractMatch[1] ?? '');
+      // #678: a job token reads its own job's contract only.
+      if (who.kind === 'job' && jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token reads its own job's contract only: the path names "${jobId}"`);
+      }
       const job = options.ledger.getJob(jobId);
       if (job === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });

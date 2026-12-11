@@ -1018,6 +1018,13 @@ owner about bare pids.
   only the lane GC assigned it, and one outside a lane carries none. An
   isolated Pi review session has no bash, so it starts no process to carry
   them.
+- **The job token (#678).** A session in a job's own lane (a `job` row, never
+  a `child` or `review` row, and never the lane of a commissioned review, a
+  job with a parent) also carries `GRU_JOB_TOKEN`, the credential its
+  worker uses for its own job's reviews
+  ([REVIEW-INPUTS.md §11](REVIEW-INPUTS.md#11-job-tokens-issue-678)). It
+  rides the same environments, an inherited one is dropped the same way, and
+  a review session never carries one.
 - **Reading it.** On Linux GC reads `/proc/<pid>/environ`; on macOS
   `ps -E`, whose environment follows the command line, which must still be
   the one the listing showed (a process that exec'd since, or a recycled

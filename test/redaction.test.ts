@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createJobTokenAuthority } from '../src/job-token.js';
 import { redactCredentials, redactCredentialWindow, redactReviewForPublication, REDACTION_PLACEHOLDER } from '../src/redaction.js';
 
 /**
@@ -218,6 +219,32 @@ describe('redactCredentials', () => {
     for (const words of ['', 'ENCRYPTED ', 'OPENSSH ', 'RSA ', 'EC ', 'DSA ']) {
       const key = `-----BEGIN ${words}PRIVATE KEY-----\nMIIEsecretKEYbody\n-----END ${words}PRIVATE KEY-----`;
       expect(redactCredentials(`before\n${key}\nafter`), words).toBe(`before\n${REDACTION_PLACEHOLDER}\nafter`);
+    }
+  });
+
+  it('masks a bare GC job token whole, wherever it ends, and leaves the words around it (#678)', () => {
+    const minted = createJobTokenAuthority(Buffer.alloc(32, 7)).mint('job-a').reveal();
+    // The same shape with a MAC that ends in `-` and one that holds `_`.
+    const dashed = `${minted.slice(0, -1)}-`;
+    const underscored = `${minted.slice(0, -2)}_A`;
+    for (const token of [minted, dashed, underscored]) {
+      for (const [text, kept] of [
+        [`the lane printed ${token} by mistake`, ['the lane printed ', ' by mistake']],
+        [`token ${token}.`, ['token ', '.']],
+        [`{"seen":"${token}"}`, ['{"seen":"', '"}']],
+        [`echo '${token}'`, ['echo \'', '\'']],
+        [token, []],
+      ] as const) {
+        const redacted = redactCredentials(text);
+        expect(redacted, text).not.toContain(token);
+        expect(redacted, text).not.toContain(token.slice(token.lastIndexOf('.') + 1, token.lastIndexOf('.') + 9));
+        expect(redacted, text).toContain(REDACTION_PLACEHOLDER);
+        for (const part of kept) expect(redacted, text).toContain(part);
+      }
+    }
+    // The prefix alone, or a MAC too short to be one, is not a token.
+    for (const text of ['gcjob.am9iLWE.short', 'see gcjob tokens in docs/REVIEW-INPUTS.md']) {
+      expect(redactCredentials(text)).toBe(text);
     }
   });
 

@@ -1723,7 +1723,7 @@ export class DispatchService {
   /** Issue #513: release the same-target coverage a delivered blind report
    * holds, so a corrected review can be commissioned (one audited event,
    * nothing else changes). */
-  releaseBlindCoverage(jobId: string, input: { readonly reason: unknown; readonly by: unknown }): BlindCoverageReleaseOutcome {
+  releaseBlindCoverage(jobId: string, input: { readonly reason: unknown; readonly by: unknown; readonly jobTokenOf?: string }): BlindCoverageReleaseOutcome {
     return releaseBlindCoverage(this.opts.ledger, jobId, input);
   }
 
