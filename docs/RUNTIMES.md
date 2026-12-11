@@ -228,10 +228,13 @@ It accepts two body shapes and checks each field it reads:
 
 - the traced shape (2026-09-28): windows under `windows`, `utilization` a
   fraction, `resetsAtUtc`, optional `scopedLimits`;
-- the shape the endpoint serves today (read 2026-12-10): `five_hour` and
-  `seven_day` at the root (`five_hour` is null while no session window
-  applies), `utilization` a percentage, `resets_at`, an optional
-  `locked_reason`, and a `limits` list whose entries name their `scope`.
+- the shape the endpoint serves today (read 2026-12-10 and 2026-12-11):
+  `five_hour` and `seven_day` at the root (`five_hour` is null while no
+  session window applies), `utilization` a percentage, `resets_at`, an
+  optional `locked_reason`, and a `limits` list whose entries name their
+  `scope`. The other root keys (null per-model buckets, `extra_usage`,
+  `meter`, `spend`, `seven_day_breakdown`, `weekly_scoped_shares`, ...)
+  are not read; a per-model bucket counts only once it holds a window.
 
 A window or listed limit at its cap, or locked, holds the wait while it
 may cover the lane's model: an all-model window or unscoped limit always

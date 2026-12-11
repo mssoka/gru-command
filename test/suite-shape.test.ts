@@ -356,7 +356,7 @@ const PINS: Record<string, number> = {
   'provider-recovery-classify.test.ts': 25,
   'provider-recovery-composition.test.ts': 9,
   'provider-recovery-ledger.test.ts': 18,
-  'provider-recovery-metadata.test.ts': 28,
+  'provider-recovery-metadata.test.ts': 29,
   'provider-recovery-resume.test.ts': 30,
   'provider-recovery-seam.test.ts': 18,
   'provider-recovery-sensor.test.ts': 110,
