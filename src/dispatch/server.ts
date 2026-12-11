@@ -1139,7 +1139,9 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           const answer = reviewRequestReplay(strField(body, 'job_id'), reviewRequest.requestId, reviewRequest.payloadSha256, who);
           json(res, answer?.status ?? 409, answer?.body ?? {
             error: 'review_request_conflict', job_id: strField(body, 'job_id'), request_id: reviewRequest.requestId,
-            detail: error.message, retry_authorized: false,
+            // Fixed text: the error's own message names the job holding the request id.
+            detail: 'this job id or request id is already taken by another review; read it back or take a new request id',
+            retry_authorized: false,
           });
           return true;
         }
