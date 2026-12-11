@@ -4395,6 +4395,95 @@ describe('typed provider-response provenance (r1 #13) — pure parsers', () => {
       status: 429,
     });
   });
+
+  it('#680 a provider stream failure code types only the terminal message that exact event produced', async () => {
+    const { providerStreamFailure, typedFromPiTerminalError } = await import('../src/runtime/pi-adapter.js');
+    const message = 'Synthetic policy refusal for this request.';
+    // pi-ai 1.4.0 openai-codex: `response.failed` keeps only the message in
+    // the terminal text; an `error` event reads "Codex error: <message>".
+    const failed = providerStreamFailure({ type: 'response.failed', response: { error: { code: 'cyber_policy', message } } });
+    expect(failed).toEqual({ code: 'cyber_policy', texts: [message, `cyber_policy: ${message}`] });
+    expect(providerStreamFailure({ type: 'response.failed', response: { error: { code: 'cyber_policy' } } }))
+      .toEqual({ code: 'cyber_policy', texts: ['Codex response failed', 'cyber_policy: no message'] });
+    expect(providerStreamFailure({ type: 'error', code: 'cyber_policy', message }))
+      .toEqual({ code: 'cyber_policy', texts: [`Codex error: ${message}`, `Error Code cyber_policy: ${message}`] });
+    expect(providerStreamFailure({ type: 'error', error: { code: 'cyber_policy', message } }))
+      .toEqual({ code: 'cyber_policy', texts: [`Codex error: ${message}`] });
+    expect(providerStreamFailure({ type: 'error', error: { code: 'cyber_policy' } }))
+      .toEqual({ code: 'cyber_policy', texts: ['Codex error: cyber_policy'] });
+    // No code, or not a failure event: nothing to carry.
+    for (const event of [
+      { type: 'response.failed', response: { error: { message } } },
+      { type: 'response.failed', response: { error: { code: '', message } } },
+      { type: 'error', message },
+      { type: 'error', error: { type: 'overloaded_error', message } },
+      { type: 'response.created', response: { id: 'resp_synthetic' } },
+      { type: 'response.output_text.delta', delta: 'cyber_policy' },
+      null,
+      'cyber_policy',
+    ]) expect(providerStreamFailure(event)).toBeNull();
+
+    // The code types the exact terminal text the event produced, and only it.
+    expect(typedFromPiTerminalError(message, 'gru-stub', 'stub-model', failed))
+      .toEqual({ origin: 'provider-message', bodyCode: 'cyber_policy' });
+    expect(typedFromPiTerminalError('Codex response failed', 'gru-stub', 'stub-model', failed)).toBeNull();
+    expect(typedFromPiTerminalError(`${message} (retry later)`, 'gru-stub', 'stub-model', failed)).toBeNull();
+    expect(typedFromPiTerminalError('HTTP 500 upstream reset', 'gru-stub', 'stub-model', failed)).toBeNull();
+    expect(typedFromPiTerminalError(message, 'gru-stub', 'stub-model', null)).toBeNull();
+    // The transport's own machine line keeps its body code; a stream code
+    // only adds one where the line has none.
+    const line = '429: {"error":{"code":"1302","message":"usage window limit"}}';
+    expect(typedFromPiTerminalError(line, 'zai-coding-cn', 'glm-5.3', { code: 'cyber_policy', texts: [line] }))
+      .toEqual({ origin: 'provider-message', status: 429, bodyCode: '1302' });
+    expect(typedFromPiTerminalError('503: not-json', 'zai-coding-cn', 'glm-5.3', { code: 'server_error', texts: ['503: not-json'] }))
+      .toEqual({ origin: 'provider-message', status: 503, bodyCode: 'server_error' });
+  });
+});
+
+it('#680 a real pi-ai openai-codex stream policy refusal is typed on the runtime error event, though its text omits the code', async () => {
+  const { streamSimple: codexStreamSimple } = await import('@earendil-works/pi-ai/api/openai-codex-responses');
+  const { deterministicFailureClass, isProviderPolicyRefusal } = await import('../src/decisions/questions.js');
+  // The codex transport reads its account from the token's claims; this
+  // synthetic token is never sent anywhere (the fetch below is local).
+  const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } }))
+    .toString('base64').replace(/=+$/u, '');
+  const apiKey = `e30.${claims}.synthetic`;
+  const message = 'Synthetic policy refusal for this request.';
+  for (const { failure, terminal } of [
+    { failure: { type: 'response.failed', response: { id: 'resp_synthetic', status: 'failed', error: { code: 'cyber_policy', message } } },
+      terminal: message },
+    { failure: { type: 'error', code: 'cyber_policy', message }, terminal: `Codex error: ${message}` },
+  ]) {
+    const frames = [{ type: 'response.created', response: { id: 'resp_synthetic', status: 'in_progress' } }, failure];
+    const requests: string[] = [];
+    const fetch = (async (url: string | URL | Request) => {
+      requests.push(String(url));
+      return new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as typeof globalThis.fetch;
+    const fx = await fixture([{ deltas: [], transport: (model, context, options) => codexStreamSimple(
+      { ...model, api: 'openai-codex-responses', baseUrl: 'https://codex.invalid/backend-api' } as Parameters<typeof codexStreamSimple>[0],
+      // The session hands the provider its normalized transcript context.
+      context as Parameters<typeof codexStreamSimple>[1], { ...options, apiKey, transport: 'sse', fetch, maxRetries: 0 }) }]);
+    try {
+      const handle = await fx.runtime.spawn('minion', { cwd: fx.workspace, agentId: `codex-policy-${failure.type}` });
+      const events = collect(handle);
+      await handle.prompt('synthetic request').catch(() => undefined);
+      await waitFor(() => events.some((event) => event.type === 'error'), `codex ${failure.type} error event`);
+      const providerFailure = events.find((event) => event.type === 'error');
+      if (providerFailure?.type !== 'error') throw new Error(`codex error event missing: ${JSON.stringify(events)}`);
+      // pi-ai drops the code from the text: text alone cannot recognize it.
+      expect(providerFailure.error).toBe(terminal);
+      expect(isProviderPolicyRefusal(providerFailure.error)).toBe(false);
+      // The adapter carries the stream event's separate code.
+      expect(providerFailure.typed).toEqual({ origin: 'provider-message', bodyCode: 'cyber_policy' });
+      expect(deterministicFailureClass(providerFailure.error, providerFailure.typed)).toBe('provider_policy_refusal');
+      expect(requests).toHaveLength(1);
+      expect(fx.script.calls).toHaveLength(1);
+    } finally {
+      await fx.runtime.dispose();
+    }
+  }
 });
 
 it('a directive-bearing steer or follow-up from the live turn\'s own owner waits as its own queued turn with its own admission, never native steering (#363 S05-2-02)', async () => {

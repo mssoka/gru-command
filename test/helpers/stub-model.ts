@@ -37,6 +37,11 @@ export interface StubTurn {
   readonly toolCalls?: readonly NonNullable<StubTurn['toolCall']>[];
   /** Reported assistant usage tokens — drives native compaction thresholds. */
   readonly usageTokens?: number;
+  /** Answer this turn with a real pi-ai transport instead of the scripted
+   * stream (e.g. the openai-codex stream over a fake fetch), receiving the
+   * session's own stream options. It owns the whole turn: no other field
+   * may be set beside it. */
+  readonly transport?: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream;
 }
 
 export interface StubImage {
@@ -162,6 +167,9 @@ export type StubResponder = (prompt: string, callIndex: number) => StubTurn;
 /** A turn's fields that exclude each other, checked synchronously. */
 function assertStubTurn(turn: StubTurn): StubTurn {
   if (turn.toolCall !== undefined && turn.toolCalls !== undefined) throw new Error('stub turn must not supply both toolCall and toolCalls');
+  if (turn.transport !== undefined && Object.keys(turn).some((key) => key !== 'transport' && key !== 'deltas')) {
+    throw new Error('a stub turn answered by a real transport carries no scripted fields');
+  }
   return turn;
 }
 
@@ -216,8 +224,17 @@ export async function makeStubModelRuntime(
     modelsPath,
   });
   const model = makeStubModel(options.input);
-  const streamTurn = (prompt: string, images: StubImage[], signal?: AbortSignal): AssistantMessageEventStream => {
+  const streamTurn = (
+    prompt: string,
+    images: StubImage[],
+    signal?: AbortSignal,
+    request?: { readonly model: Model<Api>; readonly context: Context; readonly options: SimpleStreamOptions | undefined },
+  ): AssistantMessageEventStream => {
     const turn = script.next(prompt, images);
+    if (turn.transport !== undefined) {
+      if (request === undefined) throw new Error('a stub turn answered by a real transport needs the simple stream request');
+      return turn.transport(request.model, request.context, request.options);
+    }
     // Fail loud on a dishonest fixture: honorAbort is meaningless without a
     // hold to settle and a request signal to observe, and the silent
     // fallbacks were how a wiring regression could go unnoticed.
@@ -351,7 +368,7 @@ export async function makeStubModelRuntime(
     },
     streamSimple: (m: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
       const { text, images } = lastUserPrompt(context);
-      return streamTurn(text, images, options?.signal);
+      return streamTurn(text, images, options?.signal, { model: m, context, options });
     },
   };
   runtime.registerNativeProvider(provider);

@@ -339,7 +339,7 @@ const PINS: Record<string, number> = {
   'pipeline-server.test.ts': 15,
   'report-jobs-backfill.test.ts': 20,
   'pipeline-service.test.ts': 44,
-  'pi-adapter.test.ts': 309,
+  'pi-adapter.test.ts': 311,
   'pi-gemini-thinking-level.test.ts': 1,
   'pool-freeze-real.test.ts': 2,
   'pool-freeze-service.test.ts': 1,
