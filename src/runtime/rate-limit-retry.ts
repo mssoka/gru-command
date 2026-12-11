@@ -9,6 +9,25 @@ import {
   type PacingRetryPayload,
   type RateLimitBackoffPolicy,
 } from './pacing.js';
+import { isProviderPolicyRefusal } from '../decisions/questions.js';
+
+/** The provider refused this attempt on policy grounds (#681). Thrown by a
+ * workflow that saw the refusal on its own turn, typed or in text, so the
+ * evidence survives the trip to every retry and admission decision. Never
+ * retried: resending the refused prompt is exactly what it forbids. */
+export class ProviderPolicyRefusalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProviderPolicyRefusalError';
+  }
+}
+
+/** A recognized provider policy refusal: the named error, or the exact
+ * machine form in the thrown text. Missing evidence is not a refusal. */
+export function isProviderPolicyRefusalError(error: unknown): boolean {
+  return error instanceof ProviderPolicyRefusalError ||
+    isProviderPolicyRefusal(error instanceof Error ? error.message : String(error));
+}
 
 /** Canonical pacing.auto-retry* payloads (shared with the supervisor's
  * minion-turn producer via the builders in pacing.ts). */
@@ -45,7 +64,8 @@ export function pacingSleep(ms: number, signals: readonly (AbortSignal | undefin
 
 /** Workflow-owned retries: the operation cleans up its failed transport and
  * releases admission before throwing. Only rate limits retry; cancellation,
- * recorder failures, and non-rate-limit errors fail loudly. */
+ * recorder failures, provider policy refusals (even rate-limit-shaped ones)
+ * and non-rate-limit errors fail loudly. */
 export async function withRateLimitRetries<T>(
   operation: () => Promise<T>,
   options: RateLimitRetryOptions,
@@ -60,7 +80,8 @@ export async function withRateLimitRetries<T>(
       result = await operation();
     } catch (error) {
       const text = String(error);
-      if (signals.some((signal) => signal?.aborted === true) || policy === null || !isRateLimitErrorText(text, policy.patterns)) throw error;
+      if (signals.some((signal) => signal?.aborted === true) || policy === null ||
+        isProviderPolicyRefusalError(error) || !isRateLimitErrorText(text, policy.patterns)) throw error;
       if (retry >= policy.maxRetries) {
         options.record({ kind: 'pacing.auto-retry-exhausted', payload: pacingExhaustedPayload(retry, policy.maxRetries, text) });
         throw error;

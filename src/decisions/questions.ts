@@ -197,6 +197,18 @@ export const FAILURE_CLASSES = [
 ] as const;
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
 
+/** A provider policy refusal: the provider's exact `cyber_policy` code, typed
+ * or in the machine error's leading code form, optionally behind wrappers GC
+ * itself adds. A mention elsewhere in prose is not a refusal signature. The
+ * one recognizer for ordinary supervision and the isolated review workflow. */
+export function isProviderPolicyRefusal(
+  reason: string,
+  typed?: { readonly bodyCode?: string } | null,
+): boolean {
+  return typed?.bodyCode === 'cyber_policy' ||
+    /^(?:(?:runtime error|fatal error|rate-limit retry failed): )?(?:Error: )?cyber_policy:/u.test(reason);
+}
+
 export function deterministicFailureClass(
   reason: string,
   typed?: { readonly status?: number; readonly bodyCode?: string } | null,

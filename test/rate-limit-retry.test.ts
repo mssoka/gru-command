@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { withRateLimitRetries, pacingSleep, type RetryEvent } from '../src/runtime/rate-limit-retry.js';
+import { withRateLimitRetries, pacingSleep, ProviderPolicyRefusalError, type RetryEvent } from '../src/runtime/rate-limit-retry.js';
 
 const policy = { baseMs: 100, maxMs: 250, maxRetries: 3, patterns: [] };
 
@@ -59,6 +59,31 @@ describe('workflow-owned rate-limit retry', () => {
     await expect(withRateLimitRetries(async () => { throw new Error('401 invalid credentials'); }, { policy, record, sleep })).rejects.toThrow('401');
     expect(record).not.toHaveBeenCalled();
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('#681 a provider policy refusal is never retried, even when it reads like a rate limit; prose that only mentions the code still retries', async () => {
+    for (const error of [
+      new ProviderPolicyRefusalError('HTTP 429 too many requests'),
+      new Error('cyber_policy: synthetic refusal (HTTP 429 rate limit)'),
+    ]) {
+      const record = vi.fn();
+      const sleep = vi.fn();
+      let attempts = 0;
+      await expect(withRateLimitRetries(async () => { attempts += 1; throw error; }, { policy, record, sleep })).rejects.toBe(error);
+      expect(attempts, error.message).toBe(1);
+      expect(record).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+    }
+    // Control: a genuine rate limit whose text merely mentions the code
+    // elsewhere is not refusal evidence and keeps its bounded retry.
+    const events: RetryEvent[] = [];
+    let calls = 0;
+    const result = await withRateLimitRetries(async () => {
+      if (++calls === 1) throw new Error('429 too many requests; a diagnostic mentions cyber_policy: elsewhere');
+      return 'ok';
+    }, { policy, record: (event) => events.push(event), sleep: async () => {}, jitter: () => 0 });
+    expect(result).toBe('ok');
+    expect(events.map((event) => event.kind)).toEqual(['pacing.auto-retry', 'pacing.auto-retry-recovered']);
   });
 
   it('disabled policy never auto-retries a 429', async () => {

@@ -70,9 +70,11 @@ export type LensOutputRecovery =
   | 'parsed-from-embedded-array';
 
 /** Precise class of a child run that produced no valid output: a review turn
- * that spent its budget ('timeout'), a rejected/invalid output ('output'), or
- * a host/runtime failure before any valid output existed ('error'). */
-export type ChildFailureKind = 'timeout' | 'output' | 'error';
+ * that spent its budget ('timeout'), a rejected/invalid output ('output'), a
+ * provider policy refusal of the attempt ('refused', #681: never resent and
+ * never admitted again for that lens), or a host/runtime failure before any
+ * valid output existed ('error'). */
+export type ChildFailureKind = 'timeout' | 'output' | 'refused' | 'error';
 
 export type CanonicalReviewVerdict =
   | 'READY TO MERGE'

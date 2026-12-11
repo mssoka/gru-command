@@ -77,10 +77,18 @@ export interface WholePreflightOptions {
   readonly withhold?: boolean;
 }
 
+export interface WholePromptError {
+  readonly error: string;
+  readonly typed?: { readonly origin: 'sdk-error' | 'provider-message'; readonly status?: number; readonly bodyCode?: string };
+  readonly reject?: string;
+}
+
 export interface WholeLeadOptions {
   childAnswer: (prompt: string, call: WholeSpawnCall) => string | Promise<string>;
-  /** In-band model failure whose prompt promise still resolves. */
-  readonly promptError?: (call: WholeSpawnCall) => string | null;
+  /** In-band model failure whose prompt promise still resolves. An object
+   * adds typed provider provenance to the error event and, with `reject`,
+   * makes the prompt itself reject afterwards (a runtime's failed turn). */
+  readonly promptError?: (call: WholeSpawnCall) => string | WholePromptError | null;
   /**
    * Simulate a native-tool specialist runtime (pi): the spawned handle
    * declares the requested perkins_submit_findings tool and, with 'tool',
@@ -550,9 +558,11 @@ export function fakeWholeSpawner(
       async prompt(prompt, promptOptions) {
         call.prompt = prompt;
         if (promptOptions?.images !== undefined) call.images = promptOptions.images;
-        const error = options.promptError?.(call) ?? null;
-        if (error !== null) {
-          for (const listener of listeners) listener({ type: 'error', error, fatal: false });
+        const failure = options.promptError?.(call) ?? null;
+        if (failure !== null) {
+          const { error, typed, reject } = typeof failure === 'string' ? { error: failure } as WholePromptError : failure;
+          for (const listener of listeners) listener({ type: 'error', error, fatal: false, ...(typed !== undefined ? { typed } : {}) });
+          if (reject !== undefined) throw new Error(reject);
           return;
         }
         const text = isLead
