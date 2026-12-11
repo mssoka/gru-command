@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DirectiveDispatchDeferredError, DirectivePromptRefusedError, DirectiveRoutingContractError, freshReviewInput, rebriefFreshMinion, recordFollowUpDelivery, renderRebriefPrompt, ReviewInputUnavailableError, routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
+import { DirectiveDispatchDeferredError, DirectivePromptRefusedError, DirectiveRoutingContractError, freshReviewInput, ProviderPolicyStoppedError, rebriefFreshMinion, recordFollowUpDelivery, renderRebriefPrompt, ReviewInputUnavailableError, routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
 import { renderReviewSourceBlock } from '../src/dispatch/review-source.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi, type ObligationRecord } from '../src/ledger/api.js';
@@ -741,7 +741,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       };
       const ledger = {
         getAgent: () => null, listAgents: () => [], registerAgent: () => {}, getJob: () => ({ briefing: 'original contract' }),
-        getJobWithBriefing: () => ({ briefing: 'original contract' }), latestJobEvent: () => null,
+        getJobWithBriefing: () => ({ briefing: 'original contract' }), latestJobEvent: () => null, openPolicyStop: () => null,
         listImplementerMinions: () => [{ id: 'minion-prior', role: 'minion', jobId: 'job-deferral', sessionFile: '/sessions/prior.jsonl' }],
       };
       let guards = 0;
@@ -782,6 +782,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       getJob: () => ({ briefing: 'original contract' }),
       getJobWithBriefing: () => ({ briefing: 'original contract' }),
       latestJobEvent: () => null,
+      openPolicyStop: () => null,
     };
     const outcome = await routeFixDirectiveToMinion({
       registry: registry as never, ledger: ledger as never, worktrees,
@@ -808,6 +809,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       getJob: () => ({ briefing: 'original contract' }),
       getJobWithBriefing: () => ({ briefing: 'original contract' }),
       latestJobEvent: () => null,
+      openPolicyStop: () => null,
     };
     await routeFixDirectiveToMinion({
       registry: registry as never, ledger: ledger as never, worktrees,
@@ -847,6 +849,7 @@ describe('the non-draft PR rule on follow-up directives', () => {
         getJob: () => ({ briefing: 'original contract' }),
         getJobWithBriefing: () => ({ briefing: 'original contract' }),
         latestJobEvent: () => null,
+        openPolicyStop: () => null,
       } as never,
       worktrees: { listWorktrees: () => [] } as never,
       jobId: 'job-live',
@@ -886,6 +889,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [minionRecord('minion-live', 'job-cancel', '/sessions/live.jsonl')],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => activeJobRecord('job-cancel'),
@@ -928,6 +932,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => activeJobRecord('job-cancel'),
@@ -964,6 +969,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
         ledger: {
           listImplementerMinions: () => [],
           jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+          openPolicyStop: () => null,
           listAgents: () => [],
           registerAgent: () => { throw registrationError; },
           getJob: () => activeJobRecord('job-regfail'),
@@ -995,6 +1001,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1033,6 +1040,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => registered ? [minionRecord('setup-worker', 'job-cancel', null)] : [],
         registerAgent: (input) => {
           if (failure === 'registration') throw original;
@@ -1089,6 +1097,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1121,6 +1130,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1157,6 +1167,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1197,6 +1208,7 @@ describe('cancelled retry settlement on directive consumers (r4 verification#3)'
       ledger: {
         listImplementerMinions: () => [],
         jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+        openPolicyStop: () => null,
         listAgents: () => [],
         registerAgent: (input) => minionRecord(input.id, input.jobId ?? null, input.sessionFile ?? null),
         getJob: () => null,
@@ -1822,6 +1834,7 @@ describe('a fresh reviewer session gets its recorded input once (#503)', () => {
         listImplementerMinions: h.ledger.listImplementerMinions.bind(h.ledger), listAgents: h.ledger.listAgents.bind(h.ledger),
         registerAgent: h.ledger.registerAgent.bind(h.ledger), getJob: h.ledger.getJob.bind(h.ledger),
         getJobWithBriefing: h.ledger.getJobWithBriefing.bind(h.ledger), getAgent: h.ledger.getAgent.bind(h.ledger),
+        openPolicyStop: h.ledger.openPolicyStop.bind(h.ledger),
       };
       const refusal = await routeFixDirectiveToMinion({
         jobId: JOB, directive: 'continue', contract: 'c', signal: new AbortController().signal,
@@ -2181,6 +2194,7 @@ describe('per-prompt terminal verdict capture (r5 blocker 1)', () => {
           getJob: () => activeJobRecord('job-queued'),
           getJobWithBriefing: () => ({ ...activeJobRecord('job-queued'), briefing: 'briefing' }),
           latestJobEvent: () => null,
+          openPolicyStop: () => null,
         } as never,
         worktrees: { listWorktrees: () => [] } as never,
         jobId: 'job-queued',
@@ -2284,4 +2298,40 @@ describe('fix directive cleanup failure provenance — P18 current-behavior regr
   it('prior rebrief disposal and real SQLite journal failures preserve the original owner failure without spawning', async () => {
     await assertSimultaneousCleanupFailures(true);
   });
+});
+
+it('#680 M1 a lane whose implementer holds an open provider policy stop takes no directive or re-brief: refused by name before any spawn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-policy-lane-'));
+  const db = new LedgerDb(dir);
+  try {
+    const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+    ledger.addJob({ id: 'job-refused', repo: 'fixture', title: 'refused lane' });
+    ledger.setJobStatus('job-refused', 'working');
+    ledger.registerAgent({ id: 'minion-refused', role: 'minion', jobId: 'job-refused', sessionFile: '/sessions/refused.jsonl' });
+    const stop = ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-refused', jobId: 'job-refused',
+      payload: { class: 'provider_policy_refusal', restarts: 0, slot: null } });
+    const touched: string[] = [];
+    const registry = {
+      getHandle: (agentId: string) => { touched.push(`getHandle ${agentId}`); return null; },
+      spawn: async () => { touched.push('spawn'); throw new Error('must not spawn'); },
+      disposeHandle: async () => { touched.push('dispose'); },
+    };
+    const lane = { id: 'job-refused', kind: 'job' as const, repoPath: '/tmp/lane', repoName: 'fixture', path: '/tmp/lane',
+      branch: 'gru/job-refused', sha: 'sha', jobId: 'job-refused', roundId: null, status: 'active' as const };
+    const worktrees = { listWorktrees: () => { touched.push('listWorktrees'); return [lane]; } } as never;
+    const refusal = (error: unknown): ProviderPolicyStoppedError => {
+      expect(error).toBeInstanceOf(ProviderPolicyStoppedError);
+      return error as ProviderPolicyStoppedError;
+    };
+    const directive = refusal(await routeFixDirectiveToMinion({ registry, ledger, worktrees, jobId: 'job-refused', directive: 'fix it',
+      signal: new AbortController().signal }).then(() => null, (error: unknown) => error));
+    expect(directive).toMatchObject({ status: 409, code: 'provider_policy_stopped', jobId: 'job-refused', agentId: 'minion-refused', stopSeq: stop.seq, writer: 'directive' });
+    expect(directive.message).toBe(`409 provider_policy_stopped: job "job-refused" is under provider policy stop ${String(stop.seq)} ` +
+      '(implementer minion-refused); the lane takes no directive. Bin the job and dispatch fresh work.');
+    const rebrief = refusal(await rebriefFreshMinion({ registry, ledger, worktrees, jobId: 'job-refused', note: 'start over', briefing: null })
+      .then(() => null, (error: unknown) => error));
+    expect(rebrief).toMatchObject({ code: 'provider_policy_stopped', stopSeq: stop.seq, writer: 're-brief' });
+    // Refused before any lane read, handle lookup, spawn or disposal.
+    expect(touched).toEqual([]);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -8,7 +8,7 @@ import { DirectiveCheckpointError, classifyDeadDirectiveTurn, describeDeadTurn, 
 import type { AgentHandle, NativeAgentTool } from '../runtime/types.js';
 import type { PacingGate, PacingLease, RetrySettlement } from '../runtime/pacing.js';
 import { lineSafeLiteral, shownText } from './line-safe.js';
-import { DirectiveDispatchDeferredError, DirectivePromptRefusedError, flipJobToWorking, freshReviewInput, recordFollowUpDelivery, renderRebriefPrompt, routeFixDirectiveToMinion, type DirectiveRegistry } from './fix-directive.js';
+import { assertNoProviderPolicyStop, DirectiveDispatchDeferredError, DirectivePromptRefusedError, flipJobToWorking, freshReviewInput, ProviderPolicyStoppedError, recordFollowUpDelivery, renderRebriefPrompt, routeFixDirectiveToMinion, type DirectiveRegistry } from './fix-directive.js';
 import { isAdmittedBlind } from './blind-review.js';
 import { observePendingRebriefs, postRecoveryIncident, type RecoveryNotifications } from './rebrief-recovery.js';
 import type { WorktreeLane, WorktreePort } from './worktree-port.js';
@@ -391,6 +391,9 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
     const lanes = deps.worktrees.listWorktrees({ jobId: identity.jobId }).filter((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
     if (lanes.length === 1) { const { id, path, branch } = lanes[0]!; originalLane = { id, path, branch }; }
     dispatchStartSeq = deps.ledger.latestJobEventByRequestId(row.jobId, 'silas.directive-dispatch-started', requestId)!.seq;
+    // #680 M1: a lane under an open provider policy stop is refused before
+    // any effect, the review clearance below included.
+    assertNoProviderPolicyStop(deps.ledger, row.jobId, row.requestKind === 'rebrief' ? 're-brief' : 'directive');
     // A re-brief's fresh reviewer input is resolved before the lane is
     // cleared for it: a refusal leaves the lane's reviews as they are.
     if (row.requestKind === 'rebrief' && originalLane !== undefined) freshReviewInput(deps.ledger, row.jobId, originalLane.path);
@@ -474,10 +477,12 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
     const failure = failures.length === 1 ? error : new AggregateError(failures, `directive execution/cleanup failed: ${failures.map(String).join('; ')}`);
     const unproven = promptRefusalUnproven({ error, failures: failures.length, admitted, prepared: preparedHandle });
     const promptRefused = error instanceof DirectivePromptRefusedError && unproven === null;
-    if ((error instanceof DirectiveRuntimeUnsupportedError || promptRefused) && failures.length === 1 && !deps.signal.aborted) {
+    const policyStopped = error instanceof ProviderPolicyStoppedError && preparedHandle === undefined;
+    if ((error instanceof DirectiveRuntimeUnsupportedError || promptRefused || policyStopped) && failures.length === 1 && !deps.signal.aborted) {
       // Refused before any prompt, every cleanup settled and no prepared
       // producer outlives it: a positive no-effect. A runtime refusal cannot
-      // change on retry; an admission refusal is the caller's fresh decision.
+      // change on retry; an admission refusal is the caller's fresh decision;
+      // a policy-stopped lane stays refused until the job is binned.
       deps.ledger.failDirective({ requestId, reason: promptRefused ? `refused before any prompt: ${error.message}` : error.message });
     } else if (!deps.signal.aborted) {
       // An admission refusal that cannot be proven a no-effect says why.

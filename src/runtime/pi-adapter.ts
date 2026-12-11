@@ -302,6 +302,72 @@ export function typedFromProviderMessageLine(
     ...(parsed.bodyCode !== undefined ? { bodyCode: parsed.bodyCode } : {}),
   };
 }
+
+/** A provider stream failure: its separate code, and the exact terminal
+ * texts pi-ai composes from that one event. */
+export interface ProviderStreamFailure {
+  readonly code: string;
+  readonly texts: readonly string[];
+}
+
+/** The separate code of a provider stream failure event (#680). pi-ai's
+ * Responses transports throw on a `response.failed` or `error` stream event.
+ * For openai-codex (pi-ai 1.4.0 `api/openai-codex-responses.js`,
+ * `mapCodexEvents`) the thrown error keeps the code in its own field and the
+ * session's terminal `errorMessage` carries only the provider message, so
+ * the strict line parse finds nothing and a `cyber_policy` refusal reads as
+ * an ordinary error. The raw event reaches the agent's
+ * `onProviderStreamEvent` before that throw, so the adapter reads the code
+ * there. The texts mirror pi-ai's composition for that event, so the code
+ * binds by exact equality to the one terminal message the event produced,
+ * never by substring. Any other event yields null. Exported for the
+ * deterministic tests. */
+export function providerStreamFailure(event: unknown): ProviderStreamFailure | null {
+  const text = (value: unknown, key: string): string | undefined => {
+    const inner = typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+    return typeof inner === 'string' ? inner : undefined;
+  };
+  if (typeof event !== 'object' || event === null) return null;
+  const record = event as Record<string, unknown>;
+  if (record['type'] === 'response.failed') {
+    const response = record['response'];
+    const error = typeof response === 'object' && response !== null ? (response as Record<string, unknown>)['error'] : undefined;
+    const code = text(error, 'code');
+    if (code === undefined || code === '') return null;
+    const message = text(error, 'message');
+    // codex: `message || "Codex response failed"`;
+    // openai-responses: `${code || "unknown"}: ${message || "no message"}`.
+    return { code, texts: [message || 'Codex response failed', `${code}: ${message || 'no message'}`] };
+  }
+  if (record['type'] === 'error') {
+    // codex extractCodexEventError: a top-level string field wins over the nested one.
+    const code = text(record, 'code') ?? text(record['error'], 'code');
+    if (code === undefined || code === '') return null;
+    const message = text(record, 'message') ?? text(record['error'], 'message');
+    // codex: `Codex error: ${message || code || json}`;
+    // openai-responses: `Error Code ${event.code}: ${event.message}`.
+    return { code, texts: [
+      `Codex error: ${message || code}`,
+      ...(text(record, 'code') !== undefined ? [`Error Code ${code}: ${String(record['message'])}`] : []),
+    ] };
+  }
+  return null;
+}
+
+/** The typed provenance of a Pi terminal error: the strict machine line,
+ * plus the separate code of the provider stream failure that produced this
+ * exact message when the line carries none (#680). */
+export function typedFromPiTerminalError(
+  detail: string,
+  provider: string,
+  model: string,
+  streamFailure: ProviderStreamFailure | null,
+): { origin: 'provider-message'; status?: number; bodyCode?: string } | null {
+  const line = typedFromProviderMessageLine(detail, provider, model);
+  const streamCode = streamFailure !== null && streamFailure.texts.includes(detail) ? streamFailure.code : undefined;
+  if (streamCode === undefined || line?.bodyCode !== undefined) return line;
+  return { ...(line ?? { origin: 'provider-message' as const }), bodyCode: streamCode };
+}
 // The declaration now lives in the dependency-light `capabilities.js` so the
 // runtime probe can report it without loading this adapter's SDK graph; the
 // re-export keeps every existing import surface (and object identity) intact.
@@ -1243,6 +1309,10 @@ export class PiAgentHandle implements AgentHandle {
    * Reset per turn; the settle capture reads it before `drain()` starts a
    * successor. */
   private liveTurnStop: { stopReason: string | null; error: string | null; holdsCalls: boolean } | null = null;
+  /** #680: the provider stream failure the latest raw stream event reported.
+   * Any later stream event clears it, and the next assistant message takes
+   * it, so it can only type the terminal message that failure produced. */
+  private providerStreamFailure: ProviderStreamFailure | null = null;
   /** Long-tool heartbeats: an open tool call keeps the event surface alive. */
   private readonly toolHeartbeat: ToolHeartbeat;
   private readonly queue: QueuedMessage[] = [];
@@ -1341,6 +1411,20 @@ export class PiAgentHandle implements AgentHandle {
     this.toolHeartbeat = new ToolHeartbeat((event) => this.emit(event), toolHeartbeatMs);
     session.subscribe((event) => this.onPiEvent(event));
     if (session instanceof AgentSession) {
+      // #680: read each raw provider stream event before the transport
+      // normalizes it; a failure's separate code is lost after that. Runs
+      // ahead of the SDK's own extension hook, whose behavior is unchanged.
+      const agent = session.agent;
+      const upstream = agent.onProviderStreamEvent;
+      agent.onProviderStreamEvent = async (data, model) => {
+        try {
+          this.providerStreamFailure = providerStreamFailure(data);
+        } catch (error) {
+          this.providerStreamFailure = null;
+          this.log('warn', 'provider stream event could not be read; its failure code is not carried', { error: thrownText(error, 'string') });
+        }
+        await upstream?.(data, model);
+      };
       // Use the SDK's ordinary active tool setup, retaining each real executor
       // in the authority fingerprint. Preparation is not an effect boundary:
       // parallel batches prepare every call before any executor is invoked.
@@ -2395,6 +2479,8 @@ export class PiAgentHandle implements AgentHandle {
           });
         }
         if (msg !== undefined && msg['role'] === 'assistant') {
+          const streamFailure = this.providerStreamFailure;
+          this.providerStreamFailure = null;
           // A stop row holding tool calls (providers that report `stop` with
           // tool calls, e.g. OpenAI-compatible chat completions) is not
           // completion: the SDK runs those calls next.
@@ -2436,11 +2522,14 @@ export class PiAgentHandle implements AgentHandle {
             const detail = String(msg['errorMessage'] ?? 'model error');
             // The provider terminal message IS the typed origin: its
             // machine-composed line was built by the transport from the real
-            // response (pi-ai formatProviderError). Strict parse only.
-            const typed = typedFromProviderMessageLine(
+            // response (pi-ai formatProviderError). Strict parse only, plus
+            // the separate code of the stream failure that produced exactly
+            // this message (#680: codex keeps it out of the text).
+            const typed = typedFromPiTerminalError(
               detail,
               typeof msg['provider'] === 'string' ? msg['provider'] : this.session.model?.provider ?? '',
               typeof msg['model'] === 'string' ? msg['model'] : this.session.model?.id ?? '',
+              streamFailure,
             );
             // Pi stamps its own failure message with the model: a refusal
             // names no provider all the same.

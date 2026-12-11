@@ -76,7 +76,7 @@ export interface SupervisionGuidance {
 }
 
 const isWall = (failureClass: FailureClass): boolean =>
-  failureClass === 'authentication_wall' || failureClass === 'quota_wall';
+  failureClass === 'provider_policy_refusal' || failureClass === 'authentication_wall' || failureClass === 'quota_wall';
 
 /** Supervision guidance (`supervision/supervisor.ts`). `deterministicClass`
  * is `deterministicFailureClass(reason)` — the same class the request's
@@ -88,9 +88,14 @@ export function supervisionGuidance(
 ): SupervisionGuidance {
   const served = servedAnswers<SupervisionQuestions>(fallback, outcome);
   // Model guidance may refine unknown/transient failures, but it cannot
-  // contradict a provider wall that is already evident in the runtime
-  // error. Burning restart rungs on known auth/quota walls is futile.
-  const failureClass = isWall(deterministicClass) ? deterministicClass : served.failure_class.choice;
+  // contradict a terminal policy refusal or provider wall already evident
+  // in the runtime error. Neither permits a blind restart.
+  // Only the deterministic signature can assert policy refusal. A model
+  // guess from unrelated prose is not provider evidence and must not create
+  // a policy-labelled stop whose ordinary re-arm could replay the turn.
+  const suggestedClass = served.failure_class.choice === 'provider_policy_refusal' && deterministicClass !== 'provider_policy_refusal'
+    ? deterministicClass : served.failure_class.choice;
+  const failureClass = isWall(deterministicClass) ? deterministicClass : suggestedClass;
   const classifiedWall = isWall(failureClass);
   const restartAdvised = classifiedWall ? false : served.restart_advised.noul >= 0.5;
   const restartRoute = outcome.routes.restart_advised;

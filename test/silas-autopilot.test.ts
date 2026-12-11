@@ -40,6 +40,7 @@ import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { withNativeDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
 import { nativeSeams } from './helpers/silas-native-seams.js';
+import { ProviderPolicyStoppedError } from '../src/dispatch/fix-directive.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import type { SilasAutopilotConfig } from '../src/config.js';
 import {
@@ -91,6 +92,8 @@ interface FakeLedgerState {
   pendingRebriefJobs: string[];
   recoveryHoldJobs: string[];
   unsettledVerificationJobs: string[];
+  /** #680 M1: open provider policy stops by job. */
+  policyStops: Map<string, { agentId: string; stopSeq: number }>;
   pendingRevisionJobs: string[];
   correctiveDebtJobs: string[];
   /** Active decision rows (issue #218): (subject, signal, basis) coverage. */
@@ -110,6 +113,7 @@ class FakeLedger {
     pendingRebriefJobs: [],
     recoveryHoldJobs: [],
     unsettledVerificationJobs: [],
+    policyStops: new Map(),
     pendingRevisionJobs: [],
     correctiveDebtJobs: [],
     heldDecisions: [],
@@ -222,6 +226,10 @@ class FakeLedger {
     return this.state.correctiveDebtJobs.includes(jobId) ? { revision: 1, head: null } : null;
   }
 
+  openPolicyStop(jobId: string): { agentId: string; stopSeq: number } | null {
+    return this.state.policyStops.get(jobId) ?? null;
+  }
+
   /** No lane rows: a paused lane is driven on the real ledger. */
   listWorktrees(): readonly never[] {
     return [];
@@ -263,6 +271,10 @@ function fakeOps(overrides: Partial<SilasAutopilotOps> = {}): { ops: SilasAutopi
       sendDirective: recorded('sendDirective', noop as SilasAutopilotOps['sendDirective']),
       sendRebrief: recorded('sendRebrief', noop as SilasAutopilotOps['sendRebrief']),
       releaseLane: recorded('releaseLane', noop as SilasAutopilotOps['releaseLane']),
+      escalatePolicyStoppedLane: ((input: Record<string, unknown>) => {
+        calls.push({ method: 'escalatePolicyStoppedLane', input: { ...input } });
+        (overrides.escalatePolicyStoppedLane ?? ((): void => {}))(input as never);
+      }) as SilasAutopilotOps['escalatePolicyStoppedLane'],
     },
     calls,
   };
@@ -2609,6 +2621,26 @@ describe('pass budget, planner side effects and ownership fences', () => {
     }
   });
 
+  it('#680 M1 a lane under an open provider policy stop is terminal for every writer family: refused each pass, never sent, escalated in enforce mode only', async () => {
+    for (const mode of ['enforce', 'dry-run'] as const) {
+      for (const rule of ['verdict-rung-directive', 'verdict-rung-rebrief'] as const) {
+        const ledger = new FakeLedger().job('job-verdict', 'in-review');
+        ledger.state.policyStops.set('job-verdict', { agentId: 'minion-refused', stopSeq: 41 });
+        const { ops, calls } = fakeOps();
+        const row = rule === 'verdict-rung-rebrief' ? verdictRow({ recurringBlockers: [blocker({ advice: 'rebrief' })] }) : verdictRow();
+        for (let pass = 0; pass < 2; pass += 1) {
+          const result = await runSilasAutopilot({ digest: digest({ verdictsAwaitingDirective: [row] }), config: enabled({ [rule]: mode }), ledger: ledger.port, ops });
+          expect(result, `${mode} ${rule} pass ${String(pass)}`).toMatchObject({ decisions: 0, refusals: 1, failures: 0 });
+        }
+        expect(ledger.decisions(), `${mode} ${rule}`).toEqual([]);
+        // Never sent or retried; the (idempotent) escalation is asked only in enforce mode.
+        expect(calls.map((call) => call.method), `${mode} ${rule}`)
+          .toEqual(mode === 'enforce' ? ['escalatePolicyStoppedLane', 'escalatePolicyStoppedLane'] : []);
+        if (mode === 'enforce') expect(calls[0]?.input).toEqual({ jobId: 'job-verdict', agentId: 'minion-refused', stopSeq: 41, ruleId: rule });
+      }
+    }
+  });
+
   it('refuses a stale PR registration when a concurrent writer registered during the lookup (M5)', async () => {
     const ledger = new FakeLedger().job('job-delivered', 'delivered');
     const { ops, calls } = fakeOps({
@@ -3081,6 +3113,7 @@ describe('the production autopilot hook runs inside a driver trigger (issue #243
         triggerReview: async () => {},
         sendDirective: async () => {},
         sendRebrief: async () => {},
+        escalatePolicyStoppedLane: () => {},
         releaseLane: async ({ jobId: releasedJobId }) => {
           released.push(releasedJobId);
         },
@@ -3536,6 +3569,7 @@ describe('R2-M2 a failed enforced action fails the pass', () => {
         triggerReview: async () => {},
         sendDirective: async () => {},
         sendRebrief: async () => {},
+        escalatePolicyStoppedLane: () => {},
         releaseLane: async () => {
           throw new Error('lane paused');
         },
@@ -4675,6 +4709,40 @@ describe('enforce-mode writer admission gaps (PR349 independent review)', () => 
       gh: { listPullsForHead: async () => [] },
       resolveRemote: () => null,
     });
+
+  it('#680 M1 a directive or re-brief on a policy-stopped lane is refused by name before any request; the lane escalates once per stop', async () => {
+    const ledger = newRealLedger();
+    const job = ledger.addJob({ id: 'job-policy-ops', repo: 'gru-command', title: 't', baseBranch: 'main', briefing: 'x' });
+    ledger.setJobStatus(job.id, 'working');
+    ledger.registerAgent({ id: 'minion-policy-ops', role: 'minion', jobId: job.id });
+    const stop = ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'minion-policy-ops', jobId: job.id,
+      payload: { class: 'provider_policy_refusal', restarts: 0, slot: null } });
+    const posted: { kind: string; routing: string; detail?: string | null; agentId?: string | null }[] = [];
+    let cleared = 0;
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      notifications: { postIncident: (input: { kind: string; routing: string; detail?: string | null; agentId?: string | null }) => { posted.push(input); return undefined; } },
+      ledger,
+      wave: waveStub({ clearLaneForWriter: async () => { cleared += 1; return undefined; } }),
+      registry: {} as never,
+      worktrees: {} as never,
+      dispatch: { recordPr: () => ({ prUrl: null }) },
+      gh: { listPullsForHead: async () => [] },
+      resolveRemote: () => null,
+    });
+    await expect(ops.sendDirective({ jobId: job.id, directive: 'x', ruleId: 'verdict-rung-directive', sourceRoundId: 'r' }))
+      .rejects.toBeInstanceOf(ProviderPolicyStoppedError);
+    await expect(ops.sendRebrief({ jobId: job.id, note: 'n', ruleId: 'verdict-rung-rebrief', sourceRoundId: 'r' }))
+      .rejects.toThrow(`409 provider_policy_stopped: job "${job.id}" is under provider policy stop ${String(stop.seq)}`);
+    expect(ledger.listPendingDirectives({ jobId: job.id, states: LIVE_DIRECTIVE_STATES, limit: 5 })).toEqual([]);
+    expect(cleared).toBe(0);
+    for (let pass = 0; pass < 3; pass += 1) {
+      ops.escalatePolicyStoppedLane({ jobId: job.id, agentId: 'minion-policy-ops', stopSeq: stop.seq, ruleId: 'verdict-rung-directive' });
+    }
+    expect(posted).toEqual([expect.objectContaining({ kind: `silas.autopilot-policy-stopped-lane.${job.id}.${String(stop.seq)}`,
+      routing: 'action-required', agentId: 'minion-policy-ops', detail: expect.stringContaining('Bin the job and dispatch fresh work.') })]);
+    expect(ledger.listJobEventsByKinds(job.id, ['silas.autopilot-policy-stopped-lane'])).toHaveLength(1);
+  });
 
   it('a directive refuses (and releases NOTHING) when a recovery hold landed after planning', async () => {
     const ledger = newRealLedger();

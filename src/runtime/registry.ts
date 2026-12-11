@@ -24,7 +24,8 @@ import { processTableAsync, type ProcessTable } from '../worktrees/manager.js';
 import type { JobToken } from '../job-token.js';
 import type { LaneProvenance } from '../worktrees/lane-provenance.js';
 import {
-  pidState, processIdentity, proveReviewHostExit,
+  pidState, policyProducerExitPass, processIdentity, proveReviewHostExit,
+  type PolicyProducerExitInput, type PolicyProducerExitResult,
   type ReviewHostExitEvidence, type ReviewHostExitInput, type ReviewHostExitResult,
 } from './review-host-exit.js';
 
@@ -339,6 +340,22 @@ export class RuntimeRegistry {
       sessions: result.evidence.sessionIds.length,
     });
     return result;
+  }
+  /** One pass of the automatic producer-exit proof for provider policy
+   * stops a previous process recorded (#680 M2), with the process table
+   * listed at most once per pass. The supervisor keeps the durable record;
+   * this only decides from OS evidence, with the same probes as the review
+   * dead-host proof. */
+  policyProducerExitPass(): (input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult> {
+    return policyProducerExitPass({
+      pidState: this.opts.ownerProcessProbe ?? pidState,
+      processIdentity: this.opts.processIdentity ?? processIdentity,
+      processTable: this.opts.processTable ?? (() => processTableAsync({
+        onCwdError: (error) => this.log('warn', 'producer-exit proof could not list process working directories', { error: String(error) }),
+      })),
+      lockFileFor: (sessionFile) => this.opts.store.lockFileFor(sessionFile),
+      heldHere: (sessionFile) => this.opts.store.isHeld(sessionFile),
+    });
   }
   private readonly agentListeners = new Set<AgentEventListener>();
   private readonly opts: RuntimeRegistryOptions;

@@ -49,6 +49,18 @@ function assistantMessage(overrides: Partial<AssistantMessage> = {}): AssistantM
 }
 
 describe('provider-aware classification — temporary vs owner-controlled', () => {
+  it('policy refusal is never a temporary wait even with typed 429 and retry-after', () => {
+    for (const evidence of [
+      { bodyCode: 'cyber_policy', errorMessage: 'HTTP 429 rate limit' },
+      { errorMessage: 'cyber_policy: synthetic rate limit' },
+    ]) {
+      expect(classifyProviderRejection({ provider: 'synthetic', model: 'synthetic', status: 429,
+        retryAfterMs: 1, ...evidence })).toEqual({ kind: 'owner-controlled', reason: 'policy-refusal' });
+    }
+    expect(classifyProviderRejection({ provider: 'synthetic', model: 'synthetic', status: 429,
+      errorMessage: 'HTTP 429, unrelated mention of cyber_policy: in prose' }).kind).toBe('temporary-recoverable');
+  });
+
   it('HTTP 429 is temporary-recoverable (usage limit that resets)', () => {
     const outcome = classifyProviderRejection({
       provider: 'zai-coding-cn',

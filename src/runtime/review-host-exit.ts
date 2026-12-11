@@ -310,3 +310,87 @@ export async function proveReviewHostExit(input: ReviewHostExitInput, probes: Re
     },
   };
 }
+
+/** What a later process knows of a policy-refused producer (#680 M2): the
+ * host facts its stop event recorded. */
+export interface PolicyProducerExitInput {
+  /** The runtime that hosted the refused producer when it was stopped. */
+  readonly runtimeId: string | null;
+  /** The GC process that recorded the stop, and its start identity. */
+  readonly hostPid: number;
+  readonly hostIdentity: string | null;
+  /** The refused producer's session file (Claude names its id in argv). */
+  readonly sessionFile: string | null;
+}
+
+/** What a passing producer-exit proof checked. */
+export interface PolicyProducerExitEvidence {
+  readonly runtimeId: string;
+  readonly host: ReviewHostExitEvidence['host'];
+  readonly markerIdentity?: string | null;
+  readonly observedIdentity?: string | null;
+  /** Claude only: the session id no live process names. */
+  readonly sessionId?: string;
+}
+
+export type PolicyProducerExitResult =
+  | { readonly ok: true; readonly evidence: PolicyProducerExitEvidence }
+  | { readonly ok: false; readonly problem: string };
+
+export type PolicyProducerExitProbes = Pick<ReviewHostExitProbes, 'pidState' | 'processIdentity' | 'processTable' | 'lockFileFor' | 'heldHere'>;
+
+/**
+ * The automatic producer-exit proof for a provider policy stop a previous
+ * GC process recorded (#680 M2, following the owner's #464 ruling: a
+ * dead-host proof plus a durable ceased record, never an attestation
+ * endpoint). The stop's host must be gone (its pid dead, reused, or this
+ * service restarted under it). A Pi producer ran inside that host, so it is
+ * gone with it. A Claude CLI can outlive its host, so for Claude no live
+ * process may name the session id (`--session-id`/`--resume <id>` in argv)
+ * and no live pid other than the gone host may hold the session lock. Any
+ * other runtime, or evidence that cannot be read, refuses.
+ */
+export async function provePolicyProducerExit(
+  input: PolicyProducerExitInput,
+  probes: PolicyProducerExitProbes,
+): Promise<PolicyProducerExitResult> {
+  if (!Number.isSafeInteger(input.hostPid) || input.hostPid <= 0) return { ok: false, problem: 'the stop records no host pid' };
+  const marker = {
+    roundId: 'policy-stop', runtimeId: input.runtimeId ?? 'unknown', pid: input.hostPid, generation: 'policy-stop',
+    ...(input.hostIdentity === null ? {} : { hostIdentity: input.hostIdentity }),
+  } satisfies ReviewOwnerMarker;
+  if (hostedByThisProcess(marker)) {
+    return { ok: false, problem: 'its host is this process, so only its own adapter evidence proves cessation' };
+  }
+  const host = await hostGone(marker, { ...probes, sessionDir: () => '' });
+  if ('problem' in host) return { ok: false, problem: host.problem };
+  const identities = host.gone === 'dead' ? {} : { markerIdentity: input.hostIdentity, observedIdentity: host.observedIdentity ?? null };
+  if (input.runtimeId === 'pi') return { ok: true, evidence: { runtimeId: 'pi', host: host.gone, ...identities } };
+  if (input.runtimeId !== 'claude-code') {
+    return { ok: false, problem: `runtime ${input.runtimeId ?? '(unrecorded)'} has no producer-exit proof` };
+  }
+  const sessionId = input.sessionFile === null ? undefined : SESSION_FILE.exec(input.sessionFile)?.[1];
+  if (input.sessionFile === null || sessionId === undefined) {
+    return { ok: false, problem: 'the stop records no Claude session id to check running processes against' };
+  }
+  let table: ProcessTable;
+  try {
+    table = await probes.processTable();
+  } catch (error) {
+    return { ok: false, problem: `the process table cannot be listed (${String(error)})` };
+  }
+  const naming = table.naming(sessionId);
+  if (naming.length > 0) return { ok: false, problem: `${named(naming)} still names Claude session ${sessionId}` };
+  const held = heldLock(input.sessionFile, input.hostPid, { ...probes, sessionDir: () => '' });
+  if (held !== null) return { ok: false, problem: held };
+  return { ok: true, evidence: { runtimeId: 'claude-code', host: host.gone, ...identities, sessionId } };
+}
+
+/** One pass of {@link provePolicyProducerExit} over many stops: the process
+ * table is listed at most once for the whole pass (its first answer, a
+ * failure included, serves every Claude stop the pass checks). */
+export function policyProducerExitPass(probes: PolicyProducerExitProbes): (input: PolicyProducerExitInput) => Promise<PolicyProducerExitResult> {
+  let table: Promise<ProcessTable> | null = null;
+  const passProbes: PolicyProducerExitProbes = { ...probes, processTable: () => (table ??= probes.processTable()) };
+  return (input) => provePolicyProducerExit(input, passProbes);
+}

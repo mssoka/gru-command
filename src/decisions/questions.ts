@@ -187,6 +187,7 @@ export function eventDecisionRequest(
 }
 
 export const FAILURE_CLASSES = [
+  'provider_policy_refusal',
   'transient_runtime',
   'authentication_wall',
   'quota_wall',
@@ -213,7 +214,10 @@ export function deterministicFailureClass(
   reason: string,
   typed?: { readonly status?: number; readonly bodyCode?: string } | null,
 ): FailureClass {
-  // Structured provider rejection evidence wins over conflicting prose:
+  // The provider's exact policy code is terminal even when other metadata or
+  // prose resembles a temporary limit.
+  if (isProviderPolicyRefusal(reason, typed)) return 'provider_policy_refusal';
+  // Other structured provider rejection evidence wins over conflicting prose:
   // local directive language such as "no work is authorized" must not
   // turn a typed quota response into an authentication wall.
   if (typed?.status === 401) return 'authentication_wall';
@@ -283,6 +287,7 @@ export const SUPERVISION_QUESTIONS = {
     instructions: 'Classify the observed runtime failure signature into exactly one operational class.',
     options: FAILURE_CLASSES,
     criteria: {
+      provider_policy_refusal: 'The provider refused this attempt on policy grounds; the refused attempt must not be replayed.',
       transient_runtime: 'A temporary runtime failure where one bounded restart is reasonable.',
       authentication_wall: 'Credentials are absent, invalid, rejected, or unauthorized; blind restart will not fix it.',
       quota_wall: 'Quota, rate, plan, balance, or provider capacity blocks requests; blind restart will not fix it.',
@@ -320,7 +325,7 @@ export function supervisionDecisionRequest(input: {
   readonly breakerLimit: number;
 }): DecisionRequest<typeof SUPERVISION_QUESTIONS> {
   const failureClass = deterministicFailureClass(input.reason, input.typed);
-  const restart = failureClass !== 'authentication_wall' && failureClass !== 'quota_wall';
+  const restart = failureClass !== 'provider_policy_refusal' && failureClass !== 'authentication_wall' && failureClass !== 'quota_wall';
   return {
     state: filteredState(input),
     questions: SUPERVISION_QUESTIONS,

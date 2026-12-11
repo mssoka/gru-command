@@ -264,6 +264,7 @@ async function directive(h: Harness, jobId: string, gate: PacingGate, onPrompt: 
     ledger: {
       listImplementerMinions: () => [{ id: handle.id, jobId, role: 'minion' } as unknown as ReturnType<LedgerApi['listImplementerMinions']>[number]],
       jobVerifyScopesView: (jobId: string, headSha: string | null) => ({ jobId, headSha, current: [], revisions: [], runs: [] }),
+      openPolicyStop: () => null,
       listAgents: () => [],
       registerAgent: (() => undefined) as unknown as LedgerApi['registerAgent'],
       getJob: (id: string) => h.ledger.getJob(id),

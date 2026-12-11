@@ -29,13 +29,14 @@ import { isGitHubRemote } from './review-path.js';
 import { isGitLabDiscoveryHost, readGitLabDeliveredPrs, type GitLabDeliveredPrReader } from './gitlab-delivered-pr.js';
 import { normalizedHost } from './perkins-review/gitlab-mr-read.js';
 import { BranchBusyError } from './branch-idle.js';
-import type { DirectiveRegistry } from './fix-directive.js';
+import { assertNoProviderPolicyStop, ProviderPolicyStoppedError, type DirectiveRegistry } from './fix-directive.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, type ReviewRequestInput, type ReviewRequestOutcome } from './perkins.js';
 import type { RecoveryNotifications } from './rebrief-recovery.js';
 import { DirectivePromptRefusedError, executeAcceptedDirective, type DirectiveProgressDeps } from './directive-progress.js';
 import { deliveredTargetSha } from './silas-driver.js';
 import {
   AUTOPILOT_SOURCE,
+  POLICY_STOPPED_LANE_EVENT,
   decisionHold,
   deliveredPrRegisterHold,
   deliveredRevisionFence,
@@ -240,6 +241,40 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     if (hold === undefined) return;
     const covered = decisionHold(deps.ledger, jobId, hold);
     if (covered !== null) throw new AutopilotAdmissionRefusedError(`${covered} — the ${label} is left for LLM Silas`);
+  };
+
+  /** #680 M1: a lane whose implementer holds an open provider policy stop
+   * takes no automatic writer. Refused with the named error, before any
+   * durable request exists. */
+  const requirePolicyNotStopped = (jobId: string, label: string): void => {
+    assertNoProviderPolicyStop(deps.ledger, jobId, label);
+  };
+
+  /** #680 M1: escalate a policy-stopped lane once per stop: one
+   * action-required card naming the stop and the exit, and a durable marker
+   * so no later pass raises it again. */
+  const escalatePolicyStoppedLane = (input: {
+    readonly jobId: string;
+    readonly agentId: string;
+    readonly stopSeq: number;
+    readonly ruleId: SilasAutopilotRuleId;
+  }): void => {
+    if (deps.ledger.latestJobEventByPayloadField(input.jobId, POLICY_STOPPED_LANE_EVENT, 'stop_seq', String(input.stopSeq)) !== null) return;
+    const refusal = new ProviderPolicyStoppedError(input.jobId, input.agentId, input.stopSeq, 'directive or re-brief');
+    deps.notifications.postIncident({
+      kind: `${POLICY_STOPPED_LANE_EVENT}.${input.jobId}.${String(input.stopSeq)}`,
+      routing: 'action-required',
+      severity: 'error',
+      title: `Lane ${input.jobId} is stopped by a provider policy refusal`,
+      detail: `${refusal.message} Silas's autopilot sends this lane nothing more (rule ${input.ruleId}).`,
+      agentId: input.agentId,
+      dedupe: 'all',
+    });
+    deps.ledger.appendCustomEvent({
+      kind: POLICY_STOPPED_LANE_EVENT,
+      jobId: input.jobId,
+      payload: { stop_seq: String(input.stopSeq), agent_id: input.agentId, rule_id: input.ruleId, source: AUTOPILOT_SOURCE },
+    });
   };
 
   /** A directive-recovery/retirement hold the planner saw can land between
@@ -601,6 +636,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     // Silas). A review made obsolete by a pending material correction is
     // admitted by this same gate.
     requireNotStopping('directive');
+    requirePolicyNotStopped(input.jobId, 'directive');
     requireWriterAdmissible(input.jobId, 'directive');
     requireNoUnsettledVerification(input.jobId, 'directive');
     requireHoldUncovered(input.jobId, input.hold, 'directive');
@@ -669,6 +705,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     // synchronous tick as the durable request below — the endpoint's own
     // gate. The native executor supersedes the lane's reviews itself.
     requireNotStopping('re-brief');
+    requirePolicyNotStopped(input.jobId, 're-brief');
     requireWriterAdmissible(input.jobId, 're-brief');
     requireNoUnsettledVerification(input.jobId, 're-brief');
     requireHoldUncovered(input.jobId, input.hold, 're-brief');
@@ -795,5 +832,5 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     });
   };
 
-  return { listOpenPrsForHead, registerPr, triggerReview, sendDirective, sendRebrief, releaseLane, drain, pendingSnapshot };
+  return { listOpenPrsForHead, registerPr, triggerReview, sendDirective, sendRebrief, releaseLane, escalatePolicyStoppedLane, drain, pendingSnapshot };
 }

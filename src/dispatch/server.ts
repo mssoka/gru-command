@@ -22,7 +22,7 @@ import { pendingPublicationAttempt } from './publication-evidence.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, type WaveRunner } from './perkins.js';
 import { CorrectionRefusedError, isAmendmentEffect, type AmendmentEffect, type DispatchCorrection } from '../review-inputs/amendments.js';
 import { redactCreationTokens } from '../worktrees/creation-intent.js';
-import type { DirectiveRegistry } from './fix-directive.js';
+import { ProviderPolicyStoppedError, type DirectiveRegistry } from './fix-directive.js';
 import { closeoutIntentView, type CanceledRequestCloseout } from './canceled-request-closeout.js';
 import { abandonLiveDirectiveFromRoute, abandonPendingRebriefFromRoute, isOwnerDecision, OWNER_CONFIRMATION_REQUIRED,
   OwnerDecisionRequiredError, recoveryOwnerActionFromRoute, recoverInterruptedDirectiveFromRoute, recoverInterruptedRebriefFromRoute,
@@ -736,6 +736,17 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
    * ledger events; any other non-empty value is accepted and inert. */
   function byField(body: Record<string, unknown>): string | undefined {
     return optStrField(body, 'by');
+  }
+
+  /** #680 M1: a NEW writer request on a lane whose implementer holds an
+   * open provider policy stop is refused up front with a named 409 (the
+   * stop and the exit), never accepted only to be quarantined. */
+  function policyStoppedLane(res: ServerResponse, jobId: string, writer: string): boolean {
+    const stop = options.ledger.openPolicyStop(jobId);
+    if (stop === null) return false;
+    const refusal = new ProviderPolicyStoppedError(jobId, stop.agentId, stop.stopSeq, writer);
+    json(res, refusal.status, { error: refusal.code, detail: refusal.message, agent_id: stop.agentId, stop_seq: stop.stopSeq });
+    return true;
   }
 
   /** The silas ops surface, or null with a 503 already written — the
@@ -2377,6 +2388,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       // replay of an existing request id starts nothing and skips this.
       // Synchronous with the intent write below: no review can arm between.
       if (requestIdField === undefined || options.ledger.getDirective(requestIdField) === null) {
+        if (policyStoppedLane(res, jobId, 'directive')) return true;
         try {
           options.wave.assertWriterAdmissible(jobId);
         } catch (error) {
@@ -3028,6 +3040,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         throw new Error(`job "${jobId}" is ${job.status} — terminal lanes are never re-briefed`);
       }
       if (requestId === undefined || options.ledger.getDirective(requestId) === null) {
+        if (policyStoppedLane(res, jobId, 're-brief')) return true;
         try { options.wave.assertWriterAdmissible(jobId); }
         catch (error) {
           if (!(error instanceof ReviewInProgressError)) throw error;

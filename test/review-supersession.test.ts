@@ -1296,6 +1296,7 @@ describe('review round 1 — one continuation, never contradictory', () => {
         getJob: () => ({ briefing: BRIEFING, status: 'working' }),
         getJobWithBriefing: () => ({ briefing: BRIEFING, status: 'working' }),
         latestJobEvent: () => null,
+        openPolicyStop: () => null,
       } as never,
       worktrees: { listWorktrees: () => [{ id: 'job-f', kind: 'job', path: lanePath, branch: null, jobId: 'job-f', status: 'active' }] } as never,
       jobId: 'job-f',
@@ -1469,7 +1470,7 @@ describe('review round 2 — durable debts, handoffs and verification (option A)
       ledger: {
         getAgent: () => null, listAgents: () => [], listImplementerMinions: () => [], registerAgent: () => {},
         getJob: () => ({ briefing: BRIEFING, status: 'working' }),
-        getJobWithBriefing: () => ({ briefing: BRIEFING, status: 'working' }), latestJobEvent: () => null,
+        getJobWithBriefing: () => ({ briefing: BRIEFING, status: 'working' }), latestJobEvent: () => null, openPolicyStop: () => null,
       } as never,
       worktrees: { listWorktrees: () => [{ id: 'job-n', kind: 'job', path: lanePath, branch: null, jobId: 'job-n', status: 'active' }] } as never,
       jobId: 'job-n',

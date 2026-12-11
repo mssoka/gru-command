@@ -10,7 +10,7 @@ import { createPropertyExecutor, propertyWorkspaceIdentity } from '../property/e
 import { createPropertyCampaignHost, isHostPropertyRepairDirective, type PropertyCampaignResult, type PropertyRepairDirective, type ReviewedPropertyCampaign } from '../property/pipeline.js';
 import { buildSourceIdentity, propertyConfigIdentity, propertyGit } from '../property/receipts.js';
 import { executeAcceptedDirective } from './directive-progress.js';
-import type { DirectiveRoutingDeps } from './fix-directive.js';
+import { assertNoProviderPolicyStop, type DirectiveRoutingDeps } from './fix-directive.js';
 import type { RecoveryNotifications } from './rebrief-recovery.js';
 import type { WaveRunner } from './perkins.js';
 
@@ -146,6 +146,9 @@ export function createPropertyCampaignService(options: PropertyCampaignServiceOp
   };
   const consumedDirectives = new WeakSet<PropertyRepairDirective>();
   const repair = async (entry: Entry, maxAttempts: number): Promise<void> => {
+    // #680 M1: a lane under an open provider policy stop takes no repair
+    // writer, refused before its reviews are superseded or any intent exists.
+    assertNoProviderPolicyStop(options.ledger, entry.jobId, 'property repair');
     const report = entry.report;
     if (report === null || !report.blocking) throw new PropertyOwnerActionError('repair needs this process\'s unresolved qualified enforced report');
     // Durable single-writer ownership stays live through ALL native turns
