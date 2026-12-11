@@ -174,6 +174,20 @@ export function lensJobId(reviewId: string, lens: BriefingReviewLens): string {
   return `${BRIEFING_REVIEW_JOB_PREFIX}${reviewId.slice(0, 32)}-${lens}`;
 }
 
+/** The two parts of an id with the exact shape `lensJobId` makes (the
+ * review id's first 32 hex digits and a known lens), or null for any other
+ * id. Heist ids are chosen by their caller and nothing reserves the prefix,
+ * so the prefix alone never identifies a lens job (#612). The shape alone
+ * does not bind one either: {@link lensJobBinding} also needs the markers. */
+export function parseLensJobId(
+  jobId: string,
+): { readonly reviewIdPrefix: string; readonly lens: BriefingReviewLens } | null {
+  const id = new RegExp(`^${BRIEFING_REVIEW_JOB_PREFIX}([0-9a-f]{32})-([a-z]+)$`, 'u').exec(jobId);
+  const lens = id?.[2];
+  if (id === null || !isBriefingReviewLens(lens)) return null;
+  return { reviewIdPrefix: id[1]!, lens };
+}
+
 /** Which review and lens one job row serves, read from the row alone, or
  * null when the row is not a Nefario lens job (#612). The id must be exactly
  * `lensJobId(reviewId, lens)` and the stored briefing must carry exactly one
@@ -183,11 +197,9 @@ export function lensJobBinding(
   jobId: string,
   jobBriefing: string | null,
 ): { readonly reviewId: string; readonly lens: BriefingReviewLens } | null {
-  const id = new RegExp(`^${BRIEFING_REVIEW_JOB_PREFIX}([0-9a-f]{32})-([a-z]+)$`, 'u').exec(jobId);
+  const id = parseLensJobId(jobId);
   if (id === null || jobBriefing === null) return null;
-  const prefix = id[1]!;
-  const lens = id[2];
-  if (!isBriefingReviewLens(lens)) return null;
+  const { reviewIdPrefix: prefix, lens } = id;
   const candidates = new Set(
     [...jobBriefing.matchAll(/<<<NEFARIO-BRIEFING ([0-9a-f]{64})>>>/gu)]
       .map((match) => match[1]!)

@@ -19,7 +19,7 @@ import { decisionRoute, validateThresholdConfig } from '../decisions/service.js'
 import type { Answer, DecisionRoute, RiskClass, ThresholdsConfig } from '../decisions/types.js';
 import { BOB_CONSOLIDATION_PROMPT } from '../dispatch/bob-scheduler.js';
 import { TERMINAL_JOB_STATUSES } from '../ledger/states.js';
-import { BRIEFING_REVIEW_JOB_PREFIX } from '../briefing-review/types.js';
+import { parseLensJobId } from '../briefing-review/types.js';
 
 // ------------------------------------------------------------------
 // Vocabulary
@@ -1134,7 +1134,9 @@ export function computeLedgerMeasures(
   // update, and must not read as a burst of finished heists).
   const terminal = new Set<string>(TERMINAL_JOB_STATUSES);
   const finished = new Set<string>(['merged', 'done']);
-  const heist = (jobId: string): boolean => !jobId.startsWith(BRIEFING_REVIEW_JOB_PREFIX);
+  // The exact lens id shape, not the prefix: a heist may be named
+  // `briefing-review-…` and still counts.
+  const heist = (jobId: string): boolean => parseLensJobId(jobId) === null;
   const statusEvents = events
     .filter((event) => event.kind === 'job.status' && event.jobId !== null && heist(event.jobId))
     .sort((a, b) => a.ts.localeCompare(b.ts) || a.seq - b.seq)

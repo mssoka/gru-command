@@ -753,6 +753,30 @@ describe('computeLedgerMeasures', () => {
     expect(measures.m0.wipTotal).toBe(4);
     expect(measures.m0.wipByStatus.map((entry) => entry.status)).toEqual(['dispatched']);
   });
+
+  it('counts a heist whose id only borrows the lens prefix: only the exact lens id shape leaves M0 (#612)', () => {
+    // Heist ids are caller-chosen and nothing reserves the prefix: neither a
+    // free-text name nor a 32-hex review part with an unknown lens is a lens id.
+    const named = 'briefing-review-empty-history';
+    const unknownLens = 'briefing-review-0123456789abcdef0123456789abcdef-notes';
+    const longer = 'briefing-review-0123456789abcdef0123456789abcdef-scope-fix';
+    const input = measureInput([
+      event('job.status', '2026-10-01T09:00:00.000Z', { jobId: named, payload: { from: 'in-review', to: 'merged' } }),
+      event('job.status', '2026-10-01T10:00:00.000Z', { jobId: unknownLens, payload: { from: 'delivered', to: 'done' } }),
+      event('job.status', '2026-10-01T11:00:00.000Z', { jobId: longer, payload: { from: 'dispatched', to: 'working' } }),
+    ]);
+    input.jobs = [
+      { id: named, createdAt: '2026-09-30T00:00:00.000Z' },
+      { id: unknownLens, createdAt: '2026-09-30T01:00:00.000Z' },
+      { id: longer, createdAt: '2026-09-30T02:00:00.000Z' },
+    ];
+    const measures = computeLedgerMeasures(input, []);
+    expect(measures.m0.finishedJobs).toBe(2);
+    // 09-30T00:00 → 10-01T09:00 = 33h; 09-30T01:00 → 10-01T10:00 = 33h.
+    expect(measures.m0.leadTimeHours).toEqual({ median: 33, max: 33 });
+    expect(measures.m0.wipTotal).toBe(1);
+    expect(measures.m0.wipByStatus.map((entry) => [entry.status, entry.jobs])).toEqual([['working', 1]]);
+  });
 });
 
 // ------------------------------------------------------------------

@@ -456,7 +456,7 @@ const PINS: Record<string, number> = {
   'worktree-manifest.test.ts': 18,
   'worktree-port.test.ts': 4,
   'worktrees-server.test.ts': 15,
-  'yield-report.test.ts': 56,
+  'yield-report.test.ts': 57,
   'assert-for-you-plain-language-baseline.test.ts': 7,
   'assert-formal-verdicts-baseline.test.ts': 5,
   'publication-evidence.test.ts': 13,
