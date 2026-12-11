@@ -43,6 +43,7 @@ import { DispatchService } from './dispatch/service.js';
 import { WorktreeManager } from './worktrees/manager.js';
 import { postSweepPausedCard, settleSweptLaneCards, SweepDecisionFollower } from './worktrees/sweep-decisions.js';
 import { laneProvenanceFromLedger } from './worktrees/lane-provenance.js';
+import { createJobTokenAuthority, jobTokenForLane, jobTokenRouteGate } from './job-token.js';
 import { createWorktreeServer } from './worktrees/server.js';
 import { createReviewEscalationNotifier } from './dispatch/escalation-identity.js';
 import { createStartupVerdictPoster } from './dispatch/perkins-github-app.js';
@@ -466,6 +467,9 @@ async function main(): Promise<number> {
       pid: process.pid, platform: process.platform,
     });
   }
+  // #678: this boot's job tokens. The key lives in memory only, so a restart
+  // re-mints every lane's token at its next session.
+  const jobTokens = createJobTokenAuthority();
   const registry = new RuntimeRegistry(serviceRegistryOptions({
     config,
     store,
@@ -481,6 +485,8 @@ async function main(): Promise<number> {
     // and once the lane's sessions have all settled, what they left running
     // in it is reaped (the manager lands below).
     laneProvenanceFor: (cwd) => laneProvenanceFromLedger(ledger, (level, msg, fields) => logger.log(level, msg, fields))(cwd),
+    // #678: a worker in its job's own lane carries that job's token.
+    jobTokenFor: (lane) => jobTokenForLane(ledger, jobTokens)(lane),
     // Not once the service stops: its shutdown disposes every session, and
     // the ledger closes under a reap.
     onLaneQuiet: (laneId) => {
@@ -1957,6 +1963,7 @@ async function main(): Promise<number> {
     dispatch: dispatcher,
     wave,
     ledger,
+    jobTokens,
     childWorkers,
     workerGate: pacing.gate,
     pendingProducerBlockers: (jobId, currentNative) => supervisorLive.pendingProducerBlockers(jobId, currentNative),
@@ -2203,6 +2210,7 @@ async function main(): Promise<number> {
     }
   }
 
+  const jobTokenGate = jobTokenRouteGate({ instanceToken: config.auth.token, log: (level, msg, fields) => logger.log(level, msg, fields) });
   const service = createService(
     config,
     identity,
@@ -2214,7 +2222,10 @@ async function main(): Promise<number> {
       decisionsStatus: () => decisionRuntime.status(),
       providerRecoveryView: () => providerRecoverySensor.waitingView(),
       buildInfo: () => buildInfo,
+      // #678: a job token is refused by name on every route but its own
+      // review routes, before any other handler sees it.
       requestHook: (req, res, path) =>
+        jobTokenGate(req, res, path) ||
         lessonsServer.requestHook(req, res, path) ||
         vectorServer.requestHook(req, res, path) ||
         onboardingServer.requestHook(req, res, path) ||

@@ -27,7 +27,7 @@ import { ROLE_DEFINITIONS } from '../roles.js';
 import { managedSkillsPromptNote } from './managed-skills.js';
 import { LockBusyError, type SessionStore } from '../sessions/store.js';
 import { resolveSpawnCwd } from './cwd.js';
-import { carriesLaneEnv, laneProvenanceEnv, withoutLaneEnv } from '../worktrees/lane-provenance.js';
+import { carriesLaneEnv, sessionLaneEnv, withoutLaneEnv } from '../worktrees/lane-provenance.js';
 import { buildClaudeCodeAuthArgs, claudeCliModel, claudeReviewIsolationArgs } from './claude-model.js';
 import {
   claudeReviewProcessEnv, materializeClaudeReviewCredentials, privateClaudeReviewSettings,
@@ -501,6 +501,13 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     if (reviewMode !== undefined && options.resumeFile !== undefined) {
       throw new Error('isolated review sessions must be fresh and cannot resume ambient context');
     }
+    // #678: a review session never carries a job token.
+    if (reviewMode !== undefined && options.jobToken !== undefined) {
+      throw new Error('an isolated review session never carries a job token');
+    }
+    // #486/#678: the lane's provenance and, in a job's own lane, its job
+    // token, for the CLI and every process its tools start.
+    const laneEnv = sessionLaneEnv(options.laneProvenance, options.jobToken);
     // Issue #161: a declared role-tool override narrows (never widens) the
     // role's own set — enforced here exactly as the pi adapter does.
     if (options.roleTools !== undefined) {
@@ -702,7 +709,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
               onVerificationCeased: () => verificationSettings?.dispose(),
             } : {}),
           ...(reviewConfiguration !== undefined ? { reviewAuthEnv: claudeReviewProcessEnv(reviewConfiguration) } : {}),
-          ...(options.laneProvenance !== undefined ? { laneEnv: laneProvenanceEnv(options.laneProvenance) } : {}),
+          ...(laneEnv !== undefined ? { laneEnv } : {}),
           fileTools,
           nativeTools,
           ambientMcp,

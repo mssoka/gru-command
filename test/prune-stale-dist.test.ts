@@ -124,12 +124,13 @@ describe('prune-stale-dist', () => {
     // A job's own verify scopes (dist/verify/job-scopes.js, #665).
     // The pool-freeze watchdog and self-restart (dist/supervision/pool-freeze.js).
     // Asynchronous review requests (dist/dispatch/review-request.js, #678).
+    // Job tokens (dist/job-token.js, #678).
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
     // GitLab conflict eligibility is part of the installed executable identity.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5330);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5331);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('9803b6503b077e6be6d6fdec47c1aa78f5ca2b27374b5fd36d6cfd33469da264');
+      .toBe('139be4978716f9dbdb552506480a584b7fdb992627dd5379f274f9495c4dd856');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

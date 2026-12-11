@@ -48,6 +48,9 @@ it is then answered `202` once the job row and its handoff are recorded, and
 steps 2–4 continue in the background; the request is read back at
 `GET /api/dispatch/jobs/<job>/review-request`
 ([REVIEW-INPUTS.md §10](./REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
+A lane makes these calls with its own job token (`GRU_JOB_TOKEN`), which works
+only for its own job's reviews, never with the instance `[auth]` token
+([REVIEW-INPUTS.md §11](./REVIEW-INPUTS.md#11-job-tokens-issue-678)).
 
 1. **Job row** — briefing recorded verbatim; status `dispatched`.
 2. **Disk floor and lane** — one git worktree per job on branch `gru/<job>` at
