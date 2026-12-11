@@ -40,6 +40,7 @@ export interface HeavyTestEntry {
 }
 
 export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
+  { file: 'gitlab-conflict-silas.test.ts', workload: 'GitLab poll to native directive and HTTP boundaries over real registered Git worktrees' },
   { file: 'property-repair-ci.test.ts', workload: 'real Git and sandboxed fake-runner controls for host approval, modes, bounded repair and CI' },
   { file: 'property-real-tool-campaign.test.ts', workload: 'real locked Vitest+fast-check qualification, shrinking and replay in the OS sandbox; unsupported hosts assert refusal' },
   {

@@ -3,6 +3,7 @@ import type { LogLevel } from '../logger.js';
 import {
   GITLAB_MR_OBSERVED_EVENT,
   GITLAB_MR_READ_FAILED_EVENT,
+  readGitLabConflictEvidence,
   readGitLabMrObservation,
 } from '../review-inputs/ci-evidence.js';
 import { applyMergedLane, type MergeMapOutcome } from './github-poll.js';
@@ -34,7 +35,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *
  * OBSERVATION IS RECORDED ON CHANGE, NEVER PER TICK: the read is appended as
  * `gitlab.mr-observed` only when its record tuple (host, project, iid, state,
- * head sha, head pipeline id and status, merge commit sha, mergeability)
+ * head sha, head pipeline id and status, merge commit sha, mergeability,
+ * explicit conflict proof and lane provenance)
  * differs from the newest recorded observation, when that observation is older
  * than `GITLAB_EVIDENCE_MAX_AGE_MS` (so an idle lane does not stay aged out of
  * the board's owner readiness while the poll is succeeding), or when the newest
@@ -180,6 +182,12 @@ function observationTuple(observation: {
   readonly pipeline: { readonly id: number; readonly status: string } | null;
   readonly mergeCommitSha: string | null;
   readonly mergeable: string;
+  readonly conflictProof: string;
+  readonly urlIid: number | null;
+  readonly sourceBranch: string | null;
+  readonly sourceProjectId: number | null;
+  readonly targetProjectId: number | null;
+  readonly exactConflictEvidence: string;
 }): readonly unknown[] {
   return [
     normalizedHost(observation.host),
@@ -191,6 +199,12 @@ function observationTuple(observation: {
     observation.pipeline?.status ?? null,
     observation.mergeCommitSha,
     observation.mergeable,
+    observation.conflictProof,
+    observation.urlIid,
+    observation.sourceBranch,
+    observation.sourceProjectId,
+    observation.targetProjectId,
+    observation.exactConflictEvidence,
   ];
 }
 
@@ -208,6 +222,12 @@ function recordedTuple(event: EventRecord): readonly unknown[] | null {
       : { id: observation.headPipeline.id, status: observation.headPipeline.status },
     mergeCommitSha: observation.mergeCommitSha,
     mergeable: observation.mergeable,
+    conflictProof: observation.conflictProof,
+    urlIid: observation.urlIid,
+    sourceBranch: observation.sourceBranch,
+    sourceProjectId: observation.sourceProjectId,
+    targetProjectId: observation.targetProjectId,
+    exactConflictEvidence: JSON.stringify(readGitLabConflictEvidence(event.payload)),
   });
 }
 
@@ -223,6 +243,12 @@ function readTuple(observed: GitLabMrObservedFacts): readonly unknown[] {
       : { id: observed.head_pipeline.id, status: observed.head_pipeline.status },
     mergeCommitSha: observed.merge_commit_sha,
     mergeable: observed.mergeable,
+    conflictProof: observed.conflict_proof,
+    urlIid: observed.url_mr_iid,
+    sourceBranch: observed.source_branch,
+    sourceProjectId: observed.source_project_id,
+    targetProjectId: observed.target_project_id,
+    exactConflictEvidence: JSON.stringify(readGitLabConflictEvidence(observed)),
   });
 }
 
@@ -281,10 +307,6 @@ export class GitLabSignalPoll {
         });
         break;
       }
-      const newest = this.newestGitLabEvent(lane.jobId);
-      const previousObservation = newest !== null && newest.kind === GITLAB_MR_OBSERVED_EVENT ? newest : null;
-      const previousTuple = previousObservation === null ? null : recordedTuple(previousObservation);
-      const recordedAt = previousObservation === null ? null : Date.parse(previousObservation.ts);
       // Held in an object: the gates are consulted inside the reader, and the
       // poll reads the failure back for its rate-limit backoff and the facts
       // back for the merge decision (recorded or not).
@@ -302,6 +324,13 @@ export class GitLabSignalPoll {
         origin: () => lane.origin,
         recordObservation: (facts) => {
           read.facts = facts;
+          // Another poll or a review read can append while the provider is
+          // awaited. Compare against the latest completed event, not the
+          // snapshot from before that await.
+          const newest = this.newestGitLabEvent(lane.jobId);
+          const previousObservation = newest !== null && newest.kind === GITLAB_MR_OBSERVED_EVENT ? newest : null;
+          const previousTuple = previousObservation === null ? null : recordedTuple(previousObservation);
+          const recordedAt = previousObservation === null ? null : Date.parse(previousObservation.ts);
           // A live success supersedes a recorded failure: otherwise one
           // transient error would keep the board's row withheld until the
           // observation aged out.
@@ -314,7 +343,7 @@ export class GitLabSignalPoll {
         },
         recordFailure: (candidate) => {
           read.failure = candidate;
-          return recordedErrorKind(newest) !== candidate.error_kind;
+          return recordedErrorKind(this.newestGitLabEvent(lane.jobId)) !== candidate.error_kind;
         },
         log: this.log,
       });

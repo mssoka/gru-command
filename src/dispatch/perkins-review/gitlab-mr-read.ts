@@ -58,9 +58,16 @@ export interface GitLabMrHeadPipeline {
 /** What GitLab said, identity taken from the response's own `web_url` (never
  * from the request): the `gitlab.mr-observed` payload before its round id. */
 export interface GitLabMrObservedFacts {
+  /** The exact supported link used for the request, independent of the
+   * response's web_url and iid. */
+  readonly request_host: string;
+  readonly request_project: string;
+  readonly request_mr_iid: number;
   readonly host: string;
   readonly project: string;
   readonly mr_iid: number;
+  /** IID independently named by the response's web URL. */
+  readonly url_mr_iid: number | null;
   readonly state: string;
   readonly head_sha: string;
   readonly head_pipeline: GitLabMrHeadPipeline | null;
@@ -75,6 +82,12 @@ export interface GitLabMrObservedFacts {
    * triple must prove it. Absence records `unknown` and is tolerated —
    * never a read failure and never a default of clean. */
   readonly mergeable: ChangeMergeability;
+  /** Only the exact modern GitLab conjunction proves a conflict or a clean
+   * interval. This is deliberately independent of coarse mergeability. */
+  readonly conflict_proof: 'conflict' | 'clean' | 'unknown';
+  readonly source_branch: string | null;
+  readonly source_project_id: number | null;
+  readonly target_project_id: number | null;
 }
 
 export interface GitLabMrReadFailure {
@@ -122,6 +135,33 @@ function safeInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
+function positiveSafeInteger(value: unknown): number | null {
+  const integer = safeInteger(value);
+  return integer !== null && integer > 0 ? integer : null;
+}
+
+/** Detailed statuses under which the legacy `merge_status` is not read for
+ * a clean merge: GitLab reports a conflict, or has not finished checking. */
+const NO_LEGACY_CLEAN_PROOF: ReadonlySet<string> = new Set(['conflict', 'checking', 'unchecked', 'preparing']);
+
+/** Git mergeability only, from exact literal conjunctions. A conflict is
+ * `detailed_merge_status: conflict` with `has_conflicts: true`. A clean
+ * merge is `has_conflicts: false` with `detailed_merge_status: mergeable`,
+ * or with `merge_status: can_be_merged` while GitLab reports neither a
+ * conflict nor an unfinished check: approval, CI and discussion rules
+ * (`not_approved`, `ci_must_pass`, ...) block the merge button, not the
+ * merge, so they do not hide a settled no-conflict answer. Anything else (a
+ * missing field, a check in progress, a contradictory answer) proves
+ * neither. This is not the owner gate's `mergeable`, which stays strict. */
+function conflictProof(response: Record<string, unknown>): GitLabMrObservedFacts['conflict_proof'] {
+  const detailed = response['detailed_merge_status'];
+  if (detailed === 'conflict' && response['has_conflicts'] === true) return 'conflict';
+  if (response['has_conflicts'] !== false) return 'unknown';
+  if (detailed === 'mergeable') return 'clean';
+  return response['merge_status'] === 'can_be_merged' && !(typeof detailed === 'string' && NO_LEGACY_CLEAN_PROOF.has(detailed))
+    ? 'clean' : 'unknown';
+}
+
 function describeError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = (error as { cause?: unknown }).cause;
@@ -152,7 +192,7 @@ function mergeability(response: Record<string, unknown>): ChangeMergeability {
 }
 
 /** The response body as an observation, or the reason it is not one. */
-function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedFacts } | { readonly problem: string } {
+function parseMergeRequest(body: string, request: GitLabMrReadRequest): { readonly observed: GitLabMrObservedFacts } | { readonly problem: string } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.slice(0, MAX_RESPONSE_CHARS));
@@ -167,11 +207,17 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
   if (iid === null || state === null || headSha === null || webUrl === null) {
     return { problem: 'the merge request response lacks web_url, iid, state or sha' };
   }
-  let identity: { readonly host: string; readonly project: string } | null = null;
+  let identity: { readonly host: string; readonly project: string; readonly urlIid: number | null } | null = null;
   try {
     const url = new URL(webUrl);
     const path = parseGitLabMrPath(url.pathname);
-    if (path !== null) identity = { host: url.host, project: path.project };
+    if (path !== null) {
+      identity = {
+        host: url.host, project: path.project,
+        urlIid: url.protocol === 'https:' && url.username === '' && url.password === ''
+          ? positiveSafeInteger(Number(path.iid)) : null,
+      };
+    }
   } catch {
     // Not a URL: reported below as an unusable web_url.
   }
@@ -188,8 +234,9 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
     headPipeline = { id, sha, status, source: nonEmpty(rawPipeline['source']), web_url: nonEmpty(rawPipeline['web_url']) };
   }
   const mergeCommitSha = nonEmpty(parsed['merge_commit_sha']);
+  const sourceBranch = nonEmpty(parsed['source_branch']);
   const fields = [
-    state, headSha, webUrl, mergeCommitSha,
+    state, headSha, webUrl, mergeCommitSha, sourceBranch,
     headPipeline?.sha, headPipeline?.status, headPipeline?.source, headPipeline?.web_url,
   ];
   if (fields.some((field) => typeof field === 'string' && field.length > MAX_FIELD_CHARS)) {
@@ -197,8 +244,12 @@ function parseMergeRequest(body: string): { readonly observed: GitLabMrObservedF
   }
   return {
     observed: {
-      host: identity.host, project: identity.project, mr_iid: iid, state, head_sha: headSha,
+      request_host: request.host, request_project: request.project, request_mr_iid: request.iid,
+      host: identity.host, project: identity.project, mr_iid: iid, url_mr_iid: identity.urlIid, state, head_sha: headSha,
       head_pipeline: headPipeline, merge_commit_sha: mergeCommitSha, mergeable: mergeability(parsed),
+      conflict_proof: conflictProof(parsed), source_branch: sourceBranch,
+      source_project_id: positiveSafeInteger(parsed['source_project_id']),
+      target_project_id: positiveSafeInteger(parsed['target_project_id']),
     },
   };
 }
@@ -248,7 +299,7 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
     return failure(name === 'TimeoutError' ? 'timeout' : 'other', describeError(error), token);
   }
   if (!ok) return failure(statusKind(status), `GitLab answered HTTP ${status}: ${body.slice(0, 1024)}`, token);
-  const parsed = parseMergeRequest(body);
+  const parsed = parseMergeRequest(body, request);
   if ('problem' in parsed) return failure('other', parsed.problem, token);
   return { ok: true, observed: parsed.observed };
 }

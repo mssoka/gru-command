@@ -146,8 +146,10 @@ without a named rule is not yours to invent:
     `blocker_fingerprint` `verification-failure:<scope>@<run_id>`.
   - `pr-conflict-rebase` — fires on a `conflictingPrs` row; the
     conflict-integration directive carries `rule_id` plus
-    `blocker_fingerprint` `pr-conflict:<head_sha>`. (The id is historical:
-    the remediation is integrating main into the task branch, never a
+    `blocker_fingerprint` `pr-conflict:<head_sha>`. For a GitLab MR also
+    copy the row's exact `prUrl` into `conflict_pr_url`: the service rechecks
+    that MR and head before accepting a fresh intent. (The id is historical:
+    the remediation is integrating the base into the task branch, never a
     rebase.)
   - `revision-continuation` — fires on a `revisionContinuations` row; ONE
     continuation directive carries `rule_id` plus `blocker_fingerprint`
@@ -384,25 +386,34 @@ license:
 
 ## Conflicting PRs (issue #215)
 
-A `conflictingPrs` digest row names a live PR-owing lane whose open PR
-head is dirty against its base (`mergeable_state: dirty`), with the head
-SHA and when the conflict was first seen. The integration is mechanical
-work inside your mandate — it routes `fyi` and never wakes the chief:
+A `conflictingPrs` digest row names a live PR-owing lane with a proved
+conflict against its base: GitHub reports `mergeable_state: dirty`, while
+GitLab supplies explicit conflict and registered MR/lane identity proof. It
+includes the head SHA and first observation of the current conflict episode.
+The integration routes `fyi` and never wakes the chief:
 
-- Arm ONE conflict-integration directive per conflicting head to the
+- Arm ONE conflict-integration directive per offered conflict episode to the
   lane's minion via `POST /api/silas/directive`
   `{"job_id":"<job>","directive":"merge the PR base into your task branch and resolve the conflicts in your own worktree: keep the base's established changes and the agreed feature, record the actual input SHAs, then verify and push normally — never rebase, reset or force-push, and never move a head under an active review freeze","blocker_fingerprint":"pr-conflict:<head_sha>","rule_id":"pr-conflict-rebase","request_id":"<stable-id>"}`.
-  The rule id is historical (`pr-conflict-rebase`); the remediation is
+  For a GitLab MR include `"conflict_pr_url":"<exact prUrl from the row>"`
+  in that request; the service refuses a stale MR or head before creating an
+  intent. A `409 conflict_offer_stale` names what moved (re-read the digest,
+  do not retry the same ask); a `400` names what to fix in the ask. A
+  `409 lane_fenced` means the lane is held or the failure cutoff is reached;
+  do not ask again until it clears, and escalate on the cutoff. The rule id is historical (`pr-conflict-rebase`); the remediation is
   branch integration, never history rewriting. The exact fingerprint is
-  what retires this row when your rung lands; a new dirty head re-arms it
-  under a new fingerprint. If a native round currently freezes the head,
+  what retires the proved MR/head episode when your rung lands; a new dirty
+  head re-arms it. For GitLab, a positively clean same-head read followed by
+  a new proved conflict also starts a new episode; a refresh or uncertainty
+  does not. If a native round currently freezes the head,
   the integration waits for the verdict — never push to a frozen branch.
 - Never arm an integration on a held lane: blocked or parked, an
   unresolved re-brief, a live directive request, or an in-flight
   verification — the digest already withholds those rows, so a missing
   row means hands off.
-- Escalate only after the integration directive fails twice. A merged PR,
-  a closed PR, or a clean head retires the row on its own.
+- Escalate only after the integration directive fails twice for the relevant
+  conflict. A merged or closed PR, or a non-conflicting current read, withholds
+  the row; unknown GitLab evidence does not prove a clean interval.
 
 ## Contract revisions and review supersession (owner rules 2026-10-08)
 

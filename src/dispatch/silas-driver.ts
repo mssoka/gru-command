@@ -30,6 +30,8 @@ import type { AgentSupervisionView } from '../supervision/supervisor.js';
 import type { GitHubPollTickResult } from './github-poll.js';
 import type { GitLabPollTickResult } from './gitlab-poll.js';
 import { BRANCH_STATE_EVENT } from './github-poll.js';
+import { currentGitLabConflict } from './gitlab-conflict.js';
+import { parseGitLabMrLink } from './review-path.js';
 import { pendingRecoveryRows } from '../provider-recovery/sensor.js';
 import { pendingPublicationAttempt } from './publication-evidence.js';
 
@@ -284,7 +286,7 @@ export interface DigestLedger {
   /** Job events restricted to an explicit kind set (newest first) — the
    * verification follow-through read rides this so unrelated job traffic
    * cannot age the observed kind out of a fixed window. */
-  listJobEventsByKinds(jobId: string, kinds: readonly string[], opts?: { limit?: number }): readonly EventRecord[];
+  listJobEventsByKinds(jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }): readonly EventRecord[];
   /** The newest event per (kind, scope): the per-scope verification
    * reduction without a newest-N window. */
   latestJobEventsByPayloadScope(
@@ -523,9 +525,8 @@ export interface ProviderRecoveryPendingRow {
   readonly recoveredAt: string;
 }
 
-/** An open PR whose head is dirty against its base (issue #215): the
- * conflict integration is Silas's mechanical work, derived from the job's latest
- * `github.branch-state` cursor. Suppressed while any accepted operation
+/** An open PR whose head conflicts with its base: Silas's mechanical work,
+ * derived from the registered provider's current evidence. Suppressed while any accepted operation
  * owns the lane (a live directive, a pending re-brief, an in-flight
  * verification) or a conflict-integration directive for this exact head
  * has landed after the conflict — uncertain ownership fails closed to no
@@ -537,10 +538,11 @@ export interface ConflictingPrRow {
   readonly prNumber: number | null;
   readonly prUrl: string | null;
   readonly headSha: string | null;
-  /** When this conflict stretch was first observed: the latest
-   * `github.pr-conflict` transition (it fires once per clean→dirty
-   * change), falling back to the dirty cursor itself. */
+  /** First observed dirty cursor for a GitHub head, or first proved GitLab
+   * conflict in the current head's episode. */
   readonly firstSeenAt: string | null;
+  /** GitLab only: first proved observation of the current MR/head episode. */
+  readonly gitlabEpisodeStartSeq?: number;
 }
 
 /** A terminal job (merged/done/binned) still holding its own lane worktree
@@ -2040,7 +2042,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
 
     // (7) Conflicting PR head (issue #215): a mechanical dirty state is
     // Silas's digest work, never a Gru wake. Derived from the job's
-    // latest `github.branch-state` cursor on live PR-owing lanes only;
+    // registered provider's latest evidence on live PR-owing lanes only;
     // suppressed while an unresolved re-brief, a live directive request
     // or an in-flight verification owns the lane (uncertain ownership
     // fails closed to no row). No new wake event exists for this —
@@ -2050,35 +2052,43 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
     // change-gate that delivery.
     if (reviewPending && (job.deliverable === null || job.deliverable === 'pr') &&
         !rebriefPending && !liveDirectiveOwns && !verificationInFlight(input.ledger, job.id)) {
-      const branchState = input.ledger.latestJobEvent(job.id, BRANCH_STATE_EVENT);
-      const conflict = input.ledger.latestJobEvent(job.id, 'github.pr-conflict');
-      if (branchState !== null) {
-        const state = payloadRecord(branchState);
-        const headSha = payloadString(branchState, 'sha');
-        // Without a head identity there is no fingerprint to direct
-        // against and no retirement — fail closed to no row.
-        if (headSha !== null && state['pr_open'] === true && state['merged'] !== true && state['mergeable_state'] === 'dirty') {
-          // Identity retirement, the verification-failure pattern: a
-          // directive carrying `pr-conflict:<headSha>` after the conflict
-          // retires exactly that head; a later dirty cursor at a new head
-          // re-arms the row. A pre-#215 dirty stretch with no recorded
-          // transition retires against the cursor itself.
-          const directed = input.ledger.hasJobEventWithPayloadValues(
-            job.id,
-            ['silas.directive-sent'],
-            [{ key: 'blocker_fingerprint', value: `pr-conflict:${headSha}` }],
-            conflict !== null ? conflict.seq : branchState.seq,
-          );
-          if (!directed) {
-            digest.conflictingPrs.push({
-              jobId: job.id,
-              repo: job.repo,
-              branch: payloadString(branchState, 'branch'),
-              prNumber: payloadNumber(branchState, 'pr_number'),
-              prUrl: payloadString(branchState, 'pr_url'),
-              headSha,
-              firstSeenAt: firstDirtyCursorForHead(input.ledger, job.id, headSha) ?? branchState.ts,
-            });
+      // A lane registered to a GitLab MR link reads only GitLab evidence.
+      // Every other link (GitHub, suffixed or not) and the legacy unlinked
+      // lane keep the existing GitHub cursor.
+      if (job.prUrl !== null && parseGitLabMrLink(job.prUrl) !== null) {
+        const row = currentGitLabConflict({ ledger: input.ledger, worktrees: input.worktrees, jobId: job.id, now: now() });
+        if (row !== null) digest.conflictingPrs.push(row);
+      } else {
+        const branchState = input.ledger.latestJobEvent(job.id, BRANCH_STATE_EVENT);
+        const conflict = input.ledger.latestJobEvent(job.id, 'github.pr-conflict');
+        if (branchState !== null) {
+          const state = payloadRecord(branchState);
+          const headSha = payloadString(branchState, 'sha');
+          // Without a head identity there is no fingerprint to direct
+          // against and no retirement — fail closed to no row.
+          if (headSha !== null && state['pr_open'] === true && state['merged'] !== true && state['mergeable_state'] === 'dirty') {
+            // Identity retirement, the verification-failure pattern: a
+            // directive carrying `pr-conflict:<headSha>` after the conflict
+            // retires exactly that head; a later dirty cursor at a new head
+            // re-arms the row. A pre-#215 dirty stretch with no recorded
+            // transition retires against the cursor itself.
+            const directed = input.ledger.hasJobEventWithPayloadValues(
+              job.id,
+              ['silas.directive-sent'],
+              [{ key: 'blocker_fingerprint', value: `pr-conflict:${headSha}` }],
+              conflict !== null ? conflict.seq : branchState.seq,
+            );
+            if (!directed) {
+              digest.conflictingPrs.push({
+                jobId: job.id,
+                repo: job.repo,
+                branch: payloadString(branchState, 'branch'),
+                prNumber: payloadNumber(branchState, 'pr_number'),
+                prUrl: payloadString(branchState, 'pr_url'),
+                headSha,
+                firstSeenAt: firstDirtyCursorForHead(input.ledger, job.id, headSha) ?? branchState.ts,
+              });
+            }
           }
         }
       }
@@ -2284,9 +2294,13 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       // The row-specific precondition restates its scope: a live PR-owing
       // lane only — a lane gone terminal, blocked or parked during the
       // compute retracts its conflict offer.
-      return job !== null &&
-        (job.status === 'working' || job.status === 'delivered' || job.status === 'in-review') &&
-        (job.deliverable === null || job.deliverable === 'pr');
+      if (job === null ||
+          (job.status !== 'working' && job.status !== 'delivered' && job.status !== 'in-review') ||
+          (job.deliverable !== null && job.deliverable !== 'pr')) return false;
+      if (job.prUrl === null || parseGitLabMrLink(job.prUrl) === null) return true;
+      const current = currentGitLabConflict({ ledger: input.ledger, worktrees: input.worktrees, jobId: row.jobId, now: now() });
+      return current !== null && current.headSha === row.headSha && current.firstSeenAt === row.firstSeenAt &&
+        current.prUrl === row.prUrl && current.branch === row.branch && current.gitlabEpisodeStartSeq === row.gitlabEpisodeStartSeq;
     }),
     stalledWorking,
   };

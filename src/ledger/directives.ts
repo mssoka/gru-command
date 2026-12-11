@@ -41,6 +41,29 @@ import type { ObligationState } from './states.js';
  * second concurrent turn.
  */
 
+/** Identity captured when a GitLab conflict directive was accepted. */
+export interface GitLabConflictBinding {
+  readonly prUrl: string;
+  readonly episodeStartSeq: number;
+}
+
+/** A legacy or malformed payload is not a GitLab identity proof. */
+export function readGitLabConflictBinding(value: unknown): GitLabConflictBinding | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const fields = value as Record<string, unknown>;
+  return typeof fields['prUrl'] === 'string' && fields['prUrl'] !== '' &&
+    typeof fields['episodeStartSeq'] === 'number' && Number.isSafeInteger(fields['episodeStartSeq']) && fields['episodeStartSeq'] > 0
+    ? { prUrl: fields['prUrl'], episodeStartSeq: fields['episodeStartSeq'] } : null;
+}
+
+/** The refusal that names the live request owning a lane (owner rule 5):
+ * the ledger's intent and the GitLab conflict writer say the same thing. */
+export function liveDirectiveConflictMessage(jobId: string, live: { readonly requestId: string; readonly state: string }): string {
+  return `a directive for job "${jobId}" is already live (request ${live.requestId}, state ${live.state}) — ` +
+    'retry with that SAME request_id, wait for it to settle, or reconcile it first; ' +
+    'a different request id never starts a second concurrent turn on the lane';
+}
+
 export const DIRECTIVE_STATES = ['dispatching', 'admitted', 'settled', 'failed', 'retired'] as const;
 export type DirectiveState = (typeof DIRECTIVE_STATES)[number];
 

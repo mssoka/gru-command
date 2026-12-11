@@ -526,6 +526,50 @@ export interface GitLabHeadPipeline {
   readonly webUrl: string | null;
 }
 
+/** Exact, non-rendered facts used for GitLab conflict eligibility. The
+ * requested identity is recorded at ingress, so a response to one MR can
+ * never become proof for another merely because registration changed. */
+export interface GitLabConflictEvidence {
+  readonly requestHost: string;
+  readonly requestProject: string;
+  readonly requestIid: number;
+  readonly host: string;
+  readonly project: string;
+  readonly iid: number;
+  readonly urlIid: number | null;
+  readonly state: string;
+  readonly headSha: string;
+  readonly conflictProof: 'conflict' | 'clean' | 'unknown';
+  readonly sourceBranch: string | null;
+  readonly sourceProjectId: number | null;
+  readonly targetProjectId: number | null;
+}
+
+/** Read exact bytes, not the display-sanitized CI observation below. Legacy
+ * events without a recorded request identity cannot prove an MR conflict. */
+export function readGitLabConflictEvidence(payload: unknown): GitLabConflictEvidence | null {
+  const fields = record(payload);
+  if (fields === null) return null;
+  const exact = (value: unknown): string | null => typeof value === 'string' && value !== '' ? value : null;
+  const positive = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+  const requestHost = exact(fields['request_host']);
+  const requestProject = exact(fields['request_project']);
+  const requestIid = positive(fields['request_mr_iid']);
+  const host = exact(fields['host']);
+  const project = exact(fields['project']);
+  const iid = positive(fields['mr_iid']);
+  const state = exact(fields['state']);
+  const headSha = exact(fields['head_sha']);
+  if (requestHost === null || requestProject === null || requestIid === null || host === null || project === null ||
+      iid === null || state === null || headSha === null) return null;
+  const conflictProof = fields['conflict_proof'] === 'conflict' || fields['conflict_proof'] === 'clean'
+    ? fields['conflict_proof'] : 'unknown';
+  return { requestHost, requestProject, requestIid, host, project, iid, state, headSha, conflictProof,
+    urlIid: positive(fields['url_mr_iid']), sourceBranch: exact(fields['source_branch']),
+    sourceProjectId: positive(fields['source_project_id']), targetProjectId: positive(fields['target_project_id']) };
+}
+
 export interface GitLabMrObservation {
   readonly host: string;
   readonly project: string;
@@ -540,6 +584,13 @@ export interface GitLabMrObservation {
   /** The mergeability normalized and recorded by the read (#527). Absent on
    * payloads recorded before it existed, which read as `unknown`. */
   readonly mergeable: ChangeMergeability;
+  /** Explicit modern conflict/clean conjunction, not coarse mergeability.
+   * Historical or incomplete observations have no positive proof. */
+  readonly conflictProof: 'conflict' | 'clean' | 'unknown';
+  readonly urlIid: number | null;
+  readonly sourceBranch: string | null;
+  readonly sourceProjectId: number | null;
+  readonly targetProjectId: number | null;
 }
 
 /** The `gitlab.mr-observed` payload, or null when it is not usable (a field
@@ -557,8 +608,20 @@ export function readGitLabMrObservation(payload: unknown): GitLabMrObservation |
     ? 'clean'
     : fields['mergeable'] === 'not-clean' ? 'not-clean' : 'unknown';
   const mergeCommitSha = clean(fields['merge_commit_sha']);
+  const conflictProof = fields['conflict_proof'] === 'conflict' || fields['conflict_proof'] === 'clean'
+    ? fields['conflict_proof'] : 'unknown';
+  // Branch equality is byte-exact; rendering's whitespace normalization must
+  // never turn a malformed name into the implementing lane's branch.
+  const source = fields['source_branch'];
+  const sourceBranch = typeof source === 'string' && source.trim() !== '' ? source : null;
+  const projectId = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+  const sourceProjectId = projectId(fields['source_project_id']);
+  const targetProjectId = projectId(fields['target_project_id']);
+  const urlIid = projectId(fields['url_mr_iid']);
+  const proof = { conflictProof, urlIid, sourceBranch, sourceProjectId, targetProjectId } as const;
   const rawPipeline = fields['head_pipeline'];
-  if (rawPipeline === null) return { host, project, iid, state, headSha, mergeable, mergeCommitSha, headPipeline: null };
+  if (rawPipeline === null) return { host, project, iid, state, headSha, mergeable, mergeCommitSha, ...proof, headPipeline: null };
   const pipeline = record(rawPipeline);
   if (pipeline === null) return null;
   const id = num(pipeline['id']);
@@ -566,7 +629,7 @@ export function readGitLabMrObservation(payload: unknown): GitLabMrObservation |
   const status = clean(pipeline['status']);
   if (id === null || sha === null || status === null) return null;
   return {
-    host, project, iid, state, headSha, mergeable, mergeCommitSha,
+    host, project, iid, state, headSha, mergeable, mergeCommitSha, ...proof,
     headPipeline: { id, sha, status, source: clean(pipeline['source']), webUrl: clean(pipeline['web_url']) },
   };
 }

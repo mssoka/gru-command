@@ -52,6 +52,7 @@ describe('prune-stale-dist', () => {
   });
   it('catalogs exactly the live handoff executable and includes its bytes in identity while refusing unknown paths (contained B)', () => {
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/handoff.js')).toBe(true);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-conflict.js')).toBe(true);
     // GH270's handoff path plus main's supervision and scheduled-verification
     // helpers. PR312 adds the managed-names and runtime repository helpers;
     // PR289 the publication-evidence module; #382 its shared git-env module
@@ -125,12 +126,14 @@ describe('prune-stale-dist', () => {
     // Asynchronous review requests (dist/dispatch/review-request.js, #678).
     // Job tokens (dist/job-token.js, #678).
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
+    // GitLab conflict eligibility is part of the installed executable identity.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5330);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5331);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('30d735428a96c2638bd0c4769a5ba522e75cbc7d863b9dec5e6a5c6e99f67dfa');
+      .toBe('139be4978716f9dbdb552506480a584b7fdb992627dd5379f274f9495c4dd856');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
+    touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));
     writeFileSync(join(root, 'dist/review-dependency-identity.json'), JSON.stringify({ schemaVersion: 1, dependencySha256: 'a'.repeat(64) }));
     const pruned = runTool(root);
@@ -138,10 +141,12 @@ describe('prune-stale-dist', () => {
     const original = reviewRuntimeVersion(root);
     writeFileSync(join(root, 'dist/worktrees/handoff.js'), '// changed handoff executable\n');
     const changed = reviewRuntimeVersion(root); expect(changed).not.toBe(original);
+    writeFileSync(join(root, 'dist/dispatch/gitlab-conflict.js'), '// changed conflict executable\n');
+    const conflictChanged = reviewRuntimeVersion(root); expect(conflictChanged).not.toBe(changed);
     touch(root, 'dist/worktrees/unregistered-handoff.js');
     expect(() => reviewRuntimeVersion(root)).toThrow(/unproven executable path/);
     rmSync(join(root, 'dist/worktrees/unregistered-handoff.js'));
-    expect(reviewRuntimeVersion(root)).toBe(changed);
+    expect(reviewRuntimeVersion(root)).toBe(conflictChanged);
   });
   it('removes every tsc output whose source is gone, and the directories it empties', () => {
     const root = fixtureRoot();
