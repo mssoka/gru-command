@@ -1839,9 +1839,12 @@ seconds in all (#625): a read still out then counts as one that cannot be
 read, and the reads the pass has not made yet are not asked and count the
 same. A jammed I/O thread pool answers no read: a pass ends after 10 seconds
 and lets every lane waiting then through, so no lane waits longer than about
-10 seconds on reads. When only one disk hangs (a hung mount) and another
-answers at or above the floor, every pass costs 10 seconds and the lanes go
-one per pass. The rule holds below the floor too: a pass that cannot read the
+10 seconds on reads. The folders are read in order, the `[worktrees]` root
+first and then `data_dir`. When only `data_dir`'s disk hangs (a hung mount)
+and the root's answers at or above the floor, every pass costs 10 seconds
+and the lanes go one per pass. When the root's disk hangs, `data_dir` is
+never asked, nothing in the pass is readable, and every waiting lane goes
+through at once, even if `data_dir` is below the floor. The rule holds below the floor too: a pass that cannot read the
 disk that is below the floor lets lanes already queued there through (every
 waiting lane when it can read no disk at all), since the floor cannot be
 judged then. It takes a disk below the floor and a jammed pool or hung mount
