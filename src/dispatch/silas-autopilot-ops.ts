@@ -24,7 +24,7 @@ import type { PacingGate, RetrySettlement } from '../runtime/pacing.js';
 import type { NativeAgentTool } from '../runtime/types.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import type { LogLevel } from '../logger.js';
-import { ghRateLimited, type GhApiPort, type RepoRef } from './github-poll.js';
+import { ghRateLimited, GhTimeoutError, type GhApiPort, type RepoRef } from './github-poll.js';
 import { isGitHubRemote } from './review-path.js';
 import { isGitLabDiscoveryHost, readGitLabDeliveredPrs, type GitLabDeliveredPrReader } from './gitlab-delivered-pr.js';
 import { normalizedHost } from './perkins-review/gitlab-mr-read.js';
@@ -52,11 +52,11 @@ import {
   type SilasAutopilotOps,
 } from './silas-autopilot.js';
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
+import type { SilasAutopilotRuleId } from './silas-rules.js';
+import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
 
 /** The skip key a missing glab sets: it speaks for every GitLab host. */
 const ANY_GITLAB_HOST = 'gitlab:*';
-import type { SilasAutopilotRuleId } from './silas-rules.js';
-import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -341,9 +341,10 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       try {
         pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
       } catch (error) {
-        return ghRateLimited(error)
-          ? { kind: 'failed', provider: 'github', reason: 'rate-limit', skipKey: hostKey }
-          : { kind: 'failed', provider: 'github', reason: 'read-failed' };
+        // A throttled or hung host speaks for the host; anything else for the row.
+        if (ghRateLimited(error)) return { kind: 'failed', provider: 'github', reason: 'rate-limit', skipKey: hostKey };
+        if (error instanceof GhTimeoutError) return { kind: 'failed', provider: 'github', reason: 'timeout', skipKey: hostKey };
+        return { kind: 'failed', provider: 'github', reason: 'read-failed' };
       }
       // Preserve the existing GitHub interpretation exactly. Re-resolution is
       // outside the provider catch: a resolver fault is not a read failure.

@@ -26,7 +26,7 @@ import { postSweepPausedCard } from '../src/worktrees/sweep-decisions.js';
 import { BranchBusyError } from '../src/dispatch/branch-idle.js';
 import { AutopilotAdmissionRefusedError, createSilasAutopilotOps, type SilasAutopilotOpsDeps } from '../src/dispatch/silas-autopilot-ops.js';
 import { glabDiscoveryRunner, readGitLabDeliveredPrs, type GitLabDeliveredPrDeps, type GitLabDeliveredPrInput } from '../src/dispatch/gitlab-delivered-pr.js';
-import { defaultGhRunner, GhRateLimitedError, type GhCommandResult, type GhCommandRunner, type RepoRef } from '../src/dispatch/github-poll.js';
+import { defaultGhRunner, GhCliApi, GhRateLimitedError, type GhCommandResult, type GhCommandRunner, type RepoRef } from '../src/dispatch/github-poll.js';
 import { composeDeterministicPass, createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, WaveRunner } from '../src/dispatch/perkins.js';
 import { parseRepoRemote, preflightFailure } from '../src/dispatch/review-path.js';
@@ -2023,7 +2023,8 @@ describe('delivered lookup failures preserve pass accounting', () => {
     const rows = Array.from({ length: 21 }, (_, index) => deliveredRow({ jobId: `job-fair-${index}`,
       branch: `branch/${index}`, lanePath: index === 20 ? '/github' : '/gitlab' }));
     rows.forEach((row) => ledger.job(row.jobId));
-    const gitlab = vi.fn(async () => ({ kind: 'failed' as const, reason: 'glab-not-logged-in' as const }));
+    // A reason that fails only its own row, so every row spends a read.
+    const gitlab = vi.fn(async () => ({ kind: 'failed' as const, reason: 'incomplete' as const }));
     const gh = vi.fn(async () => [{ number: 7, headRef: 'branch/20', headSha: null, state: 'open', merged: false,
       mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }]);
     const ops = createSilasAutopilotOps({
@@ -2034,14 +2035,12 @@ describe('delivered lookup failures preserve pass accounting', () => {
     });
     const hook = createSilasAutopilotHook({ ledger: ledger.port, ops, config: enabled({ 'delivered-pr-register': 'enforce' }),
       digest: async () => digest({ deliveredWithoutPr: rows }) });
-    // glab-not-logged-in speaks for the host: one read per pass, and the
-    // other 19 rows on that host are refused without a read.
     expect(await hook({ trigger: 'sweep', wakeInFlight: false })).toMatchObject({ ok: false });
-    expect(gitlab).toHaveBeenCalledTimes(1);
+    expect(gitlab).toHaveBeenCalledTimes(20);
     expect(gh).not.toHaveBeenCalled();
     expect(await hook({ trigger: 'sweep', wakeInFlight: false })).toMatchObject({ ok: false });
     expect(gh).toHaveBeenCalledTimes(1);
-    expect(gitlab).toHaveBeenCalledTimes(2);
+    expect(gitlab).toHaveBeenCalledTimes(39);
     expect(ledger.state.jobs.get('job-fair-20')?.prUrl).toBe('https://github.com/group/app/pull/7');
   });
 
@@ -2095,7 +2094,7 @@ describe('delivered lookup failures preserve pass accounting', () => {
   it('a host-wide GitLab failure skips that host for the rest of the pass; a row failure does not', async () => {
     const other = 'gitlab.other.example';
     for (const reason of PR_LOOKUP_FAILURE_REASONS) {
-      const ledger = new FakeLedger().job('job-first').job('job-same').job('job-other');
+      const ledger = new FakeLedger().job('job-first').job('job-same').job('job-other').job('job-github');
       const asked: string[] = [];
       const gitlab = async ({ repo }: GitLabDeliveredPrInput) => {
         asked.push(repo.host);
@@ -2106,55 +2105,90 @@ describe('delivered lookup failures preserve pass accounting', () => {
       const ops = createSilasAutopilotOps({
         ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
         dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
-        gh: { listPullsForHead: async () => [] }, gitlab,
-        resolveRemote: (path) => path === '/other' ? { ...GITLAB_ORIGIN, host: other } : GITLAB_ORIGIN,
+        gh: { listPullsForHead: async ({ head }) => [{ number: 9, headRef: head, headSha: null, state: 'open', merged: false,
+          mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/9' }] }, gitlab,
+        resolveRemote: (path) => path === '/github' ? { host: 'github.com', owner: 'group', repo: 'app' }
+          : path === '/other' ? { ...GITLAB_ORIGIN, host: other } : GITLAB_ORIGIN,
       });
       const logs: unknown[][] = [];
       const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [
         deliveredRow({ jobId: 'job-first', lanePath: '/same', branch: GITLAB_BRANCH }),
         deliveredRow({ jobId: 'job-same', lanePath: '/same-host-other-lane', branch: GITLAB_BRANCH }),
         deliveredRow({ jobId: 'job-other', lanePath: '/other', branch: GITLAB_BRANCH }),
+        deliveredRow({ jobId: 'job-github', lanePath: '/github', branch: 'github-branch' }),
       ] }), ledger: ledger.port, ops, config: enabled({ 'delivered-pr-register': 'enforce' }), log: (...args) => logs.push(args) });
+      // No GitLab failure, a missing glab included, skips a GitHub host.
+      expect(ledger.state.jobs.get('job-github')?.prUrl, reason).toBe('https://github.com/group/app/pull/9');
       if (!HOST_WIDE_LOOKUP_FAILURES.has(reason)) {
         expect(asked, reason).toEqual([GITLAB_ORIGIN.host, GITLAB_ORIGIN.host, other]);
-        expect(result, reason).toMatchObject({ failures: 2, refusals: 0, enforced: 1,
+        expect(result, reason).toMatchObject({ failures: 2, refusals: 0, enforced: 2,
           lookupFailures: [{ job: 'job-first', reason }, { job: 'job-same', reason }] });
         continue;
       }
       // A missing glab speaks for every GitLab host; anything else for its own.
       const everyGitLabHost = reason === 'glab-missing';
       expect(asked, reason).toEqual(everyGitLabHost ? [GITLAB_ORIGIN.host] : [GITLAB_ORIGIN.host, other]);
-      expect(result, reason).toMatchObject({ failures: 1, refusals: everyGitLabHost ? 2 : 1, enforced: everyGitLabHost ? 0 : 1,
+      expect(result, reason).toMatchObject({ failures: 1, refusals: everyGitLabHost ? 2 : 1, enforced: everyGitLabHost ? 1 : 2,
         lookupFailures: [{ job: 'job-first', provider: 'gitlab', reason }] });
       expect(JSON.stringify(logs), reason).toContain(`this origin host already failed this pass (${reason})`);
       expect(ledger.state.jobs.get('job-other')?.prUrl ?? null, reason).toBe(everyGitLabHost ? null : `https://${other}/group/subgroup/app/-/merge_requests/17`);
     }
   });
 
-  it('a glab run killed at its time bound is a timeout, and the second row on that host is never asked', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gc-fake-glab-'));
+  it('a skipped-origin refusal logs only the fixed reason vocabulary', async () => {
+    const ledger = new FakeLedger().job('job-delivered');
+    const { ops } = fakeOps({ listOpenPrsForHead: async () => ({ kind: 'refused', reason: 'skipped-origin',
+      skippedFor: 'synthetic-port-text' as unknown as 'timeout' }) });
+    const logs: unknown[][] = [];
+    const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [deliveredRow()] }),
+      config: enabled({ 'delivered-pr-register': 'enforce' }), ledger: ledger.port, ops, log: (...args) => logs.push(args) });
+    expect(result).toMatchObject({ refusals: 1, decisions: 0 });
+    expect(JSON.stringify(logs)).toContain('this origin host already failed this pass (read-failed)');
+    expect(JSON.stringify(logs)).not.toContain('synthetic-port-text');
+  });
+
+  it('a gh or glab run killed at its time bound is a timeout, and the next row on that host is never asked', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gc-fake-cli-'));
     dirs.push(dir);
-    const fake = writeFakeGlab(dir, 'hang');
-    const ledger = new FakeLedger().job('job-hung').job('job-same-host').job('job-github');
+    const hung = writeFakeGlab(dir, 'hang');
+    // The production runner with a short bound: its own kill path is under
+    // test. Runs are counted in-process, before any child is spawned.
+    const hangingRunner = defaultGhRunner(hung.path, { timeoutMs: 300, strictUtf8: true });
+    const glabRuns: (readonly string[])[] = [];
+    const glab: GhCommandRunner = async (args) => { glabRuns.push(args); return hangingRunner(args); };
+    const ghRuns: string[] = [];
+    const gh: GhCommandRunner = async (args) => {
+      const host = args[args.indexOf('--hostname') + 1] ?? '';
+      ghRuns.push(host);
+      if (host === 'github.com') return hangingRunner(args);
+      return { status: 0, stderr: '', stdout: JSON.stringify([{ number: 7, state: 'open', merged_at: null,
+        html_url: 'https://other.github/group/app/pull/7', head: { ref: 'third', sha: null } }]) };
+    };
+    const ledger = new FakeLedger().job('job-hung').job('job-same-host').job('job-gh-hung').job('job-gh-same-host').job('job-gh-other');
     const ops = createSilasAutopilotOps({
       ...nativeSeams, ledger: ledger as unknown as LedgerApi, wave: waveStub(), registry: {} as never, worktrees: {} as never,
       dispatch: { recordPr: (id, url) => { ledger.state.jobs.get(id)!.prUrl = url; return { prUrl: url }; } },
-      gh: { listPullsForHead: async ({ head }) => [{ number: 7, headRef: head, headSha: null, state: 'open', merged: false,
-        mergeableState: null, mergeCommitSha: null, url: 'https://github.com/group/app/pull/7' }] },
-      // The production runner with a short bound: its own kill path is under test.
-      gitlab: (input) => readGitLabDeliveredPrs(input, { run: defaultGhRunner(fake.path, { timeoutMs: 300, strictUtf8: true }) }),
-      resolveRemote: (path) => path === '/github' ? { host: 'github.com', owner: 'group', repo: 'app' } : GITLAB_ORIGIN,
+      gh: new GhCliApi(gh),
+      gitlab: (input) => readGitLabDeliveredPrs(input, { run: glab }),
+      resolveRemote: (path) => path.startsWith('/gitlab') ? GITLAB_ORIGIN
+        : { host: path === '/gh-other' ? 'other.github' : 'github.com', owner: 'group', repo: 'app' },
     });
     const result = await runSilasAutopilot({ digest: digest({ deliveredWithoutPr: [
       deliveredRow({ jobId: 'job-hung', lanePath: '/gitlab', branch: GITLAB_BRANCH }),
       deliveredRow({ jobId: 'job-same-host', lanePath: '/gitlab-second-lane', branch: GITLAB_BRANCH }),
-      deliveredRow({ jobId: 'job-github', lanePath: '/github', branch: 'later' }),
+      deliveredRow({ jobId: 'job-gh-hung', lanePath: '/gh', branch: 'first' }),
+      deliveredRow({ jobId: 'job-gh-same-host', lanePath: '/gh-second-lane', branch: 'second' }),
+      deliveredRow({ jobId: 'job-gh-other', lanePath: '/gh-other', branch: 'third' }),
     ] }), ledger: ledger.port, ops, config: enabled({ 'delivered-pr-register': 'enforce' }) });
-    expect(result).toMatchObject({ ok: false, failures: 1, refusals: 1, enforced: 1,
-      lookupFailures: [{ job: 'job-hung', provider: 'gitlab', reason: 'timeout' }] });
-    expect(fake.calls()).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, failures: 2, refusals: 2, enforced: 1, lookupFailures: [
+      { job: 'job-hung', provider: 'gitlab', reason: 'timeout' },
+      { job: 'job-gh-hung', provider: 'github', reason: 'timeout' },
+    ] });
+    expect(glabRuns).toHaveLength(1);
+    expect(ghRuns).toEqual(['github.com', 'other.github']);
     expect(ledger.state.jobs.get('job-same-host')?.prUrl).toBeNull();
-    expect(ledger.state.jobs.get('job-github')?.prUrl).toBe('https://github.com/group/app/pull/7');
+    expect(ledger.state.jobs.get('job-gh-same-host')?.prUrl).toBeNull();
+    expect(ledger.state.jobs.get('job-gh-other')?.prUrl).toBe('https://other.github/group/app/pull/7');
   });
 
   it('classifies a GitLab HTTP 429 without exposing the response body', async () => {

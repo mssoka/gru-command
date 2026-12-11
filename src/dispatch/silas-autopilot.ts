@@ -879,7 +879,10 @@ async function planDeliveredPrRegister(
     if (lookup.reason === 'unresolved-origin') return refuse('the delivered lane has no resolvable origin — no provider was asked');
     if (lookup.reason === 'changed-origin') return refuse('the delivered lane origin changed during discovery');
     if (lookup.reason === 'skipped-origin') {
-      return refuse(`this origin host already failed this pass (${lookup.skippedFor}) — its remaining reads wait for the next pass`);
+      // The same finite vocabulary guard as a failure reason: no port string enters the log.
+      const reasons: readonly string[] = PR_LOOKUP_FAILURE_REASONS;
+      const skippedFor = reasons.includes(lookup.skippedFor) ? lookup.skippedFor : 'read-failed';
+      return refuse(`this origin host already failed this pass (${skippedFor}) — its remaining reads wait for the next pass`);
     }
     return refuse('the delivered lane origin has an unsupported provider — no provider was asked');
   }
