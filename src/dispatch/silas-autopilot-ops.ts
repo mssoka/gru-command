@@ -41,16 +41,21 @@ import {
   deliveredRevisionFence,
   fencesHold,
   gitLabConflictIntent,
+  HOST_WIDE_LOOKUP_FAILURES,
   latestCiObservation,
   reviewEligible,
   sweepAckHold,
   type AutopilotOriginBinding,
   type AutopilotPrLookup,
   type DecisionHoldTriple,
+  type PrLookupFailureReason,
   type ReviewTriggerOutcome,
   type SilasAutopilotOps,
 } from './silas-autopilot.js';
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
+
+/** The skip key a missing glab sets: it speaks for every GitLab host. */
+const ANY_GITLAB_HOST = 'gitlab:*';
 import type { SilasAutopilotRuleId } from './silas-rules.js';
 import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
 
@@ -304,7 +309,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
   const listOpenPrsForHead = async (input: {
     readonly repoPath: string;
     readonly branch: string;
-    readonly rateLimitedHosts?: ReadonlySet<string>;
+    readonly skippedHosts?: ReadonlyMap<string, PrLookupFailureReason>;
   }): Promise<AutopilotPrLookup> => {
     // Do not consult the service-lifetime poll cache at a credential boundary.
     // Resolver faults retain the existing whole-pass failure semantics.
@@ -322,8 +327,11 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     }
     const remote = github ? { ...resolved, host: githubHost } : resolved;
     if (!github && !isGitLabDiscoveryHost(remote.host)) return { kind: 'refused', reason: 'unsupported-origin' };
-    const rateLimitKey = `${github ? 'github' : 'gitlab'}:${normalizedHost(remote.host)}`;
-    if (input.rateLimitedHosts?.has(rateLimitKey) === true) return { kind: 'refused', reason: 'rate-limited-origin' };
+    // One host-wide failure earlier in the pass skips the host (a missing
+    // glab skips every GitLab host) for the rest of the pass.
+    const hostKey = `${github ? 'github' : 'gitlab'}:${normalizedHost(remote.host)}`;
+    const skippedFor = input.skippedHosts?.get(hostKey) ?? (github ? undefined : input.skippedHosts?.get(ANY_GITLAB_HOST));
+    if (skippedFor !== undefined) return { kind: 'refused', reason: 'skipped-origin', skippedFor };
     const origin: AutopilotOriginBinding = { repoPath: input.repoPath, repo: remote };
     const finish = (pulls: readonly { readonly number: number; readonly url: string }[]): AutopilotPrLookup =>
       sameOrigin(remote, resolveDiscoveryRemote(input.repoPath))
@@ -335,7 +343,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
         pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
       } catch (error) {
         return ghRateLimited(error)
-          ? { kind: 'failed', provider: 'github', reason: 'rate-limit', rateLimitKey }
+          ? { kind: 'failed', provider: 'github', reason: 'rate-limit', skipKey: hostKey }
           : { kind: 'failed', provider: 'github', reason: 'read-failed' };
       }
       // Preserve the existing GitHub interpretation exactly. Re-resolution is
@@ -350,9 +358,9 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       // A broken transport or provider port must never leak exception text.
       return { kind: 'failed', provider: 'gitlab', reason: 'read-failed' };
     }
-    return result.kind === 'found' ? finish(result.pulls) : {
-      ...result, provider: 'gitlab', ...(result.reason === 'rate-limit' ? { rateLimitKey } : {}),
-    };
+    if (result.kind === 'found') return finish(result.pulls);
+    return { ...result, provider: 'gitlab', ...(HOST_WIDE_LOOKUP_FAILURES.has(result.reason)
+      ? { skipKey: result.reason === 'glab-missing' ? ANY_GITLAB_HOST : hostKey } : {}) };
   };
 
   const registerPr = async (input: {
