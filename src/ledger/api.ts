@@ -9059,6 +9059,47 @@ export class LedgerApi {
     });
   }
 
+  /** Retire a delivered report whose work is over by a rule its own module
+   * proves (issue #612: a Nefario lens job whose review round ended, its
+   * result already on the review's verdict events). ONE transaction: a report
+   * debt still open settles as superseded with the reason, `event` records
+   * the rule and its evidence (through the custom-event guards), and the job
+   * moves delivered → done, so its lane is the ordinary lane release's.
+   * Fails loud when the job is not a delivered report-type job, and `done`
+   * refuses live directive control here as everywhere. */
+  retireDeliveredReport(input: {
+    readonly jobId: string;
+    readonly reason: string;
+    readonly event: { readonly kind: string; readonly lens?: string | null; readonly payload: Readonly<Record<string, unknown>> };
+  }): { readonly job: JobSummary; readonly obligation: ObligationRecord | null } {
+    const reason = input.reason.trim();
+    if (reason === '') throw new Error('retireDeliveredReport requires a non-empty reason');
+    return this.transaction(() => {
+      const job = this.getJob(input.jobId);
+      if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
+      if (job.status !== 'delivered') {
+        throw new Error(`job "${input.jobId}" is ${job.status} — only a DELIVERED report is retired`);
+      }
+      if (job.deliverable === null || !isReportDeliverable(job.deliverable)) {
+        throw new Error(
+          `job "${input.jobId}" has deliverable "${String(job.deliverable)}" — only ${REPORT_DELIVERABLES.join('/')} jobs are retired this way`,
+        );
+      }
+      const debt = this.findReportObligation(job.id);
+      const settled = debt !== null && (debt.state === 'open' || debt.state === 'waiting' || debt.state === 'suspended')
+        ? this.settleObligation({ obligationId: debt.id, settlement: { kind: 'superseded', byObligationId: null, reason } })
+        : null;
+      this.appendCustomEvent({
+        kind: input.event.kind,
+        jobId: job.id,
+        lens: input.event.lens ?? null,
+        payload: { ...input.event.payload, reason, obligation_id: settled?.id ?? null },
+      });
+      const done = this.setJobStatus(job.id, 'done');
+      return { job: done, obligation: settled };
+    });
+  }
+
   /** Resolve the job's stable-kind handback card, if one was posted and is
    * still open — called from every settlement path so a closed debt never
    * leaves a false outstanding action. */

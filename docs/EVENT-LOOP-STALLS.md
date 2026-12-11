@@ -434,6 +434,7 @@ that one job.
 | `requestCreationContinuation` (`src/dispatch/service.ts`) | the continuation identity hashes it; the continuation dispatches that text again |
 | `claimJobMinion` (`src/provider-recovery/resume.ts`) | the interrupted session's re-brief |
 | `submitResult` (`src/briefing-review/service.ts`) | the lens job's briefing must carry the review markers |
+| `closeEndedLensJob` (`src/dispatch/durable-reconcile.ts`, #612) | binds a delivered lens job that never submitted a result to its review by the markers; a lens whose result was accepted is bound by that result, with no briefing read |
 | `planLegacyReportBackfill` (`listJobsWithBriefings`, `listLegacyDeliveredJobs`) | classifies a legacy lane by its text (CLI only) |
 | HTTP job writes (board status and administrative closeout, the PR link, the canceled-request closeout) | the response is the whole job record (`requireJobWithBriefing`) |
 
