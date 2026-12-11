@@ -23,7 +23,7 @@ import type { LogLevel } from '../logger.js';
 import { ROLE_DEFINITIONS } from '../roles.js';
 import { LockBusyError, type SessionStore } from '../sessions/store.js';
 import { resolveSpawnCwd } from './cwd.js';
-import { carriesLaneEnv, laneProvenanceEnv, withoutLaneEnv } from '../worktrees/lane-provenance.js';
+import { carriesLaneEnv, sessionLaneEnv, withoutLaneEnv } from '../worktrees/lane-provenance.js';
 import { resolveGitCommit } from '../dispatch/perkins-review/artifacts.js';
 import { normalizeSessionPath, SessionAlreadyActiveError } from './session-paths.js';
 import { assertPiResumeHeader, assertResumableTree, isUnusableBoundaryError } from './session-tree.js';
@@ -877,6 +877,12 @@ export class PiRuntime implements AgentRuntime {
     if (reviewMode !== undefined && options.resumeFile !== undefined) {
       throw new Error('isolated review sessions must be fresh and cannot resume ambient context');
     }
+    // #678: a review session never carries a job token; one in a job's own
+    // lane passes it, with the lane's provenance, to every bash command.
+    if (reviewMode !== undefined && options.jobToken !== undefined) {
+      throw new Error('an isolated review session never carries a job token');
+    }
+    const laneEnv = sessionLaneEnv(options.laneProvenance, options.jobToken);
     // Normalize like the SDK (tilde + file://) so the lock key, the
     // active-file key, and the session's own path are one and the same.
     const resumeFile =
@@ -1037,8 +1043,9 @@ export class PiRuntime implements AgentRuntime {
       // #486: a lane session's commands carry the lane's provenance, and no
       // session's carry lane variables the service inherited. An isolated
       // review session has no bash: it starts no process to carry them.
-      const laneBash = isolatedTools === null && tools.includes('bash') && (options.laneProvenance !== undefined || carriesLaneEnv(process.env))
-        ? laneBashTool(cwd, this.agentDir, options.laneProvenance === undefined ? null : laneProvenanceEnv(options.laneProvenance)) : null;
+      // #678: a job's own lane adds its job token (checked at spawn).
+      const laneBash = isolatedTools === null && tools.includes('bash') && (laneEnv !== undefined || carriesLaneEnv(process.env))
+        ? laneBashTool(cwd, this.agentDir, laneEnv ?? null) : null;
       const { session } = await createAgentSession({
         cwd,
         agentDir: this.agentDir,

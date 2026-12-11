@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { configPathFor, loadConfig } from '../src/config.js';
 import { COMPACTION_END_RECONCILE_MS, PiRuntime, laneBashTool, normalizeSessionPath, rendersAs, type PiRuntimeOptions } from '../src/runtime/pi-adapter.js';
+import { createJobTokenAuthority } from '../src/job-token.js';
 import type { WorkerVerificationPolicy } from '../src/runtime/worker-verification-policy.js';
 import type { DirectiveProducer } from '../src/runtime/directive-checkpoint.js';
 import { RuntimeRegistry, applyThinkingFallback, ledgerReviewOwnerCessation, serviceRegistryOptions } from '../src/runtime/registry.js';
@@ -3776,6 +3777,42 @@ describe('Perkins r1 regressions', () => {
       await inLane.dispose();
       await noJob.dispose();
       await outside.dispose();
+      await fx.runtime.dispose();
+    }
+  });
+
+  it('#678: a session in its job\'s own lane passes its job token to every bash command, never one the service inherited; a review session never carries one #contract:job-token:pi', async () => {
+    const inherited = process.env['GRU_JOB_TOKEN'];
+    const authority = createJobTokenAuthority();
+    process.env['GRU_JOB_TOKEN'] = authority.mint('outer-job').reveal();
+    onTestFinished(() => {
+      if (inherited === undefined) delete process.env['GRU_JOB_TOKEN']; else process.env['GRU_JOB_TOKEN'] = inherited;
+    });
+    const laneDir = mkdtempSync(join(tmpdir(), 'gru-command-678-'));
+    cleanupDirs.push(laneDir);
+    const record = (file: string) => ({ deltas: [], toolCall: { id: `call-${file}`, name: 'bash', args: { command: `printf '%s|%s' "$GRU_JOB_TOKEN" "$GRU_LANE_JOB" > ${file}` } } });
+    const fx = await fixture([
+      record('with-token.txt'), { deltas: ['recorded'] },
+      record('without-token.txt'), { deltas: ['recorded'] },
+    ]);
+    const lane = { laneId: 'job-678', jobId: 'job-678', token: 'd4'.repeat(16) };
+    const jobToken = authority.mint('job-678');
+    const withToken = await fx.runtime.spawn('gru', { cwd: laneDir, laneProvenance: lane, jobToken });
+    const withoutToken = await fx.runtime.spawn('gru', { cwd: laneDir, laneProvenance: lane });
+    try {
+      await withToken.prompt('record the token', { owner: 'alice' });
+      await withoutToken.prompt('record the token', { owner: 'alice' });
+      expect(readFileSync(join(laneDir, 'with-token.txt'), 'utf8')).toBe(`${jobToken.reveal()}|job-678`);
+      expect(readFileSync(join(laneDir, 'without-token.txt'), 'utf8')).toBe('|job-678');
+      // A token never rides a session outside its lane, another job's lane, or a review.
+      await expect(fx.runtime.spawn('gru', { cwd: laneDir, jobToken })).rejects.toThrow(/outside any lane/u);
+      await expect(fx.runtime.spawn('gru', { cwd: laneDir, laneProvenance: { ...lane, laneId: 'job-b', jobId: 'job-b' }, jobToken }))
+        .rejects.toThrow(/handed to a session in lane job-b/u);
+      await expect(fx.runtime.spawn('perkins', { cwd: laneDir, laneProvenance: lane, jobToken, isolatedReview: { systemPrompt: 'isolated policy', tools: [] } }))
+        .rejects.toThrow(/never carries a job token/u);
+    } finally {
+      await withToken.dispose();
+      await withoutToken.dispose();
       await fx.runtime.dispose();
     }
   });

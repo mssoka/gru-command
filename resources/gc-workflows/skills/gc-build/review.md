@@ -10,7 +10,13 @@ new files. Review actual code and executed evidence, not the implementer's repor
 
 For a GC-assigned job, launch fresh, context-free reviewers as service-tracked
 commissioned review jobs (megaminions), never generic child workers or untracked
-terminal agents. Use `POST /api/dispatch` with `deliverable: "review"`,
+terminal agents. Authenticate every service call in this step with this job's own
+token, which GC puts in the lane's environment: `Authorization: Bearer $GRU_JOB_TOKEN`.
+Never read the instance `[auth]` token and never print the job token. It covers this
+job's reviews only (their dispatch, readback, blind coverage, release and disposition,
+this job's contract and its coverage carry); anything else is refused `403` with a
+named `job_token_*` error, and `401 job_token_invalid` after a GC restart means the
+next turn carries the current token. Use `POST /api/dispatch` with `deliverable: "review"`,
 `parent_job_id: "{{context.jobId}}"`, `target_ref` naming this job's ordinary PR and
 `target_sha` naming the exact committed candidate head. If needed, commit the
 verified candidate and publish its reviewable ordinary PR before commissioning;
