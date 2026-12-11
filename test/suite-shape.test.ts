@@ -249,7 +249,7 @@ const PINS: Record<string, number> = {
   'decisions.test.ts': 101,
   'default-branch-ci.test.ts': 39,
   'deploy-drift.test.ts': 22,
-  'dispatch-correction.test.ts': 17,
+  'dispatch-correction.test.ts': 19,
   'dispatch-e2e.test.ts': 6,
   'dispatch-joins.test.ts': 2,
   'dispatch-server.test.ts': 80,

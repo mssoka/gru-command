@@ -241,7 +241,13 @@ replacement is refused with `409 pipeline_supersession_conflict`; nothing is
 written. An exact retry of an accepted transition may likewise be refused as
 stale, without writing another transition. Malformed fields, missing operator or
 approval and invalid correction content are `400 correction_invalid`; an unknown
-entry is `404`. The original attach endpoint retains its idempotency and conflict
+entry is `404`. The checks run in that order: the request's shape first, then
+the entry's state and both witnesses, and only then the replacement's content
+against the briefing. A replacement with invalid content (for example a
+`supersedes` anchor the briefing does not have) sent with a stale witness, or to
+an entry that is not held, therefore answers `409 pipeline_supersession_conflict`,
+not `400`: read the entry again, and fix the content once the witnesses match.
+The original attach endpoint retains its idempotency and conflict
 rules. Neither route clears the hold, schedules admission, creates a worker or
 records a review decision. A separate ordinary hold release and the existing
 briefing-review gate are still required.
