@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DispatchService } from '../src/dispatch/service.js';
 import { JobExecutionStop } from '../src/dispatch/job-stop.js';
 import type { DiskFloorGate, FloorAdmission } from '../src/maintenance/disk.js';
@@ -10,8 +10,8 @@ import { clearCreationIntent, readCreationIntent, writeCreationIntent } from '..
 import type { LogLevel } from '../src/logger.js';
 import { attachBareOrigin } from './helpers/fixture-repo.js';
 import {
-  acceptDirectly, cleanupContinuationFixtures, committedExitWithoutClose, committedSlowClose, committedStall, directory, fakeHandle, git, hasRawCreationToken, httpHarness,
-  managerFixture, processGone, receiptFiles, request, retainedFixture, sha256, syntheticRetained, TOKEN, waitForState, type RetainedFixture,
+  acceptDirectly, cleanupContinuationFixtures, committedExitWithoutClose, committedSlowClose, committedStall, directory, fakeHandle, git, hasRawCreationToken, holderLoop, httpHarness,
+  managerFixture, processGone, receiptFiles, request, retainedFixture, sha256, syntheticRetained, TOKEN, trackHolder, waitForState, type RetainedFixture,
 } from './helpers/creation-continuation.js';
 
 afterEach(cleanupContinuationFixtures);
@@ -85,7 +85,22 @@ async function exitedWithoutClose(h: ReturnType<typeof managerFixture>, jobId: s
   vi.stubEnv('PATH', restore);
   h.ledger.setJobStatus(jobId, 'blocked');
   const holder = Number(readFileSync(pidFile, 'utf8'));
-  return { holder, release: () => { writeFileSync(releaseFile, ''); } };
+  return { holder, releaseFile, release: () => { writeFileSync(releaseFile, ''); } };
+}
+
+/** Kill `pid`'s process group only while it is still the holder waiting on
+ * `releaseFile`, so a failed assertion cannot leak it and a pid the system
+ * has reused is never signalled. */
+function killIfHolder(pid: number, releaseFile: string): void {
+  const listed = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+  if (listed.status === 0 && listed.stdout.includes(releaseFile)) killGroup(pid);
+}
+
+/** SIGKILL the process group `pid` leads; a group already gone is no error. */
+function killGroup(pid: number): void {
+  try { process.kill(-pid, 'SIGKILL'); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
 }
 
 const settlements = (h: Pick<RetainedFixture, 'ledger'>, jobId: string) => h.ledger.listJobEventsByKinds(jobId, ['job.creation-producer-settled']);
@@ -121,6 +136,59 @@ describe('retained-creation continuation custody', () => {
     await vi.waitFor(() => { expect(processGone(holder)).toBe(true); }, { timeout: 10_000 });
     expect(settlements(h, jobId)).toHaveLength(0);
     await expect(h.worktrees.inspectRetainedJobCreation({ repoPath: h.repo.path, jobId })).rejects.toThrow(/cessation is UNKNOWN/u);
+  });
+
+  it('leaves no holder running when its test ends before release(): cleanup releases it and stops it (#596)', async () => {
+    const h = managerFixture('unreleased-holder', { committedRefCloseMs: 1_000 });
+    const { holder, releaseFile } = await exitedWithoutClose(h, 'unreleased-holder');
+    try {
+      expect(processGone(holder)).toBe(false);
+      // A test that failed or timed out here never reached release().
+      await cleanupContinuationFixtures();
+      expect(processGone(holder)).toBe(true);
+    } finally {
+      killIfHolder(holder, releaseFile);
+    }
+  });
+
+  it('a holder whose directory is gone exits on its own, with no release and no cleanup (#596)', async () => {
+    const h = managerFixture('orphaned-holder', { committedRefCloseMs: 1_000 });
+    const { holder, releaseFile } = await exitedWithoutClose(h, 'orphaned-holder');
+    try {
+      expect(processGone(holder)).toBe(false);
+      rmSync(dirname(releaseFile), { recursive: true, force: true });
+      await vi.waitFor(() => { expect(processGone(holder)).toBe(true); }, { timeout: 5_000, interval: 20 });
+    } finally {
+      killIfHolder(holder, releaseFile);
+    }
+  });
+
+  it('cleanup never signals a tracked pid that is not the holder waiting on its release file (#596)', async () => {
+    const signals = directory();
+    const pidFile = join(signals, 'holder.pid');
+    trackHolder(pidFile, join(signals, 'release'));
+    // A process the system could have given the holder's pid: its own group,
+    // and no release path on its command line.
+    const sleeper = spawn('/bin/sleep', ['30'], { detached: true, stdio: 'ignore' });
+    sleeper.unref();
+    const pid = sleeper.pid!;
+    try {
+      writeFileSync(pidFile, String(pid));
+      await cleanupContinuationFixtures();
+      expect(processGone(pid)).toBe(false);
+    } finally {
+      killGroup(pid);
+    }
+  });
+
+  it('a holder stops waiting after its poll budget even when its directory stays and no release comes (#596)', () => {
+    const releaseFile = join(directory(), 'release');
+    // Not detached: spawnSync's timeout kills it if the budget never ends the loop.
+    const run = spawnSync('/bin/sh', ['-c', holderLoop(releaseFile, 3)], { stdio: 'ignore', timeout: 10_000 });
+    expect(run.error).toBeUndefined();
+    expect({ status: run.status, signal: run.signal }).toEqual({ status: 0, signal: null });
+    expect(existsSync(releaseFile)).toBe(false);
+    expect(() => holderLoop(releaseFile, 0)).toThrow(/positive whole number of polls/u);
   });
 
   it('records one settlement per receipt token and refuses the token for another branch', async () => {
@@ -251,9 +319,10 @@ describe('retained-creation continuation custody', () => {
     const signals = directory();
     const pidFile = join(signals, 'daemon.pid');
     const release = join(signals, 'release');
+    trackHolder(pidFile, release);
     const starter = [
       "const { spawn } = require('node:child_process');",
-      `spawn('/bin/sh', ['-c', 'echo $$ > "$0"; while [ ! -e "$1" ]; do sleep 0.05; done', ${JSON.stringify(pidFile)}, ${JSON.stringify(release)}], { detached: true, stdio: 'ignore' }).unref();`,
+      `spawn('/bin/sh', ['-c', ${JSON.stringify(`echo $$ > "$0"; ${holderLoop(release)}`)}, ${JSON.stringify(pidFile)}], { detached: true, stdio: 'ignore' }).unref();`,
     ].join('\n') + '\n';
     const h = await retainedFixture('setup-daemon', {
       // The real process listing (no stub): the daemon is in its own
@@ -292,9 +361,10 @@ describe('retained-creation continuation custody', () => {
     const signals = directory();
     const pidFile = join(signals, 'daemon.pid');
     const release = join(signals, 'release');
+    trackHolder(pidFile, release);
     const starter = [
       "const { spawn } = require('node:child_process');",
-      `spawn('/bin/sh', ['-c', 'echo $$ > "$0"; while [ ! -e "$1" ]; do sleep 0.05; done', ${JSON.stringify(pidFile)}, ${JSON.stringify(release)}], { detached: true, stdio: 'ignore' }).unref();`,
+      `spawn('/bin/sh', ['-c', ${JSON.stringify(`echo $$ > "$0"; ${holderLoop(release)}`)}, ${JSON.stringify(pidFile)}], { detached: true, stdio: 'ignore' }).unref();`,
     ].join('\n') + '\n';
     const h = await retainedFixture('setup-daemon-no-cwds', {
       // ps answers; the working-directory listing (lsof, /proc) fails.
