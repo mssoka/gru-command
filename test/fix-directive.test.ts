@@ -741,7 +741,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       };
       const ledger = {
         getAgent: () => null, listAgents: () => [], registerAgent: () => {}, getJob: () => ({ briefing: 'original contract' }),
-        getJobWithBriefing: () => ({ briefing: 'original contract' }), latestJobEvent: () => null,
+        getJobWithBriefing: () => ({ briefing: 'original contract' }), latestJobEvent: () => null, openPolicyStop: () => null,
         listImplementerMinions: () => [{ id: 'minion-prior', role: 'minion', jobId: 'job-deferral', sessionFile: '/sessions/prior.jsonl' }],
       };
       let guards = 0;
@@ -782,6 +782,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       getJob: () => ({ briefing: 'original contract' }),
       getJobWithBriefing: () => ({ briefing: 'original contract' }),
       latestJobEvent: () => null,
+      openPolicyStop: () => null,
     };
     const outcome = await routeFixDirectiveToMinion({
       registry: registry as never, ledger: ledger as never, worktrees,
@@ -808,6 +809,7 @@ describe('eviction-safe fix directives (phase 3)', () => {
       getJob: () => ({ briefing: 'original contract' }),
       getJobWithBriefing: () => ({ briefing: 'original contract' }),
       latestJobEvent: () => null,
+      openPolicyStop: () => null,
     };
     await routeFixDirectiveToMinion({
       registry: registry as never, ledger: ledger as never, worktrees,
@@ -847,6 +849,7 @@ describe('the non-draft PR rule on follow-up directives', () => {
         getJob: () => ({ briefing: 'original contract' }),
         getJobWithBriefing: () => ({ briefing: 'original contract' }),
         latestJobEvent: () => null,
+        openPolicyStop: () => null,
       } as never,
       worktrees: { listWorktrees: () => [] } as never,
       jobId: 'job-live',
@@ -1831,6 +1834,7 @@ describe('a fresh reviewer session gets its recorded input once (#503)', () => {
         listImplementerMinions: h.ledger.listImplementerMinions.bind(h.ledger), listAgents: h.ledger.listAgents.bind(h.ledger),
         registerAgent: h.ledger.registerAgent.bind(h.ledger), getJob: h.ledger.getJob.bind(h.ledger),
         getJobWithBriefing: h.ledger.getJobWithBriefing.bind(h.ledger), getAgent: h.ledger.getAgent.bind(h.ledger),
+        openPolicyStop: h.ledger.openPolicyStop.bind(h.ledger),
       };
       const refusal = await routeFixDirectiveToMinion({
         jobId: JOB, directive: 'continue', contract: 'c', signal: new AbortController().signal,
@@ -2190,6 +2194,7 @@ describe('per-prompt terminal verdict capture (r5 blocker 1)', () => {
           getJob: () => activeJobRecord('job-queued'),
           getJobWithBriefing: () => ({ ...activeJobRecord('job-queued'), briefing: 'briefing' }),
           latestJobEvent: () => null,
+          openPolicyStop: () => null,
         } as never,
         worktrees: { listWorktrees: () => [] } as never,
         jobId: 'job-queued',

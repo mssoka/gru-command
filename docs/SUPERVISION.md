@@ -485,8 +485,11 @@ POST /api/notifications/:id/disposition
   (`rearm: not_applicable`): the guarded hook is only consulted for
   unresolved rows.
 - Refusals, with the alert left open and its debt retained: an open provider
-  recovery still owns the stop (`an open provider recovery owns this stop`),
-  the agent still holds a live handle or is restarting, and a JOB-BOUND stop
+  recovery still owns the stop (`an open provider recovery owns this stop`;
+  a Silas slot's wait settles by itself once its stopped session is
+  disposed and a later session of the slot completes a turn without an
+  error after the wait opened, see RUNTIMES.md, "The claude.ai usage
+  read"), the agent still holds a live handle or is restarting, and a JOB-BOUND stop
   keeps its own re-arm path (`a job-bound stop keeps its own re-arm path`).
   An action with nothing bound is refused by name (`no stopped breaker is
   bound to this alert`), never answered as a bare record; a failed write

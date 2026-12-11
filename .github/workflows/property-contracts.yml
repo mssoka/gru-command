@@ -31,6 +31,10 @@ jobs:
       - name: Materialize the separately locked real-tool fixture
         run: node tools/provision-property-real-fixture.mjs materialize
       - name: Typecheck
+        # The test project outgrew Node's default heap on the macOS runner
+        # (tsc ran out of memory twice on 2026-12-11, then passed on rerun).
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: node node_modules/typescript/bin/tsc --noEmit -p tsconfig.test.json
       - name: Build and verify policy pins
         run: npm run build

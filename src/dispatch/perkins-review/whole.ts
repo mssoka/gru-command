@@ -5,7 +5,8 @@ import { isAbsolute, resolve } from 'node:path';
 import type { AgentSpawner } from '../service.js';
 import type { AgentHandle, NativeAgentTool, PromptOptions } from '../../runtime/types.js';
 import type { PacingGate, PacingLease, PacingEventRecorder, RateLimitBackoffPolicy } from '../../runtime/pacing.js';
-import { withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
+import { isProviderPolicyRefusalError, ProviderPolicyRefusalError, withRateLimitRetries, type RateLimitRetryOptions } from '../../runtime/rate-limit-retry.js';
+import { isProviderPolicyRefusal } from '../../decisions/questions.js';
 import { assertFrozenPromptBounds, compatibleReviewIdentity, withReviewTree, renderHiddenTextNotice, repositoryGitEnv, proveRecoveredBaseMergeability, publishedReportMatches, readReviewArtifact, readReviewCheckpoint, sourceMovementSinceFreeze, SPECIALIST_CHECKPOINT_MAX_BYTES, writeReviewArtifact, type FrozenReview, type SourceMovement, type SourceMovementOptions } from './artifacts.js';
 import { reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { applyConvergenceDeferral, classifyPriorFindings, convergedVerdict, deltaSince, integrationSince, parsePriorConvergenceMeta, probeIntegrationLineage, type DeltaSince, type PriorCarryClassification } from './convergence.js';
@@ -1059,7 +1060,11 @@ class ReviewTurnTimeoutError extends Error {
   }
 }
 
-async function boundedPrompt(
+/** One review turn, bounded by its budget and cancellation. A provider
+ * policy refusal seen on the turn ends it as `ProviderPolicyRefusalError`
+ * (#681), unless cancellation or the turn budget decided it first. Exported
+ * for the deterministic tests. */
+export async function boundedPrompt(
   handle: AgentHandle,
   prompt: string,
   timeoutMs: number | null,
@@ -1067,9 +1072,14 @@ async function boundedPrompt(
   images?: PromptOptions['images'],
 ): Promise<void> {
   let failure: string | null = null;
+  // #681: a provider policy refusal seen on this turn, typed or in text. It
+  // is read from the event itself: the plain rethrow below keeps only text,
+  // and a typed code must still reach the retry and admission decisions.
+  let refusal: string | null = null;
   const unsubscribe = handle.subscribe((event) => {
     if (event.type === 'error' || (event.type === 'state' && event.state === 'error')) {
       failure = event.error ?? 'review model turn failed';
+      if (refusal === null && isProviderPolicyRefusal(failure, event.type === 'error' ? event.typed : null)) refusal = failure;
     }
   });
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1089,19 +1099,30 @@ async function boundedPrompt(
     }
   });
   try {
-    await Promise.race([
-      handle.prompt(prompt, {
-        owner: REVIEW_OWNER,
-        ...(images !== undefined && images.length > 0 ? { images } : {}),
-      }),
-      ...(timeoutMs === null
-        ? []
-        : [new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => reject(new ReviewTurnTimeoutError(timeoutMs)), timeoutMs);
-            timer.unref?.();
-          })]),
-      abort,
-    ]);
+    try {
+      await Promise.race([
+        handle.prompt(prompt, {
+          owner: REVIEW_OWNER,
+          ...(images !== undefined && images.length > 0 ? { images } : {}),
+        }),
+        ...(timeoutMs === null
+          ? []
+          : [new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new ReviewTurnTimeoutError(timeoutMs)), timeoutMs);
+              timer.unref?.();
+            })]),
+        abort,
+      ]);
+    } catch (error) {
+      // Cancellation and the turn budget keep their own outcome. Any other
+      // rejection after a refusal (the runtime's own failed-turn error) is
+      // that refusal's aftermath and must not hide its evidence.
+      if (refusal !== null && !(error instanceof ReviewTurnTimeoutError) && !signals.some((signal) => signal?.aborted === true)) {
+        throw new ProviderPolicyRefusalError(refusal);
+      }
+      throw error;
+    }
+    if (refusal !== null) throw new ProviderPolicyRefusalError(refusal);
     if (failure !== null) throw new Error(failure);
   } finally {
     rejectAbort = null;
@@ -1797,7 +1818,7 @@ export class PerkinsWholeReview {
         // output at all stays a transport failure.
         const failureKind: ChildFailureKind = error instanceof ReviewTurnTimeoutError
           ? 'timeout'
-          : outputRejected ? 'output' : 'error';
+          : outputRejected ? 'output' : isProviderPolicyRefusalError(error) ? 'refused' : 'error';
         const hadOutput = nativeSubmit ? capturedSubmission() !== null || promptResolved : raw !== null;
         const status: SpecialistResult['status'] = hadOutput ? 'invalid' : 'failed';
         const outputBytes = raw ?? capturedSubmission()?.json ?? rejectedSubmission;
@@ -2052,6 +2073,14 @@ export class PerkinsWholeReview {
         }
         const scheduled = requested.map((run) => {
           if (resultsHaveValid(run.lens)) throw new Error(`specialist ${run.lens} already has a valid result`);
+          // #681: a refused attempt is not resent as another attempt for the
+          // same work, before or after a restart: the failure log carries the
+          // recorded kind, and the exact refusal text covers a record written
+          // before that kind existed. The lens stays without coverage.
+          if ((failureLog.get(run.lens) ?? []).some((failure) =>
+            failure.failureKind === 'refused' || isProviderPolicyRefusal(failure.error))) {
+            throw new Error(`specialist ${run.lens} was refused by the provider on policy grounds; the refused work is not run again and gives no coverage — finish without this lens, and submit INCOMPLETE if the review needs it`);
+          }
           const priorAttempt = attempts.get(run.lens) ?? 0;
           if (priorAttempt >= this.policy.portableContract.rules.maxLensAttempts) {
             throw new Error(`specialist ${run.lens} exhausted its attempts`);

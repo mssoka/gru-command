@@ -157,6 +157,9 @@ export class ProviderPolicyStoppedError extends Error {
 
 /** Refuse a writer on a lane whose implementer holds an open policy stop. */
 export function assertNoProviderPolicyStop(ledger: Pick<LedgerApi, 'openPolicyStop'>, jobId: string, writer: string): void {
+  if (typeof ledger.openPolicyStop !== 'function') {
+    throw new DirectiveRoutingContractError(`job "${jobId}": a ${writer} needs the ledger's openPolicyStop — without it a provider policy stop on the lane cannot be read`);
+  }
   const stop = ledger.openPolicyStop(jobId);
   if (stop !== null) throw new ProviderPolicyStoppedError(jobId, stop.agentId, stop.stopSeq, writer);
 }
