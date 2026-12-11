@@ -424,8 +424,10 @@ function rootWindow(value: unknown, path: string, coverage: ClaudeLimitCoverage)
   };
 }
 
-/** One `limits` entry: `percent` a percentage, `resets_at` an ISO time or
- * null, and `scope` null (every model) or the models it covers. */
+/** One `limits` entry: `percent` a percentage (0-100: the live read of
+ * 2026-12-11 showed the unscoped weekly entry equal to
+ * `seven_day.utilization`, both 79), `resets_at` an ISO time or null, and
+ * `scope` null (every model) or the models it covers. */
 function rootListedLimit(value: unknown, path: string): ClaudeUsageLimit | string {
   if (!isRecord(value)) return `${path}: expected an object`;
   const percent = value['percent'];
@@ -551,10 +553,13 @@ const SHAPE_MAX_LINES = 160;
 
 /** A key is recorded by name only when it reads as a schema name: letters,
  * digits and underscores, at most 64 long, no run of four digits (an id, a
- * date). Anything else — an id, an e-mail address, a UUID used as a key —
- * is recorded as `<key>`. */
+ * date), and not 8 or more characters that mix letters and digits with no
+ * underscore (a hex or base32 id such as `a3f9c2e1b7d4`). Anything else —
+ * an id, an e-mail address, a UUID used as a key — is recorded as `<key>`. */
 export function redactKey(key: string): string {
-  return /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) && !/[0-9]{4}/.test(key) ? key : '<key>';
+  const schemaName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key) && !/[0-9]{4}/.test(key);
+  const mixedId = key.length >= 8 && !key.includes('_') && /[A-Za-z]/.test(key) && /[0-9]/.test(key);
+  return schemaName && !mixedId ? key : '<key>';
 }
 
 /** The body's key paths and the JSON type at each, one line per distinct

@@ -7,6 +7,7 @@ import {
   metadataFingerprint,
   metadataStatusOutcome,
   redactedBodyShape,
+  redactKey,
   validateClaudeUsageBody,
   validateCodexUsageBody,
   type MetadataCredential,
@@ -456,6 +457,8 @@ describe('#610 — the 2026-12 root-windows body (the shape the endpoint serves 
       'fixture-person@example.invalid': { plan: 'max-secret-plan' },
       org_20261212: true,
       limits: [{ percent: 42.75, label: 'secret-label-one' }, { percent: 1, label: 'secret-label-two', extra: null }],
+      // A hex id used as a key: 8+ characters mixing letters and digits, no underscore.
+      a3f9c2e1b7d4: 'secret-hex-keyed',
     });
     const fetch = new FakeFetch();
     fetch.responses.push({ status: 200, body: secretBody });
@@ -479,11 +482,16 @@ describe('#610 — the 2026-12 root-windows body (the shape the endpoint serves 
       'limits[].percent: number',
       'limits[].label: string',
       'limits[].extra: null',
+      '<key>: string',
     ]);
     const recorded = JSON.stringify(outcome);
-    for (const value of ['99.5', '2026-12-12', 'fixture-person', 'example.invalid', 'acct-7c1e', 'secret', '42.75', '20261212', 'fake-claude-oauth-token']) {
+    for (const value of ['99.5', '2026-12-12', 'fixture-person', 'example.invalid', 'acct-7c1e', 'secret', '42.75', '20261212', 'a3f9c2e1b7d4', 'fake-claude-oauth-token']) {
       expect(recorded).not.toContain(value);
     }
+    // Hex and base32 ids are redacted; schema names, short mixed names and
+    // underscored names are kept (a letters-only id cannot be told from a word).
+    for (const id of ['a3f9c2e1b7d4', 'MFRGG2LTN5XW', 'deadbeef01', 'k7q2m9x4']) expect(redactKey(id), id).toBe('<key>');
+    for (const name of ['seven_day_oauth_apps', 'percent_precise', 'sha256', 'usage2', 'seven_day_v2_window', 'abcdefgh']) expect(redactKey(name), name).toBe(name);
     // A mismatch inside a recognized shape names the key path and the
     // expected type, never the value it found.
     fetch.responses.push({ status: 200, body: liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 'secret-41' } }) });
@@ -535,6 +543,16 @@ describe('#610 — the 2026-12 root-windows body (the shape the endpoint serves 
     expect(capped((copy) => { copy.seven_day['locked_reason'] = 'placeholder'; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: seven_day' });
     expect(capped((copy) => { copy.limits[0]!['percent'] = 100; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: limits[0]' });
     expect(capped((copy) => { copy.limits[1]!['percent'] = 100; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: limits[1]' });
+    // `limits[].percent` is a percentage like `utilization` (the 2026-12-11
+    // read showed the unscoped weekly entry equal to seven_day.utilization,
+    // both 79): 1 is 1%, never "at the cap" as a fraction would read.
+    const agreeing = structuredClone(live);
+    agreeing.seven_day['utilization'] = 79;
+    agreeing.limits[0]!['percent'] = 79;
+    agreeing.limits[1]!['percent'] = 1;
+    const scaled = validateClaudeUsageBody(JSON.stringify(agreeing));
+    expect(scaled?.limits.map((limit) => limit.usedFraction)).toEqual([0.79, 0.79, 0.01]);
+    expect(claudeUsageOutcome(scaled!, at, 'claude-sonnet-5-5').kind).toBe('available');
   });
 });
 
