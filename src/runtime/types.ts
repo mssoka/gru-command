@@ -3,6 +3,7 @@ import type { WorkerVerificationPolicy } from './worker-verification-policy.js';
 import type { ClaudeReviewSnapshot } from './claude-review-settings.js';
 import type { DirectiveCheckpoint, DirectiveNativeBinding, DirectiveProducer, DirectiveTurnIdentity } from './directive-checkpoint.js';
 import type { WorkflowContext, WorkflowInvocation } from '../workflows/runtime.js';
+import type { JobToken } from '../job-token.js';
 import type { LaneProvenance } from '../worktrees/lane-provenance.js';
 
 /**
@@ -256,6 +257,13 @@ export interface SpawnOptions {
    * lane's. The registry fills it from the cwd; omitted = no lane.
    */
   readonly laneProvenance?: LaneProvenance;
+  /**
+   * #678: the job token of a session spawned in its job's own lane. The
+   * adapter puts it in the same environments as the lane's provenance, as
+   * GRU_JOB_TOKEN, and nowhere else. The registry fills it for every
+   * non-review session in a job lane; omitted = none.
+   */
+  readonly jobToken?: JobToken;
 }
 
 /**

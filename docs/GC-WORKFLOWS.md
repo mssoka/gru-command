@@ -119,6 +119,11 @@ this is routing compatibility, not an external BMAD dependency.
   never sent again, and a lens counts only when its readback says
   `counts_as_coverage: true` (contract in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
+- Since `gru-command-workflows@11`, `review.md` authenticates every service
+  call of the review step with the lane's own job token
+  (`Authorization: Bearer $GRU_JOB_TOKEN`) and never reads the instance
+  `[auth]` token (#678; routes and limits in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#11-job-tokens-issue-678)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

@@ -129,6 +129,9 @@ const REDACTIONS: readonly Redaction[] = [
   replacing(/\bAKIA[0-9A-Z]{16}\b/gu, redaction),
   replacing(/\bnpm_[A-Za-z0-9]{36}\b/gu, redaction),
   replacing(/\bxox[abprs]-[A-Za-z0-9-]{10,}/gu, redaction),
+  // A GC job token (#678), bare: its MAC's last character may be `-`, which
+  // ends no word, so the end is a lookahead, not `\b`.
+  replacing(/\bgcjob\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/gu, redaction),
   // URL userinfo (`https://user:secret@host`, as npm, pip and git print it).
   // Matched from its `://` (after a scheme's last character), so no start
   // rescans a long run of scheme characters: linear in the text.
