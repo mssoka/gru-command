@@ -1060,7 +1060,11 @@ class ReviewTurnTimeoutError extends Error {
   }
 }
 
-async function boundedPrompt(
+/** One review turn, bounded by its budget and cancellation. A provider
+ * policy refusal seen on the turn ends it as `ProviderPolicyRefusalError`
+ * (#681), unless cancellation or the turn budget decided it first. Exported
+ * for the deterministic tests. */
+export async function boundedPrompt(
   handle: AgentHandle,
   prompt: string,
   timeoutMs: number | null,

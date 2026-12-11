@@ -332,7 +332,7 @@ const PINS: Record<string, number> = {
   'perkins-integration-recovery.test.ts': 14,
   'perkins-integration-review.test.ts': 15,
   'perkins-lead-schema-compat.test.ts': 6,
-  'perkins-whole-review.test.ts': 157,
+  'perkins-whole-review.test.ts': 158,
   'perkins-review-convergence.test.ts': 59,
   'perkins-review-symlinks.test.ts': 16,
   'phase-handoffs.test.ts': 14,
