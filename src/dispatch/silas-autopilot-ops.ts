@@ -24,7 +24,10 @@ import type { PacingGate, RetrySettlement } from '../runtime/pacing.js';
 import type { NativeAgentTool } from '../runtime/types.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import type { LogLevel } from '../logger.js';
-import type { GhApiPort, RepoRef } from './github-poll.js';
+import { ghRateLimited, GhTimeoutError, type GhApiPort, type RepoRef } from './github-poll.js';
+import { isGitHubRemote } from './review-path.js';
+import { isGitLabDiscoveryHost, readGitLabDeliveredPrs, type GitLabDeliveredPrReader } from './gitlab-delivered-pr.js';
+import { normalizedHost } from './perkins-review/gitlab-mr-read.js';
 import { BranchBusyError } from './branch-idle.js';
 import type { DirectiveRegistry } from './fix-directive.js';
 import { ReviewInProgressError, ReviewSupersessionUnconfirmedError, type ReviewRequestInput, type ReviewRequestOutcome } from './perkins.js';
@@ -35,18 +38,25 @@ import {
   AUTOPILOT_SOURCE,
   decisionHold,
   deliveredPrRegisterHold,
+  deliveredRevisionFence,
   fencesHold,
+  HOST_WIDE_LOOKUP_FAILURES,
   latestCiObservation,
   reviewEligible,
   sweepAckHold,
-  type AutopilotPull,
+  type AutopilotOriginBinding,
+  type AutopilotPrLookup,
   type DecisionHoldTriple,
+  type PrLookupFailureReason,
   type ReviewTriggerOutcome,
   type SilasAutopilotOps,
 } from './silas-autopilot.js';
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
 import type { SilasAutopilotRuleId } from './silas-rules.js';
 import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
+
+/** The skip key a missing glab sets: it speaks for every GitLab host. */
+const ANY_GITLAB_HOST = 'gitlab:*';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -79,8 +89,13 @@ export interface SilasAutopilotOpsDeps {
   /** The GitHub port: `gh pr list --head` is asked through this, never by
    * shelling out from the autopilot. */
   readonly gh: Pick<GhApiPort, 'listPullsForHead'>;
+  /** GitLab's host-scoped MR read; production reads through the user's glab login. */
+  readonly gitlab?: GitLabDeliveredPrReader;
   /** Resolves a lane path to its remote (github-poll's own resolver). */
   readonly resolveRemote: (repoPath: string) => RepoRef | null;
+  /** Discovery's live origin read; production must not use the poll cache at
+   * the credential or registration boundary. Tests can use resolveRemote. */
+  readonly resolveDiscoveryRemote?: (repoPath: string) => RepoRef | null;
   readonly workerGate?: PacingGate;
   readonly retrySettlement?: (agentId: string) => Promise<RetrySettlement>;
   readonly parentTools?: (agentId: string) => readonly NativeAgentTool[];
@@ -285,18 +300,67 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     }
   };
 
+  const resolveDiscoveryRemote = deps.resolveDiscoveryRemote ?? deps.resolveRemote;
+  const sameOrigin = (left: RepoRef, right: RepoRef | null): boolean => right !== null &&
+    normalizedHost(left.host) === normalizedHost(right.host) &&
+    left.owner.toLowerCase() === right.owner.toLowerCase() && left.repo.toLowerCase() === right.repo.toLowerCase();
+
   const listOpenPrsForHead = async (input: {
     readonly repoPath: string;
     readonly branch: string;
-  }): Promise<readonly AutopilotPull[]> => {
-    const remote = deps.resolveRemote(input.repoPath);
-    if (remote === null) {
-      throw new Error(`no github remote resolves for lane "${input.repoPath}"`);
+    readonly skippedHosts?: ReadonlyMap<string, PrLookupFailureReason>;
+  }): Promise<AutopilotPrLookup> => {
+    // Do not consult the service-lifetime poll cache at a credential boundary.
+    // Resolver faults retain the existing whole-pass failure semantics.
+    const resolved = resolveDiscoveryRemote(input.repoPath);
+    if (resolved === null) return { kind: 'refused', reason: 'unresolved-origin' };
+    // A default HTTPS port is the same authority, not a new trusted host.
+    const githubHost = normalizedHost(resolved.host);
+    let github = false;
+    try {
+      const url = new URL(`https://${resolved.host}/`);
+      github = isGitHubRemote(githubHost) && url.username === '' && url.password === '' && url.pathname === '/' &&
+        url.search === '' && url.hash === '' && normalizedHost(url.host) === githubHost;
+    } catch {
+      // A malformed authority is never a supported provider.
     }
-    const pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
-    return pulls
-      .filter((pull) => pull.state === 'open' && pull.url !== null)
-      .map((pull) => ({ number: pull.number, url: pull.url as string }));
+    const remote = github ? { ...resolved, host: githubHost } : resolved;
+    if (!github && !isGitLabDiscoveryHost(remote.host)) return { kind: 'refused', reason: 'unsupported-origin' };
+    // One host-wide failure earlier in the pass skips the host (a missing
+    // glab skips every GitLab host) for the rest of the pass.
+    const hostKey = `${github ? 'github' : 'gitlab'}:${normalizedHost(remote.host)}`;
+    const skippedFor = input.skippedHosts?.get(hostKey) ?? (github ? undefined : input.skippedHosts?.get(ANY_GITLAB_HOST));
+    if (skippedFor !== undefined) return { kind: 'refused', reason: 'skipped-origin', skippedFor };
+    const origin: AutopilotOriginBinding = { repoPath: input.repoPath, repo: remote };
+    const finish = (pulls: readonly { readonly number: number; readonly url: string }[]): AutopilotPrLookup =>
+      sameOrigin(remote, resolveDiscoveryRemote(input.repoPath))
+        ? { kind: 'found', pulls, origin }
+        : { kind: 'refused', reason: 'changed-origin' };
+    if (github) {
+      let pulls: Awaited<ReturnType<GhApiPort['listPullsForHead']>>;
+      try {
+        pulls = await deps.gh.listPullsForHead({ repo: remote, head: input.branch });
+      } catch (error) {
+        // A throttled or hung host speaks for the host; anything else for the row.
+        if (ghRateLimited(error)) return { kind: 'failed', provider: 'github', reason: 'rate-limit', skipKey: hostKey };
+        if (error instanceof GhTimeoutError) return { kind: 'failed', provider: 'github', reason: 'timeout', skipKey: hostKey };
+        return { kind: 'failed', provider: 'github', reason: 'read-failed' };
+      }
+      // Preserve the existing GitHub interpretation exactly. Re-resolution is
+      // outside the provider catch: a resolver fault is not a read failure.
+      return finish(pulls.filter((pull) => pull.state === 'open' && pull.url !== null)
+        .map((pull) => ({ number: pull.number, url: pull.url as string })));
+    }
+    let result: Awaited<ReturnType<GitLabDeliveredPrReader>>;
+    try {
+      result = await (deps.gitlab ?? readGitLabDeliveredPrs)({ repo: remote, head: input.branch });
+    } catch {
+      // A broken transport or provider port must never leak exception text.
+      return { kind: 'failed', provider: 'gitlab', reason: 'read-failed' };
+    }
+    if (result.kind === 'found') return finish(result.pulls);
+    return { ...result, provider: 'gitlab', ...(HOST_WIDE_LOOKUP_FAILURES.has(result.reason)
+      ? { skipKey: result.reason === 'glab-missing' ? ANY_GITLAB_HOST : hostKey } : {}) };
   };
 
   const registerPr = async (input: {
@@ -304,6 +368,8 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     readonly url: string;
     readonly ruleId: SilasAutopilotRuleId;
     readonly hold?: DecisionHoldTriple;
+    readonly origin?: AutopilotOriginBinding;
+    readonly deliveredSeq?: number | null;
   }): Promise<void> => {
     requireNotStopping('PR registration');
     // The FINAL conditional mutation boundary (issue #243 R2-H5): re-prove
@@ -320,6 +386,14 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     const fence = fencesHold(deps.ledger, input.jobId, hold);
     if (fence !== null) throw new Error(fence);
     requireNoUnsettledVerification(input.jobId, 'PR registration');
+    const revisionFence = deliveredRevisionFence(deps.ledger, input.jobId);
+    if (revisionFence !== null) throw new AutopilotAdmissionRefusedError(revisionFence);
+    if (input.deliveredSeq !== undefined && (deps.ledger.latestJobEvent(input.jobId, 'job.delivered')?.seq ?? null) !== input.deliveredSeq) {
+      throw new AutopilotAdmissionRefusedError('the delivery changed during PR discovery');
+    }
+    if (input.origin === undefined || !sameOrigin(input.origin.repo, resolveDiscoveryRemote(input.origin.repoPath))) {
+      throw new AutopilotAdmissionRefusedError('the lane origin changed or is unproved — PR registration refused');
+    }
     const linked = deps.dispatch.recordPr(input.jobId, input.url);
     deps.ledger.appendCustomEvent({
       kind: 'silas.pr-registered',

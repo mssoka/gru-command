@@ -2394,6 +2394,9 @@ async function main(): Promise<number> {
       dispatch: dispatcher,
       gh: autopilotGh,
       resolveRemote: resolveLaneRemote,
+      // The poll cache may outlive a lane's origin. Discovery reads it fresh
+      // before credentials and again before it registers the returned link.
+      resolveDiscoveryRemote: (repoPath) => repoRemote(repoPath),
       workerGate: pacing.gate,
       retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
       parentTools: parentToolsFor,
