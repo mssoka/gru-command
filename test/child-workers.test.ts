@@ -703,7 +703,7 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     expect(statfsCalls).toBe(0);
 
     const admission = h.request({ authority: 'writer', idempotencyKey: 'key-writer' });
-    await waitFor(() => floor.view().length === 1, 'the writer child to wait at the floor');
+    await waitFor(() => floor.view().filter((entry) => entry.queued).length === 1, 'the writer child to wait at the floor');
     expect(h.worktrees.getWorktree(admission.record.id)).toBeNull();
     expect(h.ledger.getChildWorker(admission.record.id)?.state).toBe('queued');
     const childNotes = (): readonly unknown[] => h.ledger.listEvents({ limit: 2000 }).slice().reverse()
@@ -726,7 +726,7 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     const floor = new DiskFloorGate({ floorGb: 10, volumes: [{ name: 'lanes', path: tmpdir() }], statfs: async () => ({ freeBytes: 6 * GIB, totalBytes: 500 * GIB }), device: async () => 'disk', pollMs: 60_000 });
     const h = makeHarness({ diskFloor: floor });
     const admission = h.request({ authority: 'writer', idempotencyKey: 'key-cancelled' });
-    await waitFor(() => floor.view().length === 1, 'the writer child to wait at the floor');
+    await waitFor(() => floor.view().filter((entry) => entry.queued).length === 1, 'the writer child to wait at the floor');
 
     const cancelled = await h.service.cancel(admission.record.id, 'the owner stopped it');
 
@@ -747,7 +747,7 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     const floor = new DiskFloorGate({ floorGb: 10, volumes: [{ name: 'lanes', path: tmpdir() }], statfs: async () => ({ freeBytes: free, totalBytes: 500 * GIB }), device: async () => 'disk', pollMs: 60_000 });
     const h = makeHarness({ diskFloor: floor });
     const admission = h.request({ authority: 'writer', idempotencyKey: 'key-parent-died' });
-    await waitFor(() => floor.view().length === 1, 'the writer child to wait at the floor');
+    await waitFor(() => floor.view().filter((entry) => entry.queued).length === 1, 'the writer child to wait at the floor');
     expect(h.ledger.getAgent(admission.record.id)?.state).toBe('spawning');
 
     // The parent's turn died with its host and a boot settled it: an errored
