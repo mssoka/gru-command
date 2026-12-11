@@ -501,7 +501,8 @@ function parseDispatchCorrection(raw: unknown, what: string): DispatchCorrection
 
 /** One named answer for every refused correction: nothing was written. */
 function refuseCorrection(res: ServerResponse, error: CorrectionRefusedError): void {
-  const status = error.code === 'pipeline_correction_too_late' || error.code === 'pipeline_correction_conflict' ? 409 : 400;
+  const status = error.code === 'pipeline_correction_too_late' || error.code === 'pipeline_correction_conflict' ||
+    error.code === 'pipeline_supersession_conflict' ? 409 : 400;
   json(res, status, { error: error.code, detail: error.message });
 }
 
@@ -1630,6 +1631,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       const live = pipeline.view().entries.find((row) => row.id === id) ?? null;
       json(res, 200, {
         entry: record,
+        correction_history: pipeline.correctionHistory(id),
         live_state: live?.state ?? record.state,
         live_reason: live?.reason ?? (record.state === 'failed' ? record.failureReason : null),
       });
@@ -1654,6 +1656,36 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         }
         if (!(error instanceof CorrectionRefusedError)) throw error;
         log('warn', 'pipeline correction refused', { entry: id, code: error.code, detail: error.message });
+        refuseCorrection(res, error);
+      }
+      return true;
+    }
+    const pipelineSupersessionMatch = /^\/api\/pipeline\/entries\/([^/]+)\/correction\/supersede$/.exec(path);
+    if (req.method === 'POST' && pipelineSupersessionMatch !== null) {
+      if (!authed(req, res)) return true;
+      const pipeline = pipelineOr503(res);
+      if (pipeline === null) return true;
+      const id = decodeURIComponent(pipelineSupersessionMatch[1] ?? '');
+      const body = await readBody(req);
+      try {
+        const allowed = new Set(['expected_correction_version', 'expected_hold_witness', 'correction', 'by']);
+        const unknown = Object.keys(body).find((key) => !allowed.has(key));
+        if (unknown !== undefined) throw new CorrectionRefusedError('correction_invalid', `supersession has an unknown field "${unknown}"`);
+        const by = optStrField(body, 'by');
+        const expectedCorrectionVersion = optStrField(body, 'expected_correction_version');
+        const expectedHoldWitness = optStrField(body, 'expected_hold_witness');
+        if (by === undefined || expectedCorrectionVersion === undefined || expectedHoldWitness === undefined) {
+          throw new CorrectionRefusedError('correction_invalid', 'supersession requires by, expected_correction_version and expected_hold_witness');
+        }
+        const correction = parseDispatchCorrection(body['correction'], 'correction');
+        json(res, 200, pipeline.supersedeCorrection({ id, by, expectedCorrectionVersion, expectedHoldWitness, correction }));
+      } catch (error) {
+        if (error instanceof RecordNotFound) {
+          json(res, 404, { error: 'not_found', detail: error.message });
+          return true;
+        }
+        if (!(error instanceof CorrectionRefusedError)) throw error;
+        log('warn', 'pipeline correction supersession refused', { entry: id, code: error.code, detail: error.message });
         refuseCorrection(res, error);
       }
       return true;
