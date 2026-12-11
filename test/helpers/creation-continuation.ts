@@ -1,10 +1,10 @@
 import { expect, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../src/events/bus.js';
 import { LedgerApi } from '../../src/ledger/api.js';
@@ -39,13 +39,91 @@ async function closeServer(current: RunningServer): Promise<void> {
   await new Promise<void>((resolve, reject) => current.server.close((error) => error ? reject(error) : resolve()));
 }
 
-/** afterEach: close servers, ledgers, temp directories and fixture repos. */
+/** Polls a holder makes before it stops waiting for its release. At 50 ms a
+ * poll that is at least five minutes, past the 120 s heavy-test timeout. It
+ * bounds a holder whose test process was killed, so no afterEach ran (#596). */
+const HOLDER_MAX_POLLS = 6_000;
+/** How long cleanup waits for a killed holder to be gone before it fails. */
+const HOLDER_STOP_MS = 5_000;
+
+const shellQuote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
+/** A `/bin/sh` loop that waits for `releaseFile`. It also ends when the
+ * directory holding that file is gone (cleanup deleted it) or after
+ * `maxPolls` polls, so a holder never outlives its test (#596). */
+export function holderLoop(releaseFile: string, maxPolls: number = HOLDER_MAX_POLLS): string {
+  if (!Number.isInteger(maxPolls) || maxPolls < 1) throw new Error(`holderLoop needs a positive whole number of polls, got ${maxPolls}`);
+  return `i=0; while [ ! -e ${shellQuote(releaseFile)} ] && [ -d ${shellQuote(dirname(releaseFile))} ] && [ "$i" -lt ${maxPolls} ]; do sleep 0.05; i=$((i+1)); done`;
+}
+
+/** A detached process running {@link holderLoop}: its pid lands in `pidFile`. */
+interface Holder { readonly pidFile: string; readonly releaseFile: string }
+const holders: Holder[] = [];
+
+/** Register a detached holder so cleanup releases and stops it even when its
+ * test failed or timed out before the release (#596). Call it before the
+ * holder is spawned. */
+export function trackHolder(pidFile: string, releaseFile: string): void {
+  holders.push({ pidFile, releaseFile });
+}
+
+/** The pid in `pidFile` while that process is still the holder waiting on
+ * `releaseFile` (its command line names the file), else null. A pid the
+ * system has since given to another process is never signalled. `ps` exits
+ * 1 when no such process exists; any other failure throws, since cleanup
+ * could not tell whether a holder still runs. */
+function liveHolder({ pidFile, releaseFile }: Holder): number | null {
+  if (!existsSync(pidFile)) return null; // never spawned: the test failed first
+  const text = readFileSync(pidFile, 'utf8').trim();
+  const pid = Number(text);
+  if (!Number.isInteger(pid) || pid <= 0) throw new Error(`holder pid file ${pidFile} holds ${JSON.stringify(text)}, not a pid: cannot stop the holder waiting on ${releaseFile}`);
+  const listed = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
+  if (listed.error !== undefined || (listed.status !== 0 && listed.status !== 1)) {
+    const reason = listed.error?.message ?? `exit ${listed.status ?? `signal ${listed.signal}`}: ${listed.stderr.trim()}`;
+    throw new Error(`cannot tell whether holder ${pid} waiting on ${releaseFile} still runs: ps failed (${reason})`);
+  }
+  return listed.status === 0 && listed.stdout.includes(releaseFile) ? pid : null;
+}
+
+/** Release every tracked holder, kill the process group of any still
+ * waiting, and wait until each is gone. Runs while the directories and
+ * ledgers are still there, so a holder never polls a deleted directory. */
+async function stopHolders(): Promise<void> {
+  const tracked = holders.splice(0);
+  for (const { releaseFile } of tracked) {
+    if (existsSync(dirname(releaseFile))) writeFileSync(releaseFile, '');
+  }
+  const live = tracked.flatMap((holder) => {
+    const pid = liveHolder(holder);
+    return pid === null ? [] : [{ ...holder, pid }];
+  });
+  for (const { pid } of live) {
+    // Holders are spawned detached, so each leads its own process group.
+    try { process.kill(-pid, 'SIGKILL'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+  const deadline = Date.now() + HOLDER_STOP_MS;
+  for (const { pid, releaseFile } of live) {
+    while (!processGone(pid)) {
+      if (Date.now() > deadline) throw new Error(`holder ${pid} waiting on ${releaseFile} still runs ${HOLDER_STOP_MS} ms after cleanup released it and killed its process group`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+}
+
+/** afterEach: stop holders, then close servers, ledgers, temp directories
+ * and fixture repos. */
 export async function cleanupContinuationFixtures(): Promise<void> {
   vi.unstubAllEnvs();
-  while (servers.length > 0) await closeServer(servers.pop()!);
-  while (dbs.length > 0) dbs.pop()!.close();
-  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
-  while (repos.length > 0) repos.pop()!.cleanup();
+  try {
+    await stopHolders();
+  } finally {
+    while (servers.length > 0) await closeServer(servers.pop()!);
+    while (dbs.length > 0) dbs.pop()!.close();
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+    while (repos.length > 0) repos.pop()!.cleanup();
+  }
 }
 
 export function directory(): string {
@@ -131,9 +209,10 @@ export function committedSlowClose(delayMs: number): string {
 
 /** The wrapper commits and exits, but a detached descendant keeps the
  * service's pipes open until `releaseFile` exists; its pid is written to
- * `pidFile`. */
+ * `pidFile`. Cleanup stops it if the test never releases it. */
 export function committedExitWithoutClose(pidFile: string, releaseFile: string): string {
-  const hold = `while [ ! -e ${JSON.stringify(releaseFile)} ]; do sleep 0.05; done`;
+  trackHolder(pidFile, releaseFile);
+  const hold = holderLoop(releaseFile);
   return gitWrapper([
     `child.on("close", code => { const holder = cp.spawn("/bin/sh", ["-c", ${JSON.stringify(hold)}], {stdio:["ignore","inherit","inherit"], detached:true}); fs.writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid)); holder.unref(); process.exit(code ?? 1); });`,
   ]);
