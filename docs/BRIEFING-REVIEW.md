@@ -301,6 +301,8 @@ Some lens jobs are left alone:
 
 - a lens still in its turn (`working`), until it delivers;
 - every lens job of a round still in progress;
+- a lens that never answered, its debt still open, after a push-back or a
+  later review (above): Gru's disposition or the review's verdict closes it;
 - a lens job with live directive control, until that follow-through delivers.
 
 The same rule settles lens jobs that were left `delivered` before it existed,
