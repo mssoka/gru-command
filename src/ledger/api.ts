@@ -149,6 +149,7 @@ import {
   isDirectiveState,
   isDirectiveTerminal,
   LIVE_DIRECTIVE_STATES,
+  liveDirectiveConflictMessage,
   readGitLabConflictBinding,
   type GitLabConflictBinding,
   type DirectiveRecoveryHold,
@@ -9950,11 +9951,7 @@ export class LedgerApi {
         limit: 1,
       })[0];
       if (live !== undefined) {
-        throw new AmbiguousDirectiveError(
-          `a directive for job "${input.jobId}" is already live (request ${live.requestId}, state ${live.state}) — ` +
-            'retry with that SAME request_id, wait for it to settle, or reconcile it first; ' +
-            'a different request id never starts a second concurrent turn on the lane',
-        );
+        throw new AmbiguousDirectiveError(liveDirectiveConflictMessage(input.jobId, live));
       }
       // One writer per lane (owner rule 5): an unresolved re-brief request
       // owns the lane until it genuinely settles.

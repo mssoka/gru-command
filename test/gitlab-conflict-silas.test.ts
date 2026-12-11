@@ -395,6 +395,23 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     expect((await h.digest()).conflictingPrs).toMatchObject([{ headSha: nextHead, firstSeenAt: moved.ts }]);
   });
 
+  it('any matched read of another head ends the episode, so A → B → A conflict starts a new one', async () => {
+    const other = 'b'.repeat(40);
+    for (const between of [{ detailed_merge_status: 'mergeable', has_conflicts: false }, { detailed_merge_status: 'checking', has_conflicts: false }]) {
+      const h = await fixture();
+      await h.read();
+      const firstA = h.ledger.latestJobEvent(JOB, GITLAB_MR_OBSERVED_EVENT)!;
+      h.ledger.appendCustomEvent({ kind: 'silas.directive-sent', jobId: JOB, payload: { blocker_fingerprint: `pr-conflict:${h.head}`,
+        conflict_pr_url: MR_URL, conflict_episode_start_seq: String(firstA.seq) } });
+      expect((await h.digest()).conflictingPrs).toEqual([]); // the first A episode is directed
+      await h.read({ ...between, sha: other, head_pipeline: { id: 50, sha: other, status: 'running' } });
+      await h.read();
+      const againA = h.ledger.latestJobEvent(JOB, GITLAB_MR_OBSERVED_EVENT)!;
+      expect((await h.digest()).conflictingPrs, JSON.stringify(between))
+        .toMatchObject([{ headSha: h.head, firstSeenAt: againA.ts, gitlabEpisodeStartSeq: againA.seq }]);
+    }
+  });
+
   it('connected authenticated poll → digest → production writer emits the exact-head receipt, while a blocker creates no intent', async () => {
     const h = await fixture();
     await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
@@ -440,17 +457,33 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     expect(published.conflictingPrs).toHaveLength(1);
     const server = await modeledServer(h);
     try {
+      // Each refusal names its cause: stale evidence says which fact moved.
       await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
-      expect((await server.post(ask(h.head, 'stale-clean'))).status).toBe(409);
+      const staleClean = await server.post(ask(h.head, 'stale-clean'));
+      expect(staleClean).toMatchObject({ status: 409, body: { error: 'conflict_offer_stale' } });
+      expect(staleClean.body['detail']).toContain(`the newest GitLab read of ${MR_URL} proves the MR has no conflict`);
+      await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
+      expect((await server.post(ask(h.head, 'stale-unsettled'))).body['detail']).toContain('does not prove a conflict');
+      await h.read({}, 503);
+      expect((await server.post(ask(h.head, 'stale-failed'))).body['detail']).toContain(`the newest GitLab read of ${MR_URL} failed`);
       await h.read(); await h.read({ sha: 'b'.repeat(40), head_pipeline: { id: 77, sha: 'b'.repeat(40), status: 'running' } });
-      expect((await server.post(ask(h.head, 'stale-head'))).status).toBe(409);
+      const staleHead = await server.post(ask(h.head, 'stale-head'));
+      expect(staleHead).toMatchObject({ status: 409, body: { error: 'conflict_offer_stale' } });
+      expect(staleHead.body['detail']).toContain(`the MR head is now ${'b'.repeat(12)}`);
       await h.read();
-      expect((await server.post({ ...ask(h.head, 'wrong-fingerprint'), blocker_fingerprint: 'pr-conflict:wrong' })).status).toBe(409);
-      expect((await server.post({ ...ask(h.head, 'missing-link'), conflict_pr_url: undefined })).status).toBe(409);
+      // A malformed ask is the caller's to fix: 400, with the expected shape.
+      const wrongFingerprint = await server.post({ ...ask(h.head, 'wrong-fingerprint'), blocker_fingerprint: 'pr-conflict:wrong' });
+      expect(wrongFingerprint).toMatchObject({ status: 400, body: { error: 'bad_request' } });
+      expect(wrongFingerprint.body['detail']).toContain('blocker_fingerprint must be "pr-conflict:<head sha>"');
+      const missingLink = await server.post({ ...ask(h.head, 'missing-link'), conflict_pr_url: undefined });
+      expect(missingLink).toMatchObject({ status: 400, body: { error: 'bad_request' } });
+      expect(missingLink.body['detail']).toContain('conflict_pr_url is required');
       h.ledger.setJobPr(JOB, 'https://gitlab.example.test/acme/widget/-/merge_requests/8');
       await h.read({ iid: 8, web_url: `https://${HOST}/${PROJECT}/-/merge_requests/8` });
       expect((await h.digest()).conflictingPrs).toMatchObject([{ prNumber: 8, headSha: h.head }]);
-      expect((await server.post(ask(h.head, 'other-mr'))).status).toBe(409);
+      const otherMr = await server.post(ask(h.head, 'other-mr'));
+      expect(otherMr).toMatchObject({ status: 409, body: { error: 'conflict_offer_stale' } });
+      expect(otherMr.body['detail']).toContain(`is registered to https://${HOST}/${PROJECT}/-/merge_requests/8`);
       expect(intents(h)).toEqual([]); expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
       // Existing request-id readback is not re-proved as a new offer.
       const old = ask(h.head, 'stored');
@@ -479,13 +512,22 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     for (const guard of ['review', 'directive', 'rebrief'] as const) {
       const h = await fixture(); await h.read();
       if (guard === 'review') vi.spyOn(h.wave, 'assertWriterAdmissible').mockImplementation(() => { throw new ReviewInProgressError(JOB, ['fixture-round']); });
-      if (guard === 'directive') h.ledger.beginDirectiveIntent({ jobId: JOB, directive: 'existing writer', holder: 'owner' });
+      if (guard === 'directive') h.ledger.beginDirectiveIntent({ jobId: JOB, requestId: 'existing-writer', directive: 'existing writer', holder: 'owner' });
       if (guard === 'rebrief') h.ledger.beginPendingRebrief({ jobId: JOB, note: 'existing rebrief', briefing: 'fixture' });
       await expect(h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'x',
         blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL })).rejects.toThrow();
       const server = await modeledServer(h);
-      try { expect((await server.post(ask(h.head, `guard-${guard}`))).status, guard).toBe(409); }
-      finally { await server.close(); }
+      try {
+        const refused = await server.post(ask(h.head, `guard-${guard}`));
+        expect(refused.status, guard).toBe(409);
+        // The live writer is named, exactly as the ledger names it for a GitHub ask.
+        if (guard === 'directive') {
+          expect(refused.body).toMatchObject({ error: 'ambiguous_repeat' });
+          expect(refused.body['detail']).toContain('is already live (request existing-writer, state dispatching)');
+        }
+        if (guard === 'rebrief') expect(refused.body).toMatchObject({ error: 'lane_fenced', detail: 'a re-brief request is unresolved on this lane' });
+        if (guard === 'review') expect(refused.body).toMatchObject({ error: 'review_in_progress' });
+      } finally { await server.close(); }
       expect(h.ledger.getDirective(`guard-${guard}`)).toBeNull();
       expect(h.prompts, guard).toEqual([]); expect(sent(h), guard).toBeNull();
     }
@@ -493,7 +535,7 @@ describe('GitLab conflict evidence through the Silas seams', () => {
 
   it('rechecks accepted GitLab identity and holds after writer clearance for both real writers', async () => {
     for (const writer of ['deterministic', 'modeled'] as const) {
-      for (const change of ['unchanged', 'clean', 'head', 'mr', 'hold'] as const) {
+      for (const change of ['unchanged', 'unsettled', 'failed', 'clean', 'clean-then-unsettled', 'head', 'mr', 'hold'] as const) {
         const h = await fixture(); await h.read();
         const offered = (await h.digest()).conflictingPrs[0]!;
         let release!: () => void;
@@ -513,7 +555,12 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           expect(JSON.parse(request.payload)).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
             gitlab_conflict: { prUrl: MR_URL, episodeStartSeq: offered.gitlabEpisodeStartSeq } });
           expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
-          if (change === 'clean') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
+          // GitLab rechecks an open MR after every push to its base: an
+          // unsettled or failed newest read is not contrary proof.
+          if (change === 'unsettled') await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
+          if (change === 'failed') await h.read({}, 503);
+          if (change === 'clean' || change === 'clean-then-unsettled') await h.read({ detailed_merge_status: 'mergeable', has_conflicts: false });
+          if (change === 'clean-then-unsettled') { await h.read({ detailed_merge_status: 'checking', has_conflicts: false }); await h.read({}, 503); }
           if (change === 'head') await h.read({ sha: 'b'.repeat(40) });
           if (change === 'mr') {
             const mr8 = `https://${HOST}/${PROJECT}/-/merge_requests/8`;
@@ -524,14 +571,23 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           release();
           if (server === null) await h.ops.drain();
           else await vi.waitFor(() => expect(h.ledger.listJobAdmissions(JOB)).toEqual([]), { timeout: 10_000 });
-          if (change === 'unchanged') {
-            expect(h.prompts, writer).toHaveLength(1);
-            expect(sent(h)?.payload, writer).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
+          if (change === 'unchanged' || change === 'unsettled' || change === 'failed') {
+            expect(h.prompts, `${writer}/${change}`).toHaveLength(1);
+            expect(sent(h)?.payload, `${writer}/${change}`).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`,
               conflict_pr_url: MR_URL, conflict_episode_start_seq: String(offered.gitlabEpisodeStartSeq) });
+            // It burns no attempt toward the episode's two-failure cutoff.
+            expect(h.ledger.getDirective(request.requestId), `${writer}/${change}`).toMatchObject({ state: 'settled', failReason: null });
+            expect(h.ledger.listPendingDirectives({ jobId: JOB, states: ['failed'] }), `${writer}/${change}`).toEqual([]);
           } else {
             expect(h.prompts, `${writer}/${change}`).toEqual([]);
             expect(sent(h), `${writer}/${change}`).toBeNull();
             expect(h.ledger.getDirective(request.requestId)?.admissionSeq, `${writer}/${change}`).toBeNull();
+          }
+          // The deterministic writer fails a refused request by name; the
+          // modeled one defers it for reconciliation.
+          if (change === 'clean-then-unsettled' && writer === 'deterministic') {
+            expect(h.ledger.getDirective(request.requestId)?.failReason, `${writer}/${change}`)
+              .toContain(`the newest decisive GitLab read of ${MR_URL} proves the MR has no conflict`);
           }
         } finally {
           release(); await h.ops.drain(); if (server !== null) await server.close();
@@ -570,15 +626,14 @@ describe('GitLab conflict evidence through the Silas seams', () => {
           expect(h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!.seq).toBeGreaterThan(previous.seq);
           expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
           h.ledger.clearDecision({ id: hold.id, by: 'silas', reason: 'fixture hold released' });
+          // An unsettled then failed newest read is not contrary proof: the
+          // continuation is admitted in the episode it was accepted for.
           await h.read({ detailed_merge_status: 'checking', has_conflicts: false });
-          const heldAgain = h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!;
-          progress.reconsider(); await progress.settled();
-          expect(h.ledger.latestJobEventByRequestId(JOB, 'silas.directive-dispatch-deferred', request.requestId)!.seq).toBeGreaterThan(heldAgain.seq);
-          expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
-          await h.read(); // uncertainty did not start a new episode
+          await h.read({}, 503);
           progress.reconsider(); await progress.settled();
           expect(h.prompts, writer).toHaveLength(1);
-          expect(sent(h)?.payload, writer).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`, conflict_pr_url: MR_URL });
+          expect(sent(h)?.payload, writer).toMatchObject({ blocker_fingerprint: `pr-conflict:${h.head}`, conflict_pr_url: MR_URL,
+            conflict_episode_start_seq: String(JSON.parse(request.payload).gitlab_conflict.episodeStartSeq) });
         } finally { await progress.dispose(); }
       } finally { release(); await h.ops.drain(); if (server !== null) await server.close(); }
     }
@@ -636,8 +691,11 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     await expect(h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'x',
       blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL })).rejects.toThrow(/already failed/);
     const server = await modeledServer(h);
-    try { expect((await server.post(ask(h.head, 'failure-cutoff'))).status).toBe(409); }
-    finally { await server.close(); }
+    try {
+      const refused = await server.post(ask(h.head, 'failure-cutoff'));
+      expect(refused).toMatchObject({ status: 409, body: { error: 'lane_fenced' } });
+      expect(refused.body['detail']).toContain('already failed 2 times');
+    } finally { await server.close(); }
     expect(h.ledger.getDirective('failure-cutoff')).toBeNull(); expect(h.prompts).toEqual([]); expect(sent(h)).toBeNull();
   });
 
@@ -650,13 +708,35 @@ describe('GitLab conflict evidence through the Silas seams', () => {
     await expect(h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'x', blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL })).rejects.toThrow(/verification/);
     expect((await h.digest()).conflictingPrs).toEqual([]);
     const verifyingServer = await modeledServer(h);
-    try { expect((await verifyingServer.post(ask(h.head, 'verifying'))).status).toBe(409); }
-    finally { await verifyingServer.close(); }
+    try {
+      expect((await verifyingServer.post(ask(h.head, 'verifying')))).toMatchObject({ status: 409,
+        body: { error: 'lane_fenced', detail: 'a verification run is in flight on this lane' } });
+    } finally { await verifyingServer.close(); }
     h.ledger.appendCustomEvent({ kind: 'verification.completed', jobId: JOB, payload: { run_id: 'v1', scope: 'full' } });
     h.ledger.recordDecision({ subject: `job:${JOB}`, decision: 'hold', covers: ['pr-conflict'], reason: 'fixture hold', by: 'silas', basisFingerprint: `pr-conflict:${h.head}` });
     await expect(h.ops.sendDirective({ jobId: JOB, ruleId: 'pr-conflict-rebase', directive: 'x', blockerFingerprint: `pr-conflict:${h.head}`, conflictPrUrl: MR_URL })).rejects.toThrow(/active decision/);
     const server = await modeledServer(h);
     try { expect((await server.post(ask(h.head, 'held'))).status).toBe(409); } finally { await server.close(); }
     expect(intents(h)).toEqual([]); expect(h.prompts).toEqual([]);
+  });
+
+  it('a GitHub-linked lane keeps the GitHub cursor and its tagged HTTP ask is admitted, whatever the link form', async () => {
+    for (const link of [GITHUB_URL, `${GITHUB_URL}/files`, GITHUB_URL.replace('https://', 'http://')]) {
+      const h = await fixture(false);
+      h.ledger.setJobPr(JOB, link);
+      h.ledger.appendCustomEvent({ kind: BRANCH_STATE_EVENT, jobId: JOB, payload: githubCursor(h.head) });
+      expect((await h.digest()).conflictingPrs, link).toMatchObject([{ prUrl: GITHUB_URL, headSha: h.head }]);
+      const server = await modeledServer(h);
+      try {
+        const requestId = `github-${link.length}`;
+        const result = await server.post({ ...ask(h.head, requestId), conflict_pr_url: undefined });
+        expect(result.status, link).toBe(202);
+        await vi.waitFor(() => expect(h.ledger.getDirective(requestId)?.state).toBe('settled'), { timeout: 10_000 });
+        expect(h.prompts, link).toHaveLength(1);
+        const payload = sent(h)?.payload as Record<string, unknown>;
+        expect(payload, link).toMatchObject({ rule_id: 'pr-conflict-rebase', blocker_fingerprint: `pr-conflict:${h.head}` });
+        expect(payload['conflict_pr_url'], link).toBeUndefined();
+      } finally { await server.close(); }
+    }
   });
 });

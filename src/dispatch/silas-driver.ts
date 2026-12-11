@@ -29,8 +29,9 @@ import type { AgentHandle, SpawnOptions } from '../runtime/types.js';
 import type { AgentSupervisionView } from '../supervision/supervisor.js';
 import type { GitHubPollTickResult } from './github-poll.js';
 import type { GitLabPollTickResult } from './gitlab-poll.js';
-import { BRANCH_STATE_EVENT, isRegisteredGitHubPrUrl } from './github-poll.js';
+import { BRANCH_STATE_EVENT } from './github-poll.js';
 import { currentGitLabConflict } from './gitlab-conflict.js';
+import { parseGitLabMrLink } from './review-path.js';
 import { pendingRecoveryRows } from '../provider-recovery/sensor.js';
 import { pendingPublicationAttempt } from './publication-evidence.js';
 
@@ -2051,9 +2052,10 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
     // change-gate that delivery.
     if (reviewPending && (job.deliverable === null || job.deliverable === 'pr') &&
         !rebriefPending && !liveDirectiveOwns && !verificationInFlight(input.ledger, job.id)) {
-      // A registered non-GitHub link never borrows the GitHub cursor. The
-      // legacy unlinked GitHub lane continues to use its existing cursor.
-      if (job.prUrl !== null && !isRegisteredGitHubPrUrl(job.prUrl)) {
+      // A lane registered to a GitLab MR link reads only GitLab evidence.
+      // Every other link (GitHub, suffixed or not) and the legacy unlinked
+      // lane keep the existing GitHub cursor.
+      if (job.prUrl !== null && parseGitLabMrLink(job.prUrl) !== null) {
         const row = currentGitLabConflict({ ledger: input.ledger, worktrees: input.worktrees, jobId: job.id, now: now() });
         if (row !== null) digest.conflictingPrs.push(row);
       } else {
@@ -2295,7 +2297,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       if (job === null ||
           (job.status !== 'working' && job.status !== 'delivered' && job.status !== 'in-review') ||
           (job.deliverable !== null && job.deliverable !== 'pr')) return false;
-      if (job.prUrl === null || isRegisteredGitHubPrUrl(job.prUrl)) return true;
+      if (job.prUrl === null || parseGitLabMrLink(job.prUrl) === null) return true;
       const current = currentGitLabConflict({ ledger: input.ledger, worktrees: input.worktrees, jobId: row.jobId, now: now() });
       return current !== null && current.headSha === row.headSha && current.firstSeenAt === row.firstSeenAt &&
         current.prUrl === row.prUrl && current.branch === row.branch && current.gitlabEpisodeStartSeq === row.gitlabEpisodeStartSeq;

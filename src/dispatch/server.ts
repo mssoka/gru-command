@@ -2204,7 +2204,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       if (storedRequest === null && ruleId === 'pr-conflict-rebase') {
         const proved = gitLabConflictIntent({ ledger: options.ledger, worktrees: ops.worktrees, jobId, fingerprint, conflictPrUrl });
         if (proved.refusal !== null) {
-          json(res, 409, { error: 'conflict_offer_stale', detail: proved.refusal });
+          // Each cause is named: a malformed ask is the caller's to fix; a
+          // live directive is the same refusal the ledger gives a GitHub ask.
+          const { kind, message } = proved.refusal;
+          if (kind === 'invalid_request') json(res, 400, { error: 'bad_request', detail: message });
+          else json(res, 409, { error: kind === 'lane_owned' ? 'ambiguous_repeat' : kind === 'fenced' ? 'lane_fenced' : 'conflict_offer_stale', detail: message });
           return true;
         }
         conflictBinding = proved.binding;

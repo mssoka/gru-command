@@ -116,20 +116,6 @@ export function parseGitHubPrUrl(url: string): { host: string; owner: string; re
   return { host: parsed.host, owner: match[1]!, repo: match[2]!, number: Number(match[3]) };
 }
 
-/** Provider classification for an already-registered link. Registration
- * permits display query/fragment suffixes; they do not change the PR's
- * provider. The poll's stricter parser and discovery behavior are unchanged. */
-export function isRegisteredGitHubPrUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url.trim());
-    parsed.search = '';
-    parsed.hash = '';
-    return parseGitHubPrUrl(parsed.toString()) !== null;
-  } catch {
-    return false;
-  }
-}
-
 /** One pull request as the poll consumes it (list or detail endpoint). */
 export interface GhPull {
   readonly number: number;

@@ -600,7 +600,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       ledger: deps.ledger, worktrees: deps.worktrees, jobId: input.jobId,
       fingerprint: input.blockerFingerprint, conflictPrUrl: input.conflictPrUrl,
     }) : { refusal: null, binding: null };
-    if (conflict.refusal !== null) throw new AutopilotAdmissionRefusedError(conflict.refusal);
+    if (conflict.refusal !== null) throw new AutopilotAdmissionRefusedError(conflict.refusal.message);
     const begun = deps.ledger.beginDirectiveIntent({
       jobId: input.jobId,
       directive: input.directive,

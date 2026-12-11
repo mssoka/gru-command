@@ -394,7 +394,8 @@ The integration routes `fyi` and never wakes the chief:
   `{"job_id":"<job>","directive":"merge the PR base into your task branch and resolve the conflicts in your own worktree: keep the base's established changes and the agreed feature, record the actual input SHAs, then verify and push normally — never rebase, reset or force-push, and never move a head under an active review freeze","blocker_fingerprint":"pr-conflict:<head_sha>","rule_id":"pr-conflict-rebase","request_id":"<stable-id>"}`.
   For a GitLab MR include `"conflict_pr_url":"<exact prUrl from the row>"`
   in that request; the service refuses a stale MR or head before creating an
-  intent. The rule id is historical (`pr-conflict-rebase`); the remediation is
+  intent. A `409 conflict_offer_stale` names what moved (re-read the digest,
+  do not retry the same ask); a `400` names what to fix in the ask. The rule id is historical (`pr-conflict-rebase`); the remediation is
   branch integration, never history rewriting. The exact fingerprint is
   what retires the proved MR/head episode when your rung lands; a new dirty
   head re-arms it. For GitLab, a positively clean same-head read followed by

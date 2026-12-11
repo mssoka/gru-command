@@ -36,6 +36,23 @@ export interface GitLabConflictRow extends ConflictingPrRow {
   readonly gitlabEpisodeStartSeq: number;
 }
 
+/** A request already accepted for a proved conflict, re-checked before its
+ * prompt. */
+export interface AcceptedGitLabConflict {
+  /** Its own live directive does not fence it. */
+  readonly requestId: string;
+  /** The head its `pr-conflict:<sha>` fingerprint names. */
+  readonly headSha: string;
+}
+
+/** The current row, or the specific fact that withholds it. The digest only
+ * needs the row; a writer names the fact in its refusal. */
+export type GitLabConflictAssessment =
+  | { readonly row: GitLabConflictRow; readonly withheld: null }
+  | { readonly row: null; readonly withheld: string };
+
+const PAGE_SIZE = 256;
+
 /** The newest GitLab read is authoritative, including a failure or an
  * unusable/mismatched success. Never search backwards for a current offer. */
 function newestRead(ledger: ConflictLedger, jobId: string): EventRecord | null {
@@ -44,81 +61,170 @@ function newestRead(ledger: ConflictLedger, jobId: string): EventRecord | null {
   return observed === null ? failed : failed === null || observed.seq > failed.seq ? observed : failed;
 }
 
+/** Every recorded GitLab observation of the job, newest first: the complete
+ * relevant history, not a newest-N tail. */
+function* observationsNewestFirst(ledger: ConflictLedger, jobId: string): Generator<EventRecord> {
+  let beforeSeq: number | undefined;
+  for (;;) {
+    const page = ledger.listJobEventsByKinds(jobId, [GITLAB_MR_OBSERVED_EVENT], {
+      limit: PAGE_SIZE, ...(beforeSeq === undefined ? {} : { beforeSeq }),
+    });
+    yield* page;
+    const last = page[page.length - 1];
+    if (page.length < PAGE_SIZE || last === undefined) return;
+    beforeSeq = last.seq;
+  }
+}
+
+/** Why a read is not about the lane's registered, open, same-project MR on
+ * its own branch, or null when it is. Provider text is never echoed. */
+function laneMismatch(
+  evidence: GitLabConflictEvidence,
+  link: { readonly host: string; readonly project: string; readonly iid: number },
+  branch: string,
+): string | null {
+  const host = normalizedHost(link.host);
+  const project = link.project.toLowerCase();
+  if (normalizedHost(evidence.requestHost) !== host || evidence.requestProject.toLowerCase() !== project || evidence.requestIid !== link.iid) {
+    return 'was a request for a different MR than the registered one';
+  }
+  if (normalizedHost(evidence.host) !== host || evidence.project.toLowerCase() !== project || evidence.iid !== link.iid || evidence.urlIid !== link.iid) {
+    return 'was answered for a different MR than the one requested';
+  }
+  if (evidence.state !== 'opened') {
+    return `shows the MR ${evidence.state === 'closed' || evidence.state === 'merged' || evidence.state === 'locked' ? evidence.state : 'not open'}`;
+  }
+  if (!isCommitId(evidence.headSha)) return 'carries no valid head SHA';
+  if (evidence.sourceBranch !== branch) return "names a source branch other than the lane's branch";
+  if (evidence.sourceProjectId === null || evidence.targetProjectId === null) return 'lacks the source or target project id';
+  if (evidence.sourceProjectId !== evidence.targetProjectId) return 'shows a fork MR (its source project is not its target project)';
+  return null;
+}
+
+function proofProblem(proof: GitLabConflictEvidence['conflictProof']): string | null {
+  if (proof === 'conflict') return null;
+  return proof === 'clean' ? 'proves the MR has no conflict' : 'does not prove a conflict (GitLab has not settled its merge status)';
+}
+
 /** The single evidence and lane-ownership predicate used by the digest and
  * both conflict writers. It performs local Git/ledger/registry reads only,
- * never a provider probe. The owned request exemption applies only to its
- * own live directive at a post-intent boundary. */
+ * never a provider probe.
+ *
+ * Without `accepted` (the digest and a fresh intent) the newest GitLab read
+ * must be a fresh proved conflict. With `accepted` (an accepted request's
+ * own pre-prompt re-check) only contrary proof withholds: GitLab rechecks an
+ * open MR after every push to its base, so a failed read or an otherwise
+ * matching same-head read whose merge status is not settled is skipped, and
+ * the newest decisive read must still be a conflict on the accepted head.
+ * That read is not aged out: age is not contrary proof. */
+export function assessGitLabConflict(input: {
+  readonly ledger: ConflictLedger;
+  readonly worktrees: WorktreeListPort | undefined;
+  readonly jobId: string;
+  readonly now: number;
+  readonly accepted?: AcceptedGitLabConflict;
+}): GitLabConflictAssessment {
+  const { ledger, jobId, accepted } = input;
+  const withheld = (reason: string): GitLabConflictAssessment => ({ row: null, withheld: reason });
+  const job = ledger.getJob(jobId);
+  if (job === null) return withheld(`job "${jobId}" not found`);
+  if (job.status !== 'working' && job.status !== 'delivered' && job.status !== 'in-review') {
+    return withheld(`job "${jobId}" is ${job.status}, not a live PR-owing lane`);
+  }
+  if (job.deliverable !== null && job.deliverable !== 'pr') return withheld(`job "${jobId}" delivers ${job.deliverable}, not a PR`);
+  if (job.prUrl === null) return withheld(`job "${jobId}" has no registered change link`);
+  if (ledger.listPendingRebriefs({ jobId }).length > 0) return withheld('a re-brief request is unresolved on this lane');
+  const live = ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES }).find((row) => row.requestId !== accepted?.requestId);
+  if (live !== undefined) return withheld(`live directive ${live.requestId} (${live.state}) owns this lane`);
+  if (ledger.hasOpenDirectiveRecoveryHold(jobId)) return withheld('an open directive-recovery hold owns this lane');
+  if (ledger.hasUnsettledVerificationRun(jobId)) return withheld('a verification run is in flight on this lane');
+  const link = parseGitLabMrLink(job.prUrl);
+  const canonical = canonicalGitLabMrUrl(job.prUrl);
+  if (link === null || link.kind !== 'supported' || canonical === null) {
+    return withheld(`job "${jobId}" is not registered to a supported GitLab MR link`);
+  }
+  const lanes = input.worktrees?.listWorktrees({ jobId }).filter((candidate) => candidate.kind === 'job' && candidate.status === 'active') ?? [];
+  if (lanes.length !== 1) return withheld(`job "${jobId}" has ${lanes.length} active implementing worktrees, not exactly one`);
+  const lane = lanes[0]!;
+  const branch = lane.branch;
+  if (branch === null || branch.trim() === '') return withheld("the lane's implementing worktree has no branch");
+  const mismatch = (evidence: GitLabConflictEvidence): string | null => laneMismatch(evidence, link, branch);
+
+  // Ledger reads decide first, so a lane without a current proved conflict
+  // spawns no git process.
+  let current: { readonly event: EventRecord; readonly evidence: GitLabConflictEvidence };
+  if (accepted === undefined) {
+    const newest = newestRead(ledger, jobId);
+    if (newest === null) return withheld(`no GitLab read of ${canonical} is recorded yet`);
+    if (newest.kind !== GITLAB_MR_OBSERVED_EVENT) return withheld(`the newest GitLab read of ${canonical} failed`);
+    const recordedAt = Date.parse(newest.ts);
+    if (!Number.isFinite(recordedAt) || input.now - recordedAt > GITLAB_EVIDENCE_MAX_AGE_MS) {
+      return withheld(`the newest GitLab read of ${canonical} is older than ${GITLAB_EVIDENCE_MAX_AGE_MS / 3_600_000} h`);
+    }
+    const evidence = readGitLabConflictEvidence(newest.payload);
+    if (evidence === null) return withheld(`the newest GitLab read of ${canonical} lacks the recorded request identity`);
+    const problem = mismatch(evidence) ?? proofProblem(evidence.conflictProof);
+    if (problem !== null) return withheld(`the newest GitLab read of ${canonical} ${problem}`);
+    current = { event: newest, evidence };
+  } else {
+    let decisive: { readonly event: EventRecord; readonly evidence: GitLabConflictEvidence | null } | null = null;
+    for (const event of observationsNewestFirst(ledger, jobId)) {
+      const evidence = readGitLabConflictEvidence(event.payload);
+      if (evidence !== null && evidence.conflictProof === 'unknown' && evidence.headSha === accepted.headSha && mismatch(evidence) === null) continue;
+      decisive = { event, evidence };
+      break;
+    }
+    if (decisive === null) return withheld(`no decisive GitLab read of ${canonical} is recorded`);
+    const { event, evidence } = decisive;
+    if (evidence === null) return withheld(`the newest decisive GitLab read of ${canonical} lacks the recorded request identity`);
+    const problem = mismatch(evidence) ??
+      (evidence.headSha !== accepted.headSha ? `shows head ${evidence.headSha.slice(0, 12)}, not the accepted head ${accepted.headSha.slice(0, 12)}` : null) ??
+      proofProblem(evidence.conflictProof);
+    if (problem !== null) return withheld(`the newest decisive GitLab read of ${canonical} ${problem}`);
+    current = { event, evidence };
+  }
+
+  if (originMismatch(link, repoRemote(lane.path)) !== null) {
+    return withheld(`the implementing worktree's origin is not ${normalizedHost(link.host)}/${link.project}`);
+  }
+  const checkout = spawnSync('git', ['-C', lane.path, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
+  if (checkout.error !== undefined || checkout.status !== 0 || checkout.stdout.trim() !== branch) {
+    return withheld("the implementing worktree is not checked out on the lane's branch");
+  }
+
+  // Anchor to the first proved conflict of this MR/head episode. Neither a
+  // refresh, an unknown/failure, a closed MR, nor an aged-out cursor starts
+  // a new episode; a positively clean read of this head or any matched read
+  // of another head ends it.
+  let first = current.event;
+  for (const event of observationsNewestFirst(ledger, jobId)) {
+    const evidence = readGitLabConflictEvidence(event.payload);
+    if (evidence === null || mismatch(evidence) !== null) continue;
+    if (evidence.headSha !== current.evidence.headSha || evidence.conflictProof === 'clean') break;
+    if (evidence.conflictProof === 'conflict') first = event;
+  }
+  if (ledger.hasJobEventWithPayloadValues(jobId, ['silas.directive-sent'], [
+    { key: 'blocker_fingerprint', value: `pr-conflict:${current.evidence.headSha}` },
+    { key: 'conflict_pr_url', value: canonical },
+    { key: 'conflict_episode_start_seq', value: String(first.seq) },
+  ], first.seq)) {
+    return withheld(`a conflict-integration directive was already sent for this conflict episode of ${canonical}`);
+  }
+  return {
+    row: {
+      jobId, repo: job.repo, branch, prNumber: link.iid, prUrl: canonical,
+      headSha: current.evidence.headSha, firstSeenAt: first.ts, gitlabEpisodeStartSeq: first.seq,
+    },
+    withheld: null,
+  };
+}
+
+/** The digest's view: the current row or nothing. */
 export function currentGitLabConflict(input: {
   readonly ledger: ConflictLedger;
   readonly worktrees: WorktreeListPort | undefined;
   readonly jobId: string;
   readonly now: number;
-  readonly ownedRequestId?: string;
 }): GitLabConflictRow | null {
-  const { ledger, jobId } = input;
-  const job = ledger.getJob(jobId);
-  if (job === null || job.prUrl === null ||
-      (job.status !== 'working' && job.status !== 'delivered' && job.status !== 'in-review') ||
-      (job.deliverable !== null && job.deliverable !== 'pr') ||
-      ledger.listPendingRebriefs({ jobId }).length > 0 ||
-      ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES }).some((row) => row.requestId !== input.ownedRequestId) ||
-      ledger.hasOpenDirectiveRecoveryHold(jobId) || ledger.hasUnsettledVerificationRun(jobId)) return null;
-  const link = parseGitLabMrLink(job.prUrl);
-  const canonical = canonicalGitLabMrUrl(job.prUrl);
-  if (link === null || link.kind !== 'supported' || canonical === null) return null;
-  const lanes = input.worktrees?.listWorktrees({ jobId }).filter((candidate) => candidate.kind === 'job' && candidate.status === 'active') ?? [];
-  if (lanes.length !== 1) return null;
-  const lane = lanes[0]!;
-  if (lane.branch === null || lane.branch.trim() === '' || originMismatch(link, repoRemote(lane.path)) !== null) return null;
-  const branch = spawnSync('git', ['-C', lane.path, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8', timeout: 10_000 });
-  if (branch.error !== undefined || branch.status !== 0 || branch.stdout.trim() !== lane.branch) return null;
-
-  const matchesLane = (evidence: GitLabConflictEvidence): boolean =>
-    normalizedHost(evidence.requestHost) === normalizedHost(link.host) &&
-    evidence.requestProject.toLowerCase() === link.project.toLowerCase() && evidence.requestIid === link.iid &&
-    normalizedHost(evidence.host) === normalizedHost(link.host) &&
-    evidence.project.toLowerCase() === link.project.toLowerCase() && evidence.iid === link.iid && evidence.urlIid === link.iid &&
-    evidence.state === 'opened' && isCommitId(evidence.headSha) && evidence.sourceBranch === lane.branch &&
-    evidence.sourceProjectId !== null && evidence.targetProjectId !== null && evidence.sourceProjectId === evidence.targetProjectId;
-
-  const newest = newestRead(ledger, jobId);
-  if (newest === null || newest.kind !== GITLAB_MR_OBSERVED_EVENT) return null;
-  const recordedAt = Date.parse(newest.ts);
-  if (!Number.isFinite(recordedAt) || input.now - recordedAt > GITLAB_EVIDENCE_MAX_AGE_MS) return null;
-  const current = readGitLabConflictEvidence(newest.payload);
-  if (current === null || !matchesLane(current) || current.conflictProof !== 'conflict') return null;
-
-  // Anchor to the first proved conflict of this MR/head episode. Neither a
-  // refresh, an unknown/failure, a closed MR, nor an aged-out cursor starts
-  // a new episode. Read the complete relevant history, not a newest-N tail.
-  let first = newest;
-  let beforeSeq: number | undefined;
-  const pageSize = 256;
-  history: for (;;) {
-    const page = ledger.listJobEventsByKinds(jobId, [GITLAB_MR_OBSERVED_EVENT], {
-      limit: pageSize, ...(beforeSeq === undefined ? {} : { beforeSeq }),
-    });
-    for (const event of page) {
-      const evidence = readGitLabConflictEvidence(event.payload);
-      if (evidence === null || !matchesLane(evidence)) continue;
-      if (evidence.headSha === current.headSha) {
-        if (evidence.conflictProof === 'clean') break history;
-        if (evidence.conflictProof === 'conflict') first = event;
-      } else if (evidence.conflictProof === 'conflict') {
-        break history;
-      }
-    }
-    const last = page[page.length - 1];
-    if (page.length < pageSize || last === undefined) break;
-    beforeSeq = last.seq;
-  }
-  if (ledger.hasJobEventWithPayloadValues(jobId, ['silas.directive-sent'], [
-    { key: 'blocker_fingerprint', value: `pr-conflict:${current.headSha}` },
-    { key: 'conflict_pr_url', value: canonical },
-    { key: 'conflict_episode_start_seq', value: String(first.seq) },
-  ], first.seq)) return null;
-  return {
-    jobId, repo: job.repo, branch: lane.branch, prNumber: link.iid, prUrl: canonical,
-    headSha: current.headSha, firstSeenAt: first.ts, gitlabEpisodeStartSeq: first.seq,
-  };
+  return assessGitLabConflict(input).row;
 }
