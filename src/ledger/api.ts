@@ -6881,6 +6881,48 @@ export class LedgerApi {
     return row === undefined ? null : Number(row.seq);
   }
 
+  /** The later session that outlived a slot wait (#610): the first jobless
+   * top-level session of the waiter's role, registered after the waiter,
+   * that completed a turn without an error after the wait opened — while
+   * the waiter's own session is disposed. A declared slot is the only
+   * producer of its role's jobless top-level sessions (silas-ops for
+   * `silas`), so the role names the slot. A completed turn is an
+   * `agent.state` change streaming → idle whose next state change is not to
+   * `error` (a turn ending in an in-band provider error goes idle, then
+   * error). Event sequence order throughout, never wall-clock time. Null
+   * when no session has, and whenever something it needs is unknown: not a
+   * slot wait, no agent row for the waiter, a waiter not disposed, or no
+   * establishment or spawn event to order by. */
+  providerWaitOutlivedBy(wait: Pick<ProviderWaitRecord, 'id' | 'agentId' | 'slotId'>): string | null {
+    if (wait.slotId === null || wait.agentId === null) return null;
+    const waiter = this.getAgent(wait.agentId);
+    if (waiter === null || waiter.state !== 'disposed' || waiter.jobId !== null) return null;
+    const opened = this.providerWaitEstablishedSeq(wait.id);
+    const spawned = this.db
+      .prepare("SELECT MIN(seq) AS seq FROM events WHERE kind = 'agent.spawned' AND agent_id = ?")
+      .get(wait.agentId) as Row;
+    if (opened === null || spawned['seq'] === null) return null;
+    const row = this.db
+      .prepare(
+        `SELECT a.id AS id FROM agents a
+         JOIN events s ON s.agent_id = a.id AND s.kind = 'agent.spawned'
+         WHERE a.role = ? AND a.job_id IS NULL AND a.parent_agent_id IS NULL AND a.id <> ? AND s.seq > ?
+           AND EXISTS (
+             SELECT 1 FROM events t
+             WHERE t.agent_id = a.id AND t.kind = 'agent.state' AND t.seq > ?
+               AND json_extract(t.payload, '$.from') = 'streaming' AND json_extract(t.payload, '$.to') = 'idle'
+               AND COALESCE((
+                 SELECT json_extract(n.payload, '$.to') FROM events n
+                 WHERE n.agent_id = a.id AND n.kind = 'agent.state' AND n.seq > t.seq
+                 ORDER BY n.seq LIMIT 1
+               ), '') <> 'error'
+           )
+         ORDER BY s.seq LIMIT 1`,
+      )
+      .get(waiter.role, wait.agentId, Number(spawned['seq']), opened) as Row | undefined;
+    return row === undefined ? null : String(row['id']);
+  }
+
   /** The most recently INSERTED notification of an exact kind — insertion
    * order, never wall-clock ts, so a clock step back cannot reorder it. */
   latestNotificationByKind(kind: string): NotificationRecord | null {
@@ -9057,6 +9099,47 @@ export class LedgerApi {
           target_sha: job.targetSha,
           obligation_id: obligation.id,
         },
+      });
+      const done = this.setJobStatus(job.id, 'done');
+      return { job: done, obligation: settled };
+    });
+  }
+
+  /** Retire a delivered report whose work is over by a rule its own module
+   * proves (issue #612: a Nefario lens job whose review round ended, its
+   * result already on the review's verdict events). ONE transaction: a report
+   * debt still open settles as superseded with the reason, `event` records
+   * the rule and its evidence (through the custom-event guards), and the job
+   * moves delivered → done, so its lane is the ordinary lane release's.
+   * Fails loud when the job is not a delivered report-type job, and `done`
+   * refuses live directive control here as everywhere. */
+  retireDeliveredReport(input: {
+    readonly jobId: string;
+    readonly reason: string;
+    readonly event: { readonly kind: string; readonly lens?: string | null; readonly payload: Readonly<Record<string, unknown>> };
+  }): { readonly job: JobSummary; readonly obligation: ObligationRecord | null } {
+    const reason = input.reason.trim();
+    if (reason === '') throw new Error('retireDeliveredReport requires a non-empty reason');
+    return this.transaction(() => {
+      const job = this.getJob(input.jobId);
+      if (job === null) throw new RecordNotFound(`job "${input.jobId}" not found`);
+      if (job.status !== 'delivered') {
+        throw new Error(`job "${input.jobId}" is ${job.status} — only a DELIVERED report is retired`);
+      }
+      if (job.deliverable === null || !isReportDeliverable(job.deliverable)) {
+        throw new Error(
+          `job "${input.jobId}" has deliverable "${String(job.deliverable)}" — only ${REPORT_DELIVERABLES.join('/')} jobs are retired this way`,
+        );
+      }
+      const debt = this.findReportObligation(job.id);
+      const settled = debt !== null && (debt.state === 'open' || debt.state === 'waiting' || debt.state === 'suspended')
+        ? this.settleObligation({ obligationId: debt.id, settlement: { kind: 'superseded', byObligationId: null, reason } })
+        : null;
+      this.appendCustomEvent({
+        kind: input.event.kind,
+        jobId: job.id,
+        lens: input.event.lens ?? null,
+        payload: { ...input.event.payload, reason, obligation_id: settled?.id ?? null },
       });
       const done = this.setJobStatus(job.id, 'done');
       return { job: done, obligation: settled };

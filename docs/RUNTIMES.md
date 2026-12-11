@@ -222,6 +222,35 @@ unchanged (SPEC ruling 12). Resume by `resumeFile` reads the session id
 back out of the transcript's frames, is confined to the store, locks
 before reading, and rejects a file already hosted by this process.
 
+**The claude.ai usage read** (#610). The wait's check is one read-only
+`GET /api/oauth/usage` with the native login's own token, no generation.
+It accepts two body shapes and checks each field it reads:
+
+- the traced shape (2026-09-28): windows under `windows`, `utilization` a
+  fraction, `resetsAtUtc`, optional `scopedLimits`;
+- the shape the endpoint serves today (read 2026-12-10 and 2026-12-11):
+  `five_hour` and `seven_day` at the root (`five_hour` is null while no
+  session window applies), `utilization` a percentage, `resets_at`, an
+  optional `locked_reason`, and a `limits` list whose entries name their
+  `scope`. The other root keys (null per-model buckets, `extra_usage`,
+  `meter`, `spend`, `seven_day_breakdown`, `weekly_scoped_shares`, ...)
+  are not read; a per-model bucket counts only once it holds a window.
+
+A window or listed limit at its cap, or locked, holds the wait while it
+may cover the lane's model: an all-model window or unscoped limit always
+does, and a per-model bucket or model-scoped limit does unless its model
+family (opus/sonnet/haiku/fable) clearly differs from the lane's. A body
+of neither shape fails closed (`owner-controlled (unsupported-contract)
+— hold preserved`). The failed check and the body's key paths with their
+JSON types, never a value, go on that `provider.probe-result` event
+(`diagnostic: {mismatch, body_shape}`) and in a warn log line, so a
+changed contract can be read without a credentialed request. A Silas slot
+wait does not depend on the read. Once its stopped session is disposed
+and a later session of the slot completes a turn without an error after
+the wait opened, the wait settles as `superseded` (`why: outlived`,
+`outlived_by: <agent>`). That frees and resolves the slot's stop alert,
+and nothing is resumed or replayed.
+
 **Emergency console** for a claude-hosted session: stop the service, then
 `claude --resume <session-uuid>` (newer CLIs find the id from any directory;
 pre-v2.1.223 CLIs only search the current project directory — run it from
