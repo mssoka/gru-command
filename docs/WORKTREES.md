@@ -1826,7 +1826,10 @@ different disks:
 
 A job lane's note is the job's; a writer child's note goes on the child's
 record (`child.note`), never over its parent job's. The board's disk pair
-lists each waiting lane with its note. GC runs the reclaim at once, in any
+lists each waiting lane with its note, and a lane the floor has not judged yet
+too, saying what it waits for (#625): its free-space read ("waiting: GC is
+reading the free space against the 10 GB floor ([worktrees] min_free_disk_gb)")
+or the lane admitted before it, being created. GC runs the reclaim at once, in any
 mode (in `"proposed"` mode it posts the card at once), without waiting for a
 usage walk. Once every watched disk is at or above the floor (read every 15
 seconds, and after each reclaim step), the first lane in the queue is created
@@ -1837,8 +1840,22 @@ fill the disk at once. A lane that arrives with nobody queued and the floor
 met goes straight through. Binning, parking or blocking a job ends its lane's
 wait, and so does cancelling a writer child or stopping the service. Review
 lanes never wait: they help work finish. A free space that cannot be read
-cannot be judged: the lane is created, with an error log. A floor at or above a
-watched disk's total size could never be met: GC treats it as off (no lane
+cannot be judged: the lane is created, with an error log. A pass of
+free-space reads (each watched folder's disk, then its free space) gets 10
+seconds in all (#625): a read still out then counts as one that cannot be
+read, and the reads the pass has not made yet are not asked and count the
+same. A jammed I/O thread pool answers no read: a pass ends after 10 seconds
+and lets every lane waiting then through, so no lane waits longer than about
+10 seconds on reads. The folders are read in order, the `[worktrees]` root
+first and then `data_dir`. When only `data_dir`'s disk hangs (a hung mount)
+and the root's answers at or above the floor, every pass costs 10 seconds
+and the lanes go one per pass. When the root's disk hangs, `data_dir` is
+never asked, nothing in the pass is readable, and every waiting lane goes
+through at once, even if `data_dir` is below the floor. The rule holds below the floor too: a pass that cannot read the
+disk that is below the floor lets lanes already queued there through (every
+waiting lane when it can read no disk at all), since the floor cannot be
+judged then. It takes a disk below the floor and a jammed pool or hung mount
+at once. A floor at or above a watched disk's total size could never be met: GC treats it as off (no lane
 waits for it, and nothing is freed for it), logs an error and posts one
 action-required row for Gru (kind `disk.floor-impossible`, producer-resolved).
 That row closes itself once a restart finds the floor fits.
@@ -1863,7 +1880,8 @@ the first walk), `volumes [{ names, path, freeBytes, totalBytes, notGcBytes,
 belowFloor }]` (each watched disk), `unreadable` (a watched folder whose disk
 could not be read), `budgetBytes`, `floorBytes`, `floorOff` (why a configured
 floor is treated as off, or null), `reclaimMode`, `overBudget`, `belowFloor`,
-`floorQueue` and the usage `note` (shared bytes, APFS clones). Authenticated
+`floorQueue` (each waiting lane: `id`, `jobId`, `label`, `queuedAt`, `reason`,
+and `queued`, false while the floor has not judged it yet) and the usage `note` (shared bytes, APFS clones). Authenticated
 like every product surface.
 
 `POST /api/dispatch/release` — `{ job_id | round_id | worktree_id,
