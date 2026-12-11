@@ -123,11 +123,12 @@ describe('prune-stale-dist', () => {
     // A job's own verify scopes (dist/verify/job-scopes.js, #665).
     // The pool-freeze watchdog and self-restart (dist/supervision/pool-freeze.js).
     // Asynchronous review requests (dist/dispatch/review-request.js, #678).
+    // Job tokens (dist/job-token.js, #678).
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5329);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5330);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('6be7d89c98fec626b9bd22109298f04124b28d7746d5437bd36e8738bf02f842');
+      .toBe('30d735428a96c2638bd0c4769a5ba522e75cbc7d863b9dec5e6a5c6e99f67dfa');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));

@@ -311,7 +311,7 @@ describe('host property executor (positive sandbox controls on macOS; other host
     } finally { await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve())); }
   });
   it('denies detached descendants rather than trusting attacker-supplied PID disclosures', async () => {
-    const r = await run(`import {spawn} from 'node:child_process';try{const p=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});p.on('error',e=>console.log(e.code));}catch(e){console.log(e.code)}`); if (r === null) return;
+    const r = await run(`import {spawn} from 'node:child_process';try{const p=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{detached:true,stdio:'ignore'});p.on('error',e=>console.log(e.code));}catch(e){console.log(e.code)}`); if (r === null) return;
     expect(r.receipt.outcome.receipt.stdout).toMatch(/EPERM|EACCES/); expect(r.cleanup.proven).toBe(true);
   });
   it('bounds output capture and never turns truncated output into PASS', async () => {

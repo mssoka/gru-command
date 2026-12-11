@@ -308,6 +308,10 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(minionLower).not.toContain('owner holds all merges');
     expect(flat).toContain('read-only brief that names the exact immutable head');
     expect(flat).toContain('never echo or copy');
+    // #678: review calls carry the lane's own job token, never the instance token.
+    expect(flat).toContain('`Authorization: Bearer $GRU_JOB_TOKEN`');
+    expect(flat).toContain('never read the `[auth]` token from the service\'s instance config');
+    expect(flat).not.toContain('Authenticate local service calls with the `[auth]` token');
     // Owner clarification j-761: never a fixed skill-name dependency —
     // not just the retired `bmad-build` literal.
     expect(staged.minion).not.toMatch(/bmad-[a-z][a-z-]*/u);

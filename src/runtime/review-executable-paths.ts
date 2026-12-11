@@ -2530,6 +2530,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/intake/slicing.js",
   "dist/intake/sources.js",
   "dist/intake/types.js",
+  "dist/job-token.js",
   "dist/ledger/api.js",
   "dist/ledger/closeouts.js",
   "dist/ledger/mailbox.js",

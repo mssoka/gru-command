@@ -728,7 +728,13 @@ function releaseRefusal(
 export function releaseBlindCoverage(
   ledger: LedgerApi,
   jobId: string,
-  input: { readonly reason: unknown; readonly by: unknown },
+  input: {
+    readonly reason: unknown;
+    readonly by: unknown;
+    /** #678: the job whose lane made the call with its job token; absent for
+     * the instance token (Gru, Silas, the owner). Recorded on the event. */
+    readonly jobTokenOf?: string;
+  },
 ): BlindCoverageReleaseOutcome {
   const shape = `Send {"reason":"<why this report cannot serve as a completed review, 1-${String(BLIND_RELEASE_REASON_MAX)} characters>","by":"${BLIND_RELEASE_ACTOR}"}.`;
   const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
@@ -791,7 +797,11 @@ export function releaseBlindCoverage(
   const event = ledger.appendCustomEvent({
     kind: BLIND_RELEASED_EVENT,
     jobId,
-    payload: { reason, by: BLIND_RELEASE_ACTOR, target_sha: admitted.target_sha, package_sha256: admitted.package?.packageSha256 ?? null },
+    payload: {
+      reason, by: BLIND_RELEASE_ACTOR, target_sha: admitted.target_sha, package_sha256: admitted.package?.packageSha256 ?? null,
+      // #678: a lane's release names its job, so the audit tells it from Gru's.
+      ...(input.jobTokenOf !== undefined ? { job_token_of: input.jobTokenOf } : {}),
+    },
   });
   return { idempotent: false, event, coverage: blindCoverageOf(ledger, jobId) };
 }
