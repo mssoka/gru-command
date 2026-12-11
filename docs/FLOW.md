@@ -1093,7 +1093,10 @@ the judgment; the dispatch surface is the mechanical hand.
   directive, verification repair or re-brief that ended `failed` wait for
   news from the job or an hour, the disk budget's rule (thrown and deferred
   calls are held in memory, so a restart tries them once more).
-  `pr-conflict-rebase` keeps its own cutoff of two failed requests per head.
+  `pr-conflict-rebase` keeps its own cutoff of two failed requests per head;
+  for a GitLab MR the cutoff is per MR and conflict episode (a request
+  failed for another MR, an earlier episode, or with no recorded GitLab
+  binding does not count toward it).
   One pass makes at most three enforced releases (the disk budget's
   `MAX_RELEASES_PER_PASS`), because each asks origin on the event loop.
 - **The GitHub signal poll (POLL-ONLY; owner ruling 2026-09-23)** rides
@@ -1137,8 +1140,29 @@ the judgment; the dispatch surface is the mechanical hand.
   (when the hop is legal) → `merged` plus one `gitlab.mr-merged` event,
   a binned lane gets only its one no-effect receipt, an illegal hop is
   recorded as a loud refusal and never coerced — and posts no
-  notification. Nothing else is mapped: a conflicted merge request or a
-  red pipeline changes no lane and wakes nobody. The token never leaves
+  notification. Nothing else is mapped onto the lane: a red pipeline
+  changes no lane and wakes nobody, and a conflicted merge request changes
+  no lane and wakes nobody either, but it can give Silas a
+  `conflictingPrs` row. That row needs the newest read of the lane's
+  registered MR to be a fresh proved conflict (`detailed_merge_status:
+  conflict` with `has_conflicts: true`). A clean merge is git mergeability
+  only: `has_conflicts: false` with `detailed_merge_status: mergeable`, or
+  with `merge_status: can_be_merged` while GitLab reports neither a conflict
+  nor an unfinished check, so approval, CI and discussion rules
+  (`not_approved`, `ci_must_pass`, ...) do not hide it; anything else
+  proves nothing. The MR must be open and same-project, with a source
+  branch that is the lane's checked-out branch and an origin that matches.
+  The row is anchored to the first proved conflict of that MR/head episode
+  (a clean read of the head, or any matched read of another head, ends
+  the episode) and is retired by a directive sent for that MR and episode.
+  The `pr-conflict-rebase` rule can then arm an autopilot directive, and
+  `POST /api/silas/directive` takes the same ask with `conflict_pr_url`;
+  both re-prove the MR, episode and head before the intent. Before the
+  prompt only contrary proof refuses (a clean read, another head, a closed
+  MR, another MR): GitLab rechecks an open MR after every push to its base,
+  so a failed newest read, or one that proves neither a conflict nor a
+  clean merge, neither refuses the request nor spends an attempt. Only a lane registered to a GitLab MR link takes this
+  path; every other link keeps the GitHub cursor. The token never leaves
   the lane's own origin host: only a link that `isGitLabMrHost` accepts
   AND names the lane's origin remote is read (a lane with no resolvable
   origin, a link naming another project or host, and a link on an

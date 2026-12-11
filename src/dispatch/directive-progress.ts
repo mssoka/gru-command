@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import type { LedgerApi } from '../ledger/api.js';
-import { DIRECTIVE_RECOVERY_CARD_PREFIX, LIVE_DIRECTIVE_STATES, directiveRecoveryCardIdentity, directiveRecoveryIdentityLine, isDirectiveTerminal } from '../ledger/directives.js';
+import { DIRECTIVE_RECOVERY_CARD_PREFIX, LIVE_DIRECTIVE_STATES, directiveRecoveryCardIdentity, directiveRecoveryIdentityLine, isDirectiveTerminal, readGitLabConflictBinding } from '../ledger/directives.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { DirectiveCheckpointError, classifyDeadDirectiveTurn, describeDeadTurn, directiveProducerLockBlocker, directiveSessionLockBlocker, inspectDirectiveAdmission, inspectDirectiveCheckpoint, inspectDirectiveProducers, readDirectiveBinding, readDirectiveCompletion, readDirectiveSessionHeader, type DirectiveCheckpoint, type DirectiveProducer, type DirectiveTurnIdentity } from '../runtime/directive-checkpoint.js';
 import type { AgentHandle, NativeAgentTool } from '../runtime/types.js';
@@ -15,6 +15,7 @@ import type { WorktreeLane, WorktreePort } from './worktree-port.js';
 import type { LessonsReferencePort } from '../lessons/types.js';
 import { resolveGitCommit } from './perkins-review/artifacts.js';
 import { surfaceRecoveryOwnerTransfer } from './recovery-owner.js';
+import { gitLabConflictIntent } from './silas-autopilot.js';
 
 export interface DirectiveProgressDeps {
   readonly ledger: LedgerApi;
@@ -349,7 +350,23 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
   let dispatchStartSeq: number | undefined;
   let preparedProducer: DirectiveProducer | undefined;
   let originalLane: Pick<WorktreeLane, 'id' | 'path' | 'branch'> | undefined;
+  const acceptedPayload = JSON.parse(row.payload) as { blocker_fingerprint?: unknown; gitlab_conflict?: unknown };
+  const acceptedConflict = readGitLabConflictBinding(acceptedPayload.gitlab_conflict);
+  const checkConflictBeforePrompt = (): void => {
+    if (admitted || row.sourceContext?.ruleId !== 'pr-conflict-rebase') return;
+    if (acceptedPayload.gitlab_conflict !== undefined && acceptedConflict === null) {
+      throw new DirectivePromptRefusedError('the accepted GitLab conflict identity is malformed');
+    }
+    // Only contrary proof refuses here: a failed newest GitLab read, or one
+    // that proves neither a conflict nor a clean merge, is not one, so it
+    // never fails the request or spends an attempt.
+    const result = gitLabConflictIntent({ ledger: deps.ledger, worktrees: deps.worktrees, jobId: row.jobId,
+      fingerprint: typeof acceptedPayload.blocker_fingerprint === 'string' ? acceptedPayload.blocker_fingerprint : undefined,
+      conflictPrUrl: acceptedConflict?.prUrl, accepted: { requestId, binding: acceptedConflict } });
+    if (result.refusal !== null) throw new DirectivePromptRefusedError(result.refusal.message);
+  };
   const checkFreshAdmission = (handle?: AgentHandle): void => {
+    checkConflictBeforePrompt();
     const lanes = deps.worktrees.listWorktrees({ jobId: identity.jobId }).filter((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
     if (originalLane === undefined || originalLane.branch === null || lanes.length !== 1 || lanes[0]?.id !== originalLane.id ||
         lanes[0].path !== originalLane.path || lanes[0].branch !== originalLane.branch) {
@@ -395,6 +412,7 @@ export async function executeAcceptedDirective(deps: DirectiveProgressDeps, requ
         block: `Approved contract revision ${identity.workRevision} at request acceptance:\n${row.contractSnapshot}`,
         freshNote: `Service-bound contract revision ${identity.workRevision}.`,
       } }),
+      beforeWriterSideEffect: () => { deps.beforeWriterSideEffect?.(); checkConflictBeforePrompt(); },
       beforeTurnSideEffect: checkFreshAdmission,
       onCleanup: (handle) => {
         if (handle === preparedHandle) preparedCleanupAttempted = true;

@@ -149,6 +149,9 @@ import {
   isDirectiveState,
   isDirectiveTerminal,
   LIVE_DIRECTIVE_STATES,
+  liveDirectiveConflictMessage,
+  readGitLabConflictBinding,
+  type GitLabConflictBinding,
   type DirectiveRecoveryHold,
   type DirectiveRequestRecord,
   type DirectiveState,
@@ -2252,21 +2255,22 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
-  /** Job events restricted to an explicit kind set (newest first). Digest
-   * and reconcile read paths use it so unrelated job traffic cannot push
-   * the observed kind out of a fixed newest-N window. */
+  /** Job events restricted to an explicit kind set (newest first). The
+   * exclusive sequence cursor permits complete walks without an arbitrary
+   * newest-N history cutoff. */
   listJobEventsByKinds(
     jobId: string,
     kinds: readonly string[],
-    opts: { limit?: number } = {},
+    opts: { limit?: number; beforeSeq?: number } = {},
   ): readonly EventRecord[] {
     if (kinds.length === 0) throw new Error('listJobEventsByKinds requires at least one kind');
     const limit = opts.limit ?? 200;
     const placeholders = kinds.map(() => '?').join(', ');
+    const before = opts.beforeSeq === undefined ? '' : ' AND seq < ?';
     return (
       this.db
-        .prepare(`SELECT * FROM events WHERE job_id = ? AND kind IN (${placeholders}) ORDER BY seq DESC LIMIT ?`)
-        .all(jobId, ...(kinds as string[]), limit) as Row[]
+        .prepare(`SELECT * FROM events WHERE job_id = ? AND kind IN (${placeholders})${before} ORDER BY seq DESC LIMIT ?`)
+        .all(jobId, ...(kinds as string[]), ...(opts.beforeSeq === undefined ? [] : [opts.beforeSeq]), limit) as Row[]
     ).map((row) => this.eventFromRow(row));
   }
 
@@ -10040,6 +10044,8 @@ export class LedgerApi {
     requestId?: string;
     kind?: 'directive' | 'rebrief';
     sourceContext?: { readonly ruleId?: string; readonly sourceRoundId?: string; readonly source?: string };
+    /** Immutable MR/episode identity proved by the GitLab conflict writer. */
+    gitlabConflict?: GitLabConflictBinding;
     /** Explicit completion intent; omitted = ordinary directive. */
     handoff?: CompletionHandoffIntent;
     /** The owner accepts this fresh request (by "owner", confirm_intent):
@@ -10067,7 +10073,11 @@ export class LedgerApi {
           // Autopilot provenance (issue #243 M3): replayed onto the receipts.
           ...(context.source === undefined ? {} : { source: context.source }) };
     const sourceContext = normalizeSourceContext(input.sourceContext);
+    if (input.gitlabConflict !== undefined && (readGitLabConflictBinding(input.gitlabConflict) === null || sourceContext?.ruleId !== 'pr-conflict-rebase')) {
+      throw new Error('GitLab conflict identity requires a valid episode and the tagged conflict directive');
+    }
     const payload = JSON.stringify({ directive: input.directive, blocker_fingerprint: input.blockerFingerprint ?? null,
+      ...(input.gitlabConflict === undefined ? {} : { gitlab_conflict: input.gitlabConflict }),
       ...(input.kind === 'rebrief' ? { request_kind: 'rebrief', rule_id: sourceContext?.ruleId ?? null, source_round_id: sourceContext?.sourceRoundId ?? null, ...(sourceContext?.source === undefined ? {} : { source: sourceContext.source }) } : {}) });
     const payloadHash = createHash('sha256').update(payload).digest('hex');
     return this.transaction(() => {
@@ -10118,11 +10128,7 @@ export class LedgerApi {
         limit: 1,
       })[0];
       if (live !== undefined) {
-        throw new AmbiguousDirectiveError(
-          `a directive for job "${input.jobId}" is already live (request ${live.requestId}, state ${live.state}) — ` +
-            'retry with that SAME request_id, wait for it to settle, or reconcile it first; ' +
-            'a different request id never starts a second concurrent turn on the lane',
-        );
+        throw new AmbiguousDirectiveError(liveDirectiveConflictMessage(input.jobId, live));
       }
       // One writer per lane (owner rule 5): an unresolved re-brief request
       // owns the lane until it genuinely settles.
@@ -10427,12 +10433,15 @@ export class LedgerApi {
         if (!isDeepStrictEqual(row.nativeBinding, binding)) throw new DirectiveCheckpointError('actual native admission cannot be rebound');
         return row;
       }
+      const acceptedPayload = JSON.parse(row.payload) as { blocker_fingerprint?: unknown; gitlab_conflict?: unknown };
+      const conflict = readGitLabConflictBinding(acceptedPayload.gitlab_conflict);
       const sent = this.appendEvent({ kind: 'silas.directive-sent', jobId: row.jobId,
         payload: { request_id: row.requestId, minion_id: binding.agentId, native_binding: binding,
           ...(row.sourceContext?.ruleId === undefined ? {} : { rule_id: row.sourceContext.ruleId }),
           ...(row.sourceContext?.sourceRoundId === undefined ? {} : { source_round_id: row.sourceContext.sourceRoundId }),
           ...(row.sourceContext?.source === undefined ? {} : { source: row.sourceContext.source }),
-          blocker_fingerprint: (JSON.parse(row.payload) as { blocker_fingerprint?: unknown }).blocker_fingerprint ?? null } });
+          blocker_fingerprint: acceptedPayload.blocker_fingerprint ?? null,
+          ...(conflict === null ? {} : { conflict_pr_url: conflict.prUrl, conflict_episode_start_seq: String(conflict.episodeStartSeq) }) } });
       this.db.prepare('UPDATE pending_directives SET native_binding = ? WHERE request_id = ?').run(JSON.stringify(binding), row.requestId);
       const admitted = this.recordDirectiveAdmission({ requestId: row.requestId, minionId: binding.agentId, eventSeq: sent.seq });
       // Fresh accepted successor admission is a real handoff, not retirement.

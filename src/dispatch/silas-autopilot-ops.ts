@@ -41,6 +41,7 @@ import {
   deliveredPrRegisterHold,
   deliveredRevisionFence,
   fencesHold,
+  gitLabConflictIntent,
   HOST_WIDE_LOOKUP_FAILURES,
   latestCiObservation,
   reviewEligible,
@@ -624,6 +625,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     readonly ruleId: SilasAutopilotRuleId;
     readonly blockerFingerprint?: string;
     readonly sourceRoundId?: string;
+    readonly conflictPrUrl?: string;
     readonly hold?: DecisionHoldTriple;
   }): Promise<void> => {
     // Owner rules 3/5 writer admission (issue #243 H1), checked in the SAME
@@ -639,11 +641,17 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     requireNoUnsettledVerification(input.jobId, 'directive');
     requireHoldUncovered(input.jobId, input.hold, 'directive');
     requireNoRecoveryHold(input.jobId, 'directive');
+    const conflict = input.ruleId === 'pr-conflict-rebase' ? gitLabConflictIntent({
+      ledger: deps.ledger, worktrees: deps.worktrees, jobId: input.jobId,
+      fingerprint: input.blockerFingerprint, conflictPrUrl: input.conflictPrUrl,
+    }) : { refusal: null, binding: null };
+    if (conflict.refusal !== null) throw new AutopilotAdmissionRefusedError(conflict.refusal.message);
     const begun = deps.ledger.beginDirectiveIntent({
       jobId: input.jobId,
       directive: input.directive,
       holder: 'silas-ops',
       ...(input.blockerFingerprint === undefined ? {} : { blockerFingerprint: input.blockerFingerprint }),
+      ...(conflict.binding === null ? {} : { gitlabConflict: conflict.binding }),
       sourceContext: { ruleId: input.ruleId, sourceRoundId: input.sourceRoundId, source: AUTOPILOT_SOURCE },
     });
     // A replay of a live or consumed request starts nothing (the endpoint's

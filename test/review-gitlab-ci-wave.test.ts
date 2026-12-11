@@ -273,9 +273,10 @@ describe('GitLab merge request CI evidence through the round freeze', () => {
     world.answer = () => json(mrBody(world, {}, { status: 'running' }));
     const frozen = await freezeJob(world, MR_URL);
     expect(frozen.gitlabEvents[0]!.payload).toEqual({
-      host: HOST, project: PROJECT, mr_iid: IID, state: 'opened', head_sha: world.target,
+      request_host: HOST, request_project: PROJECT, request_mr_iid: IID,
+      host: HOST, project: PROJECT, mr_iid: IID, url_mr_iid: IID, state: 'opened', head_sha: world.target,
       head_pipeline: { id: PIPELINE_ID, sha: world.target, status: 'running', source: 'merge_request_event', web_url: PIPELINE_URL },
-      mergeable: 'clean',
+      mergeable: 'clean', conflict_proof: 'unknown', source_branch: null, source_project_id: null, target_project_id: null,
       merge_commit_sha: null,
       round_id: frozen.roundId,
     });

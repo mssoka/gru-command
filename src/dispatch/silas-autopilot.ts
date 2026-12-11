@@ -45,9 +45,13 @@
 import { createHash } from 'node:crypto';
 import { SILAS_AUTOPILOT_BUILT_IN_MODES, type SilasAutopilotConfig, type SilasAutopilotRuleMode } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
-import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
+import { LIVE_DIRECTIVE_STATES, liveDirectiveConflictMessage } from '../ledger/directives.js';
 import { BRANCH_STATE_EVENT, type RepoRef } from './github-poll.js';
 import { pendingWorkRevision } from './branch-idle.js';
+import { assessGitLabConflict, canonicalGitLabMrUrl, type GitLabConflictBinding } from './gitlab-conflict.js';
+import { parseGitLabMrLink } from './review-path.js';
+import { isCommitId } from '../onboarding/proof-record.js';
+import type { WorktreeListPort } from './silas-driver.js';
 import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
@@ -190,6 +194,8 @@ export interface SilasAutopilotOps {
     readonly ruleId: SilasAutopilotRuleId;
     readonly blockerFingerprint?: string;
     readonly sourceRoundId?: string;
+    /** Exact GitLab MR link from the offered row, re-proved at intent. */
+    readonly conflictPrUrl?: string;
     readonly hold?: DecisionHoldTriple;
   }) => Promise<void>;
   /** The function `POST /api/silas/rebrief` calls. `hold` carries the row's
@@ -444,6 +450,7 @@ export function renderConflictDirective(row: ConflictingPrRow): string {
     "worktree: keep the base's established changes and the agreed feature, record",
     'the actual input SHAs, then verify and push normally — never rebase, reset or',
     'force-push, and never move a head under an active review freeze.',
+    'Do not change the agreed scope or merge the PR.',
   ].join('\n');
 }
 
@@ -504,14 +511,14 @@ export function decisionHold(ledger: AutopilotLedger, jobId: string, triple: Dec
  * publish boundary, and a moment has passed since. Uncertain ownership
  * fails closed — the row stays for LLM Silas. `hold` is the row's #218
  * coverage triple (absent when the family raises no signal). */
-export function fencesHold(ledger: AutopilotLedger, jobId: string, hold?: DecisionHoldTriple): string | null {
+export function fencesHold(ledger: AutopilotLedger, jobId: string, hold?: DecisionHoldTriple, ownedRequestId?: string): string | null {
   const job = ledger.getJob(jobId);
   if (job === null) return 'job not found';
   if (job.status === 'merged' || job.status === 'done' || job.status === 'binned') {
     return `job is ${job.status}`;
   }
   if (ledger.listPendingRebriefs({ jobId }).length > 0) return 'a re-brief request is unresolved on this lane';
-  if (ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES }).length > 0) {
+  if (ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES }).some((row) => row.requestId !== ownedRequestId)) {
     return 'a live directive owns this lane';
   }
   if (ledger.hasOpenDirectiveRecoveryHold(jobId)) return 'an open directive-recovery hold owns this lane';
@@ -634,7 +641,7 @@ function planVerificationRepair(row: VerificationFailureRow, ledger: AutopilotLe
  * abandonment is stored failed but its outcome is unknown: it may have done
  * the work, so it is never a spent attempt that licenses another one —
  * `abandoned` names it and the caller sends nothing more. */
-function failedDirectivesForFingerprint(ledger: AutopilotLedger, jobId: string, fingerprint: string): { readonly failed: number; readonly abandoned: string | null } {
+function failedDirectivesForFingerprint(ledger: AutopilotLedger, jobId: string, fingerprint: string, binding?: GitLabConflictBinding): { readonly failed: number; readonly abandoned: string | null } {
   const pageSize = 1000;
   let matches = 0;
   let cursor: string | undefined;
@@ -647,8 +654,13 @@ function failedDirectivesForFingerprint(ledger: AutopilotLedger, jobId: string, 
     });
     for (const record of page) {
       try {
-        const parsed = JSON.parse(record.payload) as { blocker_fingerprint?: unknown };
+        const parsed = JSON.parse(record.payload) as { blocker_fingerprint?: unknown; gitlab_conflict?: GitLabConflictBinding };
         if (parsed.blocker_fingerprint !== fingerprint) continue;
+        // An ambiguous legacy request or a different MR/episode is not
+        // authority to exhaust this GitLab conflict. GitHub retains its
+        // original fingerprint-only cutoff.
+        if (binding !== undefined && (parsed.gitlab_conflict?.prUrl !== binding.prUrl ||
+            parsed.gitlab_conflict.episodeStartSeq !== binding.episodeStartSeq)) continue;
         if (record.abandonedAt !== null) return { failed: matches, abandoned: record.requestId };
         matches += 1;
       } catch {
@@ -725,6 +737,79 @@ export function latestCiObservation(ledger: AutopilotLedger, jobId: string): CiO
   };
 }
 
+/** Why a GitLab conflict ask was refused. `invalid_request`: the ask itself
+ * is malformed (fix it, do not retry it as is). `lane_owned`: a live
+ * directive owns the lane (named). `fenced`: another fence or the episode's
+ * failure cutoff. `stale`: the offer is no longer the current proved
+ * conflict (re-read the digest). */
+export interface GitLabConflictRefusal {
+  readonly kind: 'invalid_request' | 'lane_owned' | 'fenced' | 'stale';
+  readonly message: string;
+}
+
+/** The same current proof decides both intent and post-wait admission. The
+ * immutable returned binding travels with the request, not with its prompt.
+ * Only a lane registered to a GitLab MR link, an ask naming one, or a request
+ * accepted with a GitLab binding takes this path: every other link (GitHub,
+ * including a suffixed or `http://` one) keeps the GitHub cursor. */
+export function gitLabConflictIntent(input: {
+  readonly ledger: LedgerApi;
+  readonly worktrees: WorktreeListPort;
+  readonly jobId: string;
+  readonly fingerprint: string | undefined;
+  readonly conflictPrUrl: string | undefined;
+  /** An accepted request's own pre-prompt re-check: its id and the binding
+   * it was accepted with (null when it was accepted without one). */
+  readonly accepted?: { readonly requestId: string; readonly binding: GitLabConflictBinding | null };
+  readonly now?: number;
+}): { readonly refusal: GitLabConflictRefusal | null; readonly binding: GitLabConflictBinding | null } {
+  const { ledger, jobId, accepted } = input;
+  const refuse = (kind: GitLabConflictRefusal['kind'], message: string) => ({ refusal: { kind, message }, binding: null });
+  const registered = ledger.getJob(jobId)?.prUrl ?? null;
+  const registeredGitLab = registered !== null && parseGitLabMrLink(registered) !== null;
+  const offeredGitLab = input.conflictPrUrl !== undefined && parseGitLabMrLink(input.conflictPrUrl) !== null;
+  const acceptedBinding = accepted?.binding ?? null;
+  if (!registeredGitLab && !offeredGitLab && acceptedBinding === null) return { refusal: null, binding: null };
+  const fingerprint = input.fingerprint;
+  const head = fingerprint?.startsWith('pr-conflict:') === true ? fingerprint.slice('pr-conflict:'.length) : null;
+  if (fingerprint === undefined || head === null || !isCommitId(head)) {
+    return refuse('invalid_request', 'blocker_fingerprint must be "pr-conflict:<head sha>" with the full 40- or 64-character ' +
+      `lowercase head SHA from the conflictingPrs row; got ${fingerprint === undefined ? 'none' : JSON.stringify(fingerprint.slice(0, 100))}`);
+  }
+  if (input.conflictPrUrl === undefined) {
+    return accepted === undefined
+      ? refuse('invalid_request', `conflict_pr_url is required: job "${jobId}" is registered to a GitLab MR; ` +
+        "copy the conflictingPrs row's exact prUrl into conflict_pr_url")
+      : refuse('stale', `the request was accepted without a GitLab MR binding, but job "${jobId}" is now registered to a GitLab MR`);
+  }
+  const offered = canonicalGitLabMrUrl(input.conflictPrUrl);
+  if (offered === null) {
+    return refuse('invalid_request', "conflict_pr_url must be the conflictingPrs row's https GitLab MR link (.../-/merge_requests/<iid>)");
+  }
+  const live = ledger.listPendingDirectives({ jobId, states: LIVE_DIRECTIVE_STATES }).find((row) => row.requestId !== accepted?.requestId);
+  if (live !== undefined) return refuse('lane_owned', liveDirectiveConflictMessage(jobId, live));
+  const hold: DecisionHoldTriple = { signal: 'pr-conflict', basis: fingerprint };
+  const fence = fencesHold(ledger, jobId, hold, accepted?.requestId);
+  if (fence !== null) return refuse('fenced', fence);
+  if (ledger.hasUnsettledVerificationRun(jobId)) return refuse('fenced', 'a verification run is in flight on this lane');
+  const assessed = assessGitLabConflict({ ledger, worktrees: input.worktrees, jobId, now: input.now ?? Date.now(),
+    ...(accepted === undefined ? {} : { accepted: { requestId: accepted.requestId, headSha: head } }) });
+  const stale = (detail: string) => refuse('stale', `the GitLab conflict offer for ${offered} at head ${head.slice(0, 12)} is no longer current: ${detail}`);
+  if (assessed.row === null) return stale(assessed.withheld);
+  const current = assessed.row;
+  if (offered !== current.prUrl) return stale(`job "${jobId}" is registered to ${current.prUrl}`);
+  if (head !== current.headSha) return stale(`the MR head is now ${current.headSha.slice(0, 12)}`);
+  if (acceptedBinding !== null && (acceptedBinding.prUrl !== current.prUrl || acceptedBinding.episodeStartSeq !== current.gitlabEpisodeStartSeq)) {
+    return stale(`the request was accepted for ${acceptedBinding.prUrl} in the conflict episode starting at event ${acceptedBinding.episodeStartSeq}; ` +
+      `the current episode starts at event ${current.gitlabEpisodeStartSeq}`);
+  }
+  const binding: GitLabConflictBinding = { prUrl: current.prUrl, episodeStartSeq: current.gitlabEpisodeStartSeq };
+  const { failed, abandoned } = failedDirectivesForFingerprint(ledger, jobId, fingerprint, binding);
+  if (abandoned !== null) return refuse('fenced', `conflict-integration directive ${abandoned} was abandoned with its outcome unknown`);
+  if (failed >= 2) return refuse('fenced', `a conflict-integration directive for this episode already failed ${failed} times`);
+  return { refusal: null, binding };
+}
+
 /** `pr-conflict-rebase`: ONE conflict-integration directive per head. */
 function planConflictRebase(row: ConflictingPrRow, ledger: AutopilotLedger): Verdict {
   const fence = fencesHold(ledger, row.jobId, {
@@ -739,7 +824,9 @@ function planConflictRebase(row: ConflictingPrRow, ledger: AutopilotLedger): Ver
   if (row.headSha === null || row.headSha.trim() === '') return refuse('the conflict row carries no head sha to fingerprint');
   const fingerprint = `pr-conflict:${row.headSha}`;
   const hold: DecisionHoldTriple = { signal: 'pr-conflict', basis: fingerprint };
-  const { failed, abandoned } = failedDirectivesForFingerprint(ledger, row.jobId, fingerprint);
+  const binding = row.gitlabEpisodeStartSeq === undefined || row.prUrl === null ? undefined
+    : { prUrl: row.prUrl, episodeStartSeq: row.gitlabEpisodeStartSeq };
+  const { failed, abandoned } = failedDirectivesForFingerprint(ledger, row.jobId, fingerprint, binding);
   if (abandoned !== null) {
     return refuse(`the owner abandoned conflict-integration directive ${abandoned} for head ${row.headSha.slice(0, 12)} with its outcome unknown — no automatic retry`);
   }
@@ -751,6 +838,7 @@ function planConflictRebase(row: ConflictingPrRow, ledger: AutopilotLedger): Ver
     job_id: row.jobId,
     rule_id: 'pr-conflict-rebase',
     blocker_fingerprint: fingerprint,
+    ...(binding === undefined ? {} : { conflict_pr_url: binding.prUrl }),
     directive: renderConflictDirective(row),
     ...holdFields(hold),
   });
@@ -1355,12 +1443,14 @@ async function performCall(
     case 'pr-conflict-rebase': {
       const sourceRoundId = optionalField('source_round_id');
       const blockerFingerprint = optionalField('blocker_fingerprint');
+      const conflictPrUrl = optionalField('conflict_pr_url');
       await ops.sendDirective({
         jobId,
         directive: stringField('directive'),
         ruleId,
         ...(sourceRoundId === undefined ? {} : { sourceRoundId }),
         ...(blockerFingerprint === undefined ? {} : { blockerFingerprint }),
+        ...(conflictPrUrl === undefined ? {} : { conflictPrUrl }),
         ...holdFields,
       });
       return;
