@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, Context, Model } from '@earendil-works/pi-ai';
+import type { UnsupportedContractDiagnostic } from './metadata.js';
 
 /**
  * Bounded same-route readiness probe (owner-approved fallback,
@@ -87,7 +88,15 @@ export type ProbeOutcome =
       readonly retryAfterMs: number | null;
       readonly detail: string;
     }
-  | { readonly kind: 'probe-failed'; readonly reason: string; readonly retryAfterMs: number | null };
+  | {
+      readonly kind: 'probe-failed';
+      readonly reason: string;
+      readonly retryAfterMs: number | null;
+      /** A metadata read that failed closed on an unsupported body (#610):
+       * the failed check and the body's key names, never a value. The
+       * sensor records it on the probe-result event. */
+      readonly diagnostic?: UnsupportedContractDiagnostic;
+    };
 
 /** The transport port the sensor consumes. Real installs get the pi-ai
  * ModelRuntime probe; tests inject a deterministic fake. */

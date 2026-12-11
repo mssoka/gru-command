@@ -6,6 +6,8 @@ import {
   codexUsageOutcome,
   metadataFingerprint,
   metadataStatusOutcome,
+  redactedBodyShape,
+  redactKey,
   validateClaudeUsageBody,
   validateCodexUsageBody,
   type MetadataCredential,
@@ -117,7 +119,8 @@ describe('claude oauth/usage schema validation (strict, fail closed)', () => {
   it('accepts the traced contract shape', () => {
     const body = validateClaudeUsageBody(CLAUDE_BODY);
     expect(body).not.toBeNull();
-    expect(body?.windows.five_hour.utilization).toBe(1);
+    expect(body?.contract).toBe('traced-windows');
+    expect(body?.fiveHour?.usedFraction).toBe(1);
   });
 
   it('rejects malformed bodies, bad utilization ranges, and missing required windows', () => {
@@ -150,6 +153,406 @@ describe('claude oauth/usage schema validation (strict, fail closed)', () => {
       }),
     )!;
     expect(claudeUsageOutcome(open).kind).toBe('available');
+  });
+});
+
+/** The body /api/oauth/usage serves today (#610), cut down to the parts the
+ * read judges (LIVE_KEY_PATHS below pins the full shape). Every KEY below
+ * was read on 2026-12-10 through the sensor's own read path, printing key
+ * names and JSON types only; every VALUE is synthetic (strings such as
+ * `kind`, `group` and `severity` included — the read never saw a value). */
+const LIVE_WINDOW = {
+  utilization: 41,
+  utilization_precise: 41.3,
+  resets_at: '2026-12-14T19:00:00.000000+00:00',
+  limit_dollars: null,
+  used_dollars: null,
+  remaining_dollars: null,
+  locked_reason: null,
+};
+const LIVE_NULL_KEYS = [
+  'seven_day_oauth_apps', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_cowork', 'seven_day_omelette', 'tangelo',
+  'iguana_necktie', 'omelette_promotional', 'nimbus_quill', 'cinder_cove', 'copper_kite', 'brass_thimble',
+  'harbor_lantern', 'maple_sundial', 'wattle_ember', 'promo_credits', 'amber_ladder', 'granite_teacup', 'amber_cistern',
+  'amber_cistern_offer', 'juniper_tide', 'cedar_ember', 'starry_waterfall', 'amber_gauge', 'pace', 'indicator',
+  'message_limit', 'usage_scopes',
+] as const;
+const liveLimit = (percent: number, scope: unknown): Record<string, unknown> => ({
+  kind: 'fixture-kind',
+  group: 'fixture-group',
+  percent,
+  severity: 'fixture-severity',
+  resets_at: '2026-12-14T19:00:00.000000+00:00',
+  scope,
+  is_active: true,
+  percent_precise: percent,
+});
+function liveClaudeBody(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    five_hour: null,
+    seven_day: LIVE_WINDOW,
+    ...Object.fromEntries(LIVE_NULL_KEYS.map((key) => [key, null])),
+    extra_usage: {
+      is_enabled: false, monthly_limit: null, used_credits: null, utilization: null, currency: null, decimal_places: null,
+      disabled_reason: null, user_disabled: false, spend_limit_reached: false, credits_can_pay: 'fixture', credits_ever_enabled: false,
+      daily: null, weekly: null,
+    },
+    limits: [liveLimit(41, null), liveLimit(12, { model: { id: null, display_name: 'Opus' }, surface: null })],
+    meter: { show_from: 50, warning: 75, critical: 90 },
+    spend: { used: { amount_minor: 0, currency: 'USD', exponent: 2 }, limit: null },
+    ...overrides,
+  });
+}
+
+/** The FULL key-path shape of the body /api/oauth/usage served on
+ * 2026-12-11, read once through GC's own read path (composeMetadataReaders
+ * → resolveRoute + read: one GET, outcome `available`), printing key paths
+ * and JSON types only. It is the listing a fail-closed read records as its
+ * `body_shape`, so a later failure's recorded listing can replace it as it
+ * stands. */
+const LIVE_KEY_PATHS: readonly string[] = [
+  '<root>: object',
+  'five_hour: null',
+  'seven_day: object',
+  'seven_day.utilization: number',
+  'seven_day.utilization_precise: number',
+  'seven_day.resets_at: string',
+  'seven_day.limit_dollars: null',
+  'seven_day.used_dollars: null',
+  'seven_day.remaining_dollars: null',
+  'seven_day.locked_reason: null',
+  'seven_day_oauth_apps: null',
+  'seven_day_opus: null',
+  'seven_day_sonnet: null',
+  'seven_day_cowork: null',
+  'seven_day_omelette: null',
+  'tangelo: null',
+  'iguana_necktie: null',
+  'omelette_promotional: null',
+  'nimbus_quill: null',
+  'cinder_cove: null',
+  'copper_kite: null',
+  'brass_thimble: null',
+  'harbor_lantern: null',
+  'maple_sundial: null',
+  'wattle_ember: null',
+  'promo_credits: null',
+  'amber_ladder: null',
+  'granite_teacup: null',
+  'amber_cistern: null',
+  'amber_cistern_offer: null',
+  'juniper_tide: null',
+  'cedar_ember: null',
+  'starry_waterfall: null',
+  'amber_gauge: null',
+  'pace: null',
+  'indicator: null',
+  'message_limit: null',
+  'usage_scopes: null',
+  'extra_usage: object',
+  'extra_usage.is_enabled: boolean',
+  'extra_usage.monthly_limit: null',
+  'extra_usage.used_credits: null',
+  'extra_usage.utilization: null',
+  'extra_usage.currency: null',
+  'extra_usage.decimal_places: null',
+  'extra_usage.disabled_reason: null',
+  'extra_usage.user_disabled: boolean',
+  'extra_usage.spend_limit_reached: boolean',
+  'extra_usage.credits_can_pay: string',
+  'extra_usage.credits_ever_enabled: boolean',
+  'extra_usage.daily: null',
+  'extra_usage.weekly: null',
+  'limits: array',
+  'limits[]: object',
+  'limits[].kind: string',
+  'limits[].group: string',
+  'limits[].percent: number',
+  'limits[].severity: string',
+  'limits[].resets_at: string',
+  'limits[].scope: null',
+  'limits[].is_active: boolean',
+  'limits[].percent_precise: number',
+  'limits[].scope: object',
+  'limits[].scope.model: object',
+  'limits[].scope.model.id: null',
+  'limits[].scope.model.display_name: string',
+  'limits[].scope.surface: null',
+  'meter: object',
+  'meter.show_from: number',
+  'meter.warning: number',
+  'meter.critical: number',
+  'spend: object',
+  'spend.used: object',
+  'spend.used.amount_minor: number',
+  'spend.used.currency: string',
+  'spend.used.exponent: number',
+  'spend.limit: null',
+  'spend.percent: number',
+  'spend.severity: string',
+  'spend.enabled: boolean',
+  'spend.disabled_reason: null',
+  'spend.cap: null',
+  'spend.balance: null',
+  'spend.auto_reload: null',
+  'spend.disclaimer: string',
+  'spend.can_purchase_credits: boolean',
+  'spend.can_toggle: boolean',
+  'spend.spent: null',
+  'member_dashboard_available: boolean',
+  'usage_credits_settings_path: null',
+  'seven_day_breakdown: object',
+  'seven_day_breakdown.as_of: string',
+  'seven_day_breakdown.window_started_at: string',
+  'seven_day_breakdown.rows: array',
+  'seven_day_breakdown.rows[]: object',
+  'seven_day_breakdown.rows[].key: string',
+  'seven_day_breakdown.rows[].display_name: string',
+  'seven_day_breakdown.rows[].percent: number',
+  'seven_day_breakdown.rows[].percent_of_limit: number',
+  'weekly_scoped_shares: array',
+  'weekly_scoped_shares[]: object',
+  'weekly_scoped_shares[].limit_index: number',
+  'weekly_scoped_shares[].used_percent_of_weekly: number',
+  'weekly_scoped_shares[].allowance_percent_of_weekly: number',
+];
+
+/** A body with exactly the shape a key-path listing names, holding
+ * placeholder values: strings `placeholder` (an ISO time for the time
+ * fields), numbers 0, booleans false. A path listed with two types
+ * (`limits[].scope` is null in one entry and an object in another) gives
+ * its array one element per type, in listed order. */
+function bodyFromKeyPaths(lines: readonly string[]): unknown {
+  const types = new Map<string, string[]>();
+  for (const line of lines) {
+    const split = line.lastIndexOf(': ');
+    if (split < 0) throw new Error(`key-path fixture line without a type: ${line}`);
+    const path = line.slice(0, split) === '<root>' ? '' : line.slice(0, split);
+    types.set(path, [...(types.get(path) ?? []), line.slice(split + 2)]);
+  }
+  const children = (path: string): string[] =>
+    [...types.keys()].flatMap((candidate) => {
+      const prefix = path === '' ? '' : `${path}.`;
+      if (candidate === path || !candidate.startsWith(prefix)) return [];
+      const rest = candidate.slice(prefix.length);
+      return /^[^.[\]]+$/.test(rest) ? [rest] : [];
+    });
+  const build = (path: string, variant: number): unknown => {
+    const listed = types.get(path);
+    if (listed === undefined) throw new Error(`key-path fixture has no line for ${path || '<root>'}`);
+    const type = listed[Math.min(variant, listed.length - 1)];
+    switch (type) {
+      case 'null':
+        return null;
+      case 'boolean':
+        return false;
+      case 'number':
+        return 0;
+      case 'string':
+        return /(?:^|\.)(?:resets_at|as_of|window_started_at)$/.test(path) ? '2026-12-14T19:00:00.000000+00:00' : 'placeholder';
+      case 'array': {
+        const element = `${path}[]`;
+        const variants = [...types]
+          .filter(([candidate]) => candidate === element || candidate.startsWith(`${element}.`) || candidate.startsWith(`${element}[`))
+          .map(([, listedTypes]) => listedTypes.length);
+        return Array.from({ length: Math.max(0, ...variants) }, (_, index) => build(element, index));
+      }
+      case 'object':
+        return Object.fromEntries(children(path).map((key) => [key, build(path === '' ? key : `${path}.${key}`, variant)]));
+      default:
+        throw new Error(`key-path fixture names an unknown JSON type at ${path || '<root>'}: ${String(type)}`);
+    }
+  };
+  return build('', 0);
+}
+
+describe('#610 — the 2026-12 root-windows body (the shape the endpoint serves today)', () => {
+  const at = () => new Date('2026-12-12T19:00:00Z');
+
+  it('validates strictly and reads available under its caps, through the one GET', async () => {
+    const body = validateClaudeUsageBody(liveClaudeBody());
+    expect(body).toMatchObject({ contract: 'root-windows', fiveHour: null, sevenDay: { usedFraction: 0.41 } });
+    // The windows plus every listed limit; null codename keys carry none.
+    expect(body?.limits.map((limit) => limit.source)).toEqual(['seven_day', 'limits[0]', 'limits[1]']);
+    expect(claudeUsageOutcome(body!, at, 'claude-sonnet-5-5')).toMatchObject({
+      kind: 'available',
+      evidence: { adapter: 'claude-oauth-usage', contract: 'root-windows', five_hour_used_fraction: null, seven_day_used_fraction: 0.41 },
+    });
+    // A five-hour window, when one applies, is read the same way.
+    expect(validateClaudeUsageBody(liveClaudeBody({ five_hour: { ...LIVE_WINDOW, utilization: 7 } }))?.fiveHour?.usedFraction).toBe(0.07);
+    const fetch = new FakeFetch();
+    fetch.responses.push({ status: 200, body: liveClaudeBody() });
+    const adapter = new ClaudeUsageAdapter({ fetch, resolveCredential: () => Promise.resolve(CLAUDE_CREDENTIAL), now: at, model: 'claude-sonnet-5-5' });
+    expect((await adapter.read()).kind).toBe('available');
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('a window or unscoped limit at its cap, or a locked window, holds; a model-scoped limit holds only its own family', () => {
+    const outcome = (raw: string, model?: string) => claudeUsageOutcome(validateClaudeUsageBody(raw)!, at, model);
+    const weekly = outcome(liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5');
+    expect(weekly).toMatchObject({ kind: 'exhausted', retryAfterMs: 2 * 24 * 3_600_000 });
+    // Past 100 is a legitimate over-cap reading, still held.
+    expect(outcome(liveClaudeBody({ five_hour: { ...LIVE_WINDOW, utilization: 104 } }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    // A locked window holds whatever it reads.
+    expect(outcome(liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 99, locked_reason: 'fixture-reason' } }), 'claude-sonnet-5-5').kind)
+      .toBe('exhausted');
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, null)] }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    // An Opus-scoped limit at its cap: an opus route holds, a sonnet route does not...
+    const opusCapped = liveClaudeBody({ limits: [liveLimit(100, { model: { id: null, display_name: 'Opus' }, surface: null })] });
+    expect(outcome(opusCapped, 'claude-opus-5-5').kind).toBe('exhausted');
+    expect(outcome(opusCapped, 'claude-sonnet-5-5').kind).toBe('available');
+    // ...and with no route model, or a model scope naming no family, coverage is unknown: hold.
+    expect(outcome(opusCapped).kind).toBe('exhausted');
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, { model: { id: null, display_name: 'Frontier' }, surface: null })] }),
+      'claude-sonnet-5-5').kind).toBe('exhausted');
+    // A surface scope, or a window-shaped bucket of an unknown name, may cover any route.
+    expect(outcome(liveClaudeBody({ limits: [liveLimit(100, { model: null, surface: 'fixture-surface' })] }), 'claude-sonnet-5-5').kind)
+      .toBe('exhausted');
+    expect(outcome(liveClaudeBody({ copper_kite: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5').kind).toBe('exhausted');
+    expect(outcome(liveClaudeBody({ seven_day_opus: { ...LIVE_WINDOW, utilization: 100 } }), 'claude-sonnet-5-5').kind).toBe('available');
+    // The latest reset among the holding limits is the hint; an unknown one gives none.
+    const two = outcome(liveClaudeBody({
+      seven_day: { ...LIVE_WINDOW, utilization: 100, resets_at: '2026-12-12T20:00:00Z' },
+      limits: [{ ...liveLimit(100, null), resets_at: '2026-12-12T22:00:00Z' }],
+    }), 'claude-sonnet-5-5');
+    expect(two).toMatchObject({ kind: 'exhausted', retryAfterMs: 3 * 3_600_000 });
+    expect(outcome(liveClaudeBody({ limits: [{ ...liveLimit(100, null), resets_at: null }] }), 'claude-sonnet-5-5'))
+      .toMatchObject({ kind: 'exhausted', retryAfterMs: null });
+  });
+
+  it('every field it reads is checked: a missing or mistyped one fails the read closed', () => {
+    const rejected: Record<string, unknown>[] = [
+      { seven_day: null },
+      { seven_day: { ...LIVE_WINDOW, utilization: '41' } },
+      { seven_day: { ...LIVE_WINDOW, utilization: -1 } },
+      { seven_day: { ...LIVE_WINDOW, resets_at: 'next week' } },
+      { seven_day: { ...LIVE_WINDOW, resets_at: undefined } },
+      { five_hour: { ...LIVE_WINDOW, utilization: null } },
+      { limits: undefined },
+      { limits: {} },
+      { limits: [{ ...liveLimit(10, null), percent: '10' }] },
+      { limits: [{ ...liveLimit(10, null), scope: undefined }] },
+      { limits: [liveLimit(10, 'all')] },
+      { limits: [liveLimit(10, { model: { id: 7, display_name: null }, surface: null })] },
+      // A bucket in use must be a whole window.
+      { nimbus_quill: { utilization: 'high' } },
+      { nimbus_quill: { utilization: 100 } },
+      // Both shapes at once is contradictory.
+      { windows: { five_hour: { utilization: 0.1, resetsAtUtc: '2026-12-12T20:00:00Z' }, seven_day: { utilization: 0.1, resetsAtUtc: '2026-12-14T19:00:00Z' } } },
+    ];
+    for (const override of rejected) {
+      expect(validateClaudeUsageBody(liveClaudeBody(override)), JSON.stringify(override)).toBeNull();
+    }
+    const { five_hour: _five, ...noFive } = JSON.parse(liveClaudeBody()) as Record<string, unknown>;
+    expect(validateClaudeUsageBody(JSON.stringify(noFive))).toBeNull();
+    // A bucket whose utilization is null is not in use, like a null bucket:
+    // unknown, never "unlimited", and it adds nothing.
+    expect(validateClaudeUsageBody(liveClaudeBody({ nimbus_quill: { utilization: null, resets_at: null } }))?.limits).toHaveLength(3);
+  });
+
+  it('a body of no supported shape fails closed with its key names recorded — never a value, a token or an id-like key', async () => {
+    const secretBody = JSON.stringify({
+      usage: { five_hour_pct: 99.5, resets: '2026-12-12T20:00:00Z', owner: 'fixture-person@example.invalid' },
+      account_uuid: 'acct-7c1e0f3a-secret-value',
+      'fixture-person@example.invalid': { plan: 'max-secret-plan' },
+      org_20261212: true,
+      limits: [{ percent: 42.75, label: 'secret-label-one' }, { percent: 1, label: 'secret-label-two', extra: null }],
+      // A hex id used as a key: 8+ characters mixing letters and digits, no underscore.
+      a3f9c2e1b7d4: 'secret-hex-keyed',
+    });
+    const fetch = new FakeFetch();
+    fetch.responses.push({ status: 200, body: secretBody });
+    const adapter = new ClaudeUsageAdapter({ fetch, resolveCredential: () => Promise.resolve(CLAUDE_CREDENTIAL) });
+    const outcome = await adapter.read();
+    expect(outcome).toMatchObject({ kind: 'owner-controlled', reason: 'unsupported-contract' });
+    if (outcome.kind !== 'owner-controlled' || outcome.diagnostic === undefined) throw new Error('no diagnostic recorded');
+    expect(outcome.diagnostic.mismatch).toContain('neither');
+    expect(outcome.diagnostic.bodyShape).toEqual([
+      '<root>: object',
+      'usage: object',
+      'usage.five_hour_pct: number',
+      'usage.resets: string',
+      'usage.owner: string',
+      'account_uuid: string',
+      '<key>: object',
+      '<key>.plan: string',
+      '<key>: boolean',
+      'limits: array',
+      'limits[]: object',
+      'limits[].percent: number',
+      'limits[].label: string',
+      'limits[].extra: null',
+      '<key>: string',
+    ]);
+    const recorded = JSON.stringify(outcome);
+    for (const value of ['99.5', '2026-12-12', 'fixture-person', 'example.invalid', 'acct-7c1e', 'secret', '42.75', '20261212', 'a3f9c2e1b7d4', 'fake-claude-oauth-token']) {
+      expect(recorded).not.toContain(value);
+    }
+    // Hex and base32 ids are redacted; schema names, short mixed names and
+    // underscored names are kept (a letters-only id cannot be told from a word).
+    for (const id of ['a3f9c2e1b7d4', 'MFRGG2LTN5XW', 'deadbeef01', 'k7q2m9x4']) expect(redactKey(id), id).toBe('<key>');
+    for (const name of ['seven_day_oauth_apps', 'percent_precise', 'sha256', 'usage2', 'seven_day_v2_window', 'abcdefgh']) expect(redactKey(name), name).toBe(name);
+    // A mismatch inside a recognized shape names the key path and the
+    // expected type, never the value it found.
+    fetch.responses.push({ status: 200, body: liveClaudeBody({ seven_day: { ...LIVE_WINDOW, utilization: 'secret-41' } }) });
+    const typed = await adapter.read();
+    expect(typed).toMatchObject({ kind: 'owner-controlled', reason: 'unsupported-contract',
+      diagnostic: { mismatch: 'seven_day.utilization: expected a percentage from 0' } });
+    expect(JSON.stringify(typed)).not.toContain('secret-41');
+    expect(redactedBodyShape('not json at all: secret')).toEqual(['<the body is not JSON>']);
+  });
+
+  it('the full key-path shape read on 2026-12-11, with placeholder values, reads available under its caps and holds at a cap', async () => {
+    type LiveBody = { seven_day: Record<string, unknown>; limits: Record<string, unknown>[] };
+    const live = bodyFromKeyPaths(LIVE_KEY_PATHS) as LiveBody;
+    const raw = JSON.stringify(live);
+    // The fixture is exactly the listed shape: the diagnostic's own listing
+    // reproduces it line for line (null codename keys, both limits[] scope
+    // forms, meter, spend, five_hour null and the rest).
+    expect(redactedBodyShape(raw)).toEqual(LIVE_KEY_PATHS);
+    const body = validateClaudeUsageBody(raw);
+    expect(body).toMatchObject({ contract: 'root-windows', fiveHour: null, sevenDay: { usedFraction: 0, locked: false } });
+    // Only the weekly window and the listed limits carry a limit: the null
+    // codename keys, extra_usage, meter, spend, seven_day_breakdown and
+    // weekly_scoped_shares add none.
+    expect(body?.limits.map(({ source, coverage }) => ({ source, coverage }))).toEqual([
+      { source: 'seven_day', coverage: { kind: 'all' } },
+      { source: 'limits[0]', coverage: { kind: 'all' } },
+      { source: 'limits[1]', coverage: { kind: 'model', name: 'placeholder' } },
+    ]);
+    const fetch = new FakeFetch();
+    fetch.responses.push({ status: 200, body: raw });
+    const adapter = new ClaudeUsageAdapter({ fetch, resolveCredential: () => Promise.resolve(CLAUDE_CREDENTIAL), now: at, model: 'claude-sonnet-5-5' });
+    expect(await adapter.read()).toMatchObject({
+      kind: 'available',
+      evidence: { adapter: 'claude-oauth-usage', contract: 'root-windows', five_hour_used_fraction: null, seven_day_used_fraction: 0, limit_count: 3 },
+    });
+    expect(fetch.calls).toHaveLength(1);
+    // The same shape at a cap holds: the weekly window, a locked weekly
+    // window, the unscoped limit, and the model-scoped limit (its model
+    // names no family, so it may cover the route).
+    const capped = (mutate: (copy: LiveBody) => void) => {
+      const copy = structuredClone(live);
+      mutate(copy);
+      const checked = validateClaudeUsageBody(JSON.stringify(copy));
+      if (checked === null) throw new Error('the capped fixture no longer validates');
+      return claudeUsageOutcome(checked, at, 'claude-sonnet-5-5');
+    };
+    expect(capped((copy) => { copy.seven_day['utilization'] = 100; }))
+      .toEqual({ kind: 'exhausted', retryAfterMs: 2 * 24 * 3_600_000, detail: 'claude usage limit reached: seven_day' });
+    expect(capped((copy) => { copy.seven_day['locked_reason'] = 'placeholder'; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: seven_day' });
+    expect(capped((copy) => { copy.limits[0]!['percent'] = 100; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: limits[0]' });
+    expect(capped((copy) => { copy.limits[1]!['percent'] = 100; })).toMatchObject({ kind: 'exhausted', detail: 'claude usage limit reached: limits[1]' });
+    // `limits[].percent` is a percentage like `utilization` (the 2026-12-11
+    // read showed the unscoped weekly entry equal to seven_day.utilization,
+    // both 79): 1 is 1%, never "at the cap" as a fraction would read.
+    const agreeing = structuredClone(live);
+    agreeing.seven_day['utilization'] = 79;
+    agreeing.limits[0]!['percent'] = 79;
+    agreeing.limits[1]!['percent'] = 1;
+    const scaled = validateClaudeUsageBody(JSON.stringify(agreeing));
+    expect(scaled?.limits.map((limit) => limit.usedFraction)).toEqual([0.79, 0.79, 0.01]);
+    expect(claudeUsageOutcome(scaled!, at, 'claude-sonnet-5-5').kind).toBe('available');
   });
 });
 
