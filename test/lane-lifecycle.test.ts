@@ -3017,8 +3017,11 @@ describe('a slim lane is restored before its next turn or verification (#427)', 
     cancel.abort();
     const lease = await turn;
 
+    // A killed group member can linger until it is reaped (a grandchild is
+    // reaped by init), so wait for the group to be gone, as the verification
+    // case below does; the whole stop still fits the 10 s bound.
+    await vi.waitFor(() => expect(() => process.kill(-pid, 0)).toThrow(), { timeout: 10_000 });
     expect(Date.now() - started).toBeLessThan(10_000);
-    expect(() => process.kill(-pid, 0)).toThrow();
     expect(String(payloadOf(events(h, 'worktree.rehydrate-failed')[0])['error'])).toMatch(/stopped/u);
     expect(h.manager.isSlim('job-stopped')).toBe(true);
     lease.release();
