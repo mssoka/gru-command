@@ -354,8 +354,7 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
 }
 
 /** A Blueprint write at the boundary: `{body}`, with text that is
- * non-blank, bounded and free of control and text-direction characters.
- * It is a document, so it is not held to a card's plain words. */
+ * non-blank, bounded and free of control and text-direction characters. */
 export function parsePlanBlueprint(value: unknown): string {
   const raw = record(value, 'blueprint');
   onlyKeys(raw, ['body'], 'blueprint');

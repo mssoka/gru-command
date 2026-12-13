@@ -168,6 +168,8 @@ describe('plan routes', () => {
       ['GET', '/api/plans/not-a-plan', undefined, 404, 'plan_not_found', 'plan "not-a-plan" not found'],
       ['POST', '/api/plans/plan-000000000000/archive', undefined, 404, 'plan_not_found', 'not found'],
       ['POST', '/api/plans/plan-000000000000/questions', { questions: [openCard('a')] }, 404, 'plan_not_found', 'not found'],
+      ['POST', '/api/plans/nope/questions', { questions: [] }, 404, 'plan_not_found', 'plan "nope" not found'],
+      ['POST', '/api/plans/nope/blueprint', {}, 404, 'plan_not_found', 'plan "nope" not found'],
       ['POST', `/api/plans/${id}/blueprint`, { body: 'two', expectedRevision: 1 }, 400, 'plan_invalid', 'unknown field "expectedRevision"'],
       ['POST', `/api/plans/${id}/blueprint`, {}, 400, 'plan_invalid', 'blueprint body must be a string'],
       ['POST', `/api/plans/${id}/questions`, { questions: [{ ...dataCard, question: 'Asked another way?' }] }, 409, 'question_answered', 'already answered: A shared account'],

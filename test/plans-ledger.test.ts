@@ -177,7 +177,9 @@ describe('plans: the plan and its Blueprint', () => {
     expect(events.filter((event) => event.kind === 'plan.archived').map((event) => event.payload)).toEqual([{ planId: id }]);
     const writes = [
       () => ledger.recordPlanBlueprint(id, { body: 'late' }),
+      () => ledger.recordPlanBlueprint(id, {}),
       () => ledger.askPlanQuestions(id, [keepCard('web')]),
+      () => ledger.askPlanQuestions(id, 'not a list'),
       () => ledger.answerPlanQuestion(id, 'never', { answer: { kind: 'your-call' }, cardRevision: 1 }),
       () => ledger.parkPlanQuestion(id, 'never'),
       () => ledger.withdrawPlanQuestion(id, 'never'),
@@ -197,7 +199,9 @@ describe('plans: the plan and its Blueprint', () => {
       () => ledger.getPlanView(missing),
       () => ledger.archivePlan(missing),
       () => ledger.recordPlanBlueprint(missing, { body: 'x' }),
+      () => ledger.recordPlanBlueprint(missing, {}),
       () => ledger.askPlanQuestions(missing, [openCard('q')]),
+      () => ledger.askPlanQuestions(missing, []),
       () => ledger.answerPlanQuestion(missing, 'q', { answer: { kind: 'your-call' }, cardRevision: 1 }),
     ];
     for (const run of onMissingPlan) {

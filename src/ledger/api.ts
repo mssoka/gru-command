@@ -14560,8 +14560,9 @@ export class LedgerApi {
   // ------------------------------------------------------------------
   // Plan room (#693, docs/PLAN-ROOM.md) — a plan, its Blueprint revisions
   // and the planner's question deck. Vocabulary, parsers and row access live
-  // in ./plans.ts. Every write here parses its own input, then writes the
-  // row and its event together.
+  // in ./plans.ts. Every write here finds its plan first (an unknown or
+  // archived one is the answer whatever was sent), parses its own input,
+  // then writes the row and its event together.
   // ------------------------------------------------------------------
 
   createPlan(value: unknown, isManagedRepo: (name: string) => boolean, now = nowIso()): PlanRecord {
@@ -14604,9 +14605,9 @@ export class LedgerApi {
   /** Write the Blueprint (`{body}`) as a new revision; earlier revisions
    * are kept. The same text again is a no-op. */
   recordPlanBlueprint(id: string, value: unknown, now = nowIso()): PlanBlueprint {
-    const body = parsePlanBlueprint(value);
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
+      const body = parsePlanBlueprint(value);
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       if (current !== null && current.body === body) return current;
       const blueprint: PlanBlueprint = { planId: id, revision: plan.blueprintRevision + 1, createdAt: now, body };
@@ -14624,9 +14625,9 @@ export class LedgerApi {
    * answered card sent again unchanged is a no-op, so a repeated call is safe.
    */
   askPlanQuestions(id: string, value: unknown, now = nowIso()): readonly PlanQuestion[] {
-    const inputs = parsePlanQuestions(value);
     return this.transaction(() => {
       this.requireOpenPlan(id);
+      const inputs = parsePlanQuestions(value);
       let changed = false;
       for (const input of inputs) {
         const existing = selectQuestion(this.db, id, input.key);

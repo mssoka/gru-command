@@ -45,7 +45,7 @@ revisions are kept. Writing it again with the same text changes nothing. The
 body is at most 100 000 characters.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
-the characters listed under "Visible characters only" below are refused.
+the characters listed under "Refused characters" below are refused.
 
 ## The question deck
 
@@ -86,10 +86,11 @@ hold for any caller, not only for the routes):
   and limits. No pattern tells a file path from a price per month or a forum
   name, and a plan card is about the owner's own product, so the
   [FOR YOU](./FOR-YOU.md) language check is not applied here.
-- **Visible characters only.** Card text, notes, answers, the plan's name
-  and the Blueprint refuse control characters (tab and line break aside),
-  the line and paragraph separators, and the text-direction embedding,
-  override and isolate characters, which can reorder what the owner reads.
+- **Refused characters.** Card text, notes, answers, the plan's name and the
+  Blueprint refuse control characters (tab and line break aside), the line
+  and paragraph separators, and the text-direction embedding, override and
+  isolate characters. That is the set GC already refuses in owner-facing
+  reasons; zero-width characters and plain direction marks are not in it.
   Windows line endings are read as plain line breaks.
 - **An answer can carry a note** of up to 1 000 characters in the owner's
   own words.
@@ -150,8 +151,9 @@ empty. Any other unknown field is refused, on the card, on an option and on
 an answer. An answer body is `{"answer": {"kind": "option", "optionId":
 "shared"}, "note": "only if it stays cheap", "cardRevision": 1}`.
 
-A refused plan request is `{error, detail}`, where `detail` says what to do
-instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
+A write looks its plan up before it reads the body, so an unknown or
+archived plan is the answer whatever was sent. A refused plan request is
+`{error, detail}`, where `detail` says what to do instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
 (404), `plan_archived`, `question_answered`, `question_changed`,
 `question_withdrawn` and `deck_full` (409), `body_too_large` (413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
