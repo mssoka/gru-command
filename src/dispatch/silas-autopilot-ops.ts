@@ -793,6 +793,15 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
         });
       }
     }
+    const lane = deps.worktrees
+      .listWorktrees({ jobId: input.jobId })
+      .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+    if (lane === undefined) throw new Error(`job "${input.jobId}" has no active job lane`);
+    if (lane.jobId !== input.jobId) throw new Error(`lane "${lane.id}" does not belong to job "${input.jobId}"`);
+    // Independent of the caller's coverage triple: use the selected lane's
+    // job and its current terminal status immediately before the effect.
+    const durable = durableSweepAckHold(deps.ledger, lane.jobId);
+    if (durable !== null) throw new Error(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
     // Final mutation boundary (issue #243 R2-H1): re-prove the decision-hold
     // coverage immediately before the release, after every awaited seam.
     const covered = decisionHold(deps.ledger, input.jobId, input.hold ?? sweepAckHold(job));
@@ -803,15 +812,6 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
         `job "${input.jobId}" has ${outstanding.length} non-terminal child worker(s) — cancel them first`,
       );
     }
-    const lane = deps.worktrees
-      .listWorktrees({ jobId: input.jobId })
-      .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
-    if (lane === undefined) throw new Error(`job "${input.jobId}" has no active job lane`);
-    if (lane.jobId !== input.jobId) throw new Error(`lane "${lane.id}" does not belong to job "${input.jobId}"`);
-    // Independent of the caller's coverage triple: use the selected lane's
-    // job and its current terminal status immediately before the effect.
-    const durable = durableSweepAckHold(deps.ledger, lane.jobId);
-    if (durable !== null) throw new Error(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
     const result: WorktreeSweepResult = await deps.worktrees.release({
       worktreeId: lane.id,
       // Issue #243 F-H1: the unattended autopilot release owes its

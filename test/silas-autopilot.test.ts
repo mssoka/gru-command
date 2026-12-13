@@ -3658,7 +3658,7 @@ describe('sweep-ack custody: the autopilot mints no fabricated preservation evid
       worktrees: {
         listWorktrees: () =>
           status === 'active'
-            ? [{ id: 'job-custody', kind: 'job', status: 'active', branch: 'gru/custody', path: '/tmp/custody' }]
+            ? [{ id: 'job-custody', jobId: 'job-custody', kind: 'job', status: 'active', branch: 'gru/custody', path: '/tmp/custody' }]
             : [],
         release,
       } as never,

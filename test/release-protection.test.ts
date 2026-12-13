@@ -33,7 +33,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function fixture(options: { readonly associatedLanes?: boolean; readonly blocker?: 'child' | 'review' | 'verification' } = {}) {
+function fixture(options: { readonly associatedLanes?: boolean; readonly blocker?: 'child' | 'review' | 'verification'; readonly nonTerminal?: boolean } = {}) {
   vi.setSystemTime(new Date(FINISHED));
   const dir = mkdtempSync(join(tmpdir(), 'gru-release-protection-'));
   const db = new LedgerDb(dir);
@@ -51,8 +51,10 @@ function fixture(options: { readonly associatedLanes?: boolean; readonly blocker
     ledger.admitChildWorker({ id: 'synthetic-child-worker', parentAgentId: 'synthetic-parent', jobId,
       purpose: 'fixture', authority: 'read-only', task: 'fixture', idempotencyKey: 'fixture-child' });
   }
-  ledger.setJobStatus(jobId, 'in-review');
-  ledger.setJobStatus(jobId, 'merged');
+  if (options.nonTerminal !== true) {
+    ledger.setJobStatus(jobId, 'in-review');
+    ledger.setJobStatus(jobId, 'merged');
+  }
   ledger.registerWorktree({ id: laneId, kind: 'job', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'lane'), branch: 'gru/synthetic', sha: 'a'.repeat(40) });
   if (options.associatedLanes === true && round !== null) {
     ledger.registerWorktree({ id: 'synthetic-child-lane', kind: 'child', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'child'), sha: 'a'.repeat(40) });
@@ -335,7 +337,24 @@ describe('ordinary coverage and authorized-path controls', () => {
     h.ledger.clearDecision({ id: durable.id, by: 'owner', reason: 'synthetic explicit clearance' });
     expect((await attempt(h, surface)).allowed).toBe(true);
     expect(h.effects).toHaveLength(surface === 'planner' ? 0 : 1);
+    if (surface !== 'planner') expect(h.effects[0]?.requireReleaseProofs).toBe(true);
     expect(receipts(h)).toHaveLength(surface === 'ops' ? 1 : 0);
+  });
+
+  it.each(genericSurfaces)('%s names the durable hold through a fresh monitoring recheck and after it expires', async (surface) => {
+    const h = fixture();
+    const durable = decision(h);
+    const monitor = decision(h, { recheckAt: FUTURE });
+    expect(covered(h)?.id).toBe(monitor.id);
+    const before = await attempt(h, surface);
+    expect(before.allowed).toBe(false);
+    expect(before.reason).toContain(durable.id);
+    vi.setSystemTime(new Date(FUTURE));
+    expect(covered(h)).toBeNull();
+    const after = await attempt(h, surface);
+    expect(after.allowed).toBe(false);
+    expect(after.reason).toContain(durable.id);
+    await assertNoRelease(h);
   });
 
   it.each(genericSurfaces)('%s preserves a temporary hold until its recheck, then releases', async (surface) => {
@@ -460,6 +479,29 @@ describe('ordinary coverage and authorized-path controls', () => {
     const skipped = diskSteps(h).find((step) => step['lane'] === h.laneId);
     expect(skipped).toMatchObject({ outcome: 'skipped', reason: expect.stringContaining(durable.id) });
     expect(receipts(h)).toEqual([]);
+  });
+
+  it('ordinary temporary coverage still protects associated child and review lanes in automatic cleanup', async () => {
+    const h = fixture({ associatedLanes: true });
+    const temporary = decision(h, { recheckAt: FUTURE });
+    await disk(h).check('fixture');
+    const skipped = diskSteps(h);
+    expect(skipped).toHaveLength(3);
+    expect(skipped.map((step) => step['lane']).sort()).toEqual([h.laneId, 'synthetic-child-lane', 'synthetic-review-lane'].sort());
+    for (const step of skipped) expect(step).toMatchObject({ outcome: 'skipped', reason: expect.stringContaining(temporary.id) });
+    await assertNoRelease(h);
+  });
+
+  it('terminality remains mandatory for planner, ops, disk and a direct Silas request', async () => {
+    const h = fixture({ nonTerminal: true });
+    expect((await plan(h)).result.refusals).toBe(1);
+    await expect(h.ops.releaseLane({ jobId: h.jobId, ruleId: 'sweep-ack' })).rejects.toThrow(/only terminal lanes/u);
+    const response = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(response.status).toBe(409);
+    expect(response.json['error']).toBe('job_not_terminal');
+    await disk(h).check('fixture');
+    expect(diskSteps(h)).toEqual([]);
+    await assertNoRelease(h);
   });
 
   it.each(['child', 'review', 'verification'] as const)('existing %s fence still prevents automatic disk release', async (blocker) => {
