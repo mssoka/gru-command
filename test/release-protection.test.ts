@@ -34,6 +34,7 @@ afterEach(async () => {
 });
 
 function fixture() {
+  vi.setSystemTime(new Date(FINISHED));
   const dir = mkdtempSync(join(tmpdir(), 'gru-release-protection-'));
   const db = new LedgerDb(dir);
   const bus = new EventBus({});
@@ -190,6 +191,30 @@ async function assertNoRelease(h: Fixture) {
   expect(h.ledger.getWorktree(h.laneId)?.status).toBe('active');
 }
 
+type Surface = 'planner' | 'ops' | 'housekeeping' | 'reclaim';
+const genericSurfaces: readonly Surface[] = ['planner', 'ops', 'housekeeping', 'reclaim'];
+
+/** Each generic site is exercised through its real public service boundary. */
+async function attempt(h: Fixture, surface: Surface): Promise<{ allowed: boolean; reason: string }> {
+  if (surface === 'planner') {
+    const planned = await plan(h);
+    return { allowed: planned.calls.length === 1, reason: planned.reasons.join(' ') };
+  }
+  if (surface === 'ops') {
+    try {
+      await h.ops.releaseLane({ jobId: h.jobId, ruleId: 'sweep-ack' });
+      return { allowed: true, reason: '' };
+    } catch (error) {
+      return { allowed: false, reason: String(error) };
+    }
+  }
+  const service = disk(h, { pressure: surface === 'reclaim' });
+  await service.check('fixture');
+  const step = diskSteps(h)[0];
+  expect(step, `${surface} must evaluate the lane`).toBeDefined();
+  return { allowed: step?.['outcome'] === 'done', reason: String(step?.['reason'] ?? '') };
+}
+
 describe('durable sweep-ack release protection (synthetic effects)', () => {
   it.each([['exact basis', 'status:merged'], ['basisless', null]] as const)(
     '%s hold survives newer expired monitoring on planner, final ops, direct selectors and automatic housekeeping', async (_label, basis) => {
@@ -213,6 +238,17 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
       await assertNoRelease(h);
     },
   );
+
+  it.each(['job_id', 'worktree_id'] as const)('direct Silas release refuses the masked hold when selected by %s', async (selector) => {
+    const h = fixture();
+    const durable = decision(h);
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    const response = await direct(h, { [selector]: selector === 'job_id' ? h.jobId : h.laneId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(response.json)).toContain(durable.id);
+    await assertNoRelease(h);
+  });
 
   it('automatic reclaim under pressure also names the old hold and does not call the release port', async () => {
     const h = fixture();
@@ -264,5 +300,125 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     await pass;
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringContaining(durable.id) }]);
     await assertNoRelease(h);
+  });
+});
+
+describe('ordinary coverage and authorized-path controls', () => {
+  it.each(genericSurfaces)('%s proceeds after the durable hold is explicitly cleared', async (surface) => {
+    const h = fixture();
+    const durable = decision(h);
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    h.ledger.clearDecision({ id: durable.id, by: 'owner', reason: 'synthetic explicit clearance' });
+    expect((await attempt(h, surface)).allowed).toBe(true);
+    expect(h.effects).toHaveLength(surface === 'planner' ? 0 : 1);
+    expect(receipts(h)).toHaveLength(surface === 'ops' ? 1 : 0);
+  });
+
+  it.each(genericSurfaces)('%s preserves a temporary hold until its recheck, then releases', async (surface) => {
+    const h = fixture();
+    const temporary = decision(h, { recheckAt: FUTURE });
+    expect(covered(h)?.id).toBe(temporary.id);
+    const blocked = await attempt(h, surface);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toContain(temporary.id);
+    await assertNoRelease(h);
+    vi.setSystemTime(new Date(FUTURE));
+    expect(covered(h)).toBeNull();
+    expect((await attempt(h, surface)).allowed).toBe(true);
+    expect(h.effects).toHaveLength(surface === 'planner' ? 0 : 1);
+  });
+
+  it.each(genericSurfaces)('%s still treats a newest no-recheck non-hold as ordinary coverage but not as an independent durable block', async (surface) => {
+    const h = fixture();
+    const nonHold = decision(h, { decision: 'dismissed' });
+    expect(covered(h)?.id).toBe(nonHold.id);
+    const blocked = await attempt(h, surface);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toContain(nonHold.id);
+    await assertNoRelease(h);
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    expect((await attempt(h, surface)).allowed).toBe(true);
+  });
+
+  it.each(genericSurfaces)('%s preserves the before/after recheck rule for a temporary non-hold', async (surface) => {
+    const h = fixture();
+    const nonHold = decision(h, { decision: 'covered', recheckAt: FUTURE });
+    expect(covered(h)?.id).toBe(nonHold.id);
+    expect((await attempt(h, surface)).allowed).toBe(false);
+    await assertNoRelease(h);
+    vi.setSystemTime(new Date(FUTURE));
+    expect(covered(h)).toBeNull();
+    expect((await attempt(h, surface)).allowed).toBe(true);
+  });
+
+  it.each([
+    ['different job', { subject: 'job:other-synthetic-job' }],
+    ['different terminal basis', { basis: 'status:done' }],
+    ['no sweep-ack signal', { covers: ['pr-conflict'] }],
+  ] as const)('a no-recheck hold for a %s is not permanent release protection', async (_label, hold) => {
+    for (const surface of genericSurfaces) {
+      const h = fixture();
+      decision(h, hold);
+      decision(h, { recheckAt: PAST });
+      expect(covered(h)).toBeNull();
+      expect((await attempt(h, surface)).allowed, surface).toBe(true);
+    }
+  });
+
+  it('direct Silas release still accepts a covered temporary decision; the operator route ignores the new independent guard', async () => {
+    const temporary = fixture();
+    const row = decision(temporary, { recheckAt: FUTURE });
+    expect(covered(temporary)?.id).toBe(row.id);
+    const silas = await direct(temporary, { job_id: temporary.jobId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(silas.status).toBe(200);
+    expect(temporary.effects).toHaveLength(1);
+    expect(receipts(temporary)).toHaveLength(1);
+
+    const operator = fixture();
+    decision(operator);
+    decision(operator, { recheckAt: PAST });
+    expect(covered(operator)).toBeNull();
+    const plain = await direct(operator, { worktree_id: operator.laneId });
+    expect(plain.status).toBe(200);
+    expect(operator.effects).toHaveLength(1);
+    expect(receipts(operator)).toEqual([]);
+  });
+
+  it.each(['before proposal', 'after proposal'] as const)('proposed and accepted reclaim remain under existing owner controls: durable hold %s', async (when) => {
+    const h = fixture();
+    if (when === 'before proposal') {
+      decision(h);
+      decision(h, { recheckAt: PAST });
+      expect(covered(h)).toBeNull();
+    }
+    const service = disk(h, { mode: 'proposed', pressure: true });
+    await service.check('fixture');
+    const cards = h.ledger.listOpenNotificationsByKinds([DISK_RECLAIM_KIND]);
+    expect(cards).toHaveLength(1);
+    const proposal = h.ledger.listEventsAfter(0, { kinds: [DISK_EVENTS.proposed] })[0];
+    expect(proposal?.payload).toMatchObject({ steps: expect.arrayContaining([expect.objectContaining({ step: 'release', lane: h.laneId })]) });
+    expect(h.effects).toEqual([]);
+    if (when === 'after proposal') {
+      decision(h);
+      decision(h, { recheckAt: PAST });
+      expect(covered(h)).toBeNull();
+    }
+    h.notifications.decide(cards[0]!.id, 'accept', 'owner');
+    await service.check('fixture-answer');
+    expect(h.effects).toHaveLength(1);
+    expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'done' }]);
+    expect(receipts(h)).toEqual([]);
+  });
+
+  it('the unrelated generic newest-decision and recheck rule is unchanged', () => {
+    const h = fixture();
+    decision(h, { covers: ['pr-conflict'] });
+    const newer = decision(h, { decision: 'covered', covers: ['pr-conflict'], recheckAt: FUTURE });
+    expect(covered(h, 'pr-conflict')?.id).toBe(newer.id);
+    vi.setSystemTime(new Date(FUTURE));
+    expect(covered(h, 'pr-conflict')).toBeNull();
+    expect(h.ledger.coveringDecision({ subject: `job:${h.jobId}`, signal: 'pr-conflict', basis: 'status:done', now: NOW })).toBeNull();
   });
 });
