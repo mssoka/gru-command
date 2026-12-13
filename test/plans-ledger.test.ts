@@ -7,26 +7,28 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import {
   MAX_OPEN_PLAN_QUESTIONS,
-  parseBlueprintBody,
+  MAX_PLAN_QUESTION_BATCH,
   parsePlanCreate,
   parsePlanQuestion,
   parsePlanQuestions,
   PLAN_BLUEPRINT_MAX_CHARS,
   PlanError,
-  type PlanQuestionInput,
 } from '../src/ledger/plans.js';
-import { assertOwnerFacingText, assertOwnerPlainText } from '../src/notifications/owner-language.js';
 
 /**
  * Plan room storage (#693, docs/PLAN-ROOM.md): a plan, its Blueprint
  * revisions and the question deck, with the rules the storage enforces
- * (never asked twice, a short deck, plain words on the card face).
+ * (never asked twice, an answer names the wording it saw, a short deck,
+ * plain words on the card face).
  */
 
 const closes: (() => void)[] = [];
 afterEach(() => {
   for (const close of closes.splice(0)) close();
 });
+
+const managed = (name: string): boolean => name === 'pantry';
+const at = (minute: number): string => `2026-12-13T10:${String(minute).padStart(2, '0')}:00.000Z`;
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-ledger-'));
@@ -37,10 +39,14 @@ function fixture() {
   const ledger = new LedgerApi(db.handle, { bus });
   closes.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const kinds = (): string[] => events.map((event) => event.kind);
-  return { ledger, events, kinds };
+  const last = (): [string, unknown] => [events.at(-1)?.kind ?? '', events.at(-1)?.payload];
+  const start = (name = 'Pantry Pal', now?: string): string => ledger.createPlan({ name }, managed, now).id;
+  const answer = (id: string, key: string, value: unknown, more: Record<string, unknown> = {}) =>
+    ledger.answerPlanQuestion(id, key, { answer: value, cardRevision: 1, ...more });
+  return { db, ledger, events, kinds, last, start, answer };
 }
 
-const optionsCard = (key: string, extra: Record<string, unknown> = {}): PlanQuestionInput => parsePlanQuestion({
+const optionsCard = (key: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   key,
   kind: 'options',
   question: 'Where does the list live?',
@@ -54,11 +60,11 @@ const optionsCard = (key: string, extra: Record<string, unknown> = {}): PlanQues
   recommendation: 'A shared account: the only one that keeps both phones in step.',
   ...extra,
 });
-const keepCard = (key: string): PlanQuestionInput => parsePlanQuestion({
-  key, kind: 'keep', question: 'Keep it as a web app?', context: 'It works on both phones today.', keep: 'A web app',
+const keepCard = (key: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  key, kind: 'keep', question: 'Keep it as a web app?', context: 'It works on both phones today.', keep: 'A web app', ...extra,
 });
-const openCard = (key: string): PlanQuestionInput => parsePlanQuestion({
-  key, kind: 'open', question: 'Is there anything this must never do?', context: 'One line is enough.',
+const openCard = (key: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  key, kind: 'open', question: 'Is there anything this must never do?', context: 'One line is enough.', ...extra,
 });
 
 function refusal(run: () => unknown): PlanError {
@@ -74,139 +80,268 @@ function refusal(run: () => unknown): PlanError {
 describe('plans: the plan and its Blueprint', () => {
   it('starts a plan in planning with no Blueprint and no questions, and lists it', () => {
     const { ledger, events } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null }, '2026-12-13T10:00:00.000Z');
-    expect(plan).toMatchObject({ name: 'Pantry Pal', repo: null, status: 'planning', blueprintRevision: 0 });
+    const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
+    expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
     expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [] });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0 }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
-      ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: null }],
+      ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
     ]);
   });
 
-  it('keeps the Blueprint as numbered revisions and treats the same text as no change', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: 'pantry' });
-    const first = ledger.recordPlanBlueprint(plan.id, { body: '# Pantry Pal\n\nWho it is for.' }, '2026-12-13T10:01:00.000Z');
-    expect(first).toEqual({ planId: plan.id, revision: 1, createdAt: '2026-12-13T10:01:00.000Z', body: '# Pantry Pal\n\nWho it is for.' });
-    expect(ledger.recordPlanBlueprint(plan.id, { body: '# Pantry Pal\n\nWho it is for.' })).toEqual(first);
-    const second = ledger.recordPlanBlueprint(plan.id, { body: '# Pantry Pal\n\nTwo people, one list.', expectedRevision: 1 });
+  it('keeps the Blueprint as numbered revisions, earlier ones included, and treats the same text as no change', () => {
+    const { db, ledger, events, start } = fixture();
+    const id = start();
+    const first = ledger.recordPlanBlueprint(id, { body: '# Pantry Pal\r\n\r\nWho it is for.\n' }, at(1));
+    expect(first).toEqual({ planId: id, revision: 1, createdAt: at(1), body: '# Pantry Pal\n\nWho it is for.' });
+    expect(ledger.recordPlanBlueprint(id, { body: '# Pantry Pal\n\nWho it is for.' }, at(2))).toEqual(first);
+    const second = ledger.recordPlanBlueprint(id, { body: '# Pantry Pal\n\nTwo people, one list.' }, at(3));
     expect(second.revision).toBe(2);
-    const view = ledger.getPlanView(plan.id);
-    expect(view.plan.blueprintRevision).toBe(2);
-    expect(view.blueprint?.body).toBe('# Pantry Pal\n\nTwo people, one list.');
-    expect(kinds()).toEqual(['plan.created', 'plan.blueprint', 'plan.blueprint']);
+    const view = ledger.getPlanView(id);
+    expect([view.plan.blueprintRevision, view.blueprint?.body]).toEqual([2, '# Pantry Pal\n\nTwo people, one list.']);
+    expect(db.handle.prepare('SELECT revision, body FROM plan_blueprints WHERE plan_id = ? ORDER BY revision').all(id)).toEqual([
+      { revision: 1, body: '# Pantry Pal\n\nWho it is for.' },
+      { revision: 2, body: '# Pantry Pal\n\nTwo people, one list.' },
+    ]);
+    expect(events.filter((event) => event.kind === 'plan.blueprint').map((event) => event.payload)).toEqual([
+      { planId: id, revision: 1, chars: 28 },
+      { planId: id, revision: 2, chars: 35 },
+    ]);
   });
 
-  it('refuses a Blueprint written against an older revision and keeps the newer one', () => {
-    const { ledger } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.recordPlanBlueprint(plan.id, { body: 'one' });
-    ledger.recordPlanBlueprint(plan.id, { body: 'two' });
-    const stale = refusal(() => ledger.recordPlanBlueprint(plan.id, { body: 'three', expectedRevision: 1 }));
-    expect(stale.code).toBe('revision_conflict');
-    expect(stale.status).toBe(409);
-    expect(stale.message).toContain('revision 2, not 1');
-    expect(ledger.getPlanView(plan.id).blueprint?.body).toBe('two');
-  });
-
-  it('archives a plan once, and an archived plan refuses every write', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [openCard('never')]);
-    expect(ledger.archivePlan(plan.id).status).toBe('archived');
-    expect(ledger.archivePlan(plan.id).status).toBe('archived');
-    expect(kinds().filter((kind) => kind === 'plan.archived')).toHaveLength(1);
-    const writes = [
-      () => ledger.recordPlanBlueprint(plan.id, { body: 'late' }),
-      () => ledger.askPlanQuestions(plan.id, [keepCard('web')]),
-      () => ledger.answerPlanQuestion(plan.id, 'never', { answer: { kind: 'nothing' } }),
-      () => ledger.parkPlanQuestion(plan.id, 'never'),
-      () => ledger.withdrawPlanQuestion(plan.id, 'never'),
+  it('takes a Blueprint full of identifiers and refuses blank, oversized or hidden-character text', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const technical = `See src/ledger/plans.ts and /var/data/app, set MAX_ITEMS, base ${'a'.repeat(40)}, branch refs/heads/main.\n\tA tab is fine.`;
+    expect(ledger.recordPlanBlueprint(id, { body: technical }).body).toBe(technical);
+    expect(ledger.recordPlanBlueprint(id, { body: 'x'.repeat(PLAN_BLUEPRINT_MAX_CHARS) }).body).toHaveLength(100_000);
+    const bad: [string, unknown][] = [
+      ['blueprint body must be at most 100000 characters', { body: 'x'.repeat(100_001) }],
+      ['blueprint body must not be blank', { body: ' \n ' }],
+      ['blueprint body must be a string', { body: 42 }],
+      ['blueprint body must be a string', {}],
+      ['blueprint has an unknown field "expectedRevision" (allowed: body)', { body: 'x', expectedRevision: 1 }],
+      ['blueprint must be an object', 'just text'],
+      ['blueprint body must not contain control or text-direction characters', { body: `bell${String.fromCharCode(7)}` }],
+      ['blueprint body must not contain control or text-direction characters', { body: `del${String.fromCharCode(0x7f)}` }],
+      ['blueprint body must not contain control or text-direction characters', { body: 'bare\rreturn' }],
+      ['blueprint body must not contain control or text-direction characters', { body: `flipped${String.fromCodePoint(0x202e)}text` }],
     ];
-    for (const write of writes) expect(refusal(write).code).toBe('plan_archived');
-    expect(ledger.getPlanView(plan.id).questions[0]?.status).toBe('open');
+    for (const [message, value] of bad) {
+      const refused = refusal(() => ledger.recordPlanBlueprint(id, value));
+      expect([refused.code, refused.status, refused.message]).toEqual(['plan_invalid', 400, message]);
+    }
+    expect(ledger.getPlanView(id).plan.blueprintRevision).toBe(2);
+  });
+
+  it('lists plans newest change first, and only a real change moves a plan up', () => {
+    const { ledger, start } = fixture();
+    const a = start('Plan A', at(1));
+    const b = start('Plan B', at(2));
+    const order = (): [string, string, number][] => ledger.listPlans().map((plan) => [plan.name, plan.updatedAt, plan.openQuestions]);
+    expect(order()).toEqual([['Plan B', at(2), 0], ['Plan A', at(1), 0]]);
+    ledger.askPlanQuestions(a, [openCard('q')], at(3));
+    expect(order()).toEqual([['Plan A', at(3), 1], ['Plan B', at(2), 0]]);
+    ledger.askPlanQuestions(a, [openCard('q')], at(4));
+    expect(order()[0]).toEqual(['Plan A', at(3), 1]);
+    ledger.recordPlanBlueprint(b, { body: 'B' }, at(5));
+    ledger.recordPlanBlueprint(b, { body: 'B' }, at(6));
+    expect(order()).toEqual([['Plan B', at(5), 0], ['Plan A', at(3), 1]]);
+    ledger.parkPlanQuestion(a, 'q', at(7));
+    expect(order()[0]).toEqual(['Plan A', at(7), 1]);
+    ledger.askPlanQuestions(b, [openCard('w'), keepCard('k')], at(8));
+    ledger.withdrawPlanQuestion(b, 'w', at(9));
+    expect(order()[0]).toEqual(['Plan B', at(9), 1]);
+    ledger.answerPlanQuestion(a, 'q', { answer: { kind: 'text', text: 'never share' }, cardRevision: 1 }, at(10));
+    expect(order()[0]).toEqual(['Plan A', at(10), 0]);
+    ledger.archivePlan(b, at(11));
+    expect(order()).toEqual([['Plan B', at(11), 0], ['Plan A', at(10), 0]]);
+    expect(ledger.listPlans()[0]?.status).toBe('archived');
+    expect(ledger.getPlanView(b).questions.map((question) => question.status)).toEqual(['withdrawn', 'open']);
+  });
+
+  it('archives a plan once, and an archived plan refuses every change', () => {
+    const { ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('never')]);
+    expect(ledger.archivePlan(id).status).toBe('archived');
+    expect(ledger.archivePlan(id).status).toBe('archived');
+    expect(events.filter((event) => event.kind === 'plan.archived').map((event) => event.payload)).toEqual([{ planId: id }]);
+    const writes = [
+      () => ledger.recordPlanBlueprint(id, { body: 'late' }),
+      () => ledger.askPlanQuestions(id, [keepCard('web')]),
+      () => ledger.answerPlanQuestion(id, 'never', { answer: { kind: 'your-call' }, cardRevision: 1 }),
+      () => ledger.parkPlanQuestion(id, 'never'),
+      () => ledger.withdrawPlanQuestion(id, 'never'),
+    ];
+    for (const write of writes) {
+      const refused = refusal(write);
+      expect([refused.code, refused.status, refused.message]).toEqual(['plan_archived', 409, 'plan "Pantry Pal" is archived and takes no more changes']);
+    }
+    expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
   });
 
   it('names a plan or a question that does not exist', () => {
-    const { ledger } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    expect(refusal(() => ledger.getPlanView('plan-000000000000')).code).toBe('plan_not_found');
-    expect(refusal(() => ledger.recordPlanBlueprint('plan-000000000000', { body: 'x' })).status).toBe(404);
-    expect(refusal(() => ledger.answerPlanQuestion(plan.id, 'missing', { answer: { kind: 'nothing' } })).code).toBe('question_not_found');
+    const { ledger, start } = fixture();
+    const id = start();
+    const missing = 'plan-000000000000';
+    const onMissingPlan = [
+      () => ledger.getPlanView(missing),
+      () => ledger.archivePlan(missing),
+      () => ledger.recordPlanBlueprint(missing, { body: 'x' }),
+      () => ledger.askPlanQuestions(missing, [openCard('q')]),
+      () => ledger.answerPlanQuestion(missing, 'q', { answer: { kind: 'your-call' }, cardRevision: 1 }),
+    ];
+    for (const run of onMissingPlan) {
+      const refused = refusal(run);
+      expect([refused.code, refused.status, refused.message]).toEqual(['plan_not_found', 404, 'plan "plan-000000000000" not found']);
+    }
+    const onMissingQuestion = [
+      () => ledger.answerPlanQuestion(id, 'missing', { answer: { kind: 'your-call' }, cardRevision: 1 }),
+      () => ledger.parkPlanQuestion(id, 'missing'),
+      () => ledger.withdrawPlanQuestion(id, 'missing'),
+    ];
+    for (const run of onMissingQuestion) {
+      const refused = refusal(run);
+      expect([refused.code, refused.status, refused.message]).toEqual(['question_not_found', 404, `plan "${id}" has no question "missing"`]);
+    }
+  });
+
+  it('refuses to read a row whose status this build does not know', () => {
+    const { db, ledger, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('q')]);
+    db.handle.prepare(`UPDATE plan_questions SET status = 'snoozed' WHERE plan_id = ?`).run(id);
+    expect(() => ledger.getPlanView(id)).toThrow('plan_questions row has unknown status "snoozed"');
+    db.handle.prepare(`UPDATE plans SET status = 'building' WHERE id = ?`).run(id);
+    expect(() => ledger.listPlans()).toThrow('plans row has unknown status "building"');
   });
 });
 
 describe('plans: the question deck', () => {
   it('asks cards in order, one event each, and a repeated identical batch changes nothing', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
+    const { ledger, events, kinds, start } = fixture();
+    const id = start();
     const batch = [optionsCard('data'), keepCard('web'), openCard('never')];
-    const asked = ledger.askPlanQuestions(plan.id, batch, '2026-12-13T10:02:00.000Z');
-    expect(asked.map((question) => [question.key, question.seq, question.status, question.card.kind])).toEqual([
-      ['data', 1, 'open', 'options'], ['web', 2, 'open', 'keep'], ['never', 3, 'open', 'open'],
+    const asked = ledger.askPlanQuestions(id, batch, at(2));
+    expect(asked.map((question) => [question.key, question.seq, question.status, question.cardRevision, question.card.kind, question.askedAt])).toEqual([
+      ['data', 1, 'open', 1, 'options', at(2)], ['web', 2, 'open', 1, 'keep', at(2)], ['never', 3, 'open', 1, 'open', at(2)],
     ]);
     expect(asked[0]?.card).toMatchObject({ recommendedOption: 'shared', tag: 'hard to undo later', keep: null });
-    expect(asked[1]?.card).toMatchObject({ keep: 'A web app', options: [], recommendedOption: null });
-    expect(ledger.listPlans()[0]?.openQuestions).toBe(3);
+    expect(asked[1]?.card).toEqual({
+      kind: 'keep', question: 'Keep it as a web app?', context: 'It works on both phones today.', tag: null, recommendation: null,
+      options: [], recommendedOption: null, keep: 'A web app',
+    });
+    expect(events.filter((event) => event.kind === 'plan.question.asked').map((event) => event.payload)).toEqual([
+      { planId: id, key: 'data', kind: 'options', cardRevision: 1 },
+      { planId: id, key: 'web', kind: 'keep', cardRevision: 1 },
+      { planId: id, key: 'never', kind: 'open', cardRevision: 1 },
+    ]);
     const before = kinds().length;
-    expect(ledger.askPlanQuestions(plan.id, batch)).toEqual(asked);
+    expect(ledger.askPlanQuestions(id, batch, at(3))).toEqual(asked);
     expect(kinds()).toHaveLength(before);
-    expect(kinds().filter((kind) => kind === 'plan.question.asked')).toHaveLength(3);
+    expect(ledger.listPlans()[0]).toMatchObject({ openQuestions: 3, updatedAt: at(2) });
   });
 
-  it('gives an unanswered key its new wording and keeps its place in the deck', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [optionsCard('data'), keepCard('web')]);
-    const [revised] = ledger.askPlanQuestions(plan.id, [optionsCard('data', { question: 'Where should the shared list live?' })]);
-    expect(revised).toMatchObject({ key: 'data', seq: 1, status: 'open' });
+  it('gives an unanswered key its new wording: same place, one revision on, back in the deck', () => {
+    const { ledger, last, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web')]);
+    ledger.parkPlanQuestion(id, 'data');
+    const [revised] = ledger.askPlanQuestions(id, [optionsCard('data', { question: 'Where should the shared list live?' })]);
+    expect(revised).toMatchObject({ key: 'data', seq: 1, status: 'open', cardRevision: 2, parkedAt: null });
     expect(revised?.card.question).toBe('Where should the shared list live?');
-    expect(kinds().at(-1)).toBe('plan.question.revised');
+    expect(last()).toEqual(['plan.question.revised', { planId: id, key: 'data', kind: 'options', cardRevision: 2 }]);
+  });
+
+  it('refuses an answer to a wording the card no longer has, and records nothing', () => {
+    const { ledger, kinds, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    const swapped = optionsCard('data', {
+      options: [
+        { id: 'shared', label: 'On each phone', consequence: 'No server.' },
+        { id: 'local', label: 'A shared account', consequence: 'Needs a small server.' },
+      ],
+    });
+    ledger.askPlanQuestions(id, [swapped]);
+    const before = kinds().length;
+    for (const stale of [{ kind: 'option', optionId: 'shared' }, { kind: 'your-call' }]) {
+      const refused = refusal(() => answer(id, 'data', stale));
+      expect([refused.code, refused.status]).toEqual(['question_changed', 409]);
+      expect(refused.message).toBe('question "data" was reworded after it was shown (it is at revision 2, not 1): show the card as it is now and answer that');
+    }
+    expect(refusal(() => answer(id, 'data', { kind: 'your-call' }, { cardRevision: 3 })).code).toBe('question_changed');
+    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ status: 'open', answer: null });
+    expect(kinds()).toHaveLength(before);
+    expect(answer(id, 'data', { kind: 'option', optionId: 'shared' }, { cardRevision: 2 })).toMatchObject({ status: 'answered', cardRevision: 2 });
   });
 
   it('records an answer with its note, treats the same answer as no change, and marks a changed one', () => {
-    const { ledger, events } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [optionsCard('data')]);
-    const body = { answer: { kind: 'option', optionId: 'shared' }, note: '  only if it stays cheap  ' };
-    const answered = ledger.answerPlanQuestion(plan.id, 'data', body, '2026-12-13T10:03:00.000Z');
+    const { ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    const body = { answer: { kind: 'option', optionId: 'shared' }, note: '  only if it stays cheap\r\nand simple  ', cardRevision: 1 };
+    const answered = ledger.answerPlanQuestion(id, 'data', body, at(3));
     expect(answered).toMatchObject({
-      status: 'answered', answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap', answeredAt: '2026-12-13T10:03:00.000Z',
+      status: 'answered', answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap\nand simple', answeredAt: at(3),
     });
     expect(ledger.listPlans()[0]?.openQuestions).toBe(0);
-    const answers = (): BusEvent[] => events.filter((event) => event.kind === 'plan.question.answered');
+    const answers = (): unknown[] => events.filter((event) => event.kind === 'plan.question.answered').map((event) => event.payload);
+    expect(answers()).toEqual([{
+      planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap\nand simple',
+      says: 'A shared account', changed: false,
+    }]);
+    expect(ledger.answerPlanQuestion(id, 'data', body, at(4))).toEqual(answered);
     expect(answers()).toHaveLength(1);
-    expect(answers()[0]?.payload).toEqual({
-      planId: plan.id, key: 'data', answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap', says: 'A shared account', changed: false,
-    });
-    expect(ledger.answerPlanQuestion(plan.id, 'data', body)).toEqual(answered);
-    expect(answers()).toHaveLength(1);
-    const changed = ledger.answerPlanQuestion(plan.id, 'data', { answer: { kind: 'option', optionId: 'local' } });
+    const renoted = ledger.answerPlanQuestion(id, 'data', { ...body, note: 'whatever it costs' }, at(5));
+    expect(renoted).toMatchObject({ answer: { kind: 'option', optionId: 'shared' }, note: 'whatever it costs', answeredAt: at(5) });
+    expect(answers()[1]).toMatchObject({ says: 'A shared account', note: 'whatever it costs', changed: true });
+    const changed = ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
     expect(changed).toMatchObject({ answer: { kind: 'option', optionId: 'local' }, note: null });
-    expect(answers()[1]?.payload).toMatchObject({ says: 'On each phone', changed: true, note: null });
+    expect(answers()[2]).toMatchObject({ says: 'On each phone', changed: true, note: null });
   });
 
   it('never asks an answered question twice: the refusal carries the stored answer', () => {
-    const { ledger } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [optionsCard('data')]);
-    ledger.answerPlanQuestion(plan.id, 'data', { answer: { kind: 'option', optionId: 'local' }, note: 'no bills' });
-    const again = refusal(() => ledger.askPlanQuestions(plan.id, [optionsCard('data', { question: 'Asked another way?' })]));
-    expect(again.code).toBe('question_answered');
-    expect(again.message).toContain('already answered: On each phone (note: no bills)');
-    expect(again.message).toContain('a different decision needs a new key');
-    const [same] = ledger.askPlanQuestions(plan.id, [optionsCard('data')]);
-    expect(same?.status).toBe('answered');
-    expect(ledger.getPlanView(plan.id).questions[0]?.card.question).toBe('Where does the list live?');
+    const { ledger, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    answer(id, 'data', { kind: 'option', optionId: 'local' }, { note: 'no bills' });
+    const again = refusal(() => ledger.askPlanQuestions(id, [optionsCard('data', { question: 'Asked another way?' })]));
+    expect([again.code, again.status]).toEqual(['question_answered', 409]);
+    expect(again.message).toBe(
+      'question "data" is already answered: On each phone (note: no bills). Work from that answer; a different decision needs a new key');
+    const [same] = ledger.askPlanQuestions(id, [optionsCard('data')]);
+    expect(same).toMatchObject({ status: 'answered', cardRevision: 1 });
+    expect(ledger.getPlanView(id).questions[0]?.card.question).toBe('Where does the list live?');
   });
 
-  it('takes every answer a card kind allows and refuses the ones it does not', () => {
-    const { ledger, events } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [optionsCard('data'), keepCard('web'), keepCard('phone'), keepCard('login'), openCard('never'), openCard('else')]);
-    const says = (key: string, answer: unknown): unknown => {
-      ledger.answerPlanQuestion(plan.id, key, { answer });
+  it('takes every answer a card kind allows, "your call" on all three, and names the kinds it does not', () => {
+    const { ledger, events, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web'), keepCard('phone'), keepCard('login'), openCard('never'), openCard('else')]);
+    const wrong: [string, unknown, string][] = [
+      ['data', { kind: 'keep' }, 'an options card is answered with kind "option" or "your-call"'],
+      ['data', { kind: 'text', text: 'x' }, 'an options card is answered with kind "option" or "your-call"'],
+      ['data', { kind: 'option', optionId: 'cloud' }, 'answer optionId must be one of: shared, local'],
+      ['data', { kind: 'option' }, 'answer optionId must be one of: shared, local'],
+      ['web', { kind: 'option', optionId: 'shared' }, 'a keep card is answered with kind "keep" or "change" or "your-call"'],
+      ['web', { kind: 'change' }, 'answer text must be a string'],
+      ['web', { kind: 'change', text: '   ' }, 'answer text must not be blank'],
+      ['never', { kind: 'keep' }, 'an open card is answered with kind "text" or "your-call"'],
+      ['never', { kind: 'nothing' }, 'an open card is answered with kind "text" or "your-call"'],
+      ['never', { kind: 'text' }, 'answer text must be a string'],
+      ['never', 'free text', 'answer must be an object'],
+      ['never', {}, 'an open card is answered with kind "text" or "your-call"'],
+    ];
+    for (const [key, value, message] of wrong) {
+      const refused = refusal(() => answer(id, key, value));
+      expect([key, refused.code, refused.status, refused.message]).toEqual([key, 'plan_invalid', 400, message]);
+    }
+    expect(events.some((event) => event.kind === 'plan.question.answered')).toBe(false);
+    const says = (key: string, value: unknown): unknown => {
+      answer(id, key, value);
       return (events.at(-1)?.payload as { says: string }).says;
     };
     expect(says('data', { kind: 'your-call' })).toBe("A shared account (the planner's call)");
@@ -214,166 +349,268 @@ describe('plans: the question deck', () => {
     expect(says('phone', { kind: 'your-call' })).toBe("A web app (the planner's call)");
     expect(says('login', { kind: 'change', text: 'a real phone app' })).toBe('Change to: a real phone app');
     expect(says('never', { kind: 'text', text: 'never share the list' })).toBe('never share the list');
-    expect(says('else', { kind: 'nothing' })).toBe('Nothing to add');
-    const wrong: [string, unknown][] = [
-      ['data', { kind: 'keep' }],
-      ['data', { kind: 'option', optionId: 'cloud' }],
-      ['data', { kind: 'option' }],
-      ['web', { kind: 'option', optionId: 'shared' }],
-      ['web', { kind: 'change' }],
-      ['web', { kind: 'change', text: '   ' }],
-      ['never', { kind: 'your-call' }],
-      ['never', { kind: 'text' }],
-      ['never', 'free text'],
-    ];
-    for (const [key, answer] of wrong) {
-      const refused = refusal(() => ledger.answerPlanQuestion(plan.id, key, { answer }));
-      expect([key, refused.code, refused.status]).toEqual([key, 'plan_invalid', 400]);
-    }
-    expect(refusal(() => ledger.answerPlanQuestion(plan.id, 'data', { answer: { kind: 'your-call' }, by: 'owner' })).message)
-      .toContain('unknown field "by"');
-    expect(refusal(() => ledger.answerPlanQuestion(plan.id, 'data', { answer: { kind: 'your-call' }, note: 'x'.repeat(1001) })).message)
-      .toContain('at most 1000 characters');
+    expect(says('else', { kind: 'your-call' })).toBe('Left to the planner');
   });
 
-  it('holds a deck to eight unanswered cards and refuses the whole batch that would exceed it', () => {
-    const { ledger } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    const cards = Array.from({ length: MAX_OPEN_PLAN_QUESTIONS }, (_, index) => openCard(`q${index + 1}`));
-    ledger.askPlanQuestions(plan.id, cards.slice(0, 7));
-    const full = refusal(() => ledger.askPlanQuestions(plan.id, [cards[7] as PlanQuestionInput, openCard('q9')]));
-    expect(full.code).toBe('deck_full');
-    expect(full.message).toContain('leave 9 unanswered questions; a deck holds at most 8');
-    expect(full.message).toContain('mark it in the Blueprint as assumed');
-    expect(ledger.getPlanView(plan.id).questions.map((question) => question.key)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7']);
-    ledger.askPlanQuestions(plan.id, [cards[7] as PlanQuestionInput]);
-    expect(refusal(() => ledger.askPlanQuestions(plan.id, [openCard('q9')])).code).toBe('deck_full');
-    ledger.answerPlanQuestion(plan.id, 'q1', { answer: { kind: 'nothing' } });
-    expect(ledger.askPlanQuestions(plan.id, [openCard('q9')])[0]).toMatchObject({ key: 'q9', seq: 9 });
+  it('refuses stray fields in an answer, a missing card revision and text past its limits', () => {
+    const { ledger, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web'), openCard('never')]);
+    const stray: [string, unknown, string][] = [
+      ['web', { kind: 'keep', text: 'use something else' }, 'answer has an unknown field "text" (allowed: kind)'],
+      ['data', { kind: 'your-call', optionId: 'local' }, 'answer has an unknown field "optionId" (allowed: kind)'],
+      ['data', { kind: 'option', optionId: 'local', text: 'x' }, 'answer has an unknown field "text" (allowed: kind, optionId)'],
+      ['never', { kind: 'text', text: 'x', optionId: 'a' }, 'answer has an unknown field "optionId" (allowed: kind, text)'],
+    ];
+    for (const [key, value, message] of stray) expect(refusal(() => answer(id, key, value)).message).toBe(message);
+    const bodies: [unknown, string][] = [
+      [{ answer: { kind: 'your-call' } }, 'cardRevision must be the whole number the card was shown with'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 0 }, 'cardRevision must be the whole number the card was shown with'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 1.5 }, 'cardRevision must be the whole number the card was shown with'],
+      [{ answer: { kind: 'your-call' }, cardRevision: '1' }, 'cardRevision must be the whole number the card was shown with'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 1, by: 'owner' }, 'answer body has an unknown field "by" (allowed: answer, note, cardRevision)'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 1, note: 'x'.repeat(1001) }, 'note must be at most 1000 characters'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 1, note: `a${String.fromCodePoint(0x202e)}b` }, 'note must not contain control or text-direction characters'],
+      [{ answer: { kind: 'your-call' }, cardRevision: 1, note: 7 }, 'note must be a string'],
+      [['your-call'], 'answer body must be an object'],
+    ];
+    for (const [body, message] of bodies) expect(refusal(() => ledger.answerPlanQuestion(id, 'data', body)).message).toBe(message);
+    expect(refusal(() => answer(id, 'never', { kind: 'text', text: 'x'.repeat(2001) })).message).toBe('answer text must be at most 2000 characters');
+    expect(ledger.getPlanView(id).questions.map((question) => question.status)).toEqual(['open', 'open', 'open']);
+    expect(answer(id, 'never', { kind: 'text', text: 'x'.repeat(2000) }, { note: 'n'.repeat(1000) })).toMatchObject({ status: 'answered' });
+    expect(answer(id, 'data', { kind: 'your-call' }, { note: '   ' }).note).toBeNull();
+  });
+
+  it('holds a deck to eight unanswered cards, parked ones included, and counts what would stay open', () => {
+    const { ledger, start, answer } = fixture();
+    const id = start();
+    const cards = Array.from({ length: 9 }, (_, index) => openCard(`q${index + 1}`));
+    const nine = refusal(() => ledger.askPlanQuestions(id, cards));
+    expect([nine.code, nine.status]).toEqual(['deck_full', 409]);
+    expect(nine.message).toBe(
+      'this would leave 9 unanswered questions; a deck holds at most 8. Ask only what is costly to undo or depends on taste or money, ' +
+        'decide the rest yourself and mark it in the Blueprint as assumed');
+    expect(ledger.getPlanView(id).questions).toEqual([]);
+    expect(MAX_OPEN_PLAN_QUESTIONS).toBe(8);
+    ledger.askPlanQuestions(id, cards.slice(0, 7));
+    expect(refusal(() => ledger.askPlanQuestions(id, [cards[7], cards[8]])).code).toBe('deck_full');
+    expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7']);
+    ledger.askPlanQuestions(id, [cards[7]]);
+    ledger.parkPlanQuestion(id, 'q1');
+    expect(refusal(() => ledger.askPlanQuestions(id, [cards[8]])).code).toBe('deck_full');
+    answer(id, 'q1', { kind: 'your-call' });
+    expect(ledger.askPlanQuestions(id, [cards[8]])[0]).toMatchObject({ key: 'q9', seq: 9 });
+    for (const key of ['q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9']) answer(id, key, { kind: 'your-call' });
+    expect(ledger.askPlanQuestions(id, cards).map((question) => question.status)).toEqual(Array.from({ length: 9 }, () => 'answered'));
   });
 
   it('asks a batch all or none: one refused card leaves the others out', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [optionsCard('data')]);
-    ledger.answerPlanQuestion(plan.id, 'data', { answer: { kind: 'your-call' } });
+    const { ledger, kinds, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    answer(id, 'data', { kind: 'your-call' });
     const before = kinds().length;
-    const refused = refusal(() => ledger.askPlanQuestions(plan.id, [keepCard('web'), optionsCard('data', { tag: 'changed' })]));
+    const refused = refusal(() => ledger.askPlanQuestions(id, [keepCard('web'), optionsCard('data', { tag: 'changed' })]));
     expect(refused.code).toBe('question_answered');
-    expect(ledger.getPlanView(plan.id).questions.map((question) => question.key)).toEqual(['data']);
+    expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['data']);
     expect(kinds()).toHaveLength(before);
+    expect(refusal(() => ledger.askPlanQuestions(id, [keepCard('web'), { ...openCard('bad'), question: 'Set MAX_ITEMS?' }])).code).toBe('plan_invalid');
+    expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['data']);
   });
 
   it('parks an unanswered card until it is answered, and refuses to park an answered one', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [keepCard('web')]);
-    expect(ledger.parkPlanQuestion(plan.id, 'web', '2026-12-13T10:04:00.000Z')).toMatchObject({ status: 'open', parkedAt: '2026-12-13T10:04:00.000Z' });
-    expect(ledger.parkPlanQuestion(plan.id, 'web', '2026-12-13T10:05:00.000Z').parkedAt).toBe('2026-12-13T10:05:00.000Z');
+    const { ledger, events, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [keepCard('web')]);
+    expect(ledger.parkPlanQuestion(id, 'web', at(4))).toMatchObject({ status: 'open', parkedAt: at(4) });
+    expect(ledger.parkPlanQuestion(id, 'web', at(5)).parkedAt).toBe(at(5));
     expect(ledger.listPlans()[0]?.openQuestions).toBe(1);
-    expect(ledger.answerPlanQuestion(plan.id, 'web', { answer: { kind: 'keep' } })).toMatchObject({ status: 'answered', parkedAt: null });
-    expect(refusal(() => ledger.parkPlanQuestion(plan.id, 'web')).code).toBe('question_answered');
-    expect(kinds().filter((kind) => kind === 'plan.question.parked')).toHaveLength(2);
+    expect(answer(id, 'web', { kind: 'keep' })).toMatchObject({ status: 'answered', parkedAt: null });
+    const refused = refusal(() => ledger.parkPlanQuestion(id, 'web'));
+    expect([refused.code, refused.message]).toEqual(['question_answered', 'question "web" is already answered; change the answer instead']);
+    expect(events.filter((event) => event.kind === 'plan.question.parked').map((event) => event.payload)).toEqual([
+      { planId: id, key: 'web' }, { planId: id, key: 'web' },
+    ]);
   });
 
-  it('withdraws a card nobody answered, for good, and never an answered one', () => {
-    const { ledger, kinds } = fixture();
-    const plan = ledger.createPlan({ name: 'Pantry Pal', repo: null });
-    ledger.askPlanQuestions(plan.id, [keepCard('web'), openCard('never')]);
-    ledger.parkPlanQuestion(plan.id, 'web');
-    expect(ledger.withdrawPlanQuestion(plan.id, 'web')).toMatchObject({ status: 'withdrawn', parkedAt: null, answer: null });
-    expect(ledger.withdrawPlanQuestion(plan.id, 'web').status).toBe('withdrawn');
-    expect(kinds().filter((kind) => kind === 'plan.question.withdrawn')).toHaveLength(1);
+  it('withdraws a card nobody answered, never an answered one, and asking its key again puts it back', () => {
+    const { ledger, events, last, start, answer } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [keepCard('web'), openCard('never')]);
+    ledger.parkPlanQuestion(id, 'web');
+    expect(ledger.withdrawPlanQuestion(id, 'web')).toMatchObject({ status: 'withdrawn', parkedAt: null, answer: null });
+    expect(ledger.withdrawPlanQuestion(id, 'web').status).toBe('withdrawn');
+    expect(events.filter((event) => event.kind === 'plan.question.withdrawn').map((event) => event.payload)).toEqual([{ planId: id, key: 'web' }]);
     expect(ledger.listPlans()[0]?.openQuestions).toBe(1);
-    expect(refusal(() => ledger.answerPlanQuestion(plan.id, 'web', { answer: { kind: 'keep' } })).code).toBe('question_withdrawn');
-    expect(refusal(() => ledger.parkPlanQuestion(plan.id, 'web')).code).toBe('question_withdrawn');
-    const reasked = refusal(() => ledger.askPlanQuestions(plan.id, [keepCard('web')]));
-    expect([reasked.code, reasked.message]).toEqual(['question_withdrawn', 'question "web" was withdrawn; ask it under a new key']);
-    ledger.answerPlanQuestion(plan.id, 'never', { answer: { kind: 'nothing' } });
-    expect(refusal(() => ledger.withdrawPlanQuestion(plan.id, 'never')).code).toBe('question_answered');
+    for (const run of [() => answer(id, 'web', { kind: 'keep' }), () => ledger.parkPlanQuestion(id, 'web')]) {
+      const refused = refusal(run);
+      expect([refused.code, refused.status, refused.message]).toEqual(['question_withdrawn', 409, 'question "web" was withdrawn and no longer needs an answer']);
+    }
+    const [back] = ledger.askPlanQuestions(id, [keepCard('web')]);
+    expect(back).toMatchObject({ key: 'web', seq: 1, status: 'open', cardRevision: 2 });
+    expect(last()).toEqual(['plan.question.asked', { planId: id, key: 'web', kind: 'keep', cardRevision: 2 }]);
+    ledger.withdrawPlanQuestion(id, 'web');
+    expect(ledger.askPlanQuestions(id, [keepCard('web', { keep: 'A phone app' })])[0]).toMatchObject({ status: 'open', cardRevision: 3 });
+    answer(id, 'never', { kind: 'your-call' });
+    const refused = refusal(() => ledger.withdrawPlanQuestion(id, 'never'));
+    expect([refused.code, refused.message]).toEqual(['question_answered', 'question "never" is already answered; work from the answer']);
   });
 });
 
 describe('plans: what the write boundary accepts', () => {
-  it('refuses machine wording on a card face and allows the product words a FOR YOU card may not use', () => {
-    const face = 'Should the gate open a lane and dispatch a driver?';
-    expect(() => assertOwnerFacingText('question', face)).toThrow(/internal vocabulary "lane"/);
-    expect(() => assertOwnerPlainText('question', face)).not.toThrow();
-    expect(parsePlanQuestion({ key: 'gate', kind: 'open', question: face, context: 'The yard has one gate.' }).card.question).toBe(face);
-    const machine: Record<string, unknown>[] = [
-      { question: 'Set MAX_ITEMS to 50?' },
-      { context: 'It is stored under /var/data on the server.' },
-      { tag: 'job-42' },
-      { recommendation: `Use ${'a'.repeat(40)} as the base.` },
-      { options: [{ id: 'a', label: 'Set cache_ttl = 5', consequence: 'Faster.' }, { id: 'b', label: 'Leave it', consequence: 'Slower.' }], recommendedOption: 'a' },
-      { options: [{ id: 'a', label: 'Yes', consequence: 'Edits .github/ci.yml for you.' }, { id: 'b', label: 'No', consequence: 'Nothing.' }], recommendedOption: 'a' },
-    ];
-    for (const extra of machine) {
-      const refused = refusal(() => optionsCard('data', extra));
-      expect([Object.keys(extra)[0], refused.code]).toEqual([Object.keys(extra)[0], 'plan_invalid']);
-      expect(refused.message).toContain('is not owner language');
-    }
-    expect(refusal(() => parsePlanQuestion({ key: 'web', kind: 'keep', question: 'Keep it?', context: 'Why.', keep: 'The API_KEY login' })).message)
-      .toContain('question "web" keep');
+  it('lets the product words, names and web addresses through on every card field', () => {
+    const product = parsePlanQuestion(optionsCard('yard', {
+      question: 'Should the gate open a lane and dispatch a driver?',
+      context: 'The job-board lists PID controller roles as [optional] at 5 euros /month.\nSee shop.example.com/about.html. Error: card declined.',
+      tag: 'gate and lane',
+      options: [
+        { id: 'a', label: 'Dispatch at the gate', consequence: 'One lane per heist, sha-256 signed.' },
+        { id: 'b', label: 'Keep the breaker', consequence: 'A quorum of drivers re-arm it.' },
+      ],
+      recommendedOption: 'a',
+      recommendation: 'Dispatch at the gate: fewer lanes to watch.',
+    }));
+    expect(product.card.question).toBe('Should the gate open a lane and dispatch a driver?');
+    expect(product.card.context).toContain('\nSee shop.example.com/about.html');
+    expect(parsePlanQuestion(keepCard('k', { keep: 'The pid loop at the gate' })).card.keep).toBe('The pid loop at the gate');
   });
 
-  it('holds each card kind to its shape', () => {
+  it('refuses a hash, a path, a git ref or a code constant on every card field', () => {
+    const shapes: [string, string, string][] = [
+      ['a code constant', 'Set MAX_ITEMS to 50', 'MAX_ITEMS'],
+      ['a file path', 'It is stored under /var/data on the server', '/var/d'],
+      ['a file path', 'Keep it in ~/notes', '~/'],
+      ['a file path', 'Saved to C:\\data\\list', 'C:\\'],
+      ['a commit id or content hash', `Start from ${'a'.repeat(40)}`, 'a'.repeat(40)],
+      ['a commit id or content hash', `Matches ${'0'.repeat(64)}`, '0'.repeat(64)],
+      ['a git ref', 'Ship refs/heads/main', 'refs/'],
+    ];
+    for (const [name, text, token] of shapes) {
+      const refused = refusal(() => parsePlanQuestion(openCard('q', { question: `${text}?` })));
+      expect([name, refused.code, refused.message]).toEqual([name, 'plan_invalid',
+        `question "q" question: ${name} "${token}" does not belong on a card the owner reads; say it in plain words and keep the identifier in the Blueprint`]);
+    }
+    const two = [{ id: 'a', label: 'Yes', consequence: 'Fine.' }, { id: 'b', label: 'No', consequence: 'Fine.' }];
+    const fields: [string, Record<string, unknown>][] = [
+      ['question "q" context', optionsCard('q', { context: 'Set MAX_ITEMS first.' })],
+      ['question "q" tag', optionsCard('q', { tag: 'MAX_ITEMS' })],
+      ['question "q" recommendation', optionsCard('q', { recommendation: 'Raise MAX_ITEMS.' })],
+      ['question "q" option "a" label', optionsCard('q', { options: [{ ...two[0], label: 'Raise MAX_ITEMS' }, two[1]], recommendedOption: 'a' })],
+      ['question "q" option "b" consequence', optionsCard('q', { options: [two[0], { ...two[1], consequence: 'MAX_ITEMS stays.' }], recommendedOption: 'a' })],
+      ['question "q" keep', keepCard('q', { keep: 'MAX_ITEMS at 50' })],
+    ];
+    for (const [field, card] of fields) {
+      expect(refusal(() => parsePlanQuestion(card)).message).toBe(
+        `${field}: a code constant "MAX_ITEMS" does not belong on a card the owner reads; say it in plain words and keep the identifier in the Blueprint`);
+    }
+  });
+
+  it('holds each card kind to its shape and says which card is wrong', () => {
     const base = { question: 'A question?', context: 'Some context.' };
-    const two = [{ id: 'a', label: 'A', consequence: 'First.' }, { id: 'b', label: 'B', consequence: 'Second.' }];
-    const bad: [string, Record<string, unknown>][] = [
-      ['kind must be one of options, keep, open', { key: 'k', ...base, kind: 'picture' }],
-      ['needs at least 2 options', { key: 'k', ...base, kind: 'options', options: [two[0]], recommendedOption: 'a', recommendation: 'A.' }],
-      ['at most 4 options', { key: 'k', ...base, kind: 'options', options: [...two, ...two, two[0]], recommendedOption: 'a', recommendation: 'A.' }],
-      ['recommendedOption must name one of its options', { key: 'k', ...base, kind: 'options', options: two, recommendation: 'A.' }],
-      ['recommendedOption must name one of its options', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'c', recommendation: 'A.' }],
-      ['recommendation must say why you pick "a"', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'a' }],
-      ['only a keep card carries "keep"', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'a', recommendation: 'A.', keep: 'x' }],
+    const option = (id: string): Record<string, unknown> => ({ id, label: id.toUpperCase(), consequence: `Choosing ${id}.` });
+    const two = [option('a'), option('b')];
+    const bad: [string, unknown][] = [
+      ['question "k" kind must be one of options, keep, open', { key: 'k', ...base, kind: 'picture' }],
+      ['question "k" options must be a list', { key: 'k', ...base, kind: 'options', recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" needs at least 2 options (one choice is a keep card)', { key: 'k', ...base, kind: 'options', options: [option('a')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" has 5 options; a card shows at most 4', { key: 'k', ...base, kind: 'options', options: ['a', 'b', 'c', 'd', 'e'].map(option), recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option id "a" is used twice', { key: 'k', ...base, kind: 'options', options: [option('a'), option('a')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option 2 id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'k', ...base, kind: 'options', options: [option('a'), option('Not A Slug')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option 1 has an unknown field "picture" (allowed: id, label, consequence)', { key: 'k', ...base, kind: 'options', options: [{ ...option('a'), picture: 'a.png' }, option('b')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option 2 must be an object', { key: 'k', ...base, kind: 'options', options: [option('a'), 'b'], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option "b" consequence must be a string', { key: 'k', ...base, kind: 'options', options: [option('a'), { id: 'b', label: 'B' }], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap', { key: 'k', ...base, kind: 'options', options: two, recommendation: 'A.' }],
+      ['question "k" recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'c', recommendation: 'A.' }],
+      ['question "k" recommendation must say why you pick "a"', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'a' }],
+      ['question "k": only a keep card carries "keep"', { key: 'k', ...base, kind: 'options', options: two, recommendedOption: 'a', recommendation: 'A.', keep: 'x' }],
       ['question "k" keep must be a string', { key: 'k', ...base, kind: 'keep' }],
-      ['only an options card carries "options"', { key: 'k', ...base, kind: 'keep', keep: 'x', options: two }],
-      ['only an options card carries "options"', { key: 'k', ...base, kind: 'open', recommendedOption: 'a' }],
-      ['only a keep card carries "keep"', { key: 'k', ...base, kind: 'open', keep: 'x' }],
-      ['unknown field "by"', { key: 'k', ...base, kind: 'open', by: 'planner' }],
-      ['must be a lowercase slug', { key: 'Data Storage', ...base, kind: 'open' }],
-      ['must be a lowercase slug', { ...base, kind: 'open' }],
+      ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'keep', keep: 'x', options: two }],
+      ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'open', recommendedOption: 'a' }],
+      ['question "k": only a keep card carries "keep"', { key: 'k', ...base, kind: 'open', keep: 'x' }],
+      ['question has an unknown field "by" (allowed: key, kind, question, context, tag, options, recommendedOption, recommendation, keep)', { key: 'k', ...base, kind: 'open', by: 'planner' }],
+      ['question key "Data Storage" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'Data Storage', ...base, kind: 'open' }],
+      ['question key "-lead" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: '-lead', ...base, kind: 'open' }],
+      ['question key "" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { ...base, kind: 'open' }],
+      [`question key "${'k'.repeat(65)}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`, { key: 'k'.repeat(65), ...base, kind: 'open' }],
       ['question "k" question must be a string', { key: 'k', kind: 'open', context: 'Some context.' }],
-      ['question "k" question must be at most 300 characters', { key: 'k', kind: 'open', question: 'q'.repeat(301), context: 'c' }],
+      ['question must be an object', ['not', 'a', 'card']],
     ];
     for (const [message, value] of bad) {
       const refused = refusal(() => parsePlanQuestion(value));
-      expect([message, refused.code, refused.message.includes(message)]).toEqual([message, 'plan_invalid', true]);
+      expect([refused.code, refused.message]).toEqual(['plan_invalid', message]);
     }
-    expect(refusal(() => parsePlanQuestion(['not', 'a', 'card'])).message).toBe('question must be an object');
+    expect(parsePlanQuestion({ key: 'k'.repeat(64), ...base, kind: 'open' }).key).toHaveLength(64);
+    expect(parsePlanQuestion({ key: 'k', ...base, kind: 'options', options: ['a', 'b', 'c', 'd'].map(option), recommendedOption: 'd', recommendation: 'D.' }).card.options).toHaveLength(4);
   });
 
-  it('takes a batch only as a non-empty list of distinct keys no longer than a deck', () => {
-    expect(parsePlanQuestions([{ key: 'a', kind: 'open', question: 'A?', context: 'c' }]).map((input) => input.key)).toEqual(['a']);
+  it('reads a field a card kind does not carry as absent when it is null, blank or empty', () => {
+    const keep = parsePlanQuestion(keepCard('k', { options: null, recommendedOption: null, tag: '', recommendation: '   ' }));
+    expect(keep.card).toMatchObject({ options: [], recommendedOption: null, tag: null, recommendation: null, keep: 'A web app' });
+    expect(parsePlanQuestion(keepCard('k', { options: [], recommendedOption: '' })).card.options).toEqual([]);
+    expect(parsePlanQuestion(openCard('o', { keep: null, options: null })).card.keep).toBeNull();
+    expect(parsePlanQuestion(openCard('o', { keep: '  ' })).card.keep).toBeNull();
+    expect(parsePlanQuestion(optionsCard('d', { keep: '', tag: null })).card).toMatchObject({ keep: null, tag: null });
+  });
+
+  it('holds every text field to its length, its lines and visible characters only', () => {
+    const limits: [string, number, (text: string) => Record<string, unknown>][] = [
+      ['question "q" question', 300, (text) => openCard('q', { question: text })],
+      ['question "q" context', 600, (text) => openCard('q', { context: text })],
+      ['question "q" tag', 40, (text) => openCard('q', { tag: text })],
+      ['question "q" recommendation', 300, (text) => openCard('q', { recommendation: text })],
+      ['question "q" keep', 200, (text) => keepCard('q', { keep: text })],
+      ['question "q" option "a" label', 120, (text) => optionsCard('q', { options: [{ id: 'a', label: text, consequence: 'x' }, { id: 'b', label: 'B', consequence: 'y' }], recommendedOption: 'a' })],
+      ['question "q" option "a" consequence', 400, (text) => optionsCard('q', { options: [{ id: 'a', label: 'A', consequence: text }, { id: 'b', label: 'B', consequence: 'y' }], recommendedOption: 'a' })],
+    ];
+    for (const [field, max, card] of limits) {
+      expect(() => parsePlanQuestion(card('x'.repeat(max)))).not.toThrow();
+      expect(refusal(() => parsePlanQuestion(card('x'.repeat(max + 1)))).message).toBe(`${field} must be at most ${max} characters`);
+      const hidden = refusal(() => parsePlanQuestion(card(`left${String.fromCodePoint(0x2066)}right`)));
+      expect(hidden.message).toBe(`${field} must not contain control or text-direction characters`);
+      const lined = (): unknown => parsePlanQuestion(card('one\r\ntwo'));
+      if (field.endsWith('context') || field.endsWith('consequence')) expect(lined).not.toThrow();
+      else expect(refusal(lined).message).toBe(`${field} must be a single line`);
+    }
+    expect(parsePlanQuestion(openCard('q', { context: 'one\r\ntwo' })).card.context).toBe('one\ntwo');
+    for (const code of [0x85, 0x2028, 0x202a, 0x7f, 0x1b]) {
+      expect(refusal(() => parsePlanQuestion(openCard('q', { question: `a${String.fromCodePoint(code)}b` }))).message)
+        .toBe('question "q" question must not contain control or text-direction characters');
+    }
+  });
+
+  it('takes a batch only as a non-empty list of distinct keys, 32 at most', () => {
+    expect(parsePlanQuestions([openCard('a')]).map((input) => input.key)).toEqual(['a']);
     expect(refusal(() => parsePlanQuestions([])).message).toBe('questions must be a non-empty list of cards');
     expect(refusal(() => parsePlanQuestions({ key: 'a' })).message).toBe('questions must be a non-empty list of cards');
-    const card = { kind: 'open', question: 'A?', context: 'c' };
-    expect(refusal(() => parsePlanQuestions([{ key: 'a', ...card }, { key: 'a', ...card }])).message).toBe('question key "a" is used twice in one batch');
-    const nine = Array.from({ length: 9 }, (_, index) => ({ key: `q${index}`, ...card }));
-    expect(refusal(() => parsePlanQuestions(nine)).message).toBe('questions holds 9 cards; a deck holds at most 8');
+    expect(refusal(() => parsePlanQuestions(undefined)).message).toBe('questions must be a non-empty list of cards');
+    expect(refusal(() => parsePlanQuestions([openCard('a'), openCard('a')])).message).toBe('question key "a" is used twice in one batch');
+    expect(MAX_PLAN_QUESTION_BATCH).toBe(32);
+    expect(parsePlanQuestions(Array.from({ length: 32 }, (_, index) => openCard(`q${index}`)))).toHaveLength(32);
+    expect(refusal(() => parsePlanQuestions(Array.from({ length: 33 }, (_, index) => openCard(`q${index}`)))).message)
+      .toBe('questions holds 33 cards; send at most 32 in one request');
   });
 
-  it('ties a plan only to a managed repository, or to none', () => {
-    const managed = (name: string): boolean => name === 'pantry';
+  it('ties a plan only to a managed repository, by its exact name, or to none', () => {
     expect(parsePlanCreate({ name: '  Pantry Pal  ', repo: 'pantry' }, managed)).toEqual({ name: 'Pantry Pal', repo: 'pantry' });
     expect(parsePlanCreate({ name: 'New thing' }, managed)).toEqual({ name: 'New thing', repo: null });
     expect(parsePlanCreate({ name: 'New thing', repo: null }, managed)).toEqual({ name: 'New thing', repo: null });
-    expect(refusal(() => parsePlanCreate({ name: 'X', repo: 'elsewhere' }, managed)).message)
-      .toContain('"elsewhere" is not one of this instance\'s managed repositories');
-    expect(refusal(() => parsePlanCreate({ name: '   ' }, managed)).message).toBe('plan name must not be blank');
-    expect(refusal(() => parsePlanCreate({ name: 'n'.repeat(81) }, managed)).message).toBe('plan name must be at most 80 characters');
-    expect(refusal(() => parsePlanCreate({ name: 'X', status: 'archived' }, managed)).message).toContain('unknown field "status"');
-    expect(refusal(() => parsePlanCreate('Pantry Pal', managed)).message).toBe('plan must be an object');
-  });
-
-  it('takes Blueprint text that is non-blank, bounded and free of control characters', () => {
-    expect(parseBlueprintBody('  # Title\r\n\r\nBody\twith a tab.\n')).toBe('# Title\n\nBody\twith a tab.');
-    expect(parseBlueprintBody('x'.repeat(PLAN_BLUEPRINT_MAX_CHARS))).toHaveLength(PLAN_BLUEPRINT_MAX_CHARS);
-    expect(refusal(() => parseBlueprintBody('x'.repeat(PLAN_BLUEPRINT_MAX_CHARS + 1))).message).toBe('blueprint body must be at most 200000 characters');
-    expect(refusal(() => parseBlueprintBody(' \n ')).message).toBe('blueprint body must not be blank');
-    expect(refusal(() => parseBlueprintBody(42)).message).toBe('blueprint body must be a string');
-    expect(refusal(() => parseBlueprintBody(`bell${String.fromCharCode(7)}`)).message).toBe('blueprint body must not contain control characters');
+    expect(parsePlanCreate({ name: 'n'.repeat(80) }, managed).name).toHaveLength(80);
+    const bad: [string, unknown][] = [
+      ['plan repo "elsewhere" is not one of this instance\'s managed repositories; leave it out for a project that has no repository yet', { name: 'X', repo: 'elsewhere' }],
+      ['plan repo " pantry" is not one of this instance\'s managed repositories; leave it out for a project that has no repository yet', { name: 'X', repo: ' pantry' }],
+      ['plan repo "" is not one of this instance\'s managed repositories; leave it out for a project that has no repository yet', { name: 'X', repo: '' }],
+      ['plan repo 7 is not one of this instance\'s managed repositories; leave it out for a project that has no repository yet', { name: 'X', repo: 7 }],
+      ['plan name must not be blank', { name: '   ' }],
+      ['plan name must be a string', {}],
+      ['plan name must be at most 80 characters', { name: 'n'.repeat(81) }],
+      ['plan name must be a single line', { name: 'two\nlines' }],
+      ['plan name must not contain control or text-direction characters', { name: `Pal${String.fromCodePoint(0x202e)}` }],
+      ['plan has an unknown field "status" (allowed: name, repo)', { name: 'X', status: 'archived' }],
+      ['plan must be an object', 'Pantry Pal'],
+    ];
+    for (const [message, value] of bad) {
+      const refused = refusal(() => parsePlanCreate(value, managed));
+      expect([refused.code, refused.message]).toEqual(['plan_invalid', message]);
+    }
   });
 });

@@ -123,15 +123,6 @@ export function assertOwnerFacingText(field: string, text: string): void {
       throw refusal(field, 'internal vocabulary', match[0], 'is internal vocabulary; say what the owner gets instead');
     }
   }
-  assertOwnerPlainText(field, text);
-}
-
-/** The machine-shape half of the standard, without the internal-vocabulary
- * list: identifiers, hashes, config keys and paths are refused, ordinary
- * words are not. For owner-facing text about the owner's own product (a plan
- * question, docs/PLAN-ROOM.md), where "gate", "lane" or "dispatch" can be the
- * product's own words and not GC's machinery. */
-export function assertOwnerPlainText(field: string, text: string): void {
   for (const token of MACHINE_TOKENS) {
     const match = token.pattern.exec(text);
     if (match !== null) {

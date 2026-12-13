@@ -29,20 +29,23 @@ A plan has a name, a status and an optional repository.
 
 - `repo` is the name of one of the instance's `managed_repos`, or absent for
   a project that has no repository yet.
-- `status` is `planning` or `archived`. An archived plan refuses every write
-  with `plan_archived`.
+- `status` is `planning` or `archived`. Archiving closes a plan for good:
+  every later change to it is refused with `plan_archived`. Archiving an
+  archived plan again changes nothing.
 - Ids are assigned by GC (`plan-` and twelve hex characters).
+- `GET /api/plans` lists every plan, the most recently changed first. A
+  change is a new Blueprint revision, a card asked, reworded, answered,
+  parked or withdrawn, or the archive.
 
 ## The Blueprint
 
-One document per plan, in Markdown, kept as numbered revisions. Writing it
-again with the same text changes nothing. A write may name the revision it
-was composed against (`expectedRevision`); if the Blueprint has moved on, the
-write is refused with `revision_conflict` and nothing is lost. The body is at
-most 200 000 characters.
+One document per plan, in Markdown, kept as numbered revisions. Earlier
+revisions are kept. Writing it again with the same text changes nothing. The
+body is at most 100 000 characters.
 
-The Blueprint is a document, so its text is not held to the plain-language
-standard: file names, identifiers and technical terms belong here.
+The Blueprint is a document, so its text is not held to a card's plain
+words: file names, identifiers and technical terms belong here. Only control
+and text-direction characters are refused.
 
 ## The question deck
 
@@ -53,55 +56,73 @@ one of three kinds:
 |---|---|---|
 | `options` | 2 to 4 choices, each with what it means, and the planner's pick | `option` (one of them), `your-call` |
 | `keep` | something the planner assumed | `keep`, `change` (with what instead), `your-call` |
-| `open` | a question for the owner's own words | `text`, `nothing` |
+| `open` | a question for the owner's own words | `text`, `your-call` |
 
-Rules the storage enforces:
+Rules the storage enforces (`LedgerApi` parses every write itself, so they
+hold for any caller, not only for the routes):
 
 - **Every `options` card carries the planner's pick** (`recommendedOption`)
-  and why (`recommendation`), so agreeing is one tap and "your call" always
-  has something to record.
-- **`your-call` is an answer.** The planner's pick, or her assumption, stands
-  and is recorded as an assumption the owner can overturn.
+  and why (`recommendation`), so agreeing is one tap.
+- **`your-call` is an answer on every card.** The planner's pick, her
+  assumption or, on an `open` card, her own judgement stands, and is recorded
+  as an assumption the owner can overturn.
 - **Never asked twice.** A card is identified by a key the planner chooses
   (`data-storage`), unique in its plan. Asking an answered key again with
   different content is refused with `question_answered`, and the refusal
-  carries the stored answer. Asking it again unchanged is a no-op, so a
-  repeated call is safe. A key still unanswered takes the new wording.
-- **A deck is short.** At most 8 cards may be unanswered at once. A batch
-  that would exceed it is refused whole with `deck_full`; the planner decides
-  the rest herself and marks it in the Blueprint as assumed.
+  carries the stored answer. Asking it again unchanged changes nothing, so a
+  repeated call is safe.
+- **An answer names the wording it saw.** A key still unanswered takes new
+  wording, and each wording counts `cardRevision` one on. An answer carries
+  the `cardRevision` the owner was shown; if the card was reworded in
+  between, the answer is refused with `question_changed` and nothing is
+  recorded, so the page shows the card as it is now.
+- **A deck is short.** At most 8 cards may be unanswered at once, parked ones
+  included. A request that would leave more is refused whole with
+  `deck_full`; the planner decides the rest herself and marks it in the
+  Blueprint as assumed. One request carries at most 32 cards.
 - **Plain words on the card face.** The question, context, tag, options,
-  recommendation and `keep` text are checked by `assertOwnerPlainText`
-  (`src/notifications/owner-language.ts`): identifiers, hashes, config keys
-  and paths are refused. Unlike a [FOR YOU](./FOR-YOU.md) card, GC's own
-  internal words ("gate", "lane", "dispatch") are allowed, because here they
-  may be the owner's product's words.
+  recommendation and `keep` text may not carry a commit id or content hash,
+  a file path, a git ref or a code constant (`MAX_ITEMS`); the refusal says
+  to keep the identifier in the Blueprint. This list is shorter than the
+  [FOR YOU](./FOR-YOU.md) standard on purpose: a plan card is about the
+  owner's own product, so words GC also uses ("gate", "lane", "dispatch"),
+  product names and web addresses pass.
+- **No hidden characters.** Card text, notes, answers and the plan's name
+  refuse control and text-direction characters, which can change what the
+  owner reads. Windows line endings are read as plain line breaks.
 - **An answer can carry a note** of up to 1 000 characters in the owner's
   own words.
 - **Nothing is final.** An answered card can be answered again; the event
   says `changed: true`.
-- **Park.** The owner can put an unanswered card to the back of the deck
-  (`parkedAt`). It stays unanswered.
-- **Withdraw.** The planner can take back a card nobody answered. An answered
-  card cannot be withdrawn.
+- **Park.** The owner can put an unanswered card to the back of the deck.
+  The card stays unanswered and gets a `parkedAt` time; the page shows parked
+  cards after the others, oldest park first. Parking it again puts it to the
+  back again. Answering or rewording a card unparks it.
+- **Withdraw.** The planner can take back a card nobody answered, for
+  example when the conversation moved on. An answered card cannot be
+  withdrawn. Asking a withdrawn key again puts it back in the deck.
 
 ## Routes
 
-All routes take the instance token (`Authorization: Bearer …`). A job token
-is refused on them like on any other route (#678). Bodies are JSON objects of
-at most 1 MiB.
+All routes take the instance token (`Authorization: Bearer …`) and check it
+before they read the request. A job token is answered `403
+job_token_route_refused` like on any other route (#678). Bodies are JSON
+objects of at most 1 MiB.
 
 | Route | Who | Body | Result |
 |---|---|---|---|
-| `GET /api/plans` | page | | `{plans}` with `openQuestions` per plan, newest change first |
+| `GET /api/plans` | page | | `{plans}` with `openQuestions` per plan |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions}`; `blueprint` is null until one is written |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions}`; `blueprint` is null until one is written; `questions` in asking order |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
-| `POST /api/plans/:id/blueprint` | planner | `{body, expectedRevision?}` | `{blueprint}` |
+| `POST /api/plans/:id/blueprint` | planner | `{body}` | `{blueprint}` |
 | `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}` |
-| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?}` | `{question}` |
+| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}` |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}` |
+
+"Who" says which side each route is for. Both hold the same instance token
+today, so it is a convention, not a check.
 
 A card in `questions`:
 
@@ -122,13 +143,19 @@ A card in `questions`:
 ```
 
 A `keep` card has `keep` (the assumed thing) and no options; an `open` card
-has neither. An answer body is `{"answer": {"kind": "option", "optionId":
-"shared"}, "note": "only if it stays cheap"}`.
+has neither. A field a card kind does not carry may be left out, null or
+empty. Any other unknown field is refused, on the card, on an option and on
+an answer. An answer body is `{"answer": {"kind": "option", "optionId":
+"shared"}, "note": "only if it stays cheap", "cardRevision": 1}`.
 
-A refusal is `{error, detail}`. `error` is one of `plan_invalid` (400),
-`plan_not_found` and `question_not_found` (404), `plan_archived`,
-`revision_conflict`, `question_answered`, `question_withdrawn` and
-`deck_full` (409), `body_too_large` (413). `detail` says what to do instead.
+A refused plan request is `{error, detail}`, where `detail` says what to do
+instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
+(404), `plan_archived`, `question_answered`, `question_changed`,
+`question_withdrawn` and `deck_full` (409), `body_too_large` (413). Outside
+those: `unauthorized` (401) and `not_configured` (503, no token set) before
+anything is read, `method_not_allowed` (405), `not_found` (404) for a path
+that is not a route, and `plan_failed` (500) for a fault inside GC, whose
+cause is in the service log.
 
 ## Storage
 

@@ -250,7 +250,11 @@ import {
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
   parsePlanAnswer,
+  parsePlanBlueprint,
+  parsePlanCreate,
+  parsePlanQuestions,
   PlanError,
+  replaceQuestionCard,
   selectBlueprint,
   selectPlan,
   selectPlanSummaries,
@@ -259,13 +263,10 @@ import {
   touchPlan,
   updatePlanStatus,
   updateQuestionAnswer,
-  updateQuestionCard,
   updateQuestionParked,
   updateQuestionWithdrawn,
   type PlanBlueprint,
-  type PlanCreateInput,
   type PlanQuestion,
-  type PlanQuestionInput,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
@@ -14557,10 +14558,12 @@ export class LedgerApi {
   // ------------------------------------------------------------------
   // Plan room (#693, docs/PLAN-ROOM.md) — a plan, its Blueprint revisions
   // and the planner's question deck. Vocabulary, parsers and row access live
-  // in ./plans.ts; every write here is the row and its event together.
+  // in ./plans.ts. Every write here parses its own input, then writes the
+  // row and its event together.
   // ------------------------------------------------------------------
 
-  createPlan(input: PlanCreateInput, now = nowIso()): PlanRecord {
+  createPlan(value: unknown, isManagedRepo: (name: string) => boolean, now = nowIso()): PlanRecord {
+    const input = parsePlanCreate(value, isManagedRepo);
     return this.transaction(() => {
       const plan: PlanRecord = { id: newPlanId(), name: input.name, repo: input.repo, status: 'planning', blueprintRevision: 0, createdAt: now, updatedAt: now };
       insertPlan(this.db, plan);
@@ -14569,6 +14572,7 @@ export class LedgerApi {
     });
   }
 
+  /** Every plan, newest change first. */
   listPlans(): readonly PlanSummary[] {
     return selectPlanSummaries(this.db);
   }
@@ -14583,7 +14587,8 @@ export class LedgerApi {
     };
   }
 
-  /** Close a plan for good: every later write to it is refused. Repeating it is a no-op. */
+  /** Close a plan for good: every later change to it is refused. Archiving
+   * an archived plan is a no-op. */
   archivePlan(id: string, now = nowIso()): PlanRecord {
     return this.transaction(() => {
       const plan = this.requirePlan(id);
@@ -14594,68 +14599,73 @@ export class LedgerApi {
     });
   }
 
-  /** Write the Blueprint as a new revision. The same text again is a no-op;
-   * `expectedRevision` refuses a write composed against an older revision. */
-  recordPlanBlueprint(id: string, input: { readonly body: string; readonly expectedRevision?: number }, now = nowIso()): PlanBlueprint {
+  /** Write the Blueprint (`{body}`) as a new revision; earlier revisions
+   * are kept. The same text again is a no-op. */
+  recordPlanBlueprint(id: string, value: unknown, now = nowIso()): PlanBlueprint {
+    const body = parsePlanBlueprint(value);
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
-      if (input.expectedRevision !== undefined && input.expectedRevision !== plan.blueprintRevision) {
-        throw new PlanError('revision_conflict',
-          `the Blueprint is at revision ${plan.blueprintRevision}, not ${input.expectedRevision}: read it again and reapply your change`);
-      }
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
-      if (current !== null && current.body === input.body) return current;
-      const blueprint: PlanBlueprint = { planId: id, revision: plan.blueprintRevision + 1, createdAt: now, body: input.body };
+      if (current !== null && current.body === body) return current;
+      const blueprint: PlanBlueprint = { planId: id, revision: plan.blueprintRevision + 1, createdAt: now, body };
       insertBlueprint(this.db, blueprint);
-      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision: blueprint.revision, chars: blueprint.body.length } });
+      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision: blueprint.revision, chars: body.length } });
       return blueprint;
     });
   }
 
   /**
-   * Put cards in the plan's deck, all or none. A key that is new is asked.
-   * A key still unanswered takes the new wording. A key already answered is
-   * refused with its stored answer (never asked twice), unless the card is
-   * unchanged, which is a no-op so a repeated call is safe.
+   * Put a list of cards in the plan's deck, all or none. A new key is asked.
+   * A key still unanswered takes the new wording, and a withdrawn key is
+   * asked again; both count one card revision on. A key already answered is
+   * refused with its stored answer (never asked twice). An unanswered or
+   * answered card sent again unchanged is a no-op, so a repeated call is safe.
    */
-  askPlanQuestions(id: string, inputs: readonly PlanQuestionInput[], now = nowIso()): readonly PlanQuestion[] {
+  askPlanQuestions(id: string, value: unknown, now = nowIso()): readonly PlanQuestion[] {
+    const inputs = parsePlanQuestions(value);
     return this.transaction(() => {
       this.requireOpenPlan(id);
+      let changed = false;
       for (const input of inputs) {
         const existing = selectQuestion(this.db, id, input.key);
         if (existing === null) {
           insertQuestion(this.db, id, input, now);
-          this.appendEvent({ kind: 'plan.question.asked', payload: { planId: id, key: input.key, kind: input.card.kind } });
+          this.appendEvent({ kind: 'plan.question.asked', payload: { planId: id, key: input.key, kind: input.card.kind, cardRevision: 1 } });
+          changed = true;
           continue;
         }
         const unchanged = JSON.stringify(existing.card) === JSON.stringify(input.card);
-        if (existing.status === 'withdrawn') {
-          throw new PlanError('question_withdrawn', `question "${input.key}" was withdrawn; ask it under a new key`);
-        }
+        if (existing.status !== 'withdrawn' && unchanged) continue;
         if (existing.status === 'answered') {
-          if (unchanged) continue;
           const said = existing.answer === null ? '' : describePlanAnswer(existing.card, existing.answer);
           throw new PlanError('question_answered',
             `question "${input.key}" is already answered: ${said}${existing.note === null ? '' : ` (note: ${existing.note})`}. ` +
               'Work from that answer; a different decision needs a new key');
         }
-        if (unchanged) continue;
-        updateQuestionCard(this.db, id, input.key, input.card);
-        this.appendEvent({ kind: 'plan.question.revised', payload: { planId: id, key: input.key } });
+        replaceQuestionCard(this.db, id, input.key, input.card);
+        this.appendEvent({
+          kind: existing.status === 'withdrawn' ? 'plan.question.asked' : 'plan.question.revised',
+          payload: { planId: id, key: input.key, kind: input.card.kind, cardRevision: existing.cardRevision + 1 },
+        });
+        changed = true;
       }
       const open = countOpenQuestions(this.db, id);
-      if (open > MAX_OPEN_PLAN_QUESTIONS) {
+      if (changed && open > MAX_OPEN_PLAN_QUESTIONS) {
         throw new PlanError('deck_full',
           `this would leave ${open} unanswered questions; a deck holds at most ${MAX_OPEN_PLAN_QUESTIONS}. ` +
             'Ask only what is costly to undo or depends on taste or money, decide the rest yourself and mark it in the Blueprint as assumed');
       }
-      touchPlan(this.db, id, now);
+      if (changed) touchPlan(this.db, id, now);
       return inputs.map((input) => selectQuestion(this.db, id, input.key) as PlanQuestion);
     });
   }
 
-  /** Record the owner's answer (or a changed answer) to one card. The same
-   * answer and note again is a no-op. */
+  /**
+   * Record the owner's answer (`{answer, note?, cardRevision}`), or a changed
+   * answer, to one card. `cardRevision` is the wording the owner was shown:
+   * if the planner has reworded the card since, the answer is refused and
+   * nothing is recorded. The same answer and note again is a no-op.
+   */
   answerPlanQuestion(id: string, key: string, value: unknown, now = nowIso()): PlanQuestion {
     return this.transaction(() => {
       this.requireOpenPlan(id);
@@ -14664,6 +14674,10 @@ export class LedgerApi {
         throw new PlanError('question_withdrawn', `question "${key}" was withdrawn and no longer needs an answer`);
       }
       const input = parsePlanAnswer(question.card, value);
+      if (input.cardRevision !== question.cardRevision) {
+        throw new PlanError('question_changed',
+          `question "${key}" was reworded after it was shown (it is at revision ${question.cardRevision}, not ${input.cardRevision}): show the card as it is now and answer that`);
+      }
       if (question.status === 'answered' && JSON.stringify(question.answer) === JSON.stringify(input.answer) && question.note === input.note) {
         return question;
       }
@@ -14671,13 +14685,17 @@ export class LedgerApi {
       touchPlan(this.db, id, now);
       this.appendEvent({
         kind: 'plan.question.answered',
-        payload: { planId: id, key, answer: input.answer, note: input.note, says: describePlanAnswer(question.card, input.answer), changed: question.status === 'answered' },
+        payload: {
+          planId: id, key, cardRevision: input.cardRevision, answer: input.answer, note: input.note,
+          says: describePlanAnswer(question.card, input.answer), changed: question.status === 'answered',
+        },
       });
       return this.requirePlanQuestion(id, key);
     });
   }
 
-  /** The owner puts an unanswered card to the back of the deck. */
+  /** The owner puts an unanswered card to the back of the deck. Parking it
+   * again puts it to the back again. */
   parkPlanQuestion(id: string, key: string, now = nowIso()): PlanQuestion {
     return this.transaction(() => {
       this.requireOpenPlan(id);
@@ -14685,12 +14703,14 @@ export class LedgerApi {
       if (question.status === 'answered') throw new PlanError('question_answered', `question "${key}" is already answered; change the answer instead`);
       if (question.status === 'withdrawn') throw new PlanError('question_withdrawn', `question "${key}" was withdrawn and no longer needs an answer`);
       updateQuestionParked(this.db, id, key, now);
+      touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.question.parked', payload: { planId: id, key } });
       return this.requirePlanQuestion(id, key);
     });
   }
 
-  /** The planner takes back a card nobody answered. Repeating it is a no-op. */
+  /** The planner takes back a card nobody answered. Withdrawing it again is
+   * a no-op; asking its key again puts it back in the deck. */
   withdrawPlanQuestion(id: string, key: string, now = nowIso()): PlanQuestion {
     return this.transaction(() => {
       this.requireOpenPlan(id);

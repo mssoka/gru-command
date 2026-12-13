@@ -293,7 +293,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `gitlab.mr-merged` | the GitLab signal poll's merge map (#568): host, project, mr_iid, url, sha (the observed head), merge_commit_sha and `applied`; a refused or no-effect observation adds `reason` (`job is binned`, or the transition error). The lane walks `in-review → merged` (through the `in-review` hop when it is legal) exactly as `github.pr-merged` does, one row per merge; no notification is posted |
 | `job.execution-stop` | `requested` before any effect, then `stopped` only when every live producer has positive cessation evidence AND at least one target was proven; otherwise `unproven` with per-agent/child/review detail and the outstanding residue (unsettled verification, in-flight admission). A job's scheduled verification is a producer too (issue #559): the pass cancels it through the scheduler, and only a cancel PROVEN gone (`process_group_gone: 1`) settles the run and drops that residue; an unproven cancel stays named with the scheduler's own reason (a live group, or a holder this process cannot signal). A proven-gone cancel is itself a proven target: a lane whose only live producer was its verification still reaches `stopped`, and the proof is the `verification.cancelled` row written after the hold's fence — so the boot re-proof credits it too instead of falling back to registry absence. An empty target set never proves a stop: the residue names `parked before stop events existed; registry absence is not evidence` (the lane has no `job.execution-stop` yet, so the phrase names the record condition, not when the feature shipped) or `no stop target exists — registry absence is not evidence of cessation`. A review stop is proven by a superseded round, or by a `job.review-supersession-confirmed` written after the start of the current hold (the later of the lane's newest `job.status` park and its prior stop event; only a lane with no park event at all fences against the pass's own `requested` write). A receipt written after the current hold's park proves cessation for that hold even when an interrupted pass of the same hold wrote it — the boot re-proof honours it; a receipt from before the hold proves nothing. A boot re-proof of a legacy parked lane writes `requested` → `unproven`, never `stopped`. An unproven stop also opens one `needs-owner` `job-stop-unproven:<jobId>` incident (issue #455), refreshed on later passes and resolved when a pass proves the stop or, after the owner resumes or closes the job, at the next boot's stop reconcile |
 | `plan.created` / `plan.archived` / `plan.blueprint` | the Plan room (#693, [PLAN-ROOM.md](./PLAN-ROOM.md)): `planId` with name and repo / `planId` / `planId`, `revision`, `chars` |
-| `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key` (+ card `kind` when asked); an answer adds `answer`, `note`, `says` (the answer in words) and `changed` (true when it replaces an earlier answer) |
+| `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key`; asked (also a withdrawn key asked again) and revised add the card `kind` and its `cardRevision`; an answer adds `cardRevision`, `answer`, `note`, `says` (the answer in words) and `changed` (true when it replaces an earlier answer) |
 | `round.created` / `round.status` / `round.verdict` / `round.target` | seq, lenses / from→to / verdict / ref |
 | `lens.bound` / `lens.status` | agentId / from→to (+note) |
 | `agent.spawned` / `agent.state` / `agent.error` | role, label / from→to (+error) / error, fatal |
@@ -1445,12 +1445,15 @@ Migration 45 (`plans`) is additive. It creates three tables for the Plan room
   `blueprint_revision` is 0 until the first Blueprint is written.
 - `plan_blueprints (plan_id, revision, created_at, body)`: every revision of a
   plan's Blueprint, append-only, keyed by `(plan_id, revision)`.
-- `plan_questions (plan_id, key, seq, status, asked_at, answered_at, parked_at,
-  note, answer, card)`: the deck. `(plan_id, key)` is the card's identity,
-  `seq` its asking order. `card` and `answer` are JSON.
+- `plan_questions (plan_id, key, seq, status, card_revision, asked_at,
+  answered_at, parked_at, note, answer, card)`: the deck. `(plan_id, key)` is
+  the card's identity, `seq` its asking order, `card_revision` the count of
+  its wordings. `card` and `answer` are JSON.
 
-The status columns have no `CHECK`: the row mappers in `src/ledger/plans.ts`
-refuse a value they do not know, and a later state needs no table rebuild.
+The status columns have no `CHECK`, so a later state needs no table rebuild.
+The row mappers in `src/ledger/plans.ts` refuse a status they do not know, so
+a new state still ships with its own migration: an older build must refuse
+the ledger at boot, not fail on the first row it cannot read.
 
 **Rolling back.** A build without migration 45 refuses this ledger when it opens
 it (`ledger schema version 45 is applied but unknown to this build`), so it does

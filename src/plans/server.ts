@@ -2,14 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
-import {
-  assertPlanId,
-  assertQuestionKey,
-  parseBlueprintBody,
-  parsePlanCreate,
-  parsePlanQuestions,
-  PlanError,
-} from '../ledger/plans.js';
+import { assertPlanId, assertQuestionKey, PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -24,9 +17,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans                              start a plan {name, repo?}
  *   GET  /api/plans/:id                          plan + current Blueprint + questions
  *   POST /api/plans/:id/archive                  close a plan for good
- *   POST /api/plans/:id/blueprint                write the Blueprint {body, expectedRevision?}
+ *   POST /api/plans/:id/blueprint                write the Blueprint {body}
  *   POST /api/plans/:id/questions                put cards in the deck {questions: [...]}
- *   POST /api/plans/:id/questions/:key/answer    the owner answers {answer, note?}
+ *   POST /api/plans/:id/questions/:key/answer    the owner answers {answer, note?, cardRevision}
  *   POST /api/plans/:id/questions/:key/park      the owner puts a card to the back
  *   POST /api/plans/:id/questions/:key/withdraw  the planner takes a card back
  */
@@ -54,7 +47,9 @@ export interface PlanServer {
   requestHook(req: IncomingMessage, res: ServerResponse, path: string): boolean;
 }
 
-/** A whole Blueprint (200 000 characters, up to four bytes each, JSON-escaped) fits. */
+/** 1 MiB. A whole Blueprint fits however its JSON is written: 100 000
+ * characters (PLAN_BLUEPRINT_MAX_CHARS) at the six bytes of a `\uXXXX`
+ * escape each are 600 000 bytes. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
 
 const PREFIX = '/api/plans';
@@ -67,8 +62,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
 
   function json(res: ServerResponse, status: number, body: unknown): void {
+    const text = JSON.stringify(body);
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(body));
+    res.end(text);
   }
 
   function authed(req: IncomingMessage, res: ServerResponse): boolean {
@@ -144,7 +140,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         json(res, 200, { plans: ledger.listPlans() });
         return;
       }
-      const plan = ledger.createPlan(parsePlanCreate(body, isManagedRepo));
+      const plan = ledger.createPlan(body, isManagedRepo);
       log('info', 'plan created', { plan_id: plan.id, repo: plan.repo });
       json(res, 201, { plan });
       return;
@@ -165,23 +161,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
-      const unknown = Object.keys(body).find((key) => key !== 'body' && key !== 'expectedRevision');
-      if (unknown !== undefined) throw new PlanError('plan_invalid', `blueprint has an unknown field "${unknown}" (allowed: body, expectedRevision)`);
-      const expected = body['expectedRevision'];
-      if (expected !== undefined && (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0)) {
-        throw new PlanError('plan_invalid', 'expectedRevision must be a whole number, 0 for a first Blueprint');
-      }
-      const blueprint = ledger.recordPlanBlueprint(planId, {
-        body: parseBlueprintBody(body['body']),
-        ...(expected === undefined ? {} : { expectedRevision: expected }),
-      });
-      json(res, 200, { blueprint });
+      json(res, 200, { blueprint: ledger.recordPlanBlueprint(planId, body) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {
       const unknown = Object.keys(body).find((key) => key !== 'questions');
       if (unknown !== undefined) throw new PlanError('plan_invalid', `the body has an unknown field "${unknown}" (allowed: questions)`);
-      json(res, 201, { questions: ledger.askPlanQuestions(planId, parsePlanQuestions(body['questions'])) });
+      json(res, 201, { questions: ledger.askPlanQuestions(planId, body['questions']) });
       return;
     }
     if (segments.length === 4 && segments[1] === 'questions') {
@@ -207,13 +193,17 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     requestHook(req, res, path): boolean {
       if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return false;
       handle(req, res, path).catch((error: unknown) => {
-        const refused = error instanceof PlanError || error instanceof BodyError;
-        const status = refused ? error.status : 500;
-        const code = error instanceof PlanError ? error.code
-          : error instanceof BodyError ? (error.status === 413 ? 'body_too_large' : 'plan_invalid') : 'plan_failed';
-        const detail = String(error instanceof Error ? error.message : error);
-        log(refused ? 'info' : 'error', 'plan api request refused', { method: req.method, path, status, error: code, detail });
-        if (!res.headersSent) json(res, status, { error: code, detail });
+        const message = String(error instanceof Error ? error.message : error);
+        if (error instanceof PlanError || error instanceof BodyError) {
+          const code = error instanceof PlanError ? error.code : error.status === 413 ? 'body_too_large' : 'plan_invalid';
+          // The refusal's words go to the caller only: one of them quotes the
+          // owner's stored answer and note, which do not belong in the log.
+          log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: code });
+          if (!res.headersSent) json(res, error.status, { error: code, detail: message });
+          return;
+        }
+        log('error', 'plan api request failed', { method: req.method, path, status: 500, error: message });
+        if (!res.headersSent) json(res, 500, { error: 'plan_failed', detail: 'the plan request failed inside GC; the service log has the cause' });
       });
       return true;
     },

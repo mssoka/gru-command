@@ -1715,10 +1715,13 @@ export const MIGRATIONS: readonly Migration[] = [
     // Plan room (#693, docs/PLAN-ROOM.md): a plan, its Blueprint as numbered
     // revisions, and the deck of questions the planner asks the owner. A
     // question's identity is (plan, key): the planner's own key is what
-    // refuses asking an answered question twice. Status columns carry no
-    // CHECK, so a later phase can add a state without a table rebuild; the
-    // row mappers in src/ledger/plans.ts refuse an unknown value. The large
-    // TEXT columns (body, card) are last (docs/EVENT-LOOP-STALLS.md).
+    // refuses asking an answered question twice, and card_revision counts
+    // its wordings so an answer names the one the owner saw. Status columns
+    // carry no CHECK, so a later state needs no table rebuild; the row
+    // mappers in src/ledger/plans.ts refuse a status they do not know, so a
+    // new state still ships with its own migration (an older build must
+    // refuse the ledger, not misread it). The large TEXT columns (body,
+    // card) are last (docs/EVENT-LOOP-STALLS.md).
     // LANDING COLLISION: renumber only this unshipped migration if main takes
     // id 45 first.
     id: 45,
@@ -1741,16 +1744,17 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (plan_id, revision)
       );
       CREATE TABLE plan_questions (
-        plan_id     TEXT NOT NULL REFERENCES plans(id),
-        key         TEXT NOT NULL,
-        seq         INTEGER NOT NULL CHECK (seq >= 1),
-        status      TEXT NOT NULL,
-        asked_at    TEXT NOT NULL,
-        answered_at TEXT,
-        parked_at   TEXT,
-        note        TEXT,
-        answer      TEXT,
-        card        TEXT NOT NULL,
+        plan_id       TEXT NOT NULL REFERENCES plans(id),
+        key           TEXT NOT NULL,
+        seq           INTEGER NOT NULL CHECK (seq >= 1),
+        status        TEXT NOT NULL,
+        card_revision INTEGER NOT NULL DEFAULT 1 CHECK (card_revision >= 1),
+        asked_at      TEXT NOT NULL,
+        answered_at   TEXT,
+        parked_at     TEXT,
+        note          TEXT,
+        answer        TEXT,
+        card          TEXT NOT NULL,
         PRIMARY KEY (plan_id, key),
         UNIQUE (plan_id, seq)
       );
