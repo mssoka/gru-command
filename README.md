@@ -474,6 +474,7 @@ Full reference (provider profiles including TypeSafe direct and a local `/v1/sys
 | [CHAT.md](docs/CHAT.md) | the single-Gru chat socket protocol + reconnect contract |
 | [BOARD.md](docs/BOARD.md) | the live board dashboard + transcripts |
 | [FOR-YOU.md](docs/FOR-YOU.md) | the FOR YOU card standard: plain words for a non-technical owner |
+| [PLAN-ROOM.md](docs/PLAN-ROOM.md) | planning a project inside GC: plans, the Blueprint, the question deck |
 | [LEDGER.md](docs/LEDGER.md) | the SQLite ledger of record |
 | [FLOW.md](docs/FLOW.md) | the dispatch flow: briefing → lanes → review waves |
 | [WORKTREES.md](docs/WORKTREES.md) | the worktree manager (preserve-first sweeps) |

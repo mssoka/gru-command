@@ -1711,4 +1711,49 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // Plan room (#693, docs/PLAN-ROOM.md): a plan, its Blueprint as numbered
+    // revisions, and the deck of questions the planner asks the owner. A
+    // question's identity is (plan, key): the planner's own key is what
+    // refuses asking an answered question twice. Status columns carry no
+    // CHECK, so a later phase can add a state without a table rebuild; the
+    // row mappers in src/ledger/plans.ts refuse an unknown value. The large
+    // TEXT columns (body, card) are last (docs/EVENT-LOOP-STALLS.md).
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 45 first.
+    id: 45,
+    name: 'plans',
+    sql: `
+      CREATE TABLE plans (
+        id                 TEXT PRIMARY KEY,
+        name               TEXT NOT NULL,
+        repo               TEXT,
+        status             TEXT NOT NULL,
+        blueprint_revision INTEGER NOT NULL DEFAULT 0 CHECK (blueprint_revision >= 0),
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+      );
+      CREATE TABLE plan_blueprints (
+        plan_id    TEXT NOT NULL REFERENCES plans(id),
+        revision   INTEGER NOT NULL CHECK (revision >= 1),
+        created_at TEXT NOT NULL,
+        body       TEXT NOT NULL,
+        PRIMARY KEY (plan_id, revision)
+      );
+      CREATE TABLE plan_questions (
+        plan_id     TEXT NOT NULL REFERENCES plans(id),
+        key         TEXT NOT NULL,
+        seq         INTEGER NOT NULL CHECK (seq >= 1),
+        status      TEXT NOT NULL,
+        asked_at    TEXT NOT NULL,
+        answered_at TEXT,
+        parked_at   TEXT,
+        note        TEXT,
+        answer      TEXT,
+        card        TEXT NOT NULL,
+        PRIMARY KEY (plan_id, key),
+        UNIQUE (plan_id, seq)
+      );
+    `,
+  },
 ];

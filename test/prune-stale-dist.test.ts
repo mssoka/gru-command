@@ -127,10 +127,12 @@ describe('prune-stale-dist', () => {
     // Job tokens (dist/job-token.js, #678).
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
     // GitLab conflict eligibility is part of the installed executable identity.
+    // The Plan room's storage and routes (dist/ledger/plans.js,
+    // dist/plans/server.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5331);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5333);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('139be4978716f9dbdb552506480a584b7fdb992627dd5379f274f9495c4dd856');
+      .toBe('3e84dc527889bff5c6b638e76cc8d1ed6eb85df813810d34f541692f50d7bc32');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

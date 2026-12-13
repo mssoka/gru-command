@@ -132,7 +132,7 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
-function boundedString(
+export function boundedString(
   value: unknown,
   what: string,
   max: number,
