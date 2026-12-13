@@ -1,0 +1,308 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventBus } from '../src/events/bus.js';
+import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { PLAN_BLUEPRINT_MAX_CHARS } from '../src/ledger/plans.js';
+import { createPlanServer, PLAN_MAX_BODY_BYTES, type PlanServerLedger } from '../src/plans/server.js';
+
+/**
+ * Plan room HTTP surface (#693, docs/PLAN-ROOM.md): the routes the Plan room
+ * page and the planner drive, their auth, the refusal each rule answers
+ * with, and where the service mounts them.
+ */
+
+const TOKEN = 'plans-test-token';
+const closes: (() => void)[] = [];
+afterEach(() => {
+  for (const close of closes.splice(0)) close();
+});
+
+interface Reply {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+}
+
+const contentTypes = new Set<string | null>();
+
+interface LogLine {
+  readonly level: string;
+  readonly msg: string;
+  readonly fields: Record<string, unknown>;
+}
+
+async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean } = {}) {
+  const token = options.token ?? TOKEN;
+  const dir = mkdtempSync(join(tmpdir(), 'gru-plans-server-'));
+  const db = new LedgerDb(dir);
+  const real = new LedgerApi(db.handle, { bus: new EventBus() });
+  const logs: LogLine[] = [];
+  const plans = createPlanServer({
+    config: { auth: { token }, managedRepos: ['pantry'] },
+    ledger: options.ledger === undefined ? real : options.ledger(real),
+    log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
+  });
+  const gate = jobTokenRouteGate({ instanceToken: token, log: () => {} });
+  const unclaimed: string[] = [];
+  const server: Server = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    // The real service resumes the request before any hook sees it.
+    req.resume();
+    if ((options.gate === true && gate(req, res, path)) || plans.requestHook(req, res, path)) return;
+    unclaimed.push(path);
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  closes.push(() => { server.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string, body?: unknown, auth: string | null = TOKEN): Promise<Reply> => {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+    });
+    if (response.status !== 403) contentTypes.add(response.headers.get('content-type'));
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const newPlan = async (): Promise<string> => {
+    const created = await call('POST', '/api/plans', { name: 'Pantry Pal', repo: 'pantry' });
+    expect(created.status).toBe(201);
+    return (created.body['plan'] as { id: string }).id;
+  };
+  return { call, newPlan, unclaimed, logs, ledger: real };
+}
+
+const dataCard = {
+  key: 'data',
+  kind: 'options',
+  question: 'Where does the list live?',
+  context: 'Both of you need the same list on two phones.',
+  options: [
+    { id: 'shared', label: 'A shared account', consequence: 'Both phones always agree.' },
+    { id: 'local', label: 'On each phone', consequence: 'No server.' },
+  ],
+  recommendedOption: 'shared',
+  recommendation: 'A shared account keeps both phones in step.',
+};
+const openCard = (key: string) => ({ key, kind: 'open', question: 'Anything this must never do?', context: 'One line is enough.' });
+
+describe('plan routes', () => {
+  it('carries a plan from its start to an answered question', async () => {
+    const { call, newPlan } = await fixture();
+    const id = await newPlan();
+    expect(id).toMatch(/^plan-[0-9a-f]{12}$/);
+
+    const blueprint = await call('POST', `/api/plans/${id}/blueprint`, { body: '# Pantry Pal\r\n\r\nTwo people, one list.' });
+    expect([blueprint.status, blueprint.body['blueprint']]).toEqual([200, expect.objectContaining({ revision: 1, body: '# Pantry Pal\n\nTwo people, one list.' })]);
+
+    const asked = await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('never')] });
+    expect(asked.status).toBe(201);
+    expect((asked.body['questions'] as { key: string; seq: number; cardRevision: number }[]).map((question) => [question.key, question.seq, question.cardRevision]))
+      .toEqual([['data', 1, 1], ['never', 2, 1]]);
+
+    const parked = await call('POST', `/api/plans/${id}/questions/never/park`);
+    expect([parked.status, (parked.body['question'] as { parkedAt: string | null }).parkedAt]).toEqual([200, expect.any(String)]);
+
+    const answered = await call('POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'option', optionId: 'local' }, note: 'no bills', cardRevision: 1 });
+    expect([answered.status, answered.body['question']]).toEqual([200, expect.objectContaining({ status: 'answered', answer: { kind: 'option', optionId: 'local' }, note: 'no bills' })]);
+
+    const withdrawn = await call('POST', `/api/plans/${id}/questions/never/withdraw`);
+    expect([withdrawn.status, (withdrawn.body['question'] as { status: string }).status]).toEqual([200, 'withdrawn']);
+
+    const view = await call('GET', `/api/plans/${id}`);
+    expect(view.status).toBe(200);
+    expect(view.body['plan']).toMatchObject({ id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 1 });
+    expect(view.body['blueprint']).toMatchObject({ revision: 1 });
+    expect((view.body['questions'] as { key: string; status: string }[]).map((question) => [question.key, question.status])).toEqual([['data', 'answered'], ['never', 'withdrawn']]);
+
+    const list = await call('GET', '/api/plans');
+    expect(list.body['plans']).toEqual([expect.objectContaining({ id, openQuestions: 0 })]);
+
+    const archived = await call('POST', `/api/plans/${id}/archive`);
+    expect([archived.status, (archived.body['plan'] as { status: string }).status]).toEqual([200, 'archived']);
+  });
+
+  it('refuses a request without the instance token before it reads the body or the method', async () => {
+    const { call, newPlan } = await fixture();
+    const id = await newPlan();
+    for (const auth of [null, 'wrong-token']) {
+      expect(await call('GET', '/api/plans', undefined, auth)).toEqual({ status: 401, body: { error: 'unauthorized' } });
+      expect((await call('POST', '/api/plans', { name: 'Sneaky' }, auth)).status).toBe(401);
+      expect((await call('POST', '/api/plans', '{not json', auth)).status).toBe(401);
+      expect((await call('POST', `/api/plans/${id}/blueprint`, { body: 'x'.repeat(PLAN_MAX_BODY_BYTES * 2) }, auth)).status).toBe(401);
+      expect((await call('POST', `/api/plans/${id}/archive`, undefined, auth)).status).toBe(401);
+      expect((await call('PUT', '/api/plans', { name: 'Sneaky' }, auth)).status).toBe(401);
+      expect((await call('GET', '/api/plans/not-a-plan', undefined, auth)).status).toBe(401);
+    }
+    expect(((await call('GET', '/api/plans')).body['plans'] as unknown[])).toHaveLength(1);
+    expect(((await call('GET', `/api/plans/${id}`)).body['plan'] as { status: string }).status).toBe('planning');
+    const unpaired = await fixture({ token: '' });
+    expect(await unpaired.call('GET', '/api/plans')).toEqual({ status: 503, body: { error: 'not_configured', detail: 'no pairing token configured' } });
+    expect((await unpaired.call('POST', '/api/plans', { name: 'X' }, null)).status).toBe(503);
+  });
+
+  it('answers each broken rule with its own code and says what to do instead', async () => {
+    const { call, newPlan } = await fixture();
+    const id = await newPlan();
+    await call('POST', `/api/plans/${id}/blueprint`, { body: 'one' });
+    await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('gone'), openCard('later')] });
+    await call('POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await call('POST', `/api/plans/${id}/questions/gone/withdraw`);
+    await call('POST', `/api/plans/${id}/questions`, { questions: [{ ...openCard('later'), question: 'Reworded?' }] });
+
+    const yourCall = { answer: { kind: 'your-call' }, cardRevision: 1 };
+    const cases: [string, string, unknown, number, string, string][] = [
+      ['POST', '/api/plans', { name: 'X', repo: 'elsewhere' }, 400, 'plan_invalid', 'managed repositories'],
+      ['POST', '/api/plans', { name: '' }, 400, 'plan_invalid', 'plan name must not be blank'],
+      ['POST', '/api/plans', '[1]', 400, 'plan_invalid', 'request body must be a JSON object'],
+      ['POST', '/api/plans', 'null', 400, 'plan_invalid', 'request body must be a JSON object'],
+      ['POST', '/api/plans', '{not json', 400, 'plan_invalid', 'request body is not valid JSON'],
+      ['GET', '/api/plans/plan-000000000000', undefined, 404, 'plan_not_found', 'plan "plan-000000000000" not found'],
+      ['GET', '/api/plans/..%2F..%2Fetc', undefined, 404, 'plan_not_found', 'not found'],
+      ['GET', '/api/plans/not-a-plan', undefined, 404, 'plan_not_found', 'plan "not-a-plan" not found'],
+      ['POST', '/api/plans/plan-000000000000/archive', undefined, 404, 'plan_not_found', 'not found'],
+      ['POST', '/api/plans/plan-000000000000/questions', { questions: [openCard('a')] }, 404, 'plan_not_found', 'not found'],
+      ['POST', '/api/plans/nope/questions', { questions: [] }, 404, 'plan_not_found', 'plan "nope" not found'],
+      ['POST', '/api/plans/nope/blueprint', {}, 404, 'plan_not_found', 'plan "nope" not found'],
+      ['POST', `/api/plans/${id}/blueprint`, { body: 'two', expectedRevision: 1 }, 400, 'plan_invalid', 'unknown field "expectedRevision"'],
+      ['POST', `/api/plans/${id}/blueprint`, {}, 400, 'plan_invalid', 'blueprint body must be a string'],
+      ['POST', `/api/plans/${id}/questions`, { questions: [{ ...dataCard, question: 'Asked another way?' }] }, 409, 'question_answered', 'already answered: A shared account'],
+      ['POST', `/api/plans/${id}/questions`, { questions: [] }, 400, 'plan_invalid', 'non-empty list of cards'],
+      ['POST', `/api/plans/${id}/questions`, {}, 400, 'plan_invalid', 'non-empty list of cards'],
+      ['POST', `/api/plans/${id}/questions`, { questions: [openCard('a')], plan: id }, 400, 'plan_invalid', 'unknown field "plan"'],
+      ['POST', `/api/plans/${id}/questions`, { questions: [{ ...openCard('a'), kind: 'picture' }] }, 400, 'plan_invalid', 'kind must be one of options, keep, open'],
+      ['POST', `/api/plans/${id}/questions`, { questions: null }, 400, 'plan_invalid', 'non-empty list of cards'],
+      ['POST', `/api/plans/${id}/questions/missing/answer`, yourCall, 404, 'question_not_found', 'has no question "missing"'],
+      ['POST', `/api/plans/${id}/questions/Data/answer`, yourCall, 404, 'question_not_found', 'has no question "Data"'],
+      ['POST', `/api/plans/${id}/questions/data/answer`, { answer: null, cardRevision: 1 }, 400, 'plan_invalid', 'answer must be an object'],
+      ['POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'keep' }, cardRevision: 1 }, 400, 'plan_invalid', 'answered with kind "option" or "your-call"'],
+      ['POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'your-call' } }, 400, 'plan_invalid', 'cardRevision must be the whole number'],
+      ['POST', `/api/plans/${id}/questions/later/answer`, yourCall, 409, 'question_changed', 'it is at revision 2, not 1'],
+      ['POST', `/api/plans/${id}/questions/gone/answer`, yourCall, 409, 'question_withdrawn', 'no longer needs an answer'],
+      ['POST', `/api/plans/${id}/questions/gone/park`, undefined, 409, 'question_withdrawn', 'no longer needs an answer'],
+      ['POST', `/api/plans/${id}/questions/data/park`, undefined, 409, 'question_answered', 'change the answer instead'],
+      ['POST', `/api/plans/${id}/questions/data/withdraw`, undefined, 409, 'question_answered', 'work from the answer'],
+      ['POST', `/api/plans/${id}/questions/data/reopen`, undefined, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/unknown`, undefined, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/archive/now`, undefined, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/answers/data/answer`, yourCall, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/questions/data`, yourCall, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}`, { name: 'Renamed' }, 404, 'not_found', ''],
+      ['GET', `/api/plans/${id}/blueprint`, undefined, 404, 'not_found', ''],
+      ['PUT', '/api/plans', { name: 'X' }, 405, 'method_not_allowed', ''],
+      ['DELETE', `/api/plans/${id}`, undefined, 405, 'method_not_allowed', ''],
+    ];
+    for (const [method, path, body, status, error, detail] of cases) {
+      const reply = await call(method, path, body);
+      expect([method, path, reply.status, reply.body['error']]).toEqual([method, path, status, error]);
+      if (detail !== '') expect(String(reply.body['detail'])).toContain(detail);
+    }
+
+    const nine = Array.from({ length: 9 }, (_, index) => openCard(`q${index}`));
+    expect(await call('POST', `/api/plans/${id}/questions`, { questions: nine })).toMatchObject({ status: 409, body: { error: 'deck_full' } });
+    expect((await call('POST', `/api/plans/${id}/questions`, { questions: nine.slice(0, 7) })).status).toBe(201);
+
+    await call('POST', `/api/plans/${id}/archive`);
+    expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'late' })).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    const view = await call('GET', `/api/plans/${id}`);
+    expect([(view.body['blueprint'] as { body: string }).body, (view.body['plan'] as { status: string }).status]).toEqual(['one', 'archived']);
+    expect([...contentTypes]).toEqual(['application/json; charset=utf-8']);
+  });
+
+  it('fits a full-size Blueprint with every character escaped, and answers a larger body with 413', async () => {
+    const { call, newPlan, logs } = await fixture();
+    const id = await newPlan();
+    expect([PLAN_MAX_BODY_BYTES, PLAN_BLUEPRINT_MAX_CHARS]).toEqual([1_048_576, 100_000]);
+    const escaped = `{"body":"${'\\u00e9'.repeat(PLAN_BLUEPRINT_MAX_CHARS)}"}`;
+    expect(Buffer.byteLength(escaped)).toBeGreaterThan(600_000);
+    const stored = await call('POST', `/api/plans/${id}/blueprint`, escaped);
+    expect([stored.status, (stored.body['blueprint'] as { revision: number; body: string }).revision]).toEqual([200, 1]);
+    expect((stored.body['blueprint'] as { body: string }).body).toBe('é'.repeat(100_000));
+
+    const exact = `{"body":"${'x'.repeat(PLAN_MAX_BODY_BYTES - 11)}"}`;
+    expect(Buffer.byteLength(exact)).toBe(1_048_576);
+    expect(await call('POST', `/api/plans/${id}/blueprint`, exact)).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'blueprint body must be at most 100000 characters' } });
+    expect(await call('POST', `/api/plans/${id}/blueprint`, `${exact} `)).toMatchObject({ status: 413, body: { error: 'body_too_large', detail: 'request body exceeds 1048576 bytes' } });
+    expect(logs.at(-1)).toEqual({
+      level: 'info', msg: 'plan api request refused',
+      fields: { method: 'POST', path: `/api/plans/${id}/blueprint`, status: 413, error: 'body_too_large' },
+    });
+    expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'x'.repeat(PLAN_MAX_BODY_BYTES * 3) })).toMatchObject({ status: 413, body: { error: 'body_too_large' } });
+    expect(((await call('GET', `/api/plans/${id}`)).body['plan'] as { blueprintRevision: number }).blueprintRevision).toBe(1);
+  });
+
+  it('claims only its own prefix', async () => {
+    const { call, unclaimed } = await fixture();
+    for (const path of ['/api/plansx', '/api/plan', '/api/board', '/health']) {
+      expect((await call('GET', path)).status).toBe(404);
+    }
+    expect((await call('GET', '/api/plans/')).status).toBe(200);
+    expect((await call('GET', '/api/plans?all=1')).status).toBe(200);
+    expect(unclaimed).toEqual(['/api/plansx', '/api/plan', '/api/board', '/health']);
+  });
+
+  it('keeps the owner\'s words out of the log and an internal fault out of the reply', async () => {
+    const { call, newPlan, logs } = await fixture();
+    const id = await newPlan();
+    expect(logs).toEqual([{ level: 'info', msg: 'plan created', fields: { plan_id: id, repo: 'pantry' } }]);
+    await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard] });
+    await call('POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'option', optionId: 'local' }, note: 'my private reason', cardRevision: 1 });
+    const again = await call('POST', `/api/plans/${id}/questions`, { questions: [{ ...dataCard, question: 'Asked another way?' }] });
+    expect(String(again.body['detail'])).toContain('(note: my private reason)');
+    expect(logs.at(-1)).toEqual({
+      level: 'info', msg: 'plan api request refused',
+      fields: { method: 'POST', path: `/api/plans/${id}/questions`, status: 409, error: 'question_answered' },
+    });
+    expect(JSON.stringify(logs)).not.toContain('my private reason');
+
+    const broken = await fixture({
+      ledger: (real) => ({ ...plansOf(real), listPlans: () => { throw new Error('SQLITE_CONSTRAINT: plans.secret_column'); } }),
+    });
+    expect(await broken.call('GET', '/api/plans')).toEqual({
+      status: 500, body: { error: 'plan_failed', detail: 'the plan request failed inside GC; the service log has the cause' },
+    });
+    expect(broken.logs).toEqual([{
+      level: 'error', msg: 'plan api request failed',
+      fields: { method: 'GET', path: '/api/plans', status: 500, error: 'SQLITE_CONSTRAINT: plans.secret_column' },
+    }]);
+  });
+
+  it('is mounted in the service behind the job-token gate and ahead of the board\'s catch-all', async () => {
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toMatch(/const planServer = createPlanServer\(\{\s*config,\s*ledger,/u);
+    // Each line of the chain is one hook call and nothing else, so a
+    // commented-out or reordered line does not match.
+    const hook = String.raw`\n +\w+\.requestHook\(req, res, path\) \|\|`;
+    expect(main).toMatch(new RegExp(
+      String.raw`requestHook: \(req, res, path\) =>\n +jobTokenGate\(req, res, path\) \|\|(?:${hook})*\n +planServer\.requestHook\(req, res, path\) \|\|(?:${hook})*\n +board\.requestHook\(req, res, path\),\n`, 'u'));
+
+    const { call } = await fixture({ gate: true });
+    const jobToken = createJobTokenAuthority().mint('some-job').reveal();
+    for (const [method, path] of [['GET', '/api/plans'], ['POST', '/api/plans'], ['POST', '/api/plans/plan-000000000000/questions/data/answer']] as const) {
+      const refused = await call(method, path, method === 'POST' ? { name: 'From a worker' } : undefined, jobToken);
+      expect([method, path, refused.status, refused.body['error']]).toEqual([method, path, 403, 'job_token_route_refused']);
+    }
+    expect((await call('GET', '/api/plans')).body).toEqual({ plans: [] });
+  });
+});
+
+/** The ledger's plan methods, bound, so a test can swap one of them. */
+function plansOf(ledger: LedgerApi): PlanServerLedger {
+  return {
+    createPlan: (value, isManagedRepo) => ledger.createPlan(value, isManagedRepo),
+    listPlans: () => ledger.listPlans(),
+    getPlanView: (id) => ledger.getPlanView(id),
+    archivePlan: (id) => ledger.archivePlan(id),
+    recordPlanBlueprint: (id, value) => ledger.recordPlanBlueprint(id, value),
+    askPlanQuestions: (id, value) => ledger.askPlanQuestions(id, value),
+    answerPlanQuestion: (id, key, value) => ledger.answerPlanQuestion(id, key, value),
+    parkPlanQuestion: (id, key) => ledger.parkPlanQuestion(id, key),
+    withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
+  };
+}

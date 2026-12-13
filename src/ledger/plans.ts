@@ -1,0 +1,518 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+
+/**
+ * Plan room (#693) — durable vocabulary and persistence for planning a
+ * project inside GC: a plan, its Blueprint (one living document, kept as
+ * numbered revisions) and the deck of questions the planner asks the owner.
+ *
+ * This module owns the three `plan*` tables' rows, the write-boundary
+ * parsers and the answer rules; the state changes themselves are `LedgerApi`
+ * transactions (row + event together), and those methods parse here, so no
+ * caller reaches the tables with an unchecked value. See docs/PLAN-ROOM.md.
+ *
+ * A question is identified by a key the planner chooses (`data-storage`),
+ * unique within its plan. That key is what makes "never asked twice" a
+ * storage rule: asking an answered key again returns the stored answer as a
+ * conflict, not a second card.
+ *
+ * What a card says is the planner's job (her role file sets the standard).
+ * Storage holds a card to its shape, its limits and visible characters; it
+ * does not judge wording, because no pattern tells a file path from a price
+ * per month or a forum name.
+ */
+
+export const PLAN_STATUSES = ['planning', 'archived'] as const;
+export type PlanStatus = (typeof PLAN_STATUSES)[number];
+
+export const PLAN_CARD_KINDS = ['options', 'keep', 'open'] as const;
+/** `options`: pick one of 2-4. `keep`: the planner assumed something; keep
+ * it or change it. `open`: the owner's own words. */
+export type PlanCardKind = (typeof PLAN_CARD_KINDS)[number];
+
+export const PLAN_QUESTION_STATUSES = ['open', 'answered', 'withdrawn'] as const;
+export type PlanQuestionStatus = (typeof PLAN_QUESTION_STATUSES)[number];
+
+/** A deck is short by rule, not by hope: past this many unanswered cards the
+ * planner is told to decide the rest herself and mark them as assumptions. */
+export const MAX_OPEN_PLAN_QUESTIONS = 8;
+/** Cards in one request. The deck rule above decides what may stay open;
+ * this only bounds the work one request can ask for. */
+export const MAX_PLAN_QUESTION_BATCH = 32;
+export const PLAN_NAME_MAX_CHARS = 80;
+/** With JSON's six-byte escape for a non-ASCII character this still fits the
+ * routes' 1 MiB body (src/plans/server.ts). */
+export const PLAN_BLUEPRINT_MAX_CHARS = 100_000;
+export const PLAN_NOTE_MAX_CHARS = 1_000;
+export const PLAN_ANSWER_TEXT_MAX_CHARS = 2_000;
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export type PlanErrorCode =
+  | 'plan_invalid'
+  | 'plan_not_found'
+  | 'plan_archived'
+  | 'question_not_found'
+  | 'question_answered'
+  | 'question_changed'
+  | 'question_withdrawn'
+  | 'deck_full';
+
+const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
+  plan_invalid: 400,
+  plan_not_found: 404,
+  plan_archived: 409,
+  question_not_found: 404,
+  question_answered: 409,
+  question_changed: 409,
+  question_withdrawn: 409,
+  deck_full: 409,
+};
+
+/** A refused plan write. `code` is the stable machine name a caller branches
+ * on; the message says what to do instead. */
+export class PlanError extends Error {
+  readonly status: number;
+  constructor(readonly code: PlanErrorCode, message: string) {
+    super(message);
+    this.name = 'PlanError';
+    this.status = PLAN_ERROR_STATUS[code];
+  }
+}
+
+export interface PlanRecord {
+  readonly id: string;
+  readonly name: string;
+  /** The managed repository this plan is for, or null for a project that
+   * has no repository yet. */
+  readonly repo: string | null;
+  readonly status: PlanStatus;
+  /** 0 until the planner writes the first Blueprint. */
+  readonly blueprintRevision: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PlanSummary extends PlanRecord {
+  /** Cards waiting for the owner; 0 for an archived plan, which takes no answers. */
+  readonly openQuestions: number;
+}
+
+export interface PlanBlueprint {
+  readonly planId: string;
+  readonly revision: number;
+  readonly createdAt: string;
+  readonly body: string;
+}
+
+export interface PlanCardOption {
+  readonly id: string;
+  readonly label: string;
+  /** What choosing it means for the owner. */
+  readonly consequence: string;
+}
+
+export interface PlanCard {
+  readonly kind: PlanCardKind;
+  readonly question: string;
+  readonly context: string;
+  /** A short label for why this card exists ("hard to undo later"). */
+  readonly tag: string | null;
+  /** `options` cards only; empty otherwise. */
+  readonly options: readonly PlanCardOption[];
+  /** `options` cards only: the planner's pick, always one of `options`. */
+  readonly recommendedOption: string | null;
+  /** Why the planner picks or assumed it. Required on `options` cards. */
+  readonly recommendation: string | null;
+  /** `keep` cards only: the thing the planner assumed. */
+  readonly keep: string | null;
+}
+
+export type PlanAnswer =
+  | { readonly kind: 'option'; readonly optionId: string }
+  /** The owner hands the choice back, on any card: the planner's pick, her
+   * assumption or her own judgement stands, recorded as an assumption the
+   * owner can overturn. */
+  | { readonly kind: 'your-call' }
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'change'; readonly text: string }
+  | { readonly kind: 'text'; readonly text: string };
+
+export interface PlanQuestion {
+  readonly planId: string;
+  readonly key: string;
+  /** Asking order within the plan, from 1. */
+  readonly seq: number;
+  readonly status: PlanQuestionStatus;
+  /** Counts the card's wordings, from 1. An answer names the one it saw. */
+  readonly cardRevision: number;
+  readonly card: PlanCard;
+  readonly answer: PlanAnswer | null;
+  /** The owner's own words attached to the answer. */
+  readonly note: string | null;
+  readonly askedAt: string;
+  readonly answeredAt: string | null;
+  /** Set while the owner has put an unanswered card to the back of the deck. */
+  readonly parkedAt: string | null;
+}
+
+export interface PlanView {
+  readonly plan: PlanRecord;
+  readonly blueprint: PlanBlueprint | null;
+  readonly questions: readonly PlanQuestion[];
+}
+
+type Row = Record<string, unknown>;
+
+function refuse(message: string): never {
+  throw new PlanError('plan_invalid', message);
+}
+
+function record(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) refuse(`${what} must be an object`);
+  return value as Record<string, unknown>;
+}
+
+function onlyKeys(raw: Record<string, unknown>, allowed: readonly string[], what: string): void {
+  const unknown = Object.keys(raw).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) refuse(`${what} has an unknown field "${unknown}" (allowed: ${allowed.join(', ')})`);
+}
+
+/** A field a card kind does not carry may be left out, null, blank or an
+ * empty list: all four mean "not there". */
+function absent(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '') ||
+    (Array.isArray(value) && value.length === 0);
+}
+
+/**
+ * Owner-readable text at the write boundary: a string, CRLF read as LF, no
+ * control, line-separator or text-direction characters (they change what the
+ * owner reads), trimmed, non-blank and bounded.
+ */
+function plainText(value: unknown, what: string, max: number, multiline = false): string {
+  if (typeof value !== 'string') refuse(`${what} must be a string`);
+  const normal = value.replaceAll('\r\n', '\n');
+  if (hasRefusedReasonChars(normal)) refuse(`${what} must not contain control or text-direction characters`);
+  if (!multiline && normal.includes('\n')) refuse(`${what} must be a single line`);
+  const trimmed = normal.trim();
+  if (trimmed === '') refuse(`${what} must not be blank`);
+  if (trimmed.length > max) refuse(`${what} must be at most ${max} characters`);
+  return trimmed;
+}
+
+function optionalText(value: unknown, what: string, max: number, multiline = false): string | null {
+  return absent(value) ? null : plainText(value, what, max, multiline);
+}
+
+export function newPlanId(): string {
+  return `plan-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+}
+
+
+export interface PlanCreateInput {
+  readonly name: string;
+  readonly repo: string | null;
+}
+
+/** Strict parse of a new plan. `isManagedRepo` is the instance's own list:
+ * a plan can only be tied to a repository GC already manages. */
+export function parsePlanCreate(value: unknown, isManagedRepo: (name: string) => boolean): PlanCreateInput {
+  const raw = record(value, 'plan');
+  onlyKeys(raw, ['name', 'repo'], 'plan');
+  const name = plainText(raw['name'], 'plan name', PLAN_NAME_MAX_CHARS);
+  const repo = raw['repo'];
+  if (repo === undefined || repo === null) return { name, repo: null };
+  if (typeof repo !== 'string' || !isManagedRepo(repo)) {
+    refuse(`plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);
+  }
+  return { name, repo };
+}
+
+function parseCardOptions(value: unknown, what: string): readonly PlanCardOption[] {
+  if (!Array.isArray(value)) refuse(`${what} options must be a list`);
+  if (value.length < 2) refuse(`${what} needs at least 2 options (one choice is a keep card)`);
+  if (value.length > 4) refuse(`${what} has ${value.length} options; a card shows at most 4`);
+  const seen = new Set<string>();
+  return value.map((entry: unknown, index) => {
+    const raw = record(entry, `${what} option ${index + 1}`);
+    onlyKeys(raw, ['id', 'label', 'consequence'], `${what} option ${index + 1}`);
+    const id = raw['id'];
+    if (typeof id !== 'string' || !SLUG.test(id)) {
+      refuse(`${what} option ${index + 1} id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
+    }
+    if (seen.has(id)) refuse(`${what} option id "${id}" is used twice`);
+    seen.add(id);
+    return {
+      id,
+      label: plainText(raw['label'], `${what} option "${id}" label`, 120),
+      consequence: plainText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+    };
+  });
+}
+
+export interface PlanQuestionInput {
+  readonly key: string;
+  readonly card: PlanCard;
+}
+
+/** Strict parse of one card at the write boundary: a malformed card is a
+ * loud planner bug, never something the owner is shown. */
+export function parsePlanQuestion(value: unknown): PlanQuestionInput {
+  const raw = record(value, 'question');
+  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep'], 'question');
+  const key = typeof raw['key'] === 'string' ? raw['key'] : '';
+  if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
+  const what = `question "${key}"`;
+  const kind = raw['kind'];
+  if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_CARD_KINDS.join(', ')}`);
+  const base = {
+    question: plainText(raw['question'], `${what} question`, 300),
+    context: plainText(raw['context'], `${what} context`, 600, true),
+    tag: optionalText(raw['tag'], `${what} tag`, 40),
+    recommendation: optionalText(raw['recommendation'], `${what} recommendation`, 300),
+  };
+  if (kind !== 'keep' && !absent(raw['keep'])) refuse(`${what}: only a keep card carries "keep"`);
+  if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
+    refuse(`${what}: only an options card carries "options" and "recommendedOption"`);
+  }
+  if (kind === 'options') {
+    const options = parseCardOptions(raw['options'], what);
+    const recommendedOption = raw['recommendedOption'];
+    if (typeof recommendedOption !== 'string' || !options.some((option) => option.id === recommendedOption)) {
+      refuse(`${what} recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap`);
+    }
+    if (base.recommendation === null) refuse(`${what} recommendation must say why you pick "${recommendedOption}"`);
+    return { key, card: { kind, ...base, options, recommendedOption, keep: null } };
+  }
+  if (kind === 'keep') {
+    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plainText(raw['keep'], `${what} keep`, 200) } };
+  }
+  return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null } };
+}
+
+/** Strict parse of one batch of cards: a non-empty list with distinct keys. */
+export function parsePlanQuestions(value: unknown): readonly PlanQuestionInput[] {
+  if (!Array.isArray(value) || value.length === 0) refuse('questions must be a non-empty list of cards');
+  if (value.length > MAX_PLAN_QUESTION_BATCH) {
+    refuse(`questions holds ${value.length} cards; send at most ${MAX_PLAN_QUESTION_BATCH} in one request`);
+  }
+  const inputs = value.map((entry: unknown) => parsePlanQuestion(entry));
+  const seen = new Set<string>();
+  for (const input of inputs) {
+    if (seen.has(input.key)) refuse(`question key "${input.key}" is used twice in one batch`);
+    seen.add(input.key);
+  }
+  return inputs;
+}
+
+export interface PlanAnswerInput {
+  readonly answer: PlanAnswer;
+  readonly note: string | null;
+  /** The card wording the owner was looking at. */
+  readonly cardRevision: number;
+}
+
+/** The card wording an answer body says it saw. Read before the answer
+ * itself, which only makes sense against that wording. */
+export function shownCardRevision(value: unknown): number {
+  const raw = record(value, 'answer body');
+  onlyKeys(raw, ['answer', 'note', 'cardRevision'], 'answer body');
+  const cardRevision = raw['cardRevision'];
+  if (typeof cardRevision !== 'number' || !Number.isInteger(cardRevision) || cardRevision < 1) {
+    refuse('cardRevision must be the whole number the card was shown with');
+  }
+  return cardRevision;
+}
+
+/** Strict parse of the owner's answer against the card it answers. */
+export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput {
+  const cardRevision = shownCardRevision(value);
+  const raw = record(value, 'answer body');
+  const note = optionalText(raw['note'], 'note', PLAN_NOTE_MAX_CHARS, true);
+  const answer = record(raw['answer'], 'answer');
+  const kind = answer['kind'];
+  const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call'] : ['text', 'your-call'];
+  if (typeof kind !== 'string' || !allowed.includes(kind)) {
+    refuse(`${card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : 'an open'} card is answered with kind ${allowed.map((name) => `"${name}"`).join(' or ')}`);
+  }
+  if (kind === 'option') {
+    onlyKeys(answer, ['kind', 'optionId'], 'answer');
+    const optionId = answer['optionId'];
+    if (typeof optionId !== 'string' || !card.options.some((option) => option.id === optionId)) {
+      refuse(`answer optionId must be one of: ${card.options.map((option) => option.id).join(', ')}`);
+    }
+    return { answer: { kind, optionId }, note, cardRevision };
+  }
+  if (kind === 'change' || kind === 'text') {
+    onlyKeys(answer, ['kind', 'text'], 'answer');
+    return { answer: { kind, text: plainText(answer['text'], 'answer text', PLAN_ANSWER_TEXT_MAX_CHARS, true) }, note, cardRevision };
+  }
+  onlyKeys(answer, ['kind'], 'answer');
+  return { answer: { kind: kind === 'keep' ? 'keep' : 'your-call' }, note, cardRevision };
+}
+
+/** A Blueprint write at the boundary: `{body}`, with text that is
+ * non-blank, bounded and free of control and text-direction characters. */
+export function parsePlanBlueprint(value: unknown): string {
+  const raw = record(value, 'blueprint');
+  onlyKeys(raw, ['body'], 'blueprint');
+  return plainText(raw['body'], 'blueprint body', PLAN_BLUEPRINT_MAX_CHARS, true);
+}
+
+function text(value: unknown, column: string): string {
+  if (typeof value !== 'string') throw new Error(`plan row column ${column} is not text`);
+  return value;
+}
+
+function nullableText(value: unknown, column: string): string | null {
+  return value === null || value === undefined ? null : text(value, column);
+}
+
+function planFromRow(row: Row): PlanRecord {
+  const status = row['status'];
+  if (!PLAN_STATUSES.includes(status as PlanStatus)) throw new Error(`plans row has unknown status "${String(status)}"`);
+  return {
+    id: text(row['id'], 'plans.id'),
+    name: text(row['name'], 'plans.name'),
+    repo: nullableText(row['repo'], 'plans.repo'),
+    status: status as PlanStatus,
+    blueprintRevision: Number(row['blueprint_revision']),
+    createdAt: text(row['created_at'], 'plans.created_at'),
+    updatedAt: text(row['updated_at'], 'plans.updated_at'),
+  };
+}
+
+function questionFromRow(row: Row): PlanQuestion {
+  const status = row['status'];
+  if (!PLAN_QUESTION_STATUSES.includes(status as PlanQuestionStatus)) {
+    throw new Error(`plan_questions row has unknown status "${String(status)}"`);
+  }
+  const answer = nullableText(row['answer'], 'plan_questions.answer');
+  return {
+    planId: text(row['plan_id'], 'plan_questions.plan_id'),
+    key: text(row['key'], 'plan_questions.key'),
+    seq: Number(row['seq']),
+    status: status as PlanQuestionStatus,
+    cardRevision: Number(row['card_revision']),
+    card: JSON.parse(text(row['card'], 'plan_questions.card')) as PlanCard,
+    answer: answer === null ? null : (JSON.parse(answer) as PlanAnswer),
+    note: nullableText(row['note'], 'plan_questions.note'),
+    askedAt: text(row['asked_at'], 'plan_questions.asked_at'),
+    answeredAt: nullableText(row['answered_at'], 'plan_questions.answered_at'),
+    parkedAt: nullableText(row['parked_at'], 'plan_questions.parked_at'),
+  };
+}
+
+export function selectPlan(db: DatabaseSync, id: string): PlanRecord | null {
+  const row = db.prepare('SELECT * FROM plans WHERE id = ?').get(id) as Row | undefined;
+  return row === undefined ? null : planFromRow(row);
+}
+
+/** Every plan, newest change first. */
+export function selectPlanSummaries(db: DatabaseSync): readonly PlanSummary[] {
+  const rows = db.prepare(`
+    SELECT p.*, CASE WHEN p.status = 'archived' THEN 0 ELSE
+      (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS open_questions
+    FROM plans p ORDER BY p.updated_at DESC, p.id`).all() as Row[];
+  return rows.map((row) => ({ ...planFromRow(row), openQuestions: Number(row['open_questions']) }));
+}
+
+export function insertPlan(db: DatabaseSync, plan: PlanRecord): void {
+  db.prepare(`INSERT INTO plans (id, name, repo, status, blueprint_revision, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(plan.id, plan.name, plan.repo, plan.status, plan.blueprintRevision, plan.createdAt, plan.updatedAt);
+}
+
+export function touchPlan(db: DatabaseSync, id: string, now: string): void {
+  db.prepare('UPDATE plans SET updated_at = ? WHERE id = ?').run(now, id);
+}
+
+export function updatePlanStatus(db: DatabaseSync, id: string, status: PlanStatus, now: string): void {
+  db.prepare('UPDATE plans SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
+}
+
+export function selectBlueprint(db: DatabaseSync, planId: string, revision: number): PlanBlueprint | null {
+  const row = db.prepare('SELECT * FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as Row | undefined;
+  if (row === undefined) return null;
+  return {
+    planId: text(row['plan_id'], 'plan_blueprints.plan_id'),
+    revision: Number(row['revision']),
+    createdAt: text(row['created_at'], 'plan_blueprints.created_at'),
+    body: text(row['body'], 'plan_blueprints.body'),
+  };
+}
+
+export function insertBlueprint(db: DatabaseSync, blueprint: PlanBlueprint): void {
+  db.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, body) VALUES (?, ?, ?, ?)')
+    .run(blueprint.planId, blueprint.revision, blueprint.createdAt, blueprint.body);
+  db.prepare('UPDATE plans SET blueprint_revision = ?, updated_at = ? WHERE id = ?')
+    .run(blueprint.revision, blueprint.createdAt, blueprint.planId);
+}
+
+export function selectQuestion(db: DatabaseSync, planId: string, key: string): PlanQuestion | null {
+  const row = db.prepare('SELECT * FROM plan_questions WHERE plan_id = ? AND key = ?').get(planId, key) as Row | undefined;
+  return row === undefined ? null : questionFromRow(row);
+}
+
+export function selectQuestions(db: DatabaseSync, planId: string): readonly PlanQuestion[] {
+  return (db.prepare('SELECT * FROM plan_questions WHERE plan_id = ? ORDER BY seq').all(planId) as Row[]).map(questionFromRow);
+}
+
+export function countOpenQuestions(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open'`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+export function insertQuestion(db: DatabaseSync, planId: string, input: PlanQuestionInput, now: string): void {
+  const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM plan_questions WHERE plan_id = ?').get(planId) as Row;
+  db.prepare(`INSERT INTO plan_questions (plan_id, key, seq, status, card_revision, asked_at, card) VALUES (?, ?, ?, 'open', 1, ?, ?)`)
+    .run(planId, input.key, Number(next['seq']), now, JSON.stringify(input.card));
+}
+
+/** Reword an unanswered card: one revision on, unparked, same place in the
+ * asking order. */
+export function rewordQuestion(db: DatabaseSync, planId: string, key: string, card: PlanCard): void {
+  db.prepare('UPDATE plan_questions SET card_revision = card_revision + 1, parked_at = NULL, card = ? WHERE plan_id = ? AND key = ?')
+    .run(JSON.stringify(card), planId, key);
+}
+
+/** Ask a withdrawn key again: it is a card asked now, so it is open, one
+ * revision on and last in the asking order. */
+export function reaskQuestion(db: DatabaseSync, planId: string, input: PlanQuestionInput, now: string): void {
+  const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM plan_questions WHERE plan_id = ?').get(planId) as Row;
+  db.prepare(`UPDATE plan_questions SET status = 'open', card_revision = card_revision + 1, seq = ?, asked_at = ?, card = ?
+    WHERE plan_id = ? AND key = ?`).run(Number(next['seq']), now, JSON.stringify(input.card), planId, input.key);
+}
+
+export function updateQuestionAnswer(db: DatabaseSync, planId: string, key: string, input: PlanAnswerInput, now: string): void {
+  db.prepare(`UPDATE plan_questions SET status = 'answered', answer = ?, note = ?, answered_at = ?, parked_at = NULL
+    WHERE plan_id = ? AND key = ?`).run(JSON.stringify(input.answer), input.note, now, planId, key);
+}
+
+export function updateQuestionParked(db: DatabaseSync, planId: string, key: string, now: string): void {
+  db.prepare('UPDATE plan_questions SET parked_at = ? WHERE plan_id = ? AND key = ?').run(now, planId, key);
+}
+
+export function updateQuestionWithdrawn(db: DatabaseSync, planId: string, key: string): void {
+  db.prepare(`UPDATE plan_questions SET status = 'withdrawn', parked_at = NULL WHERE plan_id = ? AND key = ?`).run(planId, key);
+}
+
+/** The words an answer stands for, for the planner and for the event log:
+ * an option's label, the kept assumption, or the owner's own text. */
+export function describePlanAnswer(card: PlanCard, answer: PlanAnswer): string {
+  switch (answer.kind) {
+    case 'option':
+      return card.options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId;
+    case 'your-call': {
+      const pick = card.options.find((option) => option.id === card.recommendedOption)?.label ?? card.keep;
+      return pick === null ? 'Left to the planner' : `${pick} (the planner's call)`;
+    }
+    case 'keep':
+      return `${card.keep ?? ''} (kept)`;
+    case 'change':
+      return `Change to: ${answer.text}`;
+    case 'text':
+      return answer.text;
+  }
+}
