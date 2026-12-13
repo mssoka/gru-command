@@ -254,12 +254,14 @@ import {
   parsePlanCreate,
   parsePlanQuestions,
   PlanError,
-  replaceQuestionCard,
+  reaskQuestion,
+  rewordQuestion,
   selectBlueprint,
   selectPlan,
   selectPlanSummaries,
   selectQuestion,
   selectQuestions,
+  shownCardRevision,
   touchPlan,
   updatePlanStatus,
   updateQuestionAnswer,
@@ -14616,8 +14618,8 @@ export class LedgerApi {
 
   /**
    * Put a list of cards in the plan's deck, all or none. A new key is asked.
-   * A key still unanswered takes the new wording, and a withdrawn key is
-   * asked again; both count one card revision on. A key already answered is
+   * A key still unanswered takes the new wording in place, and a withdrawn
+   * key is asked again as the newest card; both count one card revision on. A key already answered is
    * refused with its stored answer (never asked twice). An unanswered or
    * answered card sent again unchanged is a no-op, so a repeated call is safe.
    */
@@ -14642,7 +14644,8 @@ export class LedgerApi {
             `question "${input.key}" is already answered: ${said}${existing.note === null ? '' : ` (note: ${existing.note})`}. ` +
               'Work from that answer; a different decision needs a new key');
         }
-        replaceQuestionCard(this.db, id, input.key, input.card);
+        if (existing.status === 'withdrawn') reaskQuestion(this.db, id, input, now);
+        else rewordQuestion(this.db, id, input.key, input.card);
         this.appendEvent({
           kind: existing.status === 'withdrawn' ? 'plan.question.asked' : 'plan.question.revised',
           payload: { planId: id, key: input.key, kind: input.card.kind, cardRevision: existing.cardRevision + 1 },
@@ -14673,11 +14676,14 @@ export class LedgerApi {
       if (question.status === 'withdrawn') {
         throw new PlanError('question_withdrawn', `question "${key}" was withdrawn and no longer needs an answer`);
       }
-      const input = parsePlanAnswer(question.card, value);
-      if (input.cardRevision !== question.cardRevision) {
+      // The revision is checked before the answer is read: an answer to an
+      // older wording may not even fit the card as it is now.
+      const shown = shownCardRevision(value);
+      if (shown !== question.cardRevision) {
         throw new PlanError('question_changed',
-          `question "${key}" was reworded after it was shown (it is at revision ${question.cardRevision}, not ${input.cardRevision}): show the card as it is now and answer that`);
+          `question "${key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${shown}): show the card as it is now and answer that`);
       }
+      const input = parsePlanAnswer(question.card, value);
       if (question.status === 'answered' && JSON.stringify(question.answer) === JSON.stringify(input.answer) && question.note === input.note) {
         return question;
       }

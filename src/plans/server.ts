@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
-import { assertPlanId, assertQuestionKey, PlanError } from '../ledger/plans.js';
+import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -47,7 +47,7 @@ export interface PlanServer {
   requestHook(req: IncomingMessage, res: ServerResponse, path: string): boolean;
 }
 
-/** 1 MiB. A whole Blueprint fits however its JSON is written: 100 000
+/** 1 MiB. A full Blueprint fits even with every character escaped: 100 000
  * characters (PLAN_BLUEPRINT_MAX_CHARS) at the six bytes of a `\uXXXX`
  * escape each are 600 000 bytes. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
@@ -146,8 +146,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
 
+    // Ids and keys go to the ledger as they are: an unknown one is not found.
     const planId = segments[0] ?? '';
-    assertPlanId(planId);
     if (segments.length === 1 && method === 'GET') {
       json(res, 200, ledger.getPlanView(planId));
       return;
@@ -172,7 +172,6 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 4 && segments[1] === 'questions') {
       const key = segments[2] ?? '';
-      assertQuestionKey(key);
       if (segments[3] === 'answer') {
         json(res, 200, { question: ledger.answerPlanQuestion(planId, key, body) });
         return;

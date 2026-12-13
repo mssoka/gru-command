@@ -1732,7 +1732,7 @@ export const MIGRATIONS: readonly Migration[] = [
         name               TEXT NOT NULL,
         repo               TEXT,
         status             TEXT NOT NULL,
-        blueprint_revision INTEGER NOT NULL DEFAULT 0 CHECK (blueprint_revision >= 0),
+        blueprint_revision INTEGER NOT NULL CHECK (blueprint_revision >= 0),
         created_at         TEXT NOT NULL,
         updated_at         TEXT NOT NULL
       );
@@ -1748,7 +1748,7 @@ export const MIGRATIONS: readonly Migration[] = [
         key           TEXT NOT NULL,
         seq           INTEGER NOT NULL CHECK (seq >= 1),
         status        TEXT NOT NULL,
-        card_revision INTEGER NOT NULL DEFAULT 1 CHECK (card_revision >= 1),
+        card_revision INTEGER NOT NULL CHECK (card_revision >= 1),
         asked_at      TEXT NOT NULL,
         answered_at   TEXT,
         parked_at     TEXT,

@@ -28,6 +28,8 @@ interface Reply {
   readonly body: Record<string, unknown>;
 }
 
+const contentTypes = new Set<string | null>();
+
 interface LogLine {
   readonly level: string;
   readonly msg: string;
@@ -65,6 +67,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
     });
+    if (response.status !== 403) contentTypes.add(response.headers.get('content-type'));
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
   const newPlan = async (): Promise<string> => {
@@ -158,9 +161,11 @@ describe('plan routes', () => {
       ['POST', '/api/plans', { name: 'X', repo: 'elsewhere' }, 400, 'plan_invalid', 'managed repositories'],
       ['POST', '/api/plans', { name: '' }, 400, 'plan_invalid', 'plan name must not be blank'],
       ['POST', '/api/plans', '[1]', 400, 'plan_invalid', 'request body must be a JSON object'],
+      ['POST', '/api/plans', 'null', 400, 'plan_invalid', 'request body must be a JSON object'],
       ['POST', '/api/plans', '{not json', 400, 'plan_invalid', 'request body is not valid JSON'],
       ['GET', '/api/plans/plan-000000000000', undefined, 404, 'plan_not_found', 'plan "plan-000000000000" not found'],
       ['GET', '/api/plans/..%2F..%2Fetc', undefined, 404, 'plan_not_found', 'not found'],
+      ['GET', '/api/plans/not-a-plan', undefined, 404, 'plan_not_found', 'plan "not-a-plan" not found'],
       ['POST', '/api/plans/plan-000000000000/archive', undefined, 404, 'plan_not_found', 'not found'],
       ['POST', '/api/plans/plan-000000000000/questions', { questions: [openCard('a')] }, 404, 'plan_not_found', 'not found'],
       ['POST', `/api/plans/${id}/blueprint`, { body: 'two', expectedRevision: 1 }, 400, 'plan_invalid', 'unknown field "expectedRevision"'],
@@ -169,9 +174,11 @@ describe('plan routes', () => {
       ['POST', `/api/plans/${id}/questions`, { questions: [] }, 400, 'plan_invalid', 'non-empty list of cards'],
       ['POST', `/api/plans/${id}/questions`, {}, 400, 'plan_invalid', 'non-empty list of cards'],
       ['POST', `/api/plans/${id}/questions`, { questions: [openCard('a')], plan: id }, 400, 'plan_invalid', 'unknown field "plan"'],
-      ['POST', `/api/plans/${id}/questions`, { questions: [{ ...openCard('a'), question: 'Set MAX_ITEMS?' }] }, 400, 'plan_invalid', 'keep the identifier in the Blueprint'],
+      ['POST', `/api/plans/${id}/questions`, { questions: [{ ...openCard('a'), kind: 'picture' }] }, 400, 'plan_invalid', 'kind must be one of options, keep, open'],
+      ['POST', `/api/plans/${id}/questions`, { questions: null }, 400, 'plan_invalid', 'non-empty list of cards'],
       ['POST', `/api/plans/${id}/questions/missing/answer`, yourCall, 404, 'question_not_found', 'has no question "missing"'],
-      ['POST', `/api/plans/${id}/questions/Data/answer`, yourCall, 400, 'plan_invalid', 'must be a lowercase slug'],
+      ['POST', `/api/plans/${id}/questions/Data/answer`, yourCall, 404, 'question_not_found', 'has no question "Data"'],
+      ['POST', `/api/plans/${id}/questions/data/answer`, { answer: null, cardRevision: 1 }, 400, 'plan_invalid', 'answer must be an object'],
       ['POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'keep' }, cardRevision: 1 }, 400, 'plan_invalid', 'answered with kind "option" or "your-call"'],
       ['POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'your-call' } }, 400, 'plan_invalid', 'cardRevision must be the whole number'],
       ['POST', `/api/plans/${id}/questions/later/answer`, yourCall, 409, 'question_changed', 'it is at revision 2, not 1'],
@@ -181,6 +188,9 @@ describe('plan routes', () => {
       ['POST', `/api/plans/${id}/questions/data/withdraw`, undefined, 409, 'question_answered', 'work from the answer'],
       ['POST', `/api/plans/${id}/questions/data/reopen`, undefined, 404, 'not_found', ''],
       ['POST', `/api/plans/${id}/unknown`, undefined, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/archive/now`, undefined, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/answers/data/answer`, yourCall, 404, 'not_found', ''],
+      ['POST', `/api/plans/${id}/questions/data`, yourCall, 404, 'not_found', ''],
       ['POST', `/api/plans/${id}`, { name: 'Renamed' }, 404, 'not_found', ''],
       ['GET', `/api/plans/${id}/blueprint`, undefined, 404, 'not_found', ''],
       ['PUT', '/api/plans', { name: 'X' }, 405, 'method_not_allowed', ''],
@@ -200,10 +210,11 @@ describe('plan routes', () => {
     expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'late' })).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
     const view = await call('GET', `/api/plans/${id}`);
     expect([(view.body['blueprint'] as { body: string }).body, (view.body['plan'] as { status: string }).status]).toEqual(['one', 'archived']);
+    expect([...contentTypes]).toEqual(['application/json; charset=utf-8']);
   });
 
-  it('fits a full-size Blueprint however its JSON is escaped, and answers a larger body with 413', async () => {
-    const { call, newPlan } = await fixture();
+  it('fits a full-size Blueprint with every character escaped, and answers a larger body with 413', async () => {
+    const { call, newPlan, logs } = await fixture();
     const id = await newPlan();
     expect([PLAN_MAX_BODY_BYTES, PLAN_BLUEPRINT_MAX_CHARS]).toEqual([1_048_576, 100_000]);
     const escaped = `{"body":"${'\\u00e9'.repeat(PLAN_BLUEPRINT_MAX_CHARS)}"}`;
@@ -216,6 +227,10 @@ describe('plan routes', () => {
     expect(Buffer.byteLength(exact)).toBe(1_048_576);
     expect(await call('POST', `/api/plans/${id}/blueprint`, exact)).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'blueprint body must be at most 100000 characters' } });
     expect(await call('POST', `/api/plans/${id}/blueprint`, `${exact} `)).toMatchObject({ status: 413, body: { error: 'body_too_large', detail: 'request body exceeds 1048576 bytes' } });
+    expect(logs.at(-1)).toEqual({
+      level: 'info', msg: 'plan api request refused',
+      fields: { method: 'POST', path: `/api/plans/${id}/blueprint`, status: 413, error: 'body_too_large' },
+    });
     expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'x'.repeat(PLAN_MAX_BODY_BYTES * 3) })).toMatchObject({ status: 413, body: { error: 'body_too_large' } });
     expect(((await call('GET', `/api/plans/${id}`)).body['plan'] as { blueprintRevision: number }).blueprintRevision).toBe(1);
   });
@@ -259,8 +274,11 @@ describe('plan routes', () => {
   it('is mounted in the service behind the job-token gate and ahead of the board\'s catch-all', async () => {
     const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(main).toMatch(/const planServer = createPlanServer\(\{\s*config,\s*ledger,/u);
-    expect(main).toMatch(
-      /requestHook: \(req, res, path\) =>\s*jobTokenGate\(req, res, path\) \|\|(?:(?!board\.requestHook)[^])*?planServer\.requestHook\(req, res, path\) \|\|(?:(?!\),)[^])*?board\.requestHook\(req, res, path\),/u);
+    // Each line of the chain is one hook call and nothing else, so a
+    // commented-out or reordered line does not match.
+    const hook = String.raw`\n +\w+\.requestHook\(req, res, path\) \|\|`;
+    expect(main).toMatch(new RegExp(
+      String.raw`requestHook: \(req, res, path\) =>\n +jobTokenGate\(req, res, path\) \|\|(?:${hook})*\n +planServer\.requestHook\(req, res, path\) \|\|(?:${hook})*\n +board\.requestHook\(req, res, path\),\n`, 'u'));
 
     const { call } = await fixture({ gate: true });
     const jobToken = createJobTokenAuthority().mint('some-job').reveal();

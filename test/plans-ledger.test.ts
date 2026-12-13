@@ -53,10 +53,10 @@ const optionsCard = (key: string, extra: Record<string, unknown> = {}): Record<s
   context: 'Both of you need the same list on two phones.',
   tag: 'hard to undo later',
   options: [
-    { id: 'shared', label: 'A shared account', consequence: 'Both phones always agree. Needs a small server.' },
-    { id: 'local', label: 'On each phone', consequence: 'No server. The list can be hours out of date.' },
+    { id: 'shared-account', label: 'A shared account', consequence: 'Both phones always agree. Needs a small server.' },
+    { id: 'on-phone', label: 'On each phone', consequence: 'No server. The list can be hours out of date.' },
   ],
-  recommendedOption: 'shared',
+  recommendedOption: 'shared-account',
   recommendation: 'A shared account: the only one that keeps both phones in step.',
   ...extra,
 });
@@ -152,11 +152,18 @@ describe('plans: the plan and its Blueprint', () => {
     expect(order()[0]).toEqual(['Plan A', at(7), 1]);
     ledger.askPlanQuestions(b, [openCard('w'), keepCard('k')], at(8));
     ledger.withdrawPlanQuestion(b, 'w', at(9));
+    ledger.withdrawPlanQuestion(b, 'w', at(10));
     expect(order()[0]).toEqual(['Plan B', at(9), 1]);
-    ledger.answerPlanQuestion(a, 'q', { answer: { kind: 'text', text: 'never share' }, cardRevision: 1 }, at(10));
-    expect(order()[0]).toEqual(['Plan A', at(10), 0]);
-    ledger.archivePlan(b, at(11));
-    expect(order()).toEqual([['Plan B', at(11), 0], ['Plan A', at(10), 0]]);
+    const text = { answer: { kind: 'text', text: 'never share' }, cardRevision: 1 };
+    ledger.answerPlanQuestion(a, 'q', text, at(11));
+    ledger.answerPlanQuestion(a, 'q', text, at(12));
+    expect(order()[0]).toEqual(['Plan A', at(11), 0]);
+    ledger.askPlanQuestions(b, [keepCard('k', { keep: 'A phone app' })], at(13));
+    expect(order()[0]).toEqual(['Plan B', at(13), 1]);
+    ledger.askPlanQuestions(a, [openCard('q2')], at(14));
+    ledger.archivePlan(b, at(15));
+    ledger.archivePlan(b, at(16));
+    expect(order()).toEqual([['Plan B', at(15), 0], ['Plan A', at(14), 1]]);
     expect(ledger.listPlans()[0]?.status).toBe('archived');
     expect(ledger.getPlanView(b).questions.map((question) => question.status)).toEqual(['withdrawn', 'open']);
   });
@@ -223,18 +230,18 @@ describe('plans: the question deck', () => {
   it('asks cards in order, one event each, and a repeated identical batch changes nothing', () => {
     const { ledger, events, kinds, start } = fixture();
     const id = start();
-    const batch = [optionsCard('data'), keepCard('web'), openCard('never')];
+    const batch = [optionsCard('data-storage'), keepCard('web'), openCard('never')];
     const asked = ledger.askPlanQuestions(id, batch, at(2));
     expect(asked.map((question) => [question.key, question.seq, question.status, question.cardRevision, question.card.kind, question.askedAt])).toEqual([
-      ['data', 1, 'open', 1, 'options', at(2)], ['web', 2, 'open', 1, 'keep', at(2)], ['never', 3, 'open', 1, 'open', at(2)],
+      ['data-storage', 1, 'open', 1, 'options', at(2)], ['web', 2, 'open', 1, 'keep', at(2)], ['never', 3, 'open', 1, 'open', at(2)],
     ]);
-    expect(asked[0]?.card).toMatchObject({ recommendedOption: 'shared', tag: 'hard to undo later', keep: null });
+    expect(asked[0]?.card).toMatchObject({ recommendedOption: 'shared-account', tag: 'hard to undo later', keep: null });
     expect(asked[1]?.card).toEqual({
       kind: 'keep', question: 'Keep it as a web app?', context: 'It works on both phones today.', tag: null, recommendation: null,
       options: [], recommendedOption: null, keep: 'A web app',
     });
     expect(events.filter((event) => event.kind === 'plan.question.asked').map((event) => event.payload)).toEqual([
-      { planId: id, key: 'data', kind: 'options', cardRevision: 1 },
+      { planId: id, key: 'data-storage', kind: 'options', cardRevision: 1 },
       { planId: id, key: 'web', kind: 'keep', cardRevision: 1 },
       { planId: id, key: 'never', kind: 'open', cardRevision: 1 },
     ]);
@@ -242,6 +249,9 @@ describe('plans: the question deck', () => {
     expect(ledger.askPlanQuestions(id, batch, at(3))).toEqual(asked);
     expect(kinds()).toHaveLength(before);
     expect(ledger.listPlans()[0]).toMatchObject({ openQuestions: 3, updatedAt: at(2) });
+    const other = start('Another plan');
+    expect(ledger.askPlanQuestions(other, [openCard('never')])[0]).toMatchObject({ planId: other, key: 'never', seq: 1 });
+    expect(ledger.getPlanView(id).questions).toHaveLength(3);
   });
 
   it('gives an unanswered key its new wording: same place, one revision on, back in the deck', () => {
@@ -261,45 +271,53 @@ describe('plans: the question deck', () => {
     ledger.askPlanQuestions(id, [optionsCard('data')]);
     const swapped = optionsCard('data', {
       options: [
-        { id: 'shared', label: 'On each phone', consequence: 'No server.' },
-        { id: 'local', label: 'A shared account', consequence: 'Needs a small server.' },
+        { id: 'shared-account', label: 'On each phone', consequence: 'No server.' },
+        { id: 'on-phone', label: 'A shared account', consequence: 'Needs a small server.' },
       ],
     });
     ledger.askPlanQuestions(id, [swapped]);
     const before = kinds().length;
-    for (const stale of [{ kind: 'option', optionId: 'shared' }, { kind: 'your-call' }]) {
+    for (const stale of [{ kind: 'option', optionId: 'shared-account' }, { kind: 'your-call' }]) {
       const refused = refusal(() => answer(id, 'data', stale));
       expect([refused.code, refused.status]).toEqual(['question_changed', 409]);
-      expect(refused.message).toBe('question "data" was reworded after it was shown (it is at revision 2, not 1): show the card as it is now and answer that');
+      expect(refused.message).toBe('question "data" is not the card that was shown (it is at revision 2, not 1): show the card as it is now and answer that');
     }
     expect(refusal(() => answer(id, 'data', { kind: 'your-call' }, { cardRevision: 3 })).code).toBe('question_changed');
-    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ status: 'open', answer: null });
-    expect(kinds()).toHaveLength(before);
-    expect(answer(id, 'data', { kind: 'option', optionId: 'shared' }, { cardRevision: 2 })).toMatchObject({ status: 'answered', cardRevision: 2 });
+    ledger.askPlanQuestions(id, [optionsCard('drop'), optionsCard('kind')]);
+    const dropped = optionsCard('drop', { options: [{ id: 'shared-account', label: 'A shared account', consequence: 'x' }, { id: 'cloud', label: 'A cloud drive', consequence: 'y' }] });
+    ledger.askPlanQuestions(id, [dropped, openCard('kind')]);
+    for (const key of ['drop', 'kind']) {
+      const gone = refusal(() => answer(id, key, { kind: 'option', optionId: 'on-phone' }));
+      expect([key, gone.code, gone.status]).toEqual([key, 'question_changed', 409]);
+    }
+    expect(ledger.getPlanView(id).questions.map((question) => [question.status, question.answer])).toEqual([['open', null], ['open', null], ['open', null]]);
+    expect(kinds().filter((kind) => kind === 'plan.question.answered')).toEqual([]);
+    expect(before).toBeGreaterThan(0);
+    expect(answer(id, 'data', { kind: 'option', optionId: 'shared-account' }, { cardRevision: 2 })).toMatchObject({ status: 'answered', cardRevision: 2 });
   });
 
   it('records an answer with its note, treats the same answer as no change, and marks a changed one', () => {
     const { ledger, events, start } = fixture();
     const id = start();
     ledger.askPlanQuestions(id, [optionsCard('data')]);
-    const body = { answer: { kind: 'option', optionId: 'shared' }, note: '  only if it stays cheap\r\nand simple  ', cardRevision: 1 };
+    const body = { answer: { kind: 'option', optionId: 'shared-account' }, note: '  only if it stays cheap\r\nand simple  ', cardRevision: 1 };
     const answered = ledger.answerPlanQuestion(id, 'data', body, at(3));
     expect(answered).toMatchObject({
-      status: 'answered', answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap\nand simple', answeredAt: at(3),
+      status: 'answered', answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple', answeredAt: at(3),
     });
     expect(ledger.listPlans()[0]?.openQuestions).toBe(0);
     const answers = (): unknown[] => events.filter((event) => event.kind === 'plan.question.answered').map((event) => event.payload);
     expect(answers()).toEqual([{
-      planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays cheap\nand simple',
+      planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple',
       says: 'A shared account', changed: false,
     }]);
     expect(ledger.answerPlanQuestion(id, 'data', body, at(4))).toEqual(answered);
     expect(answers()).toHaveLength(1);
     const renoted = ledger.answerPlanQuestion(id, 'data', { ...body, note: 'whatever it costs' }, at(5));
-    expect(renoted).toMatchObject({ answer: { kind: 'option', optionId: 'shared' }, note: 'whatever it costs', answeredAt: at(5) });
+    expect(renoted).toMatchObject({ answer: { kind: 'option', optionId: 'shared-account' }, note: 'whatever it costs', answeredAt: at(5) });
     expect(answers()[1]).toMatchObject({ says: 'A shared account', note: 'whatever it costs', changed: true });
-    const changed = ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
-    expect(changed).toMatchObject({ answer: { kind: 'option', optionId: 'local' }, note: null });
+    const changed = ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 });
+    expect(changed).toMatchObject({ answer: { kind: 'option', optionId: 'on-phone' }, note: null });
     expect(answers()[2]).toMatchObject({ says: 'On each phone', changed: true, note: null });
   });
 
@@ -307,7 +325,7 @@ describe('plans: the question deck', () => {
     const { ledger, start, answer } = fixture();
     const id = start();
     ledger.askPlanQuestions(id, [optionsCard('data')]);
-    answer(id, 'data', { kind: 'option', optionId: 'local' }, { note: 'no bills' });
+    answer(id, 'data', { kind: 'option', optionId: 'on-phone' }, { note: 'no bills' });
     const again = refusal(() => ledger.askPlanQuestions(id, [optionsCard('data', { question: 'Asked another way?' })]));
     expect([again.code, again.status]).toEqual(['question_answered', 409]);
     expect(again.message).toBe(
@@ -324,9 +342,9 @@ describe('plans: the question deck', () => {
     const wrong: [string, unknown, string][] = [
       ['data', { kind: 'keep' }, 'an options card is answered with kind "option" or "your-call"'],
       ['data', { kind: 'text', text: 'x' }, 'an options card is answered with kind "option" or "your-call"'],
-      ['data', { kind: 'option', optionId: 'cloud' }, 'answer optionId must be one of: shared, local'],
-      ['data', { kind: 'option' }, 'answer optionId must be one of: shared, local'],
-      ['web', { kind: 'option', optionId: 'shared' }, 'a keep card is answered with kind "keep" or "change" or "your-call"'],
+      ['data', { kind: 'option', optionId: 'cloud' }, 'answer optionId must be one of: shared-account, on-phone'],
+      ['data', { kind: 'option' }, 'answer optionId must be one of: shared-account, on-phone'],
+      ['web', { kind: 'option', optionId: 'shared-account' }, 'a keep card is answered with kind "keep" or "change" or "your-call"'],
       ['web', { kind: 'change' }, 'answer text must be a string'],
       ['web', { kind: 'change', text: '   ' }, 'answer text must not be blank'],
       ['never', { kind: 'keep' }, 'an open card is answered with kind "text" or "your-call"'],
@@ -348,7 +366,7 @@ describe('plans: the question deck', () => {
     expect(says('web', { kind: 'keep' })).toBe('A web app (kept)');
     expect(says('phone', { kind: 'your-call' })).toBe("A web app (the planner's call)");
     expect(says('login', { kind: 'change', text: 'a real phone app' })).toBe('Change to: a real phone app');
-    expect(says('never', { kind: 'text', text: 'never share the list' })).toBe('never share the list');
+    expect(says('never', { kind: 'text', text: '  never share the list\r\nand never sell it  ' })).toBe('never share the list\nand never sell it');
     expect(says('else', { kind: 'your-call' })).toBe('Left to the planner');
   });
 
@@ -358,8 +376,8 @@ describe('plans: the question deck', () => {
     ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web'), openCard('never')]);
     const stray: [string, unknown, string][] = [
       ['web', { kind: 'keep', text: 'use something else' }, 'answer has an unknown field "text" (allowed: kind)'],
-      ['data', { kind: 'your-call', optionId: 'local' }, 'answer has an unknown field "optionId" (allowed: kind)'],
-      ['data', { kind: 'option', optionId: 'local', text: 'x' }, 'answer has an unknown field "text" (allowed: kind, optionId)'],
+      ['data', { kind: 'your-call', optionId: 'on-phone' }, 'answer has an unknown field "optionId" (allowed: kind)'],
+      ['data', { kind: 'option', optionId: 'on-phone', text: 'x' }, 'answer has an unknown field "text" (allowed: kind, optionId)'],
       ['never', { kind: 'text', text: 'x', optionId: 'a' }, 'answer has an unknown field "optionId" (allowed: kind, text)'],
     ];
     for (const [key, value, message] of stray) expect(refusal(() => answer(id, key, value)).message).toBe(message);
@@ -373,6 +391,8 @@ describe('plans: the question deck', () => {
       [{ answer: { kind: 'your-call' }, cardRevision: 1, note: `a${String.fromCodePoint(0x202e)}b` }, 'note must not contain control or text-direction characters'],
       [{ answer: { kind: 'your-call' }, cardRevision: 1, note: 7 }, 'note must be a string'],
       [['your-call'], 'answer body must be an object'],
+      [null, 'answer body must be an object'],
+      [{ answer: null, cardRevision: 1 }, 'answer must be an object'],
     ];
     for (const [body, message] of bodies) expect(refusal(() => ledger.answerPlanQuestion(id, 'data', body)).message).toBe(message);
     expect(refusal(() => answer(id, 'never', { kind: 'text', text: 'x'.repeat(2001) })).message).toBe('answer text must be at most 2000 characters');
@@ -395,12 +415,20 @@ describe('plans: the question deck', () => {
     ledger.askPlanQuestions(id, cards.slice(0, 7));
     expect(refusal(() => ledger.askPlanQuestions(id, [cards[7], cards[8]])).code).toBe('deck_full');
     expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7']);
-    ledger.askPlanQuestions(id, [cards[7]]);
+    ledger.withdrawPlanQuestion(id, 'q7');
+    ledger.askPlanQuestions(id, [cards[7], openCard('filler')]);
+    expect(refusal(() => ledger.askPlanQuestions(id, [cards[6]])).code).toBe('deck_full');
+    expect(ledger.getPlanView(id).questions.find((question) => question.key === 'q7')?.status).toBe('withdrawn');
+    answer(id, 'filler', { kind: 'your-call' });
+    expect(ledger.askPlanQuestions(id, [cards[6]])[0]).toMatchObject({ key: 'q7', status: 'open' });
+    expect(ledger.askPlanQuestions(start('Another plan'), cards.slice(0, 8))).toHaveLength(8);
     ledger.parkPlanQuestion(id, 'q1');
     expect(refusal(() => ledger.askPlanQuestions(id, [cards[8]])).code).toBe('deck_full');
     answer(id, 'q1', { kind: 'your-call' });
-    expect(ledger.askPlanQuestions(id, [cards[8]])[0]).toMatchObject({ key: 'q9', seq: 9 });
-    for (const key of ['q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8', 'q9']) answer(id, key, { kind: 'your-call' });
+    expect(ledger.askPlanQuestions(id, [cards[8]])[0]).toMatchObject({ key: 'q9', status: 'open' });
+    for (const question of ledger.getPlanView(id).questions.filter((candidate) => candidate.status === 'open')) {
+      answer(id, question.key, { kind: 'your-call' }, { cardRevision: question.cardRevision });
+    }
     expect(ledger.askPlanQuestions(id, cards).map((question) => question.status)).toEqual(Array.from({ length: 9 }, () => 'answered'));
   });
 
@@ -414,7 +442,7 @@ describe('plans: the question deck', () => {
     expect(refused.code).toBe('question_answered');
     expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['data']);
     expect(kinds()).toHaveLength(before);
-    expect(refusal(() => ledger.askPlanQuestions(id, [keepCard('web'), { ...openCard('bad'), question: 'Set MAX_ITEMS?' }])).code).toBe('plan_invalid');
+    expect(refusal(() => ledger.askPlanQuestions(id, [keepCard('web'), { ...openCard('bad'), kind: 'picture' }])).code).toBe('plan_invalid');
     expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['data']);
   });
 
@@ -446,8 +474,9 @@ describe('plans: the question deck', () => {
       const refused = refusal(run);
       expect([refused.code, refused.status, refused.message]).toEqual(['question_withdrawn', 409, 'question "web" was withdrawn and no longer needs an answer']);
     }
-    const [back] = ledger.askPlanQuestions(id, [keepCard('web')]);
-    expect(back).toMatchObject({ key: 'web', seq: 1, status: 'open', cardRevision: 2 });
+    const [back] = ledger.askPlanQuestions(id, [keepCard('web')], at(9));
+    expect(back).toMatchObject({ key: 'web', seq: 3, status: 'open', cardRevision: 2, askedAt: at(9) });
+    expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['never', 'web']);
     expect(last()).toEqual(['plan.question.asked', { planId: id, key: 'web', kind: 'keep', cardRevision: 2 }]);
     ledger.withdrawPlanQuestion(id, 'web');
     expect(ledger.askPlanQuestions(id, [keepCard('web', { keep: 'A phone app' })])[0]).toMatchObject({ status: 'open', cardRevision: 3 });
@@ -458,51 +487,22 @@ describe('plans: the question deck', () => {
 });
 
 describe('plans: what the write boundary accepts', () => {
-  it('lets the product words, names and web addresses through on every card field', () => {
-    const product = parsePlanQuestion(optionsCard('yard', {
-      question: 'Should the gate open a lane and dispatch a driver?',
-      context: 'The job-board lists PID controller roles as [optional] at 5 euros /month.\nSee shop.example.com/about.html. Error: card declined.',
-      tag: 'gate and lane',
+  it('does not judge what a card says: product words, addresses, paths and identifiers all pass', () => {
+    const card = parsePlanQuestion(optionsCard('yard', {
+      question: 'Should the gate open a lane and dispatch a driver on /r/cooking?',
+      context: 'The job-board lists PID controller roles as [optional] at $5 /month/user.\nSee https://shop.example.com/help/start. Error: card declined.',
+      tag: 'COVID_19 data',
       options: [
-        { id: 'a', label: 'Dispatch at the gate', consequence: 'One lane per heist, sha-256 signed.' },
-        { id: 'b', label: 'Keep the breaker', consequence: 'A quorum of drivers re-arm it.' },
+        { id: 'a', label: 'Keep src/config/app.yml', consequence: `Stay on ${'a'.repeat(40)} and MAX_ITEMS.` },
+        { id: 'b', label: 'Move to ~/notes', consequence: 'Under /var/data/app, on refs/heads/main.' },
       ],
       recommendedOption: 'a',
-      recommendation: 'Dispatch at the gate: fewer lanes to watch.',
-    }));
-    expect(product.card.question).toBe('Should the gate open a lane and dispatch a driver?');
-    expect(product.card.context).toContain('\nSee shop.example.com/about.html');
+      recommendation: 'Keep it: fewer lanes to watch.',
+    })).card;
+    expect(card.question).toBe('Should the gate open a lane and dispatch a driver on /r/cooking?');
+    expect(card.context).toContain('\nSee https://shop.example.com/help/start.');
+    expect(card.options.map((option) => option.label)).toEqual(['Keep src/config/app.yml', 'Move to ~/notes']);
     expect(parsePlanQuestion(keepCard('k', { keep: 'The pid loop at the gate' })).card.keep).toBe('The pid loop at the gate');
-  });
-
-  it('refuses a hash, a path, a git ref or a code constant on every card field', () => {
-    const shapes: [string, string, string][] = [
-      ['a code constant', 'Set MAX_ITEMS to 50', 'MAX_ITEMS'],
-      ['a file path', 'It is stored under /var/data on the server', '/var/d'],
-      ['a file path', 'Keep it in ~/notes', '~/'],
-      ['a file path', 'Saved to C:\\data\\list', 'C:\\'],
-      ['a commit id or content hash', `Start from ${'a'.repeat(40)}`, 'a'.repeat(40)],
-      ['a commit id or content hash', `Matches ${'0'.repeat(64)}`, '0'.repeat(64)],
-      ['a git ref', 'Ship refs/heads/main', 'refs/'],
-    ];
-    for (const [name, text, token] of shapes) {
-      const refused = refusal(() => parsePlanQuestion(openCard('q', { question: `${text}?` })));
-      expect([name, refused.code, refused.message]).toEqual([name, 'plan_invalid',
-        `question "q" question: ${name} "${token}" does not belong on a card the owner reads; say it in plain words and keep the identifier in the Blueprint`]);
-    }
-    const two = [{ id: 'a', label: 'Yes', consequence: 'Fine.' }, { id: 'b', label: 'No', consequence: 'Fine.' }];
-    const fields: [string, Record<string, unknown>][] = [
-      ['question "q" context', optionsCard('q', { context: 'Set MAX_ITEMS first.' })],
-      ['question "q" tag', optionsCard('q', { tag: 'MAX_ITEMS' })],
-      ['question "q" recommendation', optionsCard('q', { recommendation: 'Raise MAX_ITEMS.' })],
-      ['question "q" option "a" label', optionsCard('q', { options: [{ ...two[0], label: 'Raise MAX_ITEMS' }, two[1]], recommendedOption: 'a' })],
-      ['question "q" option "b" consequence', optionsCard('q', { options: [two[0], { ...two[1], consequence: 'MAX_ITEMS stays.' }], recommendedOption: 'a' })],
-      ['question "q" keep', keepCard('q', { keep: 'MAX_ITEMS at 50' })],
-    ];
-    for (const [field, card] of fields) {
-      expect(refusal(() => parsePlanQuestion(card)).message).toBe(
-        `${field}: a code constant "MAX_ITEMS" does not belong on a card the owner reads; say it in plain words and keep the identifier in the Blueprint`);
-    }
   });
 
   it('holds each card kind to its shape and says which card is wrong', () => {
@@ -563,7 +563,7 @@ describe('plans: what the write boundary accepts', () => {
       ['question "q" option "a" consequence', 400, (text) => optionsCard('q', { options: [{ id: 'a', label: 'A', consequence: text }, { id: 'b', label: 'B', consequence: 'y' }], recommendedOption: 'a' })],
     ];
     for (const [field, max, card] of limits) {
-      expect(() => parsePlanQuestion(card('x'.repeat(max)))).not.toThrow();
+      expect(() => parsePlanQuestion(card(`  ${'x'.repeat(max)}  `))).not.toThrow();
       expect(refusal(() => parsePlanQuestion(card('x'.repeat(max + 1)))).message).toBe(`${field} must be at most ${max} characters`);
       const hidden = refusal(() => parsePlanQuestion(card(`left${String.fromCodePoint(0x2066)}right`)));
       expect(hidden.message).toBe(`${field} must not contain control or text-direction characters`);

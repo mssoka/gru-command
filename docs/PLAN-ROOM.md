@@ -30,8 +30,9 @@ A plan has a name, a status and an optional repository.
 - `repo` is the name of one of the instance's `managed_repos`, or absent for
   a project that has no repository yet.
 - `status` is `planning` or `archived`. Archiving closes a plan for good:
-  every later change to it is refused with `plan_archived`. Archiving an
-  archived plan again changes nothing.
+  every later change to it is refused with `plan_archived`, and its
+  unanswered cards stay as they were. Archiving an archived plan again
+  changes nothing.
 - Ids are assigned by GC (`plan-` and twelve hex characters).
 - `GET /api/plans` lists every plan, the most recently changed first. A
   change is a new Blueprint revision, a card asked, reworded, answered,
@@ -43,9 +44,8 @@ One document per plan, in Markdown, kept as numbered revisions. Earlier
 revisions are kept. Writing it again with the same text changes nothing. The
 body is at most 100 000 characters.
 
-The Blueprint is a document, so its text is not held to a card's plain
-words: file names, identifiers and technical terms belong here. Only control
-and text-direction characters are refused.
+File names, identifiers and technical terms belong in the Blueprint. Only
+the characters listed under "Visible characters only" below are refused.
 
 ## The question deck
 
@@ -72,35 +72,37 @@ hold for any caller, not only for the routes):
   carries the stored answer. Asking it again unchanged changes nothing, so a
   repeated call is safe.
 - **An answer names the wording it saw.** A key still unanswered takes new
-  wording, and each wording counts `cardRevision` one on. An answer carries
-  the `cardRevision` the owner was shown; if the card was reworded in
-  between, the answer is refused with `question_changed` and nothing is
-  recorded, so the page shows the card as it is now.
+  wording in place. Each new wording, and each time a withdrawn key is asked
+  again, counts `cardRevision` one on. An answer carries the `cardRevision`
+  the owner was shown; if the card has moved on, the answer is refused with
+  `question_changed` before it is read, and nothing is recorded. The caller
+  fetches the plan again and shows the card as it is now.
 - **A deck is short.** At most 8 cards may be unanswered at once, parked ones
   included. A request that would leave more is refused whole with
   `deck_full`; the planner decides the rest herself and marks it in the
   Blueprint as assumed. One request carries at most 32 cards.
-- **Plain words on the card face.** The question, context, tag, options,
-  recommendation and `keep` text may not carry a commit id or content hash,
-  a file path, a git ref or a code constant (`MAX_ITEMS`); the refusal says
-  to keep the identifier in the Blueprint. This list is shorter than the
-  [FOR YOU](./FOR-YOU.md) standard on purpose: a plan card is about the
-  owner's own product, so words GC also uses ("gate", "lane", "dispatch"),
-  product names and web addresses pass.
-- **No hidden characters.** Card text, notes, answers and the plan's name
-  refuse control and text-direction characters, which can change what the
-  owner reads. Windows line endings are read as plain line breaks.
+- **Storage does not judge wording.** What a card says, and that it says it
+  in plain words, is the planner's job. Storage holds a card to its shape
+  and limits. No pattern tells a file path from a price per month or a forum
+  name, and a plan card is about the owner's own product, so the
+  [FOR YOU](./FOR-YOU.md) language check is not applied here.
+- **Visible characters only.** Card text, notes, answers, the plan's name
+  and the Blueprint refuse control characters (tab and line break aside),
+  the line and paragraph separators, and the text-direction embedding,
+  override and isolate characters, which can reorder what the owner reads.
+  Windows line endings are read as plain line breaks.
 - **An answer can carry a note** of up to 1 000 characters in the owner's
   own words.
 - **Nothing is final.** An answered card can be answered again; the event
   says `changed: true`.
 - **Park.** The owner can put an unanswered card to the back of the deck.
-  The card stays unanswered and gets a `parkedAt` time; the page shows parked
-  cards after the others, oldest park first. Parking it again puts it to the
-  back again. Answering or rewording a card unparks it.
+  The card stays unanswered and gets a `parkedAt` time, newer each time it
+  is parked. The routes return cards in asking order; `parkedAt` is what a
+  caller sorts the parked ones by. Answering or rewording a card unparks it.
 - **Withdraw.** The planner can take back a card nobody answered, for
   example when the conversation moved on. An answered card cannot be
-  withdrawn. Asking a withdrawn key again puts it back in the deck.
+  withdrawn. Asking a withdrawn key again puts it back in the deck as the
+  newest card.
 
 ## Routes
 

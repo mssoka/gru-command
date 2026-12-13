@@ -16,6 +16,11 @@ import { hasRefusedReasonChars } from '../notifications/owner-language.js';
  * unique within its plan. That key is what makes "never asked twice" a
  * storage rule: asking an answered key again returns the stored answer as a
  * conflict, not a second card.
+ *
+ * What a card says is the planner's job (her role file sets the standard).
+ * Storage holds a card to its shape, its limits and visible characters; it
+ * does not judge wording, because no pattern tells a file path from a price
+ * per month or a forum name.
  */
 
 export const PLAN_STATUSES = ['planning', 'archived'] as const;
@@ -42,7 +47,6 @@ export const PLAN_BLUEPRINT_MAX_CHARS = 100_000;
 export const PLAN_NOTE_MAX_CHARS = 1_000;
 export const PLAN_ANSWER_TEXT_MAX_CHARS = 2_000;
 
-const PLAN_ID = /^plan-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export type PlanErrorCode =
@@ -202,46 +206,10 @@ function optionalText(value: unknown, what: string, max: number, multiline = fal
   return absent(value) ? null : plainText(value, what, max, multiline);
 }
 
-/** Machine shapes that never belong on a card the owner reads. Deliberately
- * short and unlike the FOR YOU list (src/notifications/owner-language.ts):
- * a plan card is about the owner's own product, so ordinary words that GC
- * also uses, product names and web addresses must pass. */
-const CARD_MACHINE_SHAPES: readonly { readonly name: string; readonly pattern: RegExp }[] = [
-  { name: 'a commit id or content hash', pattern: /\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b/u },
-  { name: 'a file path', pattern: /(?:^|[\s("'])(?:~\/|\/[\w.-]+\/[\w.-])/u },
-  { name: 'a file path', pattern: /\b[A-Za-z]:\\/u },
-  { name: 'a git ref', pattern: /\brefs\//u },
-  { name: 'a code constant', pattern: /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/u },
-];
-
-/** A card face: plain text that also carries no machine shape. */
-function cardText(value: unknown, what: string, max: number, multiline = false): string {
-  const text = plainText(value, what, max, multiline);
-  for (const shape of CARD_MACHINE_SHAPES) {
-    const match = shape.pattern.exec(text);
-    if (match !== null) {
-      refuse(`${what}: ${shape.name} "${match[0].trim()}" does not belong on a card the owner reads; ` +
-        'say it in plain words and keep the identifier in the Blueprint');
-    }
-  }
-  return text;
-}
-
-function optionalCardText(value: unknown, what: string, max: number): string | null {
-  return absent(value) ? null : cardText(value, what, max);
-}
-
 export function newPlanId(): string {
   return `plan-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 }
 
-export function assertPlanId(id: string): void {
-  if (!PLAN_ID.test(id)) throw new PlanError('plan_not_found', `plan "${id}" not found`);
-}
-
-export function assertQuestionKey(key: string): void {
-  if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
-}
 
 export interface PlanCreateInput {
   readonly name: string;
@@ -278,8 +246,8 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
     seen.add(id);
     return {
       id,
-      label: cardText(raw['label'], `${what} option "${id}" label`, 120),
-      consequence: cardText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+      label: plainText(raw['label'], `${what} option "${id}" label`, 120),
+      consequence: plainText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
     };
   });
 }
@@ -289,22 +257,21 @@ export interface PlanQuestionInput {
   readonly card: PlanCard;
 }
 
-/** Strict parse of one card at the write boundary: a malformed or
- * machine-worded card is a loud planner bug, never something the owner is
- * shown. */
+/** Strict parse of one card at the write boundary: a malformed card is a
+ * loud planner bug, never something the owner is shown. */
 export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   const raw = record(value, 'question');
   onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep'], 'question');
   const key = typeof raw['key'] === 'string' ? raw['key'] : '';
-  assertQuestionKey(key);
+  if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
   const kind = raw['kind'];
   if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_CARD_KINDS.join(', ')}`);
   const base = {
-    question: cardText(raw['question'], `${what} question`, 300),
-    context: cardText(raw['context'], `${what} context`, 600, true),
-    tag: optionalCardText(raw['tag'], `${what} tag`, 40),
-    recommendation: optionalCardText(raw['recommendation'], `${what} recommendation`, 300),
+    question: plainText(raw['question'], `${what} question`, 300),
+    context: plainText(raw['context'], `${what} context`, 600, true),
+    tag: optionalText(raw['tag'], `${what} tag`, 40),
+    recommendation: optionalText(raw['recommendation'], `${what} recommendation`, 300),
   };
   if (kind !== 'keep' && !absent(raw['keep'])) refuse(`${what}: only a keep card carries "keep"`);
   if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
@@ -320,7 +287,7 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
     return { key, card: { kind, ...base, options, recommendedOption, keep: null } };
   }
   if (kind === 'keep') {
-    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: cardText(raw['keep'], `${what} keep`, 200) } };
+    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plainText(raw['keep'], `${what} keep`, 200) } };
   }
   return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null } };
 }
@@ -347,14 +314,22 @@ export interface PlanAnswerInput {
   readonly cardRevision: number;
 }
 
-/** Strict parse of the owner's answer against the card it answers. */
-export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput {
+/** The card wording an answer body says it saw. Read before the answer
+ * itself, which only makes sense against that wording. */
+export function shownCardRevision(value: unknown): number {
   const raw = record(value, 'answer body');
   onlyKeys(raw, ['answer', 'note', 'cardRevision'], 'answer body');
   const cardRevision = raw['cardRevision'];
   if (typeof cardRevision !== 'number' || !Number.isInteger(cardRevision) || cardRevision < 1) {
     refuse('cardRevision must be the whole number the card was shown with');
   }
+  return cardRevision;
+}
+
+/** Strict parse of the owner's answer against the card it answers. */
+export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput {
+  const cardRevision = shownCardRevision(value);
+  const raw = record(value, 'answer body');
   const note = optionalText(raw['note'], 'note', PLAN_NOTE_MAX_CHARS, true);
   const answer = record(raw['answer'], 'answer');
   const kind = answer['kind'];
@@ -496,11 +471,19 @@ export function insertQuestion(db: DatabaseSync, planId: string, input: PlanQues
     .run(planId, input.key, Number(next['seq']), now, JSON.stringify(input.card));
 }
 
-/** Give an unanswered or withdrawn key a card again: it is open, unparked
- * and one wording further on. Its place in the asking order is kept. */
-export function replaceQuestionCard(db: DatabaseSync, planId: string, key: string, card: PlanCard): void {
-  db.prepare(`UPDATE plan_questions SET status = 'open', card_revision = card_revision + 1, parked_at = NULL, card = ?
-    WHERE plan_id = ? AND key = ?`).run(JSON.stringify(card), planId, key);
+/** Reword an unanswered card: one revision on, unparked, same place in the
+ * asking order. */
+export function rewordQuestion(db: DatabaseSync, planId: string, key: string, card: PlanCard): void {
+  db.prepare('UPDATE plan_questions SET card_revision = card_revision + 1, parked_at = NULL, card = ? WHERE plan_id = ? AND key = ?')
+    .run(JSON.stringify(card), planId, key);
+}
+
+/** Ask a withdrawn key again: it is a card asked now, so it is open, one
+ * revision on and last in the asking order. */
+export function reaskQuestion(db: DatabaseSync, planId: string, input: PlanQuestionInput, now: string): void {
+  const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM plan_questions WHERE plan_id = ?').get(planId) as Row;
+  db.prepare(`UPDATE plan_questions SET status = 'open', card_revision = card_revision + 1, seq = ?, asked_at = ?, card = ?
+    WHERE plan_id = ? AND key = ?`).run(Number(next['seq']), now, JSON.stringify(input.card), planId, input.key);
 }
 
 export function updateQuestionAnswer(db: DatabaseSync, planId: string, key: string, input: PlanAnswerInput, now: string): void {
