@@ -235,6 +235,11 @@ class FakeLedger {
     return [];
   }
 
+  /** The fake coverage rows above model only the generic trigger query. */
+  listDecisions(): readonly never[] {
+    return [];
+  }
+
   coveringDecision(opts: { subject: string; signal: string; basis: string }): { id: string } | null {
     const held = this.state.heldDecisions.find(
       (decision) =>
@@ -2453,7 +2458,7 @@ describe('the production ops binding writes receipts that carry rule_id and sour
       wave: { assertWriterAdmissible: () => {}, clearLaneForWriter: async () => undefined, requestReview: async () => Promise.reject(new Error('unused')) },
       registry: {} as never,
       worktrees: {
-        listWorktrees: () => [{ id: job.id, kind: 'job', status: 'active', branch: 'gru/lane', path: '/tmp/lane' }],
+        listWorktrees: () => [{ id: job.id, jobId: job.id, kind: 'job', status: 'active', branch: 'gru/lane', path: '/tmp/lane' }],
         release: async () => {
           swept = true;
           return { status: 'swept', preserved: null, branch: 'none', freshHead: 'a'.repeat(40) };
@@ -2480,7 +2485,7 @@ describe('the production ops binding writes receipts that carry rule_id and sour
       wave: { assertWriterAdmissible: () => {}, clearLaneForWriter: async () => undefined, requestReview: async () => Promise.reject(new Error('unused')) },
       registry: {} as never,
       worktrees: {
-        listWorktrees: () => [{ id: pausedJob.id, kind: 'job', status: 'active', branch: 'gru/p', path: '/tmp/p' }],
+        listWorktrees: () => [{ id: pausedJob.id, jobId: pausedJob.id, kind: 'job', status: 'active', branch: 'gru/p', path: '/tmp/p' }],
         release: async () => ({ status: 'paused', processes: [], preserved: null, note: 'a process is using the tree' }),
       } as never,
       dispatch: { recordPr: () => ({ prUrl: null }) },
@@ -3219,7 +3224,7 @@ describe('R2-H1 decision holds cover sweep-ack and delivered-pr-register', () =>
       wave: waveStub(),
       registry: {} as never,
       worktrees: {
-        listWorktrees: () => [{ id: job.id, kind: 'job', status: 'active', branch: 'gru/x', path: '/tmp/x' }],
+        listWorktrees: () => [{ id: job.id, jobId: job.id, kind: 'job', status: 'active', branch: 'gru/x', path: '/tmp/x' }],
         release: async () => {
           released = true;
           return { status: 'swept', preserved: null, branch: 'none', freshHead: 'a'.repeat(40) };

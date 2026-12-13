@@ -10,7 +10,7 @@ import { runSilasAutopilot, type SilasAutopilotOps } from '../src/dispatch/silas
 import type { SilasOpsDigest } from '../src/dispatch/silas-driver.js';
 import type { WorktreePort } from '../src/dispatch/worktree-port.js';
 import { EventBus } from '../src/events/bus.js';
-import { LedgerApi, type WorktreeRecord } from '../src/ledger/api.js';
+import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { DISK_EVENTS, DISK_RECLAIM_KIND, DiskFloorGate, DiskService, GIB } from '../src/maintenance/disk.js';
 import { NotificationCenter } from '../src/notifications/center.js';
@@ -33,7 +33,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function fixture() {
+function fixture(options: { readonly associatedLanes?: boolean; readonly blocker?: 'child' | 'review' | 'verification' } = {}) {
   vi.setSystemTime(new Date(FINISHED));
   const dir = mkdtempSync(join(tmpdir(), 'gru-release-protection-'));
   const db = new LedgerDb(dir);
@@ -44,9 +44,21 @@ function fixture() {
   const laneId = 'synthetic-primary-lane';
   ledger.addJob({ id: jobId, repo: 'fixture', title: 'Synthetic release' });
   ledger.setJobStatus(jobId, 'working');
+  const round = options.associatedLanes === true || options.blocker === 'review' ? ledger.addRound({ jobId }) : null;
+  if (round !== null && options.blocker !== 'review') ledger.setRoundStatus(round.id, 'aborted');
+  if (options.blocker === 'child') {
+    ledger.registerAgent({ id: 'synthetic-parent', role: 'minion', jobId });
+    ledger.admitChildWorker({ id: 'synthetic-child-worker', parentAgentId: 'synthetic-parent', jobId,
+      purpose: 'fixture', authority: 'read-only', task: 'fixture', idempotencyKey: 'fixture-child' });
+  }
   ledger.setJobStatus(jobId, 'in-review');
   ledger.setJobStatus(jobId, 'merged');
   ledger.registerWorktree({ id: laneId, kind: 'job', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'lane'), branch: 'gru/synthetic', sha: 'a'.repeat(40) });
+  if (options.associatedLanes === true && round !== null) {
+    ledger.registerWorktree({ id: 'synthetic-child-lane', kind: 'child', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'child'), sha: 'a'.repeat(40) });
+    ledger.registerWorktree({ id: 'synthetic-review-lane', kind: 'review', roundId: round.id, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'review'), sha: 'a'.repeat(40) });
+  }
+  if (options.blocker === 'verification') ledger.appendCustomEvent({ kind: 'verification.requested', jobId, payload: { run_id: 'synthetic-run' } });
   vi.setSystemTime(new Date(NOW));
   const effects: { readonly worktreeId: string; readonly requireReleaseProofs?: boolean; readonly diskBudget?: boolean }[] = [];
   const manager = {
@@ -274,7 +286,18 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     await assertNoRelease(h);
   });
 
-  it('re-proves a hold installed after planning, using the actual merged status rather than the caller triple', async () => {
+  it('re-proves a durable hold installed after an eligible release was planned', async () => {
+    const h = fixture();
+    const planned = await plan(h);
+    expect(planned.calls).toHaveLength(1);
+    const durable = decision(h);
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    await expect(h.ops.releaseLane(planned.calls[0]!)).rejects.toThrow(durable.id);
+    await assertNoRelease(h);
+  });
+
+  it('uses the actual merged status rather than a caller-supplied status:done triple', async () => {
     const h = fixture();
     const planned = await plan(h);
     expect(planned.calls).toHaveLength(1);
@@ -410,6 +433,46 @@ describe('ordinary coverage and authorized-path controls', () => {
     expect(h.effects).toHaveLength(1);
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'done' }]);
     expect(receipts(h)).toEqual([]);
+  });
+
+  it('an accepted card still re-proves its existing generic guard', async () => {
+    const h = fixture();
+    const service = disk(h, { mode: 'proposed', pressure: true });
+    await service.check('fixture');
+    const [card] = h.ledger.listOpenNotificationsByKinds([DISK_RECLAIM_KIND]);
+    expect(card).toBeDefined();
+    const temporary = decision(h, { recheckAt: FUTURE });
+    h.notifications.decide(card!.id, 'accept', 'owner');
+    await service.check('fixture-answer');
+    expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringContaining(temporary.id) }]);
+    await assertNoRelease(h);
+  });
+
+  it('automatic cleanup independently preserves only the primary lane, not linked child or review lanes', async () => {
+    const h = fixture({ associatedLanes: true });
+    const durable = decision(h);
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    await disk(h).check('fixture');
+    expect(h.effects.map((effect) => effect.worktreeId).sort()).toEqual(['synthetic-child-lane', 'synthetic-review-lane']);
+    expect(h.effects.every((effect) => effect.requireReleaseProofs === true && effect.diskBudget === true)).toBe(true);
+    expect(h.ledger.getWorktree(h.laneId)?.status).toBe('active');
+    const skipped = diskSteps(h).find((step) => step['lane'] === h.laneId);
+    expect(skipped).toMatchObject({ outcome: 'skipped', reason: expect.stringContaining(durable.id) });
+    expect(receipts(h)).toEqual([]);
+  });
+
+  it.each(['child', 'review', 'verification'] as const)('existing %s fence still prevents automatic disk release', async (blocker) => {
+    const h = fixture({ blocker });
+    await disk(h).check('fixture');
+    expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringMatching(new RegExp(blocker, 'u')) }]);
+    if (blocker === 'child') {
+      await expect(h.ops.releaseLane({ jobId: h.jobId, ruleId: 'sweep-ack' })).rejects.toThrow(/child worker/u);
+      const response = await direct(h, { worktree_id: h.laneId, by: 'silas', rule_id: 'sweep-ack' });
+      expect(response.status).toBe(409);
+      expect(response.json['error']).toBe('active_child_workers');
+    }
+    await assertNoRelease(h);
   });
 
   it('the unrelated generic newest-decision and recheck rule is unchanged', () => {

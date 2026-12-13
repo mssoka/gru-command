@@ -56,6 +56,7 @@ import {
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
 import type { SilasAutopilotRuleId } from './silas-rules.js';
 import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
+import { durableSweepAckHold } from '../worktrees/release-protection.js';
 
 /** The skip key a missing glab sets: it speaks for every GitLab host. */
 const ANY_GITLAB_HOST = 'gitlab:*';
@@ -806,6 +807,11 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       .listWorktrees({ jobId: input.jobId })
       .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
     if (lane === undefined) throw new Error(`job "${input.jobId}" has no active job lane`);
+    if (lane.jobId !== input.jobId) throw new Error(`lane "${lane.id}" does not belong to job "${input.jobId}"`);
+    // Independent of the caller's coverage triple: use the selected lane's
+    // job and its current terminal status immediately before the effect.
+    const durable = durableSweepAckHold(deps.ledger, lane.jobId);
+    if (durable !== null) throw new Error(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
     const result: WorktreeSweepResult = await deps.worktrees.release({
       worktreeId: lane.id,
       // Issue #243 F-H1: the unattended autopilot release owes its

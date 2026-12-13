@@ -56,6 +56,7 @@ import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
 import { sweepPausedKind } from '../worktrees/sweep-card.js';
+import { durableSweepAckHold } from '../worktrees/release-protection.js';
 import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE, SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
 import type { PreservationReference } from './silas-preservation-reference.js';
 import {
@@ -248,6 +249,7 @@ export type AutopilotLedger = Pick<
   | 'workRevisionState'
   | 'correctiveVerificationDebt'
   | 'coveringDecision'
+  | 'listDecisions'
   | 'listWorktrees'
   | 'getNotification'
 >;
@@ -937,6 +939,10 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict
   if (job.status !== 'merged' && job.status !== 'done' && job.status !== 'binned') {
     return refuse(`job is ${job.status} — sweep-ack releases only terminal lanes`);
   }
+  // A no-recheck preservation hold remains effective even when a newer
+  // monitoring decision has re-opened the ordinary coverage query.
+  const durable = durableSweepAckHold(ledger, job.id);
+  if (durable !== null) return refuse(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
   // Issue #243 R2-H1: a valid decision-memory hold covers the terminal lane
   // exactly like every other family's row. The terminality check above is
   // why this family cannot use the shared `fencesHold` (which refuses every

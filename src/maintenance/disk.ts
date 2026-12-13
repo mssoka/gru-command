@@ -17,6 +17,7 @@ import type { JobWorkerTurns } from '../runtime/pacing.js';
 import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
+import { durableSweepAckHold } from '../worktrees/release-protection.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
 import type { ExpirableReviews, ExpiryService } from './expiry.js';
 
@@ -910,7 +911,7 @@ export interface DiskServiceOptions {
   readonly ledger: Pick<LedgerApi,
     'getJob' | 'getRound' | 'getWorktree' | 'listJobEventsByKinds' | 'openProviderWaitForJob' | 'appendCustomEvent' | 'listOpenNotificationsByKinds' |
     'resolveNotificationById' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'latestEventByPayloadField' | 'listEventsAfter' |
-    'listChildWorkers' | 'coveringDecision' | 'listRounds' | 'hasUnsettledVerificationRun'> & Parameters<typeof laneIsBusy>[0];
+    'listChildWorkers' | 'coveringDecision' | 'listDecisions' | 'listRounds' | 'hasUnsettledVerificationRun'> & Parameters<typeof laneIsBusy>[0];
   readonly bus: EventBus;
   readonly notifications: Pick<NotificationCenter, 'post'>;
   readonly worktrees: Pick<WorktreeManager, 'listWorktrees' | 'isSlim' | 'release' | 'slim' | 'slimRecordRefusal'>;
@@ -1810,6 +1811,13 @@ export class DiskService {
     const reviews = this.whyReviewsBusy(jobId);
     if (reviews !== null) return reviews;
     if (this.opts.ledger.hasUnsettledVerificationRun(jobId)) return 'a verification run of the job has not settled';
+    // This extra preservation promise belongs only to unattended cleanup of
+    // the primary lane. Proposed/accepted steps and associated lanes retain
+    // their existing generic decision coverage below.
+    if (this.opts.mode === 'automatic' && lane.kind === 'job') {
+      const durable = durableSweepAckHold(this.opts.ledger, job.id);
+      if (durable !== null) return `an active decision (${durable.id}) holds the job's lane release`;
+    }
     const covering = this.opts.ledger.coveringDecision({ subject: `job:${jobId}`, signal: 'sweep-ack', basis: `status:${job.status}` });
     if (covering !== null) return `an active decision (${covering.id}) holds the job's lane release`;
     return null;
