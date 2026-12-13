@@ -7,8 +7,8 @@ import type { Role } from './config.js';
  * Product-native role definitions (SPEC ruling 15): roles are prompt +
  * tool set + skills + cwd policy, runtime-agnostic. Every persona lives
  * in `roles/<role>.md` — the file is the source of truth, loaded here at
- * module load (fail-loud when missing or empty: the product ships all
- * five, and a session without its persona is a session we refuse to
+ * module load (fail-loud when missing or empty: the product ships every
+ * one, and a session without its persona is a session we refuse to
  * host).
  */
 
@@ -50,6 +50,7 @@ const ROLE_PROMPT_FILES: Readonly<Record<Role, string>> = {
   minion: 'minion.md',
   perkins: 'perkins.md',
   bob: 'bob.md',
+  margo: 'margo.md',
 };
 
 function loadRoleSystemPrompt(role: Role): string {
@@ -110,6 +111,16 @@ export const ROLE_DEFINITIONS: Readonly<Record<Role, RoleDefinition>> = {
     systemPrompt: loadRoleSystemPrompt('bob'),
     tools: ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'],
     skills: ['memory-consolidation'],
+    managedBmadRuntime: false,
+    cwd: 'workspace_root',
+  },
+  // The planner (#693, docs/PLAN-ROOM.md): she reads the workspace and
+  // writes only through the plan routes, so she has no edit or write tool.
+  margo: {
+    role: 'margo',
+    systemPrompt: loadRoleSystemPrompt('margo'),
+    tools: ['read', 'bash', 'grep', 'find', 'ls'],
+    skills: [],
     managedBmadRuntime: false,
     cwd: 'workspace_root',
   },

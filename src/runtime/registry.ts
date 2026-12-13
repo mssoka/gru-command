@@ -241,7 +241,7 @@ const CLOSE_SETTLE_MS = 30_000;
  * budget bounds worker sessions only (docs/FLOW.md §4d). One declared set,
  * beside the budget it feeds — a role added here is exempt by name, never
  * by an inline list scattered at the enforcement site. */
-const RESIDENT_EXEMPT_ROLES: ReadonlySet<Role> = new Set(['gru', 'silas', 'bob']);
+const RESIDENT_EXEMPT_ROLES: ReadonlySet<Role> = new Set(['gru', 'silas', 'bob', 'margo']);
 
 /** A round owns two permits atomically (lead + first child). Optional child
  * permits are taken only when spare capacity exists and no older request is

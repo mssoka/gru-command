@@ -319,20 +319,21 @@ token = "a-random-pairing-token"
 default = "claude-code"
 
 [runtimes.roles]
-# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob);
+# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob, margo);
 # omitted roles inherit runtimes.default.
 # gru = "claude-code"
 # silas = "claude-code"
 # minion = "claude-code"
 # perkins = "claude-code"
 # bob = "claude-code"
+# margo = "claude-code"
 
 [models]
 # Default model reference. pi takes an explicit "provider/model" reference as-is. claude-code is always Anthropic and needs no provider: use the CLI's own names ("opus", "claude-opus-5-5"); a provider segment, if present, is stripped for its --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"); a shared [models] entry naming another provider is a pi reference that claude-code passes over, unless its id has an Anthropic cloud shape (Bedrock "[region.]anthropic.…", Vertex "claude-…@YYYYMMDD"); resellers serving Claude under their own ids ("github-copilot/claude-…") are passed over too, as is a pi-only shared [thinking] level ("minimal"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
 default = "default"
 
 [models.roles]
-# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob);
+# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob, margo);
 # "default" means the runtime's own for that role. Per-runtime
 # inline-table overrides live under [runtimes.<id>.roles].
 # gru = "default"
@@ -340,6 +341,7 @@ default = "default"
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 [thinking]
 # Default thinking level. "default" delegates to the runtime; explicit
@@ -347,13 +349,14 @@ default = "default"
 default = "default"
 
 [thinking.roles]
-# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob); per-runtime
+# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob, margo); per-runtime
 # inline-table overrides live under [runtimes.<id>.roles].
 # gru = "default"
 # silas = "default"
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 # [runtimes.pi]
 # # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
@@ -375,6 +378,7 @@ default = "default"
 # # minion = { model = "default", thinking_level = "low" }
 # # perkins = { model = "default", thinking_level = "low" }
 # # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
 
 # [runtimes.claude-code]
 # # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
@@ -402,6 +406,7 @@ default = "default"
 # # minion = { model = "default", thinking_level = "low" }
 # # perkins = { model = "default", thinking_level = "low" }
 # # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
 
 [supervision]
 # Agent watchdog and crash-loop breaker (see SUPERVISION.md).

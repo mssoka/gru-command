@@ -23,6 +23,7 @@ default = "pi"                     # "pi" | "claude-code"
 # minion = "pi"
 # perkins = "pi"
 # bob = "pi"
+# margo = "pi"
 
 [models]
 default = "default"                # runtime's configured model; never hardcoded here
@@ -34,6 +35,7 @@ default = "default"                # runtime's configured model; never hardcoded
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 [thinking]
 default = "default"                # runtime's configured thinking level
@@ -44,6 +46,7 @@ default = "default"                # runtime's configured thinking level
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 [runtimes.pi]
 # model = "default"                # optional runtime-wide overrides
@@ -57,6 +60,7 @@ default = "default"                # runtime's configured thinking level
 # minion = { model = "default", thinking_level = "default" }
 # perkins = { model = "default", thinking_level = "default" }
 # bob = { model = "default", thinking_level = "default" }
+# margo = { model = "default", thinking_level = "default" }
 
 [runtimes.claude-code]
 # model = "default"                # Claude Code is always Anthropic: bare names ("opus", "claude-opus-5-5")
@@ -70,6 +74,7 @@ default = "default"                # runtime's configured thinking level
 # minion = { model = "default", thinking_level = "default" }
 # perkins = { model = "default", thinking_level = "default" }
 # bob = { model = "default", thinking_level = "default" }
+# margo = { model = "default", thinking_level = "default" }
 
 [supervision]
 enabled = true

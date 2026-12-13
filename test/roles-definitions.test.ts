@@ -6,14 +6,14 @@ import { ROLES } from '../src/config.js';
 import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 
 /**
- * EPICS E8 story 1: all five product-native roles ship prompt files with
+ * EPICS E8 story 1: all six product-native roles ship prompt files with
  * cwd + skill + permission mappings (SPEC ruling 15/17), fail-loud
  * loaded at module import.
  */
 
 describe('role definitions (E8)', () => {
   it('ships one non-empty, file-backed persona per role', () => {
-    expect([...ROLES].sort()).toEqual(['bob', 'gru', 'minion', 'perkins', 'silas']);
+    expect([...ROLES].sort()).toEqual(['bob', 'gru', 'margo', 'minion', 'perkins', 'silas']);
     for (const role of ROLES) {
       const def = ROLE_DEFINITIONS[role];
       expect(def.role).toBe(role);

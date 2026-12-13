@@ -48,9 +48,9 @@ function assertShape(db: LedgerDb): void {
 }
 
 describe('GH286 approved integration schema', () => {
-  it('preserves every landed migration and the exact original native SQL with unique contiguous ids through45', () => {
-    expect(MIGRATIONS.map(({ id }) => id)).toEqual(Array.from({ length: 45 }, (_, index) => index + 1));
-    expect(new Set(MIGRATIONS.map(({ id }) => id)).size).toBe(45);
+  it('preserves every landed migration and the exact original native SQL with unique contiguous ids through46', () => {
+    expect(MIGRATIONS.map(({ id }) => id)).toEqual(Array.from({ length: 46 }, (_, index) => index + 1));
+    expect(new Set(MIGRATIONS.map(({ id }) => id)).size).toBe(46);
     expect(hash(JSON.stringify(MIGRATIONS.slice(0, 27)))).toBe('3771e4175b5a3080bdff216886e4cc00722083af185eddec184f15f5281400d2');
     expect(MIGRATIONS[27]).toMatchObject({ id: 28, name: 'directive-native-progress' });
     expect(MIGRATIONS[28]).toMatchObject({ id: 29, name: 'notification-owner-decisions' });
@@ -70,6 +70,7 @@ describe('GH286 approved integration schema', () => {
     expect(MIGRATIONS[42]).toMatchObject({ id: 43, name: 'job-verify-scopes' });
     expect(MIGRATIONS[43]).toMatchObject({ id: 44, name: 'pipeline-held-correction-supersession' });
     expect(MIGRATIONS[44]).toMatchObject({ id: 45, name: 'plans' });
+    expect(MIGRATIONS[45]).toMatchObject({ id: 46, name: 'plan-messages' });
     // A landed table rebuild is immutable: its exact SQL is pinned (#464).
     expect(hash(MIGRATIONS[29]!.sql)).toBe('c565137621d2940683321d684c746a2a5fef27690f15340c38248f3378e9d1c8');
     expect(hash(MIGRATIONS[30]!.sql)).toBe('2a8faa5918ef35a11fecee2464363f39eb2471059352536670ad66cb0ff4b9de');

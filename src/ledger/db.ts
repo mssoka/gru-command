@@ -1760,4 +1760,30 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // The planner's conversation (#693, docs/PLAN-ROOM.md): one row per
+    // message of a plan, in order. An owner message carries delivered_at
+    // once a planner turn that read it has replied; until then it is still
+    // owed to her, across a restart too. plan_questions.answered_by says who
+    // recorded an answer: the owner on the card, or the planner from what
+    // the owner said in conversation (null on a row answered before this
+    // migration, which only the owner could have answered).
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 46 first.
+    id: 46,
+    name: 'plan-messages',
+    sql: `
+      CREATE TABLE plan_messages (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        plan_id      TEXT NOT NULL REFERENCES plans(id),
+        author       TEXT NOT NULL,
+        question_key TEXT,
+        created_at   TEXT NOT NULL,
+        delivered_at TEXT,
+        body         TEXT NOT NULL
+      );
+      CREATE INDEX plan_messages_by_plan ON plan_messages (plan_id, id);
+      ALTER TABLE plan_questions ADD COLUMN answered_by TEXT;
+    `,
+  },
 ];

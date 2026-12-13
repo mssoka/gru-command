@@ -46,6 +46,18 @@ export const PLAN_NAME_MAX_CHARS = 80;
 export const PLAN_BLUEPRINT_MAX_CHARS = 100_000;
 export const PLAN_NOTE_MAX_CHARS = 1_000;
 export const PLAN_ANSWER_TEXT_MAX_CHARS = 2_000;
+/** One message in the planner's conversation, either way. */
+export const PLAN_MESSAGE_MAX_CHARS = 20_000;
+
+export const PLAN_MESSAGE_AUTHORS = ['owner', 'planner', 'notice'] as const;
+/** `notice` is GC speaking in the conversation: the planner could not
+ * start, or stopped without a reply. */
+export type PlanMessageAuthor = (typeof PLAN_MESSAGE_AUTHORS)[number];
+
+export const PLAN_ANSWERERS = ['owner', 'planner'] as const;
+/** Who recorded an answer: the owner on the card, or the planner from what
+ * the owner said in conversation. */
+export type PlanAnswerer = (typeof PLAN_ANSWERERS)[number];
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
@@ -57,7 +69,8 @@ export type PlanErrorCode =
   | 'question_answered'
   | 'question_changed'
   | 'question_withdrawn'
-  | 'deck_full';
+  | 'deck_full'
+  | 'nothing_owed';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -68,6 +81,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   question_changed: 409,
   question_withdrawn: 409,
   deck_full: 409,
+  nothing_owed: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -151,6 +165,8 @@ export interface PlanQuestion {
   readonly answer: PlanAnswer | null;
   /** The owner's own words attached to the answer. */
   readonly note: string | null;
+  /** Null until answered. */
+  readonly answeredBy: PlanAnswerer | null;
   readonly askedAt: string;
   readonly answeredAt: string | null;
   /** Set while the owner has put an unanswered card to the back of the deck. */
@@ -161,6 +177,19 @@ export interface PlanView {
   readonly plan: PlanRecord;
   readonly blueprint: PlanBlueprint | null;
   readonly questions: readonly PlanQuestion[];
+}
+
+export interface PlanMessage {
+  /** Grows with every message of every plan; a plan's messages are in id order. */
+  readonly id: number;
+  readonly planId: string;
+  readonly author: PlanMessageAuthor;
+  /** The card an owner message is about, when it was sent from one. */
+  readonly questionKey: string | null;
+  readonly createdAt: string;
+  /** Owner messages only: when a planner turn that read it replied. */
+  readonly deliveredAt: string | null;
+  readonly body: string;
 }
 
 type Row = Record<string, unknown>;
@@ -353,6 +382,22 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
   return { answer: { kind: kind === 'keep' ? 'keep' : 'your-call' }, note, cardRevision };
 }
 
+export interface PlanMessageInput {
+  readonly text: string;
+  readonly questionKey: string | null;
+}
+
+/** An owner message at the boundary: `{text, questionKey?}`. */
+export function parsePlanMessage(value: unknown): PlanMessageInput {
+  const raw = record(value, 'message');
+  onlyKeys(raw, ['text', 'questionKey'], 'message');
+  const text = plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
+  const questionKey = raw['questionKey'];
+  if (questionKey === undefined || questionKey === null) return { text, questionKey: null };
+  if (typeof questionKey !== 'string' || !SLUG.test(questionKey)) refuse('message questionKey must be the key of one of the plan\'s questions');
+  return { text, questionKey };
+}
+
 /** A Blueprint write at the boundary: `{body}`, with text that is
  * non-blank, bounded and free of control and text-direction characters. */
 export function parsePlanBlueprint(value: unknown): string {
@@ -399,6 +444,7 @@ function questionFromRow(row: Row): PlanQuestion {
     card: JSON.parse(text(row['card'], 'plan_questions.card')) as PlanCard,
     answer: answer === null ? null : (JSON.parse(answer) as PlanAnswer),
     note: nullableText(row['note'], 'plan_questions.note'),
+    answeredBy: answer === null ? null : row['answered_by'] === 'planner' ? 'planner' : 'owner',
     askedAt: text(row['asked_at'], 'plan_questions.asked_at'),
     answeredAt: nullableText(row['answered_at'], 'plan_questions.answered_at'),
     parkedAt: nullableText(row['parked_at'], 'plan_questions.parked_at'),
@@ -485,9 +531,45 @@ export function reaskQuestion(db: DatabaseSync, planId: string, input: PlanQuest
     WHERE plan_id = ? AND key = ?`).run(Number(next['seq']), now, JSON.stringify(input.card), planId, input.key);
 }
 
-export function updateQuestionAnswer(db: DatabaseSync, planId: string, key: string, input: PlanAnswerInput, now: string): void {
-  db.prepare(`UPDATE plan_questions SET status = 'answered', answer = ?, note = ?, answered_at = ?, parked_at = NULL
-    WHERE plan_id = ? AND key = ?`).run(JSON.stringify(input.answer), input.note, now, planId, key);
+export function updateQuestionAnswer(db: DatabaseSync, planId: string, key: string, input: PlanAnswerInput, by: PlanAnswerer, now: string): void {
+  db.prepare(`UPDATE plan_questions SET status = 'answered', answer = ?, note = ?, answered_by = ?, answered_at = ?, parked_at = NULL
+    WHERE plan_id = ? AND key = ?`).run(JSON.stringify(input.answer), input.note, by, now, planId, key);
+}
+
+function messageFromRow(row: Row): PlanMessage {
+  const author = row['author'];
+  if (!PLAN_MESSAGE_AUTHORS.includes(author as PlanMessageAuthor)) throw new Error(`plan_messages row has unknown author "${String(author)}"`);
+  return {
+    id: Number(row['id']),
+    planId: text(row['plan_id'], 'plan_messages.plan_id'),
+    author: author as PlanMessageAuthor,
+    questionKey: nullableText(row['question_key'], 'plan_messages.question_key'),
+    createdAt: text(row['created_at'], 'plan_messages.created_at'),
+    deliveredAt: nullableText(row['delivered_at'], 'plan_messages.delivered_at'),
+    body: text(row['body'], 'plan_messages.body'),
+  };
+}
+
+export function insertMessage(db: DatabaseSync, planId: string, author: PlanMessageAuthor, input: PlanMessageInput, now: string): PlanMessage {
+  const info = db.prepare('INSERT INTO plan_messages (plan_id, author, question_key, created_at, body) VALUES (?, ?, ?, ?, ?)')
+    .run(planId, author, input.questionKey, now, input.text);
+  return { id: Number(info.lastInsertRowid), planId, author, questionKey: input.questionKey, createdAt: now, deliveredAt: null, body: input.text };
+}
+
+/** A plan's messages in order; `afterId` reads only the newer ones. */
+export function selectMessages(db: DatabaseSync, planId: string, afterId = 0): readonly PlanMessage[] {
+  return (db.prepare('SELECT * FROM plan_messages WHERE plan_id = ? AND id > ? ORDER BY id').all(planId, afterId) as Row[]).map(messageFromRow);
+}
+
+/** Owner messages no planner turn has replied to yet, oldest first. */
+export function selectUndeliveredMessages(db: DatabaseSync, planId: string): readonly PlanMessage[] {
+  return (db.prepare(`SELECT * FROM plan_messages WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NULL ORDER BY id`)
+    .all(planId) as Row[]).map(messageFromRow);
+}
+
+export function markMessagesDelivered(db: DatabaseSync, planId: string, throughId: number, now: string): void {
+  db.prepare(`UPDATE plan_messages SET delivered_at = ? WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NULL AND id <= ?`)
+    .run(now, planId, throughId);
 }
 
 export function updateQuestionParked(db: DatabaseSync, planId: string, key: string, now: string): void {

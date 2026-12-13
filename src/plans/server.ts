@@ -4,6 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -22,6 +23,11 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/questions/:key/answer    the owner answers {answer, note?, cardRevision}
  *   POST /api/plans/:id/questions/:key/park      the owner puts a card to the back
  *   POST /api/plans/:id/questions/:key/withdraw  the planner takes a card back
+ *   POST /api/plans/:id/questions/:key/settle    the planner records what the owner said
+ *   GET  /api/plans/:id/messages?after=<id>      the conversation, and the turn's state
+ *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?}
+ *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
+ *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  */
 
 export type PlanServerLedger = Pick<
@@ -35,16 +41,23 @@ export type PlanServerLedger = Pick<
   | 'answerPlanQuestion'
   | 'parkPlanQuestion'
   | 'withdrawPlanQuestion'
+  | 'listPlanMessages'
 >;
 
 export interface PlanServerOptions {
   readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
   readonly ledger: PlanServerLedger;
+  /** The planner's conversation turns and their live events. */
+  readonly planner: Pick<Planner, 'say' | 'retry' | 'turnOf' | 'subscribe'>;
   readonly log?: Log;
+  /** How often an open stream is sent a keep-alive comment. */
+  readonly streamPingMs?: number;
 }
 
 export interface PlanServer {
   requestHook(req: IncomingMessage, res: ServerResponse, path: string): boolean;
+  /** End every open stream (service shutdown). */
+  dispose(): void;
 }
 
 /** 1 MiB. A full Blueprint fits even with every character escaped: 100 000
@@ -59,6 +72,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const tokenHash = hashToken(options.config.auth.token);
   const configured = tokenConfigured(options.config.auth.token);
   const ledger = options.ledger;
+  const planner = options.planner;
+  const streamPingMs = options.streamPingMs ?? 25_000;
+  const streams = new Set<() => void>();
   const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
 
   function json(res: ServerResponse, status: number, body: unknown): void {
@@ -123,6 +139,34 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     });
   }
 
+  /** A plan's live events for one open page: the turn's state first, then
+   * every event as it happens, until the page goes away. The page reads the
+   * plan and the conversation again after `plan`, so nothing is replayed. */
+  function stream(res: ServerResponse, planId: string): void {
+    ledger.getPlanView(planId);
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-accel-buffering': 'no',
+    });
+    const send = (event: PlanStreamEvent): void => {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    send({ type: 'turn', ...planner.turnOf(planId) });
+    const unsubscribe = planner.subscribe(planId, send);
+    const ping = setInterval(() => { res.write(': keep-alive\n\n'); }, streamPingMs);
+    const end = (): void => {
+      if (!streams.delete(end)) return;
+      clearInterval(ping);
+      unsubscribe();
+      res.end();
+    };
+    streams.add(end);
+    // The response's close, not the request's: a request with no body is
+    // "closed" as soon as it has been read.
+    res.on('close', end);
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const segments = path.slice(PREFIX.length).split('/').filter((segment) => segment !== '');
     const method = req.method ?? 'GET';
@@ -152,8 +196,27 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, ledger.getPlanView(planId));
       return;
     }
+    if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
+      const after = new URL(req.url ?? '/', 'http://localhost').searchParams.get('after');
+      if (after !== null && !/^(?:0|[1-9][0-9]{0,15})$/.test(after)) throw new PlanError('plan_invalid', 'after must be a message id');
+      json(res, 200, { messages: ledger.listPlanMessages(planId, after === null ? 0 : Number(after)), turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 2 && segments[1] === 'stream' && method === 'GET') {
+      stream(res, planId);
+      return;
+    }
     if (method !== 'POST') {
       json(res, 404, { error: 'not_found', path });
+      return;
+    }
+    if (segments.length === 2 && segments[1] === 'messages') {
+      json(res, 202, { message: planner.say(planId, body), turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'messages' && segments[2] === 'retry') {
+      planner.retry(planId);
+      json(res, 202, { turn: planner.turnOf(planId) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'archive') {
@@ -173,7 +236,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (segments.length === 4 && segments[1] === 'questions') {
       const key = segments[2] ?? '';
       if (segments[3] === 'answer') {
-        json(res, 200, { question: ledger.answerPlanQuestion(planId, key, body) });
+        json(res, 200, { question: ledger.answerPlanQuestion(planId, key, body, 'owner') });
+        return;
+      }
+      if (segments[3] === 'settle') {
+        json(res, 200, { question: ledger.answerPlanQuestion(planId, key, body, 'planner') });
         return;
       }
       if (segments[3] === 'park') {
@@ -205,6 +272,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         if (!res.headersSent) json(res, 500, { error: 'plan_failed', detail: 'the plan request failed inside GC; the service log has the cause' });
       });
       return true;
+    },
+    dispose(): void {
+      for (const end of [...streams]) end();
     },
   };
 }

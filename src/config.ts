@@ -12,7 +12,7 @@ import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
 
 /** Roles are product-native and runtime-agnostic (SPEC ruling 15). */
-export const ROLES = ['gru', 'silas', 'minion', 'perkins', 'bob'] as const;
+export const ROLES = ['gru', 'silas', 'minion', 'perkins', 'bob', 'margo'] as const;
 export type Role = (typeof ROLES)[number];
 
 /** Runtime adapters known to the config schema. Implementations land in E2/E3. */

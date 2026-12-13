@@ -482,7 +482,7 @@ Full reference (provider profiles including TypeSafe direct and a local `/v1/sys
 | [RUNTIMES.md](docs/RUNTIMES.md) | runtime adapters, capabilities, session store |
 | [jev-production-integration.md](docs/jev-production-integration.md) | optional Jev decision provider: OpenRouter key, shadow mode, backtests, troubleshooting |
 | [SUPERVISION.md](docs/SUPERVISION.md) | supervision, notifications, OS service install |
-| [ROLES.md](docs/ROLES.md) | the five product-native roles |
+| [ROLES.md](docs/ROLES.md) | the six product-native roles |
 | [UI.md](docs/UI.md) | the web front-end + design system |
 | [EPICS.md](docs/EPICS.md) | epic/story plan (v1 scope) |
 

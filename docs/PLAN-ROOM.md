@@ -19,9 +19,38 @@ with her own conversation per plan.
 
 ## What exists today
 
-This page describes what is built. The storage and the HTTP routes below are
-in place. The planner, the Plan room page and the hand-off to intake are
-later steps of #693 and are not built yet.
+This page describes what is built: the storage, the routes and the planner
+below. The Plan room page and the hand-off to intake are later steps of #693
+and are not built yet.
+
+## The planner
+
+Margo is a crew member of her own (`roles/margo.md`, [ROLES.md](./ROLES.md)),
+hosted as the supervised `margo-planner` slot. She has read-only tools and
+changes a plan only through the routes on this page, so she works the same on
+every runtime.
+
+- **One session, any plan.** A turn's message names its plan, where GC is and
+  where its token is kept, and tells her to read the plan first. The
+  Blueprint and the recorded answers are her memory, not the session's
+  history. A session that has not just served this plan is also given the
+  last twelve messages of its conversation.
+- **A turn starts only from the owner.** What the owner says is recorded and
+  stays owed to her until a turn that read it ends well. Then her reply is
+  recorded with it. Everything said while a turn runs is answered by one
+  following turn.
+- **One turn at a time**, across all plans, in the order they were asked.
+- **A turn that cannot start or fails says so** in the conversation, in one
+  line, and leaves the message owed. Nothing retries by itself: the owner
+  does, with `messages/retry`.
+- **What she is told about the cards.** Each turn lists the cards answered
+  since her last reply, with any note, and names the card when the owner's
+  message was sent from one.
+- **Her words are stored as she said them**, without the refused characters,
+  and cut at 20 000 characters.
+
+She holds the instance token, like Gru. Which routes are hers is set by her
+role file, not by the token.
 
 ## Plans
 
@@ -94,6 +123,11 @@ hold for any caller, not only for the routes):
   Windows line endings are read as plain line breaks.
 - **An answer can carry a note** of up to 1 000 characters in the owner's
   own words.
+- **An answer says who recorded it.** `answeredBy` is `owner` for an answer
+  given on the card. When the owner decides a card in conversation instead,
+  the planner records it with `settle`: the same answer, `answeredBy:
+  planner`, and a note that must quote what the owner said. The owner can
+  still change it on the card.
 - **Nothing is final.** An answered card can be answered again; the event
   says `changed: true`.
 - **Park.** The owner can put an unanswered card to the back of the deck.
@@ -123,6 +157,11 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}` |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}` |
+| `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn}`; `after` reads only newer messages |
+| `POST /api/plans/:id/messages` | page | `{text, questionKey?}` | `202 {message, turn}`; the planner's turn follows |
+| `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
+| `GET /api/plans/:id/stream` | page | | live events, see below |
 
 "Who" says which side each route is for. Both hold the same instance token
 today, so it is a convention, not a check.
@@ -151,11 +190,34 @@ empty. Any other unknown field is refused, on the card, on an option and on
 an answer. An answer body is `{"answer": {"kind": "option", "optionId":
 "shared"}, "note": "only if it stays cheap", "cardRevision": 1}`.
 
+A message is `{id, author, questionKey, createdAt, deliveredAt, body}`.
+`author` is `owner`, `planner` or `notice` (GC saying a turn could not start
+or stopped). `deliveredAt` is set on an owner message once a turn that read
+it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
+with what the planner has said so far in a running turn.
+
+### The stream
+
+`GET /api/plans/:id/stream` answers `text/event-stream` and stays open while
+a page shows the plan. It needs the token in the `Authorization` header, so a
+page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
+
+| Event | Data | Meaning |
+|---|---|---|
+| `turn` | `{state, partial}` | sent first, then at every change of state |
+| `delta` | `{text}` | the planner's next words in the running turn |
+| `tool` | `{name}` | she started a tool: working, not stuck |
+| `plan` | | something recorded about the plan changed: read the plan and the conversation again |
+
+Nothing is replayed. A page that reconnects reads the plan and the messages
+after the last id it has. A comment line keeps an idle stream alive.
+
 A write looks its plan up before it reads the body, so an unknown or
 archived plan is the answer whatever was sent. A refused plan request is
 `{error, detail}`, where `detail` says what to do instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
 (404), `plan_archived`, `question_answered`, `question_changed`,
-`question_withdrawn` and `deck_full` (409), `body_too_large` (413). Outside
+`question_withdrawn`, `deck_full` and `nothing_owed` (409), `body_too_large`
+(413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
 that is not a route, and `plan_failed` (500) for a fault inside GC, whose
@@ -163,8 +225,8 @@ cause is in the service log.
 
 ## Storage
 
-Three tables, added by migration 45 ([LEDGER.md](./LEDGER.md)): `plans`,
-`plan_blueprints` and `plan_questions`. Every write is a `LedgerApi`
+Four tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
+`plan_questions` from migration 45, `plan_messages` from migration 46. Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed.
 

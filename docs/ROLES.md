@@ -1,6 +1,6 @@
 # Roles
 
-The product's five native roles (SPEC ruling 15): each is a prompt file
+The product's six native roles (SPEC ruling 15): each is a prompt file
 + tool/permission set + skill mapping + cwd policy, runtime-agnostic —
 the same definition hosts on every runtime adapter. The prompt files are
 the source of truth (`roles/*.md`, shipped with the package, loaded
@@ -13,6 +13,7 @@ fail-loud at boot); this page is the map.
 | minion | `roles/minion.md` | **spawn-provided** (the job worktree) | code | one briefing per lane, verified work, honest commits; selects the BMAD build-workflow skill by capability from its session catalog (the lane-bound GC-managed BMAD runtime plus the project's own skills) and owns the review/fix/verify/PR cycle ([FLOW.md §4f](./FLOW.md)) |
 | Perkins | `roles/perkins.md` | **spawn-provided** (frozen detached review tree) | review artifacts only | one whole-PR lead reviews the complete change, may run tracked whole-change specialists, verifies, revisits priors, and reports through narrow host tools |
 | Bob | `roles/bob.md` | workspace root | memory files | periodic consolidation with provenance |
+| Margo | `roles/margo.md` | workspace root | plans only, through the plan routes | planning with the owner in the Plan room: the Blueprint and the question deck ([PLAN-ROOM.md](./PLAN-ROOM.md)); hosted as the `margo-planner` slot, apart from Gru's chat |
 
 **Vector** ([VECTOR.md](./VECTOR.md), #351) is a persona, not a sixth role.
 He runs on Perkins's read-only role definition: the same tool confinement
@@ -22,8 +23,8 @@ a throwaway raid clone of the default-branch head.
 
 ## Cwd policy (SPEC ruling 17)
 
-- The chat Gru, ops (Silas), and memory (Bob) host at the **workspace
-  root** — they operate across repos.
+- The chat Gru, ops (Silas), memory (Bob) and the planner (Margo) host at
+  the **workspace root** — they operate across repos.
 - Minions host at the **project root they serve** and discover that
   project's own `.agents/skills` (through the fresh worktree bootstrap
   manifest, `.gru-command/worktree.toml`, when they are not tracked) and

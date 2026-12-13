@@ -169,6 +169,7 @@ const ROLE_EMOJI: Readonly<Record<string, string>> = {
   minion: '🔧',
   perkins: '🔍',
   bob: '🌙',
+  margo: '🗺️',
 };
 
 const LENS_STATE_LABEL: Readonly<Record<string, string>> = {
@@ -4304,7 +4305,7 @@ function agentLabel(agent: AgentView): string {
  * a pool and never duplicate — and NEITHER is perkins: a review round
  * runs its lead alongside specialist children under the same role, so a
  * concurrent-review fan-out is normal, not a duplicate-owner anomaly. */
-const SINGLETON_ROLES: ReadonlySet<string> = new Set(['gru', 'silas', 'bob']);
+const SINGLETON_ROLES: ReadonlySet<string> = new Set(['gru', 'silas', 'bob', 'margo']);
 
 /** Issue #171: agent ids of the live rail's rows whose singleton role has
  * MORE THAN ONE current owner — an unexpected concurrent owner is an
