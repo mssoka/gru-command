@@ -10,7 +10,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PLAN_BLUEPRINT_MAX_CHARS } from '../src/ledger/plans.js';
 import { createPlanner } from '../src/plans/planner.js';
-import { createPlanServer, PLAN_MAX_BODY_BYTES, type PlanServerLedger } from '../src/plans/server.js';
+import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
 import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
 
 /**
@@ -63,7 +63,12 @@ class StubSession {
   }
 }
 
-async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean } = {}) {
+/**
+ * `fenced: true` gives the routes the real planner, so her writes are taken
+ * only during a turn. Without it every plan reads as mid-turn, for the tests
+ * that are about what a route does once it is allowed.
+ */
+async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean; fenced?: boolean } = {}) {
   const token = options.token ?? TOKEN;
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-server-'));
   const db = new LedgerDb(dir);
@@ -75,10 +80,20 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     ledger: real, bus, slot: { ensure: async () => session as unknown as AgentHandle },
     ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
   });
+  let pages = 0;
   const plans = createPlanServer({
     config: { auth: { token }, managedRepos: ['pantry'] },
     ledger: options.ledger === undefined ? real : options.ledger(real),
-    planner,
+    planner: {
+      say: (id, value) => planner.say(id, value),
+      retry: (id) => { planner.retry(id); },
+      turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
+      subscribe: (id, listener) => {
+        pages += 1;
+        const stop = planner.subscribe(id, listener);
+        return () => { pages -= 1; stop(); };
+      },
+    },
     streamPingMs: 20,
     log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
   });
@@ -130,15 +145,21 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
         // aborted by the test
       }
     })();
-    const events = (): unknown[] => text.split('\n\n').filter((block) => block.startsWith('event: '))
-      .map((block) => JSON.parse(block.split('\ndata: ')[1] ?? 'null') as unknown);
+    // Only whole blocks: the last piece may still be arriving. Each block's
+    // event name must be its data's type.
+    const events = (): unknown[] => text.split('\n\n').slice(0, -1).filter((block) => block.startsWith('event: ')).map((block) => {
+      const [name, data] = block.slice('event: '.length).split('\ndata: ');
+      const parsed = JSON.parse(data ?? 'null') as { type?: string };
+      if (parsed.type !== name) throw new Error(`stream event "${String(name)}" carries data of type "${String(parsed.type)}"`);
+      return parsed;
+    });
     const until = async (seen: (events: unknown[]) => boolean): Promise<unknown[]> => {
       for (let tries = 0; tries < 400 && !seen(events()); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
       return events();
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
   };
-  return { call, newPlan, listen, unclaimed, logs, ledger: real, planner, session, plans };
+  return { call, newPlan, listen, unclaimed, logs, ledger: real, planner, session, plans, pages: () => pages };
 }
 
 const dataCard = {
@@ -337,9 +358,9 @@ describe('plan routes', () => {
   });
 
   it('carries the conversation: the owner says something, the planner replies, and a failed turn can be retried', async () => {
-    const { call, newPlan, planner, session } = await fixture();
+    const { call, newPlan, planner, session } = await fixture({ fenced: true });
     const id = await newPlan();
-    expect((await call('GET', `/api/plans/${id}/messages`)).body).toEqual({ messages: [], turn: { state: 'idle', partial: '' } });
+    expect((await call('GET', `/api/plans/${id}/messages`)).body).toEqual({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
 
     session.script = () => ({ ok: false, error: 'rate limited' });
     const sent = await call('POST', `/api/plans/${id}/messages`, { text: 'A shared pantry list.' });
@@ -352,6 +373,7 @@ describe('plan routes', () => {
       ['owner', 'A shared pantry list.'],
       ['notice', 'Margo stopped before she finished (rate limited). Your message is kept; try again when you are ready.'],
     ]);
+    expect([after.body['owed'], after.body['turn']]).toEqual([1, { state: 'idle', partial: '' }]);
 
     session.script = (stub) => { stub.say('Drafted the Blueprint.'); return { ok: true, error: null }; };
     expect((await call('POST', `/api/plans/${id}/messages/retry`)).status).toBe(202);
@@ -359,13 +381,14 @@ describe('plan routes', () => {
     const firstId = (after.body['messages'] as { id: number }[])[0]!.id;
     const newer = await call('GET', `/api/plans/${id}/messages?after=${firstId + 1}`);
     expect((newer.body['messages'] as { author: string; body: string }[]).map((message) => [message.author, message.body])).toEqual([['planner', 'Drafted the Blueprint.']]);
-    expect(newer.body['turn']).toEqual({ state: 'idle', partial: '' });
+    expect([newer.body['turn'], newer.body['owed']]).toEqual([{ state: 'idle', partial: '' }, 0]);
 
     const cases: [string, string, unknown, number, string][] = [
       ['POST', `/api/plans/${id}/messages/retry`, undefined, 409, 'nothing_owed'],
       ['POST', `/api/plans/${id}/messages`, { text: '' }, 400, 'plan_invalid'],
       ['POST', `/api/plans/${id}/messages`, { text: 'About it.', questionKey: 'missing' }, 404, 'question_not_found'],
       ['POST', '/api/plans/nope/messages', { text: 'Hi.' }, 404, 'plan_not_found'],
+      ['POST', '/api/plans/nope/messages/retry', undefined, 404, 'plan_not_found'],
       ['GET', '/api/plans/nope/messages', undefined, 404, 'plan_not_found'],
       ['GET', `/api/plans/${id}/messages?after=-1`, undefined, 400, 'plan_invalid'],
       ['GET', `/api/plans/${id}/messages?after=1.5`, undefined, 400, 'plan_invalid'],
@@ -376,53 +399,153 @@ describe('plan routes', () => {
       expect([method, path, reply.status, reply.body['error']]).toEqual([method, path, status, error]);
     }
     expect((await call('POST', `/api/plans/${id}/messages`, { text: 'Sneaky.' }, 'wrong-token')).status).toBe(401);
+    await call('POST', `/api/plans/${id}/archive`);
+    expect(await call('POST', `/api/plans/${id}/messages/retry`)).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
   });
 
-  it('lets the planner record what the owner decided in conversation, with the owner\'s words', async () => {
-    const { call, newPlan } = await fixture();
+  it('takes the planner\'s writes only during the turn of the plan they name', async () => {
+    const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
+    const a = await newPlan();
+    const b = await newPlan();
+    ledger.askPlanQuestions(a, [openCard('old')]);
+    ledger.askPlanQuestions(b, [openCard('other')]);
+    const hers = (id: string): [string, string, unknown][] => [
+      ['blueprint', `/api/plans/${id}/blueprint`, { body: 'Draft.' }],
+      ['questions', `/api/plans/${id}/questions`, { questions: [openCard('new')] }],
+      ['withdraw', `/api/plans/${id}/questions/${id === a ? 'old' : 'other'}/withdraw`, undefined],
+      ['settle', `/api/plans/${id}/questions/${id === a ? 'old' : 'other'}/settle`, { answer: { kind: 'text', text: 'x' }, note: 'x', cardRevision: 1 }],
+    ];
+    for (const [name, path, body] of hers(a)) {
+      const outside = await call('POST', path, body);
+      expect([name, outside.status, outside.body['error']]).toEqual([name, 409, 'not_your_turn']);
+      expect(String(outside.body['detail'])).toBe('this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
+    }
+    expect((await call('GET', `/api/plans/${a}`)).body).toMatchObject({ blueprint: null });
+
+    const inTurn: [string, number, unknown][] = [];
+    session.script = async (stub) => {
+      for (const [name, path, body] of [...hers(a).slice(0, 3), ...hers(b)]) {
+        const reply = await call('POST', path, body);
+        inTurn.push([`${name} ${path.includes(a) ? 'this plan' : 'another plan'}`, reply.status, reply.body['error']]);
+      }
+      stub.say('Done.');
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${a}/messages`, { text: 'Go.' });
+    await planner.idle();
+    expect(inTurn).toEqual([
+      ['blueprint this plan', 200, undefined],
+      ['questions this plan', 201, undefined],
+      ['withdraw this plan', 200, undefined],
+      ['blueprint another plan', 409, 'not_your_turn'],
+      ['questions another plan', 409, 'not_your_turn'],
+      ['withdraw another plan', 409, 'not_your_turn'],
+      ['settle another plan', 409, 'not_your_turn'],
+    ]);
+    expect((await call('POST', `/api/plans/${a}/blueprint`, { body: 'After the turn.' })).body['error']).toBe('not_your_turn');
+    // The owner's routes are never fenced, and an unknown or archived plan answers as itself.
+    expect((await call('POST', `/api/plans/${b}/questions/other/park`)).status).toBe(200);
+    expect((await call('POST', '/api/plans/nope/blueprint', { body: 'x' })).body['error']).toBe('plan_not_found');
+    await call('POST', `/api/plans/${b}/archive`);
+    expect((await call('POST', `/api/plans/${b}/blueprint`, { body: 'x' })).body['error']).toBe('plan_archived');
+  });
+
+  it('lets the planner record what the owner decided in conversation, only in the owner\'s words and never over the owner\'s own answer', async () => {
+    const { call, newPlan, planner, session } = await fixture({ fenced: true });
     const id = await newPlan();
-    await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard] });
-    const silent = await call('POST', `/api/plans/${id}/questions/data/settle`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
-    expect([silent.status, silent.body['error'], String(silent.body['detail'])]).toEqual([400, 'plan_invalid', expect.stringContaining('note must quote what the owner said')]);
-    const settled = await call('POST', `/api/plans/${id}/questions/data/settle`, { answer: { kind: 'option', optionId: 'local' }, note: 'keep it on the phones', cardRevision: 1 });
-    expect([settled.status, settled.body['question']]).toEqual([200, expect.objectContaining({ status: 'answered', answeredBy: 'planner', note: 'keep it on the phones' })]);
+    const replies: Reply[] = [];
+    const local = { kind: 'option', optionId: 'local' };
+    session.script = async (stub) => {
+      await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('never')] });
+      for (const body of [
+        { answer: local, cardRevision: 1 },
+        { answer: local, note: 'put it in the cloud', cardRevision: 1 },
+        { answer: local, note: 'Keep it on   THE phones', cardRevision: 1 },
+      ]) replies.push(await call('POST', `/api/plans/${id}/questions/data/settle`, body));
+      stub.say('Recorded.');
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${id}/messages`, { text: 'Storage? Keep it on the\nphones, I think.' });
+    await planner.idle();
+    expect(replies.map((reply) => [reply.status, reply.body['error']])).toEqual([[400, 'plan_invalid'], [400, 'plan_invalid'], [200, undefined]]);
+    expect(String(replies[0]?.body['detail'])).toBe(
+      'note must quote the owner\'s own words from this plan\'s conversation: the planner records an answer only when the owner said it, and otherwise leaves the card to the owner');
+    expect(replies[2]?.body['question']).toMatchObject({ status: 'answered', answeredBy: 'planner', note: 'Keep it on   THE phones' });
+
     const owner = await call('POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'option', optionId: 'shared' }, cardRevision: 1 });
     expect(owner.body['question']).toMatchObject({ answeredBy: 'owner', answer: { kind: 'option', optionId: 'shared' }, note: null });
+    replies.length = 0;
+    session.script = async (stub) => {
+      replies.push(await call('POST', `/api/plans/${id}/questions/data/settle`, { answer: local, note: 'keep it on the phones', cardRevision: 1 }));
+      stub.say('Left it.');
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${id}/messages`, { text: 'Actually, a shared account.' });
+    await planner.idle();
+    expect([replies[0]?.status, replies[0]?.body['error'], replies[0]?.body['detail']]).toEqual(
+      [409, 'question_answered', 'the owner answered question "data" on the card (A shared account); that answer stands until the owner changes it']);
+    expect(((await call('GET', `/api/plans/${id}`)).body['questions'] as { answeredBy: string }[])[0]?.answeredBy).toBe('owner');
   });
 
   it('streams a plan\'s live events to an open page: the turn first, then her words and each change, until the page leaves', async () => {
-    const { call, newPlan, listen, planner, session, plans } = await fixture();
+    const { call, newPlan, listen, planner, session, plans, pages } = await fixture({ fenced: true });
     const id = await newPlan();
+    expect(PLAN_STREAM_PING_MS).toBe(25_000);
     const page = await listen(id);
-    expect([page.response.status, page.response.headers.get('content-type'), page.response.headers.get('cache-control')])
-      .toEqual([200, 'text/event-stream; charset=utf-8', 'no-store']);
+    expect([page.response.status, page.response.headers.get('content-type'), page.response.headers.get('cache-control'), page.response.headers.get('x-accel-buffering')])
+      .toEqual([200, 'text/event-stream; charset=utf-8', 'no-store', 'no']);
     expect(await page.until((events) => events.length >= 1)).toEqual([{ type: 'turn', state: 'idle', partial: '' }]);
+    expect(pages()).toBe(1);
 
-    session.script = (stub) => { stub.say('Reading the plan. '); stub.say('Done.'); return { ok: true, error: null }; };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    session.script = async (stub) => {
+      stub.say('Reading the plan. ');
+      for (const listener of [...(stub as unknown as { listeners: Set<RuntimeEventListener> }).listeners]) listener({ type: 'tool_start', callId: 'c1', tool: 'bash' });
+      stub.say('Half');
+      await held;
+      stub.say('way done.');
+      return { ok: true, error: null };
+    };
     await call('POST', `/api/plans/${id}/messages`, { text: 'Go.' });
+    await page.until((seen) => seen.some((event) => (event as { text?: string }).text === 'Half'));
+    // A page that opens in the middle of a turn is told her words so far.
+    const late = await listen(id);
+    expect(await late.until((events) => events.length >= 1)).toEqual([{ type: 'turn', state: 'thinking', partial: 'Half' }]);
+    expect(pages()).toBe(2);
+    release();
     await planner.idle();
-    const events = await page.until((seen) => seen.some((event) => JSON.stringify(event) === '{"type":"turn","state":"idle","partial":""}' && seen.indexOf(event) > 0));
+    const idleAgain = (seen: unknown[]): boolean => seen.filter((event) => JSON.stringify(event) === '{"type":"turn","state":"idle","partial":""}').length >= 2;
+    const events = await page.until(idleAgain);
     expect(events.filter((event) => (event as { type: string }).type !== 'plan')).toEqual([
       { type: 'turn', state: 'idle', partial: '' },
       { type: 'turn', state: 'queued', partial: '' },
       { type: 'turn', state: 'thinking', partial: '' },
       { type: 'delta', text: 'Reading the plan. ' },
-      { type: 'delta', text: 'Done.' },
+      { type: 'tool', name: 'bash' },
+      { type: 'delta', text: 'Half' },
+      { type: 'delta', text: 'way done.' },
       { type: 'turn', state: 'idle', partial: '' },
     ]);
     expect(events.filter((event) => (event as { type: string }).type === 'plan').length).toBeGreaterThanOrEqual(2);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    for (let tries = 0; tries < 400 && !page.raw().includes(': keep-alive\n\n'); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
     expect(page.raw()).toContain(': keep-alive\n\n');
 
-    const second = await listen(id);
-    await second.until((seen) => seen.length >= 1);
+    // A page that leaves stops costing anything; the other keeps receiving.
     await page.stop();
-    await call('POST', `/api/plans/${id}/blueprint`, { body: 'Draft.' });
-    expect((await second.until((seen) => seen.length >= 2)).at(-1)).toEqual({ type: 'plan' });
-    plans.dispose();
-    await second.done;
-    expect(second.events().length).toBeGreaterThanOrEqual(2);
+    for (let tries = 0; tries < 400 && pages() !== 1; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(pages()).toBe(1);
+    const lateCount = late.events().length;
+    await call('POST', `/api/plans/${id}/archive`);
+    expect((await late.until((seen) => seen.length > lateCount)).at(-1)).toEqual({ type: 'plan' });
 
+    // At shutdown every stream ends, and a page that reconnects is told to wait.
+    plans.dispose();
+    await late.done;
+    expect(pages()).toBe(0);
+    expect(await call('GET', `/api/plans/${id}/stream`)).toEqual({
+      status: 503, body: { error: 'shutting_down', detail: 'the service is stopping; open the stream again once it is back' },
+    });
     expect((await call('GET', '/api/plans/nope/stream')).status).toBe(404);
     expect((await call('GET', `/api/plans/${id}/stream`, undefined, 'wrong-token')).status).toBe(401);
     expect((await call('POST', `/api/plans/${id}/stream`)).status).toBe(404);
@@ -430,10 +553,22 @@ describe('plan routes', () => {
 
   it('is mounted in the service behind the job-token gate and ahead of the board\'s catch-all', async () => {
     const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
-    expect(main).toMatch(/const planServer = createPlanServer\(\{\s*config,\s*ledger,\s*planner,/u);
     expect(main).toMatch(/const plannerSlot = supervisorLive\.declareSlot\(\{\s*id: 'margo-planner',\s*role: 'margo',\s*spawn: \(spawnOptions\) => registry\.spawn\('margo', spawnOptions \?\? \{\}\),/u);
-    expect(main).toMatch(/const planner = createPlanner\(\{\s*ledger,\s*bus,\s*slot: plannerSlot,/u);
-    expect(main).toMatch(/state\.planRoom = \{ dispose: \(\) => \{ planServer\.dispose\(\); planner\.dispose\(\); \} \};/u);
+    // The whole statement at its own indentation: a commented-out or nested line does not match.
+    expect(main).toContain([
+      '',
+      '  const planner = createPlanner({',
+      '    ledger,',
+      '    bus,',
+      '    slot: plannerSlot,',
+      '    ops: () => {',
+      "      if (state.handle === undefined) throw new Error('the service is not listening yet');",
+      '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
+      '    },',
+    ].join('\n'));
+    expect(main).toContain('\n  const planServer = createPlanServer({\n    config,\n    ledger,\n    planner,\n');
+    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
+    expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a
     // commented-out or reordered line does not match.
     const hook = String.raw`\n +\w+\.requestHook\(req, res, path\) \|\|`;
@@ -463,5 +598,6 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     parkPlanQuestion: (id, key) => ledger.parkPlanQuestion(id, key),
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
+    pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
   };
 }

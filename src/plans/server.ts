@@ -42,6 +42,7 @@ export type PlanServerLedger = Pick<
   | 'parkPlanQuestion'
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
+  | 'pendingPlanMessages'
 >;
 
 export interface PlanServerOptions {
@@ -65,6 +66,10 @@ export interface PlanServer {
  * escape each are 600 000 bytes. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
 
+/** How often an open stream is sent a comment line, so nothing between the
+ * page and GC closes it for being idle. */
+export const PLAN_STREAM_PING_MS = 25_000;
+
 const PREFIX = '/api/plans';
 
 export function createPlanServer(options: PlanServerOptions): PlanServer {
@@ -73,8 +78,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const configured = tokenConfigured(options.config.auth.token);
   const ledger = options.ledger;
   const planner = options.planner;
-  const streamPingMs = options.streamPingMs ?? 25_000;
+  const streamPingMs = options.streamPingMs ?? PLAN_STREAM_PING_MS;
   const streams = new Set<() => void>();
+  let closing = false;
   const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
 
   function json(res: ServerResponse, status: number, body: unknown): void {
@@ -144,6 +150,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
    * plan and the conversation again after `plan`, so nothing is replayed. */
   function stream(res: ServerResponse, planId: string): void {
     ledger.getPlanView(planId);
+    if (closing) {
+      json(res, 503, { error: 'shutting_down', detail: 'the service is stopping; open the stream again once it is back' });
+      return;
+    }
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-store',
@@ -165,6 +175,21 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     // The response's close, not the request's: a request with no body is
     // "closed" as soon as it has been read.
     res.on('close', end);
+  }
+
+  /**
+   * The planner's own routes take a write only while that plan's turn is
+   * running. Both sides hold the same token, so this is what keeps her to
+   * the plan she was asked about: a call with another plan's id, or one made
+   * after her turn ended, is refused.
+   */
+  function duringItsTurn(planId: string): void {
+    // An unknown plan is not found, and an archived one is refused as
+    // archived by the write itself: neither has a turn to speak of.
+    if (ledger.getPlanView(planId).plan.status === 'archived') return;
+    if (planner.turnOf(planId).state === 'thinking') return;
+    throw new PlanError('not_your_turn',
+      'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
@@ -199,7 +224,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
       const after = new URL(req.url ?? '/', 'http://localhost').searchParams.get('after');
       if (after !== null && !/^(?:0|[1-9][0-9]{0,15})$/.test(after)) throw new PlanError('plan_invalid', 'after must be a message id');
-      json(res, 200, { messages: ledger.listPlanMessages(planId, after === null ? 0 : Number(after)), turn: planner.turnOf(planId) });
+      json(res, 200, {
+        messages: ledger.listPlanMessages(planId, after === null ? 0 : Number(after)),
+        turn: planner.turnOf(planId),
+        owed: ledger.pendingPlanMessages(planId).length,
+      });
       return;
     }
     if (segments.length === 2 && segments[1] === 'stream' && method === 'GET') {
@@ -224,12 +253,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
+      duringItsTurn(planId);
       json(res, 200, { blueprint: ledger.recordPlanBlueprint(planId, body) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {
       const unknown = Object.keys(body).find((key) => key !== 'questions');
       if (unknown !== undefined) throw new PlanError('plan_invalid', `the body has an unknown field "${unknown}" (allowed: questions)`);
+      duringItsTurn(planId);
       json(res, 201, { questions: ledger.askPlanQuestions(planId, body['questions']) });
       return;
     }
@@ -240,6 +271,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         return;
       }
       if (segments[3] === 'settle') {
+        duringItsTurn(planId);
         json(res, 200, { question: ledger.answerPlanQuestion(planId, key, body, 'planner') });
         return;
       }
@@ -248,6 +280,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         return;
       }
       if (segments[3] === 'withdraw') {
+        duringItsTurn(planId);
         json(res, 200, { question: ledger.withdrawPlanQuestion(planId, key) });
         return;
       }
@@ -274,6 +307,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return true;
     },
     dispose(): void {
+      closing = true;
       for (const end of [...streams]) end();
     },
   };

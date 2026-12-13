@@ -7387,6 +7387,77 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     h.dispose();
   });
 
+  it('never retries a planner turn: the Plan room reports it, so a rate limit settles in place with no stop and no alert (#693)', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    const handle = new FakeHandle('margo', 'margo-rate-limited', null);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    h.registry.adopt(handle);
+    // An open turn, as the adapter reports one; its state is no longer
+    // "streaming" once the failure below has ended it.
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'tool_start', callId: 'call-1', tool: 'bash' });
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    // The adapter's second frame for the same failure.
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    await flushMicrotasks();
+    expect(sleeper.delays).toEqual([]);
+    expect(handle.promptCalls).toHaveLength(0);
+    expect(handle.disposed).toBe(false);
+    expect(h.registry.spawnCalls).toHaveLength(0);
+    expect(await h.supervisor.awaitRetrySettlement(handle.id)).toBe('none');
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'watching', breakerOpen: false, openTurn: false, openControl: false, openToolCalls: 0 });
+    expect(agentRecordOf(h.supervisor, handle.id)?.pendingRecovery).toBeNull();
+    // One event for the failed turn, not one per frame.
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure').map((event) => (event.payload as { role: string }).role)).toEqual(['margo']);
+    expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind.startsWith('pacing.') || event.kind === 'supervision.escalated')).toBe(false);
+    expect(h.api.listNotifications({ limit: 100 })).toEqual([]);
+    // The settled turn is not hang evidence.
+    h.advance(60);
+    await flushMicrotasks();
+    expect(handle.disposed).toBe(false);
+    expect(eventsOfKind(h, 'supervision.restart')).toHaveLength(0);
+    h.dispose();
+  });
+
+  it('a usage limit on a planner turn does not stop her or raise an alert for Gru (#693)', async () => {
+    const h = boot();
+    const handle = new FakeHandle('margo', 'margo-usage-window', null);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    h.registry.adopt(handle);
+    handle.emit({ type: 'turn_start' });
+    handle.emit(providerWindowEvent());
+    await flushMicrotasks();
+    emitFailure(handle, 'You have hit your usage limit. Your limit will reset at 3pm.');
+    await flushMicrotasks();
+    expect(handle.disposed).toBe(false);
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'watching', breakerOpen: false, stopReason: null, openTurn: false });
+    expect(eventsOfKind(h, 'supervision.escalated')).toHaveLength(0);
+    expect(eventsOfKind(h, 'supervision.provider-window')).toHaveLength(0);
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure')).toHaveLength(1);
+    expect(h.api.listNotifications({ limit: 100 })).toEqual([]);
+    h.dispose();
+  });
+
+  it('a hung planner turn restarts her session without sending her prompt again or orphaning it (#693)', async () => {
+    const h = boot();
+    const handle = new FakeHandle('margo', 'margo-hung', null);
+    h.registry.adopt(handle);
+    hang(handle);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    h.advance(60);
+    await vi.waitFor(() => {
+      expect(handle.disposed).toBe(true);
+      expect([...h.registry.handlesById.values()].some((candidate) => candidate.id !== 'margo-hung' && candidate.role === 'margo')).toBe(true);
+    }, { timeout: 5_000 });
+    await flushMicrotasks();
+    const replacement = [...h.registry.handlesById.values()].find((candidate) => candidate.id !== 'margo-hung' && candidate.role === 'margo');
+    expect(replacement?.promptCalls).toEqual([]);
+    expect(eventsOfKind(h, 'supervision.turn-recovery')).toEqual([]);
+    expect(h.notificationsOfKind('supervision.turn-orphaned.margo-hung')).toHaveLength(0);
+    h.dispose();
+  });
+
   it('a rate-limit failure with no capturable turn does not park on an undeliverable retry', async () => {
     const sleeper = new ManualSleeper();
     const h = boot(undefined, {

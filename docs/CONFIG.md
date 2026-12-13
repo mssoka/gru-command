@@ -984,7 +984,7 @@ example.
 | Duplicate managed name | `managed_repos must not contain duplicate repository names` |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |
-| Unknown role | `unknown role \`x\` (valid roles: gru, silas, minion, perkins, bob)` |
+| Unknown role | `unknown role \`x\` (valid roles: gru, silas, minion, perkins, bob, margo)` |
 | Bad port | `server.port must be an integer between 0 and 65535 (0 = ephemeral)` |
 | Unknown runtime policy key | `unknown key \`x\` in [runtimes.pi] (valid keys: model, thinking_level, model_refresh, model_refresh_timeout_ms, roles)` |
 | Empty runtime role entry | `[runtimes.pi.roles.gru] must set at least one of model, thinking_level` |

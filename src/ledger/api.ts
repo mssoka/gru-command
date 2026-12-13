@@ -14677,7 +14677,9 @@ export class LedgerApi {
    * has reworded the card since, the answer is refused and nothing is
    * recorded. The same answer and note from the same side again is a no-op.
    * `by` is who recorded it: the owner on the card, or the planner from what
-   * the owner said in conversation, in which case the note must quote it.
+   * the owner said in conversation. The planner's record is held to that:
+   * the note must quote words the owner really said in this plan, and it
+   * never replaces an answer the owner gave on the card.
    */
   answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso()): PlanQuestion {
     return this.transaction(() => {
@@ -14694,9 +14696,17 @@ export class LedgerApi {
           `question "${key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${shown}): show the card as it is now and answer that`);
       }
       const input = parsePlanAnswer(question.card, value);
-      if (by === 'planner' && input.note === null) {
-        throw new PlanError('plan_invalid',
-          'note must quote what the owner said: the planner records an answer only from the owner\'s own words, and otherwise leaves the card to the owner');
+      if (by === 'planner') {
+        if (question.answeredBy === 'owner' && question.answer !== null) {
+          throw new PlanError('question_answered',
+            `the owner answered question "${key}" on the card (${describePlanAnswer(question.card, question.answer)}); that answer stands until the owner changes it`);
+        }
+        const words = (text: string): string => text.toLowerCase().replace(/\s+/gu, ' ').trim();
+        const quote = input.note === null ? '' : words(input.note);
+        if (quote === '' || !selectMessages(this.db, id).some((message) => message.author === 'owner' && words(message.body).includes(quote))) {
+          throw new PlanError('plan_invalid',
+            'note must quote the owner\'s own words from this plan\'s conversation: the planner records an answer only when the owner said it, and otherwise leaves the card to the owner');
+        }
       }
       if (question.status === 'answered' && question.answeredBy === by &&
           JSON.stringify(question.answer) === JSON.stringify(input.answer) && question.note === input.note) {
@@ -14781,15 +14791,22 @@ export class LedgerApi {
    * being owed, together. An archived plan still takes the reply to a turn
    * that was already running.
    */
-  recordPlannerReply(id: string, input: { readonly text: string; readonly throughMessageId: number }, now = nowIso()): PlanMessage | null {
+  recordPlannerReply(
+    id: string,
+    input: { readonly text: string; readonly throughMessageId: number; readonly questionKey?: string | null },
+    now = nowIso(),
+  ): PlanMessage | null {
     return this.transaction(() => {
       this.requirePlan(id);
       markMessagesDelivered(this.db, id, input.throughMessageId, now);
       const text = input.text.trim();
       if (text === '') return null;
-      const message = insertMessage(this.db, id, 'planner', { text, questionKey: null }, now);
+      // `questionKey`: the card her reply is about, when the turn answered
+      // what the owner asked from that one card.
+      const questionKey = input.questionKey ?? null;
+      const message = insertMessage(this.db, id, 'planner', { text, questionKey }, now);
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'planner', questionKey: null } });
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'planner', questionKey } });
       return message;
     });
   }

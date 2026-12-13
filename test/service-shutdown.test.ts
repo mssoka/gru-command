@@ -375,6 +375,9 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     const pending = [{ operation: 'directive', jobId: 'job-1', ruleId: 'verdict-rung-fix', requestRefs: ['req-1'], agentId: null }];
     const state: ServiceShutdownState = {
       chat: { dispose: async () => { order.push('chat.dispose'); await chatGate; } } as unknown as NonNullable<ServiceShutdownState['chat']>,
+      // The Plan room's streams end after chat's and before the runtime turns
+      // die; a failure there never blocks the stages after it (#693).
+      planRoom: { dispose: () => { order.push('planRoom.dispose'); throw new Error('a stream would not end'); } },
       autopilot: {
         pendingSnapshot: () => { order.push('autopilot.snapshot'); return pending; },
         drain: async () => { order.push('autopilot.drain'); return { settled: false, pending: 1 }; },
@@ -409,7 +412,10 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     releaseChat();
     await exited;
     expect(exits).toEqual([0]);
-    expect(order.slice(3)).toEqual(['chat.dispose', 'registry.dispose', 'autopilot.drain', 'store.dispose', 'store.snapshot', 'handle.stop']);
+    expect(order.slice(3)).toEqual(['chat.dispose', 'planRoom.dispose', 'registry.dispose', 'autopilot.drain', 'store.dispose', 'store.snapshot', 'handle.stop']);
+    expect(logger.lines.filter((line) => line.level === 'error')).toEqual([
+      { level: 'error', msg: 'plan room shutdown failed', fields: { error: 'Error: a stream would not end' } },
+    ]);
     expect(warnings).toEqual(['silas autopilot producers unsettled after disposal — ownership retained for boot reconciliation']);
   });
 

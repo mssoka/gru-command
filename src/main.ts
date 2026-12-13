@@ -2123,7 +2123,7 @@ async function main(): Promise<number> {
     slot: plannerSlot,
     ops: () => {
       if (state.handle === undefined) throw new Error('the service is not listening yet');
-      return { baseUrl: `http://${state.handle.host}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
+      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });

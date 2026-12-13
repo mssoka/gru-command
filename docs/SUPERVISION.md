@@ -514,6 +514,24 @@ POST /api/notifications/:id/disposition
 per-agent state (`watching`/`restarting`/`stopped`), restart counts, breaker
 flags, open tool-call counts, watchdog config.
 
+### Turns their own surface reports (the planner)
+
+The planner's turns ([PLAN-ROOM.md](./PLAN-ROOM.md)) are reported to the owner
+by the Plan room: a turn that fails says so in the plan's conversation and the
+owner retries there. Supervision leaves those turns to it
+(`OWNER_SURFACED_ROLES` in `src/supervision/supervisor.ts`):
+
+- It never sends such a turn again: no automatic rate-limit retry, no
+  re-delivery after a restart, and no "turn orphaned" note. A replayed reply
+  would be recorded nowhere, and the owner would then run the turn twice.
+- An in-band failure of one (a rate limit, a usage limit, a refusal) is
+  settled in place: the turn is closed so it is not read as a hang, the
+  session stays up, and there is no stop and no alert. One
+  `supervision.owner-surfaced-failure` event records it.
+- A hang or a fatal failure still restarts the session, and a session that
+  keeps failing still trips the breaker. That stop alert says a message in the
+  Plan room re-arms her.
+
 ## Notifications
 
 Every notification is a **durable ledger row** (the notification log —

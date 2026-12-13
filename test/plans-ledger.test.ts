@@ -517,11 +517,21 @@ describe('plans: the conversation and who recorded an answer', () => {
     expect(ledger.listPlans()[0]?.updatedAt).toBe(at(4));
     const notice = ledger.recordPlanNotice(id, 'Margo could not start.', at(6));
     expect(notice).toMatchObject({ author: 'notice', body: 'Margo could not start.' });
+    expect(ledger.listPlans()[0]?.updatedAt).toBe(at(4));
+    const third = ledger.addPlanOwnerMessage(id, { text: 'And what about never?', questionKey: 'never' }, at(7));
+    const onCard = ledger.recordPlannerReply(id, { text: 'It means a hard rule.', throughMessageId: third.id, questionKey: 'never' }, at(8));
+    expect(onCard).toMatchObject({ author: 'planner', questionKey: 'never' });
+    // Only the owner's messages are ever marked, and each keeps its first time.
+    expect(ledger.listPlanMessages(id).map((message) => [message.author, message.deliveredAt])).toEqual([
+      ['owner', at(4)], ['owner', at(5)], ['planner', null], ['notice', null], ['owner', at(8)], ['planner', null],
+    ]);
     expect(events.filter((event) => event.kind === 'plan.message').map((event) => event.payload)).toEqual([
       { planId: id, messageId: first.id, author: 'owner', questionKey: null },
       { planId: id, messageId: second.id, author: 'owner', questionKey: 'never' },
       { planId: id, messageId: reply?.id, author: 'planner', questionKey: null },
       { planId: id, messageId: notice.id, author: 'notice', questionKey: null },
+      { planId: id, messageId: third.id, author: 'owner', questionKey: 'never' },
+      { planId: id, messageId: onCard?.id, author: 'planner', questionKey: 'never' },
     ]);
   });
 
@@ -556,25 +566,43 @@ describe('plans: the conversation and who recorded an answer', () => {
     expect(ledger.recordPlannerReply(a, { text: 'A reply to a turn that was already running.', throughMessageId: 0 })?.author).toBe('planner');
   });
 
-  it('says who recorded an answer, and lets the planner record one only with the owner\'s words', () => {
-    const { ledger, events, start } = fixture();
+  it('says who recorded an answer, and holds the planner to the owner\'s own words and the owner\'s own answer', () => {
+    const { db, ledger, events, start } = fixture();
     const id = start();
     ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web')]);
     expect(ledger.getPlanView(id).questions[0]?.answeredBy).toBeNull();
+    ledger.addPlanOwnerMessage(id, { text: 'Storage: keep it on the\nphones, I think.' });
+    ledger.recordPlanNotice(id, 'a shared account would be nicer');
+    ledger.recordPlannerReply(id, { text: 'maybe in the cloud', throughMessageId: 0 });
     const body = { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 };
-    const silent = refusal(() => ledger.answerPlanQuestion(id, 'data', body, 'planner'));
-    expect([silent.code, silent.message]).toEqual(['plan_invalid',
-      'note must quote what the owner said: the planner records an answer only from the owner\'s own words, and otherwise leaves the card to the owner']);
+    // Nothing, a blank, words nobody said, and words only GC or she herself said.
+    for (const note of [undefined, '   ', 'put it on a server', 'a shared account would be nicer', 'maybe in the cloud']) {
+      const refused = refusal(() => ledger.answerPlanQuestion(id, 'data', note === undefined ? body : { ...body, note }, 'planner'));
+      expect([note, refused.code, refused.message]).toEqual([note, 'plan_invalid',
+        'note must quote the owner\'s own words from this plan\'s conversation: the planner records an answer only when the owner said it, and otherwise leaves the card to the owner']);
+    }
     expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
 
-    const quoted = { ...body, note: 'I said: keep it on the phones' };
-    expect(ledger.answerPlanQuestion(id, 'data', quoted, 'planner')).toMatchObject({ status: 'answered', answeredBy: 'planner', note: 'I said: keep it on the phones' });
+    const quoted = { ...body, note: '  Keep it on   THE phones ' };
+    expect(ledger.answerPlanQuestion(id, 'data', quoted, 'planner')).toMatchObject({ status: 'answered', answeredBy: 'planner', note: 'Keep it on   THE phones' });
     const answered = (): unknown[] => events.filter((event) => event.kind === 'plan.question.answered').map((event) => event.payload);
     expect(answered()).toEqual([expect.objectContaining({ key: 'data', by: 'planner', changed: false })]);
     ledger.answerPlanQuestion(id, 'data', quoted, 'planner');
     expect(answered()).toHaveLength(1);
-    expect(ledger.answerPlanQuestion(id, 'data', quoted, 'owner')).toMatchObject({ answeredBy: 'owner' });
-    expect(answered()[1]).toMatchObject({ by: 'owner', changed: true });
+    // She may correct her own record.
+    expect(ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'your-call' }, note: 'I think', cardRevision: 1 }, 'planner')).toMatchObject({ answeredBy: 'planner', answer: { kind: 'your-call' } });
+    expect(answered()[1]).toMatchObject({ by: 'planner', changed: true });
+
+    // A row answered before answered_by existed was the owner's.
+    db.handle.prepare(`UPDATE plan_questions SET answered_by = NULL WHERE plan_id = ? AND key = 'data'`).run(id);
+    expect(ledger.getPlanView(id).questions[0]?.answeredBy).toBe('owner');
+    // What the owner answered on the card stands.
+    expect(ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'shared-account' }, cardRevision: 1 }, 'owner')).toMatchObject({ answeredBy: 'owner' });
+    expect(answered()[2]).toMatchObject({ by: 'owner', changed: true });
+    const over = refusal(() => ledger.answerPlanQuestion(id, 'data', quoted, 'planner'));
+    expect([over.code, over.status, over.message]).toEqual(['question_answered', 409,
+      'the owner answered question "data" on the card (A shared account); that answer stands until the owner changes it']);
+    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ answeredBy: 'owner', answer: { kind: 'option', optionId: 'shared-account' } });
     expect(ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 })).toMatchObject({ answeredBy: 'owner' });
   });
 });

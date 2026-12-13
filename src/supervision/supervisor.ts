@@ -550,9 +550,24 @@ export type SupervisorRestartPolicy =
   | { readonly refuse: string };
 
 /** Gru cannot dispose an alert about its own stop (#619): the alert names
- * the owner's way out instead. */
+ * the owner's way out instead. The planner's stop is re-armed the same way,
+ * from her own room (#693). */
 const GRU_SELF_STOP_HINT = (role: Role): string =>
-  role === 'gru' ? ' Gru is the stopped agent here: a chat message to Gru re-arms it.' : '';
+  role === 'gru' ? ' Gru is the stopped agent here: a chat message to Gru re-arms it.'
+    : role === 'margo' ? ' Margo is the stopped agent here: a message to her in the Plan room re-arms her.' : '';
+
+/**
+ * Roles whose turns are reported to the owner by their own surface: the
+ * planner's by the Plan room (#693, docs/PLAN-ROOM.md), where a turn that
+ * fails says so in the plan's conversation and the owner retries there.
+ * Supervision therefore never replays such a turn (no rate-limit retry, no
+ * re-delivery after a restart, no orphan note) and never turns an in-band
+ * failure of one into a stop or an alert: the replayed reply would be
+ * recorded nowhere, and the alert would wake Gru about a conversation that
+ * is not his. A hang or a fatal failure still restarts the session, and a
+ * session that keeps failing still trips the breaker.
+ */
+const OWNER_SURFACED_ROLES: ReadonlySet<Role> = new Set<Role>(['margo']);
 
 /** A slot's stop as its owner surfaces it (#619): the stopped agent, why it
  * stopped, and the alert whose disposition re-arms it. */
@@ -2157,6 +2172,8 @@ export class Supervisor {
   private absorbRateLimitFailure(agent: SupervisedAgent, errorText: string, snapshot?: InterruptedTurn): boolean {
     const policy = this.rateLimitBackoff;
     if (policy === null) return false;
+    // Never retried here: the role's own surface reports the failed turn.
+    if (OWNER_SURFACED_ROLES.has(agent.role)) return false;
     if (agent.handle?.reviewIsolation === true) {
       // The isolated workflow owns bounded rate-limit backoff and admission;
       // supervisor disposal would race its next prompt. Other errors still
@@ -2560,6 +2577,10 @@ export class Supervisor {
     recovery: InterruptedTurn | null = null,
   ): Promise<void> {
     const deterministicClass = deterministicFailureClass(reason, source?.typed);
+    if (!allowRestart && OWNER_SURFACED_ROLES.has(agent.role)) {
+      this.settleOwnerSurfacedTurn(agent, deterministicClass);
+      return;
+    }
     if (deterministicClass === PROVIDER_POLICY_REFUSAL && agent.handle?.reviewIsolation !== true) {
       this.stopForProviderPolicy(agent);
       return;
@@ -2777,6 +2798,28 @@ export class Supervisor {
       ...(typed.bodyCode !== undefined ? { bodyCode: typed.bodyCode } : {}),
       ...(typed.retryAfterMs !== undefined ? { retryAfterMs: typed.retryAfterMs } : {}),
     }).kind === 'temporary-recoverable';
+  }
+
+  /** An in-band failure of a turn its own surface reports (see
+   * OWNER_SURFACED_ROLES): the turn is concluded so it can never read as a
+   * hang, nothing is kept for a later rung to replay, and the agent stays up
+   * with no stop and no alert. One event per failed turn: the adapter's
+   * second frame for the same failure finds no open turn. */
+  private settleOwnerSurfacedTurn(agent: SupervisedAgent, failureClass: string | null): void {
+    const hadOpenTurn = agent.openTurn;
+    this.clearRecoveryAdmission(agent);
+    agent.openTurn = false;
+    agent.openControl = false;
+    agent.openToolCalls.clear();
+    agent.backgroundTasks = [];
+    agent.pendingRecovery = null;
+    if (!hadOpenTurn) return;
+    this.recordEvent('supervision.owner-surfaced-failure', agent.agentId, { role: agent.role, class: failureClass });
+    this.log('info', 'turn failure left to the role\'s own surface — agent stays up', {
+      agent_id: agent.agentId,
+      role: agent.role,
+      class: failureClass,
+    });
   }
 
   /** Settle an eligible chat usage window IN PLACE: the agent stays up and
@@ -3774,6 +3817,8 @@ export class Supervisor {
     hadOpenTurn = agent.openTurn || agent.openControl,
   ): InterruptedTurn | null {
     if (handle === null) return null;
+    // Nothing to replay or to orphan: the role's own surface reports the turn.
+    if (OWNER_SURFACED_ROLES.has(agent.role)) return null;
     let pending: PendingTurn | null = null;
     if (handle.pendingTurn !== undefined) {
       try {

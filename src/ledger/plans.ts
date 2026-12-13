@@ -70,7 +70,8 @@ export type PlanErrorCode =
   | 'question_changed'
   | 'question_withdrawn'
   | 'deck_full'
-  | 'nothing_owed';
+  | 'nothing_owed'
+  | 'not_your_turn';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -82,6 +83,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   question_withdrawn: 409,
   deck_full: 409,
   nothing_owed: 409,
+  not_your_turn: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -184,7 +186,8 @@ export interface PlanMessage {
   readonly id: number;
   readonly planId: string;
   readonly author: PlanMessageAuthor;
-  /** The card an owner message is about, when it was sent from one. */
+  /** The card a message is about: an owner message sent from one, or the
+   * planner's reply to a turn that answered only that card's question. */
   readonly questionKey: string | null;
   readonly createdAt: string;
   /** Owner messages only: when a planner turn that read it replied. */

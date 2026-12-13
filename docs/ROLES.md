@@ -13,9 +13,9 @@ fail-loud at boot); this page is the map.
 | minion | `roles/minion.md` | **spawn-provided** (the job worktree) | code | one briefing per lane, verified work, honest commits; selects the BMAD build-workflow skill by capability from its session catalog (the lane-bound GC-managed BMAD runtime plus the project's own skills) and owns the review/fix/verify/PR cycle ([FLOW.md §4f](./FLOW.md)) |
 | Perkins | `roles/perkins.md` | **spawn-provided** (frozen detached review tree) | review artifacts only | one whole-PR lead reviews the complete change, may run tracked whole-change specialists, verifies, revisits priors, and reports through narrow host tools |
 | Bob | `roles/bob.md` | workspace root | memory files | periodic consolidation with provenance |
-| Margo | `roles/margo.md` | workspace root | plans only, through the plan routes | planning with the owner in the Plan room: the Blueprint and the question deck ([PLAN-ROOM.md](./PLAN-ROOM.md)); hosted as the `margo-planner` slot, apart from Gru's chat |
+| Margo | `roles/margo.md` | workspace root | a plan, through the plan routes and only during that plan's turn; no edit or write tool | planning with the owner in the Plan room: the Blueprint and the question deck ([PLAN-ROOM.md](./PLAN-ROOM.md)); hosted as the `margo-planner` slot, apart from Gru's chat |
 
-**Vector** ([VECTOR.md](./VECTOR.md), #351) is a persona, not a sixth role.
+**Vector** ([VECTOR.md](./VECTOR.md), #351) is a persona, not a role of his own.
 He runs on Perkins's read-only role definition: the same tool confinement
 (read, grep, find, ls), no write tools, a host-supplied prompt
 (`src/vector/attack.ts`), and one host-bound submission tool. He is rooted in
@@ -71,7 +71,7 @@ the full editing set; Gru/Silas/Bob carry operational tool sets. Runtime
 adapters enforce the same policy natively.
 
 Tracked child workers (issue #161) are a RELATIONSHIP over minion-role
-sessions, not a sixth role: a top-level minion can commission a child
+sessions, not another role: a top-level minion can commission a child
 through the GC-mediated `request_child_worker` / `list_child_workers` /
 `cancel_child_worker` tools (bound to its own agent id by closure; the
 HTTP surface stays the operator's), and the child's row carries
