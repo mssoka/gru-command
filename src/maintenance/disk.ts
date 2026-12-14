@@ -1693,7 +1693,10 @@ export class DiskService {
         // refuses it (no pause, no card, nothing killed).
         let result: Awaited<ReturnType<WorktreeManager['release']>>;
         try {
-          result = await this.opts.worktrees.release({ worktreeId: lane.id, requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true });
+          result = await this.opts.worktrees.release({
+            worktreeId: lane.id, requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true,
+            ...(this.opts.mode === 'automatic' && sized.kind === 'job' ? { respectDurableSweepAckHold: true } : {}),
+          });
         } catch (error) {
           this.rememberRefusal(lane);
           return skip(`the release refused: ${oneLine(error)}`);

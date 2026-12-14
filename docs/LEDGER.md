@@ -979,11 +979,22 @@ older, broader hold on the same subject still matches — a replacement
 hold should mark its predecessor `superseded` or clear it. The scan is
 exhaustive for the subject (pages past any listing window).
 
+**Primary-lane preservation:** unattended release independently checks for
+any uncleared, no-recheck `hold` covering `sweep-ack` for the actual terminal
+job and its current status basis (or no basis). A later monitoring decision
+does not clear that promise. The release rechecks under the lane lock. Once
+an unattended release has claimed the lane, a new durable sweep-ack hold for
+that job and its current basis (or no basis) is refused with
+`409 unattended_release_in_progress`: it was not recorded and may be retried
+after the release settles. Temporary decisions,
+explicit operator releases, and owner-controlled reclaim retain their prior
+controls.
+
 **Writes** go through `LedgerApi` (`recordDecision`, `clearDecision`,
 each appending a `decision.recorded` / `decision.cleared` event in the
 same transaction as the row) or the board server's bearer-authed routes
 (`POST /api/decisions`, `POST /api/decisions/{id}/clear`,
-`GET /api/decisions?subject=&active=1`). Both Gru (`roles/gru.md`) and
+`GET /api/decisions/{id}`, `GET /api/decisions?subject=&active=1`). Both Gru (`roles/gru.md`) and
 Silas (`resources/silas-skills/ops-dispatch`) record holds through this
 API instead of prose: hold a lane → record the decision with covers +
 basis + recheck, then resolve the alert.
@@ -991,8 +1002,9 @@ basis + recheck, then resolve the alert.
 **Board visibility:** the snapshot carries `activeDecisions` (subject,
 decision, by, recheck — a bounded newest-first window) plus
 `activeDecisionCount`, the untruncated total, so an overflow past the
-window is visible rather than silent; the full set is paged via
-`GET /api/decisions?active=1`. No owner-facing notification is ever
+window is visible rather than silent. The listing returns its newest 50;
+`GET /api/decisions/{id}` reads the exact named record, including a hold
+outside that window, before an operator considers clearing it. No owner-facing notification is ever
 hidden by a decision — decisions suppress re-detection noise, never the
 needs-owner bell.
 

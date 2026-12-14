@@ -236,8 +236,8 @@ class FakeLedger {
   }
 
   /** The fake coverage rows above model only the generic trigger query. */
-  listDecisions(): readonly never[] {
-    return [];
+  findDurableSweepAckDecision(): null {
+    return null;
   }
 
   coveringDecision(opts: { subject: string; signal: string; basis: string }): { id: string } | null {

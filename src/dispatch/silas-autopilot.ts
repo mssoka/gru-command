@@ -249,7 +249,7 @@ export type AutopilotLedger = Pick<
   | 'workRevisionState'
   | 'correctiveVerificationDebt'
   | 'coveringDecision'
-  | 'listDecisions'
+  | 'findDurableSweepAckDecision'
   | 'listWorktrees'
   | 'getNotification'
 >;
@@ -1080,20 +1080,24 @@ export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly rules: Readonly<Record<string, AutopilotRuleCounts>>;
 }
 
-/** Fairly rotate only this family's starting row across scheduled passes.
- * The family cap remains unchanged and no extra provider read is added. */
-export class DeliveredPrRotation {
+/** Rotate a bounded family's starting job across scheduled passes. */
+class JobRowRotation<Row extends { readonly jobId: string }> {
   private nextJob: string | null = null;
 
-  order(rows: readonly DeliveredWithoutPrRow[]): readonly DeliveredWithoutPrRow[] {
+  order(rows: readonly Row[]): readonly Row[] {
     const index = this.nextJob === null ? 0 : Math.max(0, rows.findIndex((row) => row.jobId === this.nextJob));
     return [...rows.slice(index), ...rows.slice(0, index)];
   }
 
-  advance(rows: readonly DeliveredWithoutPrRow[], consumed: number): void {
+  advance(rows: readonly Row[], consumed: number): void {
     if (consumed > 0 && rows.length > 0) this.nextJob = rows[consumed % rows.length]?.jobId ?? null;
   }
 }
+
+/** Fairness does not add provider reads or change the family cap. */
+export class DeliveredPrRotation extends JobRowRotation<DeliveredWithoutPrRow> {}
+/** A permanently held prefix must not starve later unheld release rows. */
+export class SweepAckRotation extends JobRowRotation<ReleaseEligibleRow> {}
 
 export interface SilasAutopilotInput {
   readonly digest: SilasOpsDigest;
@@ -1105,6 +1109,8 @@ export interface SilasAutopilotInput {
   readonly refusedCalls?: RefusedCalls;
   /** The production hook retains this cursor across ordinary observations. */
   readonly deliveredPrRotation?: DeliveredPrRotation;
+  /** The production hook also retains the sweep-ack cursor across passes. */
+  readonly sweepAckRotation?: SweepAckRotation;
   readonly log?: Log;
 }
 
@@ -1397,9 +1403,13 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
       await plan('pr-review-trigger', row.jobId, () => planReviewTrigger(row, input.ledger));
     }
   }
-  for (const row of digest.releaseEligible) {
+  const sweepRotation = input.sweepAckRotation ?? new SweepAckRotation();
+  const sweepRows = sweepRotation.order(digest.releaseEligible);
+  for (const row of sweepRows) {
     await plan('sweep-ack', row.jobId, () => planSweepAck(row, input.ledger));
   }
+  const sweepCounts = counts['sweep-ack']!;
+  sweepRotation.advance(sweepRows, sweepCounts.decisions + sweepCounts.refusals + (plannerFailures['sweep-ack'] ?? 0));
   const rotation = input.deliveredPrRotation ?? new DeliveredPrRotation();
   const deliveredRows = rotation.order(digest.deliveredWithoutPr);
   for (const row of deliveredRows) {

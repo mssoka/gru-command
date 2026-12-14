@@ -41,6 +41,8 @@ import { hostname, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { LogLevel } from '../logger.js';
 import type { EventRecord, LedgerApi, WorktreeBaseSource, WorktreeRecord } from '../ledger/api.js';
+import { isJobTerminal } from '../ledger/states.js';
+import { DurableSweepAckHoldError, durableSweepAckHold } from './release-protection.js';
 import { applyWorktreeManifest, loadWorktreeManifest, MANIFEST_PATH, parseWorktreeManifest, WorktreeSetupError, type WorktreeManifest } from './manifest.js';
 import { LANE_BASE_BRANCH_EVENT } from '../dispatch/worktree-port.js';
 import { reclaimIgnored, reclaimState, reclaimTrackedFiles, removeTree, treeUsage } from './reclaim.js';
@@ -595,6 +597,10 @@ export interface SweepRequest {
    * Uncommitted work no longer refuses it: every release snapshots it
    * (#427). */
   readonly requireReleaseProofs?: boolean;
+  /** An unattended primary-job release rechecks and coordinates the durable
+   * sweep-ack promise under the lane lock. Operator and associated-lane
+   * releases do not opt into this independent guard. */
+  readonly respectDurableSweepAckHold?: boolean;
   /** #427: an OPERATOR release may discard submodule work the removal
    * destroys (a commit that survives nowhere else, modified tracked
    * content), which every other release refuses by name. It carries the
@@ -3059,7 +3065,28 @@ export class WorktreeManager {
    * other way round.
    */
   async release(input: SweepRequest): Promise<SweepResult> {
-    const result = await this.withLaneLock(input.worktreeId, async () => this.releaseLane(input));
+    const result = await this.withLaneLock(input.worktreeId, async () => {
+      if (input.respectDurableSweepAckHold !== true) return this.releaseLane(input);
+      const row = this.opts.ledger.getWorktree(input.worktreeId);
+      if (row === null || row.kind !== 'job' || row.jobId === null) {
+        throw new Error(`worktree "${input.worktreeId}" is not a registered primary job lane — unattended release refused`);
+      }
+      // Claim and recheck without yielding: a hold written while we waited
+      // on the lane lock wins; once claimed, competing durable hold writes
+      // are explicitly refused until all asynchronous release work settles.
+      const end = this.opts.ledger.beginUnattendedSweepAckRelease(row.jobId);
+      try {
+        const job = this.opts.ledger.getJob(row.jobId);
+        if (job === null || !isJobTerminal(job.status)) {
+          throw new Error(`job "${row.jobId}" is ${job?.status ?? 'unknown'} — unattended release requires a terminal job`);
+        }
+        const hold = durableSweepAckHold(this.opts.ledger, row.jobId);
+        if (hold !== null) throw new DurableSweepAckHoldError(hold.id);
+        return await this.releaseLane(input);
+      } finally {
+        end();
+      }
+    });
     // What a pause names leaves here with its command lines' credentials masked (#534).
     return result.status === 'paused' ? { ...result, processes: result.processes.map(maskedProcess) } : result;
   }

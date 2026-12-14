@@ -7,14 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GruCommandConfig } from '../src/config.js';
 import { createSilasAutopilotOps } from '../src/dispatch/silas-autopilot-ops.js';
 import { runSilasAutopilot, type SilasAutopilotOps } from '../src/dispatch/silas-autopilot.js';
+import { createSilasAutopilotHook } from '../src/dispatch/silas-autopilot-pass.js';
 import type { SilasOpsDigest } from '../src/dispatch/silas-driver.js';
 import type { WorktreePort } from '../src/dispatch/worktree-port.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
+import { isJobTerminal, type TerminalJobStatus } from '../src/ledger/states.js';
 import { DISK_EVENTS, DISK_RECLAIM_KIND, DiskFloorGate, DiskService, GIB } from '../src/maintenance/disk.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import type { WorktreeManager } from '../src/worktrees/manager.js';
+import { WorktreeManager, type SweepRequest, type SweepResult } from '../src/worktrees/manager.js';
+import { durableSweepAckHold } from '../src/worktrees/release-protection.js';
 import { createWorktreeServer } from '../src/worktrees/server.js';
 import { nativeSeams } from './helpers/silas-native-seams.js';
 
@@ -33,7 +36,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function fixture(options: { readonly associatedLanes?: boolean; readonly blocker?: 'child' | 'review' | 'verification'; readonly nonTerminal?: boolean } = {}) {
+function fixture(options: { readonly associatedLanes?: boolean; readonly blocker?: 'child' | 'review' | 'verification'; readonly nonTerminal?: boolean; readonly terminalStatus?: TerminalJobStatus } = {}) {
   vi.setSystemTime(new Date(FINISHED));
   const dir = mkdtempSync(join(tmpdir(), 'gru-release-protection-'));
   const db = new LedgerDb(dir);
@@ -52,8 +55,9 @@ function fixture(options: { readonly associatedLanes?: boolean; readonly blocker
       purpose: 'fixture', authority: 'read-only', task: 'fixture', idempotencyKey: 'fixture-child' });
   }
   if (options.nonTerminal !== true) {
-    ledger.setJobStatus(jobId, 'in-review');
-    ledger.setJobStatus(jobId, 'merged');
+    const status = options.terminalStatus ?? 'merged';
+    if (status === 'merged') ledger.setJobStatus(jobId, 'in-review');
+    ledger.setJobStatus(jobId, status);
   }
   ledger.registerWorktree({ id: laneId, kind: 'job', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'lane'), branch: 'gru/synthetic', sha: 'a'.repeat(40) });
   if (options.associatedLanes === true && round !== null) {
@@ -62,12 +66,12 @@ function fixture(options: { readonly associatedLanes?: boolean; readonly blocker
   }
   if (options.blocker === 'verification') ledger.appendCustomEvent({ kind: 'verification.requested', jobId, payload: { run_id: 'synthetic-run' } });
   vi.setSystemTime(new Date(NOW));
-  const effects: { readonly worktreeId: string; readonly requireReleaseProofs?: boolean; readonly diskBudget?: boolean }[] = [];
+  const effects: { readonly worktreeId: string; readonly requireReleaseProofs?: boolean; readonly diskBudget?: boolean; readonly respectDurableSweepAckHold?: boolean }[] = [];
   const manager = {
     getWorktree: (id: string) => ledger.getWorktree(id),
     listWorktrees: (opts: { jobId?: string; status?: string } = {}) => ledger.listWorktrees(opts),
     isSlim: () => false,
-    release: async (input: { worktreeId: string; requireReleaseProofs?: boolean; diskBudget?: boolean }) => {
+    release: async (input: { worktreeId: string; requireReleaseProofs?: boolean; diskBudget?: boolean; respectDurableSweepAckHold?: boolean }) => {
       effects.push(input);
       ledger.setWorktreeStatus(input.worktreeId, 'swept', 'fake release');
       return { status: 'swept' as const, preserved: null, branch: 'none' as const, freshHead: 'a'.repeat(40) };
@@ -114,7 +118,7 @@ function decision(h: Fixture, input: {
 }
 
 function covered(h: Fixture, signal = 'sweep-ack') {
-  return h.ledger.coveringDecision({ subject: `job:${h.jobId}`, signal, basis: 'status:merged' });
+  return h.ledger.coveringDecision({ subject: `job:${h.jobId}`, signal, basis: `status:${h.ledger.getJob(h.jobId)?.status ?? 'unknown'}` });
 }
 
 function receipts(h: Fixture) {
@@ -122,11 +126,12 @@ function receipts(h: Fixture) {
 }
 
 function digest(h: Fixture): SilasOpsDigest {
+  const status = h.ledger.getJob(h.jobId)?.status;
   return {
     computedAt: NOW, trigger: 'fixture', deliveredWithoutPr: [], prWithoutReview: [],
     verdictsAwaitingDirective: [], stalledWorking: [], minionErrors: [], verificationFailures: [],
     verificationWaits: [], providerRecoveryPending: [], conflictingPrs: [],
-    releaseEligible: [{ jobId: h.jobId, repo: 'fixture', status: 'merged', branch: 'gru/synthetic' }],
+    releaseEligible: [{ jobId: h.jobId, repo: 'fixture', status: status !== undefined && isJobTerminal(status) ? status : 'merged', branch: 'gru/synthetic' }],
     revisionContinuations: [], verificationsOwed: [], currentInspections: [],
   };
 }
@@ -144,11 +149,11 @@ async function plan(h: Fixture) {
   return { result, calls, reasons };
 }
 
-async function direct(h: Fixture, body: Record<string, unknown>) {
+async function direct(h: Fixture, body: Record<string, unknown>, manager: WorktreeManager = h.manager as unknown as WorktreeManager) {
   const endpoint = createWorktreeServer({
     config: { auth: { token: TOKEN } } as GruCommandConfig,
     ledger: h.ledger,
-    manager: h.manager as unknown as WorktreeManager,
+    manager,
   });
   const server: Server = createServer((req, res) => {
     if (!endpoint.requestHook(req, res, new URL(req.url ?? '/', 'http://localhost').pathname)) {
@@ -229,9 +234,50 @@ async function attempt(h: Fixture, surface: Surface): Promise<{ allowed: boolean
   return { allowed: step?.['outcome'] === 'done', reason: String(step?.['reason'] ?? '') };
 }
 
+async function assertSuccessful(h: Fixture, surface: Surface) {
+  expect((await attempt(h, surface)).allowed, surface).toBe(true);
+  if (surface === 'planner') {
+    await assertNoRelease(h); // planning chooses a call, it does not perform it
+    return;
+  }
+  expect(h.effects).toHaveLength(1);
+  expect(h.effects[0]).toMatchObject({ worktreeId: h.laneId, requireReleaseProofs: true });
+  expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+  expect(receipts(h)).toHaveLength(surface === 'ops' ? 1 : 0);
+}
+
+function realLockWithFakeRelease(h: Fixture) {
+  const manager = new WorktreeManager({ ledger: h.ledger, root: join(h.dir, 'lanes'), preserveRoot: join(h.dir, 'preserves'), setupTimeoutMs: 1_000 });
+  // Reach the existing lock and replace only its effectful release body. The
+  // public release path and its real lane coordination still run unchanged.
+  const internals = manager as unknown as {
+    withLaneLock<T>(laneId: string, run: () => Promise<T>): Promise<T>;
+    releaseLane(input: SweepRequest): Promise<SweepResult>;
+  };
+  const effect = vi.spyOn(internals, 'releaseLane').mockImplementation(async (input) => {
+    h.effects.push(input);
+    h.ledger.setWorktreeStatus(input.worktreeId, 'swept', 'fake release');
+    return { status: 'swept', preserved: null, branch: 'none', freshHead: 'a'.repeat(40) };
+  });
+  return { manager, internals, effect };
+}
+
+async function assertBlockedEverywhere(h: Fixture, durableId: string) {
+  expect(covered(h)).toBeNull();
+  for (const surface of genericSurfaces) {
+    const result = await attempt(h, surface);
+    expect(result.allowed, surface).toBe(false);
+    expect(result.reason, surface).toContain(durableId);
+  }
+  const response = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
+  expect(response.status).toBe(409);
+  expect(JSON.stringify(response.json)).toContain(durableId);
+  expect(diskSteps(h)).toHaveLength(2);
+  await assertNoRelease(h);
+}
+
 describe('durable sweep-ack release protection (synthetic effects)', () => {
-  it.each([['exact basis', 'status:merged'], ['basisless', null]] as const)(
-    '%s hold survives newer expired monitoring on planner, final ops, direct selectors and automatic housekeeping', async (_label, basis) => {
+  async function incidentForBasis(basis: string | null) {
       const h = fixture();
       const durable = decision(h, { basis });
       decision(h, { recheckAt: PAST });
@@ -250,10 +296,41 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
       await disk(h).check('fixture');
       expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringContaining(durable.id) }]);
       await assertNoRelease(h);
-    },
-  );
+  }
 
-  it.each(['job_id', 'worktree_id'] as const)('direct Silas release refuses the masked hold when selected by %s', async (selector) => {
+  it('exact-basis hold survives newer expired monitoring at unattended release surfaces', () => incidentForBasis('status:merged'));
+  it('basisless hold survives newer expired monitoring at unattended release surfaces', () => incidentForBasis(null));
+
+  async function incidentForTerminalStatus(status: 'done' | 'binned') {
+    const h = fixture({ terminalStatus: status });
+    const durable = decision(h, { basis: `status:${status}` });
+    decision(h, { basis: `status:${status}`, recheckAt: PAST });
+    await assertBlockedEverywhere(h, durable.id);
+  }
+
+  it('a masked exact-basis done hold protects every unattended surface', () => incidentForTerminalStatus('done'));
+  it('a masked exact-basis binned hold protects every unattended surface', () => incidentForTerminalStatus('binned'));
+
+  it('a masked multi-signal hold protects every unattended surface', async () => {
+    const h = fixture();
+    const durable = decision(h, { covers: ['pr-conflict', 'sweep-ack'] });
+    expect(durable.covers).toEqual(['pr-conflict', 'sweep-ack']);
+    decision(h, { recheckAt: PAST });
+    await assertBlockedEverywhere(h, durable.id);
+  });
+
+  async function incidentBehindInterveningRow(row: { readonly decision?: 'dismissed'; readonly basis?: string }) {
+    const h = fixture();
+    const durable = decision(h);
+    decision(h, row);
+    decision(h, { recheckAt: PAST });
+    await assertBlockedEverywhere(h, durable.id);
+  }
+
+  it('finds a durable hold behind an intervening no-recheck non-hold', () => incidentBehindInterveningRow({ decision: 'dismissed' }));
+  it('finds a durable hold behind an intervening wrong-basis hold', () => incidentBehindInterveningRow({ basis: 'status:done' }));
+
+  async function directSelectorRefuses(selector: 'job_id' | 'worktree_id') {
     const h = fixture();
     const durable = decision(h);
     decision(h, { recheckAt: PAST });
@@ -262,7 +339,10 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     expect(response.status).toBe(409);
     expect(JSON.stringify(response.json)).toContain(durable.id);
     await assertNoRelease(h);
-  });
+  }
+
+  it('direct Silas release refuses the masked hold when selected by job_id', () => directSelectorRefuses('job_id'));
+  it('direct Silas release refuses the masked hold when selected by worktree_id', () => directSelectorRefuses('worktree_id'));
 
   it('automatic reclaim under pressure also names the old hold and does not call the release port', async () => {
     const h = fixture();
@@ -271,6 +351,27 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     await disk(h, { pressure: true }).check('fixture');
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringContaining(durable.id) }]);
     await assertNoRelease(h);
+  });
+
+  it('finds an old durable hold without materializing and sorting decision-list pages', () => {
+    const h = fixture();
+    const durable = decision(h);
+    const insert = h.db.handle.prepare(`INSERT INTO decisions
+      (id, subject, decision, covers, basis_fingerprint, reason, by, created_at, recheck_at)
+      VALUES (?, ?, 'hold', '["sweep-ack"]', 'status:merged', 'synthetic monitor', 'owner', ?, ?)`);
+    h.db.handle.exec('BEGIN');
+    try {
+      for (let i = 0; i < 5_000; i += 1) insert.run(`monitor-${String(i)}`, `job:${h.jobId}`, NOW, PAST);
+      h.db.handle.exec('COMMIT');
+    } catch (error) {
+      h.db.handle.exec('ROLLBACK');
+      throw error;
+    }
+    const pagedListing = vi.spyOn(h.ledger, 'listDecisions');
+    expect(durableSweepAckHold(h.ledger, h.jobId)?.id).toBe(durable.id);
+    h.ledger.clearDecision({ id: durable.id, by: 'owner', reason: 'synthetic clearance' });
+    expect(durableSweepAckHold(h.ledger, h.jobId)).toBeNull();
+    expect(pagedListing).not.toHaveBeenCalled();
   });
 
   it('finds the named durable hold past 1,000 newer active decisions', async () => {
@@ -326,22 +427,107 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringContaining(durable.id) }]);
     await assertNoRelease(h);
   });
+
+  it('a hold accepted while an unattended release waits on the real lane lock prevents the fake effect', async () => {
+    const h = fixture();
+    const { manager, internals, effect } = realLockWithFakeRelease(h);
+    let locked!: () => void;
+    let unlock!: () => void;
+    const held = new Promise<void>((resolve) => { locked = resolve; });
+    const wait = new Promise<void>((resolve) => { unlock = resolve; });
+    const occupying = internals.withLaneLock(h.laneId, async () => { locked(); await wait; });
+    await held;
+    let called!: () => void;
+    const calledRelease = new Promise<void>((resolve) => { called = resolve; });
+    const release = manager.release.bind(manager);
+    vi.spyOn(manager, 'release').mockImplementation((input) => { called(); return release(input); });
+    const pending = direct(h, { worktree_id: h.laneId, by: 'silas', rule_id: 'sweep-ack' }, manager);
+    await calledRelease;
+    const durable = decision(h);
+    decision(h, { recheckAt: PAST });
+    unlock();
+    const response = await pending;
+    await occupying;
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(response.json)).toContain(durable.id);
+    expect(effect).not.toHaveBeenCalled();
+    await assertNoRelease(h);
+  });
+
+  it('a bounded sweep-ack pass eventually reaches an unheld row behind twenty persistent holds', async () => {
+    const h = fixture();
+    const held = Array.from({ length: 20 }, (_, index) => `held-${String(index).padStart(2, '0')}`);
+    const unheld = 'unheld-later-row';
+    for (const jobId of [...held, unheld]) {
+      h.ledger.addJob({ id: jobId, repo: 'fixture', title: 'Synthetic queued release' });
+      h.ledger.setJobStatus(jobId, 'working');
+      h.ledger.setJobStatus(jobId, 'done');
+      if (jobId !== unheld) {
+        decision(h, { subject: `job:${jobId}`, basis: 'status:done' });
+        decision(h, { subject: `job:${jobId}`, basis: 'status:done', recheckAt: PAST });
+      }
+    }
+    const releases: string[] = [];
+    const rows = [...held, unheld].map((jobId) => ({ jobId, repo: 'fixture', status: 'done' as const, branch: `gru/${jobId}` }));
+    const hook = createSilasAutopilotHook({
+      ledger: h.ledger,
+      config: { enabled: true, defaultMode: 'off', rules: { 'sweep-ack': 'enforce' } },
+      ops: { ...h.ops, releaseLane: async ({ jobId }) => { releases.push(jobId); } },
+      digest: async () => ({ ...digest(h), releaseEligible: rows.filter((row) => !releases.includes(row.jobId)) }),
+      now: () => Date.parse(NOW),
+    });
+    await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(releases).toEqual([]);
+    await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(releases).toEqual([unheld]);
+    expect(h.effects).toEqual([]);
+    expect(held.every((jobId) => h.ledger.listJobEventsByKinds(jobId, ['silas.lane-released']).length === 0)).toBe(true);
+  });
+
+  it('an in-flight unattended release explicitly refuses new matching durable holds until it settles', async () => {
+    const h = fixture();
+    const { manager, effect } = realLockWithFakeRelease(h);
+    let entered!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    effect.mockImplementation(async () => { entered(); await wait; throw new Error('synthetic release refusal'); });
+    const pending = direct(h, { worktree_id: h.laneId, by: 'silas', rule_id: 'sweep-ack' }, manager);
+    await started;
+    try {
+      expect(() => decision(h)).toThrow(/release.*in progress.*not recorded/iu);
+      expect(h.ledger.listDecisions({ subject: `job:${h.jobId}` })).toEqual([]);
+      expect(decision(h, { decision: 'dismissed' }).decision).toBe('dismissed');
+      expect(decision(h, { recheckAt: FUTURE }).recheckAt).toBe(FUTURE);
+      expect(decision(h, { basis: 'status:done' }).basisFingerprint).toBe('status:done');
+      expect(decision(h, { covers: ['pr-conflict'] }).covers).toEqual(['pr-conflict']);
+      expect(decision(h, { subject: 'job:other-synthetic-job' }).subject).toBe('job:other-synthetic-job');
+    } finally {
+      finish();
+      expect((await pending).status).toBe(400);
+    }
+    const after = decision(h);
+    expect(after.decision).toBe('hold');
+    await assertNoRelease(h);
+  });
 });
 
 describe('ordinary coverage and authorized-path controls', () => {
-  it.each(genericSurfaces)('%s proceeds after the durable hold is explicitly cleared', async (surface) => {
+  async function clearedHoldProceeds(surface: Surface) {
     const h = fixture();
     const durable = decision(h);
     decision(h, { recheckAt: PAST });
     expect(covered(h)).toBeNull();
     h.ledger.clearDecision({ id: durable.id, by: 'owner', reason: 'synthetic explicit clearance' });
-    expect((await attempt(h, surface)).allowed).toBe(true);
-    expect(h.effects).toHaveLength(surface === 'planner' ? 0 : 1);
-    if (surface !== 'planner') expect(h.effects[0]?.requireReleaseProofs).toBe(true);
-    expect(receipts(h)).toHaveLength(surface === 'ops' ? 1 : 0);
-  });
+    await assertSuccessful(h, surface);
+  }
 
-  it.each(genericSurfaces)('%s names the durable hold through a fresh monitoring recheck and after it expires', async (surface) => {
+  it('planner proceeds after the durable hold is explicitly cleared', () => clearedHoldProceeds('planner'));
+  it('ops proceeds after the durable hold is explicitly cleared', () => clearedHoldProceeds('ops'));
+  it('housekeeping proceeds after the durable hold is explicitly cleared', () => clearedHoldProceeds('housekeeping'));
+  it('reclaim proceeds after the durable hold is explicitly cleared', () => clearedHoldProceeds('reclaim'));
+
+  async function durableThroughRecheck(surface: Surface) {
     const h = fixture();
     const durable = decision(h);
     const monitor = decision(h, { recheckAt: FUTURE });
@@ -355,9 +541,14 @@ describe('ordinary coverage and authorized-path controls', () => {
     expect(after.allowed).toBe(false);
     expect(after.reason).toContain(durable.id);
     await assertNoRelease(h);
-  });
+  }
 
-  it.each(genericSurfaces)('%s preserves a temporary hold until its recheck, then releases', async (surface) => {
+  it('planner names the durable hold before and after a fresh recheck expires', () => durableThroughRecheck('planner'));
+  it('ops names the durable hold before and after a fresh recheck expires', () => durableThroughRecheck('ops'));
+  it('housekeeping names the durable hold before and after a fresh recheck expires', () => durableThroughRecheck('housekeeping'));
+  it('reclaim names the durable hold before and after a fresh recheck expires', () => durableThroughRecheck('reclaim'));
+
+  async function temporaryHoldRechecks(surface: Surface) {
     const h = fixture();
     const temporary = decision(h, { recheckAt: FUTURE });
     expect(covered(h)?.id).toBe(temporary.id);
@@ -367,11 +558,15 @@ describe('ordinary coverage and authorized-path controls', () => {
     await assertNoRelease(h);
     vi.setSystemTime(new Date(FUTURE));
     expect(covered(h)).toBeNull();
-    expect((await attempt(h, surface)).allowed).toBe(true);
-    expect(h.effects).toHaveLength(surface === 'planner' ? 0 : 1);
-  });
+    await assertSuccessful(h, surface);
+  }
 
-  it.each(genericSurfaces)('%s still treats a newest no-recheck non-hold as ordinary coverage but not as an independent durable block', async (surface) => {
+  it('planner preserves a temporary hold until its recheck, then releases', () => temporaryHoldRechecks('planner'));
+  it('ops preserves a temporary hold until its recheck, then releases', () => temporaryHoldRechecks('ops'));
+  it('housekeeping preserves a temporary hold until its recheck, then releases', () => temporaryHoldRechecks('housekeeping'));
+  it('reclaim preserves a temporary hold until its recheck, then releases', () => temporaryHoldRechecks('reclaim'));
+
+  async function ordinaryNonHoldCoverage(surface: Surface) {
     const h = fixture();
     const nonHold = decision(h, { decision: 'dismissed' });
     expect(covered(h)?.id).toBe(nonHold.id);
@@ -381,10 +576,15 @@ describe('ordinary coverage and authorized-path controls', () => {
     await assertNoRelease(h);
     decision(h, { recheckAt: PAST });
     expect(covered(h)).toBeNull();
-    expect((await attempt(h, surface)).allowed).toBe(true);
-  });
+    await assertSuccessful(h, surface);
+  }
 
-  it.each(genericSurfaces)('%s preserves the before/after recheck rule for a temporary non-hold', async (surface) => {
+  it('planner retains ordinary coverage for a newest no-recheck non-hold', () => ordinaryNonHoldCoverage('planner'));
+  it('ops retains ordinary coverage for a newest no-recheck non-hold', () => ordinaryNonHoldCoverage('ops'));
+  it('housekeeping retains ordinary coverage for a newest no-recheck non-hold', () => ordinaryNonHoldCoverage('housekeeping'));
+  it('reclaim retains ordinary coverage for a newest no-recheck non-hold', () => ordinaryNonHoldCoverage('reclaim'));
+
+  async function temporaryNonHoldRechecks(surface: Surface) {
     const h = fixture();
     const nonHold = decision(h, { decision: 'covered', recheckAt: FUTURE });
     expect(covered(h)?.id).toBe(nonHold.id);
@@ -392,22 +592,27 @@ describe('ordinary coverage and authorized-path controls', () => {
     await assertNoRelease(h);
     vi.setSystemTime(new Date(FUTURE));
     expect(covered(h)).toBeNull();
-    expect((await attempt(h, surface)).allowed).toBe(true);
-  });
+    await assertSuccessful(h, surface);
+  }
 
-  it.each([
-    ['different job', { subject: 'job:other-synthetic-job' }],
-    ['different terminal basis', { basis: 'status:done' }],
-    ['no sweep-ack signal', { covers: ['pr-conflict'] }],
-  ] as const)('a no-recheck hold for a %s is not permanent release protection', async (_label, hold) => {
+  it('planner preserves temporary non-hold before and after recheck', () => temporaryNonHoldRechecks('planner'));
+  it('ops preserves temporary non-hold before and after recheck', () => temporaryNonHoldRechecks('ops'));
+  it('housekeeping preserves temporary non-hold before and after recheck', () => temporaryNonHoldRechecks('housekeeping'));
+  it('reclaim preserves temporary non-hold before and after recheck', () => temporaryNonHoldRechecks('reclaim'));
+
+  async function nonmatchingHoldAllows(hold: { subject?: string; basis?: string; covers?: readonly string[] }) {
     for (const surface of genericSurfaces) {
       const h = fixture();
       decision(h, hold);
       decision(h, { recheckAt: PAST });
       expect(covered(h)).toBeNull();
-      expect((await attempt(h, surface)).allowed, surface).toBe(true);
+      await assertSuccessful(h, surface);
     }
-  });
+  }
+
+  it('a no-recheck hold for a different job is not permanent protection', () => nonmatchingHoldAllows({ subject: 'job:other-synthetic-job' }));
+  it('a no-recheck hold for a different terminal basis is not permanent protection', () => nonmatchingHoldAllows({ basis: 'status:done' }));
+  it('a no-recheck hold without sweep-ack is not permanent protection', () => nonmatchingHoldAllows({ covers: ['pr-conflict'] }));
 
   it('direct Silas release still accepts a covered temporary decision; the operator route ignores the new independent guard', async () => {
     const temporary = fixture();
@@ -428,7 +633,42 @@ describe('ordinary coverage and authorized-path controls', () => {
     expect(receipts(operator)).toEqual([]);
   });
 
-  it.each(['before proposal', 'after proposal'] as const)('proposed and accepted reclaim remain under existing owner controls: durable hold %s', async (when) => {
+  it('only unattended primary-lane releases request the manager preservation gate', async () => {
+    const ops = fixture();
+    await ops.ops.releaseLane({ jobId: ops.jobId, ruleId: 'sweep-ack' });
+    expect(ops.effects[0]).toMatchObject({ worktreeId: ops.laneId, respectDurableSweepAckHold: true });
+
+    const automatic = fixture();
+    await disk(automatic).check('fixture');
+    expect(automatic.effects[0]).toMatchObject({ worktreeId: automatic.laneId, respectDurableSweepAckHold: true });
+
+    const silas = fixture();
+    expect((await direct(silas, { job_id: silas.jobId, by: 'silas', rule_id: 'sweep-ack' })).status).toBe(200);
+    expect(silas.effects[0]).toMatchObject({ worktreeId: silas.laneId, respectDurableSweepAckHold: true });
+
+    const operator = fixture();
+    expect((await direct(operator, { worktree_id: operator.laneId })).status).toBe(200);
+    expect(operator.effects[0]?.respectDurableSweepAckHold).not.toBe(true);
+
+    const linked = fixture({ associatedLanes: true });
+    await disk(linked).check('fixture');
+    expect(linked.effects.find((row) => row.worktreeId === linked.laneId)?.respectDurableSweepAckHold).toBe(true);
+    expect(linked.effects.filter((row) => row.worktreeId !== linked.laneId)).toHaveLength(2);
+    expect(linked.effects.filter((row) => row.worktreeId !== linked.laneId).every((row) => row.respectDurableSweepAckHold !== true)).toBe(true);
+  });
+
+  it('direct Silas release accepts an expired temporary decision without an indefinite hold', async () => {
+    const h = fixture();
+    decision(h, { recheckAt: PAST });
+    expect(covered(h)).toBeNull();
+    const result = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(result.status).toBe(200);
+    expect(h.effects).toEqual([expect.objectContaining({ worktreeId: h.laneId })]);
+    expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+    expect(receipts(h)).toHaveLength(1);
+  });
+
+  async function proposedReclaimPreservesControls(when: 'before proposal' | 'after proposal') {
     const h = fixture();
     if (when === 'before proposal') {
       decision(h);
@@ -450,9 +690,13 @@ describe('ordinary coverage and authorized-path controls', () => {
     h.notifications.decide(cards[0]!.id, 'accept', 'owner');
     await service.check('fixture-answer');
     expect(h.effects).toHaveLength(1);
+    expect(h.effects[0]?.respectDurableSweepAckHold).not.toBe(true);
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'done' }]);
     expect(receipts(h)).toEqual([]);
-  });
+  }
+
+  it('proposed and accepted reclaim keep their controls when the hold predates the proposal', () => proposedReclaimPreservesControls('before proposal'));
+  it('proposed and accepted reclaim keep their controls when the hold follows the proposal', () => proposedReclaimPreservesControls('after proposal'));
 
   it('an accepted card still re-proves its existing generic guard', async () => {
     const h = fixture();
@@ -504,7 +748,7 @@ describe('ordinary coverage and authorized-path controls', () => {
     await assertNoRelease(h);
   });
 
-  it.each(['child', 'review', 'verification'] as const)('existing %s fence still prevents automatic disk release', async (blocker) => {
+  async function existingFenceBlocks(blocker: 'child' | 'review' | 'verification') {
     const h = fixture({ blocker });
     await disk(h).check('fixture');
     expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'skipped', reason: expect.stringMatching(new RegExp(blocker, 'u')) }]);
@@ -515,7 +759,11 @@ describe('ordinary coverage and authorized-path controls', () => {
       expect(response.json['error']).toBe('active_child_workers');
     }
     await assertNoRelease(h);
-  });
+  }
+
+  it('existing child fence still prevents automatic disk release', () => existingFenceBlocks('child'));
+  it('existing review fence still prevents automatic disk release', () => existingFenceBlocks('review'));
+  it('existing verification fence still prevents automatic disk release', () => existingFenceBlocks('verification'));
 
   it('the unrelated generic newest-decision and recheck rule is unchanged', () => {
     const h = fixture();

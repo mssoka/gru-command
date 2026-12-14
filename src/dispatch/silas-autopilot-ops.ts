@@ -820,6 +820,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       // work is snapshotted by every release (#427), never refused; the
       // autopilot never discards submodule work.
       requireReleaseProofs: true,
+      respectDurableSweepAckHold: true,
     });
     if (result.status !== 'swept') {
       // A paused release is a refusal, never an override: the pause-and-ask
