@@ -75,6 +75,7 @@ import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createPlanServer } from './plans/server.js';
 import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
@@ -2106,6 +2107,13 @@ async function main(): Promise<number> {
     config,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // Plan room (#693, docs/PLAN-ROOM.md): plans, the Blueprint and the
+  // planner's question deck, for the Plan room page and the planner.
+  const planServer = createPlanServer({
+    config,
+    ledger,
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.
@@ -2236,6 +2244,7 @@ async function main(): Promise<number> {
         rollServer.requestHook(req, res, path) ||
         attachmentsServer.requestHook(req, res, path) ||
         mediaServer.requestHook(req, res, path) ||
+        planServer.requestHook(req, res, path) ||
         worktreeServer.requestHook(req, res, path) ||
         dispatchServer.requestHook(req, res, path) ||
         verifyServer.requestHook(req, res, path) ||
