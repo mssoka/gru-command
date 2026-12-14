@@ -16,7 +16,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { isJobTerminal, type TerminalJobStatus } from '../src/ledger/states.js';
 import { DISK_EVENTS, DISK_RECLAIM_KIND, DiskFloorGate, DiskService, GIB } from '../src/maintenance/disk.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { WorktreeManager, type SweepRequest, type SweepResult } from '../src/worktrees/manager.js';
+import type { WorktreeManager } from '../src/worktrees/manager.js';
 import { durableSweepAckHold } from '../src/worktrees/release-protection.js';
 import { createWorktreeServer } from '../src/worktrees/server.js';
 import { nativeSeams } from './helpers/silas-native-seams.js';
@@ -246,22 +246,6 @@ async function assertSuccessful(h: Fixture, surface: Surface) {
   expect(receipts(h)).toHaveLength(surface === 'ops' ? 1 : 0);
 }
 
-function realLockWithFakeRelease(h: Fixture) {
-  const manager = new WorktreeManager({ ledger: h.ledger, root: join(h.dir, 'lanes'), preserveRoot: join(h.dir, 'preserves'), setupTimeoutMs: 1_000 });
-  // Reach the existing lock and replace only its effectful release body. The
-  // public release path and its real lane coordination still run unchanged.
-  const internals = manager as unknown as {
-    withLaneLock<T>(laneId: string, run: () => Promise<T>): Promise<T>;
-    releaseLane(input: SweepRequest): Promise<SweepResult>;
-  };
-  const effect = vi.spyOn(internals, 'releaseLane').mockImplementation(async (input) => {
-    h.effects.push(input);
-    h.ledger.setWorktreeStatus(input.worktreeId, 'swept', 'fake release');
-    return { status: 'swept', preserved: null, branch: 'none', freshHead: 'a'.repeat(40) };
-  });
-  return { manager, internals, effect };
-}
-
 async function assertBlockedEverywhere(h: Fixture, durableId: string) {
   expect(covered(h)).toBeNull();
   for (const surface of genericSurfaces) {
@@ -428,32 +412,6 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     await assertNoRelease(h);
   });
 
-  it('a hold accepted while an unattended release waits on the real lane lock prevents the fake effect', async () => {
-    const h = fixture();
-    const { manager, internals, effect } = realLockWithFakeRelease(h);
-    let locked!: () => void;
-    let unlock!: () => void;
-    const held = new Promise<void>((resolve) => { locked = resolve; });
-    const wait = new Promise<void>((resolve) => { unlock = resolve; });
-    const occupying = internals.withLaneLock(h.laneId, async () => { locked(); await wait; });
-    await held;
-    let called!: () => void;
-    const calledRelease = new Promise<void>((resolve) => { called = resolve; });
-    const release = manager.release.bind(manager);
-    vi.spyOn(manager, 'release').mockImplementation((input) => { called(); return release(input); });
-    const pending = direct(h, { worktree_id: h.laneId, by: 'silas', rule_id: 'sweep-ack' }, manager);
-    await calledRelease;
-    const durable = decision(h);
-    decision(h, { recheckAt: PAST });
-    unlock();
-    const response = await pending;
-    await occupying;
-    expect(response.status).toBe(409);
-    expect(JSON.stringify(response.json)).toContain(durable.id);
-    expect(effect).not.toHaveBeenCalled();
-    await assertNoRelease(h);
-  });
-
   it('a bounded sweep-ack pass eventually reaches an unheld row behind twenty persistent holds', async () => {
     const h = fixture();
     const held = Array.from({ length: 20 }, (_, index) => `held-${String(index).padStart(2, '0')}`);
@@ -462,53 +420,31 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
       h.ledger.addJob({ id: jobId, repo: 'fixture', title: 'Synthetic queued release' });
       h.ledger.setJobStatus(jobId, 'working');
       h.ledger.setJobStatus(jobId, 'done');
+      h.ledger.registerWorktree({ id: `lane-${jobId}`, kind: 'job', jobId, repoPath: join(h.dir, 'repo'), repoName: 'fixture',
+        path: join(h.dir, `lane-${jobId}`), branch: `gru/${jobId}`, sha: 'a'.repeat(40) });
       if (jobId !== unheld) {
         decision(h, { subject: `job:${jobId}`, basis: 'status:done' });
         decision(h, { subject: `job:${jobId}`, basis: 'status:done', recheckAt: PAST });
       }
     }
-    const releases: string[] = [];
     const rows = [...held, unheld].map((jobId) => ({ jobId, repo: 'fixture', status: 'done' as const, branch: `gru/${jobId}` }));
     const hook = createSilasAutopilotHook({
       ledger: h.ledger,
       config: { enabled: true, defaultMode: 'off', rules: { 'sweep-ack': 'enforce' } },
-      ops: { ...h.ops, releaseLane: async ({ jobId }) => { releases.push(jobId); } },
-      digest: async () => ({ ...digest(h), releaseEligible: rows.filter((row) => !releases.includes(row.jobId)) }),
+      ops: h.ops,
+      digest: async () => ({ ...digest(h), releaseEligible: rows.filter((row) => h.ledger.getWorktree(`lane-${row.jobId}`)?.status === 'active') }),
       now: () => Date.parse(NOW),
     });
-    await hook({ trigger: 'sweep', wakeInFlight: false });
-    expect(releases).toEqual([]);
-    await hook({ trigger: 'sweep', wakeInFlight: false });
-    expect(releases).toEqual([unheld]);
+    const first = await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(first).toMatchObject({ ok: true, autopilot: { refusals: 20, enforced: 0 } });
     expect(h.effects).toEqual([]);
+    const second = await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(second).toMatchObject({ ok: true, autopilot: { enforced: 1, failures: 0 } });
+    expect(h.effects).toEqual([expect.objectContaining({ worktreeId: `lane-${unheld}` })]);
+    expect(h.ledger.getWorktree(`lane-${unheld}`)?.status).toBe('swept');
+    expect(h.ledger.listJobEventsByKinds(unheld, ['silas.lane-released'])).toHaveLength(1);
+    expect(held.every((jobId) => h.ledger.getWorktree(`lane-${jobId}`)?.status === 'active')).toBe(true);
     expect(held.every((jobId) => h.ledger.listJobEventsByKinds(jobId, ['silas.lane-released']).length === 0)).toBe(true);
-  });
-
-  it('an in-flight unattended release explicitly refuses new matching durable holds until it settles', async () => {
-    const h = fixture();
-    const { manager, effect } = realLockWithFakeRelease(h);
-    let entered!: () => void;
-    let finish!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const wait = new Promise<void>((resolve) => { finish = resolve; });
-    effect.mockImplementation(async () => { entered(); await wait; throw new Error('synthetic release refusal'); });
-    const pending = direct(h, { worktree_id: h.laneId, by: 'silas', rule_id: 'sweep-ack' }, manager);
-    await started;
-    try {
-      expect(() => decision(h)).toThrow(/release.*in progress.*not recorded/iu);
-      expect(h.ledger.listDecisions({ subject: `job:${h.jobId}` })).toEqual([]);
-      expect(decision(h, { decision: 'dismissed' }).decision).toBe('dismissed');
-      expect(decision(h, { recheckAt: FUTURE }).recheckAt).toBe(FUTURE);
-      expect(decision(h, { basis: 'status:done' }).basisFingerprint).toBe('status:done');
-      expect(decision(h, { covers: ['pr-conflict'] }).covers).toEqual(['pr-conflict']);
-      expect(decision(h, { subject: 'job:other-synthetic-job' }).subject).toBe('job:other-synthetic-job');
-    } finally {
-      finish();
-      expect((await pending).status).toBe(400);
-    }
-    const after = decision(h);
-    expect(after.decision).toBe('hold');
-    await assertNoRelease(h);
   });
 });
 

@@ -597,8 +597,8 @@ export interface SweepRequest {
    * Uncommitted work no longer refuses it: every release snapshots it
    * (#427). */
   readonly requireReleaseProofs?: boolean;
-  /** An unattended primary-job release rechecks and coordinates the durable
-   * sweep-ack promise under the lane lock. Operator and associated-lane
+  /** An unattended primary-job release rechecks the durable sweep-ack
+   * promise at the coordinated removal boundary. Operator and associated-lane
    * releases do not opt into this independent guard. */
   readonly respectDurableSweepAckHold?: boolean;
   /** #427: an OPERATOR release may discard submodule work the removal
@@ -665,6 +665,8 @@ interface SweepAttempt {
   /** A disk budget release ({@link SweepRequest.diskBudget}), with what its
    * proof found; null for every other release. */
   readonly budget: BudgetProof | null;
+  /** Recheck the durable primary-lane hold immediately before removal. */
+  readonly respectDurableSweepAckHold: boolean;
 }
 
 /** What a disk budget release's proof found (#427): the head it resolved,
@@ -3065,30 +3067,26 @@ export class WorktreeManager {
    * other way round.
    */
   async release(input: SweepRequest): Promise<SweepResult> {
-    const result = await this.withLaneLock(input.worktreeId, async () => {
-      if (input.respectDurableSweepAckHold !== true) return this.releaseLane(input);
-      const row = this.opts.ledger.getWorktree(input.worktreeId);
-      if (row === null || row.kind !== 'job' || row.jobId === null) {
-        throw new Error(`worktree "${input.worktreeId}" is not a registered primary job lane — unattended release refused`);
-      }
-      // Claim and recheck without yielding: a hold written while we waited
-      // on the lane lock wins; once claimed, competing durable hold writes
-      // are explicitly refused until all asynchronous release work settles.
-      const end = this.opts.ledger.beginUnattendedSweepAckRelease(row.jobId);
-      try {
-        const job = this.opts.ledger.getJob(row.jobId);
-        if (job === null || !isJobTerminal(job.status)) {
-          throw new Error(`job "${row.jobId}" is ${job?.status ?? 'unknown'} — unattended release requires a terminal job`);
-        }
-        const hold = durableSweepAckHold(this.opts.ledger, row.jobId);
-        if (hold !== null) throw new DurableSweepAckHoldError(hold.id);
-        return await this.releaseLane(input);
-      } finally {
-        end();
-      }
-    });
+    const result = await this.withLaneLock(input.worktreeId, () => this.releaseLane(input));
     // What a pause names leaves here with its command lines' credentials masked (#534).
     return result.status === 'paused' ? { ...result, processes: result.processes.map(maskedProcess) } : result;
+  }
+
+  /** Called under both release locks, immediately before starting removal.
+   * Resolve the registered lane and its job again: a caller's status is not
+   * authority for this independent preservation promise. */
+  private assertUnattendedReleaseAllowed(row: WorktreeRecord, respectHold: boolean | undefined): void {
+    if (respectHold !== true) return;
+    const lane = this.opts.ledger.getWorktree(row.id);
+    if (lane === null || lane.kind !== 'job' || lane.jobId === null || lane.jobId !== row.jobId || lane.createdAt !== row.createdAt) {
+      throw new Error(`worktree "${row.id}" is not the registered primary job lane — unattended release refused`);
+    }
+    const job = this.opts.ledger.getJob(lane.jobId);
+    if (job === null || !isJobTerminal(job.status)) {
+      throw new Error(`job "${lane.jobId}" is ${job?.status ?? 'unknown'} — unattended release requires a terminal job`);
+    }
+    const hold = durableSweepAckHold(this.opts.ledger, lane.jobId);
+    if (hold !== null) throw new DurableSweepAckHoldError(hold.id);
   }
 
   /**
@@ -3251,6 +3249,8 @@ export class WorktreeManager {
         const aborted = this.abortedBeforeRemains(row);
         const remains = aborted === null ? await this.preserveRemains(row) : null;
         try {
+          // No yield between this check and the synchronous removal start.
+          this.assertUnattendedReleaseAllowed(row, input.respectDurableSweepAckHold);
           this.removeLaneRemains(row);
         } catch (error) {
           // The copy is on the record: a retry reuses it, never copying again.
@@ -3325,6 +3325,7 @@ export class WorktreeManager {
         aborted: this.abortedRelease(row),
         preserveReused: false,
         budget,
+        respectDurableSweepAckHold: input.respectDurableSweepAckHold === true,
       };
       // (1) Preserve untracked deliverables FIRST — before any process
       // decision, before any removal. Deliverables are never hostages.
@@ -4653,12 +4654,18 @@ export class WorktreeManager {
     let snapshot: SweepSnapshot | null = null;
     try {
       snapshot = built === null ? null : this.reusableSnapshot(row, built, attempt.aborted) ?? this.saveSnapshot(row, built);
+      // This check runs after both locks and all awaited preparation. There is
+      // no yield between it and starting either removal: a hold committed by
+      // the service while preparation waited wins, including for disk-budget
+      // removal. Once removal has started, its existing reconciliation owns
+      // the outcome even if a hold is recorded while the child runs.
+      this.assertUnattendedReleaseAllowed(row, attempt.respectDurableSweepAckHold);
       try {
         // The removal's cost grows with the tree, and the disk budget
         // releases the largest lanes first: its removal runs off the event
         // loop (#427 PR 3), after the same records and ref.
-        if (attempt.budget === null) runGit(row.repoPath, ['worktree', 'remove', '--force', row.path]);
-        else await runGitAsync(row.repoPath, ['worktree', 'remove', '--force', row.path]);
+        if (attempt.budget === null) this.removeWorktree(row);
+        else await this.removeWorktreeOffLoop(row);
       } catch (removal) {
         // Git deletes the lane's git folder even when it could not delete all
         // of its tree (#427): no git command runs in what is left, so GC
@@ -4750,6 +4757,16 @@ export class WorktreeManager {
       }
     }
     return { status: 'swept', preserved, branch: branchOutcome, freshHead, snapshot };
+  }
+
+  /** These methods start removal synchronously; the off-loop variant returns
+   * only after the child has been spawned, before awaiting its completion. */
+  private removeWorktree(row: WorktreeRecord): void {
+    runGit(row.repoPath, ['worktree', 'remove', '--force', row.path]);
+  }
+
+  private removeWorktreeOffLoop(row: WorktreeRecord): Promise<string> {
+    return runGitAsync(row.repoPath, ['worktree', 'remove', '--force', row.path]);
   }
 
   /** Refuse while git is mid-operation in the lane (#427): a merge, rebase,

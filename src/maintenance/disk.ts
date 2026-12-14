@@ -911,7 +911,7 @@ export interface DiskServiceOptions {
   readonly ledger: Pick<LedgerApi,
     'getJob' | 'getRound' | 'getWorktree' | 'listJobEventsByKinds' | 'openProviderWaitForJob' | 'appendCustomEvent' | 'listOpenNotificationsByKinds' |
     'resolveNotificationById' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'latestEventByPayloadField' | 'listEventsAfter' |
-    'listChildWorkers' | 'coveringDecision' | 'listDecisions' | 'listRounds' | 'hasUnsettledVerificationRun'> & Parameters<typeof laneIsBusy>[0];
+    'listChildWorkers' | 'coveringDecision' | 'findDurableSweepAckDecision' | 'listRounds' | 'hasUnsettledVerificationRun'> & Parameters<typeof laneIsBusy>[0];
   readonly bus: EventBus;
   readonly notifications: Pick<NotificationCenter, 'post'>;
   readonly worktrees: Pick<WorktreeManager, 'listWorktrees' | 'isSlim' | 'release' | 'slim' | 'slimRecordRefusal'>;

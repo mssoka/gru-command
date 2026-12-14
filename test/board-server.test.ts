@@ -30,7 +30,6 @@ import { binningCloseoutRoute, CanceledRequestCloseout } from '../src/dispatch/c
 import { surfaceDirectiveRecovery } from '../src/dispatch/directive-progress.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
-import { durableSweepAckHold } from '../src/worktrees/release-protection.js';
 
 /** The typed owner escalation both HTTP and legacy-adoption cases post (#570). */
 function ownerMergeDecision() {
@@ -2044,57 +2043,6 @@ describe('board server — report-handback decision signals (issue #314)', () =>
 });
 
 describe('board server — decision memory (issue #218)', () => {
-  it('inspects and clears an older named hold beyond the bounded listing', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2030-01-01T00:00:00.000Z') });
-    const harness = await boot('board-test-token');
-    try {
-      const { api, port } = harness;
-      api.addJob({ id: 'synthetic-held', repo: 'fixture', title: 'Synthetic' });
-      api.setJobStatus('synthetic-held', 'working');
-      api.setJobStatus('synthetic-held', 'done');
-      const hold = api.recordDecision({ subject: 'job:synthetic-held', decision: 'hold', covers: ['sweep-ack'],
-        basisFingerprint: 'status:done', reason: 'Keep synthetic work', by: 'owner' });
-      for (let i = 0; i < 51; i += 1) {
-        api.recordDecision({ subject: 'job:synthetic-held', decision: 'hold', covers: ['sweep-ack'],
-          basisFingerprint: 'status:done', reason: 'synthetic monitoring', by: 'gru', recheckAt: '2029-12-31T23:59:00.000Z' });
-      }
-      const listing = await getJson(port, '/api/decisions?subject=job%3Asynthetic-held&active=1', 'board-test-token');
-      expect((listing.body as { decisions: DecisionRecord[] }).decisions.some((row) => row.id === hold.id)).toBe(false);
-      expect(durableSweepAckHold(api, 'synthetic-held')?.id).toBe(hold.id);
-      const path = `/api/decisions/${hold.id}`;
-      expect((await getJson(port, path, null)).status).toBe(401);
-      expect((await getJson(port, '/api/decisions/not-found', 'board-test-token')).status).toBe(404);
-      const found = await getJson(port, path, 'board-test-token');
-      expect(found.status).toBe(200);
-      expect(found.body).toMatchObject({ id: hold.id, by: 'owner', reason: 'Keep synthetic work', clearedAt: null });
-      expect((await postJson(port, `${path}/clear`, 'board-test-token', { by: 'owner', reason: 'Synthetic clearance' })).status).toBe(200);
-      expect(durableSweepAckHold(api, 'synthetic-held')).toBeNull();
-      expect((await getJson(port, path, 'board-test-token')).body).toMatchObject({ id: hold.id, clearedBy: 'owner' });
-
-      // While a synthetic unattended attempt owns its gate, the HTTP write
-      // must say that the new promise was not recorded; retry can then work.
-      const pending = { subject: 'job:synthetic-held', decision: 'hold', covers: ['sweep-ack'],
-        basis_fingerprint: 'status:done', reason: 'Synthetic retry', by: 'owner', client_key: 'retry-after-release' };
-      const end = api.beginUnattendedSweepAckRelease('synthetic-held');
-      try {
-        const refused = await postJson(port, '/api/decisions', 'board-test-token', pending);
-        expect(refused.status).toBe(409);
-        expect(refused.body).toMatchObject({ error: 'unattended_release_in_progress', detail: expect.stringContaining('not recorded') });
-      } finally { end(); }
-      const accepted = await postJson(port, '/api/decisions', 'board-test-token', pending);
-      expect(accepted.status).toBe(201);
-      const retryGate = api.beginUnattendedSweepAckRelease('synthetic-held');
-      try {
-        const replay = await postJson(port, '/api/decisions', 'board-test-token', pending);
-        expect(replay.status).toBe(201);
-        expect(replay.body).toEqual(accepted.body);
-      } finally { retryGate(); }
-    } finally {
-      await harness.close();
-      vi.useRealTimers();
-    }
-  });
-
   it('decision routes are bearer-authed, create idempotently, list, and clear', async () => {
     const harness = await boot('board-test-token');
     try {

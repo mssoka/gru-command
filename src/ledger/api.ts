@@ -1073,15 +1073,6 @@ export class DecisionConflictError extends Error {
   }
 }
 
-/** A preservation promise cannot be accepted after an unattended release
- * has claimed the lane until that release has settled. */
-export class UnattendedReleaseInProgressError extends Error {
-  constructor(jobId: string) {
-    super(`an unattended release for job "${jobId}" is in progress; the durable sweep-ack hold was not recorded — retry after the release settles`);
-    this.name = 'UnattendedReleaseInProgressError';
-  }
-}
-
 /** One durable follow-through obligation (current state; full history is
  * the events table). See src/ledger/obligations.ts for the vocabulary. */
 export interface ObligationRecord {
@@ -1531,9 +1522,6 @@ export class LedgerApi {
    * has a registered spawning turn. Historical durable requests are NOT a
    * permanent blocker after their runtime attempt settles or crashes. */
   private readonly activeJobAdmissions = new Set<{ readonly jobId: string; readonly kind: string }>();
-  /** A primary-lane unattended release and creation of its durable hold
-   * cannot both be accepted concurrently in this service process. */
-  private readonly unattendedSweepAckReleases = new Set<string>();
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus } = {}) {
     this.db = db;
@@ -14199,16 +14187,6 @@ export class LedgerApi {
           return existing;
         }
       }
-      // An unattended release that already acquired the lane gate owns its
-      // asynchronous removal attempt. Do not accept a new preservation
-      // promise while that attempt could remove the lane: the caller must
-      // know that this hold was not recorded and may retry after it settles.
-      const jobId = canonical.subject.startsWith('job:') ? canonical.subject.slice(4) : null;
-      if (jobId !== null && this.unattendedSweepAckReleases.has(jobId) && canonical.decision === 'hold' &&
-          canonical.recheckAt === null && canonical.covers.includes('sweep-ack') &&
-          (canonical.basisFingerprint === null || canonical.basisFingerprint === `status:${this.getJob(jobId)?.status ?? 'unknown'}`)) {
-        throw new UnattendedReleaseInProgressError(jobId);
-      }
       const id = randomUUID();
       // Monotonic created_at: two decisions inside one millisecond still
       // order newest-first (created_at DESC, id ASC tie-breaks on random
@@ -14315,18 +14293,6 @@ export class LedgerApi {
         AND EXISTS (SELECT 1 FROM json_each(d.covers) AS signal WHERE signal.value = 'sweep-ack')
       LIMIT 1`).get(opts.subject, opts.basis) as Row | undefined;
     return row === undefined ? null : this.decisionFromRow(row);
-  }
-
-  /** Enter only after taking the selected lane's manager lock; re-check the
-   * durable hold while this gate is held, and always release it in finally.
-   * RecordDecision refuses a competing new hold rather than promising that
-   * a release already in progress will stop. Idempotent replays still work. */
-  beginUnattendedSweepAckRelease(jobId: string): () => void {
-    if (this.unattendedSweepAckReleases.has(jobId)) {
-      throw new Error(`an unattended release for job "${jobId}" is already in progress`);
-    }
-    this.unattendedSweepAckReleases.add(jobId);
-    return () => { this.unattendedSweepAckReleases.delete(jobId); };
   }
 
   /** Count decisions (`activeOnly` = not cleared) — the board pairs its

@@ -6,7 +6,7 @@ import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import { ROLES, type GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import type { EventBus } from '../events/bus.js';
-import { LedgerApi, RecordNotFound, AdminCloseoutRefusal, MachineDispositionRefusedError, NotificationDecisionRefusal, UnattendedReleaseInProgressError, producerResolvedBy, type DecisionActor, type DecisionKind, type NotificationRecord } from '../ledger/api.js';
+import { LedgerApi, RecordNotFound, AdminCloseoutRefusal, MachineDispositionRefusedError, NotificationDecisionRefusal, producerResolvedBy, type DecisionActor, type DecisionKind, type NotificationRecord } from '../ledger/api.js';
 import { isDecisionActor, isDecisionKind } from '../ledger/decision-memory.js';
 import { parseDecisionOptions, parseNotificationDecision, serializeNotificationDecision } from '../ledger/notification-decision.js';
 import { isJobStatus, isRoundStatus, isRoundVerdict } from '../ledger/states.js';
@@ -326,20 +326,6 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               }),
             },
           );
-          return;
-        }
-        // A release refusal names its blocking decision even when it is
-        // older than the bounded listing. Let an authenticated operator read
-        // that exact record before choosing whether to clear it.
-        if (req.method === 'GET' && /^\/api\/decisions\/[^/]+$/u.test(path)) {
-          if (!authed(req, res)) return;
-          const id = decodeURIComponent(path.slice('/api/decisions/'.length));
-          const decision = ledger.getDecision(id);
-          if (decision === null) {
-            json(res, 404, { error: 'not_found' });
-            return;
-          }
-          json(res, 200, decision);
           return;
         }
         if (req.method === 'GET' && path === '/api/transcripts') {
@@ -1099,10 +1085,6 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
           return;
         }
         const refused = error instanceof AdminCloseoutRefusal;
-        if (error instanceof UnattendedReleaseInProgressError) {
-          json(res, 409, { error: 'unattended_release_in_progress', detail: message });
-          return;
-        }
         if (error instanceof MailboxConflictError) {
           json(res, 409, { error: 'mailbox_conflict', detail: message });
           return;

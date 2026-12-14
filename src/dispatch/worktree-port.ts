@@ -151,8 +151,8 @@ export interface WorktreePort {
      * snapshotted by every release since #427, never refused). The port
      * carries no submodule discard: only an operator release may pass one. */
     requireReleaseProofs?: boolean;
-    /** Recheck and coordinate the durable sweep-ack promise under the lane
-     * lock for unattended primary-job releases only. */
+    /** Recheck the durable sweep-ack promise at the coordinated removal
+     * boundary for unattended primary-job releases only. */
     respectDurableSweepAckHold?: boolean;
   }): Promise<WorktreeSweepResult>;
 }
