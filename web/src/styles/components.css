@@ -202,14 +202,36 @@ body {
   white-space: nowrap;
 }
 
-.command-bar__tagline {
-  font-size: 9px;
+/* The rooms (#693): PLAN | BUILD under the title, where the decorative
+   tagline was, so the brand keeps its width and the bar its rows. Each
+   room is a plain link to its own address; the current one is filled. */
+.room-switch {
+  display: inline-flex;
+  justify-self: start;
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.room-switch__room {
+  /* 19px tall with the border: with the title above it the brand stays
+     under the bar's tallest piece, so the bar keeps the height it had with
+     the tagline. */
+  padding: 2px 9px;
+  font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--faint);
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+  color: var(--muted);
+  text-decoration: none;
   white-space: nowrap;
 }
+
+.room-switch__room + .room-switch__room { border-left: 2px solid var(--line); }
+.room-switch__room:hover { color: var(--ink); background: var(--soft); }
+.room-switch__room[aria-current='page'] { background: var(--work); color: var(--on-state); }
+.room-switch__room:focus-visible { outline: 3px solid var(--rev); outline-offset: -3px; }
 
 /* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot. */
 .command-bar__ticker {
@@ -5751,8 +5773,8 @@ a.repo-row__name:hover {
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
 /* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the decorative tagline drops, the                  */
-/* title shrinks and the icon controls compact (≤640px) so all four    */
+/* socket is lost): the title shrinks (the PLAN | BUILD switch under  */
+/* it is no wider) and the icon controls compact (≤640px) so all four  */
 /* buttons share the brand's row down to 360px. flex-wrap is           */
 /* insurance: the bar grows rows instead of pushing sideways. It is    */
 /* layout, not a CSS overflow guarantee — the e2e is the guarantee     */
@@ -5772,12 +5794,6 @@ a.repo-row__name:hover {
 
   .command-bar__title {
     font-size: 15px;
-  }
-
-  /* The tagline is decorative; dropping it buys row 1 the control room.
-     Scoped to the tagline itself — other .lbl uses must keep rendering. */
-  .command-bar__tagline {
-    display: none;
   }
 
 }

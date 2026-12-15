@@ -10,6 +10,7 @@ import { ChatClient, type ConnectionState } from './lib/chat-client.js';
 import { migrateLegacyOutbox, safeStorage } from './lib/chat-storage.js';
 import { AttachClient, readFileBytes } from './lib/attach-client.js';
 import { IntakeClient } from './lib/intake-client.js';
+import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { IntakeView } from './ui/intake.js';
 import { WS_PATH, type LoggedFrame } from './lib/protocol.js';
 import { BoardClient } from './lib/board-client.js';
@@ -29,7 +30,7 @@ import { initSettings, THEME_EVENT } from './ui/settings.js';
 import { DecisionStatusCard } from './ui/decisions-status.js';
 import { OwnerChime } from './ui/owner-chime.js';
 
-const TOKEN_KEY = 'gru-pairing-token';
+const TOKEN_KEY = PAIRING_TOKEN_KEY;
 
 const storage = safeStorage(() => window.localStorage);
 // Chat drafts/outbox are tab-scoped: a writer tab must never overwrite a

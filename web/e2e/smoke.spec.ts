@@ -1584,7 +1584,7 @@ test.describe('phone chrome', () => {
     expect(box!.x + box!.width, `${selector} right edge on screen`).toBeLessThanOrEqual(vw);
   }
 
-  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle'];
+  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle', '.room-switch a[data-room="plan"]', '.room-switch a[data-room="build"]'];
 
   /** Top-anchored overlays must clear the sticky chrome (the command bar)
    * at whatever height it wraps to. The
@@ -1624,8 +1624,10 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // Direct tagline-suppression coverage: the decorative line is phone-off.
-    await expect(page.locator('.command-bar__tagline')).toBeHidden();
+    // The PLAN | BUILD switch (#693) took the decorative tagline's place:
+    // it stays on a phone, inside the brand.
+    await expect(page.locator('.command-bar__tagline')).toHaveCount(0);
+    await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }
@@ -1702,8 +1704,8 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // The tagline only drops under the phone breakpoint.
-    await expect(page.locator('.command-bar__tagline')).toBeVisible();
+    // The PLAN | BUILD switch sits in the brand at every width.
+    await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }

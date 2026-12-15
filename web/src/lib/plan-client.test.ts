@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PlanClient,
+  PlanClientError,
+  PlanStreamParser,
+  parseStreamEvent,
+  type PlanQuestionJson,
+  type PlanStreamEventJson,
+} from './plan-client.js';
+
+interface Call {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: unknown;
+}
+
+function fakeFetch(answer: (call: Call) => Response | Promise<Response>): { fetch: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call: Call = {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      headers: { ...(init?.headers as Record<string, string> | undefined) },
+      body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+    };
+    calls.push(call);
+    return answer(call);
+  }) as typeof fetch;
+  return { fetch: impl, calls };
+}
+
+const ok = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const plan = { id: 'plan-0123456789ab', name: 'Pantry Pal', repo: null, status: 'planning', blueprintRevision: 0, createdAt: 't', updatedAt: 't' };
+const question: PlanQuestionJson = {
+  planId: plan.id,
+  key: 'data storage/1',
+  seq: 1,
+  status: 'open',
+  cardRevision: 2,
+  card: { kind: 'keep', question: 'Sign in?', context: 'c', tag: null, options: [], recommendedOption: null, recommendation: 'r', keep: 'Email link' },
+  answer: null,
+  note: null,
+  answeredBy: null,
+  askedAt: 't',
+  answeredAt: null,
+  parkedAt: null,
+};
+const turn = { state: 'thinking', partial: '' };
+const message = { id: 7, planId: plan.id, author: 'owner', questionKey: null, createdAt: 't', deliveredAt: null, body: 'hi' };
+
+function client(answer: (call: Call) => Response | Promise<Response>, secure?: boolean) {
+  const fake = fakeFetch(answer);
+  return { client: new PlanClient({ token: 'tok', host: 'gc.local:7777', ...(secure === undefined ? {} : { secure }), fetch: fake.fetch }), calls: fake.calls };
+}
+
+describe('PlanClient routes', () => {
+  it('sends each page route with the token, the right method, address and body, and returns what it answers', async () => {
+    const { client: c, calls } = client((call) => {
+      const path = new URL(call.url).pathname + new URL(call.url).search;
+      if (path === '/api/plans' && call.method === 'GET') return ok({ plans: [{ ...plan, openQuestions: 2 }] });
+      if (path === '/api/plans' && call.method === 'POST') return ok({ plan }, 201);
+      if (path === `/api/plans/${plan.id}`) return ok({ plan, blueprint: null, questions: [question] });
+      if (path.endsWith('/archive')) return ok({ plan: { ...plan, status: 'archived' } });
+      if (path.endsWith('/answer') || path.endsWith('/park')) return ok({ question });
+      if (path.endsWith('/messages/retry')) return ok({ turn }, 202);
+      if (path.includes('/messages') && call.method === 'GET') return ok({ messages: [message], turn: { state: 'idle', partial: '' }, owed: 1 });
+      if (path.endsWith('/messages')) return ok({ message, turn }, 202);
+      return ok({ error: 'not_found' }, 404);
+    });
+
+    expect(await c.list()).toEqual([{ ...plan, openQuestions: 2 }]);
+    expect(await c.create({ name: 'Pantry Pal' })).toEqual(plan);
+    await c.create({ name: 'Shop', repo: 'gru-command' });
+    expect((await c.view(plan.id)).questions).toEqual([question]);
+    expect((await c.archive(plan.id)).status).toBe('archived');
+    expect(await c.answer(plan.id, question.key, { answer: { kind: 'keep' }, note: 'cheap', cardRevision: 2 })).toEqual(question);
+    await c.answer(plan.id, question.key, { answer: { kind: 'your-call' }, note: null, cardRevision: 2 });
+    expect(await c.park(plan.id, question.key)).toEqual(question);
+    expect((await c.messages(plan.id)).owed).toBe(1);
+    await c.messages(plan.id, 41);
+    expect(await c.say(plan.id, 'hello')).toEqual({ message, turn });
+    await c.say(plan.id, 'why?', question.key);
+    expect(await c.retry(plan.id)).toEqual(turn);
+
+    const card = `/api/plans/${plan.id}/questions/data%20storage%2F1`;
+    expect(calls.map((call) => [call.method, call.url.replace('https://gc.local:7777', ''), call.body])).toEqual([
+      ['GET', '/api/plans', undefined],
+      ['POST', '/api/plans', { name: 'Pantry Pal' }],
+      ['POST', '/api/plans', { name: 'Shop', repo: 'gru-command' }],
+      ['GET', `/api/plans/${plan.id}`, undefined],
+      ['POST', `/api/plans/${plan.id}/archive`, undefined],
+      ['POST', `${card}/answer`, { answer: { kind: 'keep' }, note: 'cheap', cardRevision: 2 }],
+      ['POST', `${card}/answer`, { answer: { kind: 'your-call' }, cardRevision: 2 }],
+      ['POST', `${card}/park`, undefined],
+      ['GET', `/api/plans/${plan.id}/messages`, undefined],
+      ['GET', `/api/plans/${plan.id}/messages?after=41`, undefined],
+      ['POST', `/api/plans/${plan.id}/messages`, { text: 'hello' }],
+      ['POST', `/api/plans/${plan.id}/messages`, { text: 'why?', questionKey: question.key }],
+      ['POST', `/api/plans/${plan.id}/messages/retry`, undefined],
+    ]);
+    for (const call of calls) {
+      expect(call.headers['authorization']).toBe('Bearer tok');
+      expect(call.headers['content-type']).toBe(call.body === undefined ? undefined : 'application/json');
+    }
+  });
+
+  it('defaults to https and speaks http only when told the page is not secure', async () => {
+    const secure = client(() => ok({ plans: [] }));
+    await secure.client.list();
+    expect(secure.calls[0]!.url).toBe('https://gc.local:7777/api/plans');
+    const plain = client(() => ok({ plans: [] }), false);
+    await plain.client.list();
+    expect(plain.calls[0]!.url).toBe('http://gc.local:7777/api/plans');
+  });
+
+  it('rejects a refusal with the API code, its detail and the status', async () => {
+    const { client: c } = client(() => ok({ error: 'question_changed', detail: 'read the plan again' }, 409));
+    const error = await c.answer(plan.id, 'k', { answer: { kind: 'keep' }, cardRevision: 1 }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PlanClientError);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ code: 'question_changed', message: 'read the plan again', status: 409 });
+  });
+
+  it('names a refusal that is not JSON by its status, and a lost request plan_unreachable', async () => {
+    const html = client(() => new Response('<html>bad gateway</html>', { status: 502 }));
+    expect(await html.client.list().catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_failed', status: 502 });
+    const lost = client(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(await lost.client.list().catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_unreachable', status: null });
+  });
+
+  it('reads the managed repositories from the board overview, skipping rows without a name', async () => {
+    const { client: c, calls } = client(() => ok({ repoOverview: { rows: [{ key: 'shop', displayName: 'Shop app' }, { key: 'api' }, { displayName: 'no key' }] } }));
+    expect(await c.repositories()).toEqual([
+      { name: 'shop', displayName: 'Shop app' },
+      { name: 'api', displayName: 'api' },
+    ]);
+    expect(calls[0]!.url).toBe('https://gc.local:7777/api/board');
+    const none = client(() => ok({ repoOverview: null }));
+    expect(await none.client.repositories()).toEqual([]);
+  });
+});
+
+describe('PlanStreamParser', () => {
+  it('reads events split anywhere, a line and a field name included', () => {
+    const parser = new PlanStreamParser();
+    const whole = 'event: turn\ndata: {"type":"turn","state":"thinking","partial":"Hel"}\n\nevent: delta\ndata: {"type":"delta","text":"lo"}\n\n';
+    const events: PlanStreamEventJson[] = [];
+    for (const size of [1, 3, 7]) {
+      for (let at = 0; at < whole.length; at += size) events.push(...parser.push(whole.slice(at, at + size)));
+    }
+    const once = [
+      { type: 'turn', state: 'thinking', partial: 'Hel' },
+      { type: 'delta', text: 'lo' },
+    ];
+    expect(events).toEqual([...once, ...once, ...once]);
+  });
+
+  it('skips keep-alive comments, between events and inside one', () => {
+    const parser = new PlanStreamParser();
+    expect(parser.push(': keep-alive\n\n')).toEqual([]);
+    expect(parser.push('event: tool\n: keep-alive\ndata: {"type":"tool","name":"Bash"}\n\n: keep-alive\n\n')).toEqual([{ type: 'tool', name: 'Bash' }]);
+  });
+
+  it('ends a line at \\r\\n and \\r too, a \\r\\n split across chunks included', () => {
+    const parser = new PlanStreamParser();
+    expect(parser.push('event: plan\r\ndata: {"type":"plan"}\r')).toEqual([]);
+    expect(parser.push('\n\r\n')).toEqual([{ type: 'plan' }]);
+    expect(parser.push('event: plan\rdata: {"type":"plan"}\r\r')).toEqual([{ type: 'plan' }]);
+  });
+
+  it('joins multi-line data and skips unknown types and data that is not the JSON its type carries', () => {
+    const parser = new PlanStreamParser();
+    expect(parser.push('event: delta\ndata: {"type":"delta",\ndata: "text":"a\\nb"}\n\n')).toEqual([{ type: 'delta', text: 'a\nb' }]);
+    expect(parser.push('event: weather\ndata: {"sun":true}\n\nevent: delta\ndata: not json\n\nevent: turn\ndata: {"state":"asleep"}\n\n')).toEqual([]);
+    expect(parseStreamEvent('', '{"type":"plan"}')).toEqual({ type: 'plan' });
+    expect(parseStreamEvent('delta', '{"text":5}')).toBeNull();
+  });
+});
+
+describe('PlanClient.stream', () => {
+  function body(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+  }
+
+  it('reads with the token in the header and decodes a character split across chunks', async () => {
+    const bytes = new TextEncoder().encode('event: delta\ndata: {"type":"delta","text":"café ✓"}\n\n: keep-alive\n\n');
+    const split = bytes.indexOf(0xc3) + 1; // inside "é"
+    const tick = bytes.indexOf(0xe2) + 2; // inside "✓"
+    const { client: c, calls } = client(() => new Response(body([bytes.slice(0, split), bytes.slice(split, tick), bytes.slice(tick)]), { status: 200 }));
+    const events: PlanStreamEventJson[] = [];
+    await c.stream(plan.id, (event) => events.push(event), new AbortController().signal);
+    expect(events).toEqual([{ type: 'delta', text: 'café ✓' }]);
+    expect(calls[0]!.url).toBe(`https://gc.local:7777/api/plans/${plan.id}/stream`);
+    expect(calls[0]!.headers['authorization']).toBe('Bearer tok');
+  });
+
+  it('rejects a refused stream with its code and resolves quietly when the page aborts it', async () => {
+    const refused = client(() => ok({ error: 'shutting_down', detail: 'the service is stopping' }, 503));
+    expect(await refused.client.stream(plan.id, () => {}, new AbortController().signal).catch((caught: unknown) => caught))
+      .toMatchObject({ code: 'shutting_down', status: 503 });
+
+    const controller = new AbortController();
+    let pull!: ReadableStreamDefaultController<Uint8Array>;
+    const open = new ReadableStream<Uint8Array>({ start(c) { pull = c; } });
+    const live = client(() => new Response(open, { status: 200 }));
+    const events: PlanStreamEventJson[] = [];
+    const reading = live.client.stream(plan.id, (event) => {
+      events.push(event);
+      controller.abort();
+      pull.error(new DOMException('aborted', 'AbortError'));
+    }, controller.signal);
+    pull.enqueue(new TextEncoder().encode('event: plan\ndata: {"type":"plan"}\n\n'));
+    await expect(reading).resolves.toBeUndefined();
+    expect(events).toEqual([{ type: 'plan' }]);
+  });
+
+  it('rejects a stream that breaks mid-way as plan_unreachable', async () => {
+    let pull!: ReadableStreamDefaultController<Uint8Array>;
+    const open = new ReadableStream<Uint8Array>({ start(c) { pull = c; } });
+    const { client: c } = client(() => new Response(open, { status: 200 }));
+    const reading = c.stream(plan.id, () => {}, new AbortController().signal);
+    pull.error(new Error('socket hang up'));
+    expect(await reading.catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_unreachable' });
+  });
+});

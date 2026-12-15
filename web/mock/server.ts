@@ -19,6 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
+import { handlePlanRequest, planControl, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -811,6 +812,20 @@ function mockRollRecord(): unknown {
 const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   // Board API (dev-only, generic sample data; token matches the chat token).
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // Plan room routes and the scripted planner (#693): web/mock/plans.ts.
+  if (handlePlanRequest(req, res, url, TOKEN)) return;
+  if (req.method === 'POST' && url.pathname.startsWith('/__plan-')) {
+    req.resume();
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"unauthorized"}\n');
+      return;
+    }
+    const known = planControl(url.pathname);
+    res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(known ? '{"ok":true}\n' : '{"error":"unknown plan control"}\n');
+    return;
+  }
   if (url.pathname === '/api/roll' && (req.method === 'GET' || req.method === 'POST')) {
     req.resume();
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
@@ -1154,6 +1169,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     newChatGeneration += 1;
     turnGeneration += 1;
     deferredUsers.length = 0;
+    resetPlans();
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}\n');
     return;

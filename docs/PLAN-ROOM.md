@@ -19,9 +19,31 @@ with her own conversation per plan.
 
 ## What exists today
 
-This page describes what is built: the storage, the routes and the planner
-below. The Plan room page and the hand-off to intake are later steps of #693
-and are not built yet.
+This page describes what is built: the storage, the routes, the planner and
+the Plan room page below. The hand-off to intake is a later step of #693
+and is not built yet.
+
+## The Plan room page
+
+The owner plans on a page of its own, not in the Gru chat. The top bar of
+both rooms carries a **PLAN | BUILD** switch: BUILD is the cockpit at `/`;
+PLAN is the Plan room at `/plan`, and one plan's page is `/plan/<planId>`,
+so it opens in a second tab or on a phone and reloads to the same plan. It
+uses the same pairing as BUILD and calls the page's routes below; the
+details are in [UI.md](./UI.md#the-plan-room-page).
+
+The page shows, for the plan picked in the top bar (or a new one started
+there, with or without a managed repository):
+
+- **Margo's conversation**: the messages, a composer, her words live while
+  she thinks (read from the stream), and **Ask her again** when messages
+  are owed and no turn is running. A line says the conversation is about
+  this plan only; factory alerts and the Gru chat stay in BUILD.
+- **The Blueprint**: the current revision, as a formatted page.
+- **Waiting on you**: the unanswered cards with her pick or assumption,
+  and **Answer the deck**, which opens the question deck over the page.
+  An answer names the `cardRevision` the owner saw; a parked card goes to
+  the back; asking about a card sends a message with its `questionKey`.
 
 ## The planner
 

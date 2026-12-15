@@ -270,8 +270,8 @@ owns the numbers; CSS mirrors them):
 The **global command bar** (cockpit rework, owner-approved 2026-10-17) is
 the only sticky chrome above the board column, at every width (inside the
 column, the section shortcut strip and the band heads pin under it): the
-logo badge + `ONE GRU · ONE
-WINDOW`, two mono pills — **RADAR** (the board socket's state; its dot is
+logo badge with the title and, under it, the **PLAN | BUILD** switch
+(see [the Plan room page](#the-plan-room-page)), two mono pills — **RADAR** (the board socket's state; its dot is
 the connection dot) and **ROUND** (the top live/pending review round,
 dashed `NO ROUND` when none) — the **health pill**, then the owner-chime
 speaker, the notification bell, theme and settings. RADAR follows the
@@ -560,6 +560,62 @@ Two section-truth rules keep the bands honest (2026-09-29):
   nav dot mirrors socket state (open/busy/down).
 - **Settings stub** — theme toggle, socket endpoint, unpair. Grows with
   E7/E9.
+- **Plan room (#693)** — its own page at `/plan`; see
+  [the Plan room page](#the-plan-room-page).
+
+## The Plan room page
+
+Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
+switch (under the title, where the decorative tagline was, so the brand
+keeps its width and the bar its rows at every width) names the two rooms:
+BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
+`web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
+link, so PLAN opens in a second tab or on a phone, and a plan's address
+can be bookmarked and reloaded. The service serves `plan.html` at those
+addresses (`pageForAddress` in `src/static.ts`); the Vite dev and preview
+servers do the same (`planRoomAddresses` in `web/vite.config.ts`).
+
+The page shares BUILD's pairing (the token in this browser's storage) and
+theme. Unpaired, it says so and links to BUILD to pair; a refused token
+stops it the same way. It talks to the plan routes only
+([PLAN-ROOM.md](./PLAN-ROOM.md#routes)), through
+`web/src/lib/plan-client.ts`: a typed call per page route, and the
+stream read with `fetch` (it needs the Authorization header) by an
+incremental parser that takes chunks split anywhere and skips the
+keep-alive comments. The view is `web/src/ui/plan-room.ts`, styled by
+`web/src/styles/plan-room.css`; the planner's name ("Margo", a working
+name) is the one constant `PLANNER_NAME`.
+
+- **Plan picker** (top bar) — every plan, the most recently changed
+  first, with what waits on the owner; **+ New plan** opens the form
+  (a name and, optionally, one of the managed repositories, read from the
+  board's repository overview). With no plans the form is the page. A bare
+  `/plan` opens the plan this browser showed last, else the newest, and
+  puts its id in the address.
+- **The conversation** — the owner's messages as plain text, hers as
+  formatted text, GC's notices as their own dashed line; a message sent
+  from a card says which. While she works, a live bubble shows her words
+  as they stream (`delta`), "working…" with the tool's name after a
+  `tool` event (what she said before it was working talk), or that she
+  answers as soon as she is free (`queued`); it stays until her recorded
+  reply is read, so nothing blinks away. When messages are owed and she
+  is idle, **Ask her again** calls `messages/retry`. A line says the
+  conversation is about this plan only.
+- **Blueprint** — the current revision, numbered, rendered with the chat's
+  markdown module.
+- **Waiting on you** — the open cards in deck order (unparked as asked,
+  then parked), each with her pick or her assumption; **Answer the deck**
+  mounts the question deck over the page with those cards and the page's
+  handlers (an answer carries the `cardRevision` shown; a refusal rejects
+  with the API's `code` after the plan is read again). Below, what was
+  decided, and who recorded it.
+
+A `plan` event, a turn that ends, and a reconnect read the plan and the
+messages after the last id again (nothing is replayed). A dropped stream
+reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or
+comes back online reopens it at once. Below 1100px the three panes stack
+in one column; on a phone the picker takes its own row and the deck the
+whole screen.
 
 ## Tests
 
@@ -568,6 +624,15 @@ Two section-truth rules keep the bands honest (2026-09-29):
   (send/ack, offline queue, reload survival, reconnect replay dedup,
   bad-token fatal, malformed frames), the GFM markdown renderer suite,
   and the raw-markdown invariant gate (issue #10 — happy-dom DOM tests).
+- Plan room (#693): `plan-client.test.ts` (each route, refusals, the
+  stream parser with split chunks, `\r\n` and keep-alive comments, a
+  character split across chunks) and `plan-room.test.ts` (happy-dom: the
+  picker and address, the conversation and live bubble, send and retry,
+  reconnect, the Blueprint, the waiting cards and the deck's handlers
+  through a test double). The `plan-room` e2e project runs BUILD → PLAN,
+  starting a plan, her reply streaming in, the Blueprint, a failed turn
+  asked again, and the phone layout against the mock's plan routes
+  (`web/mock/plans.ts`).
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,

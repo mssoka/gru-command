@@ -40,6 +40,19 @@ function mimeFor(file: string): string {
   return type ?? 'application/octet-stream';
 }
 
+/**
+ * Pages that live at an address of their own rather than at a file name:
+ * the Plan room (#693) is `plan.html`, served at `/plan` and at
+ * `/plan/<planId>` so a plan's page can be opened, bookmarked and reloaded
+ * from its own address. The page reads the plan id from the address
+ * itself; nothing after `/plan/` names a file. web/vite.config.ts keeps the
+ * same rule for the dev and preview servers.
+ */
+export function pageForAddress(path: string): string | null {
+  if (path === '/plan' || path.startsWith('/plan/')) return 'plan.html';
+  return null;
+}
+
 export interface StaticRoot {
   /** Serve the request when it maps to a file; return false to fall through. */
   serve(req: IncomingMessage, res: ServerResponse, path: string): boolean;
@@ -56,7 +69,7 @@ export function createStaticRoot(dir: string): StaticRoot {
   return {
     serve(req, res, path): boolean {
       if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-      const relative = path === '/' ? 'index.html' : path.replace(/^\/+/, '');
+      const relative = path === '/' ? 'index.html' : pageForAddress(path) ?? path.replace(/^\/+/, '');
       // decodeURIComponent can throw on malformed escapes — a malformed
       // path is simply not ours (falls through to the JSON 404).
       let decoded: string;
