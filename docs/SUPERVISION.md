@@ -526,9 +526,13 @@ owner retries there. Supervision leaves those turns to it
   would be recorded nowhere, and the owner would then run the turn twice.
 - An in-band failure of one (a rate limit, a usage limit, an error the
   provider sent back) is settled in place: the turn is closed so it is not
-  read as a hang, the session stays up, and there is no stop and no alert. One
-  `supervision.owner-surfaced-failure` event (`{role, class}`) records each
-  failed turn, whichever order the runtime sends the failure's frames in.
+  read as a hang, the session stays up, and there is no stop and no alert. A
+  `supervision.owner-surfaced-failure` event (`{role, class}`) records it, at
+  most one per turn the runtime started, whichever order the runtime sends
+  the failure's frames in. It is a record, not a count of the owner's failed
+  messages: a failure before the runtime starts a turn shares the previous
+  turn's event, and each attempt of Pi's own automatic retry records one.
+  The Plan room's notice is what the owner sees.
 - A provider policy refusal is the exception: it stops her as it stops any
   other agent (see "A provider policy refusal ends the attempt (#680)" below),
   with the same alert, and her refused session is never resumed. Until that

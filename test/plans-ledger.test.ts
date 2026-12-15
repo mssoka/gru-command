@@ -613,17 +613,19 @@ describe('plans: the conversation and who recorded an answer', () => {
     ledger.askPlanQuestions(id, [optionsCard('data')]);
     ledger.addPlanOwnerMessage(id, { text: 'I don\'t want a server now.' });
     ledger.addPlanOwnerMessage(id, { text: 'Storage:\n“keep it local” — on each phone, café-style.' });
+    ledger.addPlanOwnerMessage(id, { text: 'मुझे सर्वर नहीं चाहिए' });
     ledger.addPlanOwnerMessage(other, { text: 'Put it in the cloud.' });
     const settle = (note: string) => ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note, cardRevision: 1 }, 'planner');
-    // A piece of a word ("no" in "now"), words that span two messages, no
-    // words at all, and the owner's exact words in another plan.
-    for (const note of ['no', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
+    // A piece of a word ("no" in "now", "वर" in "सर्वर", whose vowel sign is
+    // a combining mark), words that span two messages, no words at all, and
+    // the owner's exact words in another plan.
+    for (const note of ['no', 'वर', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
       expect([note, refusal(() => settle(note)).code]).toEqual([note, 'plan_invalid']);
     }
     expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
     // A curly apostrophe, wrapping quotation marks, decomposed letters, and
     // other punctuation and line breaks between the same words.
-    for (const note of ['I don’t want', '"keep it local"', `'On each phone, cafe${'́'}'`, 'storage keep it\nLOCAL on each']) {
+    for (const note of ['I don’t want', 'सर्वर नहीं', '"keep it local"', `'On each phone, cafe${'́'}'`, 'storage keep it\nLOCAL on each']) {
       expect([note, settle(note).note]).toEqual([note, note]);
     }
     expect(ledger.getPlanView(id).questions[0]).toMatchObject({ status: 'answered', answeredBy: 'planner' });

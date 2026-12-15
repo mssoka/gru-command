@@ -403,11 +403,13 @@ export function parsePlanMessage(value: unknown): PlanMessageInput {
 
 /** A text's words, for comparing what was quoted with what was said: Unicode
  * compatibility form (so composed and decomposed letters agree), lower case,
- * curly single quotes read as `'`. A word is letters and digits, with an
+ * curly single quotes read as `'`. A word is letters (with their combining
+ * marks, so a Devanagari or Arabic word stays whole) and digits, with an
  * apostrophe kept only between them ("don't"), so punctuation, line breaks
- * and wrapping quotation marks are not words. */
+ * and wrapping quotation marks are not words. Text written without spaces
+ * is one word up to the next space or punctuation. */
 function wordsOf(text: string): readonly string[] {
-  return text.normalize('NFKC').toLowerCase().replace(/[‘’]/gu, '\'').match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu) ?? [];
+  return text.normalize('NFKC').toLowerCase().replace(/[‘’]/gu, '\'').match(/[\p{L}\p{M}\p{N}]+(?:'[\p{L}\p{M}\p{N}]+)*/gu) ?? [];
 }
 
 /** Whether `said` contains every word of `quote`, whole and in order, one

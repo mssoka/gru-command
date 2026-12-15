@@ -212,8 +212,10 @@ interface SupervisedAgent {
   backgroundTasks: readonly string[];
   /** An owner-surfaced role's failed turn already has its
    * `supervision.owner-surfaced-failure` event (cleared by `turn_start`):
-   * one event per failed turn, whatever order the adapter sends the
-   * failure's frames in. */
+   * at most one event per runtime turn, whatever order the adapter sends the
+   * failure's frames in. A failure before the runtime starts a turn shares
+   * the previous turn's event; the event is a record, and the role's own
+   * surface reports every failure. */
   ownerSurfacedFailureRecorded: boolean;
   /** An interrupted turn awaiting resume on the next live handle. Survives
    * failed rungs and breaker re-arms — the lane must never be forgotten. */

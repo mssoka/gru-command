@@ -75,13 +75,15 @@ class WaitTimeout extends Error {
   }
 }
 
-/** Waits up to 2 s for `holds`, and throws a WaitTimeout naming `what` if it never does. */
-async function waitFor(what: string, holds: () => boolean): Promise<void> {
+/** Waits up to 2 s for `holds`, and throws a WaitTimeout naming `what`
+ * (worked out when it gives up, so it shows what had arrived by then) if it
+ * never does. */
+async function waitFor(what: string | (() => string), holds: () => boolean): Promise<void> {
   for (let tries = 0; tries < 400; tries += 1) {
     if (holds()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  if (!holds()) throw new WaitTimeout(what);
+  if (!holds()) throw new WaitTimeout(typeof what === 'string' ? what : what());
 }
 
 /** The source with every comment taken out and everything else as it was:
@@ -198,7 +200,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       return parsed;
     });
     const until = async (seen: (events: unknown[]) => boolean): Promise<unknown[]> => {
-      await waitFor(`stream events of plan ${planId}, so far ${JSON.stringify(events())}`, () => seen(events()));
+      await waitFor(() => `stream events of plan ${planId}, so far ${JSON.stringify(events())}`, () => seen(events()));
       return events();
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
