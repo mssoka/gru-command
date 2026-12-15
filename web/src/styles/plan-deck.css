@@ -1,0 +1,444 @@
+/**
+ * The question deck (Plan room, #693): the approved demo's feel on GC's own
+ * tokens. One card on a stack, Margo's pick in yellow, a stamp and a
+ * fly-off, the next card springing up. Every color is a token, so both
+ * themes flip; motion is off under prefers-reduced-motion.
+ */
+
+.plan-deck {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px;
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--soft);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.plan-deck > * { min-width: 0; }
+
+.plan-deck p,
+.plan-deck h3,
+.plan-deck ul { margin: 0; }
+
+.plan-deck__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+
+.plan-deck__heading {
+  display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.plan-deck__close { flex: none; }
+
+.plan-deck__title { overflow-wrap: anywhere; }
+
+.plan-deck__dots { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.plan-deck__dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2.5px solid var(--line);
+  background: var(--card);
+  transition: transform 0.3s var(--ease-pop), background 0.2s;
+}
+
+.plan-deck__dot--now { background: var(--work); transform: scale(1.25); }
+.plan-deck__dot--done { background: var(--done); }
+
+.plan-deck__stage {
+  position: relative;
+  min-height: 460px;
+  display: grid;
+  place-items: start center;
+  padding: 10px 4px 14px;
+}
+
+/* ── The card, with two cards' edges stacked behind it ── */
+
+.plan-deck__card {
+  position: relative;
+  z-index: 2;
+  width: min(100%, 640px);
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+  background: var(--card);
+  border: var(--outline);
+  border-radius: 24px;
+  box-shadow: var(--shadow-card);
+  animation: plan-deck-card-in 0.5s var(--ease-pop) both;
+  transition: transform 0.45s cubic-bezier(0.5, 0, 0.75, 0), opacity 0.4s ease;
+  overflow-wrap: anywhere;
+}
+
+.plan-deck__card:focus { outline: none; }
+.plan-deck__card:focus-visible { outline: 3px solid var(--work); outline-offset: 4px; }
+
+.plan-deck__card::before,
+.plan-deck__card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border: var(--outline);
+  border-radius: 24px;
+  background: var(--card);
+}
+
+.plan-deck__card::before { transform: rotate(2.4deg) translate(8px, 8px); opacity: 0.55; }
+.plan-deck__card::after { transform: rotate(-1.8deg) translate(-7px, 12px); opacity: 0.32; }
+.plan-deck__card--last::before,
+.plan-deck__card--last::after { display: none; }
+
+.plan-deck__card--thud { animation: plan-deck-thud 0.3s ease; }
+.plan-deck__card--fly-right { transform: translate(125%, -50px) rotate(16deg); opacity: 0; }
+.plan-deck__card--fly-left { transform: translate(-125%, -50px) rotate(-16deg); opacity: 0; }
+.plan-deck__card--fly-down { transform: translate(0, 60px) scale(0.9); opacity: 0; }
+
+@keyframes plan-deck-card-in {
+  from { transform: translateY(34px) scale(0.92) rotate(-2deg); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes plan-deck-thud {
+  0% { transform: none; }
+  35% { transform: translateY(5px) scale(0.992); }
+  100% { transform: none; }
+}
+
+.plan-deck__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.plan-deck__tag { white-space: normal; }
+
+.plan-deck__question { font-size: 21px; line-height: 1.2; font-weight: 800; }
+
+.plan-deck__context { font-size: 14px; color: var(--muted); }
+
+/* Margo's word on the card: butter yellow with dark ink in both themes. */
+.plan-deck__says {
+  display: block;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--gru-soft);
+  color: var(--on-state);
+  font-size: 13.5px;
+}
+
+.plan-deck__why { display: block; margin-top: 4px; font-size: 13px; }
+
+/* ── Choices ── */
+
+.plan-deck__tiles { display: grid; gap: 9px; }
+
+.plan-deck__tile {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  padding: 11px 40px 11px 13px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: transform 0.18s var(--ease-pop), background 0.15s, box-shadow 0.15s;
+}
+
+.plan-deck__tile:hover { transform: translate(-1px, -2px); box-shadow: var(--shadow-btn); }
+.plan-deck__tile:active { transform: translate(1px, 2px) scale(0.985); box-shadow: none; }
+.plan-deck__tile:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+
+.plan-deck__tile-name { font-size: 15px; }
+
+.plan-deck__cons { font-size: 12.5px; color: var(--muted); }
+
+.plan-deck__key {
+  position: absolute;
+  top: 9px;
+  right: 11px;
+  padding: 0 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  border: 2px solid currentColor;
+  border-radius: 6px;
+  opacity: 0.45;
+}
+
+.plan-deck__tile--on {
+  background: var(--work);
+  color: var(--on-state);
+  box-shadow: var(--shadow-btn);
+  animation: plan-deck-tile-pop 0.32s var(--ease-pop);
+}
+
+.plan-deck__tile--on .plan-deck__cons { color: var(--on-state); }
+.plan-deck__tile--on .plan-deck__key { opacity: 0.8; }
+
+@keyframes plan-deck-tile-pop {
+  0% { transform: scale(0.96); }
+  60% { transform: scale(1.025); }
+  100% { transform: none; }
+}
+
+.plan-deck__pick {
+  margin-left: 6px;
+  padding: 1px 8px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--on-state);
+  background: var(--work);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+}
+
+/* ── Owner's words ── */
+
+.plan-deck__words,
+.plan-deck__talk { display: grid; gap: 6px; }
+
+.plan-deck__talk {
+  padding-top: 12px;
+  border-top: 2.5px dashed var(--line);
+  animation: plan-deck-card-in 0.35s var(--ease-pop) both;
+}
+
+.plan-deck__field {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+
+.plan-deck__field:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+.plan-deck__say-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-deck__hint { font-size: 13px; color: var(--muted); }
+
+.plan-deck__notice {
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.plan-deck__notice--refused { background: var(--alert); color: var(--on-state); }
+.plan-deck__notice--problem { border-style: dashed; }
+.plan-deck__notice--info { background: var(--rev); color: var(--on-state); }
+
+.plan-deck__gone {
+  padding: 9px 12px;
+  font-weight: 700;
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  background: var(--park);
+  color: var(--ink);
+}
+
+/* ── Buttons ── */
+
+.plan-deck__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+
+.plan-deck__btn {
+  padding: 11px 18px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--accent-text);
+  background: var(--accent);
+  border: var(--outline);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: transform 0.14s var(--ease-pop), box-shadow 0.12s;
+}
+
+.plan-deck__btn:hover { transform: translate(-1px, -2px); }
+.plan-deck__btn:active { transform: translate(2px, 3px); box-shadow: none; }
+.plan-deck__btn:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+.plan-deck__btn--lock { min-width: 8em; }
+.plan-deck__btn--quiet { padding: 9px 13px; font-size: 13px; color: var(--ink); background: var(--card); }
+.plan-deck__close { box-shadow: none; }
+.plan-deck__card[inert] .plan-deck__btn,
+.plan-deck__card[inert] .plan-deck__tile { cursor: default; }
+
+/* Busy is shown by the cursor only: a dimmed yellow reads as muddy brown. */
+.plan-deck [aria-disabled='true'] { cursor: progress; }
+
+/* ── Stamp, end screen, confetti ── */
+
+.plan-deck__stamp {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  z-index: 5;
+  padding: 6px 16px;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--on-state);
+  background: var(--done);
+  border: 4px solid var(--on-state);
+  border-radius: 14px;
+  box-shadow: var(--shadow-btn);
+  transform: rotate(-9deg);
+  animation: plan-deck-stamp 0.42s cubic-bezier(0.2, 1.6, 0.4, 1) both;
+  pointer-events: none;
+}
+
+.plan-deck__stamp--call { background: var(--work); }
+.plan-deck__stamp--park { background: var(--rev); }
+.plan-deck__stamp--change { background: var(--alert); }
+
+@keyframes plan-deck-stamp {
+  0% { transform: scale(2.8) rotate(-22deg); opacity: 0; }
+  55% { transform: scale(0.9) rotate(-9deg); opacity: 1; }
+  100% { transform: scale(1) rotate(-9deg); opacity: 1; }
+}
+
+.plan-deck__summary { display: grid; gap: 9px; padding: 0; list-style: none; }
+
+.plan-deck__sum-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  animation: plan-deck-card-in 0.4s var(--ease-pop) both;
+  animation-delay: var(--plan-deck-delay, 0ms);
+}
+
+.plan-deck__sum-words { display: grid; gap: 2px; min-width: 0; flex: 1 1 260px; }
+.plan-deck__sum-answer { font-size: 13.5px; color: var(--muted); }
+
+.plan-deck__note-line {
+  margin-top: 3px;
+  padding-left: 9px;
+  font-size: 13px;
+  border-left: 3px solid var(--work);
+}
+
+.plan-deck__burst {
+  position: absolute;
+  top: 90px;
+  left: 50%;
+  z-index: 6;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.plan-deck__confetti {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--on-state);
+  border-radius: 4px;
+  animation: plan-deck-fly 1.1s cubic-bezier(0.15, 0.7, 0.3, 1) both;
+}
+
+.plan-deck__confetti:nth-child(3n) { border-radius: 50%; }
+.plan-deck__confetti--work { background: var(--work); }
+.plan-deck__confetti--done { background: var(--done); }
+.plan-deck__confetti--rev { background: var(--rev); }
+.plan-deck__confetti--alert { background: var(--alert); }
+.plan-deck__confetti--perkins { background: var(--perkins); }
+
+@keyframes plan-deck-fly {
+  0% { transform: translate(0, 0) rotate(0) scale(0.4); opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(1); opacity: 0; }
+}
+
+.plan-deck__keys { font-size: 12px; color: var(--muted); text-align: center; }
+
+/* Read aloud, never seen. */
+.plan-deck__live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Phone width ── */
+
+@media (max-width: 560px) {
+  .plan-deck { padding: 12px; border-radius: var(--radius-md); }
+  .plan-deck__stage { min-height: 0; padding: 4px 0 10px; }
+  .plan-deck__card { padding: 14px; border-radius: 20px; }
+  .plan-deck__card::before,
+  .plan-deck__card::after { display: none; }
+  .plan-deck__question { font-size: 18px; }
+  .plan-deck__acts > .plan-deck__btn { flex: 1 1 auto; }
+  .plan-deck__keys { display: none; }
+}
+
+/* ── Motion off when the system asks ── */
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-deck__card,
+  .plan-deck__tile,
+  .plan-deck__btn,
+  .plan-deck__stamp,
+  .plan-deck__talk,
+  .plan-deck__sum-row,
+  .plan-deck__dot {
+    animation: none !important;
+    transition: none !important;
+  }
+  .plan-deck__tile:hover,
+  .plan-deck__tile:active,
+  .plan-deck__btn:hover,
+  .plan-deck__btn:active { transform: none; }
+  .plan-deck__burst { display: none; }
+}
