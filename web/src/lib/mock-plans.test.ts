@@ -1,0 +1,121 @@
+import { createServer, type Server } from 'node:http';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
+
+/**
+ * The mock's scripted planner (web/mock/plans.ts, dev tooling) behaves like
+ * the real one where the Plan room page and its e2e depend on it: she writes
+ * the Blueprint and her cards while she is still thinking, so `plan` events
+ * arrive mid-turn, and the e2e's hold and release never lose a release.
+ */
+
+const TOKEN = 'mock-plans-test-token';
+// Her words come 1 ms apart instead of 40: the order, not the pace, is tested.
+process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
+const { handlePlanRequest, planControl, resetPlans } = await import('../../mock/plans.js');
+
+let server: Server;
+let base = '';
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (req.method === 'POST' && planControl(url.pathname)) {
+      req.resume();
+      res.end('{}');
+      return;
+    }
+    if (!handlePlanRequest(req, res, url, TOKEN)) {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (typeof address !== 'object' || address === null) throw new Error('the test server has no address');
+  base = `http://127.0.0.1:${address.port}`;
+});
+
+afterAll(async () => {
+  resetPlans();
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+beforeEach(() => resetPlans());
+
+async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${TOKEN}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  expect(response.status, `${method} ${path}`).toBeLessThan(300);
+  return (await response.json()) as T;
+}
+
+async function startPlan(): Promise<string> {
+  const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+  return plan.id;
+}
+
+interface Conversation {
+  readonly messages: readonly { readonly author: string }[];
+  readonly turn: { readonly state: string; readonly partial: string };
+}
+
+/** Reads the plan's stream into a list of event names, deltas folded. */
+function listen(planId: string): { readonly seen: string[]; readonly stop: () => void } {
+  const seen: string[] = [];
+  const controller = new AbortController();
+  const parser = new PlanStreamParser();
+  const name = (event: PlanStreamEventJson): string => (event.type === 'turn' ? `turn:${event.state}` : event.type);
+  void fetch(`${base}/api/plans/${planId}/stream`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: controller.signal })
+    .then(async (response) => {
+      const decoder = new TextDecoder();
+      const reader = response.body!.getReader();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        for (const event of parser.push(decoder.decode(chunk.value, { stream: true }))) {
+          if (event.type !== 'delta' || seen.at(-1) !== 'delta') seen.push(name(event));
+        }
+      }
+    })
+    .catch(() => undefined);
+  return { seen, stop: () => controller.abort() };
+}
+
+describe('the mock planner (#693)', () => {
+  it('writes the Blueprint and her cards while she is still thinking, then records her reply at the end', async () => {
+    const planId = await startPlan();
+    const stream = listen(planId);
+    await expect.poll(() => stream.seen).toEqual(['turn:idle']);
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    // Held after her last word: her writes are in, her reply is not, and she is thinking.
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.partial, { timeout: 5_000 }).toMatch(/your deck\.$/u);
+    const view = await call<{ blueprint: { revision: number } | null; questions: readonly unknown[] }>('GET', `/api/plans/${planId}`);
+    expect(view.blueprint?.revision).toBe(1);
+    expect(view.questions).toHaveLength(2);
+    const held = await call<Conversation>('GET', `/api/plans/${planId}/messages`);
+    expect(held.turn.state).toBe('thinking');
+    expect(held.messages.map((message) => message.author)).toEqual(['owner']);
+    await call('POST', '/__plan-turn-release');
+    await expect.poll(() => stream.seen.at(-1), { timeout: 5_000 }).toBe('turn:idle');
+    stream.stop();
+    // The owner's message, then her turn: working talk, a tool, her writes
+    // (`plan` while thinking), her reply, and `plan` for the recorded reply
+    // before the turn ends.
+    expect(stream.seen).toEqual(['turn:idle', 'plan', 'turn:thinking', 'delta', 'tool', 'plan', 'delta', 'plan', 'turn:idle']);
+  });
+
+  it('keeps a release that arrives before the held turn reaches its last words', async () => {
+    const planId = await startPlan();
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', '/__plan-turn-release');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Short idea.' });
+    await expect.poll(async () => {
+      const conversation = await call<Conversation>('GET', `/api/plans/${planId}/messages`);
+      return [conversation.turn.state, conversation.messages.map((message) => message.author)];
+    }, { timeout: 5_000 }).toEqual(['idle', ['owner', 'planner']]);
+  });
+});

@@ -65,16 +65,40 @@
 
 .plan-deck__stage {
   position: relative;
+  /* The stacked edges and the card share one cell, the stage's own
+     stacking context, so the edges paint behind the card. */
+  isolation: isolate;
   min-height: 460px;
   display: grid;
   place-items: start center;
+  align-content: start;
   padding: 10px 4px 14px;
 }
 
 /* ── The card, with two cards' edges stacked behind it ── */
 
+/* The edges are the stage's, not the card's: a card is its own stacking
+   context (it animates a transform), so edges drawn by the card itself
+   would paint across its face. */
+.plan-deck__stage--stacked::before,
+.plan-deck__stage--stacked::after {
+  content: '';
+  grid-area: 1 / 1;
+  align-self: stretch;
+  justify-self: center;
+  width: min(100%, 640px);
+  z-index: 0;
+  border: var(--outline);
+  border-radius: 24px;
+  background: var(--card);
+}
+
+.plan-deck__stage--stacked::before { transform: rotate(2.4deg) translate(8px, 8px); opacity: 0.55; }
+.plan-deck__stage--stacked::after { transform: rotate(-1.8deg) translate(-7px, 12px); opacity: 0.32; }
+
 .plan-deck__card {
   position: relative;
+  grid-area: 1 / 1;
   z-index: 2;
   width: min(100%, 640px);
   display: grid;
@@ -91,22 +115,6 @@
 
 .plan-deck__card:focus { outline: none; }
 .plan-deck__card:focus-visible { outline: 3px solid var(--work); outline-offset: 4px; }
-
-.plan-deck__card::before,
-.plan-deck__card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border: var(--outline);
-  border-radius: 24px;
-  background: var(--card);
-}
-
-.plan-deck__card::before { transform: rotate(2.4deg) translate(8px, 8px); opacity: 0.55; }
-.plan-deck__card::after { transform: rotate(-1.8deg) translate(-7px, 12px); opacity: 0.32; }
-.plan-deck__card--last::before,
-.plan-deck__card--last::after { display: none; }
 
 .plan-deck__card--thud { animation: plan-deck-thud 0.3s ease; }
 .plan-deck__card--fly-right { transform: translate(170%, -60px) rotate(16deg); }
@@ -423,8 +431,8 @@
   .plan-deck { padding: 12px; border-radius: var(--radius-md); }
   .plan-deck__stage { min-height: 0; padding: 4px 0 10px; }
   .plan-deck__card { padding: 14px; border-radius: 20px; }
-  .plan-deck__card::before,
-  .plan-deck__card::after { display: none; }
+  .plan-deck__stage--stacked::before,
+  .plan-deck__stage--stacked::after { display: none; }
   .plan-deck__question { font-size: 18px; }
   .plan-deck__acts > .plan-deck__btn { flex: 1 1 auto; }
   .plan-deck__keys { display: none; }
@@ -439,7 +447,8 @@
   .plan-deck__stamp,
   .plan-deck__talk,
   .plan-deck__sum-row,
-  .plan-deck__dot {
+  .plan-deck__dot,
+  .plan-deck__confetti {
     animation: none !important;
     transition: none !important;
   }

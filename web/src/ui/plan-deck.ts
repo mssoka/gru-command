@@ -51,6 +51,7 @@ import {
   startChange,
   withProblem,
   yourCallAnswer,
+  type CardDraft,
   type DeckCommand,
   type DeckScreen,
   type PlanAnswerJson,
@@ -61,12 +62,15 @@ import {
 } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 
-export type { PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
+export type { CardDraft, PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
 
 export interface PlanDeckOptions {
   readonly planName: string;
   /** The API's cards (`GET /api/plans/:id` `questions`), every status. */
   readonly questions: readonly PlanQuestionJson[];
+  /** What the owner typed in an earlier sitting and did not send, from
+   * `PlanDeckHandle.drafts()`: closing the deck never drops typed words. */
+  readonly drafts?: Readonly<Record<string, CardDraft>>;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -81,6 +85,9 @@ export interface PlanDeckHandle {
    * the owner off the card on screen or losing an unsent note. A destroyed
    * deck takes no more updates. */
   update(questions: readonly PlanQuestionJson[]): void;
+  /** What the owner typed and has not sent, card by card: the page keeps
+   * it for the next sitting (`PlanDeckOptions.drafts`). */
+  drafts(): Readonly<Record<string, CardDraft>>;
   destroy(): void;
 }
 
@@ -108,6 +115,12 @@ function setLabel(node: HTMLElement, text: string, glyph?: string): void {
   const mark = el('span', 'plan-deck__glyph', glyph);
   mark.setAttribute('aria-hidden', 'true');
   node.replaceChildren(mark, ` ${text}`);
+}
+
+/** The key belongs to an input method's composition (Safari reports the
+ * confirming key with keyCode 229 and isComposing false). */
+export function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
 }
 
 function reducedMotion(): boolean {
@@ -163,7 +176,7 @@ class PlanDeck implements PlanDeckHandle {
     if (root.querySelector(':scope > .plan-deck') !== null) {
       throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
     }
-    this.state = createDeck(options.questions);
+    this.state = createDeck(options.questions, options.drafts);
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
     this.dots.setAttribute('aria-hidden', 'true');
     this.live.setAttribute('role', 'status');
@@ -193,6 +206,10 @@ class PlanDeck implements PlanDeckHandle {
     } else {
       this.render(false);
     }
+  }
+
+  drafts(): Readonly<Record<string, CardDraft>> {
+    return this.state.drafts;
   }
 
   destroy(): void {
@@ -240,6 +257,8 @@ class PlanDeck implements PlanDeckHandle {
     const field = hadFocus && sameCard ? active.dataset['deckField'] ?? null : null;
     this.shownId = screenId(screen);
     this.paintTop();
+    // More cards wait behind this one: their edges show under it.
+    this.stage.classList.toggle('plan-deck__stage--stacked', screen.kind === 'card' && !screen.last);
     if (screen.kind === 'end') {
       this.parts = null;
       const card = this.endCard(screen.answers);
@@ -592,7 +611,9 @@ class PlanDeck implements PlanDeckHandle {
   }
 
   private onKey(event: KeyboardEvent): void {
-    if (this.destroyed) return;
+    // A key that confirms or cancels an input method's composition is the
+    // input method's, never the deck's (Enter would send half a word).
+    if (this.destroyed || isComposing(event)) return;
     this.touch();
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target === null) return;
@@ -806,6 +827,7 @@ export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): Plan
   const deck = new PlanDeck(root, options);
   return {
     update: (questions) => deck.update(questions),
+    drafts: () => deck.drafts(),
     destroy: () => deck.destroy(),
   };
 }

@@ -64,8 +64,5 @@ if (token === null || token === '') {
   });
   void view.start();
   // A slept tab may hold a stream that died without a word: open it again.
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') view.wake();
-  });
-  window.addEventListener('online', () => view.wake());
+  view.wakeOn(document, window);
 }

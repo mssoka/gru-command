@@ -94,6 +94,14 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(live).toContainText('Got it. Before I draft more');
   await expect(live).toContainText('two questions in your deck.');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(0);
+  // She writes as she works, as the real planner does: the Blueprint and
+  // her cards arrive with a `plan` event while she is still thinking, and
+  // that read does not end her turn on screen.
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(page.locator('#plan-turn')).toHaveText('thinking');
+  await expect(live).toBeVisible();
+  await expect(live).toContainText('two questions in your deck.');
 
   await control(page, '/__plan-turn-release');
   const reply = page.locator('#plan-log .plan-msg--planner:not(#plan-live)');

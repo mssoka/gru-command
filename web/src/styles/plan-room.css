@@ -119,6 +119,14 @@
   padding: 2px 2px 6px;
 }
 
+/* The recorded messages: the polite log. Her live words follow it, outside. */
+.plan-talk__msgs {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
 @media (max-width: 1099px) {
   .plan-talk__log { max-height: 70vh; }
 }
@@ -179,7 +187,6 @@
 .plan-msg__working {
   font-size: 12px;
   font-weight: 800;
-  opacity: 0.85;
 }
 
 .plan-msg__body + .plan-msg__working { margin-top: 6px; }
@@ -195,12 +202,25 @@
   vertical-align: middle;
 }
 
+/* She is at work: a navy dot that breathes by size. Nothing on the butter
+   yellow bubble fades: navy seen through yellow reads as khaki. */
+.plan-msg--live .plan-msg__working::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .plan-msg--live .plan-msg__working { animation: plan-pulse 1.6s ease-in-out infinite; }
+  .plan-msg--live .plan-msg__working::before { animation: plan-pulse 1.6s ease-in-out infinite; }
 }
 
 @keyframes plan-pulse {
-  50% { opacity: 0.45; }
+  50% { transform: scale(0.45); }
 }
 
 .plan-turn-chip[data-state='thinking'] { background: var(--work); color: var(--on-state); }
@@ -273,7 +293,9 @@
 .plan-side__list { display: grid; gap: 8px; }
 .plan-side__empty { margin: 0; color: var(--muted); font-size: 13px; }
 .plan-side__count[data-count='0'] { border-style: dashed; color: var(--muted); background: transparent; }
-.plan-side__count:not([data-count='0']) { background: var(--alert); color: var(--on-state); }
+.plan-side__count[data-tone='alert'] { background: var(--alert); color: var(--on-state); }
+/* An archived plan's open cards take no answer: listed, never coral. */
+.plan-side__count[data-tone='quiet']:not([data-count='0']) { background: var(--soft); color: var(--ink); }
 .plan-side__deck { justify-self: start; }
 .plan-side__status:empty { display: none; }
 .plan-side__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
@@ -292,6 +314,7 @@
 }
 
 .plan-q--waiting { border-left: 8px solid var(--band-needs-you); }
+.plan-q--left { border-style: dashed; }
 
 .plan-q__head {
   display: flex;

@@ -202,8 +202,36 @@ body {
   white-space: nowrap;
 }
 
-/* The rooms (#693): PLAN | BUILD under the title, where the decorative
-   tagline was, so the brand keeps its width and the bar its rows. Each
+/* Under the title: the decorative tagline with the rooms beside it. */
+.command-bar__sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.command-bar__tagline {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+/* The tagline is decorative; beside the PLAN | BUILD switch it widens the
+   brand by 118px. Below 960px row 1 (the brand, RADAR, ROUND from 800px,
+   and the buttons) cannot hold both; from 1100px the health pill joins
+   row 1, and with long counts its chips spill out or the bar grows a line
+   until about 1340px (1400px leaves room for wider fonts). There the
+   switch wins and the tagline drops (#693). Scoped to the tagline itself. */
+@media (max-width: 959px), (min-width: 1100px) and (max-width: 1399px) {
+  .command-bar__tagline {
+    display: none;
+  }
+}
+
+/* The rooms (#693): PLAN | BUILD under the title, beside the tagline. Each
    room is a plain link to its own address; the current one is filled. */
 .room-switch {
   display: inline-flex;
@@ -5773,8 +5801,9 @@ a.repo-row__name:hover {
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
 /* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the title shrinks (the PLAN | BUILD switch under  */
-/* it is no wider) and the icon controls compact (≤640px) so all four  */
+/* socket is lost): the decorative tagline is gone (it shows at       */
+/* 960–1099px and from 1400px; the PLAN | BUILD switch stays), the title */
+/* shrinks and the icon controls compact (≤640px) so all four          */
 /* buttons share the brand's row down to 360px. flex-wrap is           */
 /* insurance: the bar grows rows instead of pushing sideways. It is    */
 /* layout, not a CSS overflow guarantee — the e2e is the guarantee     */

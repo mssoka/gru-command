@@ -3,15 +3,18 @@
  * The mock's Plan room routes (#693, docs/PLAN-ROOM.md): the page's routes
  * in memory, the live stream, and a scripted planner whose replies are the
  * same every run. Her turns run one at a time, like the real planner's:
- * working talk, a tool call, then her reply word by word; the first turn of
- * a plan writes the Blueprint and asks two questions, every later one adds
- * to the Blueprint.
+ * working talk, a tool call, then she writes through her routes while she
+ * is still thinking (the first turn of a plan writes the Blueprint and asks
+ * two questions, every later one adds to the Blueprint), each write sending
+ * `plan`; then her reply word by word, recorded at the end of the turn.
  *
  * Test controls (token-authed, on the mock's own server): POST
  * /__plan-turn-hold parks the next turn after its last words until POST
- * /__plan-turn-release; POST /__plan-turn-fail makes the next turn fail the
- * way a real one does (a notice, the message left owed). /__reset clears it
- * all through `resetPlans`.
+ * /__plan-turn-release (a release that arrives before the turn reaches its
+ * last words is kept: the turn goes straight on); POST /__plan-turn-fail
+ * makes the next turn fail the way a real one does (a notice, the message
+ * left owed) before she writes anything. /__reset clears it all through
+ * `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets the wait between her words.
  * ───────────────────────────────────────────────────────────────────────────
  */
 
@@ -27,7 +30,7 @@ import type {
 } from '../src/lib/plan-client.js';
 
 const PREFIX = '/api/plans';
-const DELTA_MS = 40;
+const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
 const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
 /** The mock manages no repository: a plan starts without one. */
 const MANAGED_REPOS: readonly string[] = [];
@@ -46,8 +49,9 @@ const queue: string[] = [];
 let running: string | null = null;
 let messageSeq = 0;
 let planSeq = 0;
-let holdNext = false;
-let releaseHeld: (() => void) | null = null;
+/** The next turn waits here after its last words. Released early, the
+ * promise is already settled, so the turn does not wait at all. */
+let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 let failNext = false;
 /** Bumped by a reset: a turn from before it never writes again. */
 let generation = 0;
@@ -229,35 +233,42 @@ async function runTurn(id: string, mine: number): Promise<void> {
   entry.partial = '';
   emit(entry, { type: 'tool', name: 'Bash' });
   await wait(DELTA_MS * 3);
+  if (mine !== generation) return;
+  if (failNext) {
+    // She stops before she writes anything: GC records why, the message stays owed.
+    failNext = false;
+    record(entry, 'notice', 'Margo stopped before she finished (the mock was told to fail this turn). Your message is kept: ask her again.', null);
+    touch(entry);
+    entry.partial = '';
+    emit(entry, { type: 'plan' });
+    return;
+  }
   const heard = owed(entry);
   const last = heard.at(-1);
   const first = entry.blueprint === null;
   const reply = first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
     : `Noted. I have added that to the Blueprint (revision ${(entry.blueprint?.revision ?? 0) + 1}).`;
+  // She writes through her routes while she is still thinking, as the real
+  // planner does: the page hears `plan` mid-turn.
+  if (first) {
+    writeBlueprint(entry, firstBlueprint(entry.record.name, last?.body ?? ''));
+    firstQuestions(entry);
+  } else if (entry.blueprint !== null) {
+    writeBlueprint(entry, `${entry.blueprint.body}\n\n## Notes from you\n\n${heard.map((message) => `- ${message.body}`).join('\n')}`);
+  }
+  emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
-  if (holdNext) {
-    holdNext = false;
-    await new Promise<void>((resolve) => {
-      releaseHeld = resolve;
-    });
+  const held = hold;
+  if (held !== null) {
+    await held.promise;
+    if (hold === held) hold = null;
   }
   if (mine !== generation) return;
-  if (failNext) {
-    failNext = false;
-    record(entry, 'notice', 'Margo stopped before she finished (the mock was told to fail this turn). Your message is kept: ask her again.', null);
-  } else {
-    if (first) {
-      writeBlueprint(entry, firstBlueprint(entry.record.name, last?.body ?? ''));
-      firstQuestions(entry);
-    } else if (entry.blueprint !== null) {
-      writeBlueprint(entry, `${entry.blueprint.body}\n\n## Notes from you\n\n${heard.map((message) => `- ${message.body}`).join('\n')}`);
-    }
-    const about = heard.length > 0 && heard.every((message) => message.questionKey === heard[0]!.questionKey) ? heard[0]!.questionKey : null;
-    const delivered = now();
-    entry.messages = entry.messages.map((message) => (heard.includes(message) ? { ...message, deliveredAt: delivered } : message));
-    record(entry, 'planner', reply, about);
-  }
+  const about = heard.length > 0 && heard.every((message) => message.questionKey === heard[0]!.questionKey) ? heard[0]!.questionKey : null;
+  const delivered = now();
+  entry.messages = entry.messages.map((message) => (heard.includes(message) ? { ...message, deliveredAt: delivered } : message));
+  record(entry, 'planner', reply, about);
   touch(entry);
   entry.partial = '';
   emit(entry, { type: 'plan' });
@@ -441,13 +452,16 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
 /** The test controls: hold, release and fail the planner's next turn. */
 export function planControl(path: string): boolean {
   if (path === '/__plan-turn-hold') {
-    holdNext = true;
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hold = { promise, release };
     return true;
   }
   if (path === '/__plan-turn-release') {
-    const release = releaseHeld;
-    releaseHeld = null;
-    release?.();
+    // Kept when the turn has not reached its last words yet.
+    hold?.release();
     return true;
   }
   if (path === '/__plan-turn-fail') {
@@ -465,9 +479,7 @@ export function resetPlans(): void {
   running = null;
   messageSeq = 0;
   planSeq = 0;
-  holdNext = false;
   failNext = false;
-  const release = releaseHeld;
-  releaseHeld = null;
-  release?.();
+  hold?.release();
+  hold = null;
 }

@@ -43,11 +43,13 @@ there, with or without a managed repository):
 - **Waiting on you**: the unanswered cards with her pick or assumption,
   **Answer the deck**, and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
-  conversation.
+  conversation. An archived plan's open cards are listed without the
+  coral "for you": nothing there can be answered.
 
 **Answer the deck** puts the question deck over the page on a solid
-backdrop; the page behind takes no focus until it closes (Close, Done or
-Escape). The deck shows one card at a time:
+backdrop; nothing outside it, the top bar included, takes the focus until
+it closes (Close, Done or Escape). What the owner typed and did not send
+is there again the next time the deck opens. The deck shows one card at a time:
 
 - **Margo's pick is chosen already** (on a `keep` card, Keep it), so
   agreeing is one tap on **Lock it in**. The card is stamped (Agreed,

@@ -364,6 +364,26 @@ describe('Change', () => {
     expect(back.answeredHere).toEqual(before.answeredHere);
     expect(back.drafts['web-app']).toBeUndefined();
   });
+
+  it('"Keep my answer" brings up a card Margo asked while the answer was reopened, not "Deck cleared"', () => {
+    const changing = startChange(cleared(), 'web-app');
+    // Margo asks another card while the owner is changing an answer.
+    const asked = mergeQuestions(changing, [DATA, WEB, NEVER]);
+    expect(deckScreen(asked).kind).toBe('card');
+    const back = cancelChange(asked);
+    expect(shownKey(back)).toBe('never');
+    expect(deckScreen(back)).toMatchObject({ kind: 'card', mode: 'ask', position: 3, total: 3 });
+  });
+});
+
+describe('a sitting after an earlier one', () => {
+  it('starts with what the owner typed and did not send, choice, words and note', () => {
+    const typed = setNote(setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app'), 'ask me first');
+    const again = createDeck([DATA, WEB], typed.drafts);
+    expect(shownKey(again)).toBe('data-storage');
+    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', choice: 'change', words: 'a phone app', note: 'ask me first' });
+    expect(pendingAnswer(park(again))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'ask me first' });
+  });
 });
 
 describe('the page\'s cards merge in without moving the owner', () => {

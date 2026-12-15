@@ -254,6 +254,87 @@ describe('keys', () => {
   });
 });
 
+describe('the stack', () => {
+  it('draws the edges of the cards waiting behind under the card, and none behind the last card or the end screen', async () => {
+    reduceMotion(true);
+    mount([DATA, WEB]);
+    const stage = q('.plan-deck__stage');
+    expect(stage.classList.contains('plan-deck__stage--stacked')).toBe(true);
+    buttonNamed('Lock it in').click();
+    await settle();
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(stage.classList.contains('plan-deck__stage--stacked')).toBe(false);
+    buttonNamed('Lock it in').click();
+    await settle();
+    expect(document.querySelector('.plan-deck__card--end')).not.toBeNull();
+    expect(stage.classList.contains('plan-deck__stage--stacked')).toBe(false);
+  });
+});
+
+describe('while a card flies off', () => {
+  it('an update waits for the flight: the leaving card stays put, and the new card joins after it', async () => {
+    const { deck } = mount([DATA, WEB]);
+    buttonNamed('Lock it in').click();
+    await settle();
+    const leaving = q('.plan-deck__card');
+    // A stream event mid-flight brings the answered card and a new one.
+    deck.update([{ ...DATA, status: 'answered', answer: { kind: 'option', optionId: 'shared' }, answeredBy: 'owner' }, WEB, NEVER]);
+    expect(cards()).toBe(1);
+    expect(q('.plan-deck__card')).toBe(leaving);
+    expect(q('.plan-deck__stamp').textContent).toBe('Agreed');
+    await vi.advanceTimersByTimeAsync(DECK_STAMP_MS + DECK_FLY_MS);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(q('.plan-deck__title').textContent).toBe('Pantry Pal · Margo has 2 questions for you');
+  });
+
+  it('keys do nothing to the next card until it is up', async () => {
+    const { onAnswer } = mount([DATA, WEB]);
+    buttonNamed('Lock it in').click();
+    await settle();
+    // The focus is on Close, the one control left outside the flying card.
+    const close = buttonNamed('Close');
+    close.focus();
+    for (const key of ['2', 'c', 'm']) expect(press(key, close).defaultPrevented).toBe(false);
+    await vi.advanceTimersByTimeAsync(DECK_STAMP_MS + DECK_FLY_MS);
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(selectedTile()).toBe('keep');
+    expect(q('.plan-deck__talk').hidden).toBe(true);
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('an input method', () => {
+  it('the Enter or Escape that ends a composition is the input method\'s: nothing is locked in', () => {
+    const { onAnswer } = mount([WEB]);
+    press('2');
+    const words = q<HTMLInputElement>('[data-deck-field="words"]');
+    type(words, 'かな');
+    expect(press('Enter', words, { isComposing: true }).defaultPrevented).toBe(false);
+    // Safari: the confirming key is keyCode 229 with isComposing false.
+    expect(press('Enter', words, { keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(onAnswer).not.toHaveBeenCalled();
+    press('Enter', words);
+    expect(onAnswer).toHaveBeenCalledWith(WEB, { kind: 'change', text: 'かな' }, null);
+  });
+});
+
+describe('a closed deck keeps what was typed', () => {
+  it('hands its drafts to the page, and a new deck starts from them', () => {
+    const first = mount([DATA, WEB]);
+    press('c');
+    type(q<HTMLTextAreaElement>('.plan-deck__box'), 'only if it stays cheap');
+    press('2', q('.plan-deck__card'));
+    const drafts = first.deck.drafts();
+    first.deck.destroy();
+    const root = document.createElement('div');
+    document.body.append(root);
+    mountPlanDeck(root, { planName: 'Pantry Pal', questions: [DATA, WEB], drafts, onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(), onAsk: () => Promise.resolve(), onClose: () => undefined });
+    expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('only if it stays cheap');
+    expect(q('.plan-deck__talk').hidden).toBe(false);
+    expect(selectedTile()).toBe('local');
+  });
+});
+
 describe('card kinds', () => {
   it('a keep card keeps by default; Change it takes the owner\'s words and Enter sends them', async () => {
     const { onAnswer } = mount([WEB, NEVER]);

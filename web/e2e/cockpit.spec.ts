@@ -1542,7 +1542,7 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
   const send = await harness(page, makeSnapshot(familyA(9)));
-  for (const width of [800, 1000, 1440]) {
+  for (const width of [800, 1000, 1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
     const rows = await page.evaluate(() => {
@@ -1553,6 +1553,17 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     });
     // ROUND is back from 800px, on row 1 with the brand, RADAR and buttons.
     expect(rows, `${width}px`).toEqual([true, true, true, true, true]);
+    // The tagline is back beside the PLAN | BUILD switch (#693), on the
+    // switch's line under the title, at 960–1099px and from 1400px; where
+    // row 1 cannot hold both (below 960px, and 1100–1399px once the health
+    // pill joins row 1) the switch wins.
+    const sub = await page.evaluate(() => {
+      const tagline = document.querySelector('.command-bar__tagline')!.getBoundingClientRect();
+      const rooms = document.querySelector('.command-bar__brand .room-switch')!.getBoundingClientRect();
+      return { shown: tagline.width > 0, beside: tagline.right <= rooms.left && Math.abs((tagline.top + tagline.bottom) / 2 - (rooms.top + rooms.bottom) / 2) <= 2 };
+    });
+    const tagline = (width >= 960 && width < 1100) || width >= 1400;
+    expect(sub, `${width}px tagline`).toEqual({ shown: tagline, beside: tagline });
   }
   // A small tablet (641–799px): ROUND steps aside (the REVIEWS card names
   // the round), so the brand, RADAR and the buttons share row 1 in every

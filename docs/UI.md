@@ -566,8 +566,10 @@ Two section-truth rules keep the bands honest (2026-09-29):
 ## The Plan room page
 
 Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
-switch (under the title, where the decorative tagline was, so the brand
-keeps its width and the bar its rows at every width) names the two rooms:
+switch (under the title, beside the decorative "ONE GRU · ONE WINDOW"
+tagline at 960–1099px and from 1400px; at other widths the bar's first
+row cannot hold both, so the tagline drops and the switch stays) names the
+two rooms:
 BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
 `web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
 link, so PLAN opens in a second tab or on a phone, and a plan's address
@@ -599,21 +601,31 @@ whose card types the client uses too.
   as they stream (`delta`), "working…" with the tool's name after a
   `tool` event (what she said before it was working talk), or that she
   answers as soon as she is free (`queued`); it stays until her recorded
-  reply is read, so nothing blinks away. When messages are owed and she
-  is idle, **Ask her again** calls `messages/retry`. A line says the
-  conversation is about this plan only.
+  reply is read, so nothing blinks away, and goes as soon as a read brings
+  her reply, so the reply is never shown twice. The recorded messages are
+  a polite `role=log` into which only a new message is put, so a screen
+  reader reads each once; the live bubble sits outside it, so her words
+  are not read out one by one. When messages are owed and she is idle,
+  **Ask her again** calls `messages/retry`. A line says the conversation
+  is about this plan only.
 - **Blueprint** — the current revision, numbered, rendered with the chat's
   markdown module.
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.
+  An archived plan lists its open cards without the coral: nothing there
+  can be answered.
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
 mounted by the page with `mountPlanDeck` into a dialog layer over the
-page: a solid backdrop, the page behind inert, the focus on the card, and
+page: a solid backdrop, everything outside the dialog inert (the top
+bar's PLAN | BUILD links and theme toggle too), the focus on the card, and
 Close, Done or Escape to put it away (the focus goes back to **Answer the
-deck**, or to Waiting on you when nothing waits). The page hands it every
+deck**, or to Waiting on you when nothing waits). What the owner typed
+and did not send stays for the next time that plan's deck opens, so
+Escape never drops words; an Enter or Escape that ends an input method's
+composition is the input method's. The page hands it every
 card of the plan, whatever its status, on opening and after every read,
 and owns the network: an answer carries the `cardRevision` shown, Park it
 calls `park`, and Ask Margo first sends a message with the card's
@@ -642,7 +654,12 @@ wording.
   reduced motion there is no stamp, fly-off or confetti.
 
 A `plan` event, a turn that ends, and a reconnect read the plan and the
-messages after the last id again (nothing is replayed). A dropped stream
+messages again (nothing is replayed): the messages after the newest id a
+read brought, never after one the page added from a write's answer, so a
+message recorded in between is still read. A read that fails is tried
+again after the reconnect waits. The real planner writes the Blueprint
+and her cards during her turn, so `plan` events arrive while she thinks;
+while the stream is up it, not a read, says what her turn is doing. A dropped stream
 reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or
 comes back online reopens it at once. Below 1100px the three panes stack
 in one column; on a phone the picker takes its own row and the deck the
@@ -662,7 +679,10 @@ whole screen.
   reconnect, the Blueprint, the waiting cards, the deck's handlers through
   a test double, and a sitting through the real deck), `plan-deck.test.ts`
   in `lib/` (the deck's state) and `ui/` (the deck on screen), and
-  `plan-deck-motion.test.ts` (the deck's CSS fades nothing). The
+  `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
+  and reduced motion stops every deck animation), and
+  `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
+  release sent before its hold). The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from

@@ -171,11 +171,20 @@ describe('PlanStreamParser', () => {
     expect(parser.push('event: plan\r\ndata: {"type":"plan"}\r')).toEqual([]);
     expect(parser.push('\n\r\n')).toEqual([{ type: 'plan' }]);
     expect(parser.push('event: plan\rdata: {"type":"plan"}\r\r')).toEqual([{ type: 'plan' }]);
+    // The \n of a \r\n that ends the event line arrives in the next chunk:
+    // it is that line's end, not a blank line that would end the event
+    // before its data (the data carries no type of its own here).
+    expect(parser.push('event: delta\r')).toEqual([]);
+    expect(parser.push('\ndata: {"text":"hi"}\r\n\r\n')).toEqual([{ type: 'delta', text: 'hi' }]);
   });
 
   it('joins multi-line data and skips unknown types and data that is not the JSON its type carries', () => {
     const parser = new PlanStreamParser();
     expect(parser.push('event: delta\ndata: {"type":"delta",\ndata: "text":"a\\nb"}\n\n')).toEqual([{ type: 'delta', text: 'a\nb' }]);
+    // Data lines join with a line feed, as the event-stream format says: a
+    // JSON string split over two lines then holds a raw line feed, which
+    // JSON refuses, so the event is skipped rather than read as "ab".
+    expect(parser.push('event: delta\ndata: {"type":"delta","text":"a\ndata: b"}\n\n')).toEqual([]);
     expect(parser.push('event: weather\ndata: {"sun":true}\n\nevent: delta\ndata: not json\n\nevent: turn\ndata: {"state":"asleep"}\n\n')).toEqual([]);
     expect(parseStreamEvent('', '{"type":"plan"}')).toEqual({ type: 'plan' });
     expect(parseStreamEvent('delta', '{"text":5}')).toBeNull();

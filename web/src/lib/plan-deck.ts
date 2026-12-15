@@ -210,10 +210,12 @@ export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
     });
 }
 
-export function createDeck(questions: readonly PlanQuestionJson[]): PlanDeckState {
+/** A new sitting. `drafts`: what the owner typed in an earlier sitting of
+ * this plan and did not send; a closed deck never drops typed words. */
+export function createDeck(questions: readonly PlanQuestionJson[], drafts: Readonly<Record<string, CardDraft>> = {}): PlanDeckState {
   checkQuestions(questions);
   const empty: PlanDeckState = {
-    questions, current: null, editing: null, drafts: {}, parkedHere: [], answeredHere: [], notices: {}, busy: null,
+    questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: {}, busy: null,
   };
   return { ...empty, current: deckOrder(empty)[0]?.key ?? null };
 }
@@ -519,7 +521,10 @@ export function startChange(state: PlanDeckState, key: string): PlanDeckState {
 /** Keep the answer as it was and go back. */
 export function cancelChange(state: PlanDeckState): PlanDeckState {
   if (state.editing === null || state.busy !== null) return state;
-  return { ...state, editing: null, drafts: without(state.drafts, state.editing), notices: without(state.notices, state.editing) };
+  const next = { ...state, editing: null, drafts: without(state.drafts, state.editing), notices: without(state.notices, state.editing) };
+  // Change was opened from the end screen: a card Margo asked meanwhile is
+  // up next, not hidden behind "Deck cleared".
+  return next.current === null ? { ...next, current: nextCurrent(next) } : next;
 }
 
 /** Move on from a card that no longer takes an answer. */

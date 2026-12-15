@@ -24,7 +24,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
-import type { PlanDeckHandle, PlanDeckOptions } from './plan-deck.js';
+import { isComposing, type CardDraft, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -116,7 +116,6 @@ export class PlanRoomView {
   private readonly router: PlanRoomRouter;
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
   private readonly mountDeck: PlanDeckMount;
-  private readonly pickerRoot: HTMLElement;
   private readonly onUnauthorized: (detail: string) => void;
   private readonly reconnectDelays: readonly number[];
 
@@ -132,7 +131,14 @@ export class PlanRoomView {
   private readonly newCancel: HTMLButtonElement;
   private readonly panes: HTMLElement;
   private readonly turnChip: HTMLElement;
+  /** Scrolls: the log, then her live words. */
+  private readonly scroller: HTMLElement;
+  /** The recorded conversation, a polite log: only a message that is new is
+   * put into it, so a screen reader reads each message once. */
   private readonly log: HTMLElement;
+  private readonly logEmpty: HTMLElement;
+  /** Her live words: outside the log, so they are not read out word by
+   * word; the finished reply is, once, when it is recorded. */
   private readonly live: HTMLElement;
   private readonly retryRow: HTMLElement;
   private readonly retryText: HTMLElement;
@@ -157,11 +163,21 @@ export class PlanRoomView {
   private planId: string | null = null;
   private view: PlanViewJson | null = null;
   private messages: PlanMessageJson[] = [];
+  /** The newest message id a read brought: the next read asks for what came
+   * after it. A message added from a write's answer never moves it, so one
+   * recorded before that message but not read yet is still read. */
+  private readCursor = 0;
   private readonly messageNodes = new Map<number, HTMLElement>();
   private turn: PlanTurnJson = { state: 'idle', partial: '' };
   private owed = 0;
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
+  private deckPlanId: string | null = null;
+  /** What the owner typed in the deck and did not send, by plan: a closed
+   * deck (Escape, Close, Done or another plan) never drops typed words. */
+  private readonly deckDrafts = new Map<string, Readonly<Record<string, CardDraft>>>();
+  /** Everything outside the deck's layer that the deck made inert. */
+  private inertBehindDeck: HTMLElement[] = [];
   private streamAbort: AbortController | null = null;
   /** The stream has spoken on this connection: it, not a read, says what
    * the turn is doing (a read can be older than the stream's last word). */
@@ -172,6 +188,10 @@ export class PlanRoomView {
   private generation = 0;
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
+  /** A read failed: it is tried again after the next of the reconnect waits. */
+  private rereadTimer: ReturnType<typeof setTimeout> | null = null;
+  private readFailures = 0;
+  private readFailedNotice: string | null = null;
   private sending = false;
   private retrying = false;
   private repositoriesLoaded = false;
@@ -200,7 +220,6 @@ export class PlanRoomView {
     this.newButton.type = 'button';
     this.newButton.id = 'plan-new';
     this.newButton.addEventListener('click', () => this.openNewForm());
-    this.pickerRoot = options.pickerRoot;
     options.pickerRoot.replaceChildren(this.pickerSelect, this.newButton);
     this.pickerSelect.hidden = true;
 
@@ -253,13 +272,16 @@ export class PlanRoomView {
     this.turnChip = el('span', 'pp-chip plan-turn-chip');
     this.turnChip.id = 'plan-turn';
     talkHead.append(el('span', 'lbl', `${PLANNER_NAME} · planner`), this.turnChip);
-    this.log = el('div', 'plan-talk__log');
+    this.scroller = el('div', 'plan-talk__log');
+    this.log = el('div', 'plan-talk__msgs');
     this.log.id = 'plan-log';
     this.log.setAttribute('role', 'log');
     this.log.setAttribute('aria-live', 'polite');
+    this.logEmpty = el('p', 'plan-talk__empty', `Tell ${PLANNER_NAME} the idea: what it is, who it is for, and what goes wrong for them today. She drafts the Blueprint from it and asks you only what matters.`);
     this.live = el('div', 'plan-msg plan-msg--planner plan-msg--live');
     this.live.id = 'plan-live';
     this.live.hidden = true;
+    this.scroller.append(this.log, this.live);
     this.retryRow = el('div', 'plan-talk__retry');
     this.retryRow.id = 'plan-retry';
     this.retryRow.hidden = true;
@@ -294,7 +316,7 @@ export class PlanRoomView {
     this.composeStatus.setAttribute('role', 'status');
     this.scope = el('p', 'plan-talk__scope');
     this.scope.id = 'plan-scope';
-    talk.append(talkHead, this.log, this.retryRow, this.composeForm, this.composeStatus, this.scope);
+    talk.append(talkHead, this.scroller, this.retryRow, this.composeForm, this.composeStatus, this.scope);
 
     // ── The Blueprint.
     const doc = el('section', 'plan-pane plan-doc');
@@ -347,7 +369,8 @@ export class PlanRoomView {
     this.deckLayer.setAttribute('aria-modal', 'true');
     this.deckLayer.setAttribute('aria-label', `${PLANNER_NAME}'s questions`);
     this.deckLayer.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // An Escape that cancels an input method's composition is not for us.
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposing(event)) return;
       event.preventDefault();
       this.closeDeck();
     });
@@ -390,6 +413,7 @@ export class PlanRoomView {
     this.stopped = true;
     this.generation += 1;
     this.endStream();
+    this.stopReread();
     this.closeDeck();
   }
 
@@ -400,6 +424,14 @@ export class PlanRoomView {
     this.endStream();
     this.reconnectAttempt = 1;
     this.openStream(this.generation);
+  }
+
+  /** Wake when the tab is shown again or the network comes back. */
+  wakeOn(doc: Pick<Document, 'addEventListener' | 'visibilityState'>, win: Pick<Window, 'addEventListener'>): void {
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.visibilityState === 'visible') this.wake();
+    });
+    win.addEventListener('online', () => this.wake());
   }
 
   /** The shown plan, for tests and the page. */
@@ -414,10 +446,12 @@ export class PlanRoomView {
   async show(planId: string): Promise<void> {
     const generation = ++this.generation;
     this.endStream();
+    this.stopReread();
     this.closeDeck();
     this.planId = planId;
     this.view = null;
     this.messages = [];
+    this.readCursor = 0;
     this.messageNodes.clear();
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
@@ -474,7 +508,7 @@ export class PlanRoomView {
     const planId = this.planId;
     if (planId === null) return;
     const generation = this.generation;
-    const after = this.messages.at(-1)?.id ?? 0;
+    const after = this.readCursor;
     const settled = this.liveTurn.settling;
     try {
       const [view, conversation, plans] = await Promise.all([
@@ -485,20 +519,55 @@ export class PlanRoomView {
       if (generation !== this.generation) return;
       this.view = view;
       this.plans = plans;
-      // Only a read that began after her turn ended has her reply.
-      if (settled) this.liveTurn.settling = false;
-      this.mergeConversation(conversation);
+      this.readFailures = 0;
+      if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
+      this.readFailedNotice = null;
+      const answered = this.mergeConversation(conversation);
+      // Her turn ended: a read that began after that has her reply, and any
+      // read that brings her reply (or GC's notice) has it too. Either way
+      // the live bubble goes, so the reply is never on screen twice.
+      if (settled || answered) this.liveTurn.settling = false;
       this.renderAll();
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
-      this.say(`The plan could not be read again. ${failureWords(error)}`);
+      if (error instanceof PlanClientError && error.code === 'plan_not_found') {
+        this.say('This plan is not here any more. Pick another one above.');
+        return;
+      }
+      // Tried again, so her ended turn's bubble is never left up for good.
+      this.readFailedNotice = `The plan could not be read again. ${failureWords(error)} Trying again…`;
+      this.say(this.readFailedNotice);
+      this.scheduleReread(generation);
     }
   }
 
-  private mergeConversation(conversation: PlanConversationJson): void {
+  private scheduleReread(generation: number): void {
+    if (this.rereadTimer !== null) return;
+    const delay = this.reconnectDelays[Math.min(this.readFailures, this.reconnectDelays.length - 1)] ?? 1_000;
+    this.readFailures += 1;
+    this.rereadTimer = setTimeout(() => {
+      this.rereadTimer = null;
+      if (generation === this.generation && !this.stopped) void this.refresh();
+    }, delay);
+  }
+
+  private stopReread(): void {
+    if (this.rereadTimer !== null) clearTimeout(this.rereadTimer);
+    this.rereadTimer = null;
+    this.readFailures = 0;
+    this.readFailedNotice = null;
+  }
+
+  /** Merge what a read brought; true when it brought a message from her or
+   * from GC that was not here yet. */
+  private mergeConversation(conversation: PlanConversationJson): boolean {
     const known = new Set(this.messages.map((message) => message.id));
+    let answered = false;
     for (const message of conversation.messages) {
-      if (!known.has(message.id)) this.messages.push(message);
+      this.readCursor = Math.max(this.readCursor, message.id);
+      if (known.has(message.id)) continue;
+      this.messages.push(message);
+      if (message.author !== 'owner') answered = true;
     }
     this.messages.sort((a, b) => a.id - b.id);
     this.owed = conversation.owed;
@@ -508,6 +577,7 @@ export class PlanRoomView {
       this.turn = conversation.turn;
       if (this.turn.state === 'thinking') this.liveTurn.partial = this.turn.partial;
     }
+    return answered;
   }
 
   // ------------------------------------------------------------------
@@ -733,11 +803,13 @@ export class PlanRoomView {
     this.deckLayer.replaceChildren(root);
     this.deckLayer.hidden = false;
     document.body.classList.add('plan-deck-open');
+    this.deckPlanId = planId;
     this.deck = this.mountDeck(root, {
       planName: view.plan.name,
       // Every card, every status: the deck picks what it shows, and reads a
       // card missing from its list as taken back.
       questions: view.questions,
+      drafts: this.deckDrafts.get(planId) ?? {},
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -758,10 +830,20 @@ export class PlanRoomView {
     root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
   }
 
-  /** The page behind the deck: out of reach while the deck is up. */
+  /** Everything outside the deck's layer — the panes, the picker, and the
+   * top bar's PLAN | BUILD links and theme toggle the layer covers — is out
+   * of reach while the deck is up: nothing but the deck takes the focus. */
   private behindDeck(covered: boolean): void {
-    this.panes.toggleAttribute('inert', covered);
-    this.pickerRoot.toggleAttribute('inert', covered);
+    for (const node of this.inertBehindDeck) node.removeAttribute('inert');
+    this.inertBehindDeck = [];
+    if (!covered) return;
+    for (let node: Element = this.deckLayer; node !== document.body && node.parentElement !== null; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || !(sibling instanceof HTMLElement) || sibling.hasAttribute('inert')) continue;
+        sibling.setAttribute('inert', '');
+        this.inertBehindDeck.push(sibling);
+      }
+    }
   }
 
   /** A write from the deck: the plan is read again after it, and after a
@@ -781,6 +863,8 @@ export class PlanRoomView {
     const deck = this.deck;
     if (deck === null) return;
     this.deck = null;
+    if (this.deckPlanId !== null) this.deckDrafts.set(this.deckPlanId, deck.drafts());
+    this.deckPlanId = null;
     const hadFocus = this.deckLayer.contains(document.activeElement);
     deck.destroy();
     this.deckLayer.replaceChildren();
@@ -812,14 +896,24 @@ export class PlanRoomView {
       option.value = plan.id;
       return option;
     });
-    if (this.planId !== null && !this.plans.some((plan) => plan.id === this.planId)) {
-      const option = el('option', '', this.view?.plan.name ?? 'This plan');
+    let shown = this.planId !== null && this.plans.some((plan) => plan.id === this.planId);
+    if (this.planId !== null && !shown && this.view?.plan.id === this.planId) {
+      // Shown but not listed yet (just started): it is real, so it is named.
+      const option = el('option', '', this.view.plan.name);
       option.value = this.planId;
       options.unshift(option);
+      shown = true;
+    }
+    if (this.planId !== null && !shown && options.length > 0) {
+      // A plan that is not here is never listed: the picker asks for one.
+      const pick = el('option', '', 'Pick a plan');
+      pick.value = '';
+      pick.disabled = true;
+      options.unshift(pick);
     }
     this.pickerSelect.replaceChildren(...options);
     this.pickerSelect.hidden = options.length === 0;
-    if (this.planId !== null) this.pickerSelect.value = this.planId;
+    this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
   }
 
   private renderPlan(): void {
@@ -851,11 +945,20 @@ export class PlanRoomView {
       }
       return node;
     });
-    if (nodes.length === 0) {
-      const empty = el('p', 'plan-talk__empty', `Tell ${PLANNER_NAME} the idea: what it is, who it is for, and what goes wrong for them today. She drafts the Blueprint from it and asks you only what matters.`);
-      this.log.replaceChildren(empty, this.live);
-    } else {
-      this.log.replaceChildren(...nodes, this.live);
+    // Only what is not in place yet goes in: the log is read out as it
+    // grows, so a message already there is never put in again.
+    let at: ChildNode | null = this.log.firstChild;
+    for (const node of nodes.length === 0 ? [this.logEmpty] : nodes) {
+      if (node === at) {
+        at = at.nextSibling;
+        continue;
+      }
+      this.log.insertBefore(node, at);
+    }
+    while (at !== null) {
+      const next: ChildNode | null = at.nextSibling;
+      at.remove();
+      at = next;
     }
     if (stick) this.scrollToEnd();
   }
@@ -921,12 +1024,15 @@ export class PlanRoomView {
     if (view === null) return;
     const waiting = waitingQuestions(view.questions);
     const planning = view.plan.status === 'planning';
-    this.waitCount.textContent = waiting.length === 0 ? 'nothing' : `${waiting.length} for you`;
+    // Coral says "a question for you": an archived plan takes no answer, so
+    // its open cards are only listed, in no alarm colour.
+    this.waitCount.textContent = waiting.length === 0 ? 'nothing' : planning ? `${waiting.length} for you` : `${waiting.length} left open`;
     this.waitCount.dataset['count'] = String(waiting.length);
+    this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
     this.waitList.replaceChildren(
       ...(waiting.length === 0
         ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
-        : waiting.map((question) => this.waitingRow(question))),
+        : waiting.map((question) => this.waitingRow(question, planning))),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.deck?.update(view.questions);
@@ -935,8 +1041,8 @@ export class PlanRoomView {
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
   }
 
-  private waitingRow(question: PlanQuestionJson): HTMLElement {
-    const row = el('div', 'plan-q plan-q--waiting');
+  private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {
+    const row = el('div', answerable ? 'plan-q plan-q--waiting' : 'plan-q plan-q--left');
     row.dataset['key'] = question.key;
     const head = el('div', 'plan-q__head');
     head.append(el('b', 'plan-q__question', question.card.question));
@@ -968,11 +1074,11 @@ export class PlanRoomView {
   }
 
   private nearBottom(): boolean {
-    return this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 48;
+    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 48;
   }
 
   private scrollToEnd(): void {
-    this.log.scrollTop = this.log.scrollHeight;
+    this.scroller.scrollTop = this.scroller.scrollHeight;
   }
 
   // ------------------------------------------------------------------

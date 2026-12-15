@@ -1624,9 +1624,9 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // The PLAN | BUILD switch (#693) took the decorative tagline's place:
-    // it stays on a phone, inside the brand.
-    await expect(page.locator('.command-bar__tagline')).toHaveCount(0);
+    // Direct tagline-suppression coverage: the decorative line is phone-off;
+    // the PLAN | BUILD switch (#693) stays, inside the brand.
+    await expect(page.locator('.command-bar__tagline')).toBeHidden();
     await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
@@ -1704,7 +1704,9 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // The PLAN | BUILD switch sits in the brand at every width.
+    // The tagline shows from 960px, where row 1 holds it beside the switch;
+    // the PLAN | BUILD switch sits in the brand at every width.
+    await expect(page.locator('.command-bar__tagline')).toBeHidden();
     await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
