@@ -210,6 +210,11 @@ interface SupervisedAgent {
   openToolCalls: Map<string, string>;
   /** The open turn's latest `background_wait` tasks (read only while open). */
   backgroundTasks: readonly string[];
+  /** An owner-surfaced role's failed turn already has its
+   * `supervision.owner-surfaced-failure` event (cleared by `turn_start`):
+   * one event per failed turn, whatever order the adapter sends the
+   * failure's frames in. */
+  ownerSurfacedFailureRecorded: boolean;
   /** An interrupted turn awaiting resume on the next live handle. Survives
    * failed rungs and breaker re-arms — the lane must never be forgotten. */
   pendingRecovery: InterruptedTurn | null;
@@ -564,8 +569,10 @@ const GRU_SELF_STOP_HINT = (role: Role): string =>
  * re-delivery after a restart, no orphan note) and never turns an in-band
  * failure of one into a stop or an alert: the replayed reply would be
  * recorded nowhere, and the alert would wake Gru about a conversation that
- * is not his. A hang or a fatal failure still restarts the session, and a
- * session that keeps failing still trips the breaker.
+ * is not his. A provider policy refusal is the exception: it stops her like
+ * any other agent (#680). A hang restarts her session, a fatal failure takes
+ * the ordinary path, and a session that keeps failing still trips the
+ * breaker.
  */
 const OWNER_SURFACED_ROLES: ReadonlySet<Role> = new Set<Role>(['margo']);
 
@@ -1478,6 +1485,7 @@ export class Supervisor {
       switch (event.type) {
         case 'turn_start':
           agent.openTurn = true;
+          agent.ownerSurfacedFailureRecorded = false;
           break;
         case 'turn_end':
           agent.openTurn = false;
@@ -1714,6 +1722,7 @@ export class Supervisor {
       compactionWarned: false,
       openToolCalls: new Map(),
       backgroundTasks: [],
+      ownerSurfacedFailureRecorded: false,
       pendingRecovery: null,
       lastEventAt: this.now(),
       lastFileBytes: this.fileSize(sessionFile),
@@ -2172,8 +2181,6 @@ export class Supervisor {
   private absorbRateLimitFailure(agent: SupervisedAgent, errorText: string, snapshot?: InterruptedTurn): boolean {
     const policy = this.rateLimitBackoff;
     if (policy === null) return false;
-    // Never retried here: the role's own surface reports the failed turn.
-    if (OWNER_SURFACED_ROLES.has(agent.role)) return false;
     if (agent.handle?.reviewIsolation === true) {
       // The isolated workflow owns bounded rate-limit backoff and admission;
       // supervisor disposal would race its next prompt. Other errors still
@@ -2577,12 +2584,15 @@ export class Supervisor {
     recovery: InterruptedTurn | null = null,
   ): Promise<void> {
     const deterministicClass = deterministicFailureClass(reason, source?.typed);
-    if (!allowRestart && OWNER_SURFACED_ROLES.has(agent.role)) {
-      this.settleOwnerSurfacedTurn(agent, deterministicClass);
-      return;
-    }
+    // A policy refusal stops every non-review agent (#680), the planner
+    // included: settling it in place would let her next turn resume the
+    // refused session without the cessation proof.
     if (deterministicClass === PROVIDER_POLICY_REFUSAL && agent.handle?.reviewIsolation !== true) {
       this.stopForProviderPolicy(agent);
+      return;
+    }
+    if (!allowRestart && OWNER_SURFACED_ROLES.has(agent.role)) {
+      this.settleOwnerSurfacedTurn(agent, deterministicClass);
       return;
     }
     // Recovery guidance supersedes an in-flight automatic retry. Only an
@@ -2803,17 +2813,19 @@ export class Supervisor {
   /** An in-band failure of a turn its own surface reports (see
    * OWNER_SURFACED_ROLES): the turn is concluded so it can never read as a
    * hang, nothing is kept for a later rung to replay, and the agent stays up
-   * with no stop and no alert. One event per failed turn: the adapter's
-   * second frame for the same failure finds no open turn. */
+   * with no stop and no alert. One event per failed turn, latched on the
+   * record until the next `turn_start`: the open turn cannot tell, because
+   * the Claude adapter ends the turn before it sends the error, and an
+   * adapter's second frame for the same failure must not add another. */
   private settleOwnerSurfacedTurn(agent: SupervisedAgent, failureClass: string | null): void {
-    const hadOpenTurn = agent.openTurn;
     this.clearRecoveryAdmission(agent);
     agent.openTurn = false;
     agent.openControl = false;
     agent.openToolCalls.clear();
     agent.backgroundTasks = [];
     agent.pendingRecovery = null;
-    if (!hadOpenTurn) return;
+    if (agent.ownerSurfacedFailureRecorded) return;
+    agent.ownerSurfacedFailureRecorded = true;
     this.recordEvent('supervision.owner-surfaced-failure', agent.agentId, { role: agent.role, class: failureClass });
     this.log('info', 'turn failure left to the role\'s own surface — agent stays up', {
       agent_id: agent.agentId,

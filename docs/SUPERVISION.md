@@ -524,13 +524,22 @@ owner retries there. Supervision leaves those turns to it
 - It never sends such a turn again: no automatic rate-limit retry, no
   re-delivery after a restart, and no "turn orphaned" note. A replayed reply
   would be recorded nowhere, and the owner would then run the turn twice.
-- An in-band failure of one (a rate limit, a usage limit, a refusal) is
-  settled in place: the turn is closed so it is not read as a hang, the
-  session stays up, and there is no stop and no alert. One
-  `supervision.owner-surfaced-failure` event records it.
-- A hang or a fatal failure still restarts the session, and a session that
-  keeps failing still trips the breaker. That stop alert says a message in the
-  Plan room re-arms her.
+- An in-band failure of one (a rate limit, a usage limit, an error the
+  provider sent back) is settled in place: the turn is closed so it is not
+  read as a hang, the session stays up, and there is no stop and no alert. One
+  `supervision.owner-surfaced-failure` event (`{role, class}`) records each
+  failed turn, whichever order the runtime sends the failure's frames in.
+- A provider policy refusal is the exception: it stops her as it stops any
+  other agent (see "A provider policy refusal ends the attempt (#680)" below),
+  with the same alert, and her refused session is never resumed. Until that
+  session is proven gone and a fresh start passes that section's gates, the
+  owner's next message in the Plan room is answered with "Margo could not
+  start (…)" and stays owed.
+- A hang restarts her session (her turn is not sent again). A fatal failure
+  takes the ordinary path: a known provider wall or a policy refusal stops her
+  with an alert, anything else climbs the restart ladder, and a session that
+  keeps failing still trips the breaker. The wall and breaker alerts that ask
+  Gru to decide also say that a message to her in the Plan room re-arms her.
 
 ## Notifications
 
