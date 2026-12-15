@@ -10,7 +10,6 @@
 
 import {
   PlanClientError,
-  type PlanAnswerJson,
   type PlanClient,
   type PlanConversationJson,
   type PlanMessageJson,
@@ -22,26 +21,14 @@ import {
   type PlanViewJson,
 } from '../lib/plan-client.js';
 import { renderMarkdown } from '../lib/markdown.js';
+// The planner's working name lives in one place, the deck's state module.
+import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
+import type { PlanDeckHandle, PlanDeckOptions } from './plan-deck.js';
 
-/** The planner's name on every surface of this page. A working name: it is
- * kept here, and only here, so it can change in one place. */
-export const PLANNER_NAME = 'Margo';
-
-/** The deck's mount contract (web/src/ui/plan-deck.ts). The page owns the
- * handlers; the deck owns the cards. */
-export interface PlanDeckOptions {
-  readonly planName: string;
-  readonly questions: readonly PlanQuestionJson[];
-  onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
-  onPark(question: PlanQuestionJson): Promise<void>;
-  onAsk(question: PlanQuestionJson, text: string): Promise<void>;
-  onClose(): void;
-}
-export interface PlanDeckHandle {
-  update(questions: readonly PlanQuestionJson[]): void;
-  destroy(): void;
-}
+/** How the page puts the question deck up: `mountPlanDeck` from
+ * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
+ * owns the cards. */
 export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => PlanDeckHandle;
 
 export type PlanRoomClient = Pick<
@@ -85,8 +72,8 @@ export interface PlanRoomOptions {
   readonly client: PlanRoomClient;
   readonly router: PlanRoomRouter;
   readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
-  /** Null while this build has no deck: "Answer the deck" stays hidden. */
-  readonly mountDeck: PlanDeckMount | null;
+  /** Puts the question deck up (`mountPlanDeck`). */
+  readonly mountDeck: PlanDeckMount;
   /** The pairing was refused: the page cannot go on without a new one. */
   readonly onUnauthorized: (detail: string) => void;
   /** Waits before each stream reconnect; the last repeats. */
@@ -113,26 +100,6 @@ function failureWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** What an answer stands for, in the owner's terms. */
-export function describeAnswer(question: PlanQuestionJson): string {
-  const { card, answer } = question;
-  if (answer === null) return '';
-  switch (answer.kind) {
-    case 'option':
-      return card.options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId;
-    case 'your-call': {
-      const pick = card.options.find((option) => option.id === card.recommendedOption)?.label ?? card.keep;
-      return pick === null ? `Left to ${PLANNER_NAME}` : `${pick} (${PLANNER_NAME}'s call)`;
-    }
-    case 'keep':
-      return `${card.keep ?? ''} (kept)`;
-    case 'change':
-      return `Change to: ${answer.text}`;
-    case 'text':
-      return answer.text;
-  }
-}
-
 /** The cards still waiting, in deck order: the unparked ones as asked, then
  * the parked ones, the longest parked first. */
 export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
@@ -148,7 +115,8 @@ export class PlanRoomView {
   private readonly client: PlanRoomClient;
   private readonly router: PlanRoomRouter;
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
-  private readonly mountDeck: PlanDeckMount | null;
+  private readonly mountDeck: PlanDeckMount;
+  private readonly pickerRoot: HTMLElement;
   private readonly onUnauthorized: (detail: string) => void;
   private readonly reconnectDelays: readonly number[];
 
@@ -177,6 +145,7 @@ export class PlanRoomView {
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
   private readonly waitCount: HTMLElement;
+  private readonly sidePane: HTMLElement;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
   private readonly deckStatus: HTMLElement;
@@ -231,6 +200,7 @@ export class PlanRoomView {
     this.newButton.type = 'button';
     this.newButton.id = 'plan-new';
     this.newButton.addEventListener('click', () => this.openNewForm());
+    this.pickerRoot = options.pickerRoot;
     options.pickerRoot.replaceChildren(this.pickerSelect, this.newButton);
     this.pickerSelect.hidden = true;
 
@@ -342,6 +312,9 @@ export class PlanRoomView {
     const side = el('section', 'plan-pane plan-side');
     side.id = 'plan-side';
     side.setAttribute('aria-label', 'Waiting on you');
+    // Takes the focus back when the deck closes with nothing left to answer.
+    side.tabIndex = -1;
+    this.sidePane = side;
     const sideHead = el('div', 'plan-pane__head');
     this.waitCount = el('span', 'pp-chip plan-side__count');
     this.waitCount.id = 'plan-waiting-count';
@@ -365,10 +338,19 @@ export class PlanRoomView {
     this.panes.hidden = true;
     this.panes.append(talk, doc, side);
 
-    // ── The deck's layer: over the page, the deck inside.
+    // ── The deck's layer: over the page, the deck inside. While it is up
+    // the page behind takes no focus, and Escape puts the deck away.
     this.deckLayer = el('div', 'plan-deck-layer');
     this.deckLayer.id = 'plan-deck-layer';
     this.deckLayer.hidden = true;
+    this.deckLayer.setAttribute('role', 'dialog');
+    this.deckLayer.setAttribute('aria-modal', 'true');
+    this.deckLayer.setAttribute('aria-label', `${PLANNER_NAME}'s questions`);
+    this.deckLayer.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      this.closeDeck();
+    });
 
     options.root.replaceChildren(this.notice, this.newForm, this.panes, this.deckLayer);
     this.router.listen(() => {
@@ -745,7 +727,7 @@ export class PlanRoomView {
 
   private openDeck(): void {
     const view = this.view;
-    if (this.deck !== null || this.mountDeck === null || view === null || view.plan.status !== 'planning') return;
+    if (this.deck !== null || view === null || view.plan.status !== 'planning') return;
     const planId = view.plan.id;
     const root = el('div', 'plan-deck-layer__root');
     this.deckLayer.replaceChildren(root);
@@ -753,7 +735,9 @@ export class PlanRoomView {
     document.body.classList.add('plan-deck-open');
     this.deck = this.mountDeck(root, {
       planName: view.plan.name,
-      questions: waitingQuestions(view.questions),
+      // Every card, every status: the deck picks what it shows, and reads a
+      // card missing from its list as taken back.
+      questions: view.questions,
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -769,6 +753,15 @@ export class PlanRoomView {
       },
       onClose: () => this.closeDeck(),
     });
+    this.behindDeck(true);
+    // The deck's keys work where the focus is: put it on the card.
+    root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
+  }
+
+  /** The page behind the deck: out of reach while the deck is up. */
+  private behindDeck(covered: boolean): void {
+    this.panes.toggleAttribute('inert', covered);
+    this.pickerRoot.toggleAttribute('inert', covered);
   }
 
   /** A write from the deck: the plan is read again after it, and after a
@@ -786,11 +779,16 @@ export class PlanRoomView {
 
   private closeDeck(): void {
     const deck = this.deck;
+    if (deck === null) return;
     this.deck = null;
-    deck?.destroy();
+    const hadFocus = this.deckLayer.contains(document.activeElement);
+    deck.destroy();
     this.deckLayer.replaceChildren();
     this.deckLayer.hidden = true;
     document.body.classList.remove('plan-deck-open');
+    this.behindDeck(false);
+    // Back where the owner opened it, or on what waits when nothing does.
+    if (hadFocus) (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------------
@@ -930,8 +928,8 @@ export class PlanRoomView {
         ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
         : waiting.map((question) => this.waitingRow(question))),
     );
-    this.deckButton.hidden = this.mountDeck === null || waiting.length === 0 || !planning;
-    this.deck?.update(waiting);
+    this.deckButton.hidden = waiting.length === 0 || !planning;
+    this.deck?.update(view.questions);
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
@@ -963,7 +961,7 @@ export class PlanRoomView {
     const row = el('div', 'plan-q plan-q--decided');
     row.dataset['key'] = question.key;
     row.append(el('b', 'plan-q__question', question.card.question));
-    row.append(el('span', 'plan-q__line', describeAnswer(question)));
+    if (question.answer !== null) row.append(el('span', 'plan-q__line', describeAnswer(question.card, question.answer)));
     if (question.answeredBy === 'planner') row.append(el('span', 'plan-q__by', `${PLANNER_NAME} recorded it from what you said`));
     if (question.note !== null) row.append(el('span', 'plan-q__note', `Your note: ${question.note}`));
     return row;

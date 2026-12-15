@@ -10,22 +10,36 @@ import {
   type PlanSummaryJson,
   type PlanViewJson,
 } from '../lib/plan-client.js';
+import { PLANNER_NAME } from '../lib/plan-deck.js';
+import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import {
   LAST_PLAN_KEY,
-  PLANNER_NAME,
   PlanRoomView,
   planIdFromPath,
   planPath,
   waitingQuestions,
   type PlanDeckMount,
-  type PlanDeckOptions,
   type PlanRoomClient,
 } from './plan-room.js';
 
 afterEach(() => {
+  vi.restoreAllMocks();
   document.body.replaceChildren();
   document.body.className = '';
 });
+
+/** A test double of web/src/ui/plan-deck.ts's mountPlanDeck. */
+function deckDouble() {
+  const mounts: { root: HTMLElement; options: PlanDeckOptions }[] = [];
+  const update = vi.fn();
+  const destroy = vi.fn();
+  const mount: PlanDeckMount = (root, options) => {
+    mounts.push({ root, options });
+    root.append(Object.assign(document.createElement('div'), { className: 'deck-double' }));
+    return { update, destroy };
+  };
+  return { mount, mounts, update, destroy };
+}
 
 const PLAN = 'plan-0000000000a1';
 const OTHER = 'plan-0000000000b2';
@@ -76,7 +90,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount | null; stored?: string } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -95,6 +109,12 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount | nu
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
     [OTHER, []],
   ]);
+  const record = (planId: string, key: string, change: (question: PlanQuestionJson) => PlanQuestionJson): PlanQuestionJson => {
+    const view = views.get(planId)!;
+    const questions = view.questions.map((question) => (question.key === key ? change(question) : question));
+    views.set(planId, { ...view, questions });
+    return questions.find((question) => question.key === key)!;
+  };
   let owed = 0;
   let nextId = 10;
   const streams: OpenStream[] = [];
@@ -122,8 +142,10 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount | nu
       return { message, turn: { state: 'thinking' as const, partial: '' } };
     }),
     retry: vi.fn(async () => ({ state: 'queued' as const, partial: '' })),
-    answer: vi.fn(async (planId: string, key: string, _input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) => views.get(planId)!.questions.find((question) => question.key === key)!),
-    park: vi.fn(async (planId: string, key: string) => views.get(planId)!.questions.find((question) => question.key === key)!),
+    // Both record on the plan as the routes do, so a read after them sees it.
+    answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
+      record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
+    park: vi.fn(async (planId: string, key: string) => record(planId, key, (question) => ({ ...question, parkedAt: '2026-12-15T12:00:00.000Z' }))),
     repositories: vi.fn(async () => [{ name: 'shop', displayName: 'Shop app' }]),
     stream: vi.fn((planId: string, onEvent: (event: PlanStreamEventJson) => void, signal: AbortSignal) =>
       new Promise<void>((resolve, reject) => {
@@ -148,7 +170,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount | nu
     client: client as unknown as PlanRoomClient,
     router,
     storage,
-    mountDeck: options.mountDeck === undefined ? null : options.mountDeck,
+    mountDeck: options.mountDeck ?? deckDouble().mount,
     onUnauthorized,
     reconnectDelaysMs: [0],
   });
@@ -203,8 +225,8 @@ describe('the Plan room page', () => {
       `Question done?On each phone${PLANNER_NAME} recorded it from what you saidYour note: keep it cheap`,
     ]);
     expect(h.root.textContent).not.toContain('Question gone?');
-    // No deck in this build: the button stays hidden.
-    expect(h.$('#plan-deck-open').hidden).toBe(true);
+    // Cards wait: the deck is one click away.
+    expect(h.$('#plan-deck-open').hidden).toBe(false);
     expect(h.stream().planId).toBe(PLAN);
   });
 
@@ -383,20 +405,9 @@ describe('the Plan room page', () => {
 });
 
 describe('the deck on the Plan room page', () => {
-  /** A test double of web/src/ui/plan-deck.ts's mountPlanDeck. */
-  function deckDouble() {
-    const mounts: { root: HTMLElement; options: PlanDeckOptions }[] = [];
-    const update = vi.fn();
-    const destroy = vi.fn();
-    const mount: PlanDeckMount = (root, options) => {
-      mounts.push({ root, options });
-      root.append(Object.assign(document.createElement('div'), { className: 'deck-double' }));
-      return { update, destroy };
-    };
-    return { mount, mounts, update, destroy };
-  }
+  const ALL_KEYS = ['data-storage', 'sign-in', 'parked-one', 'done', 'gone'];
 
-  it('mounts the deck with the waiting cards in deck order and the plan name', async () => {
+  it('mounts the deck with every card of the plan, whatever its status, and the plan name', async () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
@@ -406,7 +417,8 @@ describe('the deck on the Plan room page', () => {
     expect(deck.mounts).toHaveLength(1);
     const { options, root } = deck.mounts[0]!;
     expect(options.planName).toBe('Pantry Pal');
-    expect(options.questions.map((question) => question.key)).toEqual(['data-storage', 'sign-in', 'parked-one']);
+    // The deck picks what it shows; a card left out would read as taken back.
+    expect(options.questions.map((question) => question.key)).toEqual(ALL_KEYS);
     expect(h.$('#plan-deck-layer').hidden).toBe(false);
     expect(h.$('#plan-deck-layer').contains(root)).toBe(true);
     expect(document.body.classList.contains('plan-deck-open')).toBe(true);
@@ -426,11 +438,13 @@ describe('the deck on the Plan room page', () => {
     h.$<HTMLButtonElement>('#plan-deck-open').click();
     const { options } = deck.mounts[0]!;
     const question = options.questions[0]!;
-    const view = h.views.get(PLAN)!;
-    h.views.set(PLAN, { ...view, questions: view.questions.map((entry) => entry.key === question.key ? { ...entry, status: 'answered', answer: { kind: 'option', optionId: 'shared' }, answeredBy: 'owner', answeredAt: 't' } : entry) });
     await options.onAnswer(question, { kind: 'option', optionId: 'shared' }, 'only if cheap');
     expect(h.client.answer).toHaveBeenCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: 'only if cheap', cardRevision: 1 });
-    expect(deck.update).toHaveBeenLastCalledWith([expect.objectContaining({ key: 'sign-in' }), expect.objectContaining({ key: 'parked-one' })]);
+    // The answered card stays in the deck's list, answered: Change on the
+    // end screen works from it.
+    const updated = deck.update.mock.lastCall![0] as readonly PlanQuestionJson[];
+    expect(updated.map((entry) => entry.key)).toEqual(ALL_KEYS);
+    expect(updated[0]).toMatchObject({ key: 'data-storage', status: 'answered', answer: { kind: 'option', optionId: 'shared' } });
     expect([...h.root.querySelectorAll<HTMLElement>('#plan-decided .plan-q')].map((row) => row.dataset['key'])).toEqual(['data-storage', 'done']);
   });
 
@@ -474,6 +488,93 @@ describe('the deck on the Plan room page', () => {
     expect(h.$('#plan-deck-layer').hidden).toBe(true);
     // Nothing waits on the other plan: no deck to answer.
     expect(h.$('#plan-deck-open').hidden).toBe(true);
+  });
+
+  it('holds the focus in the deck while it is up: the card takes it, the page behind is out of reach, Escape puts it away', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    await h.view.start();
+    const button = h.$<HTMLButtonElement>('#plan-deck-open');
+    button.focus();
+    button.click();
+    const layer = h.$('#plan-deck-layer');
+    expect(layer.getAttribute('role')).toBe('dialog');
+    expect(layer.getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(layer.querySelector('.plan-deck__card'));
+    const panes = h.$('#plan-talk').parentElement!;
+    const picker = h.$('#plan-picker').parentElement!;
+    expect(panes.hasAttribute('inert')).toBe(true);
+    expect(picker.hasAttribute('inert')).toBe(true);
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(layer.hidden).toBe(true);
+    expect(panes.hasAttribute('inert')).toBe(false);
+    expect(picker.hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('lets the real deck say Margo recorded the card on screen from the conversation, not that she took it back', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    const layer = h.$('#plan-deck-layer');
+    expect(layer.querySelector('.plan-deck__question')!.textContent).toBe('Question data-storage?');
+    // Margo records the answer from what the owner said in the conversation.
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...view,
+      questions: view.questions.map((entry) => entry.key === 'data-storage'
+        ? { ...entry, status: 'answered', answer: { kind: 'option', optionId: 'local' }, note: 'on each phone', answeredBy: 'planner', answeredAt: 't' }
+        : entry),
+    });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(layer.querySelector('.plan-deck__gone')!.textContent).toBe(`${PLANNER_NAME} recorded your answer from the conversation: On each phone.`);
+  });
+
+  it('runs a sitting through the real deck: answers and parks reach the routes, and Change answers again from the end screen', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query }) as MediaQueryList);
+    const h = harness({ mountDeck: mountPlanDeck });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    const layer = h.$('#plan-deck-layer');
+    const title = (): string => layer.querySelector('.plan-deck__question')!.textContent ?? '';
+    const press = async (label: string, index = 0): Promise<void> => {
+      const buttons = [...layer.querySelectorAll<HTMLButtonElement>('button')].filter((node) => node.textContent?.trim() === label);
+      buttons[index]!.click();
+      await h.settle();
+    };
+    expect(title()).toBe('Question data-storage?');
+    await press('Lock it in');
+    expect(h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    expect(title()).toBe('How do you sign in?');
+    await press('Park it');
+    expect(h.client.park).toHaveBeenLastCalledWith(PLAN, 'sign-in');
+    expect(title()).toBe('Question parked-one?');
+    await press('Lock it in');
+    // The card parked in this sitting comes round again at the end.
+    expect(title()).toBe('How do you sign in?');
+    await press('Lock it in');
+    expect(h.client.answer).toHaveBeenLastCalledWith(PLAN, 'sign-in', { answer: { kind: 'keep' }, note: null, cardRevision: 1 });
+    expect(title()).toBe('3 answers');
+    expect([...layer.querySelectorAll('.plan-deck__sum-answer')].map((node) => node.textContent)).toEqual(['A shared account', 'A shared account', 'Emailed link · kept']);
+    // Change reopens the first answer; another choice is recorded on it.
+    await press('Change', 0);
+    expect(layer.querySelector('.plan-deck__head .lbl')!.textContent).toBe('Changing your answer');
+    layer.querySelector<HTMLButtonElement>('[data-choice="local"]')!.click();
+    await press('Lock it in');
+    expect(h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'local' }, note: null, cardRevision: 1 });
+    expect(layer.querySelector('.plan-deck__sum-answer')!.textContent).toBe('On each phone');
+    await press('Done');
+    expect(layer.hidden).toBe(true);
+    // Nothing is left to answer: the focus goes to what waits, not to the body.
+    expect(h.$('#plan-deck-open').hidden).toBe(true);
+    expect(document.activeElement).toBe(h.$('#plan-side'));
+    const decided = [...h.root.querySelectorAll<HTMLElement>('#plan-decided .plan-q')];
+    expect(decided.map((row) => [row.dataset['key'], row.querySelector('.plan-q__line')?.textContent])).toEqual([
+      ['data-storage', 'On each phone'],
+      ['sign-in', 'Emailed link · kept'],
+      ['parked-one', 'A shared account'],
+      ['done', 'On each phone'],
+    ]);
   });
 });
 

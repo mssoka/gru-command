@@ -450,6 +450,8 @@ describe('a refused handler leaves the card in place with a line', () => {
     expect(refusalLine('answer', coded('plan_archived'))).toBe('This plan is archived and takes no more changes, so your answer was not saved.');
     expect(refusalLine('ask', new TypeError('Failed to fetch'))).toBe('That did not reach Gru Command, so your question did not reach Margo. Check the connection and try again.');
     expect(refusalLine('answer', coded('network'))).toBe('That did not reach Gru Command, so your answer was not saved. Check the connection and try again.');
+    // The page's client names a request that got no answer plan_unreachable.
+    expect(refusalLine('park', coded('plan_unreachable'))).toBe('That did not reach Gru Command, so the card was not parked. Check the connection and try again.');
     expect(refusalLine('answer', coded('plan_invalid'))).toBe('Gru Command did not take that, so your answer was not saved (detail from the route).');
   });
 

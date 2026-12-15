@@ -13,6 +13,7 @@ import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { mustGet } from './ui/dom.js';
+import { mountPlanDeck } from './ui/plan-deck.js';
 import { PlanRoomView, planIdFromPath, planPath, type PlanRoomRouter } from './ui/plan-room.js';
 
 const storage = safeStorage(() => window.localStorage);
@@ -58,8 +59,7 @@ if (token === null || token === '') {
     client: new PlanClient({ token, host: location.host, secure: location.protocol === 'https:' }),
     router,
     storage,
-    // The question deck mounts here once it is built (web/src/ui/plan-deck.ts).
-    mountDeck: null,
+    mountDeck: mountPlanDeck,
     onUnauthorized: showPairing,
   });
   void view.start();

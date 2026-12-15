@@ -41,9 +41,42 @@ there, with or without a managed repository):
   this plan only; factory alerts and the Gru chat stay in BUILD.
 - **The Blueprint**: the current revision, as a formatted page.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
-  and **Answer the deck**, which opens the question deck over the page.
-  An answer names the `cardRevision` the owner saw; a parked card goes to
-  the back; asking about a card sends a message with its `questionKey`.
+  **Answer the deck**, and **Decided**: every answered card with its
+  answer and note, and a line when Margo recorded it from the
+  conversation.
+
+**Answer the deck** puts the question deck over the page on a solid
+backdrop; the page behind takes no focus until it closes (Close, Done or
+Escape). The deck shows one card at a time:
+
+- **Margo's pick is chosen already** (on a `keep` card, Keep it), so
+  agreeing is one tap on **Lock it in**. The card is stamped (Agreed,
+  Locked in, Kept, Changed, Noted, Margo's call or Parked), flies off and
+  the next one comes up. **Your call, Margo** and **Park it** are always
+  there. A parked card goes to the back and comes round again at the end.
+- **One box, Add context or ask.** Words in it go with the answer as its
+  note when the card is locked in; **Ask Margo first** sends them instead as
+  a message about that card (with its `questionKey`), and the card stays
+  open. On an `open` card the answer is its own field, so the box only asks.
+- **Keys:** 1–4 choose (on a `keep` card 1 is Keep it and 2 is Change it,
+  which opens "What instead?"), Enter locks it in (Ctrl or Cmd+Enter from a
+  text box), C opens the box, M answers Your call, Margo. Typing in a field
+  is never a shortcut.
+- **The end screen** lists every answer of the sitting, each with
+  **Change**, which reopens the card at its current wording. Answers start
+  no turn: Margo works from them the next time the owner writes to her.
+- **A refusal leaves the card where it is**, with a line saying what
+  happened, and the owner's words stay. An answer names the `cardRevision`
+  the owner saw; after `question_changed` the page reads the plan again and
+  the deck shows the new wording. A card Margo takes back, or answers from
+  the conversation, while it is on screen stays with a line saying so.
+- **Motion** is transform only: nothing fades or dims, so a yellow never
+  turns mustard in the dark theme. With reduced motion asked for, there is
+  no stamp, fly-off or confetti; the next card is simply there.
+
+The page hands the deck every card of the plan, whatever its status, on
+opening and after every read: the deck decides what it shows, and reads a
+card missing from its list as taken back.
 
 ## The planner
 

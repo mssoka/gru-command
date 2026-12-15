@@ -12,6 +12,8 @@
  * only while her turn of that plan runs, so the page has no use for them.
  */
 
+import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
+
 /** The wire shapes, as the routes send them (they mirror src/ledger/plans.ts
  * and src/plans/planner.ts). */
 export type PlanStatusJson = 'planning' | 'archived';
@@ -37,44 +39,9 @@ export interface PlanBlueprintJson {
   readonly body: string;
 }
 
-export interface PlanCardOptionJson {
-  readonly id: string;
-  readonly label: string;
-  readonly consequence: string;
-}
-
-export interface PlanCardJson {
-  readonly kind: 'options' | 'keep' | 'open';
-  readonly question: string;
-  readonly context: string;
-  readonly tag: string | null;
-  readonly options: readonly PlanCardOptionJson[];
-  readonly recommendedOption: string | null;
-  readonly recommendation: string | null;
-  readonly keep: string | null;
-}
-
-export type PlanAnswerJson =
-  | { readonly kind: 'option'; readonly optionId: string }
-  | { readonly kind: 'your-call' }
-  | { readonly kind: 'keep' }
-  | { readonly kind: 'change'; readonly text: string }
-  | { readonly kind: 'text'; readonly text: string };
-
-export interface PlanQuestionJson {
-  readonly planId: string;
-  readonly key: string;
-  readonly seq: number;
-  readonly status: 'open' | 'answered' | 'withdrawn';
-  readonly cardRevision: number;
-  readonly card: PlanCardJson;
-  readonly answer: PlanAnswerJson | null;
-  readonly note: string | null;
-  readonly answeredBy: 'owner' | 'planner' | null;
-  readonly askedAt: string;
-  readonly answeredAt: string | null;
-  readonly parkedAt: string | null;
-}
+/** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
+ * which mirror `PlanQuestion` in src/ledger/plans.ts. */
+export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
 
 export interface PlanViewJson {
   readonly plan: PlanRecordJson;

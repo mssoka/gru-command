@@ -458,8 +458,11 @@ export function refusalLine(action: DeckAction, error: unknown): string {
       return `This card already has an answer, so ${notSaved}. Change it from the end of the deck.`;
     case 'plan_archived':
       return `This plan is archived and takes no more changes, so ${notSaved}.`;
+    // No code, a network failure, or the page's client saying no answer
+    // came back at all (`plan_unreachable`, ./plan-client.ts).
     case null:
     case 'network':
+    case 'plan_unreachable':
       return `That did not reach Gru Command, so ${notSaved}. Check the connection and try again.`;
     default: {
       const detail = error instanceof Error && error.message.trim() !== '' ? ` (${error.message.trim()})` : '';

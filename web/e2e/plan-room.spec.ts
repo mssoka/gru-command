@@ -4,7 +4,8 @@ import { expect, test, type Page } from '@playwright/test';
  * The Plan room page (#693) against the mock's plan routes and scripted
  * planner (web/mock/plans.ts): BUILD → PLAN, start a plan, talk to the
  * planner and watch her reply arrive word by word, the Blueprint she wrote,
- * the address that reloads to the same plan, and a phone-width room.
+ * the address that reloads to the same plan, the question deck, and a
+ * phone-width room.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -29,6 +30,37 @@ async function startPlan(page: Page, name: string): Promise<void> {
   await page.locator('#plan-new-start').click();
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await expect(page.locator('#plan-scope')).toContainText(`about ${name} only`);
+}
+
+/** A plan with her first two cards waiting: "Where does the list live?"
+ * (options, her pick A shared account) and "How do you two sign in?" (keep). */
+async function planWithCards(page: Page, name: string): Promise<void> {
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, name);
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+}
+
+/** Records every stamp the deck puts on a card, in the page. */
+async function recordStamps(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { deckStamps: string[] }).deckStamps = seen;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement && node.classList.contains('plan-deck__stamp')) seen.push(`${node.className}|${node.textContent}`);
+        }
+      }
+    }).observe(document.querySelector('.plan-deck__stage')!, { subtree: true, childList: true });
+  });
+}
+
+async function stamps(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { deckStamps: string[] }).deckStamps);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -136,4 +168,139 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
   expect(geometry.send.right).toBeLessThanOrEqual(390);
   expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.top);
   expect(geometry.rooms.bottom).toBeLessThanOrEqual(geometry.brand.bottom + 1);
+});
+
+test('the question deck: ask about a card, park it, change one, lock in her pick, then Change from the end screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // Motion off where only the outcome matters; on again for the stamp.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithCards(page, 'Pantry Pal');
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  const question = layer.locator('.plan-deck__question');
+  await expect(layer).toBeVisible();
+  await expect(layer.locator('.plan-deck__title')).toHaveText('Pantry Pal · Margo has 2 questions for you');
+  await expect(question).toHaveText('Where does the list live?');
+  // Her pick is chosen already, and the card has the focus, so keys work.
+  await expect(layer.locator('[data-choice="shared"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(layer.locator('.plan-deck__card')).toBeFocused();
+
+  // C opens the one box without typing a "c" into it.
+  const box = layer.locator('[data-deck-field="note"]');
+  await page.keyboard.press('c');
+  await expect(box).toBeFocused();
+  await expect(box).toHaveValue('');
+  await page.keyboard.type('What does the server cost?');
+  await expect(box).toHaveValue('What does the server cost?');
+  // "Ask Margo first" sends the words as a message about this card.
+  await control(page, '/__plan-turn-hold');
+  await layer.getByRole('button', { name: 'Ask Margo first' }).click();
+  await expect(layer.locator('.plan-deck__notice')).toHaveText('You asked Margo: “What does the server cost?” She answers in the conversation; this card stays open.');
+  await expect(box).toHaveValue('');
+  const asked = page.locator('#plan-log .plan-msg--owner').last();
+  await expect(asked).toContainText('About: Where does the list live?');
+  await expect(asked).toContainText('What does the server cost?');
+  // Her answer is in the conversation behind the deck; the turn is held
+  // after her last word, then let go.
+  await expect(page.locator('#plan-live')).toContainText('Noted. I have added that to the Blueprint (revision 2).');
+  await control(page, '/__plan-turn-release');
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(2);
+  await expect(question).toHaveText('Where does the list live?');
+
+  // Park it: the next card comes up, and the parked one comes round again at the end.
+  await layer.getByRole('button', { name: 'Park it' }).click();
+  await expect(question).toHaveText('How do you two sign in?');
+  await expect(page.locator('#plan-waiting .plan-q').last()).toContainText('Where does the list live?');
+
+  // 2 is "Change it": the "What instead?" field takes the focus, empty, and
+  // holds exactly what is typed. Enter locks it in.
+  await page.keyboard.press('2');
+  const instead = layer.locator('[data-deck-field="words"]');
+  await expect(instead).toBeFocused();
+  await expect(instead).toHaveValue('');
+  await page.keyboard.type('A four-digit code');
+  await expect(instead).toHaveValue('A four-digit code');
+  await page.keyboard.press('Enter');
+  await expect(question).toHaveText('Where does the list live?');
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
+
+  // Lock in her pick with motion on: the card is stamped, then the deck is cleared.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await recordStamps(page);
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  const end = layer.locator('.plan-deck__card--end');
+  await expect(end).toBeVisible();
+  expect(await stamps(page)).toEqual(['plan-deck__stamp plan-deck__stamp--done|Agreed']);
+  await expect(end.locator('.plan-deck__question')).toHaveText(/^2 answers in \d+ seconds?$/u);
+  await expect(end.locator('.plan-deck__sum-row')).toHaveText([
+    /How do you two sign in\?Change to: A four-digit code/u,
+    /Where does the list live\?A shared account/u,
+  ]);
+
+  // Change reopens an answer; keeping her assumption this time is recorded.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await end.getByRole('button', { name: 'Change your answer to: How do you two sign in?' }).click();
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Changing your answer');
+  await expect(instead).toHaveValue('A four-digit code');
+  await layer.locator('[data-choice="keep"]').click();
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(end.locator('.plan-deck__sum-row').first()).toContainText('Sign in with a link sent by email · kept');
+
+  // Done: the deck goes, and the Decided list holds both answers.
+  await end.getByRole('button', { name: 'Done' }).click();
+  await expect(layer).toBeHidden();
+  await expect(page.locator('#plan-waiting-count')).toHaveText('nothing');
+  await expect(page.locator('#plan-deck-open')).toBeHidden();
+  await expect(page.locator('#plan-decided .plan-q')).toHaveText([
+    /Where does the list live\?A shared account/u,
+    /How do you two sign in\?Sign in with a link sent by email · kept/u,
+  ]);
+});
+
+test('dark theme: no deck control fades or dims its yellow while a card is sent, stamped and flown off', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await planWithCards(page, 'Pantry Pal');
+  await page.locator('#theme-toggle').click();
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
+  // The page behind is covered, not veiled: its yellows never show through.
+  expect(await layer.evaluate((node) => getComputedStyle(node).backgroundColor)).toMatch(/^rgb\(/u);
+  await recordStamps(page);
+  // Watch every change in the deck: an animation or transition of opacity
+  // or filter, or a control drawn below full opacity, is a dimmed yellow on
+  // the dark card (owner ruling: no muddy brown).
+  await page.evaluate(() => {
+    const fades: string[] = [];
+    (window as unknown as { deckFades: string[] }).deckFades = fades;
+    const stage = document.querySelector<HTMLElement>('.plan-deck__stage')!;
+    const name = (node: Element): string => `${node.tagName.toLowerCase()}.${[...node.classList].join('.')}`;
+    const look = (): void => {
+      for (const animation of stage.getAnimations({ subtree: true })) {
+        const effect = animation.effect as KeyframeEffect | null;
+        const target = effect?.target ?? null;
+        const properties = animation instanceof CSSTransition
+          ? [animation.transitionProperty]
+          : (effect?.getKeyframes() ?? []).flatMap((frame) => Object.keys(frame));
+        for (const property of properties) {
+          if (/opacity|filter/u.test(property)) fades.push(`${target === null ? '?' : name(target)} animates ${property}`);
+        }
+      }
+      for (const control of stage.querySelectorAll('.plan-deck__tile, .plan-deck__btn, .plan-deck__pick, .plan-deck__says')) {
+        for (let node: Element | null = control; node !== null && node !== stage; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (Number(style.opacity) < 1 || style.filter !== 'none') fades.push(`${name(control)} drawn at opacity ${style.opacity}, filter ${style.filter} (on ${name(node)})`);
+        }
+      }
+    };
+    new MutationObserver(look).observe(stage, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'aria-disabled', 'aria-busy', 'inert'] });
+  });
+  const fades = async (): Promise<string[]> => page.evaluate(() => [...new Set((window as unknown as { deckFades: string[] }).deckFades)]);
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__question')).toHaveText('How do you two sign in?');
+  await page.keyboard.press('Enter');
+  await expect(layer.locator('.plan-deck__card--end')).toBeVisible();
+  expect(await stamps(page)).toEqual(['plan-deck__stamp plan-deck__stamp--done|Agreed', 'plan-deck__stamp plan-deck__stamp--done|Kept']);
+  expect(await fades()).toEqual([]);
 });

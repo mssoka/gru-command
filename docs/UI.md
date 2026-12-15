@@ -584,7 +584,8 @@ stream read with `fetch` (it needs the Authorization header) by an
 incremental parser that takes chunks split anywhere and skips the
 keep-alive comments. The view is `web/src/ui/plan-room.ts`, styled by
 `web/src/styles/plan-room.css`; the planner's name ("Margo", a working
-name) is the one constant `PLANNER_NAME`.
+name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
+whose card types the client uses too.
 
 - **Plan picker** (top bar) — every plan, the most recently changed
   first, with what waits on the owner; **+ New plan** opens the form
@@ -605,10 +606,40 @@ name) is the one constant `PLANNER_NAME`.
   markdown module.
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
-  mounts the question deck over the page with those cards and the page's
-  handlers (an answer carries the `cardRevision` shown; a refusal rejects
-  with the API's `code` after the plan is read again). Below, what was
-  decided, and who recorded it.
+  opens the question deck. Below, what was decided, and who recorded it.
+
+**The question deck** (`web/src/ui/plan-deck.ts`, state in
+`web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
+mounted by the page with `mountPlanDeck` into a dialog layer over the
+page: a solid backdrop, the page behind inert, the focus on the card, and
+Close, Done or Escape to put it away (the focus goes back to **Answer the
+deck**, or to Waiting on you when nothing waits). The page hands it every
+card of the plan, whatever its status, on opening and after every read,
+and owns the network: an answer carries the `cardRevision` shown, Park it
+calls `park`, and Ask Margo first sends a message with the card's
+`questionKey`. A refusal rejects with the API's `code` after the plan is
+read again, so after `question_changed` the deck already holds the new
+wording.
+
+- One card at a time with Margo's pick chosen already (Keep it on a
+  `keep` card): **Lock it in** stamps it and it flies off; **Your call,
+  Margo** and **Park it** are always there, and a parked card comes round
+  again at the end.
+- **Add context or ask** is the one box: its words go with the answer as
+  the note, or **Ask Margo first** sends them as a question and the card
+  stays. On an `open` card the answer has its own field and the box only
+  asks.
+- Keys: 1–4 choose (2 on a `keep` card is Change it, which focuses "What
+  instead?"), Enter locks it in (Ctrl or Cmd+Enter from a text box), C
+  opens the box, M is Your call. A key typed in a text field is text,
+  never a shortcut.
+- The end screen lists the sitting's answers, each with **Change**, and a
+  Done button. A refused action leaves the card with a plain line and the
+  owner's words in place.
+- Motion is transform only. Nothing fades and no busy control is dimmed: a
+  translucent yellow on the dark card reads as mustard (owner ruling: no
+  muddy brown), so the card flies out of the deck, which clips it. Under
+  reduced motion there is no stamp, fly-off or confetti.
 
 A `plan` event, a turn that ends, and a reconnect read the plan and the
 messages after the last id again (nothing is replayed). A dropped stream
@@ -628,10 +659,15 @@ whole screen.
   stream parser with split chunks, `\r\n` and keep-alive comments, a
   character split across chunks) and `plan-room.test.ts` (happy-dom: the
   picker and address, the conversation and live bubble, send and retry,
-  reconnect, the Blueprint, the waiting cards and the deck's handlers
-  through a test double). The `plan-room` e2e project runs BUILD → PLAN,
-  starting a plan, her reply streaming in, the Blueprint, a failed turn
-  asked again, and the phone layout against the mock's plan routes
+  reconnect, the Blueprint, the waiting cards, the deck's handlers through
+  a test double, and a sitting through the real deck), `plan-deck.test.ts`
+  in `lib/` (the deck's state) and `ui/` (the deck on screen), and
+  `plan-deck-motion.test.ts` (the deck's CSS fades nothing). The
+  `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
+  streaming in, the Blueprint, a failed turn asked again, the deck (ask
+  about a card, park, change, lock in her pick with the stamp, Change from
+  the end screen, the Decided list), a dark-theme watch that nothing in
+  the deck fades, and the phone layout against the mock's plan routes
   (`web/mock/plans.ts`).
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed

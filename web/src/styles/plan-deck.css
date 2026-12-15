@@ -3,6 +3,11 @@
  * tokens. One card on a stack, Margo's pick in yellow, a stamp and a
  * fly-off, the next card springing up. Every color is a token, so both
  * themes flip; motion is off under prefers-reduced-motion.
+ *
+ * Nothing fades: motion is transform only, and no state dims a control. A
+ * yellow seen through transparency on the dark card is mustard, and the
+ * owner's ruling is butter yellow, never muddy brown. The card flies out of
+ * the deck, which clips it, instead of fading away.
  */
 
 .plan-deck {
@@ -52,7 +57,7 @@
   border-radius: 50%;
   border: 2.5px solid var(--line);
   background: var(--card);
-  transition: transform 0.3s var(--ease-pop), background 0.2s;
+  transition: transform 0.3s var(--ease-pop);
 }
 
 .plan-deck__dot--now { background: var(--work); transform: scale(1.25); }
@@ -80,7 +85,7 @@
   border-radius: 24px;
   box-shadow: var(--shadow-card);
   animation: plan-deck-card-in 0.5s var(--ease-pop) both;
-  transition: transform 0.45s cubic-bezier(0.5, 0, 0.75, 0), opacity 0.4s ease;
+  transition: transform 0.45s cubic-bezier(0.5, 0, 0.75, 0);
   overflow-wrap: anywhere;
 }
 
@@ -104,13 +109,13 @@
 .plan-deck__card--last::after { display: none; }
 
 .plan-deck__card--thud { animation: plan-deck-thud 0.3s ease; }
-.plan-deck__card--fly-right { transform: translate(125%, -50px) rotate(16deg); opacity: 0; }
-.plan-deck__card--fly-left { transform: translate(-125%, -50px) rotate(-16deg); opacity: 0; }
-.plan-deck__card--fly-down { transform: translate(0, 60px) scale(0.9); opacity: 0; }
+.plan-deck__card--fly-right { transform: translate(170%, -60px) rotate(16deg); }
+.plan-deck__card--fly-left { transform: translate(-170%, -60px) rotate(-16deg); }
+.plan-deck__card--fly-down { transform: translate(0, 150%) rotate(3deg) scale(0.9); }
 
 @keyframes plan-deck-card-in {
-  from { transform: translateY(34px) scale(0.92) rotate(-2deg); opacity: 0; }
-  to { transform: none; opacity: 1; }
+  from { transform: translateY(34px) scale(0.92) rotate(-2deg); }
+  to { transform: none; }
 }
 
 @keyframes plan-deck-thud {
@@ -162,7 +167,8 @@
   border: var(--outline-thin);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: transform 0.18s var(--ease-pop), background 0.15s, box-shadow 0.15s;
+  /* No background transition: navy to yellow passes through mustard. */
+  transition: transform 0.18s var(--ease-pop), box-shadow 0.15s;
 }
 
 .plan-deck__tile:hover { transform: translate(-1px, -2px); box-shadow: var(--shadow-btn); }
@@ -333,9 +339,9 @@
 .plan-deck__stamp--change { background: var(--alert); }
 
 @keyframes plan-deck-stamp {
-  0% { transform: scale(2.8) rotate(-22deg); opacity: 0; }
-  55% { transform: scale(0.9) rotate(-9deg); opacity: 1; }
-  100% { transform: scale(1) rotate(-9deg); opacity: 1; }
+  0% { transform: scale(2.8) rotate(-22deg); }
+  55% { transform: scale(0.9) rotate(-9deg); }
+  100% { transform: scale(1) rotate(-9deg); }
 }
 
 .plan-deck__summary { display: grid; gap: 9px; padding: 0; list-style: none; }
@@ -389,10 +395,11 @@
 .plan-deck__confetti--alert { background: var(--alert); }
 .plan-deck__confetti--perkins { background: var(--perkins); }
 
+/* Each piece shrinks away at the end of its flight rather than fading. */
 @keyframes plan-deck-fly {
-  0% { transform: translate(0, 0) rotate(0) scale(0.4); opacity: 1; }
-  80% { opacity: 1; }
-  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(1); opacity: 0; }
+  0% { transform: translate(0, 0) rotate(0) scale(0.4); }
+  75% { transform: translate(calc(var(--dx) * 0.9), calc(var(--dy) * 0.9)) rotate(calc(var(--r) * 0.9)) scale(1); }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(0); }
 }
 
 .plan-deck__keys { font-size: 12px; color: var(--muted); text-align: center; }
