@@ -213,7 +213,7 @@ describe('config-generate CLI', () => {
     expect(text).toContain('claude-code is always Anthropic and needs no provider');
     expect(text).toContain('a provider segment, if present, is stripped for its --model flag');
     // ...the valid role list...
-    expect(text).toContain('valid roles: gru, silas, minion, perkins, bob');
+    expect(text).toContain('valid roles: gru, silas, minion, perkins, bob, margo');
     // ...the RUNTIMES.md pointer...
     expect(text).toContain('docs/RUNTIMES.md');
     // ...and the inline-table role example, with BOTH per-runtime blocks

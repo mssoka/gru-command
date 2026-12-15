@@ -331,7 +331,7 @@ function snippetAround(text: string, at: number, len: number): string {
 function roleFromRelPath(rel: string): string {
   const parts = rel.split(sep);
   const role = parts[0] ?? '';
-  if (parts.length >= 3 && ['gru', 'silas', 'minion', 'perkins', 'bob'].includes(role)) {
+  if (parts.length >= 3 && ['gru', 'silas', 'minion', 'perkins', 'bob', 'margo'].includes(role)) {
     return role;
   }
   return '';

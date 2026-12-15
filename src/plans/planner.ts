@@ -1,0 +1,390 @@
+import type { BusEvent, EventBus } from '../events/bus.js';
+import type { LedgerApi } from '../ledger/api.js';
+import { describePlanAnswer, PLAN_MESSAGE_MAX_CHARS, PlanError, type PlanMessage, type PlanQuestion, type PlanRecord } from '../ledger/plans.js';
+import type { LogLevel } from '../logger.js';
+import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
+import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
+import type { AgentHandle, RuntimeEvent } from '../runtime/types.js';
+
+type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
+
+/**
+ * The planner's turns (#693, docs/PLAN-ROOM.md).
+ *
+ * The owner talks to the planner in a plan's own conversation, never in the
+ * Gru chat. This service owns that conversation's turns: an owner message is
+ * recorded, then a turn of the one planner session reads everything the
+ * owner has said since her last reply and answers. She acts on the plan
+ * through the plan routes, which accept her writes only for the plan whose
+ * turn is running; this service only carries the conversation.
+ *
+ * One planner session serves every plan, one turn at a time. She does not
+ * rely on its history: a turn names its plan and tells her to read it, and a
+ * session that has not just served this plan is also given the recent
+ * conversation. So a restart, or a change of plan, loses nothing.
+ *
+ * An owner message stays owed until a turn that read it ends with a verdict
+ * of success. A turn that cannot start or fails says so in the conversation
+ * and leaves the message owed; nothing retries by itself, the owner does.
+ * Supervision agrees: it never replays one of her turns (OWNER_SURFACED_ROLES
+ * in src/supervision/supervisor.ts), so a failed turn is reported here once
+ * and nowhere else.
+ */
+
+/** Who prompts the planner session (single-writer identity). */
+export const PLAN_ROOM_OWNER = 'plan-room';
+
+/** How much earlier conversation a session new to a plan is given. */
+const RECAP_MESSAGES = 12;
+const RECAP_MESSAGE_CHARS = 1_500;
+/** How much of what the owner said one turn carries: the newest messages,
+ * each bounded, so a pile of owed messages can never outgrow a turn. */
+const OWED_MESSAGES = 10;
+const OWED_MESSAGE_CHARS = 8_000;
+/** Turns that follow a turn by themselves, for what the owner said while it
+ * ran. Past this the rest waits for the owner's retry: a conversation never
+ * drives itself. */
+const FOLLOW_UP_TURNS = 2;
+
+export type PlanTurnState = 'idle' | 'queued' | 'thinking';
+
+export interface PlanTurnView {
+  readonly state: PlanTurnState;
+  /** What the planner has said so far in the turn that is running. */
+  readonly partial: string;
+}
+
+export type PlanStreamEvent =
+  | { readonly type: 'turn'; readonly state: PlanTurnState; readonly partial: string }
+  | { readonly type: 'delta'; readonly text: string }
+  /** The planner started a tool: she is working, not stuck. What she said
+   * before it was working talk; her reply starts again after it. */
+  | { readonly type: 'tool'; readonly name: string }
+  /** Something recorded about the plan changed: read it again. */
+  | { readonly type: 'plan' };
+
+export type PlannerLedger = Pick<
+  LedgerApi,
+  'addPlanOwnerMessage' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'recordPlannerReply' | 'recordPlanNotice'
+>;
+
+export interface PlannerOptions {
+  readonly ledger: PlannerLedger;
+  readonly bus: EventBus;
+  /** The supervised planner slot: the live session, or a new one. */
+  readonly slot: { ensure(options?: { readonly intent?: 'user' | 'autonomous' }): Promise<AgentHandle> };
+  /** Where the planner reaches GC, and the file its token is kept in. Read
+   * at each turn: the address is known only once the service listens. */
+  readonly ops: () => { readonly baseUrl: string; readonly configPath: string };
+  readonly log?: Log;
+}
+
+export interface Planner {
+  /** Record what the owner said and owe the planner a turn for it. */
+  say(planId: string, value: unknown): PlanMessage;
+  /** Run a turn for messages an earlier turn left owed. */
+  retry(planId: string): void;
+  turnOf(planId: string): PlanTurnView;
+  subscribe(planId: string, listener: (event: PlanStreamEvent) => void): () => void;
+  /** Resolves when no turn is running or queued, or at once after dispose. */
+  idle(): Promise<void>;
+  dispose(): void;
+}
+
+function visible(text: string): string {
+  return [...text].filter((char) => !isRefusedReasonCharacter(char.codePointAt(0) ?? 0)).join('');
+}
+
+function quoted(text: string): string {
+  return text.split('\n').map((line) => `> ${line}`).join('\n');
+}
+
+function clipped(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)} […]`;
+}
+
+/** One line a person can read: the first line of an error, bounded, with no
+ * characters that could change how the notice reads. */
+function reasonOf(error: unknown): string {
+  const text = String(error instanceof Error ? error.message : error);
+  const line = visible(text.split('\n')[0] ?? '').trim();
+  return line === '' ? 'no reason was given' : clipped(line, 200);
+}
+
+/** The planner's words as they are stored: no longer than a message may be. */
+function replyText(raw: string): string {
+  const clean = raw.trim();
+  return clean.length <= PLAN_MESSAGE_MAX_CHARS ? clean : `${clean.slice(0, PLAN_MESSAGE_MAX_CHARS - 40).trimEnd()}\n\n[reply cut: it was too long to keep]`;
+}
+
+/** A path as one shell word. */
+function shellWord(path: string): string {
+  return `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+export interface PlannerPromptInput {
+  readonly plan: PlanRecord;
+  readonly ops: { readonly baseUrl: string; readonly configPath: string };
+  /** What the owner has said since the planner's last reply, oldest first. */
+  readonly owed: readonly PlanMessage[];
+  /** Earlier conversation, for a session that has not just served this plan. */
+  readonly recap: readonly PlanMessage[];
+  /** Cards answered after the owner wrote the newest message a turn of hers
+   * has already dealt with (every answered card when there is none yet). A
+   * card answered while she worked on that message is listed again. */
+  readonly answered: readonly PlanQuestion[];
+  /** The questions by key, to name the card an owner message is about. */
+  readonly questions: readonly PlanQuestion[];
+}
+
+/**
+ * The message that opens a planner turn. Pure. Everything a person wrote
+ * (the plan's name, its repository, the owner's messages, notes and answers)
+ * is quoted line by line, so it can never read as part of what GC says here.
+ */
+export function buildPlannerPrompt(input: PlannerPromptInput): string {
+  const { plan, ops } = input;
+  const url = `${ops.baseUrl}/api/plans/${plan.id}`;
+  const config = shellWord(ops.configPath);
+  const lines = [
+    `Plan room turn for the plan ${plan.id}. The owner calls it:`,
+    quoted(plan.name),
+    ...(plan.repo === null ? ['It is a project that has no repository yet.'] : ['It is for this repository in the workspace:', quoted(plan.repo)]),
+    `This turn is about this plan only: every call you make uses ${plan.id}. GC refuses your writes to any other plan.`,
+    '',
+    `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
+    `  TOKEN=$(sed -n '/^\\[auth\\]/,/^\\[/s/^token = "\\([^"]*\\)".*/\\1/p' ${config})`,
+    `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" ${url}`,
+    `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else.`,
+  ];
+  if (input.recap.length > 0) {
+    lines.push('', 'Earlier in this conversation (oldest first):');
+    for (const message of input.recap) {
+      const who = message.author === 'owner' ? 'The owner said:' : message.author === 'planner' ? 'You replied:' : 'GC noted:';
+      lines.push(who, quoted(clipped(message.body, RECAP_MESSAGE_CHARS)));
+    }
+  }
+  if (input.answered.length > 0) {
+    lines.push('', 'Cards answered since the owner wrote the last message you have already dealt with:');
+    for (const question of input.answered) {
+      if (question.answer === null) continue;
+      const by = question.answeredBy === 'planner' ? ' (you recorded it)' : '';
+      lines.push(`- ${question.key}${by}:`, quoted(describePlanAnswer(question.card, question.answer)));
+      if (question.note !== null) lines.push('  with the note:', quoted(question.note));
+    }
+  }
+  const shown = input.owed.slice(-OWED_MESSAGES);
+  if (shown.length < input.owed.length) {
+    lines.push('', `The owner has said ${input.owed.length} things since your last reply; these are the newest ${shown.length}.`);
+  }
+  for (const message of shown) {
+    const card = message.questionKey === null ? undefined : input.questions.find((question) => question.key === message.questionKey);
+    lines.push('', card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
+  }
+  return lines.join('\n');
+}
+
+export function createPlanner(options: PlannerOptions): Planner {
+  const log = options.log ?? (() => {});
+  const { ledger } = options;
+  const listeners = new Map<string, Set<(event: PlanStreamEvent) => void>>();
+  const queue: string[] = [];
+  let running: { readonly planId: string; partial: string } | null = null;
+  /** The session and plan of the last turn that ended well: that session
+   * still has this plan's conversation in front of it. */
+  let served: { readonly handleId: string; readonly planId: string } | null = null;
+  /** Turns that followed by themselves since the owner last asked for one. */
+  const followUps = new Map<string, number>();
+  let disposed = false;
+  let idleWaiters: (() => void)[] = [];
+
+  function emit(planId: string, event: PlanStreamEvent): void {
+    for (const listener of [...(listeners.get(planId) ?? [])]) {
+      try {
+        listener(event);
+      } catch (error) {
+        log('warn', 'plan stream listener failed', { plan_id: planId, error: String(error) });
+      }
+    }
+  }
+
+  function turnOf(planId: string): PlanTurnView {
+    if (running?.planId === planId) return { state: 'thinking', partial: running.partial };
+    return { state: queue.includes(planId) ? 'queued' : 'idle', partial: '' };
+  }
+
+  function announce(planId: string): void {
+    emit(planId, { type: 'turn', ...turnOf(planId) });
+  }
+
+  const unsubscribeBus = options.bus.subscribe((event: BusEvent) => {
+    if (!event.kind.startsWith('plan.')) return;
+    const planId = (event.payload as { planId?: unknown } | null)?.planId;
+    if (typeof planId === 'string') emit(planId, { type: 'plan' });
+  });
+
+  function schedule(planId: string): void {
+    if (disposed) return;
+    if (running?.planId !== planId && !queue.includes(planId)) {
+      queue.push(planId);
+      announce(planId);
+    }
+    void pump();
+  }
+
+  async function pump(): Promise<void> {
+    if (running !== null || disposed) return;
+    const planId = queue.shift();
+    if (planId === undefined) {
+      for (const done of idleWaiters.splice(0)) done();
+      return;
+    }
+    running = { planId, partial: '' };
+    let more = false;
+    try {
+      more = await runTurn(planId);
+    } catch (error) {
+      // A fault in GC's own bookkeeping: say it, never loop on it.
+      log('error', 'plan turn failed inside GC', { plan_id: planId, error: String(error) });
+      notice(planId, `Something went wrong inside GC before Margo could reply (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+    }
+    running = null;
+    announce(planId);
+    if (more && !disposed) {
+      const count = (followUps.get(planId) ?? 0) + 1;
+      followUps.set(planId, count);
+      if (count <= FOLLOW_UP_TURNS) schedule(planId);
+      else notice(planId, 'Margo has not answered your latest messages yet. Try again when you are ready.');
+    }
+    void pump();
+  }
+
+  function notice(planId: string, text: string): void {
+    if (disposed) return;
+    try {
+      ledger.recordPlanNotice(planId, text);
+    } catch (error) {
+      log('error', 'plan notice could not be recorded', { plan_id: planId, error: String(error) });
+    }
+  }
+
+  /** One turn. Returns true when the owner said more while it ran. */
+  async function runTurn(planId: string): Promise<boolean> {
+    const owed = ledger.pendingPlanMessages(planId);
+    if (owed.length === 0) return false;
+    const view = ledger.getPlanView(planId);
+    // An archived plan takes no more turns; what was owed stays on record.
+    if (view.plan.status === 'archived') return false;
+    const through = owed[owed.length - 1]!.id;
+    announce(planId);
+
+    let handle: AgentHandle;
+    try {
+      handle = await options.slot.ensure({ intent: 'user' });
+    } catch (error) {
+      log('warn', 'planner session did not start', { plan_id: planId, error: String(error) });
+      notice(planId, `Margo could not start (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+      return false;
+    }
+    if (disposed) return false;
+
+    const history = ledger.listPlanMessages(planId);
+    const owedIds = new Set(owed.map((message) => message.id));
+    // What she last read: the newest message a turn of hers has covered. A
+    // card answered after that may have been answered while she was working.
+    const lastRead = [...history].reverse().find((message) => message.author === 'owner' && message.deliveredAt !== null) ?? null;
+    const fresh = served === null || served.handleId !== handle.id || served.planId !== planId;
+    const prompt = buildPlannerPrompt({
+      plan: view.plan,
+      ops: options.ops(),
+      owed,
+      recap: fresh ? history.filter((message) => !owedIds.has(message.id)).slice(-RECAP_MESSAGES) : [],
+      answered: view.questions.filter((question) => question.answeredAt !== null && (lastRead === null || question.answeredAt > lastRead.createdAt)),
+      questions: view.questions,
+    });
+    // One card's question gets its answer on that card.
+    const about = owed.every((message) => message.questionKey === owed[0]!.questionKey) ? owed[0]!.questionKey : null;
+
+    const turn = running!;
+    let compacted = false;
+    const unsubscribe = handle.subscribe((event: RuntimeEvent) => {
+      if (event.type === 'text_delta') {
+        const text = visible(event.delta);
+        if (text === '') return;
+        turn.partial += text;
+        emit(planId, { type: 'delta', text });
+      } else if (event.type === 'tool_start') {
+        // What she said before a tool call was working talk: the page saw it
+        // as it came, and her reply starts again after the call.
+        turn.partial = '';
+        emit(planId, { type: 'tool', name: event.tool });
+      } else if (event.type === 'compaction_end') {
+        compacted = true;
+      } else if (event.type === 'background_wait' && event.tasks.length > 0) {
+        // She has replied; nothing here waits on work left in the background.
+        void handle.endBackgroundWait?.();
+      }
+    });
+    let verdict: { readonly ok: boolean; readonly error: string | null };
+    try {
+      verdict = await promptWithTerminalVerdict(handle, prompt, { owner: PLAN_ROOM_OWNER });
+    } catch (error) {
+      verdict = { ok: false, error: reasonOf(error) };
+    } finally {
+      unsubscribe();
+    }
+    if (disposed) return false;
+    if (!verdict.ok) {
+      served = null;
+      log('warn', 'planner turn failed', { plan_id: planId, error: verdict.error });
+      notice(planId, `Margo stopped before she finished (${reasonOf(verdict.error ?? '')}). Your message is kept; try again when you are ready.`);
+      return false;
+    }
+    // After a compaction the session no longer holds the conversation word for word.
+    served = compacted ? null : { handleId: handle.id, planId };
+    const reply = ledger.recordPlannerReply(planId, { text: replyText(turn.partial), throughMessageId: through, questionKey: about });
+    if (reply === null) notice(planId, 'Margo finished without a reply. The Blueprint and the questions show what she changed.');
+    return ledger.pendingPlanMessages(planId).length > 0;
+  }
+
+  return {
+    say(planId, value): PlanMessage {
+      const message = ledger.addPlanOwnerMessage(planId, value);
+      // The owner asked: the limit on turns that follow by themselves starts again.
+      followUps.delete(planId);
+      schedule(planId);
+      return message;
+    },
+    retry(planId): void {
+      const view = ledger.getPlanView(planId);
+      if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
+      if (ledger.pendingPlanMessages(planId).length === 0) {
+        throw new PlanError('nothing_owed', 'Margo has replied to everything you said in this plan; send a new message instead');
+      }
+      followUps.delete(planId);
+      schedule(planId);
+    },
+    turnOf,
+    subscribe(planId, listener): () => void {
+      const set = listeners.get(planId) ?? new Set();
+      listeners.set(planId, set);
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) listeners.delete(planId);
+      };
+    },
+    idle(): Promise<void> {
+      if (disposed || (running === null && queue.length === 0)) return Promise.resolve();
+      return new Promise((resolve) => { idleWaiters.push(resolve); });
+    },
+    dispose(): void {
+      disposed = true;
+      unsubscribeBus();
+      queue.length = 0;
+      listeners.clear();
+      for (const done of idleWaiters.splice(0)) done();
+      idleWaiters = [];
+    },
+  };
+}

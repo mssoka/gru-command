@@ -155,8 +155,8 @@ describe('plans: the plan and its Blueprint', () => {
     ledger.withdrawPlanQuestion(b, 'w', at(10));
     expect(order()[0]).toEqual(['Plan B', at(9), 1]);
     const text = { answer: { kind: 'text', text: 'never share' }, cardRevision: 1 };
-    ledger.answerPlanQuestion(a, 'q', text, at(11));
-    ledger.answerPlanQuestion(a, 'q', text, at(12));
+    ledger.answerPlanQuestion(a, 'q', text, 'owner', at(11));
+    ledger.answerPlanQuestion(a, 'q', text, 'owner', at(12));
     expect(order()[0]).toEqual(['Plan A', at(11), 0]);
     ledger.askPlanQuestions(b, [keepCard('k', { keep: 'A phone app' })], at(13));
     expect(order()[0]).toEqual(['Plan B', at(13), 1]);
@@ -305,19 +305,19 @@ describe('plans: the question deck', () => {
     const id = start();
     ledger.askPlanQuestions(id, [optionsCard('data')]);
     const body = { answer: { kind: 'option', optionId: 'shared-account' }, note: '  only if it stays cheap\r\nand simple  ', cardRevision: 1 };
-    const answered = ledger.answerPlanQuestion(id, 'data', body, at(3));
+    const answered = ledger.answerPlanQuestion(id, 'data', body, 'owner', at(3));
     expect(answered).toMatchObject({
       status: 'answered', answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple', answeredAt: at(3),
     });
     expect(ledger.listPlans()[0]?.openQuestions).toBe(0);
     const answers = (): unknown[] => events.filter((event) => event.kind === 'plan.question.answered').map((event) => event.payload);
     expect(answers()).toEqual([{
-      planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple',
+      planId: id, key: 'data', cardRevision: 1, answer: { kind: 'option', optionId: 'shared-account' }, note: 'only if it stays cheap\nand simple', by: 'owner',
       says: 'A shared account', changed: false,
     }]);
-    expect(ledger.answerPlanQuestion(id, 'data', body, at(4))).toEqual(answered);
+    expect(ledger.answerPlanQuestion(id, 'data', body, 'owner', at(4))).toEqual(answered);
     expect(answers()).toHaveLength(1);
-    const renoted = ledger.answerPlanQuestion(id, 'data', { ...body, note: 'whatever it costs' }, at(5));
+    const renoted = ledger.answerPlanQuestion(id, 'data', { ...body, note: 'whatever it costs' }, 'owner', at(5));
     expect(renoted).toMatchObject({ answer: { kind: 'option', optionId: 'shared-account' }, note: 'whatever it costs', answeredAt: at(5) });
     expect(answers()[1]).toMatchObject({ says: 'A shared account', note: 'whatever it costs', changed: true });
     const changed = ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 });
@@ -487,6 +487,154 @@ describe('plans: the question deck', () => {
     answer(id, 'never', { kind: 'your-call' });
     const refused = refusal(() => ledger.withdrawPlanQuestion(id, 'never'));
     expect([refused.code, refused.message]).toEqual(['question_answered', 'question "never" is already answered; work from the answer']);
+  });
+});
+
+describe('plans: the conversation and who recorded an answer', () => {
+  it('keeps what the owner said in order and owed until a planner reply covers it', () => {
+    const { ledger, events, start } = fixture();
+    const id = start('Pantry Pal', at(0));
+    ledger.askPlanQuestions(id, [openCard('never')], at(1));
+    const first = ledger.addPlanOwnerMessage(id, { text: '  A shared list.\r\nFor two phones.  ' }, at(2));
+    expect(first).toEqual({ id: first.id, planId: id, author: 'owner', questionKey: null, createdAt: at(2), deliveredAt: null, body: 'A shared list.\nFor two phones.' });
+    const second = ledger.addPlanOwnerMessage(id, { text: 'What does never mean?', questionKey: 'never' }, at(3));
+    expect(second).toMatchObject({ questionKey: 'never', deliveredAt: null });
+    expect(second.id).toBeGreaterThan(first.id);
+    expect(ledger.pendingPlanMessages(id).map((message) => message.id)).toEqual([first.id, second.id]);
+    expect(ledger.listPlans()[0]?.updatedAt).toBe(at(3));
+
+    const reply = ledger.recordPlannerReply(id, { text: '  Drafted it.  ', throughMessageId: first.id }, at(4));
+    expect(reply).toMatchObject({ author: 'planner', body: 'Drafted it.', createdAt: at(4), deliveredAt: null });
+    expect(ledger.pendingPlanMessages(id).map((message) => message.id)).toEqual([second.id]);
+    expect(ledger.listPlanMessages(id).map((message) => [message.author, message.deliveredAt])).toEqual([
+      ['owner', at(4)], ['owner', null], ['planner', null],
+    ]);
+    expect(ledger.listPlanMessages(id, first.id).map((message) => message.id)).toEqual([second.id, reply?.id]);
+    expect(ledger.listPlanMessages(id, reply?.id)).toEqual([]);
+
+    expect(ledger.recordPlannerReply(id, { text: '   ', throughMessageId: second.id }, at(5))).toBeNull();
+    expect(ledger.pendingPlanMessages(id)).toEqual([]);
+    expect(ledger.listPlans()[0]?.updatedAt).toBe(at(4));
+    const notice = ledger.recordPlanNotice(id, 'Margo could not start.', at(6));
+    expect(notice).toMatchObject({ author: 'notice', body: 'Margo could not start.' });
+    expect(ledger.listPlans()[0]?.updatedAt).toBe(at(4));
+    const third = ledger.addPlanOwnerMessage(id, { text: 'And what about never?', questionKey: 'never' }, at(7));
+    const onCard = ledger.recordPlannerReply(id, { text: 'It means a hard rule.', throughMessageId: third.id, questionKey: 'never' }, at(8));
+    expect(onCard).toMatchObject({ author: 'planner', questionKey: 'never' });
+    // Only the owner's messages are ever marked, and each keeps its first time.
+    expect(ledger.listPlanMessages(id).map((message) => [message.author, message.deliveredAt])).toEqual([
+      ['owner', at(4)], ['owner', at(5)], ['planner', null], ['notice', null], ['owner', at(8)], ['planner', null],
+    ]);
+    expect(events.filter((event) => event.kind === 'plan.message').map((event) => event.payload)).toEqual([
+      { planId: id, messageId: first.id, author: 'owner', questionKey: null },
+      { planId: id, messageId: second.id, author: 'owner', questionKey: 'never' },
+      { planId: id, messageId: reply?.id, author: 'planner', questionKey: null },
+      { planId: id, messageId: notice.id, author: 'notice', questionKey: null },
+      { planId: id, messageId: third.id, author: 'owner', questionKey: 'never' },
+      { planId: id, messageId: onCard?.id, author: 'planner', questionKey: 'never' },
+    ]);
+  });
+
+  it('keeps each plan\'s conversation apart and refuses a message it cannot place', () => {
+    const { ledger, start } = fixture();
+    const a = start('Plan A');
+    const b = start('Plan B');
+    ledger.addPlanOwnerMessage(a, { text: 'For A.' });
+    const forB = ledger.addPlanOwnerMessage(b, { text: 'For B.' });
+    expect(ledger.listPlanMessages(a).map((message) => message.body)).toEqual(['For A.']);
+    expect(ledger.pendingPlanMessages(b).map((message) => message.body)).toEqual(['For B.']);
+    ledger.recordPlannerReply(a, { text: 'Reply.', throughMessageId: forB.id });
+    expect(ledger.pendingPlanMessages(b)).toHaveLength(1);
+    const bad: [string, string, unknown][] = [
+      ['plan_invalid', 'message text must not be blank', { text: '  ' }],
+      ['plan_invalid', 'message text must be a string', {}],
+      ['plan_invalid', 'message text must be at most 20000 characters', { text: 'x'.repeat(20_001) }],
+      ['plan_invalid', 'message text must not contain control or text-direction characters', { text: `a${String.fromCodePoint(0x202e)}b` }],
+      ['plan_invalid', 'message questionKey must be the key of one of the plan\'s questions', { text: 'Hi.', questionKey: 'Not A Key' }],
+      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey)', { text: 'Hi.', author: 'planner' }],
+      ['question_not_found', `plan "${a}" has no question "missing"`, { text: 'Hi.', questionKey: 'missing' }],
+    ];
+    for (const [code, message, value] of bad) {
+      const refused = refusal(() => ledger.addPlanOwnerMessage(a, value));
+      expect([refused.code, refused.message]).toEqual([code, message]);
+    }
+    expect(ledger.addPlanOwnerMessage(a, { text: 'x'.repeat(20_000), questionKey: null }).body).toHaveLength(20_000);
+    expect(refusal(() => ledger.addPlanOwnerMessage('plan-000000000000', { text: 'Hi.' })).code).toBe('plan_not_found');
+    expect(refusal(() => ledger.listPlanMessages('plan-000000000000')).code).toBe('plan_not_found');
+    ledger.archivePlan(a);
+    expect(refusal(() => ledger.addPlanOwnerMessage(a, { text: 'Late.' })).code).toBe('plan_archived');
+    expect(ledger.recordPlannerReply(a, { text: 'A reply to a turn that was already running.', throughMessageId: 0 })?.author).toBe('planner');
+  });
+
+  it('says who recorded an answer, and holds the planner to the owner\'s own words and the owner\'s own answer', () => {
+    const { db, ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web')]);
+    expect(ledger.getPlanView(id).questions[0]?.answeredBy).toBeNull();
+    ledger.addPlanOwnerMessage(id, { text: 'Storage: keep it on the\nphones, I think.' });
+    ledger.recordPlanNotice(id, 'a shared account would be nicer');
+    ledger.recordPlannerReply(id, { text: 'maybe in the cloud', throughMessageId: 0 });
+    const body = { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 };
+    // Nothing, a blank, words nobody said, and words only GC or she herself said.
+    for (const note of [undefined, '   ', 'put it on a server', 'a shared account would be nicer', 'maybe in the cloud']) {
+      const refused = refusal(() => ledger.answerPlanQuestion(id, 'data', note === undefined ? body : { ...body, note }, 'planner'));
+      expect([note, refused.code, refused.message]).toEqual([note, 'plan_invalid',
+        'note must quote the owner\'s own words from this plan\'s conversation: the planner records an answer only when the owner said it, and otherwise leaves the card to the owner']);
+    }
+    expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
+
+    const quoted = { ...body, note: '  Keep it on   THE phones ' };
+    expect(ledger.answerPlanQuestion(id, 'data', quoted, 'planner')).toMatchObject({ status: 'answered', answeredBy: 'planner', note: 'Keep it on   THE phones' });
+    const answered = (): unknown[] => events.filter((event) => event.kind === 'plan.question.answered').map((event) => event.payload);
+    expect(answered()).toEqual([expect.objectContaining({ key: 'data', by: 'planner', changed: false })]);
+    ledger.answerPlanQuestion(id, 'data', quoted, 'planner');
+    expect(answered()).toHaveLength(1);
+    // She may correct her own record.
+    expect(ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'your-call' }, note: 'I think', cardRevision: 1 }, 'planner')).toMatchObject({ answeredBy: 'planner', answer: { kind: 'your-call' } });
+    expect(answered()[1]).toMatchObject({ by: 'planner', changed: true });
+
+    // A row answered before answered_by existed was the owner's.
+    db.handle.prepare(`UPDATE plan_questions SET answered_by = NULL WHERE plan_id = ? AND key = 'data'`).run(id);
+    expect(ledger.getPlanView(id).questions[0]?.answeredBy).toBe('owner');
+    // What the owner answered on the card stands.
+    expect(ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'shared-account' }, cardRevision: 1 }, 'owner')).toMatchObject({ answeredBy: 'owner' });
+    expect(answered()[2]).toMatchObject({ by: 'owner', changed: true });
+    const over = refusal(() => ledger.answerPlanQuestion(id, 'data', quoted, 'planner'));
+    expect([over.code, over.status, over.message]).toEqual(['question_answered', 409,
+      'the owner answered question "data" on the card (A shared account); that answer stands until the owner changes it']);
+    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ answeredBy: 'owner', answer: { kind: 'option', optionId: 'shared-account' } });
+    expect(ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 })).toMatchObject({ answeredBy: 'owner' });
+  });
+
+  it('matches the planner\'s note to one owner message of this plan as whole words, whatever the case, punctuation and quote marks', () => {
+    const { ledger, start } = fixture();
+    const id = start('Plan A');
+    const other = start('Plan B');
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    ledger.addPlanOwnerMessage(id, { text: 'I don\'t want a server now.' });
+    ledger.addPlanOwnerMessage(id, { text: 'Storage:\n“keep it local” — on each phone, café-style.' });
+    ledger.addPlanOwnerMessage(id, { text: 'मुझे सर्वर नहीं चाहिए' });
+    ledger.addPlanOwnerMessage(id, { text: 'Love it ❤️' });
+    ledger.addPlanOwnerMessage(other, { text: 'Put it in the cloud.' });
+    const settle = (note: string) => ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note, cardRevision: 1 }, 'planner');
+    // A piece of a word ("no" in "now", "वर" in "सर्वर", which a virama, a
+    // combining mark, joins; "don" in "don't"), the owner's words with a gap
+    // ("I want a server" from "I don't want a server") or out of order
+    // ("local it keep" from "keep it local"), words that span two messages,
+    // no words at all (an emoji, whose variation selector is a combining
+    // mark, as in the owner's "❤️"), and the owner's exact words in another
+    // plan.
+    for (const note of ['no', 'वर', 'I don', 'I want a server', 'local it keep', 'now. Storage', '“ — ”', '✔️', 'Put it in the cloud.']) {
+      expect([note, refusal(() => settle(note)).code]).toEqual([note, 'plan_invalid']);
+    }
+    expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
+    // A curly apostrophe, whole Devanagari words, wrapping quotation marks,
+    // decomposed letters, and other punctuation and line breaks between the
+    // same words.
+    for (const note of ['I don’t want', 'सर्वर नहीं', '"keep it local"', `'On each phone, cafe${'́'}'`, 'storage keep it\nLOCAL on each']) {
+      expect([note, settle(note).note]).toEqual([note, note]);
+    }
+    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ status: 'answered', answeredBy: 'planner' });
   });
 });
 

@@ -455,6 +455,7 @@ function staleOpenSlotRecord(
     openControl: false,
     compactionWarned: false,
     openToolCalls: new Map(),
+    ownerSurfacedFailureRecorded: false,
     pendingRecovery: null,
     lastEventAt: 0,
     lastFileBytes: null,
@@ -4785,8 +4786,13 @@ function eventsOfKind(h: Harness, kind: string) {
 
 /** The supervisor's LIVE record for an agent. `viewFor` deliberately does not
  * expose the retained capture, so H4 is asserted on the authority itself. */
-function agentRecordOf(supervisor: Supervisor, agentId: string): { pendingRecovery: unknown } | undefined {
-  const agents = (supervisor as unknown as { agents: Map<string, { pendingRecovery: unknown }> }).agents;
+function agentRecordOf(
+  supervisor: Supervisor,
+  agentId: string,
+): { pendingRecovery: unknown; backgroundTasks: readonly string[] } | undefined {
+  const agents = (supervisor as unknown as {
+    agents: Map<string, { pendingRecovery: unknown; backgroundTasks: readonly string[] }>;
+  }).agents;
   return agents.get(agentId);
 }
 
@@ -7385,6 +7391,158 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     expect(h.registry.spawnCalls).toHaveLength(0);
     expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind.startsWith('pacing.'))).toBe(false);
     h.dispose();
+  });
+
+  it('never retries a planner turn: the Plan room reports it, so a rate limit settles in place with no stop and no alert (#693)', async () => {
+    const sleeper = new ManualSleeper();
+    const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
+    const handle = new FakeHandle('margo', 'margo-rate-limited', null);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+    h.registry.adopt(handle);
+    // An open turn, as the adapter reports one; its state is no longer
+    // "streaming" once the failure below has ended it. A compaction and a
+    // background wait are open in it too: settling closes both.
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'tool_start', callId: 'call-1', tool: 'bash' });
+    handle.emit({ type: 'compaction_start' });
+    handle.emit({ type: 'background_wait', tasks: ['npm run dev'] });
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ openControl: true });
+    expect(agentRecordOf(h.supervisor, handle.id)?.backgroundTasks).toEqual(['npm run dev']);
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    // The adapter's second frame for the same failure.
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    await flushMicrotasks();
+    expect(sleeper.delays).toEqual([]);
+    expect(handle.promptCalls).toHaveLength(0);
+    expect(handle.disposed).toBe(false);
+    expect(h.registry.spawnCalls).toHaveLength(0);
+    expect(await h.supervisor.awaitRetrySettlement(handle.id)).toBe('none');
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'watching', breakerOpen: false, openTurn: false, openControl: false, openToolCalls: 0 });
+    expect(agentRecordOf(h.supervisor, handle.id)?.pendingRecovery).toBeNull();
+    expect(agentRecordOf(h.supervisor, handle.id)?.backgroundTasks).toEqual([]);
+    // One event for the failed turn, not one per frame.
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure').map((event) => event.payload))
+      .toEqual([{ role: 'margo', class: 'quota_wall' }]);
+    expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind.startsWith('pacing.') || event.kind === 'supervision.escalated')).toBe(false);
+    expect(h.api.listNotifications({ limit: 100 })).toEqual([]);
+    // The settled turn is not hang evidence.
+    h.advance(60);
+    await flushMicrotasks();
+    expect(handle.disposed).toBe(false);
+    expect(eventsOfKind(h, 'supervision.restart')).toHaveLength(0);
+    h.dispose();
+  });
+
+  it('a typed usage window on a planner turn does not stop her or raise an alert for Gru (#693)', async () => {
+    const h = boot();
+    const handle = new FakeHandle('margo', 'margo-usage-window', null);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+    h.registry.adopt(handle);
+    handle.emit({ type: 'turn_start' });
+    // A typed 429 usage window: a known quota wall, which stops any other
+    // in-band role.
+    handle.emit(providerWindowEvent());
+    await flushMicrotasks();
+    expect(handle.disposed).toBe(false);
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'watching', breakerOpen: false, stopReason: null, openTurn: false });
+    expect(eventsOfKind(h, 'supervision.escalated')).toHaveLength(0);
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure').map((event) => event.payload))
+      .toEqual([{ role: 'margo', class: 'quota_wall' }]);
+    expect(h.api.listNotifications({ limit: 100 })).toEqual([]);
+    h.dispose();
+  });
+
+  it('a planner turn that fails in the Claude order, turn_end before the error, is recorded once per runtime turn (#693)', async () => {
+    const h = boot();
+    const handle = new FakeHandle('margo', 'margo-claude-order', null);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+    h.registry.adopt(handle);
+    // The Claude adapter ends the turn, then reports its in-band error, then
+    // a second frame for the same failure.
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'turn_end' });
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    await flushMicrotasks();
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure').map((event) => event.payload))
+      .toEqual([{ role: 'margo', class: 'quota_wall' }]);
+    // Her next turn that fails is a failed turn of its own.
+    handle.emit({ type: 'turn_start' });
+    handle.emit({ type: 'turn_end' });
+    emitFailure(handle, 'HTTP 429 rate limit exceeded');
+    await flushMicrotasks();
+    expect(eventsOfKind(h, 'supervision.owner-surfaced-failure')).toHaveLength(2);
+    expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'watching', breakerOpen: false, stopReason: null });
+    expect(h.api.listNotifications({ limit: 100 })).toEqual([]);
+    h.dispose();
+  });
+
+  it('a provider policy refusal on a planner turn stops her like any agent, and her slot stays shut while cessation is unproven (#680, #693)', async () => {
+    const h = boot();
+    try {
+      const slot = h.supervisor.declareSlot({ id: 'margo-planner', role: 'margo', spawn: (options) => h.registry.spawn('margo', options) });
+      h.registry.spawnImpl = async (role) => new FakeHandle(role, 'margo-refused', null);
+      h.api.registerAgent({ id: 'margo-refused', role: 'margo' });
+      const handle = await slot.ensure({ intent: 'user' }) as FakeHandle;
+      // Her runtime has not attested that the refused session ended.
+      handle.cessationEvidence = () => 'unknown';
+      handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+      handle.emit({ type: 'turn_start' });
+      handle.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
+      await flushMicrotasks();
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', stopReason: 'provider_policy_refusal' });
+      expect(eventsOfKind(h, 'supervision.escalated').map((event) => (event.payload as { class: string }).class))
+        .toEqual(['provider_policy_refusal']);
+      expect(h.notificationsOfKind(`supervision.provider-wall.${handle.id}.provider_policy_refusal`)).toHaveLength(1);
+      expect(eventsOfKind(h, 'supervision.owner-surfaced-failure')).toEqual([]);
+      expect(handle.promptCalls).toEqual([]);
+      // Her next message cannot resume the refused session: the Plan room's
+      // user-intent ensure is refused until cessation is proven.
+      await expect(slot.ensure({ intent: 'user' })).rejects.toThrow(/unproven/);
+      expect(h.registry.spawnCalls).toHaveLength(1);
+      // Once it is proven, her next message starts a new session.
+      handle.cessationEvidence = () => 'ceased';
+      expect(await slot.ensure({ intent: 'user' })).not.toBe(handle);
+      expect(h.registry.spawnCalls).toHaveLength(2);
+      expect(handle.promptCalls).toEqual([]);
+    } finally { h.dispose(); }
+  });
+
+  it('a hung planner turn restarts her session without sending her prompt again or orphaning it (#693)', async () => {
+    const h = boot();
+    const handle = new FakeHandle('margo', 'margo-hung', null);
+    h.registry.adopt(handle);
+    hang(handle);
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+    h.advance(60);
+    await vi.waitFor(() => {
+      expect(handle.disposed).toBe(true);
+      expect([...h.registry.handlesById.values()].some((candidate) => candidate.id !== 'margo-hung' && candidate.role === 'margo')).toBe(true);
+    }, { timeout: 5_000 });
+    await flushMicrotasks();
+    const replacement = [...h.registry.handlesById.values()].find((candidate) => candidate.id !== 'margo-hung' && candidate.role === 'margo');
+    expect(replacement?.promptCalls).toEqual([]);
+    expect(eventsOfKind(h, 'supervision.turn-recovery')).toEqual([]);
+    expect(h.notificationsOfKind('supervision.turn-orphaned.margo-hung')).toHaveLength(0);
+    h.dispose();
+  });
+
+  it('a fatal authentication wall on a planner turn takes the ordinary path: she stops, and the alert says a message to her in the Plan room re-arms her (#693)', async () => {
+    const h = boot();
+    try {
+      const handle = new FakeHandle('margo', 'margo-auth-wall', null);
+      handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
+      h.registry.adopt(handle);
+      handle.emit({ type: 'turn_start' });
+      handle.emit({ type: 'error', error: 'API Error: 401 Invalid authentication credentials', fatal: true });
+      await flushMicrotasks();
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', breakerOpen: true, stopReason: 'authentication_wall' });
+      expect(eventsOfKind(h, 'supervision.owner-surfaced-failure')).toEqual([]);
+      const wall = h.notificationsOfKind(`supervision.provider-wall.${handle.id}.authentication_wall`)[0]!;
+      expect(wall.detail).toContain('Margo is the stopped agent here: a message to her in the Plan room re-arms her.');
+      expect(wall.detail).not.toContain('a chat message to Gru re-arms it');
+      expect(h.registry.spawnCalls).toEqual([]);
+    } finally { h.dispose(); }
   });
 
   it('a rate-limit failure with no capturable turn does not park on an undeliverable retry', async () => {

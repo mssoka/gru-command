@@ -362,7 +362,7 @@ export interface BoardSnapshot {
 }
 
 /** Agent-rail ordering: the standing crew first, workers after. */
-const ROLE_ORDER: Readonly<Record<Role, number>> = { gru: 0, silas: 1, perkins: 2, minion: 3, bob: 4 };
+const ROLE_ORDER: Readonly<Record<Role, number>> = { gru: 0, silas: 1, perkins: 2, minion: 3, bob: 4, margo: 5 };
 
 /** Issue #171 membership bands come FIRST — a historical record must
  * never outrank any current or unverified row, whatever stale state it

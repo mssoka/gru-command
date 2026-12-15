@@ -75,6 +75,7 @@ import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
@@ -2108,12 +2109,31 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Plan room (#693, docs/PLAN-ROOM.md): plans, the Blueprint and the
-  // planner's question deck, for the Plan room page and the planner.
+  // question deck, for the Plan room page and the planner. The planner is
+  // her own supervised session, apart from Gru's chat; her turns only start
+  // from an owner's message, so the address below is known by then.
+  const plannerSlot = supervisorLive.declareSlot({
+    id: 'margo-planner',
+    role: 'margo',
+    spawn: (spawnOptions) => registry.spawn('margo', spawnOptions ?? {}),
+  });
+  const planner = createPlanner({
+    ledger,
+    bus,
+    slot: plannerSlot,
+    ops: () => {
+      if (state.handle === undefined) throw new Error('the service is not listening yet');
+      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
+    },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const planServer = createPlanServer({
     config,
     ledger,
+    planner,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.

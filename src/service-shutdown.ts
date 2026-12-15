@@ -46,6 +46,8 @@ export interface ServiceShutdownState {
   registry?: RuntimeRegistry;
   store?: SessionStore;
   chat?: ChatServer;
+  /** The Plan room (#693): its open streams end and the planner's queue stops. */
+  planRoom?: { dispose(): void };
   awareness?: GruAwareness;
   board?: Awaited<ReturnType<typeof createBoardServer>>;
   ledgerDb?: LedgerDb;
@@ -625,6 +627,15 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           await state.chat.dispose();
         } catch (error) {
           logger.error('chat server shutdown failed', { error: String(error) });
+        }
+      }
+      // The Plan room is the other conversation surface: its streams end
+      // with chat's, before the runtime turns die.
+      if (state.planRoom !== undefined) {
+        try {
+          state.planRoom.dispose();
+        } catch (error) {
+          logger.error('plan room shutdown failed', { error: String(error) });
         }
       }
       // After chat: the awareness layer's deferred-wake timer must not

@@ -3,8 +3,8 @@
  * Yield telemetry report (#214) — read-only aggregation of what machine
  * turns cost and achieve. Opens the ledger with node:sqlite in readOnly
  * mode (never writes, never migrates) and streams pi session JSONL from
- * the per-role trees under `<data_dir>/sessions/` (gru, silas, bob,
- * perkins, minion; every .jsonl at any depth), skipping
+ * the per-role trees under `<data_dir>/sessions/` (one per session role;
+ * every .jsonl at any depth), skipping
  * `sessions/backups/`. Output carries counts and bounded
  * identifiers only — never prompt or transcript text.
  */

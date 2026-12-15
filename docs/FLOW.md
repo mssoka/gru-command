@@ -839,7 +839,7 @@ the claude-code adapter REFUSES non-review product tools loudly, and a
 claude-code minion receives no parent-tool surface (the board, HTTP and
 ledger surfaces remain runtime-agnostic).
 
-- **Parentage is a relationship, not a sixth role.** A child is a
+- **Parentage is a relationship, not another role.** A child is a
   minion-role session whose agent row carries `parentage = 'child'` and
   `parent_agent_id`. Only top-level minions may commission workers
   (nested delegation is refused), and one parent admits at most four
