@@ -7397,7 +7397,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     const sleeper = new ManualSleeper();
     const h = boot(undefined, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
     const handle = new FakeHandle('margo', 'margo-rate-limited', null);
-    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
     h.registry.adopt(handle);
     // An open turn, as the adapter reports one; its state is no longer
     // "streaming" once the failure below has ended it. A compaction and a
@@ -7436,7 +7436,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
   it('a typed usage window on a planner turn does not stop her or raise an alert for Gru (#693)', async () => {
     const h = boot();
     const handle = new FakeHandle('margo', 'margo-usage-window', null);
-    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
     h.registry.adopt(handle);
     handle.emit({ type: 'turn_start' });
     // A typed 429 usage window: a known quota wall, which stops any other
@@ -7455,7 +7455,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
   it('a planner turn that fails in the Claude order, turn_end before the error, is recorded once per failed turn (#693)', async () => {
     const h = boot();
     const handle = new FakeHandle('margo', 'margo-claude-order', null);
-    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
     h.registry.adopt(handle);
     // The Claude adapter ends the turn, then reports its in-band error, then
     // a second frame for the same failure.
@@ -7486,7 +7486,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
       const handle = await slot.ensure({ intent: 'user' }) as FakeHandle;
       // Her runtime has not attested that the refused session ended.
       handle.cessationEvidence = () => 'unknown';
-      handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+      handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
       handle.emit({ type: 'turn_start' });
       handle.emit({ type: 'error', error: 'cyber_policy: synthetic refusal', fatal: false });
       await flushMicrotasks();
@@ -7513,7 +7513,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     const handle = new FakeHandle('margo', 'margo-hung', null);
     h.registry.adopt(handle);
     hang(handle);
-    handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+    handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
     h.advance(60);
     await vi.waitFor(() => {
       expect(handle.disposed).toBe(true);
@@ -7531,7 +7531,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     const h = boot();
     try {
       const handle = new FakeHandle('margo', 'margo-auth-wall', null);
-      handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+      handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };
       h.registry.adopt(handle);
       handle.emit({ type: 'turn_start' });
       handle.emit({ type: 'error', error: 'API Error: 401 Invalid authentication credentials', fatal: true });
