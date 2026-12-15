@@ -7527,6 +7527,24 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     h.dispose();
   });
 
+  it('a fatal authentication wall on a planner turn takes the ordinary path: she stops, and the alert says a message to her in the Plan room re-arms her (#693)', async () => {
+    const h = boot();
+    try {
+      const handle = new FakeHandle('margo', 'margo-auth-wall', null);
+      handle.pendingTurnSnapshot = { text: 'Plan room turn — plan "Pantry Pal"', owner: 'plan-room' };
+      h.registry.adopt(handle);
+      handle.emit({ type: 'turn_start' });
+      handle.emit({ type: 'error', error: 'API Error: 401 Invalid authentication credentials', fatal: true });
+      await flushMicrotasks();
+      expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', breakerOpen: true, stopReason: 'authentication_wall' });
+      expect(eventsOfKind(h, 'supervision.owner-surfaced-failure')).toEqual([]);
+      const wall = h.notificationsOfKind(`supervision.provider-wall.${handle.id}.authentication_wall`)[0]!;
+      expect(wall.detail).toContain('Margo is the stopped agent here: a message to her in the Plan room re-arms her.');
+      expect(wall.detail).not.toContain('a chat message to Gru re-arms it');
+      expect(h.registry.spawnCalls).toEqual([]);
+    } finally { h.dispose(); }
+  });
+
   it('a rate-limit failure with no capturable turn does not park on an undeliverable retry', async () => {
     const sleeper = new ManualSleeper();
     const h = boot(undefined, {
