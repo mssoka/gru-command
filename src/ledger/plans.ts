@@ -403,13 +403,16 @@ export function parsePlanMessage(value: unknown): PlanMessageInput {
 
 /** A text's words, for comparing what was quoted with what was said: Unicode
  * compatibility form (so composed and decomposed letters agree), lower case,
- * curly single quotes read as `'`. A word is letters (with their combining
- * marks, so a Devanagari or Arabic word stays whole) and digits, with an
- * apostrophe kept only between them ("don't"), so punctuation, line breaks
- * and wrapping quotation marks are not words. Text written without spaces
- * is one word up to the next space or punctuation. */
+ * curly single quotes read as `'`, emoji variation selectors dropped. A word
+ * starts with a letter or digit and goes on through letters, digits and
+ * combining marks (so a word written with vowel signs or a virama stays
+ * whole, and a mark on its own, such as the one in "❤️", is no word), with
+ * an apostrophe kept only between them ("don't"). Punctuation, symbols,
+ * emoji, line breaks and wrapping quotation marks are not words. Text written
+ * without spaces is one word up to the next space, punctuation or symbol. */
 function wordsOf(text: string): readonly string[] {
-  return text.normalize('NFKC').toLowerCase().replace(/[‘’]/gu, '\'').match(/[\p{L}\p{M}\p{N}]+(?:'[\p{L}\p{M}\p{N}]+)*/gu) ?? [];
+  return text.normalize('NFKC').toLowerCase().replace(/[‘’]/gu, '\'').replace(/[\uFE00-\uFE0F]/gu, '')
+    .match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:'[\p{L}\p{N}][\p{L}\p{M}\p{N}]*)*/gu) ?? [];
 }
 
 /** Whether `said` contains every word of `quote`, whole and in order, one

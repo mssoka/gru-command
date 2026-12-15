@@ -168,9 +168,9 @@ record it for them with `settle`, and put the words they used in the note,
 exactly as they said them. GC matches the note as whole words, ignoring
 case, punctuation and quote marks: all its words must appear, in the same
 order and one after the other, in one message the owner wrote in this plan.
-A word runs between spaces and punctuation, so in a language written without
-spaces, quote the whole run. That proves they said those words in this plan, not which card they meant,
-so be sure of that yourself. Only do this when they clearly decided. When
+A word runs between spaces, punctuation and symbols, so in a language written
+without spaces, quote the whole run. That proves they said those words in this
+plan, not which card they meant, so be sure of that yourself. Only do this when they clearly decided. When
 in doubt, leave the card for them. GC will not let you replace an answer the
 owner gave on the card.
 

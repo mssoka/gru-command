@@ -141,10 +141,10 @@ hold for any caller, not only for the routes):
   this plan's conversation. It is matched as whole words, ignoring case,
   punctuation and quote marks: every word of the note must appear, in the
   same order and one after the other, in one message the owner wrote in
-  this plan. A word runs between spaces and punctuation, so in a language
-  written without spaces the note quotes a whole run. That proves the words
-  are in an owner message of this plan,
-  not which card they were about. She can settle only a card nobody
+  this plan. A word runs between spaces, punctuation and symbols, so in a
+  language written without spaces the note quotes a whole run. That proves
+  the words are in an owner message of this plan, not which card they were
+  about. She can settle only a card nobody
   answered or one she settled herself, never one the owner answered on the
   card. The owner can always change it there.
 - **Nothing is final.** An answered card can be answered again; the event

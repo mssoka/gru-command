@@ -212,10 +212,10 @@ interface SupervisedAgent {
   backgroundTasks: readonly string[];
   /** An owner-surfaced role's failed turn already has its
    * `supervision.owner-surfaced-failure` event (cleared by `turn_start`):
-   * at most one event per runtime turn, whatever order the adapter sends the
-   * failure's frames in. A failure before the runtime starts a turn shares
-   * the previous turn's event; the event is a record, and the role's own
-   * surface reports every failure. */
+   * the adapter's repeated frames for one failure add none, whatever their
+   * order. A failure before the runtime starts a turn may share the last
+   * failed turn's event; the event is a record, and the role's own surface
+   * reports every failure. */
   ownerSurfacedFailureRecorded: boolean;
   /** An interrupted turn awaiting resume on the next live handle. Survives
    * failed rungs and breaker re-arms — the lane must never be forgotten. */
@@ -2815,8 +2815,8 @@ export class Supervisor {
   /** An in-band failure of a turn its own surface reports (see
    * OWNER_SURFACED_ROLES): the turn is concluded so it can never read as a
    * hang, nothing is kept for a later rung to replay, and the agent stays up
-   * with no stop and no alert. One event per failed turn, latched on the
-   * record until the next `turn_start`: the open turn cannot tell, because
+   * with no stop and no alert. One event, latched on the record until the
+   * next `turn_start`: the open turn cannot tell, because
    * the Claude adapter ends the turn before it sends the error, and an
    * adapter's second frame for the same failure must not add another. */
   private settleOwnerSurfacedTurn(agent: SupervisedAgent, failureClass: string | null): void {

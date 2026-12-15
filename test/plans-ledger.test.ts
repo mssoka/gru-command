@@ -614,19 +614,23 @@ describe('plans: the conversation and who recorded an answer', () => {
     ledger.addPlanOwnerMessage(id, { text: 'I don\'t want a server now.' });
     ledger.addPlanOwnerMessage(id, { text: 'Storage:\n“keep it local” — on each phone, café-style.' });
     ledger.addPlanOwnerMessage(id, { text: 'मुझे सर्वर नहीं चाहिए' });
+    ledger.addPlanOwnerMessage(id, { text: 'Love it ❤️' });
     ledger.addPlanOwnerMessage(other, { text: 'Put it in the cloud.' });
     const settle = (note: string) => ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note, cardRevision: 1 }, 'planner');
-    // A piece of a word ("no" in "now", "वर" in "सर्वर", whose vowel sign is
-    // a combining mark, "don" in "don't"), the owner's words with a gap or
-    // out of order (both turn "I don't want a server" around), words that
-    // span two messages, no words at all, and the owner's exact words in
-    // another plan.
-    for (const note of ['no', 'वर', 'I don', 'I want a server', 'local it keep', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
+    // A piece of a word ("no" in "now", "वर" in "सर्वर", which a virama, a
+    // combining mark, joins; "don" in "don't"), the owner's words with a gap
+    // ("I want a server" from "I don't want a server") or out of order
+    // ("local it keep" from "keep it local"), words that span two messages,
+    // no words at all (an emoji, whose variation selector is a combining
+    // mark, as in the owner's "❤️"), and the owner's exact words in another
+    // plan.
+    for (const note of ['no', 'वर', 'I don', 'I want a server', 'local it keep', 'now. Storage', '“ — ”', '✔️', 'Put it in the cloud.']) {
       expect([note, refusal(() => settle(note)).code]).toEqual([note, 'plan_invalid']);
     }
     expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
-    // A curly apostrophe, wrapping quotation marks, decomposed letters, and
-    // other punctuation and line breaks between the same words.
+    // A curly apostrophe, whole Devanagari words, wrapping quotation marks,
+    // decomposed letters, and other punctuation and line breaks between the
+    // same words.
     for (const note of ['I don’t want', 'सर्वर नहीं', '"keep it local"', `'On each phone, cafe${'́'}'`, 'storage keep it\nLOCAL on each']) {
       expect([note, settle(note).note]).toEqual([note, note]);
     }
