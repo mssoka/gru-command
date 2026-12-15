@@ -7452,7 +7452,7 @@ describe('supervisor — automatic rate-limit retries (owner heist 2026-09-29, s
     h.dispose();
   });
 
-  it('a planner turn that fails in the Claude order, turn_end before the error, is recorded once per failed turn (#693)', async () => {
+  it('a planner turn that fails in the Claude order, turn_end before the error, is recorded once per runtime turn (#693)', async () => {
     const h = boot();
     const handle = new FakeHandle('margo', 'margo-claude-order', null);
     handle.pendingTurnSnapshot = { text: 'Plan room turn for the plan p-pantry. The owner calls it:\n> Pantry Pal', owner: 'plan-room' };

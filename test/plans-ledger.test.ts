@@ -617,9 +617,11 @@ describe('plans: the conversation and who recorded an answer', () => {
     ledger.addPlanOwnerMessage(other, { text: 'Put it in the cloud.' });
     const settle = (note: string) => ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note, cardRevision: 1 }, 'planner');
     // A piece of a word ("no" in "now", "वर" in "सर्वर", whose vowel sign is
-    // a combining mark), words that span two messages, no words at all, and
-    // the owner's exact words in another plan.
-    for (const note of ['no', 'वर', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
+    // a combining mark, "don" in "don't"), the owner's words with a gap or
+    // out of order (both turn "I don't want a server" around), words that
+    // span two messages, no words at all, and the owner's exact words in
+    // another plan.
+    for (const note of ['no', 'वर', 'I don', 'I want a server', 'local it keep', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
       expect([note, refusal(() => settle(note)).code]).toEqual([note, 'plan_invalid']);
     }
     expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
