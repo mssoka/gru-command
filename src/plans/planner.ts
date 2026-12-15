@@ -129,7 +129,9 @@ export interface PlannerPromptInput {
   readonly owed: readonly PlanMessage[];
   /** Earlier conversation, for a session that has not just served this plan. */
   readonly recap: readonly PlanMessage[];
-  /** Cards answered since the turn before this one began. */
+  /** Cards answered after the owner wrote the newest message a turn of hers
+   * has already dealt with (every answered card when there is none yet). A
+   * card answered while she worked on that message is listed again. */
   readonly answered: readonly PlanQuestion[];
   /** The questions by key, to name the card an owner message is about. */
   readonly questions: readonly PlanQuestion[];
@@ -137,16 +139,17 @@ export interface PlannerPromptInput {
 
 /**
  * The message that opens a planner turn. Pure. Everything a person wrote
- * (the owner's messages, notes and answers) is quoted line by line, so it
- * can never read as part of what GC says here.
+ * (the plan's name, its repository, the owner's messages, notes and answers)
+ * is quoted line by line, so it can never read as part of what GC says here.
  */
 export function buildPlannerPrompt(input: PlannerPromptInput): string {
   const { plan, ops } = input;
   const url = `${ops.baseUrl}/api/plans/${plan.id}`;
   const config = shellWord(ops.configPath);
   const lines = [
-    `Plan room turn — plan "${plan.name}" (${plan.id}), ` +
-      (plan.repo === null ? 'a project that has no repository yet.' : `for the repository "${plan.repo}" in the workspace.`),
+    `Plan room turn for the plan ${plan.id}. The owner calls it:`,
+    quoted(plan.name),
+    ...(plan.repo === null ? ['It is a project that has no repository yet.'] : ['It is for this repository in the workspace:', quoted(plan.repo)]),
     `This turn is about this plan only: every call you make uses ${plan.id}. GC refuses your writes to any other plan.`,
     '',
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
@@ -162,7 +165,7 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     }
   }
   if (input.answered.length > 0) {
-    lines.push('', 'Cards answered since your last turn began:');
+    lines.push('', 'Cards answered since the owner wrote the last message you have already dealt with:');
     for (const question of input.answered) {
       if (question.answer === null) continue;
       const by = question.answeredBy === 'planner' ? ' (you recorded it)' : '';

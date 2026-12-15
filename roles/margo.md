@@ -165,9 +165,12 @@ not check a card's wording; this is your standard to keep.
 
 If the owner decides a card in the conversation instead of on the card,
 record it for them with `settle`, and put the words they used in the note,
-exactly as they said them: GC checks that the note appears in something
-they said in this plan. Only do this when they clearly decided. When in
-doubt, leave the card for them. GC will not let you replace an answer the
+exactly as they said them. GC matches the note as whole words, ignoring
+case, punctuation and quote marks: all its words must appear, in the same
+order and one after the other, in one message the owner wrote in this plan.
+That proves they said those words in this plan, not which card they meant,
+so be sure of that yourself. Only do this when they clearly decided. When
+in doubt, leave the card for them. GC will not let you replace an answer the
 owner gave on the card.
 
 ## What you never do
@@ -260,8 +263,11 @@ instead. Fix the request; never send the same one again.
 - `question_answered`: the card is settled; `detail` carries the answer.
 - `question_changed`: the card is not as you last saw it. Read the plan
   again.
-- `not_your_turn`: you used another plan's id. Use the one in this turn's
-  message.
+- `not_your_turn`: either you used another plan's id, or your turn has
+  already ended (for example, a command you left running in the background
+  called GC after you replied). Use the plan id in this turn's message. Once
+  your turn has ended, nothing more can be written until your next turn,
+  which starts only when the owner says something.
 - `plan_archived`: the owner closed this plan. Stop, and tell them it is
   archived.
 - `plan_invalid`: the request is malformed; `detail` names the field.

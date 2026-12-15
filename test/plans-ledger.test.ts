@@ -605,6 +605,29 @@ describe('plans: the conversation and who recorded an answer', () => {
     expect(ledger.getPlanView(id).questions[0]).toMatchObject({ answeredBy: 'owner', answer: { kind: 'option', optionId: 'shared-account' } });
     expect(ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 })).toMatchObject({ answeredBy: 'owner' });
   });
+
+  it('matches the planner\'s note to one owner message of this plan as whole words, whatever the case, punctuation and quote marks', () => {
+    const { ledger, start } = fixture();
+    const id = start('Plan A');
+    const other = start('Plan B');
+    ledger.askPlanQuestions(id, [optionsCard('data')]);
+    ledger.addPlanOwnerMessage(id, { text: 'I don\'t want a server now.' });
+    ledger.addPlanOwnerMessage(id, { text: 'Storage:\n“keep it local” — on each phone, café-style.' });
+    ledger.addPlanOwnerMessage(other, { text: 'Put it in the cloud.' });
+    const settle = (note: string) => ledger.answerPlanQuestion(id, 'data', { answer: { kind: 'option', optionId: 'on-phone' }, note, cardRevision: 1 }, 'planner');
+    // A piece of a word ("no" in "now"), words that span two messages, no
+    // words at all, and the owner's exact words in another plan.
+    for (const note of ['no', 'now. Storage', '“ — ”', 'Put it in the cloud.']) {
+      expect([note, refusal(() => settle(note)).code]).toEqual([note, 'plan_invalid']);
+    }
+    expect(ledger.getPlanView(id).questions[0]?.status).toBe('open');
+    // A curly apostrophe, wrapping quotation marks, decomposed letters, and
+    // other punctuation and line breaks between the same words.
+    for (const note of ['I don’t want', '"keep it local"', `'On each phone, cafe${'́'}'`, 'storage keep it\nLOCAL on each']) {
+      expect([note, settle(note).note]).toEqual([note, note]);
+    }
+    expect(ledger.getPlanView(id).questions[0]).toMatchObject({ status: 'answered', answeredBy: 'planner' });
+  });
 });
 
 describe('plans: what the write boundary accepts', () => {

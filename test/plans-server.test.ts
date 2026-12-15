@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { EventBus } from '../src/events/bus.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -29,8 +30,6 @@ interface Reply {
   readonly status: number;
   readonly body: Record<string, unknown>;
 }
-
-const contentTypes = new Set<string | null>();
 
 interface LogLine {
   readonly level: string;
@@ -68,8 +67,53 @@ class StubSession {
  * only during a turn. Without it every plan reads as mid-turn, for the tests
  * that are about what a route does once it is allowed.
  */
+/** A wait that ran out: the condition named in the message never held. */
+class WaitTimeout extends Error {
+  constructor(what: string) {
+    super(`gave up after 2 s waiting for ${what}`);
+    this.name = 'WaitTimeout';
+  }
+}
+
+/** Waits up to 2 s for `holds`, and throws a WaitTimeout naming `what` if it never does. */
+async function waitFor(what: string, holds: () => boolean): Promise<void> {
+  for (let tries = 0; tries < 400; tries += 1) {
+    if (holds()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  if (!holds()) throw new WaitTimeout(what);
+}
+
+/** The source with every comment taken out and everything else as it was:
+ * a commented-out line is not code, and a `//` inside a string stays. */
+function withoutComments(source: string): string {
+  const file = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const comments = new Map<number, number>();
+  const visit = (node: ts.Node): void => {
+    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = node.getChildren(file);
+    if (children.length > 0) {
+      children.forEach(visit);
+      return;
+    }
+    for (const range of [...(ts.getLeadingCommentRanges(source, node.pos) ?? []), ...(ts.getTrailingCommentRanges(source, node.end) ?? [])]) {
+      comments.set(range.pos, range.end);
+    }
+  };
+  visit(file);
+  let kept = '';
+  let at = 0;
+  for (const [pos, end] of [...comments].sort(([a], [b]) => a - b)) {
+    kept += source.slice(at, pos);
+    at = end;
+  }
+  return kept + source.slice(at);
+}
+
 async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => PlanServerLedger; gate?: boolean; fenced?: boolean } = {}) {
   const token = options.token ?? TOKEN;
+  /** Every content type this fixture's replies carried. */
+  const contentTypes = new Set<string | null>();
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-server-'));
   const db = new LedgerDb(dir);
   const bus = new EventBus();
@@ -154,12 +198,12 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       return parsed;
     });
     const until = async (seen: (events: unknown[]) => boolean): Promise<unknown[]> => {
-      for (let tries = 0; tries < 400 && !seen(events()); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      await waitFor(`stream events of plan ${planId}, so far ${JSON.stringify(events())}`, () => seen(events()));
       return events();
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
   };
-  return { call, newPlan, listen, unclaimed, logs, ledger: real, planner, session, plans, pages: () => pages };
+  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages };
 }
 
 const dataCard = {
@@ -232,7 +276,7 @@ describe('plan routes', () => {
   });
 
   it('answers each broken rule with its own code and says what to do instead', async () => {
-    const { call, newPlan } = await fixture();
+    const { call, newPlan, contentTypes } = await fixture();
     const id = await newPlan();
     await call('POST', `/api/plans/${id}/blueprint`, { body: 'one' });
     await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('gone'), openCard('later')] });
@@ -450,6 +494,46 @@ describe('plan routes', () => {
     expect((await call('POST', `/api/plans/${b}/blueprint`, { body: 'x' })).body['error']).toBe('plan_archived');
   });
 
+  it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
+    const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
+    const a = await newPlan();
+    const b = await newPlan();
+    ledger.askPlanQuestions(b, [openCard('other')]);
+    const toB: [string, string, unknown][] = [
+      ['blueprint', `/api/plans/${b}/blueprint`, { body: 'Draft.' }],
+      ['questions', `/api/plans/${b}/questions`, { questions: [openCard('new')] }],
+      ['withdraw', `/api/plans/${b}/questions/other/withdraw`, undefined],
+      ['settle', `/api/plans/${b}/questions/other/settle`, { answer: { kind: 'text', text: 'For B.' }, note: 'For B.', cardRevision: 1 }],
+    ];
+    const during: [string, string, number, unknown][] = [];
+    let turns = 0;
+    session.script = async (stub) => {
+      turns += 1;
+      if (turns === 1) {
+        // The owner says something in B while A's turn runs: B waits its turn.
+        await call('POST', `/api/plans/${b}/messages`, { text: 'For B.' });
+        for (const [name, path, body] of toB) {
+          const reply = await call('POST', path, body);
+          during.push([name, planner.turnOf(b).state, reply.status, reply.body['error']]);
+        }
+      }
+      stub.say('Done.');
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${a}/messages`, { text: 'For A.' });
+    await planner.idle();
+    expect(during).toEqual([
+      ['blueprint', 'queued', 409, 'not_your_turn'],
+      ['questions', 'queued', 409, 'not_your_turn'],
+      ['withdraw', 'queued', 409, 'not_your_turn'],
+      ['settle', 'queued', 409, 'not_your_turn'],
+    ]);
+    expect(turns).toBe(2);
+    const view = (await call('GET', `/api/plans/${b}`)).body;
+    expect([view['blueprint'], (view['questions'] as { key: string; status: string }[]).map((question) => [question.key, question.status])])
+      .toEqual([null, [['other', 'open']]]);
+  });
+
   it('lets the planner record what the owner decided in conversation, only in the owner\'s words and never over the owner\'s own answer', async () => {
     const { call, newPlan, planner, session } = await fixture({ fenced: true });
     const id = await newPlan();
@@ -528,13 +612,15 @@ describe('plan routes', () => {
       { type: 'turn', state: 'idle', partial: '' },
     ]);
     expect(events.filter((event) => (event as { type: string }).type === 'plan').length).toBeGreaterThanOrEqual(2);
-    for (let tries = 0; tries < 400 && !page.raw().includes(': keep-alive\n\n'); tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(page.raw()).toContain(': keep-alive\n\n');
+    await waitFor('a keep-alive comment', () => page.raw().includes(': keep-alive\n\n'));
 
     // A page that leaves stops costing anything; the other keeps receiving.
     await page.stop();
-    for (let tries = 0; tries < 400 && pages() !== 1; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    await waitFor('the page that left to unsubscribe', () => pages() === 1);
     expect(pages()).toBe(1);
+    // The late page has seen the turn end before its count is taken.
+    expect((await late.until((seen) => seen.some((event) => JSON.stringify(event) === '{"type":"turn","state":"idle","partial":""}'))).at(-1))
+      .toEqual({ type: 'turn', state: 'idle', partial: '' });
     const lateCount = late.events().length;
     await call('POST', `/api/plans/${id}/archive`);
     expect((await late.until((seen) => seen.length > lateCount)).at(-1)).toEqual({ type: 'plan' });
@@ -552,7 +638,8 @@ describe('plan routes', () => {
   });
 
   it('is mounted in the service behind the job-token gate and ahead of the board\'s catch-all', async () => {
-    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    // Comments are taken out first: a commented-out statement is not wiring.
+    const main = withoutComments(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8'));
     expect(main).toMatch(/const plannerSlot = supervisorLive\.declareSlot\(\{\s*id: 'margo-planner',\s*role: 'margo',\s*spawn: \(spawnOptions\) => registry\.spawn\('margo', spawnOptions \?\? \{\}\),/u);
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
@@ -565,8 +652,21 @@ describe('plan routes', () => {
       "      if (state.handle === undefined) throw new Error('the service is not listening yet');",
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
     ].join('\n'));
-    expect(main).toContain('\n  const planServer = createPlanServer({\n    config,\n    ledger,\n    planner,\n');
+    // Every option, so one more (a different stream ping, say) does not match.
+    expect(main).toContain([
+      '',
+      '  const planServer = createPlanServer({',
+      '    config,',
+      '    ledger,',
+      '    planner,',
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
     expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a

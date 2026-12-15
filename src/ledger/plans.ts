@@ -401,6 +401,27 @@ export function parsePlanMessage(value: unknown): PlanMessageInput {
   return { text, questionKey };
 }
 
+/** A text's words, for comparing what was quoted with what was said: Unicode
+ * compatibility form (so composed and decomposed letters agree), lower case,
+ * curly single quotes read as `'`. A word is letters and digits, with an
+ * apostrophe kept only between them ("don't"), so punctuation, line breaks
+ * and wrapping quotation marks are not words. */
+function wordsOf(text: string): readonly string[] {
+  return text.normalize('NFKC').toLowerCase().replace(/[‘’]/gu, '\'').match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)*/gu) ?? [];
+}
+
+/** Whether `said` contains every word of `quote`, whole and in order, one
+ * after the other. A quote with no words quotes nothing. */
+export function quotesWords(quote: string, said: string): boolean {
+  const run = wordsOf(quote);
+  if (run.length === 0) return false;
+  const words = wordsOf(said);
+  for (let start = 0; start + run.length <= words.length; start += 1) {
+    if (run.every((word, offset) => words[start + offset] === word)) return true;
+  }
+  return false;
+}
+
 /** A Blueprint write at the boundary: `{body}`, with text that is
  * non-blank, bounded and free of control and text-direction characters. */
 export function parsePlanBlueprint(value: unknown): string {

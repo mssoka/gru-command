@@ -51,9 +51,12 @@ check: GC takes her writes only during the turn of the plan they name.
   supervision ([SUPERVISION.md](./SUPERVISION.md)), which never replays her
   turns. The owner does, with `messages/retry`, which carries everything
   still owed.
-- **A turn cut off by a restart leaves no line.** The message is still owed:
-  the conversation says how many are (`owed`), with the turn `idle`, and a
-  page offers the retry from that.
+- **A turn cut off by a service restart leaves no line.** The message is
+  still owed: the conversation says how many are (`owed`), with the turn
+  `idle`, and a page offers the retry from that. A turn cut off by
+  supervision restarting her session (when it hangs) is a failed turn: it
+  says "Margo stopped before she finished (…)", and the message stays owed.
+  None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists the cards answered
   since the message she last read was written, with any note, and names the
   card when the owner's message was sent from one.
@@ -135,10 +138,13 @@ hold for any caller, not only for the routes):
   given on the card. When the owner decides a card in conversation instead,
   the planner records it with `settle`: the same answer, `answeredBy:
   planner`. GC holds her to that: the note must be words the owner said in
-  this plan's conversation (compared without regard to case or spacing), and
-  she can settle only a card nobody answered or one she settled herself,
-  never one the owner answered on the card. The owner can always change it
-  there.
+  this plan's conversation. It is matched as whole words, ignoring case,
+  punctuation and quote marks: every word of the note must appear, in the
+  same order and one after the other, in one message the owner wrote in
+  this plan. That proves the words are in an owner message of this plan,
+  not which card they were about. She can settle only a card nobody
+  answered or one she settled herself, never one the owner answered on the
+  card. The owner can always change it there.
 - **Nothing is final.** An answered card can be answered again; the event
   says `changed: true`.
 - **Park.** The owner can put an unanswered card to the back of the deck.
@@ -228,8 +234,12 @@ reads the plan and the messages after the last id it has. A comment line
 every 25 seconds keeps an idle stream alive. While the service is stopping a
 new stream is answered `503 shutting_down`.
 
-A write looks its plan up before it reads the body, so an unknown or
-archived plan is the answer whatever was sent. A refused plan request is
+A `POST` reads its body before it looks at anything else, the plan
+included: a body that is not a JSON object is `400 plan_invalid` and one
+over 1 MiB is `413 body_too_large`, whatever plan it names, and `POST
+/api/plans/:id/questions` refuses an unknown field in it next. After that a
+write looks its plan up before it reads what the body says, so an unknown or
+archived plan is the answer whatever the body holds. A refused plan request is
 `{error, detail}`, where `detail` says what to do instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
 (404), `plan_archived`, `question_answered`, `question_changed`,
 `question_withdrawn`, `deck_full`, `nothing_owed` and `not_your_turn` (409),

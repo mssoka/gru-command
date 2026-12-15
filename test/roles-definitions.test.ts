@@ -4,6 +4,7 @@ import { ROLE_DEFINITIONS, requireSpawnCwd } from '../src/roles.js';
 import { loadSilasSkills } from '../src/dispatch/silas-driver.js';
 import { ROLES } from '../src/config.js';
 import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
+import { buildPlannerPrompt } from '../src/plans/planner.js';
 
 /**
  * EPICS E8 story 1: all six product-native roles ship prompt files with
@@ -133,6 +134,13 @@ describe('role definitions (E8)', () => {
       'the owner takes the\nBlueprint to Gru',
     ]) expect(margo.systemPrompt).toContain(clause);
     expect(margo.systemPrompt).not.toContain('curl -sf');
+    // Her copies of the token line are the one her turn message carries,
+    // with the config file left for her to fill in.
+    const plan = { id: 'plan-0123456789ab', name: 'P', repo: null, status: 'planning' as const, blueprintRevision: 0, createdAt: 't', updatedAt: 't' };
+    const prompt = buildPlannerPrompt({ plan, ops: { baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }, owed: [], recap: [], answered: [], questions: [] });
+    const turnLine = prompt.split('\n').find((line) => line.startsWith('  TOKEN=$('))?.trim().replace(' \'/srv/gru/config.toml\')', ' <config file>)');
+    expect(turnLine).toMatch(/^TOKEN=\$\(sed .* <config file>\)$/u);
+    expect(margo.systemPrompt.split('\n').filter((line) => line.includes('TOKEN='))).toEqual([turnLine, turnLine]);
   });
 
   it('maps runtime-agnostic skills per role (declared, not injected)', () => {

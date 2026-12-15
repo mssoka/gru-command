@@ -257,6 +257,7 @@ import {
   parsePlanMessage,
   parsePlanQuestions,
   PlanError,
+  quotesWords,
   reaskQuestion,
   rewordQuestion,
   selectBlueprint,
@@ -14678,8 +14679,9 @@ export class LedgerApi {
    * recorded. The same answer and note from the same side again is a no-op.
    * `by` is who recorded it: the owner on the card, or the planner from what
    * the owner said in conversation. The planner's record is held to that:
-   * the note must quote words the owner really said in this plan, and it
-   * never replaces an answer the owner gave on the card.
+   * the note's words must all appear, whole and in order, in one message the
+   * owner wrote in this plan (case, punctuation and quote marks aside), and
+   * it never replaces an answer the owner gave on the card.
    */
   answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso()): PlanQuestion {
     return this.transaction(() => {
@@ -14701,9 +14703,10 @@ export class LedgerApi {
           throw new PlanError('question_answered',
             `the owner answered question "${key}" on the card (${describePlanAnswer(question.card, question.answer)}); that answer stands until the owner changes it`);
         }
-        const words = (text: string): string => text.toLowerCase().replace(/\s+/gu, ' ').trim();
-        const quote = input.note === null ? '' : words(input.note);
-        if (quote === '' || !selectMessages(this.db, id).some((message) => message.author === 'owner' && words(message.body).includes(quote))) {
+        // Whole words, in order, in one owner message of this plan. That proves
+        // the owner wrote them here, not which card they were about.
+        const note = input.note;
+        if (note === null || !selectMessages(this.db, id).some((message) => message.author === 'owner' && quotesWords(note, message.body))) {
           throw new PlanError('plan_invalid',
             'note must quote the owner\'s own words from this plan\'s conversation: the planner records an answer only when the owner said it, and otherwise leaves the card to the owner');
         }
