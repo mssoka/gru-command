@@ -284,7 +284,7 @@ describe('FOR YOU plan rows', () => {
     expect(row.dataset.reason).toBe('repository');
     expect(row.querySelector('.board-owner__plan-headline')?.textContent).toBe('GC couldn\'t create pantry-pal for Pantry Pal');
     expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('failed 3m');
-    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again. Nothing was handed over.');
+    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('gh is signed out of github.com: run the line on the Plan page, then try again. Nothing was handed over.');
     const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open');
     expect([open?.textContent, open?.getAttribute('href'), open?.dataset.actionId]).toEqual(['Open the build plan', '/plan/plan-pantry', 'owner-plan-repository:plan-pantry']);
   });

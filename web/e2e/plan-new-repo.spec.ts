@@ -85,6 +85,19 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(approve.locator('.plan-waves__sentence')).toContainText('in pantry-pal');
   await shot(page, info, '1-before-the-press');
 
+  // A sign-in that can't do what GC needs: the line to run, then Check again.
+  await control(page, '/__plan-new-repo-scope?workflow=missing');
+  await block.locator('#plan-new-repo-name').fill('pantry-pal-x');
+  await block.locator('#plan-new-repo-name').fill('pantry-pal');
+  await expect(block.locator('.plan-new-repo__sentence-words')).toHaveText('gh\'s sign-in can\'t push the CI file a new repository needs: run the line below, then check again.');
+  await expect(block.locator('.plan-new-repo__terminal-line')).toHaveText('gh auth refresh -h github.com -s workflow');
+  await expect(approve.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+  await shot(page, info, '1b-sign-in');
+  await control(page, '/__plan-new-repo-scope?workflow=ok');
+  await block.getByRole('button', { name: 'Check again' }).click();
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+  await expect(block.getByRole('button', { name: 'Check again' })).toBeHidden();
+
   // A name the host has already: Approve waits, in GC's words.
   await control(page, '/__plan-new-repo-taken?name=pantry');
   await block.locator('#plan-new-repo-name').fill('pantry');
@@ -102,16 +115,25 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(block.locator('#plan-new-repo-name')).toBeDisabled();
   await shot(page, info, '3-creating');
   const failure = block.locator('.plan-new-repo__failure');
-  await expect(failure.locator('.plan-new-repo__failure-words')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.');
+  await expect(failure.locator('.plan-new-repo__failure-words')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with the line below, or ask whoever manages mona on GitHub to allow it, then try again.');
+  // The command alone, where to run it, and Copy.
+  await expect(failure.locator('.plan-new-repo__terminal-how')).toHaveText('On the computer GC runs on, open the Terminal app, paste this line and press Enter:');
+  await expect(failure.locator('.plan-new-repo__terminal-line')).toHaveText('gh auth login --hostname github.com');
   await expect(approve.locator('.plan-waves__refusal')).toHaveCount(0);
-  await expect(failure.getByRole('button', { name: 'Try again' })).toBeVisible();
+  // One button for each thing: Approve is the one Try again.
+  await expect(failure.getByRole('button')).toHaveText(['Copy', 'Use another name']);
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await failure.getByRole('button', { name: 'Copy the line gh auth login --hostname github.com' }).click();
+  await expect(failure.locator('.plan-new-repo__copied')).toHaveText('Copied.');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('gh auth login --hostname github.com');
   await shot(page, info, '4-failed');
 
   // FOR YOU says it too, and leads back.
   await page.goto('/');
   const row = page.locator('#board-owner .board-owner__row--plan-repository');
   await expect(row.locator('.board-owner__plan-headline')).toHaveText('GC couldn\'t create pantry-pal for Pantry Pal');
-  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again. Nothing was handed over.');
+  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with the line on the Plan page, or ask whoever manages mona on GitHub to allow it, then try again. Nothing was handed over.');
   await row.screenshot({ path: info.outputPath('new-repo', '5-for-you.png') });
   await row.getByRole('link', { name: 'Open the build plan' }).click();
   await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));
@@ -121,6 +143,8 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(block.locator('#plan-new-repo-name')).toBeFocused();
   await page.keyboard.type('pantry-pal-app');
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal-app, on GitHub as mona, when you approve.');
+  await expect(failure).toBeHidden();
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Approve');
   await approve.locator('.plan-waves__go').click();
   // Every heist went: what happened is said where Approve was.
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: 6 heists are with the minions now. Each card says how its heist goes.');
@@ -135,7 +159,7 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(page.locator('#board-owner .board-owner__row--plan-repository')).toHaveCount(0);
 });
 
-test('on a phone the repository\'s name, its words and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
+test('on a phone the repository\'s name, its words, the line to run and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await control(page, '/__plan-new-repo?slow=0');
   await agreedPlan(page);
@@ -144,9 +168,14 @@ test('on a phone the repository\'s name, its words and Try again fit one column,
   await control(page, `/__plan-new-repo-fail?step=push&words=${encodeURIComponent('git couldn\'t sign in to github.com to push to the new repository: run `gh auth setup-git --hostname github.com`, then try again.')}`);
   await approve.locator('.plan-waves__go').click();
   await expect(approve.locator('.plan-new-repo__failure-words')).toBeVisible();
+  await expect(approve.locator('.plan-new-repo__terminal-line')).toHaveText('gh auth setup-git --hostname github.com');
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  // The line breaks between words, never inside one.
+  const words = await approve.locator('.plan-new-repo__terminal-word').evaluateAll((nodes) => nodes.map((node) => [node.textContent, node.getClientRects().length]));
+  expect(words).toEqual([['gh', 1], ['auth', 1], ['setup-git', 1], ['--hostname', 1], ['github.com', 1]]);
   const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
   expect(sideways).toBe(false);
-  for (const selector of ['#plan-new-repo-name', '.plan-new-repo__failure button']) {
+  for (const selector of ['#plan-new-repo-name', '.plan-new-repo__failure button', '.plan-waves__go']) {
     const heights = await approve.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
     expect(heights.length, selector).toBeGreaterThan(0);
     expect(heights.every((height) => height >= 44), selector).toBe(true);

@@ -54,3 +54,15 @@
 .plan-new-repo__command { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 600; overflow-wrap: anywhere; }
 /* The host said CI can't run in the repository GC created: coral, on the set-up card. */
 .plan-waves__ci { margin: 6px 0 0; padding: 6px 8px; border: var(--outline-thin); border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 12.5px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+/* A command GC names: where to run it, the line alone, and Copy. */
+.plan-new-repo__terminal { display: grid; gap: 4px; justify-items: start; margin: 2px 0 4px; padding: 8px 10px; border: var(--outline-thin); border-radius: var(--radius-md); background: var(--card); color: var(--ink); }
+.plan-new-repo__terminal-how { margin: 0; font-size: 13px; font-weight: 600; }
+.plan-new-repo__terminal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+.plan-new-repo__terminal-line { padding: 4px 8px; border-radius: 6px; background: var(--paper); font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; overflow-wrap: break-word; user-select: all; }
+.plan-new-repo__copied { font-size: 12.5px; }
+.plan-new-repo__copied:empty { display: none; }
+.plan-new-repo__recheck[hidden] { display: none; }
+@media (max-width: 640px) {
+  .plan-new-repo__copy, .plan-new-repo__recheck { min-height: 44px; }
+}
+.plan-new-repo__terminal-word { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }

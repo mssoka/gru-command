@@ -115,7 +115,7 @@ let refuseNext: string | null = null;
  * starts with a set-up heist, and its approval creates one, a step each
  * `slowMs`; `fail` makes the next try fail at its step, `taken` names what
  * the host has already. Off, a plan without a repository can't be built. */
-let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean } | null = null;
+let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean } | null = null;
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
@@ -863,6 +863,7 @@ function repoCheck(entry: MockPlan, name: string, host: string | null): PlanRepo
   if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
   if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(name)) return { ...base, ready: false, words: 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.' };
   if (MANAGED_REPOS.includes(name)) return { ...base, ready: false, words: `${name} is one of GC's repositories already. Choose another name.` };
+  if (newRepo?.noWorkflow === true) return { ...base, ready: false, words: "gh's sign-in can't push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again." };
   if (newRepo?.taken.has(name) === true) return { ...base, ready: false, words: `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` };
   return { ...base, ready: true, words: `GC will create a private repository, ${name}, on GitHub as ${MOCK_ACCOUNT}, when you approve.` };
 }
@@ -1106,7 +1107,11 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
   // `/__plan-new-repo-taken?name=` says the host has that name already.
   if (path === '/__plan-new-repo') {
-    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off' };
+    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off', noWorkflow: false };
+    return true;
+  }
+  if (path === '/__plan-new-repo-scope' && newRepo !== null) {
+    newRepo.noWorkflow = query.get('workflow') === 'missing';
     return true;
   }
   if (path === '/__plan-new-repo-fail' && newRepo !== null) {

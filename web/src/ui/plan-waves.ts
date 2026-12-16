@@ -362,7 +362,7 @@ class WavesView implements BlueprintPartHandle {
     if (tooMany !== undefined) box.append(el('p', 'plan-waves__limit', tooMany.words));
 
     const row = el('div', 'plan-waves__go-row');
-    const label = this.approving ? 'Approving…' : f.ticked.size === 0 || f.ticked.size === open.length ? 'Approve' : `Approve ${f.ticked.size} of ${open.length}`;
+    const label = this.approving ? 'Approving…' : newRepo?.retrying() === true ? 'Try again' : f.ticked.size === 0 || f.ticked.size === open.length ? 'Approve' : `Approve ${f.ticked.size} of ${open.length}`;
     const go = button('plan-flow__btn plan-waves__go', label, 'approve');
     const why = el('p', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
@@ -389,7 +389,6 @@ class WavesView implements BlueprintPartHandle {
       const check = actions.checkRepository.bind(actions);
       this.newRepo = new NewRepoBlock({
         check: (name, host) => check(name, host),
-        tryAgain: () => void this.approve(),
         changed: () => this.draw(),
       });
     }

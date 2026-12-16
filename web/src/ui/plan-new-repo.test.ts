@@ -168,7 +168,7 @@ describe('the repository GC creates, after the press', () => {
     expect(r.$('.plan-waves__why-wait').textContent).toBe('GC is creating pantry-pal now: its build starts when it is done.');
   });
 
-  it('after a try that failed: its one line in coral, Try again presses Approve again, Use another name goes to the field', async () => {
+  it('after a try that failed: its one line in coral with Use another name, and Approve is the one Try again; another name brings Approve back', async () => {
     const r = rig();
     const failure = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.', failedAt: '2026-12-16T12:00:00.000Z' };
     r.actions.approveBuild.mockRejectedValueOnce(new PlanClientError('build_repository', failure.words, 409, { step: 'remote', name: 'pantry-pal', host: 'github.com' }));
@@ -182,16 +182,26 @@ describe('the repository GC creates, after the press', () => {
     const box = r.$('.plan-new-repo__failure');
     expect(box.hidden).toBe(false);
     expect(box.getAttribute('role')).toBe('alert');
-    expect(r.$('.plan-new-repo__failure-words').textContent).toBe(failure.words);
+    expect(r.$('.plan-new-repo__failure-words').textContent).toBe('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with the line below, or ask whoever manages mona on GitHub to allow it, then try again.');
+    expect(box.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth login --hostname github.com');
     // Said once: not again as Approve's refusal.
     expect(r.mount.querySelector('.plan-waves__refusal')).toBeNull();
-    const [again, rename] = [...box.querySelectorAll<HTMLButtonElement>('button')];
-    expect([again?.textContent, rename?.textContent]).toEqual(['Try again', 'Use another name']);
-    rename!.click();
-    expect(document.activeElement).toBe(r.$('#plan-new-repo-name'));
-    r.$('.plan-new-repo__failure button').click();
+    // One button for each thing: the box offers another name, Approve tries again.
+    expect([...box.querySelectorAll<HTMLButtonElement>('button')].map((button) => button.textContent)).toEqual(['Copy', 'Use another name']);
+    expect(r.$('.plan-waves__go').textContent).toBe('Try again');
+    r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledTimes(2);
+    // Use another name: to the field; a new name is no longer the one that failed.
+    r.draw({ build: buildView({ ...fresh, failure }) });
+    await r.settle();
+    [...box.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Use another name')!.click();
+    const input = r.$<HTMLInputElement>('#plan-new-repo-name');
+    expect(document.activeElement).toBe(input);
+    input.value = 'pantry-pal-app';
+    input.dispatchEvent(new Event('input'));
+    expect(box.hidden).toBe(true);
+    expect(r.$('.plan-waves__go').textContent).toBe('Approve');
   });
 
   it('when the host said CI can\'t run in it, the set-up card says so and what to do, until the set-up is merged', () => {
@@ -214,13 +224,45 @@ describe('the repository GC creates, after the press', () => {
     expect(r.mount.querySelector('.plan-waves__ci')).toBeNull();
   });
 
-  it('a command in GC\'s words is shown as code, not between backticks', async () => {
-    const r = rig(async (name) => check(name, false, 'gh\'s sign-in can\'t push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again.'));
+  it('a command GC names stands alone with where to run it and Copy, and Check again once it is run', async () => {
+    let words = 'gh\'s sign-in can\'t push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again.';
+    const r = rig(async (name) => check(name, words === '', words || undefined));
     r.draw();
     await r.settle();
     const sentence = r.$('#plan-new-repo-sentence');
-    expect(sentence.textContent).toBe('gh\'s sign-in can\'t push the CI file a new repository needs: run gh auth refresh -h github.com -s workflow, then check again.');
-    expect(sentence.querySelector('code')?.textContent).toBe('gh auth refresh -h github.com -s workflow');
+    expect(sentence.querySelector('.plan-new-repo__sentence-words')?.textContent).toBe('gh\'s sign-in can\'t push the CI file a new repository needs: run the line below, then check again.');
+    expect(sentence.querySelector('.plan-new-repo__terminal-how')?.textContent).toBe('On the computer GC runs on, open the Terminal app, paste this line and press Enter:');
+    expect(sentence.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth refresh -h github.com -s workflow');
+    expect(sentence.textContent).not.toContain('`');
+    // Copy: on the clipboard, said so.
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const copy = sentence.querySelector<HTMLButtonElement>('.plan-new-repo__copy')!;
+    copy.click();
+    await r.settle();
+    expect(writeText).toHaveBeenCalledWith('gh auth refresh -h github.com -s workflow');
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Copied.');
+    // A redraw with the same words keeps the box, its focus and what it said.
+    copy.focus();
+    r.draw();
+    expect(document.activeElement).toBe(copy);
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Copied.');
+    // Where the browser won't: the line is selected for the keyboard.
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('denied'); }) } });
+    copy.click();
+    await r.settle();
+    expect(window.getSelection()?.toString()).toBe('gh auth refresh -h github.com -s workflow');
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Selected: copy it with your keyboard.');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    // Run, then Check again: GC asks once more.
+    const recheck = r.$<HTMLButtonElement>('.plan-new-repo__recheck');
+    expect(recheck.hidden).toBe(false);
+    words = '';
+    recheck.click();
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenCalledTimes(2);
+    expect(sentence.textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect(recheck.hidden).toBe(true);
   });
 
   it('is gone once the plan has its repository, and never shown by a GC that does not create one', async () => {

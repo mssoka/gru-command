@@ -189,7 +189,8 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         plan,
         headline: `GC couldn't create ${plan.repoFailure.name} for ${planNameInText(plan.name)}`,
         href: planRoomHref(plan.id),
-        words: `${plan.repoFailure.words} Nothing was handed over.`,
+        // A command GC names is run from the Plan page, where it stands with Copy.
+        words: `${plan.repoFailure.words.replace(/`[^`]*`/gu, 'the line on the Plan page')} Nothing was handed over.`,
       }];
     }
     if (buildPlanReady(plan)) {

@@ -8,16 +8,15 @@ import { el } from './dom.js';
  * docs/PLAN-ROOM.md, "A plan without a repository"), in the Approve box:
  * its name (GC's suggestion first), the host when there is more than one,
  * and GC's own sentence for what the press does or why it can't. While GC
- * creates it, the step it is on; when it could not, its one line with Try
- * again and Use another name. The block keeps its own nodes across the
+ * creates it, the step it is on; when it could not, its one line with Use
+ * another name, while Approve says Try again. A command GC names stands in a
+ * box with where to run it and Copy. The block keeps its own nodes across the
  * Approve box's redraws, so the field keeps what the owner typed.
  */
 
 export interface NewRepoActions {
   /** GC's check of a name; only reads. */
   check(name: string, host: string | null): Promise<PlanRepoCheckJson>;
-  /** Approve again, as it was pressed. */
-  tryAgain(): void;
   /** What Approve says may have changed. */
   changed(): void;
 }
@@ -41,6 +40,10 @@ export class NewRepoBlock {
   private asked = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private failureSeen: string | null = null;
+  /** What the sentence and the failure show now, so they are drawn again only when that changes. */
+  private sentenceSaid: string | null = null;
+  private failureSaid: string | null = null;
+  private readonly recheck = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-new-repo__recheck', 'Check again');
   private disposed = false;
 
   constructor(private readonly actions: NewRepoActions) {
@@ -72,9 +75,13 @@ export class NewRepoBlock {
     this.sentence.setAttribute('aria-live', 'polite');
     this.steps.setAttribute('aria-label', 'What GC is doing');
     this.failure.setAttribute('role', 'alert');
+    this.recheck.type = 'button';
+    this.recheck.dataset['focus'] = 'repo-recheck';
+    this.recheck.hidden = true;
+    this.recheck.addEventListener('click', () => this.check());
     const row = el('div', 'plan-new-repo__row');
     row.append(this.input, this.hostPick);
-    this.element.append(label, row, this.sentence, this.steps, this.failure);
+    this.element.append(label, row, this.sentence, this.recheck, this.steps, this.failure);
   }
 
   /** GC's build view of it, and whether the owner's press is under way. */
@@ -98,6 +105,14 @@ export class NewRepoBlock {
   /** The repository the press creates; null while the name can't be used. */
   choice(): { readonly name: string; readonly host: string } | null {
     return repoChoice(this.input.value, this.state);
+  }
+
+  /** A try failed for the name in the field and nothing runs now: Approve
+   * says Try again, the one button for it. */
+  retrying(): boolean {
+    const repository = this.repository;
+    return repository !== null && !this.approving && repository.creating === null
+      && repository.failure !== null && repository.failure.name === this.input.value;
   }
 
   /** Why Approve waits on the repository; null when it doesn't. */
@@ -182,10 +197,17 @@ export class NewRepoBlock {
     }
     const state = this.state;
     const ready = state.kind === 'checked' && state.check.name === this.input.value && state.check.ready;
-    this.sentence.replaceChildren(...withCommands(state.kind === 'checked' && state.check.name === this.input.value
+    const said = state.kind === 'checked' && state.check.name === this.input.value
       ? state.check.words
-      : state.kind === 'unchecked' ? state.words : this.input.value.trim() === '' ? 'Name the new repository.' : 'Checking the name…'));
+      : state.kind === 'unchecked' ? state.words : this.input.value.trim() === '' ? 'Name the new repository.' : 'Checking the name…';
+    // GC's words are drawn again only when they change, so a Copy keeps its focus and what it said.
+    if (said !== this.sentenceSaid) {
+      this.sentenceSaid = said;
+      this.sentence.replaceChildren(...commandWords(said, 'plan-new-repo__sentence-words'));
+    }
     this.sentence.dataset['tone'] = ready ? 'ready' : state.kind === 'checking' ? 'quiet' : 'stop';
+    // Once the owner did what GC asked: check again.
+    this.recheck.hidden = busy || !(state.kind === 'unchecked' || (state.kind === 'checked' && !state.check.ready && commandsIn(state.check.words).length > 0));
     // While GC creates it: the step it is on.
     const step = creating?.step ?? (this.approving ? 'check' : null);
     const where = creating?.host ?? this.choice()?.host ?? null;
@@ -195,17 +217,16 @@ export class NewRepoBlock {
       if (entry.state === 'now') item.setAttribute('aria-current', 'step');
       return item;
     })));
-    // A try that failed, until the next press.
-    const failure = busy ? null : repository.failure;
+    // A try that failed, while the name is the one that failed: Approve says Try again.
+    const failure = this.retrying() ? repository.failure : null;
     this.failure.hidden = failure === null;
+    const key = failure === null ? null : `${failure.failedAt}\n${failure.words}`;
+    if (key === this.failureSaid) return;
+    this.failureSaid = key;
     if (failure === null) {
       this.failure.replaceChildren();
       return;
     }
-    const again = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Try again');
-    again.type = 'button';
-    again.dataset['focus'] = 'repo-again';
-    again.addEventListener('click', () => this.actions.tryAgain());
     const rename = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Use another name');
     rename.type = 'button';
     rename.dataset['focus'] = 'repo-rename';
@@ -214,14 +235,74 @@ export class NewRepoBlock {
       this.input.select();
     });
     const buttons = el('div', 'plan-new-repo__failure-row');
-    buttons.append(again, rename);
-    const words = el('p', 'plan-new-repo__failure-words');
-    words.append(...withCommands(failure.words));
-    this.failure.replaceChildren(words, buttons);
+    buttons.append(rename);
+    this.failure.replaceChildren(...commandWords(failure.words, 'plan-new-repo__failure-words'), buttons);
   }
 }
 
 /** GC's words, a command it names between backticks shown as code. */
 export function withCommands(words: string): (string | HTMLElement)[] {
   return words.split('`').map((part, index) => (index % 2 === 1 ? el('code', 'plan-new-repo__command', part) : part)).filter((part) => part !== '');
+}
+
+/** The commands GC's words name, between backticks. */
+export function commandsIn(words: string): readonly string[] {
+  return words.split('`').filter((_, index) => index % 2 === 1);
+}
+
+/** The words with each command they name said as "the line below". */
+export function pointingBelow(words: string): string {
+  const parts = words.split('`');
+  const count = Math.floor(parts.length / 2);
+  return parts.map((part, index) => (index % 2 === 0 ? part : count === 1 ? 'the line below' : `line ${String((index + 1) / 2)} below`)).join('');
+}
+
+/** What to do with a command, for an owner who may never have opened a terminal. */
+export const TERMINAL_WORDS = 'On the computer GC runs on, open the Terminal app, paste this line and press Enter:';
+
+/**
+ * GC's words for the owner: one paragraph, and for each command it names a
+ * box that says where to run it, the line alone, and Copy. Copy puts the
+ * line on the clipboard, or selects it where the browser won't.
+ */
+export function commandWords(words: string, className: string): HTMLElement[] {
+  const commands = commandsIn(words);
+  const text = el('p', className, commands.length === 0 ? words : pointingBelow(words));
+  return [text, ...commands.map((line, index) => {
+    const box = el('div', 'plan-new-repo__terminal');
+    const how = el('p', 'plan-new-repo__terminal-how', commands.length === 1 ? TERMINAL_WORDS : `Line ${String(index + 1)}. ${TERMINAL_WORDS}`);
+    // Each word whole on its line: a narrow screen breaks the line only between words.
+    const code = el('code', 'plan-new-repo__terminal-line');
+    line.split(' ').forEach((word, at) => {
+      if (at > 0) code.append(' ');
+      code.append(el('span', 'plan-new-repo__terminal-word', word));
+    });
+    const copy = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-new-repo__copy', 'Copy');
+    copy.type = 'button';
+    // The page's redraw gives the focus back by this key.
+    copy.dataset['focus'] = `${className}:copy:${String(index)}`;
+    copy.setAttribute('aria-label', `Copy the line ${line}`);
+    const said = el('span', 'plan-new-repo__copied');
+    said.setAttribute('aria-live', 'polite');
+    const select = (): void => {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      said.textContent = 'Selected: copy it with your keyboard.';
+    };
+    copy.addEventListener('click', () => {
+      const clipboard = navigator.clipboard as Clipboard | undefined;
+      if (clipboard === undefined) {
+        select();
+        return;
+      }
+      clipboard.writeText(line).then(() => { said.textContent = 'Copied.'; }, select);
+    });
+    const row = el('div', 'plan-new-repo__terminal-row');
+    row.append(code, copy);
+    box.append(how, row, said);
+    return box;
+  })];
 }
