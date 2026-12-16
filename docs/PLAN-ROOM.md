@@ -798,8 +798,8 @@ in the repository, cancels a heist this version no longer has.
   one), "Tick at least one heist to approve it."
 - **Its new repository**, for a plan without one: the name, GC's sentence,
   the host when there are several, the steps while GC works, and a failure
-  with **Try again** and **Use another name** ("A plan without a
-  repository").
+  with **Use another name**, while Approve says **Try again** ("A plan
+  without a repository").
 - **Refusals.** Every refusal of the route is shown beside the button in
   its own words, with the next step where there is one: "The build plan
   below is the newest version now: read it, then approve it." for a newer
@@ -1159,7 +1159,12 @@ while the name can't be used, with GC's reason under the name:
   fine-grained token says nothing about its rights; the step it can't do
   says so.
 
-A command in GC's words is shown as code.
+**A command GC names** is never left in the sentence: the sentence says
+"the line below", and a box under it says "On the computer GC runs on,
+open the Terminal app, paste this line and press Enter:", with the line
+alone (broken only between words on a narrow screen) and **Copy**, which
+puts it on the clipboard or, where the browser won't, selects it. Under a
+check that names one, **Check again** asks GC once more.
 
 **The press.** GC checks everything an approval checks first (a held
 heist, a newer version, …): a refused approval creates nothing. Then,
@@ -1217,10 +1222,14 @@ can't name a way, "Try again; if it fails the same way, ask Gru about it
 in the chat." A plan can't switch to a repository GC already manages, so
 no failure offers that. It is recorded as `plan.repo-failed` with the
 step, and nothing is handed over or queued (`409 build_repository`, with
-`step`, `name` and `host`). The page shows it in coral under the name with
-**Try again** (the same press) and **Use another name** (to the field);
-FOR YOU shows it too, "GC couldn't create pantry-pal for Pantry Pal", with
-the same line and "Nothing was handed over.", and opens the build plan.
+`step`, `name` and `host`). The page shows it in coral under the name,
+with its command box and **Use another name** (to the field), while the
+name in the field is the one that failed; Approve then says **Try again**,
+the one button that presses again. Another name hides the failure and
+Approve is Approve again. FOR YOU shows it too, "GC couldn't create
+pantry-pal for Pantry Pal", with the same line, a command said as "the
+line on the Plan page", and "Nothing was handed over.", and opens the
+build plan.
 The row goes once a later press creates it. After **Use another name**,
 what the first name left (a folder, a repository on the host) stays as it
 is: GC deletes nothing, and the next press under that name finishes it.
