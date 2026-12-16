@@ -194,10 +194,24 @@ export function buildPlanSha256(build: NonNullable<BlueprintDocument['build']>):
  * have one; intake's routes never reach a plan's intake id. */
 const APPROVAL_ID = /^v([1-9][0-9]{0,8})-[0-9a-f]{16}$/u;
 
+/** An approval under a plan's intake id the Plan page did not make. */
+function notOurs(approvalId: string): BuildHandoffError {
+  return new BuildHandoffError('build_refused', `GC found an approval of this plan it did not make (${approvalId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
+}
+
 function approvalRevision(approvalId: string): number {
   const match = APPROVAL_ID.exec(approvalId);
-  if (match === null) throw new BuildHandoffError('build_refused', `GC found an approval of this plan it did not make (${approvalId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
+  if (match === null) throw notOurs(approvalId);
   return Number(match[1]);
+}
+
+function isPlanBriefing(briefing: string): boolean {
+  try {
+    const parsed = JSON.parse(briefing) as { readonly heist?: unknown; readonly plan?: unknown };
+    return typeof parsed.heist === 'object' && parsed.heist !== null && typeof parsed.plan === 'object' && parsed.plan !== null;
+  } catch {
+    return false;
+  }
 }
 
 interface ApproveBody {
@@ -384,6 +398,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const handed: Handed[] = [];
     reviews.forEach((review, index) => {
       approvalRevision(review.requestId);
+      if (!review.entries.every((item) => isPlanBriefing(item.briefing))) throw notOurs(review.requestId);
       review.selected.forEach((key, at) => {
         const entry = review.entries[at]!;
         const row = options.pipeline.entry(entry.id);
@@ -605,7 +620,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const revision = approvalRevision(review.requestId);
     const proposal = options.intake.read(repo.path, planId, review.requestId);
     const ours = isPlanCapture(proposal) && proposal.snapshots.every((snapshot) => snapshot.identifiers['plan'] === planId && snapshot.identifiers['version'] === String(revision));
-    if (!ours) throw new BuildHandoffError('build_refused', `GC found an approval of this plan it did not make (${review.requestId}), so it hands nothing over from it. Tell Gru.`, {}, 500);
+    if (!ours) throw notOurs(review.requestId);
     const { plan } = ledger.getPlanView(planId);
     const shown = ledger.getPlanBlueprint(planId, revision);
     const doc = shown.format === 2 ? shown.document : null;
@@ -622,17 +637,33 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       selected: keys.filter((key) => own.has(key) && !moved.includes(key)), moved,
       cancelled: [...new Set([...keys, BLUEPRINT_FILE_HEIST, ...behind.map((item) => item.key)])].filter((key) => behind.some((item) => item.key === key)), blueprintFile: own.has(BLUEPRINT_FILE_HEIST), repo: repo.name,
     };
+    const open = isOpen(state, index, keys, recorded);
     let cancelled: ReturnType<typeof cancel> = [];
-    const readback = handOver(() => options.approval.approve({
+    const readback = handOver(plan.name, () => options.approval.approve({
       repoPath: repo.path, intakeId: planId, requestId: review.requestId, revisionId: review.revisionId, expectedToken: review.previousToken, selected: review.selected,
     }, 'plan'), () => {
       cancelled = cancel(plan.name, behind, keys);
       recordOnce(planId, approval, () => interruptedWords(plan.name));
     });
+    if (!open) return { readback, approval: recorded!, cancelled: [], words: `This approval of ${plan.name} went through already: nothing is handed over twice.`, titles };
     cancelled = cancel(plan.name, behind, keys);
     const handed = handedOver(readback, titles, new Map(state.handed.map((item) => [item.key, item.title])));
-    const result = recordOnce(planId, approval, () => approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), [], true));
-    return { readback, approval: result.approval, cancelled, words: result.words, titles };
+    const said = approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), [], true);
+    if (recorded === undefined) {
+      const result = recordOnce(planId, approval, () => said);
+      return { readback, approval: result.approval, cancelled, words: result.words, titles };
+    }
+    // Recorded when it was cut off: its finish is seen too.
+    ledger.recordPlanNotice(planId, said);
+    options.notify({ id: `plan-build-finished-${planId}-${review.requestId}`, title: said });
+    return { readback, approval: recorded, cancelled, words: said, titles };
+  }
+
+  /** Whether the newest approval (`index`) has something left to finish:
+   * an entry the pipeline never took, an older entry it leaves behind not
+   * yet cancelled, or its record. */
+  function isOpen(state: BuildState, index: number, keys: readonly string[], recorded: PlanBuildApproval | undefined): boolean {
+    return recorded === undefined || state.handed.some((item) => item.review === index && item.row === null) || leftBehind(state, index, keys).length > 0;
   }
 
   async function approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved> {
@@ -707,11 +738,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const titles = new Map(heists.map((heist) => [heist.key, heist.title]));
     const unknown = input.selected.filter((key) => !titles.has(key));
     if (unknown.length > 0) throw new PlanError('plan_invalid', `version ${latest}'s build plan has no heist ${unknown.map((key) => `"${key}"`).join(', ')}`);
-    const ticked = new Set(input.selected);
 
     const source = ledger.planBuildSource(planId, latest);
     const identities = planVersionIdentities(source);
     const handover = (key: string): BuildHandover => handoverOf(state, identities, key);
+    // The same approval sent again after some of its heists failed hands
+    // those over again; the rest of it stands.
+    const ticked = new Set(same ? input.selected.filter((key) => handover(key) !== 'handed-over') : input.selected);
     const again = keys.filter((key) => ticked.has(key) && handover(key) === 'handed-over');
     if (again.length > 0) {
       throw new BuildHandoffError('build_selection', `${joinNames(again.map((key) => titles.get(key)!))} ${again.length === 1 ? 'is' : 'are'} already handed over as ${again.length === 1 ? 'it reads' : 'they read'} in this version: untick ${again.length === 1 ? 'it' : 'them'}.`, { heists: again });
@@ -784,7 +817,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: effect.copy, repo: repo.name,
     });
     let cancelled: ReturnType<typeof cancel> = [];
-    const readback = handOver(() => options.approval.approve({
+    const readback = handOver(plan.name, () => options.approval.approve({
       ...decision, expectedToken: reviewed.review!.token, selected: effect.selection,
     }, 'plan', new Set(effect.replace.map((item) => item.entryId))), () => {
       cancelled = cancel(plan.name, effect.replace, keys);
@@ -799,7 +832,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** Intake's approval, with its refusals in the owner's words. An
    * interrupted enqueue still cancels what the approval replaces and
    * records it, so GC finishes it at its next start. */
-  function handOver(run: () => IntakeReadback, interrupted: () => void): IntakeReadback {
+  function handOver(planName: string, run: () => IntakeReadback, interrupted: () => void): IntakeReadback {
     try {
       return run();
     } catch (error) {
@@ -810,7 +843,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
         throw new BuildHandoffError('build_too_large', 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
       }
-      throw refused(error, null);
+      throw refused(error, planName);
     }
   }
 
@@ -827,8 +860,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const recorded = ledger.listPlanBuildApprovals(summary.id).find((item) => item.approvalId === newest.requestId);
       const shown = ledger.getPlanBlueprint(summary.id, approvalRevision(newest.requestId));
       const keys = shown.format === 2 ? (shown.document.build?.heists ?? []).map((heist) => heist.key) : [];
-      const open = state.handed.some((item) => item.review === index && item.row === null) || leftBehind(state, index, keys).length > 0;
-      if (recorded !== undefined && !open) continue;
+      if (!isOpen(state, index, keys, recorded)) continue;
       try {
         finish(summary.id, repo, state, index, recorded);
         finished.push({ planId: summary.id, approvalId: newest.requestId, error: null });
@@ -850,13 +882,13 @@ function interruptedWords(planName: string): string {
 /** An intake refusal in the owner's words where it has some (a full
  * history), else its words and status under one code. Anything else is
  * GC's own failure. */
-function refused(error: unknown, planName: string | null): unknown {
+function refused(error: unknown, planName: string): unknown {
   if (error instanceof IntakeError) {
     if (error.code === 'intake_storage_error' && /verification bound/u.test(error.message)) {
-      return new BuildHandoffError('build_history_full', `GC can't record more approvals of ${planName ?? 'this plan'}: its record of them is full. Ask Margo to start a new plan from this Blueprint.`);
+      return new BuildHandoffError('build_history_full', `GC can't record more approvals of ${planName}: its record of them is full. Ask Margo to start a new plan from this Blueprint.`);
     }
     if (error.code === 'intake_stale_revision' || (error.code === 'intake_invalid_request' && /cannot be reopened/u.test(error.message))) {
-      return new BuildHandoffError('build_overtaken', `Another approval of ${planName ?? 'this plan'} went through a moment ago: read the plan again, then approve what is left.`);
+      return new BuildHandoffError('build_overtaken', `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`);
     }
     return new BuildHandoffError('build_refused', error.message, { intake: error.code }, error.status);
   }
