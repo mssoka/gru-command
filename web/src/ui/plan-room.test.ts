@@ -1344,9 +1344,9 @@ describe('the deck on the Plan room page', () => {
     expect(row().hidden).toBe(true);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
     expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under the Blueprint']);
-    // Under the cards that wait, the deck's button with them; the count of cards is the cards' alone.
+    // Under the cards that wait, the deck's button with them; the count is of what stands under it: three cards and the notes.
     expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-notes-waiting']);
-    expect(h.text('#plan-waiting-count')).toBe('3 for you');
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
     row().click();
     expect(showNotes).toHaveBeenCalledTimes(1);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
@@ -1360,7 +1360,7 @@ describe('the deck on the Plan room page', () => {
     await h.view.show(OTHER);
     expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
     await notes(OTHER, [note('N1', 'draft')]);
-    expect([h.text('#plan-waiting'), row().hidden, row().textContent]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint']);
+    expect([h.text('#plan-waiting'), row().hidden, row().textContent, h.text('#plan-waiting-count')]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint', '1 for you']);
   });
 
   it('says under Waiting on you how many of a Challenge\'s findings wait to be sorted, and leads to the card; sorted, or on an archived plan, it goes', async () => {
@@ -1385,10 +1385,12 @@ describe('the deck on the Plan room page', () => {
     await helpers([finding('F1', true), finding('F2', false), finding('F3', false), finding('F4', false)]);
     expect([row().hidden, row().textContent]).toEqual([false, 'Challenge · 3 to sort' + 'One at a time, over the Blueprint']);
     expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-challenge-waiting']);
+    // Three cards and the Challenge's row: the count is of the rows, not of the findings.
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
     row().click();
     expect((document.activeElement as HTMLElement | null)?.dataset['finding']).toBe('F2');
     await helpers([finding('F1', true)]);
-    expect(row().hidden).toBe(true);
+    expect([row().hidden, h.text('#plan-waiting-count')]).toEqual([true, '3 for you']);
     await helpers([finding('F1', false)], 'archived');
     expect(row().hidden).toBe(true);
   });

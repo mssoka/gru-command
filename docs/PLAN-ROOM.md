@@ -1039,7 +1039,9 @@ once the limit resets.").
   the end screen says how they went ("1 goes to Margo with your notes ·
   2 not a problem"), with **Put away**.
 - **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
-  the Blueprint", and leads to the card. It goes when all are sorted or
+  the Blueprint", and leads to the card. Its count is of what stands under
+  it: each card, the notes' row and the Challenge's row ("4 for you" over
+  three cards and the Challenge). It goes when all are sorted or
   the plan is archived.
 - **In the tray**, a note from the Challenge leads with who found it
   ("The skeptic found: …") and keeps the reader's words: it has **Take

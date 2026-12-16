@@ -1255,18 +1255,21 @@ export class PlanRoomView {
     if (view === null) return;
     const waiting = waitingQuestions(view.questions);
     const planning = view.plan.status === 'planning';
-    // Coral says "a question for you": an archived plan takes no answer, so
-    // its open cards are only listed, in no alarm colour.
-    this.waitCount.textContent = waiting.length === 0 ? 'nothing' : planning ? `${waiting.length} for you` : `${waiting.length} left open`;
-    this.waitCount.dataset['count'] = String(waiting.length);
-    this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
-    this.stageStrip.update(view);
     // Notes in the tray wait on the owner too: a row leads to them.
     const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
-    this.notesRow.hidden = toSend === 0;
-    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
     // So do a Challenge's findings, until each is sorted.
     const toSort = planning ? findingsToSort(view.helpers).length : 0;
+    // The count is of what stands under it: each card, and the row for
+    // the notes and for the Challenge. Coral says "a question for you": an
+    // archived plan takes no answer, so its open cards are only listed, in
+    // no alarm colour.
+    const rows = waiting.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
+    this.waitCount.textContent = rows === 0 ? 'nothing' : planning ? `${rows} for you` : `${rows} left open`;
+    this.waitCount.dataset['count'] = String(rows);
+    this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
+    this.stageStrip.update(view);
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
     this.challengeRow.hidden = toSort === 0;
     this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
     this.waitList.replaceChildren(
