@@ -25,13 +25,15 @@ import {
 /**
  * THE single source of truth for the instance config reference.
  *
- * Three consumers render from this module so they cannot drift:
+ * Four consumers render from this module so they cannot drift:
  *   1. the wizard's generated `~/.gru-command/config.toml` (config-as-docs:
  *      every documented section, every default filled in, one-line purpose
  *      comments, and inline examples),
  *   2. the generated reference block in docs/CONFIG.md
  *      (scripts/render-config-doc.mjs),
- *   3. the tests that pin the emitted file to the documented section list.
+ *   3. the tests that pin the emitted file to the documented section list,
+ *   4. the default-upgrade step, which copies the lines of a setting an
+ *      existing file lacks from here, as comments (src/config-defaults.ts).
  */
 
 /** Thinking levels accepted per runtime (docs/RUNTIMES.md). Anything else

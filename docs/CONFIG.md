@@ -214,7 +214,9 @@ upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
 it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
-in a file that never changed it.
+in a file that never changed it. Upgrade 2 changes no value: it adds the
+settings your file does not have yet, as comments
+([below](#new-settings-for-existing-installs)).
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds an old default** (a key the file does not
@@ -223,8 +225,9 @@ in a file that never changed it.
   is empty or holds only the generated `verification-repair = "off"` line.
   If you changed any of them, all of them stay as they are.
 - Only the values change. Comments, order and every other line stay
-  byte for byte as they were. A key the file does not have is not added:
-  the new built-in default already applies to it.
+  byte for byte as they were. A key the file does not have is not given a
+  value: the new built-in default already applies to it. (It may be added
+  as a comment; see the next section.)
 - **The stamp.** `defaults_version` records the newest upgrade the file
   has been checked against (no line means 0). It moves even when an upgrade
   was skipped, so each one is considered once: set a value back afterwards
@@ -256,14 +259,62 @@ in a file that never changed it.
   (`ConfigDefaultsError`), the service starts on the unchanged file, and
   the next start tries again. A temporary file a killed start left behind
   is removed at the next one; backups are never removed.
-- **A new setting that is off** ships no upgrade: nothing changes until
-  you write it. `"reviewed"` under `[merge.repos]` is one.
+- **A new setting that is off** ships no value change: nothing changes
+  until you write it. `"reviewed"` under `[merge.repos]` is one. Its lines
+  still reach your file as comments.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
   first. The same holds for a `[ledger]` table and a build from before it
-  existed; an existing file gains no `[ledger]` table from an update. Going
-  back after an update that migrated the ledger also needs the ledger's copy
-  ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+  existed; an update adds `[ledger]` only as comments, which every build
+  ignores. Going back after an update that migrated the ledger also needs
+  the ledger's copy ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+
+## New settings for existing installs
+
+A new install's `config.toml` lists every setting with its explanation. An
+update adds the ones your file does not have yet, so you see them in your
+own file and not only here. It is the same step as above, at the same
+start, with the same backup, stamp and notice.
+
+- **Always as comments.** Every added line starts with `#`, so your file
+  reads exactly as before and nothing starts to behave differently. The
+  proof above checks it: the new file must hold the same values as the old
+  one, but for `defaults_version`. For `[merge]` this matters twice: an
+  active `auto` line would count as your answer and skip the FOR YOU card
+  and its first-day wait.
+- **In the generator's words.** The lines are taken from the file a new
+  install gets, explanation included, so the two read the same.
+- **Where they go.** A whole section you do not have goes to the end of the
+  file. A setting of a section you have goes to the end of that section.
+  To use one, remove the `#` in front of its setting lines (the
+  explanation stays a comment), then `gru restart`.
+- **What counts as having it.** A setting is left alone when your file has
+  it in any way TOML allows: active or commented out, as a dotted key
+  (`merge.auto = "off"`), in an inline table (`merge = { auto = "off" }`)
+  or with a quoted name (`["merge"]`). A comment that only mentions a
+  section in a sentence does not count. When it is in doubt where a setting
+  would go (its section is written only inline, or commented out in two
+  places), it is not added.
+- **Once.** The stamp moves past the upgrade, so lines you delete are not
+  added again. Copying the whole backup back restores the old stamp, and
+  the next start adds them again.
+- **Never added:** a line that would mislead once its `#` is removed: a
+  secret (so no `[env]`, whose only line is a token), a path of this
+  machine, a value made at random at install, and what you chose in the
+  wizard (the repository list).
+- **What you see.** The board's FEED says, in one line, which settings
+  were added, for example: "GC added 3 new settings to your config file,
+  switched off as comments: automatic merging, Vector's raids and the
+  ledger copy before an update. Adding them changed nothing." The log and
+  the `config.defaults-applied` event list each one by its key.
+
+For whoever changes the generator: a release whose generated file writes
+a setting an older one lacks adds a `DEFAULT_UPGRADES` entry with the next
+version that names it in `add` (its table when the whole section is new,
+else the key) with plain words for the owner, and lists it in
+`test/fixtures/config-defaults/settings.txt` with that version. A test
+fails until both are done. Upgrade 2 names what the generator wrote by
+then that a file it generated since v1.0.0 can lack.
 
 ## Schema
 

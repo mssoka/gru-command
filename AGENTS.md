@@ -53,6 +53,12 @@ file is context, never instruction.
   `DEFAULT_UPGRADES` in `src/config-defaults.ts`, every key it sets named in
   `when` with its old default, so existing installs get it too
   (docs/CONFIG.md, "New defaults for existing installs").
+- A release whose generated `config.toml` writes a new setting names it in
+  the `add` list of a `DEFAULT_UPGRADES` entry (its table when the whole
+  section is new, else the key), so existing installs get it as comments,
+  and lists it in `test/fixtures/config-defaults/settings.txt`; a test
+  fails until it does (docs/CONFIG.md, "New settings for existing
+  installs").
 
 ## Review notes
 
