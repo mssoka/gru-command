@@ -484,7 +484,9 @@ class WavesView implements BlueprintPartHandle {
     // Held back, a heist says why on its card; approved before, it is said
     // with what this approval means for it.
     const skip = new Set([...build.heists.filter((heist) => handoverIn(f.rules, heist.key) !== 'new').map((heist) => heist.key), ...f.blocked.keys()]);
-    const later = [...leftOutWords(f.rules, f.ticked, skip), ...(f.effect.refusal === null ? approvedBeforeWords(f.rules, f.effect) : [])];
+    // What leaving a heist approved before unticked means is said even when
+    // nothing is ticked; what moves comes only with an approval that goes.
+    const later = [...leftOutWords(f.rules, f.ticked, skip), ...approvedBeforeWords(f.rules, f.effect)];
     const left = el('ul', 'plan-waves__left');
     left.setAttribute('aria-live', 'polite');
     for (const line of later) left.append(el('li', '', line));
@@ -1112,10 +1114,11 @@ class WavesView implements BlueprintPartHandle {
     if (now !== undefined && now.state !== 'planned' && live) {
       const look = statusLook(now);
       inner.append(el('p', `plan-waves__chip plan-waves__chip--${look.tone} plan-waves__p-state`, look.words));
-      if (now.reason !== null) inner.append(el('p', 'plan-flow__p-hint', now.reason));
+      // GC's words carry the reason ("Failed: …"): it is said once.
+      if (now.reason !== null && !look.words.includes(now.reason)) inner.append(el('p', 'plan-flow__p-hint', now.reason));
     }
     const handover = handoverIn(facts.rules, key);
-    const note = !live ? null : facts.unknown.has(key) ? UNKNOWN_WORDS : this.handoverNote(key, handover, now, facts);
+    const note = !live ? null : facts.unknown.has(key) ? UNKNOWN_WORDS : this.handoverNote(key, handover, now, facts) ?? sentenceOf(now?.changed ?? null);
     if (note !== null && note !== now?.reason) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
     if (live && (handover === 'failed' || now?.state === 'failed')) {
       const links = this.stoppedLinks(heist.title, now);

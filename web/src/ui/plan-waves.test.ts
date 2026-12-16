@@ -15,7 +15,7 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import type { BlueprintActions, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
-import { wavesPart } from './plan-waves.js';
+import { forgetWavesChoices, wavesPart } from './plan-waves.js';
 
 /**
  * The waves view (#693 phase 3): the build plan as columns of heists,
@@ -25,6 +25,7 @@ import { wavesPart } from './plan-waves.js';
 
 afterEach(() => {
   document.body.replaceChildren();
+  forgetWavesChoices();
   vi.restoreAllMocks();
 });
 
@@ -49,14 +50,15 @@ function card(key: string, question: string, status: 'open' | 'answered'): PlanV
  * heist its own words (what it waits on). */
 function status(states: Readonly<Record<string, HeistState>>, said: Readonly<Record<string, string>> = {}): BuildStatus {
   const words: Readonly<Record<HeistState, string>> = {
-    planned: 'Not approved yet', waiting: 'Waiting on Shared list', queued: 'Waiting for a free minion', working: 'A minion is building it',
-    'with-perkins': 'Perkins is checking it', 'ready-to-merge': 'Ready for you to merge', merging: 'Merging', merged: 'Merged', failed: 'It stopped', held: 'Held by you',
+    planned: 'Not approved yet', waiting: 'Waiting on Shared list', queued: 'Queued for the next free minion', working: 'A minion is building it',
+    'with-perkins': 'With Perkins', 'ready-to-merge': 'Ready for you to merge', merging: 'Passed: GC is merging it', merged: 'Merged',
+    failed: 'Failed: it ended without a pull request to merge', held: 'Held: Gru parked it: ask Gru why, or to start it again',
   };
   const heists = KEYS.map((key) => {
     const state = states[key] ?? 'planned';
     return {
-      key, state, requirements: [], steps: [], words: said[key] ?? words[state], waitingOn: [], reason: state === 'failed' ? 'The checks failed three times.' : null,
-      heldBy: null, jobId: null, prUrl: state === 'ready-to-merge' ? 'https://example.com/pantry-pal/pull/1' : null, revision: state === 'planned' ? null : 3,
+      key, state, requirements: [], steps: [], words: said[key] ?? words[state], waitingOn: [], reason: state === 'failed' ? 'it ended without a pull request to merge' : state === 'held' ? 'Gru parked it: ask Gru why, or to start it again' : null,
+      heldBy: state === 'held' ? 'gru' as const : null, jobId: null, prUrl: state === 'ready-to-merge' ? 'https://example.com/pantry-pal/pull/1' : null, revision: state === 'planned' ? null : 3,
       changed: null,
     };
   });
@@ -65,13 +67,19 @@ function status(states: Readonly<Record<string, HeistState>>, said: Readonly<Rec
 }
 
 const COPY = '.gru-command/plans/pantry-pal-01234567.md';
+/** The approval's words, as the route says them. */
+const APPROVED_WORDS = 'The build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait for others. A copy of the plan goes into the repository.';
 const COPY_SENTENCE = 'GC also puts this version of the Blueprint in pantry-pal.';
 
 /** GC's build view of version 3; `handovers`: how each heist stands, new by default. */
 function buildView(input: Partial<PlanBuildJson> = {}, handovers: Readonly<Record<string, PlanHandover>> = {}, moves: Readonly<Record<string, readonly string[]>> = {}): PlanBuildJson {
   return {
     planId: plan.id, revision: 3, shape: 'agreed', sha256: 'a'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
-    heists: agreed.build!.heists.map((heist) => ({ key: heist.key, title: heist.title, handover: handovers[heist.key] ?? 'new', entry: null, moves: moves[heist.key] ?? [] })),
+    heists: agreed.build!.heists.map((heist) => {
+      const handover = handovers[heist.key] ?? 'new';
+      const merged = input.status?.heists.find((item) => item.key === heist.key)?.state === 'merged';
+      return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted', job: merged ? 'merged' : null }, moves: moves[heist.key] ?? [] };
+    }),
     dropped: [], blueprintFile: { path: COPY, current: false }, approvals: [], status: status({}), ...input,
   };
 }
@@ -107,7 +115,7 @@ function rig(): Rig {
     approveBuild: vi.fn(async (input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson> => ({
       approval: approval(input.selected),
       handedOver: input.selected.map((key, index) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, entryId: `e${index}`, state: 'queued' })),
-      cancelled: [], again: false, words: 'The build plan for Pantry Pal was approved on the Plan page.',
+      cancelled: [], again: false, words: APPROVED_WORDS,
     })),
   };
   const showStep = vi.fn(() => true);
@@ -146,9 +154,12 @@ describe('the waves', () => {
     expect(quick.querySelector('.plan-waves__build')?.textContent).toBe('R3 Adding something takes one scan or a few typed letters.');
     expect(quick.querySelector('.plan-waves__after')?.textContent).toBe('After Shared list and Barcode scanning are merged, because it puts what you scan on the shared list.');
     expect(r.$('.plan-waves__card[data-key="shared-list"]').querySelector('.plan-waves__after')).toBeNull();
-    // The card's button is its title; what it builds and why it waits describe it.
+    // The card's button is its title; what the heist is now is heard first,
+    // then what it builds and why it waits.
     const open = quick.querySelector<HTMLElement>('.plan-waves__open')!;
-    expect(document.getElementById(open.getAttribute('aria-describedby')!)?.textContent).toContain('After Shared list and Barcode scanning');
+    const described = open.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent ?? '');
+    expect(described[0]).toBe('Build it');
+    expect(described[1]).toContain('After Shared list and Barcode scanning');
     expect(r.$('.plan-waves__frame').getAttribute('role')).toBe('region');
   });
 
@@ -164,7 +175,10 @@ describe('Approve', () => {
     const r = rig();
     r.draw();
     expect(r.text('.plan-waves__lead')).toEqual(['Approve the build plan']);
-    expect(r.text('.plan-waves__sentence')).toEqual([`GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal. ${COPY_SENTENCE}`]);
+    // What goes to the minions now, that each comes back as a pull request
+    // for the owner to merge, then what waits; and whose account builds it.
+    expect(r.text('.plan-waves__sentence')).toEqual([`GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add and 2 more go to the minions once what they wait for is merged. ${COPY_SENTENCE}`]);
+    expect(r.text('.plan-waves__account')).toEqual(['Building uses your own Claude or Pi account, as every heist does.']);
     expect(r.$$('.plan-waves__tick-box').map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, true, true]);
     // The Blueprint's copy goes in too, on by default, its place shown.
     expect([r.$<HTMLInputElement>('.plan-waves__copy-box').checked, r.$('.plan-waves__copy-tick').textContent, r.$('.plan-waves__path').textContent])
@@ -175,7 +189,8 @@ describe('Approve', () => {
     go.click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true });
-    expect(r.text('.plan-waves__approved')).toEqual(['Approved: 5 heists are with the minions now. Each card says how its heist goes.']);
+    // GC's own words for what it did.
+    expect(r.text('.plan-waves__approved')).toEqual([APPROVED_WORDS]);
   });
 
   it('leaves out what waits on a heist the owner unticks, and says so before they press', async () => {
@@ -188,7 +203,7 @@ describe('Approve', () => {
     box('shared-list').dispatchEvent(new Event('change'));
     expect(KEYS.map((key) => box(key).checked)).toEqual([false, true, false, false, false]);
     expect(r.text('.plan-waves__left li')).toEqual(['Shared list waits for a later approval, and so do Quick add, Live updates and Offline ticks: they wait for it.']);
-    expect(r.text('.plan-waves__sentence')).toEqual([`GC starts Barcode scanning now, in pantry-pal. ${COPY_SENTENCE}`]);
+    expect(r.text('.plan-waves__sentence')).toEqual([`GC hands Barcode scanning to the minions now. It comes back as a pull request for you to merge. ${COPY_SENTENCE}`]);
     expect(r.$('.plan-waves__go').textContent).toBe('Approve 1 of 5');
     // Ticking what waits ticks what it waits for.
     box('offline-ticks').checked = true;
@@ -264,11 +279,13 @@ describe('a refusal', () => {
       await r.settle();
       return r.$('.plan-waves__refusal');
     };
-    let box = await refuse(new PlanClientError('build_interrupted', 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.', 503));
-    expect([box.getAttribute('role'), box.querySelector('.plan-waves__refusal-words')?.textContent]).toEqual(['alert', 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.']);
+    let box = await refuse(new PlanClientError('build_interrupted', 'GC was interrupted while handing the heists over, and nothing changed: approve again.', 503));
+    expect([box.getAttribute('role'), box.querySelector('.plan-waves__refusal-words')?.textContent]).toEqual(['alert', 'GC was interrupted while handing the heists over, and nothing changed: approve again.']);
     r.$('[data-focus="again"]').click();
     await r.settle();
+    // The same body again: what is on the screen.
     expect(r.actions.approveBuild).toHaveBeenCalledTimes(2);
+    expect(r.actions.approveBuild.mock.calls[1]).toEqual(r.actions.approveBuild.mock.calls[0]);
     expect(r.$$('.plan-waves__refusal')).toHaveLength(0);
 
     r.draw();
@@ -289,8 +306,15 @@ describe('a refusal', () => {
     box = await refuse(new PlanClientError('planner_working', 'Margo is working on Invoice export right now. Approve once she has finished, so the plan you approve is the one you read.', 409));
     expect(box.querySelector('button')).toBeNull();
 
-    box = await refuse(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
-    expect(box.querySelector('[data-focus="again"]')?.textContent).toBe('Try again');
+    // No answer: the page can't tell whether it went through, and says so,
+    // never in the browser's words.
+    box = await refuse(new PlanClientError('plan_unreachable', 'GC did not answer: Failed to fetch'));
+    expect([box.querySelector('.plan-waves__refusal-words')?.textContent, box.querySelector('[data-focus="again"]')?.textContent]).toEqual([
+      'GC did not answer, so this page can\'t tell whether your approval went through. Check the connection, then press Try again: an approval sent twice hands nothing over twice.',
+      'Try again',
+    ]);
+    box = await refuse(new TypeError('Failed to fetch') as unknown as PlanClientError);
+    expect(r.$('.plan-waves').textContent).not.toContain('Failed to fetch');
     // A tick changed: the refusal was about other ticks, and goes.
     const first = r.$<HTMLInputElement>('.plan-waves__tick-box');
     first.checked = false;
@@ -318,11 +342,14 @@ describe('after approving', () => {
     });
     expect(rows()).toEqual([1, 1, 1, 1, 1]);
     expect(r.$$('.plan-waves__approve')).toHaveLength(0);
-    expect(r.text('.plan-waves__row')).toEqual(['Merged', 'Ready for you to merge ↗', 'Waiting for you to merge Barcode scanning', 'Perkins is checking it', 'Waiting on Live updates']);
+    expect(r.text('.plan-waves__row')).toEqual(['Merged', 'Ready for you to merge ↗', 'Waiting for you to merge Barcode scanning', 'With Perkins', 'Waiting on Live updates']);
     expect(r.$$('.plan-waves__card').map((node) => node.dataset['tone'])).toEqual(['done', 'you', 'quiet', 'perkins', 'quiet']);
     const link = r.$<HTMLAnchorElement>('.plan-waves__pr');
     expect([link.href, link.getAttribute('aria-label')]).toEqual(['https://example.com/pantry-pal/pull/1', 'Ready for you to merge: open the pull request for Barcode scanning']);
-    expect(r.$('.plan-waves__sum').textContent).toBe('1 of 5 merged');
+    // A plain count until every heist is merged, as the band says it.
+    expect([r.$('.plan-waves__sum').textContent, r.$('.plan-waves__sum').classList.contains('is-done')]).toEqual(['1 of 5 merged', false]);
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))) }, handedAll) });
+    expect([r.$('.plan-waves__sum').textContent, r.$('.plan-waves__sum').classList.contains('is-done')]).toEqual(['all 5 merged', true]);
   });
 
   it('keeps Approve for the heists left, with what was approved said there', async () => {
@@ -341,9 +368,9 @@ describe('after approving', () => {
       }, { 'shared-list': 'handed-over', 'barcode-scanning': 'handed-over', 'quick-add': 'handed-over' }),
     });
     expect(r.text('.plan-waves__lead')).toEqual(['Approve the rest of the build plan']);
-    expect(r.text('.plan-waves__approve .plan-waves__approved')).toEqual(['Approved: Shared list, Barcode scanning and Quick add are with the minions now. Each card says how its heist goes.']);
+    expect(r.text('.plan-waves__approve .plan-waves__approved')).toEqual([APPROVED_WORDS]);
     expect(r.$$('.plan-waves__tick-box').map((node) => node.closest<HTMLElement>('.plan-waves__card')!.dataset['key'])).toEqual(['live-updates', 'offline-ticks']);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists as they become free to start, in pantry-pal.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC hands Live updates and Offline ticks over: they go to the minions once what they wait for is merged. Each comes back as a pull request for you to merge.']);
   });
 
   it('says "Approved" only for the moment after the press: it goes once a heist it handed over moves on, and never comes back', async () => {
@@ -353,7 +380,7 @@ describe('after approving', () => {
     await r.settle();
     const after = (states: Readonly<Record<string, HeistState>>): void =>
       r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status(states) }, handedAll) });
-    const words = ['Approved: 5 heists are with the minions now. Each card says how its heist goes.'];
+    const words = [APPROVED_WORDS];
     // The status has not heard of the approval yet: it still reads as at the press.
     after({});
     expect(r.text('.plan-waves__approved')).toEqual(words);
@@ -361,22 +388,9 @@ describe('after approving', () => {
     after(queued);
     expect(r.text('.plan-waves__approved')).toEqual(words);
     after({ ...queued, 'shared-list': 'working' });
-    expect([r.$$('.plan-waves__approved').length, r.$$('.plan-waves__approved-gap').length]).toEqual([0, 0]);
+    expect([r.$$('.plan-waves__approved').length, r.$('.plan-waves__approved-gap').style.height]).toEqual([0, '0px']);
     after(queued);
     expect(r.$$('.plan-waves__approved')).toHaveLength(0);
-  });
-
-  it('keeps the place "Approved" leaves empty while the pointer is on the build plan, so nothing moves under it, until the pointer leaves', async () => {
-    const r = rig();
-    r.draw();
-    r.$('.plan-waves__go').click();
-    await r.settle();
-    const root = r.$('.plan-waves');
-    root.dispatchEvent(new Event('pointerenter'));
-    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({ 'shared-list': 'working' }) }, handedAll) });
-    expect([r.$$('.plan-waves__approved').length, r.$$('.plan-waves__approved-gap').length, r.$('.plan-waves__approved-gap').getAttribute('aria-hidden')]).toEqual([0, 1, 'true']);
-    root.dispatchEvent(new Event('pointerleave'));
-    expect(r.$$('.plan-waves__approved-gap')).toHaveLength(0);
   });
 
   it('drops "Approved" once a heist has stopped, and then says only what can be done', async () => {
@@ -402,7 +416,7 @@ describe('after approving', () => {
 });
 
 describe('a build plan approved before', () => {
-  it('ticks what changed since, leaves a heist being built or one that stopped to the owner, brings along what a ticked one waits on, and says what each means', async () => {
+  it('gives a heist that started no tick and keeps its state words; holds back what waits on it; a stopped one is tried again only when ticked', async () => {
     const r = rig();
     r.draw({
       build: buildView({
@@ -413,83 +427,142 @@ describe('a build plan approved before', () => {
     });
     expect(r.text('.plan-waves__lead')).toEqual(['Approve what changed']);
     const row = (key: string): HTMLElement => r.$(`.plan-waves__card[data-key="${key}"] .plan-waves__row`);
-    expect(['shared-list', 'offline-ticks'].map((key) => row(key).textContent)).toEqual(['Merged', 'Waiting for a free minion']);
-    const box = (key: string): HTMLInputElement => row(key).querySelector<HTMLInputElement>('.plan-waves__tick-box')!;
-    // Quick add changed, but waits on Barcode scanning, which is being built as it read before: it is not ticked alone.
-    expect(['barcode-scanning', 'quick-add', 'live-updates'].map((key) => [row(key).textContent, box(key).checked, box(key).getAttribute('aria-label')])).toEqual([
-      ['Build it again after', false, 'Build Barcode scanning again as it reads now, after the version being built'],
-      ['Build the new version', false, 'Build Quick add as it reads now, in place of the version you approved'],
-      ['Try it again', false, 'Hand Live updates over again'],
+    const box = (key: string): HTMLInputElement | null => row(key).querySelector<HTMLInputElement>('.plan-waves__tick-box');
+    // The status stays on every card; the tick stands beside it.
+    expect(KEYS.map((key) => row(key).textContent)).toEqual([
+      'Merged',
+      'A minion is building it',
+      'Queued for the next free minionWaits for Barcode scanning, which is built as version 3 reads it.',
+      'Failed: it ended without a pull request to mergeTry it again',
+      'Queued for the next free minion',
     ]);
+    expect(row('live-updates').classList.contains('is-both')).toBe(true);
+    // Started: no tick until GC can change work under way; the card says how it is built.
+    expect([box('barcode-scanning'), box('quick-add'), box('live-updates')?.checked, box('live-updates')?.getAttribute('aria-label')])
+      .toEqual([null, null, false, 'Try Live updates again: a new minion starts it from the beginning']);
     expect(r.text('.plan-waves__handover')).toEqual([
-      'Changed since it started: the version being built finishes as you approved it.',
+      'It is built as version 3 reads it.',
       'Changed since you approved it.',
-      'The checks failed three times.',
+      'Try it again hands it to a new minion, who starts from the beginning.',
     ]);
     expect(r.$('.plan-waves__card[data-key="live-updates"]').dataset['tone']).toBe('stopped');
-    expect(r.text('.plan-waves__left li')).toEqual(['Quick add changed since you approved it: left unticked, it is built as you approved it.']);
     expect([r.$('.plan-waves__go').textContent, r.$('.plan-waves__why-wait').textContent]).toEqual(['Approve', 'Tick at least one heist to approve it.']);
-    // Ticking it brings along what it waits on.
-    box('quick-add').checked = true;
-    box('quick-add').dispatchEvent(new Event('change'));
-    expect([box('barcode-scanning').checked, r.$('.plan-waves__go').textContent, r.text('.plan-waves__left li')]).toEqual([true, 'Approve 2 of 3', []]);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts Quick add as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
     // Handing one over again takes along what waits on its old entry.
-    box('live-updates').checked = true;
-    box('live-updates').dispatchEvent(new Event('change'));
+    box('live-updates')!.checked = true;
+    box('live-updates')!.dispatchEvent(new Event('change'));
     expect(r.text('.plan-waves__left li')).toEqual(['GC hands Offline ticks over again too: it waits on Live updates.']);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts Live updates now and Quick add as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
-    // Leaving out what it waits on leaves it out too.
-    box('barcode-scanning').checked = false;
-    box('barcode-scanning').dispatchEvent(new Event('change'));
-    expect([box('quick-add').checked, r.text('.plan-waves__left li')]).toEqual([false, [
-      'Quick add changed since you approved it: left unticked, it is built as you approved it.',
-      'GC hands Offline ticks over again too: it waits on Live updates.',
-    ]]);
+    // What it waits for is merged: the minions can take it at once.
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC hands Live updates to the minions now. It comes back as a pull request for you to merge.']);
     r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['live-updates'], blueprintFile: true });
   });
 
-  it('says what this version dropped, cancels one not started with the approval, and approves with nothing ticked when that is all', async () => {
+  it('ticks what changed since, brings along what a ticked one waits on, and says what one left unticked means', () => {
     const r = rig();
     r.draw({
       build: buildView({
         approvals: [approval(KEYS)],
         blueprintFile: { path: COPY, current: true },
-        dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false }, { key: 'export', title: 'Export', entryId: 'e8', started: true }],
-        status: { ...status({}), heists: [...status({}).heists, { ...status({}).heists[0]!, key: 'export', state: 'working', words: 'A minion is building it' }] },
+        status: status({ 'shared-list': 'merged', 'barcode-scanning': 'queued', 'quick-add': 'waiting', 'live-updates': 'queued', 'offline-ticks': 'waiting' }),
+      }, { ...handedAll, 'barcode-scanning': 'changed', 'quick-add': 'changed' }),
+    });
+    const box = (key: string): HTMLInputElement => r.$<HTMLInputElement>(`.plan-waves__card[data-key="${key}"] .plan-waves__tick-box`);
+    expect([box('barcode-scanning').checked, box('quick-add').checked, box('quick-add').getAttribute('aria-label')])
+      .toEqual([true, true, 'Build Quick add as it reads now, in place of the version you approved']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC hands Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add goes to the minions once what it waits for is merged.']);
+    // Leaving out what it waits on leaves it out too, and says so.
+    box('barcode-scanning').checked = false;
+    box('barcode-scanning').dispatchEvent(new Event('change'));
+    expect([box('quick-add').checked, r.text('.plan-waves__left li')]).toEqual([false, [
+      'Barcode scanning changed since you approved it: left unticked, it is built as you approved it.',
+      'Quick add changed since you approved it: left unticked, it is built as you approved it.',
+    ]]);
+    // Ticking it brings along what it waits on.
+    box('quick-add').checked = true;
+    box('quick-add').dispatchEvent(new Event('change'));
+    expect([box('barcode-scanning').checked, r.$('.plan-waves__go').textContent]).toEqual([true, 'Approve']);
+  });
+
+  it('says what GC says of another approval beside the work, where the page has no note of its own', () => {
+    const r = rig();
+    const said = status({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'quick-add': 'waiting', 'live-updates': 'working', 'offline-ticks': 'waiting' });
+    r.draw({
+      build: buildView({
+        approvals: [approval(KEYS)],
+        blueprintFile: { path: COPY, current: true },
+        status: { ...said, heists: said.heists.map((heist) => (heist.key === 'barcode-scanning' ? { ...heist, changed: 'Approved as version 2 read it; version 3\'s change follows once this is merged' } : heist)) },
+      }, handedAll),
+    });
+    expect(r.text('.plan-waves__card[data-key="barcode-scanning"] .plan-waves__handover')).toEqual(['Approved as version 2 read it; version 3\'s change follows once this is merged.']);
+    expect(r.text('.plan-waves__card[data-key="barcode-scanning"] .plan-waves__row')).toEqual(['Ready for you to merge ↗']);
+  });
+
+  it('says what this version dropped, cancels one not started with the approval, and approves with nothing ticked when that is all', async () => {
+    const r = rig();
+    const base = status({});
+    r.draw({
+      build: buildView({
+        approvals: [approval(KEYS)],
+        blueprintFile: { path: COPY, current: true },
+        dropped: [
+          { key: 'sync', title: 'Sync', entryId: 'e9', started: false },
+          { key: 'export', title: 'Export', entryId: 'e8', started: true },
+          { key: 'share', title: 'Share', entryId: 'e7', started: true },
+        ],
+        status: {
+          ...base,
+          heists: [
+            ...base.heists,
+            { ...base.heists[0]!, key: 'export', state: 'working', words: 'A minion is building it' },
+            { ...base.heists[0]!, key: 'share', state: 'ready-to-merge', words: 'Ready for you to merge', jobId: 'job-share', prUrl: 'https://example.com/pantry-pal/pull/9' },
+          ],
+        },
       }, handedAll),
     });
     expect(r.text('.plan-waves__dropped-item')).toEqual([
       'Sync — Approved before, not started. The next approval cancels it.',
       'Export — A minion is building it. It finishes as you approved it.',
+      'Share — Its pull request is ready for you to merge: merge it to keep the work, or close it to let it go. Its pull request ↗',
     ]);
+    expect(r.$<HTMLAnchorElement>('.plan-waves__dropped-item[data-key="share"] .plan-waves__link').href).toBe('https://example.com/pantry-pal/pull/9');
     expect(r.$$('.plan-waves__tick-box')).toHaveLength(0);
     expect([r.text('.plan-waves__sentence'), r.$('.plan-waves__go').getAttribute('aria-disabled')]).toEqual([['GC cancels Sync, which this version no longer has.'], null]);
-    r.actions.approveBuild.mockResolvedValueOnce({ approval: approval([]), handedOver: [], cancelled: [{ key: 'sync', title: 'Sync', entryId: 'e9' }], again: false, words: '' });
+    const words = 'The build plan for Pantry Pal was approved. Sync is no longer in the plan and was cancelled before it started.';
+    r.actions.approveBuild.mockResolvedValueOnce({ approval: approval([]), handedOver: [], cancelled: [{ key: 'sync', title: 'Sync', entryId: 'e9' }], again: false, words });
     r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: [], blueprintFile: true });
-    expect(r.text('.plan-waves__approved')).toEqual(['Approved. GC cancelled Sync. Each card says how its heist goes.']);
-    // An entry replaced by a new one is handed over, not cancelled, in the owner's words.
-    r.actions.approveBuild.mockResolvedValueOnce({
-      approval: approval(['live-updates']),
-      handedOver: [{ key: 'live-updates', title: 'Live updates', entryId: 'e1', state: 'queued' }, { key: 'offline-ticks', title: 'Offline ticks', entryId: 'e2', state: 'queued' }],
-      cancelled: [{ key: 'offline-ticks', title: 'Offline ticks', entryId: 'e0' }, { key: 'sync', title: 'Sync', entryId: 'e9' }], again: false, words: '',
-    });
-    r.$('.plan-waves__go').click();
-    await r.settle();
-    expect(r.text('.plan-waves__approved')).toEqual(['Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.']);
+    expect(r.text('.plan-waves__approved')).toEqual([words]);
   });
 
-  it('says an approval sent again finished what was cut off and handed nothing over twice', async () => {
+  it('says an approval sent again went through already, in GC\'s words: nothing is handed over twice', async () => {
     const r = rig();
     r.draw();
-    r.actions.approveBuild.mockResolvedValueOnce({ approval: approval(KEYS), handedOver: [], cancelled: [], again: true, words: '' });
+    const words = 'This approval of Pantry Pal went through already: nothing is handed over twice.';
+    r.actions.approveBuild.mockResolvedValueOnce({ approval: approval(KEYS), handedOver: [], cancelled: [], again: true, words });
     r.$('.plan-waves__go').click();
     await r.settle();
-    expect(r.text('.plan-waves__approved')).toEqual(['Approved again: GC finished what was cut off, and handed nothing over twice. Each card says how its heist goes.']);
+    expect(r.text('.plan-waves__approved')).toEqual([words]);
+  });
+
+  it('with only the copy of the Blueprint left, says so in one quiet line with its own small button', async () => {
+    const r = rig();
+    r.draw({ build: buildView({ approvals: [{ ...approval(KEYS), blueprintFile: true }], status: status(Object.fromEntries(KEYS.map((key) => [key, 'queued' as const]))) }, handedAll) });
+    expect(r.$$('.plan-waves__approve, .plan-waves__go')).toHaveLength(0);
+    expect(r.text('.plan-waves__copy-line')).toEqual([`Every heist is handed over. The copy of the Blueprint in pantry-pal is from an earlier version: ${COPY}. Anyone who can see the repository can read it.`]);
+    const go = r.$('.plan-waves__copy-go');
+    expect(go.textContent).toBe('Update the copy in pantry-pal');
+    go.click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: [], blueprintFile: true });
+    // Never a copy put in before: it says that it is not there yet.
+    r.draw({ build: buildView({ approvals: [{ ...approval(KEYS), blueprintFile: false }], status: status({}) }, handedAll) });
+    expect(r.$('.plan-waves__copy-go').textContent).toBe('Put the Blueprint in pantry-pal');
+    // While Margo works it waits, and says why.
+    r.draw({ turn: 'thinking' });
+    expect([r.$('.plan-waves__copy-go').getAttribute('aria-disabled'), r.$('.plan-waves__copy-only .plan-waves__why-wait').textContent])
+      .toEqual(['true', 'Margo is working on the plan. Approve once she has finished, so what you approve is what you read.']);
   });
 });
 
@@ -511,7 +584,7 @@ describe('what GC says is too large', () => {
     expect(r.text('.plan-waves__approve > .plan-waves__limit')).toEqual(['Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.']);
     const copy = r.$<HTMLInputElement>('.plan-waves__copy-box');
     expect([copy.checked, copy.disabled, r.$('#plan-waves-copy-limit').textContent]).toEqual([false, true, 'The Blueprint is too long to put in the repository as one file: shorten it.']);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists now and Quick add as it becomes free to start, in pantry-pal.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add goes to the minions once what it waits for is merged.']);
     r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['shared-list', 'barcode-scanning', 'quick-add'], blueprintFile: false });
@@ -584,9 +657,9 @@ describe('a heist\'s panel', () => {
     // Only a heist that stopped is left: Approve says so.
     expect(r.text('.plan-waves__lead')).toEqual(['Try again what stopped']);
     r.$('.plan-waves__card[data-key="offline-ticks"] .plan-waves__open').click();
-    expect(r.text('#plan-waves-panel .plan-waves__p-state')).toEqual(['It stopped']);
-    // Its reason once, not again as the card's note.
-    expect(r.$('#plan-waves-panel').textContent?.split('The checks failed three times.')).toHaveLength(2);
+    expect(r.text('#plan-waves-panel .plan-waves__p-state')).toEqual(['Failed: it ended without a pull request to merge']);
+    // Its reason once, not again as a note.
+    expect(r.$('#plan-waves-panel').textContent?.split('it ended without a pull request to merge')).toHaveLength(2);
   });
 });
 
