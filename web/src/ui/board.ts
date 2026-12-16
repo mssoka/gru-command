@@ -107,6 +107,7 @@ import {
   ownerWindow,
   recommendedOptionId,
   safePrUrl,
+  PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
   type OwnerDecisionRow,
   type OwnerNoticeRow,
@@ -1698,26 +1699,32 @@ export class BoardView {
     return node;
   }
 
-  /** A plan whose planner has cards waiting (#693 phase 2): one card per
-   * plan, never one per question, in look A — a coral strip (a question
-   * only the owner can answer) naming how many wait, what waiting means,
-   * and "Open the deck", which opens the plan's deck in the Plan room. */
+  /** A plan that waits for the owner: one card per plan, never one per
+   * question, in look A. Cards waiting (#693 phase 2): a coral strip (a
+   * question only the owner can answer) naming how many wait, what waiting
+   * means, and "Open the deck", which opens the plan's deck in the Plan
+   * room. A build plan ready to approve (phase 3): a yellow strip, what
+   * approving means, and "Open the build plan". */
   private ownerPlanRow(row: OwnerPlanRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
-    const node = el('article', 'board-owner__row board-owner__row--plan');
+    const build = row.reason === 'build';
+    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}`);
     node.dataset.planId = row.plan.id;
+    node.dataset.reason = row.reason;
     const strip = el('div', 'board-owner__plan-strip');
     strip.append(
       el('span', 'pp-chip board-owner__plan-kind', '🗺️ Plan'),
       el('h3', 'board-owner__plan-headline', row.headline),
-      this.ageNode('lbl board-owner__plan-when', row.ts, 'waiting ', ''),
+      this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : 'waiting ', ''),
     );
     const body = el('div', 'board-owner__plan-body');
-    const open = el('a', 'pp-btn board-owner__plan-open', 'Open the deck');
-    open.href = row.deckHref;
-    open.title = `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    const open = el('a', 'pp-btn board-owner__plan-open', build ? 'Open the build plan' : 'Open the deck');
+    open.href = row.href;
+    open.title = build
+      ? `Opens ${planNameInText(row.plan.name)} in the Plan room at its build plan`
+      : `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
-    body.append(el('p', 'board-owner__plan-consequence', PLAN_ROW_CONSEQUENCE), open);
+    body.append(el('p', 'board-owner__plan-consequence', build ? PLAN_BUILD_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE), open);
     node.append(strip, body);
     return node;
   }

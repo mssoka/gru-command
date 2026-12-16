@@ -25,7 +25,7 @@ import type {
   PlanMessageAbout,
 } from '../../../src/plans/blueprint-doc.js';
 import type { BuildHold } from '../../../src/plans/build-plan.js';
-import type { BuildStatus } from '../../../src/plans/build-status-types.js';
+import type { BuildStatus, BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -61,6 +61,9 @@ export interface PlanSummaryJson extends PlanRecordJson {
   readonly oldestWaitingAt: string | null;
   /** The current Blueprint's shape; null without one, or for phase 1's. */
   readonly shape: BlueprintShape | null;
+  /** How its build goes (#693 phase 3): null when the newest Blueprint has
+   * no build plan; absent from a GC that predates it. */
+  readonly build?: BuildSummary | null;
 }
 
 /** One revision: phase 1's Markdown (`format: 1`, `body`) or a document

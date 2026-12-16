@@ -3,12 +3,14 @@ import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from
 import {
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
+  PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
   decidedOptionLabel,
   isDestructiveAsk,
   kindOfAsk,
   isAnsweredNotification,
   isAnsweredRow,
+  buildPlanReady,
   ownerAttention,
   ownerCounts,
   ownerHiddenLabel,
@@ -474,12 +476,35 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
       kind: 'plan',
       ts: '2026-09-28T00:04:00.000Z',
       headline: 'Margo has 1 question on Invoice export',
-      deckHref: '/plan/plan-single?deck=1',
+      reason: 'questions',
+      href: '/plan/plan-single?deck=1',
     });
-    expect(second).toMatchObject({ kind: 'plan', headline: 'Margo has 4 questions on Pantry Pal', deckHref: '/plan/plan-pantry?deck=1' });
+    expect(second).toMatchObject({ kind: 'plan', headline: 'Margo has 4 questions on Pantry Pal', href: '/plan/plan-pantry?deck=1' });
     // A plan id is put in the address as one segment.
-    expect(ownerPlanRows([plan('a b/c', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })])[0]?.deckHref).toBe('/plan/a%20b%2Fc?deck=1');
+    expect(ownerPlanRows([plan('a b/c', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })])[0]?.href).toBe('/plan/a%20b%2Fc?deck=1');
     expect(PLAN_ROW_CONSEQUENCE).toBe('Planning carries on with Margo\'s picks. The build plan waits for your answers.');
+  });
+
+  it('raises a row for a build plan ready to approve: agreed, no card waiting, a heist in it and none handed over yet', () => {
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false };
+    const ready = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary });
+    expect(buildPlanReady(ready)).toBe(true);
+    expect([
+      plan('a', { shape: 'drafting', build: summary }),
+      plan('b', { shape: 'agreed', build: summary, openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }),
+      plan('c', { shape: 'agreed', build: { ...summary, started: true } }),
+      plan('d', { shape: 'agreed', build: { ...summary, total: 0 } }),
+      plan('e', { shape: 'agreed', build: null }),
+      plan('f', { shape: 'agreed' }),
+    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false]);
+    expect(ownerPlanRows([ready])).toEqual([{
+      kind: 'plan', actionId: 'owner-plan-build:plan-pantry', reason: 'build', ts: ready.updatedAt, plan: ready,
+      headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry',
+    }]);
+    expect(PLAN_BUILD_ROW_CONSEQUENCE).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
+    // Good news, as a ready pull request is: the pill says ready, not question.
+    expect(ownerAttention(ownerRows(snapshot({ plans: [ready] })))).toBe('ready');
+    expect(ownerAttention(ownerRows(snapshot({ plans: [ready, plan('q', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })] })))).toBe('question');
   });
 
   it('counts each plan once, however many cards wait, and asks the pill for a question', () => {

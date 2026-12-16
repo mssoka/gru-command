@@ -21,7 +21,7 @@ let base = '';
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'POST' && planControl(url.pathname)) {
+    if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
       req.resume();
       res.end('{}');
       return;
@@ -217,9 +217,15 @@ describe('the mock planner (#693)', () => {
       await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
       return (await read()).blueprint.document;
     };
+    type Summary = { id: string; build: { total: number; started: boolean } | null };
+    const summary = async (): Promise<Summary['build'] | undefined> =>
+      (await call<{ plans: readonly Summary[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)?.build;
     const planId = await startPlan();
     expect((await turn('A household app.', 1)).build).toBeNull();
+    // The plans list says how its build goes, as GC does: null with no build plan.
+    expect(await summary()).toBeNull();
     const second = await turn('I agree with all of it.', 2);
+    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false });
     // Cards still wait: a draft, whatever the owner says.
     expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
     for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
@@ -228,6 +234,12 @@ describe('the mock planner (#693)', () => {
     expect(agreed.shape).toBe('agreed');
     const view = await read();
     expect(parseBlueprintDocument(agreed, { previous: null, cards: view.questions })).toEqual(agreed);
+    // Approved: started, on the plans list and so on the board.
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const build = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, { revision: build.build.revision, sha256: build.build.sha256, selected: ['shared-list'] });
+    expect(await summary()).toMatchObject({ total: 5, started: true });
+    expect(listPlanSummaries().find((plan) => plan.id === planId)?.build).toMatchObject({ started: true });
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {

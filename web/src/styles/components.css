@@ -2989,6 +2989,12 @@ body {
   color: var(--on-state);
 }
 
+/* A build plan ready to approve (#693 phase 3): yellow, as "ready for
+ * you" is in Where this stands. Its ink is the same dark state ink. */
+.board-owner__row--plan-build .board-owner__plan-strip {
+  background: var(--work);
+}
+
 /* Neutral chip on the strip, as on every look-A strip. */
 .board-owner__plan-strip .board-owner__plan-kind {
   flex: 0 1 auto;

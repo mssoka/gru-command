@@ -28,7 +28,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
 import { buildHolds, joinNames } from '../../src/plans/build-plan.js';
-import { HEIST_STATES, attentionState, type BuildStatus, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
+import { HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
   PlanBuildJson,
@@ -679,6 +679,15 @@ function buildStatus(entry: MockPlan, doc: BlueprintDocument & { readonly build:
   };
 }
 
+/** The plans list's build words, as GC's GET /api/plans gives them: null
+ * when the newest Blueprint has no build plan, else the status summary
+ * (started once an approval handed a heist over). */
+function buildSummary(entry: MockPlan): BuildSummary | null {
+  const doc = currentDocument(entry);
+  if (doc === null || doc.build === null) return null;
+  return buildStatus(entry, doc as BlueprintDocument & { readonly build: BuildPlan }).summary;
+}
+
 function buildView(entry: MockPlan): PlanBuildJson {
   const doc = currentDocument(entry);
   const build = doc?.build ?? null;
@@ -760,6 +769,7 @@ export function listPlanSummaries(): readonly PlanSummaryJson[] {
         openQuestions: waiting.length,
         oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
         shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
+        build: buildSummary(entry),
       };
     })
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));

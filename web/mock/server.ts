@@ -283,7 +283,7 @@ function sampleSnapshot(): unknown {
 function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
-    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build }) => ({
       id,
       name,
       blueprintRevision,
@@ -291,6 +291,7 @@ function boardPlans(): readonly PlanBoardView[] {
       openQuestions,
       oldestWaitingAt,
       updatedAt,
+      build: build ?? null,
     }));
 }
 
