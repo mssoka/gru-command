@@ -282,11 +282,10 @@ body.plan-waves-open { overflow: hidden; }
   line-height: 1.3;
 }
 .plan-waves__row > * { min-width: 0; max-width: 100%; }
-/* The tick stands beside the status, never in its place. */
-.plan-waves__row.is-both { justify-content: space-between; gap: 8px; }
-.plan-waves__row.is-both > :first-child { flex: 1 1 auto; }
-.plan-waves__row.is-both > .plan-waves__tick { flex: none; }
-.plan-waves__row-words { color: var(--muted); font-weight: 700; overflow-wrap: anywhere; }
+/* The tick stands beside the status, never in its place: under it, so a
+   narrow card never squeezes either into broken words. */
+.plan-waves__row.is-both { flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; }
+.plan-waves__row-words { color: var(--muted); font-weight: 700; overflow-wrap: break-word; }
 .plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
 /* The ticks are drawn from the house tokens, never the browser's own grey
    box: an ink outline on the card, filled with ink and a tick in the card's
@@ -320,7 +319,7 @@ body.plan-waves-open { overflow: hidden; }
 /* What the heist is now: plain words, the card's stripe giving the colour;
    what needs the owner on coral, so it is never missed. */
 .plan-waves__chip {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   font-size: 12px;
   font-weight: 800;
   line-height: 1.3;

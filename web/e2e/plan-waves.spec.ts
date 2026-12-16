@@ -204,6 +204,10 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   await expect(card(page, 'live-updates').getByRole('link', { name: 'See Live updates on BUILD' })).toHaveAttribute('href', /^\/\?job=/u);
   const retry = card(page, 'live-updates').getByRole('checkbox', { name: 'Try Live updates again: a new minion starts it from the beginning' });
   await expect(retry).not.toBeChecked();
+  // The tick stands under the status in the narrow card: neither is squeezed
+  // into broken words.
+  const [chipBox, tickBox] = await Promise.all([card(page, 'live-updates').locator('.plan-waves__row .plan-waves__chip').boundingBox(), card(page, 'live-updates').locator('.plan-waves__row .plan-waves__tick').boundingBox()]);
+  expect(tickBox!.y).toBeGreaterThanOrEqual(chipBox!.y + chipBox!.height);
   await expect(page.locator('#plan-build .plan-waves__dropped-item')).toHaveText(['Sync — Approved before, not started. The next approval cancels it.']);
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC cancels Sync, which this version no longer has.');
   await retry.check();
