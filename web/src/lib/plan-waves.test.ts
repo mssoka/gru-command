@@ -219,7 +219,7 @@ describe('the sentence over Approve', () => {
   const plan = build(pantry());
   const all = new Set(plan.heists.map((heist) => heist.key));
   const what = (ticked: ReadonlySet<string>, extra: Partial<ApproveWhat> = {}): string =>
-    approveSentence({ build: plan, ticked, handovers: new Map(), merged: new Set(), repo: 'pantry-pal', copy: null, cancels: [], ...extra });
+    approveSentence({ build: plan, ticked, handovers: new Map(), merged: new Set(), repo: 'pantry-pal', copy: false, cancels: [], ...extra });
 
   it('says how many start now, how many as they become free to start, and where', () => {
     expect(what(all)).toBe('GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal.');
@@ -239,8 +239,9 @@ describe('the sentence over Approve', () => {
       .toBe('GC starts it as it becomes free to start, in pantry-pal. GC also builds Shared list again as it reads now, once the version being built finishes.');
     expect(what(new Set(['shared-list', 'barcode-scanning']), { handovers }))
       .toBe('GC builds Shared list and Barcode scanning again as they read now, once the versions being built finish.');
-    expect(what(new Set(), { copy: '.gru-command/plans/pantry-pal-0123abcd.md', cancels: ['Sync'] }))
-      .toBe('GC puts this version of the Blueprint in pantry-pal, at .gru-command/plans/pantry-pal-0123abcd.md. GC also cancels Sync, which this version no longer has.');
+    expect(what(new Set(), { copy: true, cancels: ['Sync'] }))
+      .toBe('GC puts this version of the Blueprint in pantry-pal. GC also cancels Sync, which this version no longer has.');
+    expect(what(new Set(['shared-list']), { copy: true })).toBe('GC starts it now, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal.');
   });
 });
 

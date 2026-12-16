@@ -319,9 +319,12 @@ class WavesView implements BlueprintPartHandle {
     box.setAttribute('role', 'group');
     box.setAttribute('aria-labelledby', 'plan-waves-approve-lead');
     box.classList.toggle('is-ready', wait === null && doc.shape === 'agreed');
+    const has = (handover: string): boolean => build.heists.some((heist) => (f.handovers.get(heist.key) ?? 'new') === handover);
     const leadWords = buildView.approvals.length === 0
       ? 'Approve the build plan'
-      : build.heists.some((heist) => (f.handovers.get(heist.key) ?? 'new') === 'new') ? 'Approve the rest of the build plan' : 'Approve what changed';
+      : has('new')
+        ? 'Approve the rest of the build plan'
+        : has('changed') || has('started') || f.cancels.length > 0 || (!f.copyCurrent && f.copyLimit === null) ? 'Approve what changed' : 'Try again what stopped';
     const lead = el('p', 'plan-waves__lead', leadWords);
     lead.id = 'plan-waves-approve-lead';
     box.append(lead);
@@ -336,7 +339,7 @@ class WavesView implements BlueprintPartHandle {
     sentence.setAttribute('aria-live', 'polite');
     if (buildView.repo !== null && doc.shape === 'agreed') {
       sentence.textContent = approveSentence({
-        build, ticked: f.ticked, handovers: f.handovers, merged, repo: buildView.repo, copy: f.copy ? buildView.blueprintFile.path : null, cancels: f.cancels,
+        build, ticked: f.ticked, handovers: f.handovers, merged, repo: buildView.repo, copy: f.copy, cancels: f.cancels,
       });
     }
     // Held back, a heist says why on its card; approved before, it is said

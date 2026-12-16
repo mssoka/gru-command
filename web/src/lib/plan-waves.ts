@@ -259,8 +259,9 @@ export interface ApproveWhat {
   /** Heists merged: one that waits only on these starts now. */
   readonly merged: ReadonlySet<string>;
   readonly repo: string;
-  /** Where the Blueprint's copy goes, when it goes in with this approval. */
-  readonly copy: string | null;
+  /** The Blueprint's copy goes into the repository with this approval
+   * (where is said by its tick). */
+  readonly copy: boolean;
   /** Heists this version no longer has, not started: this approval cancels them. */
   readonly cancels: readonly string[];
 }
@@ -278,7 +279,7 @@ function startsWords(now: number, later: number, repo: string): string {
  * What GC does when the owner approves, in one sentence, or a few when the
  * approval does more than start heists: "GC starts 2 heists now and the
  * other 3 as they become free to start, in pantry-pal. GC also puts this
- * version of the Blueprint in pantry-pal, at .gru-command/plans/….md."
+ * version of the Blueprint in pantry-pal.""
  * Empty when it would do nothing. A heist starts now when everything it
  * waits for is merged; one being built is built again after it finishes.
  */
@@ -293,7 +294,7 @@ export function approveSentence(what: ApproveWhat): string {
     const one = again.length === 1;
     parts.push(`builds ${joinNames(again.map((heist) => heist.title))} again as ${one ? 'it reads' : 'they read'} now, once the ${one ? 'version' : 'versions'} being built ${one ? 'finishes' : 'finish'}`);
   }
-  if (what.copy !== null) parts.push(`puts this version of the Blueprint in ${what.repo}, at ${what.copy}`);
+  if (what.copy) parts.push(`puts this version of the Blueprint in ${what.repo}`);
   if (what.cancels.length > 0) parts.push(`cancels ${joinNames(what.cancels)}, which this version no longer has`);
   return parts.map((part, index) => `GC ${index === 0 ? '' : 'also '}${part}.`).join(' ');
 }

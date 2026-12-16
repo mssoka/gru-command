@@ -63,7 +63,7 @@ function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
 }
 
 const COPY = '.gru-command/plans/pantry-pal-01234567.md';
-const COPY_SENTENCE = `GC also puts this version of the Blueprint in pantry-pal, at ${COPY}.`;
+const COPY_SENTENCE = 'GC also puts this version of the Blueprint in pantry-pal.';
 
 /** GC's build view of version 3; `handovers`: how each heist stands, new by default. */
 function buildView(input: Partial<PlanBuildJson> = {}, handovers: Readonly<Record<string, PlanHandover>> = {}, moves: Readonly<Record<string, readonly string[]>> = {}): PlanBuildJson {
@@ -525,6 +525,8 @@ describe('a heist\'s panel', () => {
   it('says what the heist is now, and why it stopped', () => {
     const r = rig();
     r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({ 'offline-ticks': 'failed' }) }, { ...handedAll, 'offline-ticks': 'failed' }) });
+    // Only a heist that stopped is left: Approve says so.
+    expect(r.text('.plan-waves__lead')).toEqual(['Try again what stopped']);
     r.$('.plan-waves__card[data-key="offline-ticks"] .plan-waves__open').click();
     expect(r.text('#plan-waves-panel .plan-waves__p-state')).toEqual(['It stopped']);
     // Its reason once, not again as the card's note.
