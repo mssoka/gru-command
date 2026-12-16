@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
-import { buildHolds, holdWords, joinNames } from '../../src/plans/build-plan.js';
+import { buildHolds, joinNames } from '../../src/plans/build-plan.js';
 import {
   BUILD_REFUSAL_WORDS,
   alreadyWords,

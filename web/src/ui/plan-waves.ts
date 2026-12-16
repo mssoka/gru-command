@@ -33,7 +33,7 @@
 import '../styles/plan-flow.css';
 import '../styles/plan-waves.css';
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { buildHolds, holdWords, joinNames, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
+import { buildHolds, holdWords, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
 import { approvalEffect, blockedTicks, startedWords, tickHeist, tickKind, untickHeist, type ApprovalEffect, type BuildFacts, type TickKind } from '../../../src/plans/build-rules.js';
 import type { HeistState, HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
