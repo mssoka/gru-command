@@ -375,7 +375,8 @@ interface DocumentLine {
 
 /**
  * A document's lines, each marked as fenced code or front matter, and the
- * opening line of a fence that never closes. Only a plain fence opens or
+ * opening line of a fence that never closes. Front matter starts at a first
+ * line of `---` or `+++`, read without a byte order mark or trailing blanks. Only a plain fence opens or
  * closes a code block. A page that holds three marks in any other form
  * anywhere (an indented fence, a closer with trailing blanks, a fence with
  * a longer info string) has no code lines at all: a renderer may open or
@@ -384,9 +385,13 @@ interface DocumentLine {
  */
 function documentLines(text: string): { readonly lines: readonly DocumentLine[]; readonly unclosed: string | null } {
   const texts = text.split('\n').map((raw) => (raw.endsWith('\r') ? raw.slice(0, -1) : raw));
+  // Renderers drop a byte order mark and trailing blanks before they look
+  // for the front matter's `---` or `+++`; so does GC, for both lines.
+  const delimiter = (line: string): string => line.replace(/[ \t]+$/u, '');
+  const opening = delimiter((texts[0] ?? '').replace(/^\uFEFF+/u, ''));
   let matterEnd = -1;
-  if (texts[0] === '---' || texts[0] === '+++') {
-    const close = texts.indexOf(texts[0], 1);
+  if (opening === '---' || opening === '+++') {
+    const close = texts.findIndex((line, index) => index > 0 && delimiter(line) === opening);
     matterEnd = close < 0 ? texts.length - 1 : close;
   }
   const lines: DocumentLine[] = [];

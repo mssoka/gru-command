@@ -141,8 +141,6 @@ const ROUTING_LABEL: Readonly<Record<NotificationView['routing'], string>> = {
   'needs-owner': 'FOR YOU',
 };
 
-/** Why the Update button's request was refused: the server's own reason,
- * or `noAnswer` when the request got none. */
 /** Whether the page is out of sight (a background tab, a minimised
  * window): nothing drawn in it counts as seen. */
 function pageHidden(): boolean {
@@ -154,6 +152,8 @@ function drawnInPage(node: HTMLElement): boolean {
   return node.isConnected && !node.hidden && node.closest('[hidden]') === null;
 }
 
+/** Why the Update button's request was refused: the server's own reason,
+ * or `noAnswer` when the request got none. */
 function updateRefusal(error: unknown, noAnswer: string): string {
   if (!(error instanceof BoardApiError)) return noAnswer;
   return error.detail ?? error.code ?? `HTTP ${error.status}`;

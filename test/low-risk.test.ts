@@ -273,6 +273,10 @@ describe('documentation', () => {
     expect(refusal(judge(repo, old, unfenced))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
     const fresh = commit(repo, { 'docs/page.md': page, 'docs/new.md': '# New {#new}\n' });
     expect(refusal(judge(repo, old, fresh))).toEqual({ reason: 'documentation_active_content', path: 'docs/new.md' });
+    // An opening line with trailing blanks is front matter too, as renderers read it.
+    const blank = commit(repo, { 'docs/blank.md': '--- \ntitle: Blank\n---\n# Blank\n' });
+    const head = commit(repo, { 'docs/blank.md': '--- \ntitle: Blank\nhead: [[script, src: x.js]]\n---\n# Blank\n' });
+    expect(refusal(judge(repo, blank, head))).toEqual({ reason: 'documentation_active_content', path: 'docs/blank.md' });
     // A fence closes only on a plain fence of its own mark, at least as long, with no word after it.
     expect(activeLines('````\n```\n{b}\n````\n')).toEqual([]);
     expect(activeLines('```\n~~~\n{b}\n```\n')).toEqual([]);
@@ -282,6 +286,7 @@ describe('documentation', () => {
     expect(activeLines('```\n``` `\n{b}\n```\n')).toEqual(['``` `', '{b}']);
     expect(activeLines('  import x from "y"\nimporting things\n')).toEqual(['  import x from "y"']);
     expect(activeLines('---\na: 1\n---\nwords\n')).toEqual(['---', 'a: 1', '---']);
+    expect(activeLines('\uFEFF---\nhead: x\n--- \nwords\n')).toEqual(['\uFEFF---', 'head: x', '--- ']);
   });
 
   it('near miss: a document too large to read whole, or holding a NUL, waits', () => {
