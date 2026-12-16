@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { INTAKE_SOURCE_POLICY } from '../src/intake/approval.js';
 import { planBuildCapture, planBuildIntakePlan, renderPlanHeistBriefing } from '../src/plans/build-slice.js';
+import { createPlanServer } from '../src/plans/server.js';
 import {
   jobPlanSlice,
   parsePlanConflictReport,
@@ -235,5 +239,97 @@ describe('plan conflicts: one card per contradiction', () => {
     ledger.recordPlanBlueprint(planId, { document: { ...PANTRY_AGREED.sent, shape: 'drafting' } });
     ledger.askPlanQuestions(planId, [{ key: 'colour', kind: 'open', question: 'Which colour?', context: 'One line.' }]);
     expect(() => ledger.recordPlanBlueprint(planId, { document: PANTRY_AGREED.sent })).toThrow(/cannot be "agreed" while cards wait for the owner \(colour\)/u);
+  });
+});
+
+const TOKEN = 'conflict-test-token';
+
+/** The plan routes over HTTP, behind the service's job-token gate, as the
+ * service runs them; the log kept. */
+async function served(ledger: LedgerApi): Promise<{
+  readonly call: (method: string, path: string, body: unknown, auth: string | null) => Promise<{ readonly status: number; readonly body: Record<string, unknown> }>;
+  readonly logs: readonly Record<string, unknown>[];
+}> {
+  const logs: Record<string, unknown>[] = [];
+  const plans = createPlanServer({
+    config: { auth: { token: TOKEN }, managedRepos: ['pantry-pal'] },
+    ledger,
+    planner: { say: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), subscribe: () => () => {} },
+    log: (level, msg, fields) => { logs.push({ level, msg, ...fields }); },
+  });
+  const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
+  const server = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    req.resume();
+    if (gate(req, res, path) || plans.requestHook(req, res, path)) return;
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  closes.push(() => { plans.dispose(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    logs,
+    call: async (method, path, body, auth) => {
+      const response = await fetch(`${base}${path}`, {
+        method,
+        headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    },
+  };
+}
+
+describe('plan conflicts: the route', () => {
+  it('takes Gru\'s report with the instance token and says what to do next, logging ids and never the report\'s words', async () => {
+    const { ledger } = pantry(['quick-add']);
+    const { call, logs } = await served(ledger);
+    const first = await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, TOKEN);
+    expect(first.status).toBe(201);
+    expect(first.body).toMatchObject({ state: 'carded', again: false, reportsLeft: 2 });
+    expect(first.body['detail']).toBe('Reported: the owner sees it on the Plan page. Leave that part as it is, build the rest of this heist, ' +
+      'and end your turn saying what you left and why; the owner\'s answer comes to this heist.');
+    const again = await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, TOKEN);
+    expect(again).toMatchObject({ status: 200, body: { key: first.body['key'], again: true } });
+    expect(ledger.listPlanConflictReports(String(first.body['planId'])).map((report) => report.by)).toEqual(['gru']);
+    expect(logs.filter((line) => line['msg'] === 'plan conflict reported')).toEqual([
+      { level: 'info', msg: 'plan conflict reported', job: 'job-quick-add', by: 'gru', plan: first.body['planId'], key: first.body['key'], state: 'carded', again: false },
+      { level: 'info', msg: 'plan conflict reported', job: 'job-quick-add', by: 'gru', plan: first.body['planId'], key: first.body['key'], state: 'carded', again: true },
+    ]);
+    expect(JSON.stringify(logs)).not.toContain('qr-only-reader');
+  });
+
+  it('refuses by name: no token, another verb, a quote not in the plan, a job that is none of a plan\'s', async () => {
+    const { ledger } = pantry(['quick-add']);
+    const { call } = await served(ledger);
+    expect((await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, null)).status).toBe(401);
+    expect((await call('GET', '/api/jobs/job-quick-add/plan-conflict', undefined, TOKEN)).status).toBe(405);
+    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', { ...REPORT, says: 'two scans' }, TOKEN)).toMatchObject({
+      status: 409, body: { error: 'plan_conflict_quote', detail: expect.stringContaining('"says" is not in R3 as this heist\'s briefing gives it') },
+    });
+    expect(await call('POST', '/api/jobs/job-ghost/plan-conflict', REPORT, TOKEN)).toMatchObject({ status: 404, body: { error: 'plan_conflict_job' } });
+    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', { ...REPORT, extra: true }, TOKEN)).toMatchObject({ status: 400, body: { error: 'plan_conflict_invalid' } });
+  });
+
+  it('says so when a report waits for a place, and when it was the heist\'s last', async () => {
+    const { ledger } = pantry(['quick-add', 'shared-list']);
+    const { call } = await served(ledger);
+    const says = ['Adding something takes one scan', 'a few typed letters', 'one scan or a few typed letters'];
+    const replies = [];
+    for (const words of says) replies.push(await call('POST', '/api/jobs/job-quick-add/plan-conflict', { ...REPORT, says: words }, TOKEN));
+    await call('POST', '/api/jobs/job-shared-list/plan-conflict', { ...REPORT, part: 'requirement-R1', says: 'Both people see the same list' }, TOKEN);
+    const fifth = await call('POST', '/api/jobs/job-shared-list/plan-conflict', { ...REPORT, part: 'requirement-R1', says: 'on their own phone' }, TOKEN);
+    expect(fifth).toMatchObject({ status: 201, body: { state: 'waiting', reportsLeft: 1 } });
+    expect(fifth.body['detail']).toBe('Reported. It waits for a place among the conflicts the owner is shown at once, in the order reported. ' +
+      'Leave that part as it is, build the rest of this heist, and end your turn saying what you left and why; the owner\'s answer comes to this heist.');
+    expect(replies.at(-1)!.body['detail']).toContain('That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.');
+  });
+
+  it('refuses a job token: the report route is not one of its routes', async () => {
+    const { ledger } = pantry(['quick-add']);
+    const { call } = await served(ledger);
+    const minion = createJobTokenAuthority().mint('job-quick-add').reveal();
+    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, minion)).toMatchObject({ status: 403, body: { error: 'job_token_route_refused' } });
   });
 });
