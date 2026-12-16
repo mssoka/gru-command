@@ -961,7 +961,9 @@ sentences hold no plan text. Verification asks for "tests in the
 repository's own language and tools where it has any; otherwise show what
 you checked." The plan's other parts are present only as hashes. Perkins
 freezes the briefing as the heist's spec, so the review checks the heist
-against the same slice. A dashed step never reaches a minion: an agreed
+against the same slice; an owner's note in it reads "The owner added a
+note for the minion; it is not shown here.", since a review quotes its
+spec on the pull request. A dashed step never reaches a minion: an agreed
 version has none, and a capture that has one is refused.
 
 **The copy in the repository.** Before the press the page says: "GC also
