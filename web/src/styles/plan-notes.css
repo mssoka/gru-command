@@ -143,6 +143,7 @@
 
 .plan-note__place { font-weight: 800; font-size: 13px; }
 .plan-note__whole { color: var(--muted); font-size: 13px; }
+.plan-note__item { font-size: 13px; }
 
 .plan-note__words {
   border: 0;

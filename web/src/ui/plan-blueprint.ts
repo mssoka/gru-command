@@ -659,7 +659,13 @@ class SectionsPart implements BlueprintPartHandle {
       withdraw: (note) => this.noteWrite((actions) => actions.withdrawNote(note)),
       send: () => this.noteWrite((actions) => actions.sendNotes()),
       reopen: (note) => this.noteWrite((actions) => actions.reopenNote(note)),
-    }, (note) => this.showNoteWords(note));
+    }, (note) => this.showNoteWords(note), (part, key) => {
+      const latest = this.view?.blueprint;
+      if (latest?.format !== 2) return undefined;
+      return part === 'assumption'
+        ? latest.document.assumptions.find((assumption) => assumption.key === key)?.says
+        : latest.document.ideas.find((idea) => idea.key === key)?.text;
+    });
     this.bar = new SelectionBar(
       (node) => this.notablePart(node),
       (target) => this.openNote({ target }, blockOfNote(target), target.part === 'requirement' ? target.key : null),

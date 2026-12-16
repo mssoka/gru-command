@@ -707,7 +707,9 @@ archived plan show none, and the tray shows only under the latest.
   her mark. The first piece of each is a button described by the note
   ("Your note, to send: …"): it leads to the note in the tray.
 - **The tray**, "Your notes", under the blocks: each note with its chip
-  (To send, With Margo, Done, Replied), its part and words, and how Margo
+  (To send, With Margo, Done, Replied), its part and words (a note on one
+  assumption or idea shows its words in the latest version, or says it is
+  no longer there), and how Margo
   closed it with her line ("Changed in version 3", "Margo replied and
   changed nothing"). A note in the tray has **Change** and **Take back**;
   a closed one **Reopen**; **Send notes to Margo** sends them all, which

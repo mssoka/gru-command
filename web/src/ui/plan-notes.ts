@@ -258,10 +258,13 @@ export class NotesTray {
   private errors = new Map<string, string>();
 
   /** `showWords` brings a note's words into view in the text, and says
-   * false when the latest version no longer has them. */
+   * false when the latest version no longer has them. `itemWords` gives
+   * an assumption's or an idea's words in the latest version (undefined
+   * once it is gone), so a note on one of them says which. */
   constructor(
     private readonly actions: NoteActions,
     private readonly showWords: (id: string) => boolean,
+    private readonly itemWords: (part: 'assumption' | 'idea', key: string) => string | undefined,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -338,6 +341,10 @@ export class NotesTray {
         this.draw();
       });
       head.append(words);
+    } else if (note.on.part === 'assumption' || note.on.part === 'idea') {
+      // One of several: its words say which.
+      const words = this.itemWords(note.on.part, note.on.key);
+      head.append(words === undefined ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', words));
     } else {
       head.append(el('span', 'plan-note__whole', 'the whole part'));
     }

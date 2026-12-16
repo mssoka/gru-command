@@ -1404,6 +1404,22 @@ describe('the Blueprint page: notes', () => {
     // Pressed again, it closes.
     r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
     expect(r.$$('.plan-note-form')).toEqual([]);
+    // In the tray, a note on one of them says which, in the latest version's words.
+    const whole = { quote: null, occurrence: null, revision: 2 };
+    const notes = [
+      note('N1', { on: { part: 'idea', key: pantry.ideas[0]!.key, ...whole } }),
+      note('N2', { on: { part: 'assumption', key: 'household', ...whole } }),
+      note('N3', { on: { part: 'section', key: 'who', ...whole } }),
+    ];
+    r.part.update(r.view({ notes }));
+    const heads = (): string[] => r.$$('.plan-notes .plan-note__head').map((head) => head.textContent ?? '');
+    expect(heads()).toEqual([
+      `To sendIdeas for later${pantry.ideas[0]!.text}`,
+      `To sendWhat Margo assumed${pantry.assumptions[0]!.says}`,
+      'To sendWho it is forthe whole part',
+    ]);
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }), notes }));
+    expect(heads()[1]).toBe('To sendWhat Margo assumedno longer in the latest version');
   });
 
   it('marks the open notes\' words in blue at the time each names, never a closed one\'s or on an earlier version, and a mark leads to its note in the tray under the Blueprint', async () => {

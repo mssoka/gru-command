@@ -112,7 +112,7 @@ describe('plan notes: the form', () => {
 describe('plan notes: the tray', () => {
   it('shows each note\'s state and Margo\'s closing, a reply as Replied, with Change and Take back in the tray, Reopen once closed, and one Send', async () => {
     const a = actions();
-    const tray = new NotesTray(a, () => true);
+    const tray = new NotesTray(a, () => true, () => undefined);
     document.body.append(tray.root);
     tray.update([
       note('N1'),
@@ -142,7 +142,7 @@ describe('plan notes: the tray', () => {
   it('changes a note in place, keeping what the owner typed through a new read, and says why a write was refused', async () => {
     const a = actions();
     const failing: NoteActions = { ...a, change: async () => { throw new Error('Margo has it already: add a new note instead.'); } };
-    const tray = new NotesTray(failing, () => true);
+    const tray = new NotesTray(failing, () => true, () => undefined);
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     button(tray.root, 'Change').click();
@@ -158,7 +158,7 @@ describe('plan notes: the tray', () => {
   });
 
   it('on an archived plan keeps the notes to read, with no way to write', () => {
-    const tray = new NotesTray(actions(), () => true);
+    const tray = new NotesTray(actions(), () => true, () => undefined);
     document.body.append(tray.root);
     tray.update([note('N1'), note('N2', { status: 'replied', closing: { how: 'reply', key: null, revision: 1, reply: 'No.', at: 't' } })], false);
     expect([texts(tray.root, 'button.plan-note__btn'), (tray.root.querySelector('.plan-notes__send') as HTMLElement).hidden]).toEqual([[], true]);
@@ -169,7 +169,7 @@ describe('plan notes: the tray', () => {
   it('shows a note\'s words in the Blueprint from the tray, and says so when the latest version no longer has them', () => {
     const shown: string[] = [];
     let there = true;
-    const tray = new NotesTray(actions(), (id) => { shown.push(id); return there; });
+    const tray = new NotesTray(actions(), (id) => { shown.push(id); return there; }, () => undefined);
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     (tray.root.querySelector('.plan-note__words') as HTMLButtonElement).click();
@@ -178,6 +178,19 @@ describe('plan notes: the tray', () => {
     there = false;
     (tray.root.querySelector('.plan-note__words') as HTMLButtonElement).click();
     expect(tray.root.querySelector('[data-note="N1"] [role="alert"]')?.textContent).toBe('These words are not in the latest version any more.');
+  });
+  it('names the assumption or idea a note is on by its words in the latest version, or says it is gone', () => {
+    const tray = new NotesTray(actions(), () => true, (part, key) => (part === 'idea' && key === 'recipes' ? 'Suggest a recipe.' : undefined));
+    document.body.append(tray.root);
+    const whole = { quote: null, occurrence: null, revision: 1 };
+    tray.update([
+      note('N1', { on: { part: 'idea', key: 'recipes', ...whole } }),
+      note('N2', { on: { part: 'assumption', key: 'household', ...whole } }),
+    ], true);
+    expect([...tray.root.querySelectorAll('.plan-note__head')].map((head) => [...head.children].slice(1).map((child) => `${child.tagName}:${child.textContent}`))).toEqual([
+      ['SPAN:Ideas for later', 'Q:Suggest a recipe.'],
+      ['SPAN:What Margo assumed', 'SPAN:no longer in the latest version'],
+    ]);
   });
 });
 
