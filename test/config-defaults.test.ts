@@ -1071,7 +1071,6 @@ describe('the defaults_version stamp', () => {
     const text = renderReferenceConfig(values);
     expect(parse(text)['defaults_version']).toBe(latestDefaultsVersion());
     // A new install is stamped past every upgrade, so it is never "upgraded".
-    expect(parse(text)['defaults_version']).toBe(2);
     const at = instance(text);
     expect(runConfigDefaultsStep({ upgrades: DEFAULT_UPGRADES, env: at.env, home: '/home/tester' })).toEqual({ status: 'nothing-to-do' });
     expectUntouched(at, text);
@@ -1358,8 +1357,10 @@ describe('the second default upgrade: new settings, added as comments', () => {
     const at = instance(OLDEST);
     const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
     const after = readFileSync(at.file, 'utf-8');
-    expect(parse(after)).toEqual({ ...parse(OLDEST), defaults_version: 2 });
-    expect(loadConfig(at.env, '/home/tester')).toEqual({ ...loadConfig(at.env, '/home/tester', OLDEST), defaultsVersion: 2 });
+    // Stamped past every upgrade, so a later one does not break this case.
+    const latest = latestDefaultsVersion();
+    expect(parse(after)).toEqual({ ...parse(OLDEST), defaults_version: latest });
+    expect(loadConfig(at.env, '/home/tester')).toEqual({ ...loadConfig(at.env, '/home/tester', OLDEST), defaultsVersion: latest });
     // Every old line is still there, in order; every new one but the stamp is a comment or blank.
     expect(keepsEveryLine(after, OLDEST)).toBe(true);
     const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line) && !line.startsWith('defaults_version = '));
@@ -1373,7 +1374,8 @@ describe('the second default upgrade: new settings, added as comments', () => {
     expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
     expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
     expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
-    expect(report.added.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
+    const bySecond = report.added.filter((setting) => setting.version === SECOND.version);
+    expect(bySecond.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
       !['silas.unchanged_rewake_ms', 'silas.poll_interval_ms', 'silas.autopilot', 'silas.autopilot.default_mode',
         'silas.autopilot.rules.verification-repair', 'provider_recovery.claude_native', 'roll.restart_on_freeze',
         'merge.wait', 'verify.long_scopes'].includes(key)));
@@ -1381,7 +1383,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
 
     // Once: the next start has nothing to do, and the same entry over the new text adds nothing.
     expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
-    const again = planDefaultUpgrades(after.replace('defaults_version = 2', 'defaults_version = 1'), { env: at.env, home: '/home/tester', now: NOW });
+    const again = planDefaultUpgrades(after.replace(`defaults_version = ${String(latest)}`, 'defaults_version = 1'), { env: at.env, home: '/home/tester', now: NOW });
     expect(again).toMatchObject({ status: 'rewrite', report: { added: [] } });
   });
 
@@ -1499,17 +1501,27 @@ describe('the second default upgrade: new settings, added as comments', () => {
     rig.tell(at, runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
     const [notice, ...others] = rig.notices();
     expect(others).toEqual([]);
-    expect(notice?.title).toMatch(/^GC wrote these settings into your config file as comments: Margo's settings, Pi's model list refresh, .+ and Jev decisions\. The comments change nothing: GC goes on using the same values for them\.$/u);
+    const title = notice?.title ?? '';
+    expect(title.startsWith('GC wrote these settings into your config file as comments: ')).toBe(true);
+    expect(title.endsWith('. The comments change nothing: GC goes on using the same values for them.')).toBe(true);
+    // Upgrade 2's names, each once and in the generator's order; a later upgrade may add more.
+    const added = rig.events()[0]?.['added'] as readonly { readonly version: number; readonly key: string }[];
+    const bySecond = added.filter((setting) => setting.version === SECOND.version);
+    const names = [...new Set(bySecond.map(({ key }) => SECOND.add?.find((setting) => setting.key === key)?.name ?? key))];
+    expect(names).toHaveLength(23);
+    const places = names.map((name) => title.indexOf(`${name}`));
+    expect(places.every((place, index) => place > 0 && place > (places[index - 1] ?? 0))).toBe(true);
+    expect(title).toContain("Margo's settings, Pi's model list refresh, ");
     // No count: a name can cover several keys, and the event lists each key.
-    expect(notice?.title).not.toMatch(/\d/u);
-    expect(notice?.title).not.toMatch(/switched off|turned off/u);
-    expect(notice?.title).toContain("Silas's follow-up on reviews and pull requests, ");
-    assertOwnerFacingText('title', notice?.title ?? '');
-    expect(notice?.detail).toContain('Each setting line shows the value GC already uses, or, for a setting with no value of its own, an example such as a repository name.');
+    expect(title).not.toMatch(/\d/u);
+    expect(title).not.toMatch(/switched off|turned off/u);
+    expect(title).toContain("Silas's follow-up on reviews and pull requests, ");
+    assertOwnerFacingText('title', title);
+    expect(notice?.detail).toContain("Each setting line shows GC's default, a suggestion or an example, and its explanation says which.");
     expect(notice?.detail).toContain('To change one, remove the # in front of its setting line');
     expect(notice?.detail).toContain('Lines you delete are not added again');
-    expect(rig.events()[0]?.['added']).toHaveLength(34);
-    expect(rig.events()[0]?.['added']).toContainEqual({ version: 2, key: 'merge' });
+    expect(bySecond).toHaveLength(34);
+    expect(bySecond).toContainEqual({ version: 2, key: 'merge' });
     expect(rig.rang).toEqual([]);
 
     // One setting, and a start that also changed a value: the line stays true.
@@ -1550,27 +1562,29 @@ describe('the second default upgrade: new settings, added as comments', () => {
 
   it('fails when a setting is listed with an upgrade that already shipped, which a file stamped with it never runs again', () => {
     // The generator learns a key under [merge], a section upgrade 2 adds whole.
-    const learned = generated.replace('\n# auto = "low-risk"\n', '\n# auto = "low-risk"\n# weekdays_only = false\n');
+    const made = 'made_up_for_this_case';
+    const learned = generated.replace('\n# auto = "low-risk"\n', `\n# auto = "low-risk"\n# ${made} = false\n`);
     expect(learned).not.toBe(generated);
     const lists = new Map(upgradeLists());
-    const second = [...(lists.get(2) ?? []), 'merge.weekdays_only'];
+    const second = [...(lists.get(2) ?? []), `merge.${made}`];
     expect(settingsProblems(learned, DEFAULT_UPGRADES, new Map([...lists, [2, second]]))).toEqual([
       'upgrade-2.txt changed, but a file stamped 2 never runs upgrade 2 again, so a setting listed there now never ' +
         'reaches it: name the setting in a new DEFAULT_UPGRADES entry with the next version and its own list instead. ' +
         'Only if upgrade 2 is in no release yet, refresh its digest in FROZEN_LISTS in test/config-defaults.test.ts to ' +
         `'${digest(second)}'`,
     ]);
-    // The right way: upgrade 3, its own list and its pin.
-    const weekdays = { key: 'merge.weekdays_only', name: 'merging on weekdays only' };
-    const third: DefaultUpgrade = { version: 3, description: 'Settings added for this case', when: [], set: [], add: [weekdays] };
-    const withThird = new Map([...lists, [3, ['merge.weekdays_only']]]);
-    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, third], withThird)).toEqual([
-      `upgrade-3.txt has no digest in FROZEN_LISTS in test/config-defaults.test.ts: pin '${digest(['merge.weekdays_only'])}'`,
+    // The right way: the next upgrade, its own list and its pin.
+    const next = latestDefaultsVersion() + 1;
+    const setting = { key: `merge.${made}`, name: 'a setting made up for this case' };
+    const upgrade: DefaultUpgrade = { version: next, description: 'Settings added for this case', when: [], set: [], add: [setting] };
+    const withNext = new Map([...lists, [next, [setting.key]]]);
+    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, upgrade], withNext)).toEqual([
+      `upgrade-${String(next)}.txt has no digest in FROZEN_LISTS in test/config-defaults.test.ts: pin '${digest([setting.key])}'`,
     ]);
-    const pins = new Map([...FROZEN_LISTS, [3, digest(['merge.weekdays_only'])]]);
-    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, third], withThird, pins)).toEqual([]);
-    // And a file stamped 2 gets the key from upgrade 3, under its commented-out [merge].
-    const stamped = addSettings('# [merge]\n# auto = "low-risk"\n', [{ ...weekdays, version: 3 }], learned);
-    expect(stamped.text).toContain('# auto = "low-risk"\n# weekdays_only = false\n');
+    const pins = new Map([...FROZEN_LISTS, [next, digest([setting.key])]]);
+    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, upgrade], withNext, pins)).toEqual([]);
+    // And a file stamped 2 gets the key from that upgrade, under its commented-out [merge].
+    const stamped = addSettings('# [merge]\n# auto = "low-risk"\n', [{ ...setting, version: next }], learned);
+    expect(stamped.text).toContain(`# auto = "low-risk"\n# ${made} = false\n`);
   });
 });
