@@ -1917,6 +1917,24 @@ async function main(): Promise<number> {
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
   const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
+  // The owner's approval of a plan's build hands its heists to intake and
+  // the pipeline (#693 phase 3), never while a planner turn runs. An
+  // approval an interruption cut off after intake recorded it is finished
+  // here, before the queue goes on: only the newest approval of each plan.
+  let plannerBusy: () => string | null = () => null;
+  const buildHandoff = createBuildHandoff({
+    ledger,
+    intake,
+    approval: intakeApproval,
+    pipeline,
+    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+    busy: () => plannerBusy(),
+    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+  });
+  for (const finished of buildHandoff.finishInterrupted()) {
+    if (finished.error === null) logger.info('plan build approval finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId });
+    else logger.warn('plan build approval could not be finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId, error: finished.error });
+  }
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
   const silasRelease = silasReleaseBound(config.worktrees);
@@ -2151,22 +2169,15 @@ async function main(): Promise<number> {
       if (state.handle === undefined) throw new Error('the service is not listening yet');
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
+    buildLimits: (planId) => buildHandoff.limits(planId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  // The owner's approval of a plan's build hands its heists to intake and
-  // the pipeline (#693 phase 3), never while a planner turn runs.
+  plannerBusy = () => planner.busy();
   const planServer = createPlanServer({
     config,
     ledger,
     planner,
-    build: createBuildHandoff({
-      ledger,
-      intake,
-      approval: intakeApproval,
-      pipeline,
-      repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
-      busy: () => planner.busy(),
-    }),
+    build: buildHandoff,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };
