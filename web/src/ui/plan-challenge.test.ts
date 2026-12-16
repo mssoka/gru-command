@@ -116,7 +116,7 @@ describe('plan challenge: Challenge it', () => {
     expect([document.querySelector('.plan-challenge__ask'), focus()]).toEqual([null, 'go']);
   });
 
-  it('starts once however often Start is pressed, holds its buttons while it runs, and then puts the focus on Stop', async () => {
+  it('starts once however often Start is pressed, holds its buttons (Not now and Challenge it too) while it runs, and then puts the focus on Stop', async () => {
     const act = actions();
     const panel = mount(viewOf(act));
     pressed('Challenge it').click();
@@ -125,6 +125,10 @@ describe('plan challenge: Challenge it', () => {
     expect([act.calls, focus(), pressed('Start').getAttribute('aria-disabled'), pressed('Start').disabled, pressed('Not now').getAttribute('aria-disabled')]).toEqual([
       ['start'], 'start', 'true', false, 'true',
     ]);
+    // Challenge it and Not now are held too: the ask stays while Start runs.
+    pressed('Not now').click();
+    pressed('Challenge it').click();
+    expect([pressed('Challenge it').getAttribute('aria-disabled'), document.querySelector('.plan-challenge__ask') !== null]).toEqual(['true', true]);
     // GC reads the plan again before the write resolves: the run is there.
     panel.update(viewOf(act, [run([reader('waiting')])]));
     act.finish();
