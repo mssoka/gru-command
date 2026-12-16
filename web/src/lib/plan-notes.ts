@@ -294,27 +294,37 @@ export function barSpot(
   return { left: start, top: above >= area.top + BAR_GAP ? above : below };
 }
 
-/** Where the bar for selected words goes on a touch screen: at the bottom
- * of the screen, out of the way of the system's own menu by the words,
- * unless it would cover the words or a control there (a note's buttons,
- * say); then at the top, in the part's column (`column`, across), just
- * under the controls that stand there (on a phone, the app's own header),
- * or under the words, within the top half of the screen. A `top` is in the
- * window. */
+/** Where the bar for selected words goes on a touch screen. The selected
+ * words stay clear, always; then the controls. At the bottom of the
+ * screen, out of the way of the system's own menu by the words, unless it
+ * would cover the words or a control there (a note's buttons, say); then
+ * placed from the top (`top`, in the window), in the part's column
+ * (`column`, across): at the top or just under a control that stands
+ * there (on a phone, the app's own header) or under the words, in the top
+ * half of the screen first, then lower down. With no spot clear of both,
+ * one clear of the words, over a control; with none clear of the words
+ * (a short screen, the words filling it), no bar (`none`): the block's
+ * own Add a note does it. */
 export function touchBarSpot(
   words: WindowBox,
   barHeight: number,
   screenHeight: number,
   column: WindowBox,
   controls: readonly WindowBox[],
-): { readonly edge: 'bottom' } | { readonly edge: 'top'; readonly top: number } {
+): { readonly edge: 'bottom' } | { readonly edge: 'top'; readonly top: number } | { readonly edge: 'none' } {
   const band = (top: number): WindowBox => ({ left: column.left, top: top - BAR_GAP, width: column.width, height: barHeight + 2 * BAR_GAP });
   const meets = (a: WindowBox, b: WindowBox): boolean => a.top < b.top + b.height && b.top < a.top + a.height && a.left < b.left + b.width && b.left < a.left + a.width;
-  const clear = (top: number): boolean => !meets(band(top), words) && controls.every((box) => !meets(band(top), box));
-  if (clear(screenHeight - barHeight - BAR_GAP)) return { edge: 'bottom' };
-  const top = [BAR_GAP, ...[...controls, words].map((box) => box.top + box.height + BAR_GAP)]
-    .filter((candidate) => candidate >= BAR_GAP && candidate + barHeight <= screenHeight / 2)
-    .sort((a, b) => a - b)
-    .find(clear);
-  return top === undefined ? { edge: 'bottom' } : { edge: 'top', top };
+  const clearOfWords = (top: number): boolean => !meets(band(top), words);
+  const clear = (top: number): boolean => clearOfWords(top) && controls.every((box) => !meets(band(top), box));
+  const bottom = screenHeight - barHeight - BAR_GAP;
+  const tops = [BAR_GAP, ...[...controls, words].map((box) => box.top + box.height + BAR_GAP)]
+    .filter((candidate) => candidate >= BAR_GAP && candidate <= bottom)
+    .sort((a, b) => a - b);
+  const upper = tops.filter((candidate) => candidate + barHeight <= screenHeight / 2);
+  for (const fits of [clear, clearOfWords]) {
+    if (fits(bottom)) return { edge: 'bottom' };
+    const top = upper.find(fits) ?? tops.find(fits);
+    if (top !== undefined) return { edge: 'top', top };
+  }
+  return { edge: 'none' };
 }

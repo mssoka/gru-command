@@ -44,7 +44,6 @@ export interface NoteTarget {
   readonly occurrence: number | null;
 }
 
-/** One of the parts a block's own Add a note can be about. */
 /** What the tray needs of the page to name and show what closed a note. */
 export interface ClosedBy {
   /** The card's question; undefined for a card taken back, or none of the plan's. */
@@ -54,6 +53,7 @@ export interface ClosedBy {
   readonly show: (how: 'card' | 'assumption' | 'idea', key: string) => void;
 }
 
+/** One of the parts a block's own Add a note can be about. */
 export interface NoteChoice {
   readonly part: PlanNotePart;
   readonly key: string;
@@ -801,8 +801,9 @@ export class SelectionBar {
 
   /** With a mouse, above the words and clear of every control, in the
    * column of the part they are in (`barSpot`); on a touch screen at the
-   * bottom of the screen, or at the top of the part's column when the words
-   * or a control are under it (`touchBarSpot`). */
+   * bottom of the screen, or placed from the top of the part's column when
+   * the words or a control are under it, and not at all when no spot is
+   * clear of the words (`touchBarSpot`). */
   private place(range: Range, part: HTMLElement): void {
     const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
     if (rect === null) return;
@@ -813,6 +814,11 @@ export class SelectionBar {
     const column = part.getBoundingClientRect();
     if (window.matchMedia?.('(pointer: coarse)').matches === true) {
       const spot = touchBarSpot(rect, this.root.offsetHeight, window.innerHeight, column, controls);
+      // Never over the words: with no room, the block's own Add a note does it.
+      if (spot.edge === 'none') {
+        this.root.hidden = true;
+        return;
+      }
       this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
       if (spot.edge === 'top') {
         this.root.style.setProperty('--bar-top', `${spot.top}px`);
