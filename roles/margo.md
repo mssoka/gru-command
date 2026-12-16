@@ -168,6 +168,8 @@ whose deck has the cards `data-storage` and `sign-in`:
   listcheck, home, done, bell, basket, sheet, oven, map, van, message,
   calendar, question. `decidedBy` names the answered cards and the
   assumptions a step comes from, and `requirements` the ids it serves.
+  Name an answer on every step it decides, not only on the first: a
+  minion gets an answer through the steps of its heist's requirements.
   Leave the flow `null` until you can draw it.
 - **A step you are not sure of** waits on a card: ask the card first, then
   draw the step with `"unsure": "<card key>"` (a plain step; never a start,

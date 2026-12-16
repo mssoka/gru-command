@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perkins-review/artifacts.js';
 import { EventBus } from '../src/events/bus.js';
-import { IntakeApprovalService } from '../src/intake/approval.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { freezeDecision, IntakeApprovalService } from '../src/intake/approval.js';
+import { validatePlan } from '../src/intake/planner.js';
 import { IntakeService } from '../src/intake/service.js';
 import { IntakeSlicingService } from '../src/intake/slicing.js';
 import { IntakeError } from '../src/intake/types.js';
@@ -16,7 +18,7 @@ import type { Heist } from '../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
+import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { buildPlanSha256, createBuildHandoff } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -89,7 +91,10 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   const turn = { busy: null as string | null, thinking: null as string | null };
-  const feed: { id: string; title: string }[] = [];
+  // The FEED as main.ts posts to it: a row in the ledger, heard on the bus.
+  const notifications = new NotificationCenter({ ledger, bus });
+  const feed = (): readonly { id: string; title: string }[] =>
+    ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
   const failures = { feed: false };
   const build = createBuildHandoff({
     ledger, intake, approval, pipeline,
@@ -97,7 +102,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     busy: () => turn.busy,
     notify: (row) => {
       if (failures.feed) throw new Error('the FEED row could not be written');
-      if (!feed.some((item) => item.id === row.id)) feed.push(row);
+      notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
   });
@@ -155,7 +160,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, feed, failures, build, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -273,6 +278,12 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(briefingOf(h, 'live-updates').plan['decisions']).toEqual([colours, everywhere[0], speed, ...everywhere.slice(1)]);
     expect(briefingOf(h, 'offline-ticks').plan['decisions']).toEqual([colours, ...everywhere]);
     expect(briefingOf(h, 'shared-list').plan['sharedWith']).toEqual([]);
+    // An answer goes to every heist whose steps it decides: signing in
+    // decides the shared list too, and the list's home only that.
+    const signIn = { question: 'How should you sign in?', answer: 'An emailed link, no password', note: null };
+    const home = { question: 'Where should the list live?', answer: 'On a small server we rent', note: null };
+    expect(briefingOf(h, 'shared-list').plan['decisions']).toEqual([home, signIn, colours, ...everywhere]);
+    expect(briefingOf(h, 'barcode-scanning').plan['decisions']).toEqual([signIn, colours, ...everywhere]);
   });
 
   it('gives an assumption about a requirement that no step names to the heists that build it, and only them', async () => {
@@ -380,6 +391,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     h.bus.subscribe((event) => { told.push(event.kind); });
     const run = vi.spyOn(h.pipeline as unknown as { run: () => Promise<void> }, 'run');
     const before = written(h, planId);
+    const feedBefore = h.feed.length;
     // Quick add and the copy go again: two records, two entries queued, two
     // cancelled, the plan's record and its notice.
     const cuts: readonly (readonly [Record<string, unknown>, string, number])[] = [
@@ -405,9 +417,21 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.approve(planId, ['quick-add'])).status).toBe(503);
     expect([written(h, planId), told, run.mock.calls.length]).toEqual([before, [], 0]);
     h.failures.feed = false;
+    // And the commit itself: the FEED row it held is never heard of.
+    const exec = h.db.handle.exec.bind(h.db.handle);
+    const commit = vi.spyOn(h.db.handle, 'exec').mockImplementation((sql: string) => {
+      // Only the approval's commit: its FEED row is written by then.
+      if (sql === 'COMMIT' && h.feed.length > feedBefore) throw new Error('the disk is full');
+      return exec(sql);
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 503, body: { error: 'build_interrupted' } });
+    commit.mockRestore();
+    expect([written(h, planId), told, run.mock.calls.length]).toEqual([before, [], 0]);
     // Sent again, it goes through once, and is heard of only then.
     expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
     expect(told).toEqual(expect.arrayContaining(['intake.reviewed', 'intake.approved', 'plan.build-approved', 'plan.message']));
+    // Only this approval's: nothing the cut ones wrote is heard after it.
+    expect(told.filter((kind) => kind === 'plan.build-approved' || kind === 'notification.created' || kind === 'intake.approved')).toEqual(['intake.approved', 'plan.build-approved', 'notification.created']);
     expect(run).toHaveBeenCalled();
     expect([...liveEntries(h).keys()].sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect([planEvents(h), h.feed.length]).toEqual([2, 2]);
@@ -681,22 +705,25 @@ describe('open questions hold heists back', () => {
   it('refuses a ticked heist an answer given after the version holds, naming the question and why, and lets the rest through', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
-    // A new answer to "sign-in", from which "You add oat milk" (R3) was drawn.
-    h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 });
-    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })]);
-    const held = await h.approve(planId, ['shared-list', 'barcode-scanning', 'quick-add']);
+    // A new answer to "data-storage", from which "It goes on the shared list" (R1) was drawn.
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'A spreadsheet we both open' }, cardRevision: 1 });
+    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'data-storage', reason: 'newer', heists: ['shared-list'] })]);
+    const held = await h.approve(planId, ['shared-list', 'barcode-scanning']);
     expect(held).toMatchObject({
       status: 409,
       body: {
         error: 'build_held',
         // The words the Blueprint page shows for the same hold.
-        detail: 'Your answer to “How should you sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it. Untick Barcode scanning and Quick add to approve the rest now.',
-        holds: [expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })],
+        detail: 'Your answer to “Where should the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it. Untick Shared list to approve the rest now.',
+        holds: [expect.objectContaining({ key: 'data-storage', reason: 'newer', heists: ['shared-list'] })],
       },
     });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
     // What it does not hold goes through.
-    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    expect((await h.approve(planId, ['barcode-scanning'])).status).toBe(200);
+    // An answer named on several steps holds every heist that builds one.
+    h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 });
+    expect((await h.buildView(planId)).holds.find((hold) => hold.key === 'sign-in')).toMatchObject({ reason: 'newer', heists: ['shared-list', 'barcode-scanning', 'quick-add'] });
   });
 
   it('holds every heist with a newer answer to a question no step says it decides, and a question asked since takes the plan back to a draft', async () => {
@@ -726,7 +753,7 @@ describe('the size of a plan heist\'s briefing', () => {
     // Ticked all at once, it is refused in the owner's words, and nothing is
     // handed over.
     expect(await h.approve(planId, keys)).toMatchObject({
-      status: 413, body: { error: 'build_too_large', detail: 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.' },
+      status: 413, body: { error: 'build_too_large', detail: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' },
     });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
     // In two approvals, the first half first: each waits on earlier heists.
@@ -741,6 +768,70 @@ describe('the size of a plan heist\'s briefing', () => {
     const one = JSON.parse(entries.find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'heist-30')!.briefing) as { plan: { requirements: unknown[]; architecture: string } };
     expect(one.plan.requirements).toHaveLength(12);
     expect(one.plan.architecture).toHaveLength(BLUEPRINT_SECTION_MAX_CHARS);
+  });
+
+  it('measures an approval as intake does: a byte under its limit goes through, a byte over is refused, and the view says so before the press (#721)', async () => {
+    const h = await fixture();
+    const largest = largestBuildDocument() as { sections: Record<string, unknown>; build: { heists: { key: string }[] } };
+    const keys = largest.build.heists.map((heist) => heist.key);
+    // Thirty heists at their longest, How a little shorter (it reaches every
+    // briefing), and "who", which only the copy carries, a byte a letter.
+    const how = largest.sections['how'] as string;
+    const sized = (shorter: number, who: number): Record<string, unknown> =>
+      ({ ...largest, sections: { ...largest.sections, today: null, how: how.slice(0, how.length - shorter), who: 'A'.repeat(who) } });
+    const under = h.agreedPlan(REPO, sized(0, 1));
+    const over = h.agreedPlan(REPO, sized(0, 1));
+    // The edge, found with intake's own freezeDecision on the plan as the
+    // press will read it: the longest "who" whose approval intake takes.
+    const fits = (shorter: number, who: number): boolean => {
+      const source = { ...h.ledger.planBuildSource(under, 1), document: parseBlueprintDocument(sized(shorter, who), { previous: null, cards: [] }) };
+      const capture = planBuildCapture(source);
+      const plan = validatePlan(planBuildIntakePlan(source, capture), capture);
+      const requestId = `v2-${'0'.repeat(16)}`;
+      const intakeId = planIntakeId(under, requestId);
+      const zero = '0'.repeat(64);
+      const proposal = { schemaVersion: 1 as const, executable: false as const, projectKey: zero, repoPath: h.repoPath, intakeId, requestId, previousRequestId: null, workflow: h.intake.workflow(), ...capture, plan, revisionId: zero };
+      try {
+        freezeDecision(proposal, { repoPath: h.repoPath, intakeId, requestId, revisionId: zero, expectedToken: zero, selected: plan.heists.map((heist) => heist.id) }, 'approved', new Map());
+        return true;
+      } catch (error) {
+        if (error instanceof IntakeError && error.code === 'intake_output_bounds') return false;
+        throw error;
+      }
+    };
+    /** The edge between `fail` and `pass` of a test that passes up to it. */
+    const edge = (pass: number, fail: number, test: (value: number) => boolean): number => {
+      expect([test(pass), test(fail)]).toEqual([true, false]);
+      while (Math.abs(fail - pass) > 1) {
+        const middle = Math.floor((pass + fail) / 2);
+        if (test(middle)) pass = middle; else fail = middle;
+      }
+      return pass;
+    };
+    // The least How is shortened by, then the most "who" adds.
+    const shorter = edge(2_000, 0, (value) => fits(value, 1));
+    const who = edge(1, 200, (value) => fits(shorter, value));
+    h.ledger.recordPlanBlueprint(under, { document: sized(shorter, who) });
+    h.ledger.recordPlanBlueprint(over, { document: sized(shorter, who + 1) });
+    const limitsOf = async (planId: string): Promise<unknown> => (await h.buildView(planId))['limits'];
+    expect([await limitsOf(under), await limitsOf(over)]).toEqual([[], [{ kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' }]]);
+    expect(await h.approve(over, keys)).toMatchObject({ status: 413, body: { error: 'build_too_large', detail: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' } });
+    expect((await h.approve(under, keys)).status).toBe(200);
+    expect(liveEntries(h).size).toBe(keys.length + 1);
+  });
+
+  it('holds only the copy when the Blueprint is too long for it, in words that name nothing else, and hands the heists over without it (#721)', async () => {
+    const h = await fixture();
+    const wide = '中'.repeat(BLUEPRINT_SECTION_MAX_CHARS);
+    const planId = h.agreedPlan(REPO, {
+      shape: 'agreed', sections: { what: wide, who: 'A test.', done: wide, scope: 'All.', today: null, how: wide },
+      requirements: [{ id: 'R1', text: 'One thing.', dropped: false }], assumptions: [], ideas: [], flow: null,
+      build: { heists: [{ key: 'one', title: 'One', goal: 'Do it.', verify: 'It is done.', covers: ['R1'], after: [], because: null }] },
+    });
+    const words = 'The Blueprint is too long to put in the repository as one file: shorten it.';
+    expect((await h.buildView(planId))['limits']).toEqual([{ kind: 'blueprint', heists: [], words }]);
+    expect(await h.approve(planId, ['one'])).toMatchObject({ status: 409, body: { error: 'build_held', detail: `${words} Untick the copy to approve without it.` } });
+    expect((await h.approve(planId, ['one'], { blueprintFile: false })).body['approval']).toMatchObject({ selected: ['one'], blueprintFile: false });
   });
 
   it('refuses in plain words a heist whose slice does not fit, and the Blueprint heist when the Blueprint does not', () => {
@@ -1004,6 +1095,34 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     expect([listed.length, listed[0]!.approvalId, listed.at(-1)!.approvalId, h.ledger.planBuildState(planId)!.approval.approvalId]).toEqual([20, `v1-${(3).toString(16).padStart(16, '0')}`, after, after]);
     expect(thrown(() => h.ledger.recordPlanBuildApproval({ approvalId: 'v1-ffffffffffffffff', planId, revision: 1, sha256: '0'.repeat(64), selected: [], moved: [], cancelled: [], blueprintFile: false, repo: REPO, after: listed[0]!.approvalId, handOvers: [] })))
       .toMatchObject({ code: 'build_approved_since' });
+  });
+
+  it('hands over again a heist whose job was binned, as one that failed (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    const shared = entriesByHeist(h).get('shared-list')!;
+    // Its minion started, and the owner binned the job.
+    h.ledger.addJob({ id: 'shared-list-job', repo: REPO, title: 'Shared list', briefing: shared.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = 'shared-list-job' WHERE id = ?").run(shared.id);
+    h.ledger.setJobStatus('shared-list-job', 'binned');
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { job: string | null } | null }[] };
+    expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'failed', entry: { job: 'binned' } });
+    const again = await h.approve(planId, ['shared-list']);
+    expect([again.status, again.body['words']]).toEqual([200, 'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. Shared list goes again: the earlier hand-over failed or was cancelled.']);
+  });
+
+  it('refuses to move a heist that changed onto what an approval hands over again: it must be ticked too (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const goal = (key: string, text: string) => (heist: Record<string, unknown>): Record<string, unknown> => (heist['key'] === key ? { ...heist, goal: text } : heist);
+    writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map(goal('shared-list', 'One list both phones open.')).map(goal('live-updates', 'Changes show on the other phone in seconds.')) } }));
+    expect(await h.approve(planId, ['shared-list'])).toMatchObject({
+      status: 409, body: { error: 'build_selection', detail: 'Live updates waits on Shared list, which this approval hands over again: tick Live updates too, so it waits on what the plan says now.', heists: ['live-updates'] },
+    });
+    const both = await h.approve(planId, ['shared-list', 'live-updates']);
+    expect([both.status, both.body['approval']]).toMatchObject([200, { selected: ['shared-list', 'live-updates'], moved: ['quick-add', 'offline-ticks'] }]);
   });
 
   it('moves the heists that waited on a failed heist onto its new entry; the same approval sent again hands over only what failed', async () => {
