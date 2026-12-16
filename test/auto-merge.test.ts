@@ -734,6 +734,17 @@ describe('a change on the board while GitHub is read stops the merge', () => {
     expect(r.host.merges()).toEqual([]);
   });
 
+  it("the work's pull request link changed to the same number in another repository while the reviews are read", async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.reviews = () => {
+      r.ledger.setJobPr('job-1', prUrl({ host: 'github.com', owner: 'someone-else', repo: 'app' }, 7));
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['pr_not_registered']);
+    expect(r.host.merges()).toEqual([]);
+  });
+
   it('a minion directive going live while the checks are read waits, and the next pass merges once it settles', async () => {
     const r = rig();
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
