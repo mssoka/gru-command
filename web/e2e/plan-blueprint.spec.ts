@@ -159,7 +159,8 @@ test('the build plan says what runs first and why the others wait, which questio
     'Waits on your answer.', 'Waits on your answer.', 'Waits on your answer.',
     'Waits for Shared list, which waits on your answer.', 'Waits for Shared list, which waits on your answer.',
   ]);
-  await expect(build.locator('.plan-waves__why-wait')).toHaveText('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+  // Approve waits, saying why in the order GC refuses: this plan has no repository yet.
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText("Pantry Pal has no repository yet, so its build can't start.");
 
   // Her picks locked in: answered after version 2, so they still hold the
   // same heists, as answers she has yet to draw from.
