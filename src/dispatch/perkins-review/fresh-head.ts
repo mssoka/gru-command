@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { isGitHubRemote, isGitLabRemote, parseGitLabMrPath } from '../review-path.js';
 import { repositoryGitEnv } from './artifacts.js';
 
@@ -152,8 +152,10 @@ export function parseGitHubPrIdentity(stdout: string, url: string): PrHeadIdenti
 
 /** GitHub head probe: the same `gh api` identity read the SHA-bound poster
  * performs at delivery (`--hostname` keeps GitHub Enterprise honest). The
- * same call carries the description, so the body costs no second request. */
-function githubPrHead(url: URL): PrHeadIdentity {
+ * same call carries the description, so the body costs no second request.
+ * It runs off the event loop (#705): a `gh` that took 71 s once held the
+ * whole service for that long. */
+async function githubPrHead(url: URL): Promise<PrHeadIdentity> {
   const match = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/u.exec(url.pathname);
   if (match === null) {
     throw new PrHeadVerificationError('probe-failed', `not a GitHub pull request URL: ${url.href}`);
@@ -161,21 +163,30 @@ function githubPrHead(url: URL): PrHeadIdentity {
   const owner = match[1]!;
   const repo = match[2]!;
   const number = match[3]!;
-  const result = spawnSync(
-    'gh',
-    ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', GITHUB_PR_IDENTITY_JQ],
-    { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 },
+  const result = await new Promise<{ readonly error: (Error & { readonly code?: unknown; readonly killed?: boolean }) | null; readonly stdout: string; readonly stderr: string }>(
+    (resolve) => {
+      const child = execFile(
+        'gh',
+        ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', GITHUB_PR_IDENTITY_JQ],
+        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+        (error, stdout, stderr) => resolve({ error, stdout, stderr }),
+      );
+      child.stdin?.end();
+    },
   );
-  if (result.error !== undefined) {
-    throw new PrHeadVerificationError('probe-failed', `gh is unavailable (${String(result.error)}) — cannot verify the pull request head`);
+  // A numeric code is gh's exit status; anything else (not found, killed at
+  // the timeout, too much output) means gh could not answer.
+  if (result.error !== null && typeof result.error.code !== 'number') {
+    const why = result.error.killed === true ? `no answer within ${PROBE_TIMEOUT_MS} ms` : String(result.error);
+    throw new PrHeadVerificationError('probe-failed', `gh is unavailable (${why}) — cannot verify the pull request head`);
   }
-  if (result.status !== 0) {
+  if (result.error !== null) {
     throw new PrHeadVerificationError(
       'probe-failed',
-      `gh api pull identity exited ${result.status}: ${(result.stderr ?? '').trim().slice(0, 300)}`,
+      `gh api pull identity exited ${String(result.error.code)}: ${result.stderr.trim().slice(0, 300)}`,
     );
   }
-  return parseGitHubPrIdentity(result.stdout ?? '', url.href);
+  return parseGitHubPrIdentity(result.stdout, url.href);
 }
 
 /** GitLab merge-request head probe: the same REST identity the GitLab

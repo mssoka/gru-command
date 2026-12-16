@@ -275,6 +275,39 @@ describe('PR-body evidence (#635)', () => {
     expect(refused.findings.map((finding) => [finding.check, finding.line])).toEqual([['pr-body-ci-count', 1], ['pr-body-cited-test', 3]]);
   });
 
+  it('the GitHub head probe leaves the event loop free while gh answers, and keeps its failures (#705)', async () => {
+    const url = 'https://github.com/acme/app/pull/7';
+    const slow = temp('gru-slow-gh-');
+    writeFileSync(join(slow, 'gh'), `#!/bin/sh\nsleep 0.4\nexec '${join(fakeGh('the body'), 'gh')}' "$@"\n`);
+    chmodSync(join(slow, 'gh'), 0o755);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    try {
+      const identity = await withPath(slow, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }));
+      expect(identity).toEqual({ headRefName: 'feature/x', headSha: 'c'.repeat(40), body: 'the body' });
+    } finally {
+      clearInterval(timer);
+    }
+    // A synchronous gh would have held every timer until it returned.
+    expect(ticks).toBeGreaterThan(0);
+
+    const failing = temp('gru-failing-gh-');
+    writeFileSync(join(failing, 'gh'), '#!/bin/sh\necho "HTTP 404: Not Found" >&2\nexit 4\n');
+    chmodSync(join(failing, 'gh'), 0o755);
+    await expect(withPath(failing, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' })))
+      .rejects.toThrow('gh api pull identity exited 4: HTTP 404: Not Found');
+    const previous = process.env['PATH'];
+    process.env['PATH'] = temp('gru-no-gh-');
+    try {
+      await expect(defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }))
+        .rejects.toThrow(/^gh is unavailable \(Error: spawn gh ENOENT\) — cannot verify the pull request head$/u);
+    } finally {
+      process.env['PATH'] = previous;
+    }
+  });
+
   it('the GitHub probes read the description through gh end to end: tabs, blank lines and CRLF survive', async () => {
     expect(GITHUB_PR_IDENTITY_JQ).toBe('([.head.ref,.head.sha] | @tsv), (.body // "")');
     const url = 'https://github.com/acme/app/pull/7';
