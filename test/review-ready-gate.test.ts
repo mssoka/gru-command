@@ -172,9 +172,9 @@ async function endedByShutdown(passes: boolean): Promise<void> {
 const BROKEN_BY_CHANGE = `node -e "process.exit(require('node:fs').existsSync('src/feature.ts') ? 1 : 0)"`;
 
 /** A run of {@link BROKEN_BY_CHANGE} started on `from` (the lane's HEAD now)
- * that the lane walks away from: `move` runs while it waits (by default a
- * `git switch` to `to`), then it is judged on what the lane holds at its end. */
-async function walkedAway(w: World, from: string, to: readonly string[], move: () => void = () => { w.repo.git(['switch', '--quiet', ...to]); }) {
+ * that the lane walks away from: switched to `to` while it waits, then
+ * judged on what the lane holds at its end. */
+async function walkedAway(w: World, from: string, to: readonly string[]) {
   const dir = temp('gru-703-walk-');
   const ready = join(dir, 'ready');
   const go = join(dir, 'go');
@@ -186,7 +186,7 @@ async function walkedAway(w: World, from: string, to: readonly string[], move: (
     expect(waited, 'the run starts').toBeLessThan(10_000);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  move();
+  w.repo.git(['switch', '--quiet', ...to]);
   writeFileSync(go, '');
   return running;
 }
@@ -287,16 +287,29 @@ describe('the ready gate over the real scheduler (#703 review)', () => {
     }
   });
 
-  it('a run during which a tracked file changed is marked as one the lane walked away from', async () => {
+  it('a scope that rewrites a tracked file is still evidence: refused on the head, admitted when the base fails the same way', async () => {
     const w = await world();
     try {
-      const h1 = commitFiles(w.repo, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, which breaks the scope');
-      const failed = await run(w, BROKEN_BY_CHANGE, h1);
-      // The head stays, but the tracked file the scope reads is moved aside while it runs.
-      const left = await walkedAway(w, h1, [], () => { w.repo.git(['mv', 'src/feature.ts', 'src/feature.moved.ts']); });
-      expect(left).toMatchObject({ ok: true, sha: h1, trackedDirty: false, laneMoved: true });
-      w.repo.git(['mv', 'src/feature.moved.ts', 'src/feature.ts']);
-      expect((await refusal(firstRound(w, 'rev-red', h1))).failures.map((failure) => failure.runId)).toEqual([failed.runId]);
+      // Regenerate, then check nothing changed (the reviewer's L1): it fails and leaves the file rewritten.
+      const regenerate = `node -e "require('node:fs').writeFileSync('src/app.ts', 'export const app = 2;\\n')" && git diff --exit-code`;
+      const h1 = commitFiles(w.repo, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change');
+      const head = await run(w, regenerate, h1);
+      expect(head).toMatchObject({ ok: false, exitCode: 1, sha: h1, trackedDirty: false, laneMoved: false, trackedChanged: true });
+      expect(runs(w).find((payload) => payload['run_id'] === head.runId)).toMatchObject({ lane_moved: false, tracked_changed: true });
+      const red = await refusal(firstRound(w, 'rev-red', h1));
+      expect(red.failures.map((failure) => failure.runId)).toEqual([head.runId]);
+      // The same on the base: restored, switched, run, restored, switched back.
+      w.repo.git(['checkout', '--', 'src/app.ts']);
+      w.repo.git(['switch', '--quiet', '--detach', red.mergeBaseSha!]);
+      const base = await run(w, regenerate, w.base);
+      expect(base).toMatchObject({ ok: false, exitCode: 1, sha: w.base, laneMoved: false, trackedChanged: true });
+      w.repo.git(['checkout', '--', 'src/app.ts']);
+      w.repo.git(['switch', '--quiet', '-']);
+      const started = await firstRound(w, 'rev-started', h1);
+      expect((await started.settled).ok).toBe(true);
+      expect(w.ledger.latestJobEvent('rev-started', REVIEW_HEAD_RED_ON_BASE_EVENT)!.payload).toMatchObject({
+        scopes: [{ scope: 'full', head: { run_id: head.runId, exit_code: 1 }, base: { run_id: base.runId, exit_code: 1 } }],
+      });
     } finally {
       await w.close();
     }

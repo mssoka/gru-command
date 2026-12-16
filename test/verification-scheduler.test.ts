@@ -2282,12 +2282,12 @@ describe('verification scheduler — global budget', () => {
     await scheduler.dispose();
   });
 
-  it('keeps across a restart whether the lane moved and whether the shutdown ended a run (#703)', async () => {
+  it('keeps across a restart whether the lane moved, whether a tracked file changed and whether the shutdown ended a run (#703)', async () => {
     const storageDir = join(tempDir(), 'verify');
     const cwd = tempDir();
-    seedPersistedAttempt(storageDir, completedAttempt('req-moved', cwd, { laneMoved: true, endedByShutdown: true }));
+    seedPersistedAttempt(storageDir, completedAttempt('req-moved', cwd, { laneMoved: true, endedByShutdown: true, trackedChanged: true }));
     const moved = loadedScheduler(storageDir);
-    expect(moved.attemptStatus({ requestId: 'req-moved' }).outcome).toMatchObject({ laneMoved: true, endedByShutdown: true });
+    expect(moved.attemptStatus({ requestId: 'req-moved' }).outcome).toMatchObject({ laneMoved: true, endedByShutdown: true, trackedChanged: true });
     await moved.dispose();
     const older = join(tempDir(), 'verify');
     seedPersistedAttempt(older, completedAttempt('req-older', cwd, {}));
@@ -2295,6 +2295,7 @@ describe('verification scheduler — global budget', () => {
     const outcome = before.attemptStatus({ requestId: 'req-older' }).outcome;
     expect(outcome?.laneMoved).toBe(false);
     expect(outcome).not.toHaveProperty('endedByShutdown');
+    expect(outcome).not.toHaveProperty('trackedChanged');
     await before.dispose();
   });
 

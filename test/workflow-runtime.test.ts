@@ -480,13 +480,22 @@ describe('GC-owned workflow resources', () => {
     }
   });
 
+  it('names the failed report a replacement takes the place of, and the hand-off names it (#703 review round 3)', () => {
+    const invocation = renderWorkflow(runtime(), fixture(), 'normal');
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    const review = flat('review.md');
+    expect(review).toContain('When the failed lens delivered a report (its content missing or unreadable), its replacement reviews the same head as the same kind of review and names it: `"replaces_review": { "job_id": "<failed review>", "reason": "<why it failed>" }`.');
+    expect(review).toContain('The failed report stays on record and stops counting on that head, and `review-rounds` lists it as replaced; without the name the head counts both, and every later full round needs one lens more. Never replace a report that raised findings to set them aside: triage them.');
+    expect(flat('present.md')).toContain('Name every review a replacement took the place of (`review-rounds` lists each as replaced), with the review that replaced it and why.');
+  });
+
   it('waits for a base run that the lane stays on, takes every lens into an earned round and reads the final head in review-rounds (#703 review round 2)', () => {
     const context = fixture();
     const invocation = renderWorkflow(runtime(), context, 'normal');
     const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
     const review = flat('review.md');
     // 1: a base run the lane left is no evidence; build output from the head is not the base's.
-    expect(review).toContain('A receipt with `lane_moved: true` is no evidence: the lane changed while the run went on, so run the base again.');
+    expect(review).toContain('A receipt with `lane_moved: true` is no evidence: the lane moved to another commit while the run went on, so run the base again.');
     expect(review).toContain('When the scope does not build for itself, build on the base before judging it: build output the head left behind makes the base fail the way the head does.');
     // 2: the earned round reaches the lens that fix-checked the commit it runs on.
     expect(review).toContain('When nothing needs fixing (the change outside was intended), the full round runs on the fix commit itself, and a lens whose last counted head is that commit (it fix-checked it) starts from its last full-round head instead: a check of a commit is not a round of it.');

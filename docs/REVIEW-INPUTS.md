@@ -1523,12 +1523,14 @@ out. A review is a first round unless it answers one: a fix-check, or a
 was delivered on. Calling a first round round 2 does not pass the gate. A run
 that never started because the lane moved (`error` starting `head_changed:`),
 that the shutdown ended (`ended_by_shutdown: true` on its record), or whose
-lane changed while it ran (`lane_moved: true`) is no evidence, on the head and
-on the merge base alike: the run before it decides. Every completed run
-records `lane_moved`: the scheduler reads the lane's HEAD and tracked state
-again when the run ends, the same way as at its start, and the field is
-`true` when either differs. The minion's capture receipt shows it too; no
-other reader of a run changes. The answer names the head and, per scope, `scope`,
+lane moved to another commit while it ran (`lane_moved: true`) is no evidence,
+on the head and on the merge base alike: the run before it decides. Every
+completed run records `lane_moved`: the scheduler reads the lane's HEAD again
+when the run ends, the same way as at its start, and the field is `true` when
+it differs. A run that rewrote a tracked file (a formatter, a generated file,
+a lock file) records `tracked_changed: true` and is still evidence: its
+failure counts on the head and on the base. The minion's capture receipt shows
+`lane_moved` too; no other reader of a run changes. The answer names the head and, per scope, `scope`,
 `run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
 passing run of the same scope on that head clears it. A dirty-tree run is no
 evidence either way. A job's own registered scopes (§2, #665) never block a
@@ -1552,6 +1554,23 @@ admits a head that fails the same scope, even with another exit code or for
 another reason. The record keeps both runs and their exit codes, for Perkins
 and the owner to judge.
 
+**A replaced review.** A lens whose report came back unusable (delivered, but
+its content missing or unreadable) is replaced on the same head. The
+replacement names it in `replaces_review`:
+`{ "job_id": "<the review it replaces>", "reason": "<1-500 characters, one line>" }`.
+The service admits it only when the named job is a review the same job
+commissioned, of the same `target_sha` and the same kind (`round` or
+`fix-check`), not this review itself and not replaced already; anything else,
+or a malformed field, is `400 review_replacement_invalid`
+(`retry_authorized: false`), naming the reason, before any job row. The new
+job records `job.review-replaces` (`replaces`, `reason`, `target_sha`, `kind`).
+From then on the replaced review no longer counts on its head, so the head needs
+one review per lens, not one per job. It stays on record: its report and
+findings are kept, its readback says `counts_as_coverage: false` and names the
+review that replaced it and why, and `review-rounds` lists it under the head's
+`replaced` with `replaced_by` and `reason`. A blind lens's replacement is the one
+§7 already records (a released or non-qualifying report never counts).
+
 **Reading the effect.** `GET /api/dispatch/jobs/<job>/review-rounds` (the
 instance token, or the job's own token, §11) reads the job's review jobs from
 the ledger:
@@ -1560,7 +1579,7 @@ the ledger:
 { "job_id": "…", "reviewer_jobs": 4, "rounds": 2, "fix_checks": 1,
   "heads": [{ "sha": "…", "kind": "round", "jobs": ["…", "…"],
               "counted_reviews": 2, "counted_rounds": 2, "rounds_needed": 1,
-              "round_head": true }, …] }
+              "round_head": true, "replaced": [] }, …] }
 ```
 
 Each reviewed head appears once, in the order its first review was

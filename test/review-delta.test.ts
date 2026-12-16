@@ -19,6 +19,8 @@ import {
   ReviewHeadFailingError,
   REVIEW_HEAD_RED_ON_BASE_EVENT,
   COVERAGE_CARRIED_EVENT,
+  REVIEW_REPLACES_EVENT,
+  ReviewReplacementError,
   ReviewSourceUnavailableError,
   type ReviewPriorFinding,
 } from '../src/dispatch/review-source.js';
@@ -993,6 +995,67 @@ function verificationRun(r: Rig, scope: string, sha: string, ok: boolean, option
   } });
 }
 
+describe('a replaced review (#703 review round 3)', () => {
+  it('a replaced lens does not raise the bar: the replacement takes its place, the head and the next round read 2 of 2, and the hand-off is reached', async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r);
+      const standing = (sha: string) => r.service.reviewRounds(PARENT).heads.find((head) => head.sha === sha)!;
+      const [a1, b] = standing(w.round).jobs;
+      const missing = 'its report said the content was missing';
+      // D1: lens A's report came back unusable; its replacement reviews the same head, naming it.
+      const a2 = await r.service.dispatch(review('rev-a2', w.repo.path, w.round, { parentJobId: PARENT, replacesReview: { jobId: a1!, reason: missing } }));
+      expect((await a2.settled).ok).toBe(true);
+      expect(r.ledger.latestJobEvent('rev-a2', REVIEW_REPLACES_EVENT)!.payload).toEqual({ replaces: a1, reason: missing, target_sha: w.round, kind: 'round' });
+      expect(standing(w.round)).toMatchObject({
+        jobs: [a1, b, 'rev-a2'], counted_reviews: 2, counted_rounds: 2, rounds_needed: 1, round_head: true,
+        replaced: [{ job_id: a1, replaced_by: 'rev-a2', reason: missing }],
+      });
+      // The fix is checked; a medium earns a full round on G, with both lenses.
+      const fix = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'review fixes');
+      const check = await r.service.dispatch(fixCheck('rev-f-check', w, fix, w.round));
+      expect((await check.settled).ok).toBe(true);
+      const g = commitOn(w.repo, fix, { 'src/feature.ts': 'export const limit = 12;\n' }, 'the medium, fixed');
+      for (const jobId of ['rev-g-a', 'rev-g-b']) {
+        const lens = await r.service.dispatch(review(jobId, w.repo.path, g, {
+          parentJobId: PARENT, reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' },
+        }));
+        expect((await lens.settled).ok).toBe(true);
+      }
+      expect(standing(g)).toMatchObject({ counted_rounds: 2, rounds_needed: 2, round_head: true, replaced: [] });
+      // A fix-check from G is admitted, and G2 is fix-checked: the hand-off is reached.
+      const g2 = commitOn(w.repo, g, { 'src/feature.ts': 'export const limit = 13;\n' }, 'the next fix');
+      const last = await r.service.dispatch(fixCheck('rev-g2-check', w, g2, g));
+      expect((await last.settled).ok).toBe(true);
+      expect(standing(g2)).toMatchObject({ kind: 'fix-check', counted_reviews: 1 });
+
+      // Anything but the same lane, head and kind is refused by name, before any job row.
+      r.ledger.addJob({ id: 'job-2', repo: 'fix-app', title: 'job-2', briefing: 'another change' });
+      lensAt(r, w.round, { parent: 'job-2' });
+      const otherLane = `lens-${String(lensCount).padStart(4, '0')}`;
+      const replacing = (jobId: string, target: string, replaces: string, extra: Record<string, unknown> = {}) =>
+        r.service.dispatch(review(jobId, w.repo.path, target, { parentJobId: PARENT, replacesReview: { jobId: replaces, reason: missing }, ...extra }));
+      for (const [jobId, attempt, text] of [
+        ['rev-x-unknown', replacing('rev-x-unknown', w.round, 'no-such-review'), 'names "no-such-review", which is not a job'],
+        ['rev-x-parent', replacing('rev-x-parent', w.round, PARENT), `names "${PARENT}", which is not a review`],
+        ['rev-x-lane', replacing('rev-x-lane', w.round, otherLane), 'which job "job-2" commissioned, not "job-1": a replacement stays in the same lane'],
+        ['rev-x-head', replacing('rev-x-head', g, b!, { reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' } }), `which reviewed ${w.round}, not ${g}: a replacement reviews the same head`],
+        ['rev-x-kind', replacing('rev-x-kind', fix, 'rev-f-check', { reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' } }), 'which was a fix-check, not a round: a replacement is the same kind of review'],
+        ['rev-x-again', replacing('rev-x-again', w.round, a1!), `which "rev-a2" already replaced`],
+        ['rev-x-self', replacing('rev-x-self', w.round, 'rev-x-self'), 'which is this review itself'],
+        ['rev-x-orphan', r.service.dispatch(review('rev-x-orphan', w.repo.path, w.round, { replacesReview: { jobId: b!, reason: missing } })), 'only a review a job commissions'],
+      ] as const) {
+        const error = await rejection(attempt);
+        expect(error, jobId).toBeInstanceOf(ReviewReplacementError);
+        expect((error as Error).message, jobId).toContain(text);
+        expect(r.ledger.getJob(jobId), jobId).toBeNull();
+      }
+    } finally {
+      r.close();
+    }
+  });
+});
+
 describe('the ready gate before a first round (#703)', () => {
   it("refuses a first round on a head whose standing check last failed, until a passing run of that scope clears it; a job's own scopes and dirty runs never block", async () => {
     const r = rig();
@@ -1221,6 +1284,21 @@ describe('fix-checks and the ready gate (#703, HTTP)', () => {
         expect(res.json['error'], detail).toBe('review_delta_invalid');
         expect(String(res.json['detail']), detail).toContain(detail);
       }
+      // #703: a replaces_review that is malformed, or names a review this one cannot replace.
+      for (const [replaces, detail] of [
+        ['lens-0001', 'replaces_review must be an object {job_id, reason}'],
+        [{ job_id: 'lens-0001', reason: 'missing', why: 'x' }, 'replaces_review has unknown field "why"'],
+        [{ job_id: ' lens-0001', reason: 'missing' }, 'replaces_review.job_id must be the id of the review it replaces'],
+        [{ job_id: 'lens-0001', reason: '' }, 'replaces_review.reason must say why, in 1-500 characters on one line'],
+        [{ job_id: 'lens-0001', reason: 'one\ntwo' }, 'replaces_review.reason must say why, in 1-500 characters on one line'],
+        [{ job_id: 'lens-0001', reason: 'r'.repeat(501) }, 'replaces_review.reason must say why, in 1-500 characters on one line'],
+        [{ job_id: 'no-such-review', reason: 'missing' }, 'replaces_review names "no-such-review", which is not a job'],
+      ] as const) {
+        const res = await post('rev-bad', { review_delta: good, replaces_review: replaces });
+        expect(res.status, detail).toBe(400);
+        expect(res.json, detail).toMatchObject({ error: 'review_replacement_invalid', retry_authorized: false });
+        expect(String(res.json['detail']), detail).toContain(detail);
+      }
       // A fix-check the service cannot admit is the same named refusal.
       const chained = await post('rev-chain', { review_delta: { ...good, last_reviewed_sha: w.base } });
       expect(chained.status).toBe(400);
@@ -1317,6 +1395,16 @@ describe('reading the effect from the ledger (#703)', () => {
       });
       expect(r.service.reviewRequest('rev-full')).toMatchObject({
         state: 'delivered', counts_as_coverage: true, coverage_kind: 'round', outside_reviewed: [], coverage_reason: 'report delivered',
+      });
+      // #703: once a later review of its lens replaces it, it reads as on record and not counted.
+      const replacement = await r.service.dispatch(review('rev-full-again', w.repo.path, fix, {
+        parentJobId: PARENT, reviewDelta: { round: 2, lastReviewedSha: w.round, priorFindings: [FIX_FINDING], kind: 'round' },
+        replacesReview: { jobId: 'rev-full', reason: 'its report said the content was missing' },
+      }));
+      expect((await replacement.settled).ok).toBe(true);
+      expect(r.service.reviewRequest('rev-full')).toMatchObject({
+        state: 'delivered', counts_as_coverage: false,
+        coverage_reason: 'report delivered, but review "rev-full-again" replaced it (its report said the content was missing): it is on record and no longer counts',
       });
     } finally {
       r.close();

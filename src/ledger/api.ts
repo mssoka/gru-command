@@ -1990,8 +1990,9 @@ export class LedgerApi {
    * tracked tree, failed or timed out. A later passing run of the same scope
    * on that head clears it. A dirty-tree run is no evidence either way, nor
    * is a run that never started because the lane moved (`head_changed`),
-   * one the service's shutdown ended, or one whose lane moved while it ran
-   * (`lane_moved`): the run before it decides. */
+   * one the service's shutdown ended, or one whose lane moved to another
+   * commit while it ran (`lane_moved`): the run before it decides. A run that
+   * rewrote a tracked file (`tracked_changed`) still counts. */
   failingStandingScopes(jobId: string, sha: string): readonly StandingScopeFailure[] {
     const field = (name: string): string => `json_extract(payload, '$.${name}')`;
     const newest = this.db

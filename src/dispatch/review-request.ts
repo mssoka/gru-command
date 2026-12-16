@@ -123,6 +123,9 @@ export function readReviewRequest(input: {
   readonly blindCoverage: (jobId: string) => BlindCoverage;
   /** The review delta the job's dispatch bound (null: a first round). */
   readonly reviewDelta: (jobId: string) => ReviewDeltaBinding | null;
+  /** #703: the later review of its lens that replaced it, and why (null:
+   * not replaced). Absent: none is read. */
+  readonly replacedBy?: ((jobId: string) => { readonly by: string; readonly reason: string } | null) | undefined;
 }): ReviewRequestReadback | null {
   const { ledger, jobId } = input;
   const job = ledger.getJob(jobId);
@@ -178,6 +181,11 @@ export function readReviewRequest(input: {
     } else {
       countsAsCoverage = true;
       coverageReason = 'report delivered';
+    }
+    const replaced = input.replacedBy?.(jobId) ?? null;
+    if (countsAsCoverage && replaced !== null) {
+      countsAsCoverage = false;
+      coverageReason = `report delivered, but review "${replaced.by}" replaced it (${replaced.reason}): it is on record and no longer counts`;
     }
     if (countsAsCoverage && coverageKind === 'fix-check') {
       coverageReason += `; a fix-check: it covers the one fix commit ${delta!.lastReviewedSha}..${delta!.targetSha} for the findings it answers, ` +

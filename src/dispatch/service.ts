@@ -34,6 +34,10 @@ import {
   bindReviewDelta,
   redOnBasePayload,
   reviewDeliveredOn,
+  admitReviewReplacement,
+  REVIEW_REPLACES_EVENT,
+  reviewReplacedBy,
+  type ReviewReplacementRequest,
   reviewKindOf,
   REVIEW_HEAD_RED_ON_BASE_EVENT,
   recordedReviewDelta,
@@ -686,6 +690,10 @@ export class DispatchService {
      * those findings' anchors). Review jobs only; never prior findings for a
      * blind lens. */
     reviewDelta?: ReviewDeltaRequest;
+    /** #703: the review of the same lens, head and kind this one replaces
+     * (its report came back unusable), and why. The replaced review stays on
+     * record and stops counting on its head. */
+    replacesReview?: ReviewReplacementRequest;
     /** The commissioning job: a minion dispatching a specialist
      * (megaminion) names its own job so the child nests under that heist. */
     parentJobId?: string;
@@ -913,6 +921,17 @@ export class DispatchService {
       }
     }
 
+    // #703: a review that replaces another of its lens names it; anything
+    // but the same lane, head and kind is refused before any job row.
+    const replacement = input.replacesReview === undefined ? null : admitReviewReplacement(this.opts.ledger, {
+      jobId: input.jobId,
+      deliverable: input.deliverable,
+      parentJobId: input.parentJobId,
+      targetSha: recordedTargetSha,
+      kind: reviewDeltaBinding?.kind ?? 'round',
+      replaces: input.replacesReview,
+    });
+
     // (0) Issue #316: a blind reviewer's input is validated against the
     // parent's EFFECTIVE isolation rule before any job, worktree or reviewer
     // exists. A refusal spends no reviewer turn and names its correction.
@@ -1016,6 +1035,11 @@ export class DispatchService {
     // session refuses by name, never a source that silently lost its delta.
     if (reviewDeltaBinding !== null) {
       this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
+    }
+    // #703: the review this one replaces stops counting once this is on record
+    // (written once, a resumed request included).
+    if (replacement !== null && this.opts.ledger.latestJobEvent(job.id, REVIEW_REPLACES_EVENT) === null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_REPLACES_EVENT, jobId: job.id, payload: replacement });
     }
     // #703: a first round on a head red the way its base is says so on its record.
     if (redOnBase !== null) {
@@ -1768,6 +1792,7 @@ export class DispatchService {
       pool: this.opts.residency?.() ?? null,
       blindCoverage: (id) => this.blindCoverage(id),
       reviewDelta: (id) => recordedReviewDelta(this.opts.ledger, id),
+      replacedBy: (id) => reviewReplacedBy(this.opts.ledger, id),
     });
   }
 

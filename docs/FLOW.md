@@ -674,8 +674,9 @@ verification budget.
   `verification.started` / `verification.completed` with ok, exit code,
   duration, sha, worker count, and bounded output hash/tail; a run the
   scheduler's shutdown ended says so (`ended_by_shutdown: true`), and
-  every run says whether the lane's HEAD or tracked state changed while it
-  ran (`lane_moved`, read again when it ends). Review
+  every run says whether the lane's HEAD moved to another commit while it
+  ran (`lane_moved`, read again when it ends) and whether its tracked tree
+  changed (`tracked_changed`, on record only). Review
   consumes the RECORDED run: when a completed run binds to the exact
   frozen review target SHA (clean tracked tree), the host freezes a
   clearly-delimited evidence block into the review spec context, so the

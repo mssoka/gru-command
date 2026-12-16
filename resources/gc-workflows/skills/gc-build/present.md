@@ -66,6 +66,8 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    lenses that checked it, the lenses that did not, and each file it changes
    outside the reviewed change with the reason it changes no behaviour. Name a
    standing check that failed on the base too, so the first round started on a
-   red head, as pre-existing with both runs. Do not create a
+   red head, as pre-existing with both runs. Name every review a replacement
+   took the place of (`review-rounds` lists each as replaced), with the review
+   that replaced it and why. Do not create a
    documentation-only or run-all-tests completion issue, and do not hide missing
    required work behind a success summary.

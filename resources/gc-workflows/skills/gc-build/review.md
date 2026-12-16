@@ -23,7 +23,7 @@ the merge base the answer names (`git switch --detach <merge_base_sha>`), run
 the same scope there, wait for the run's finished receipt (when the wait ends
 first, ask its status until it has finished), then switch back to the lane's
 branch and ask again. A receipt with `lane_moved: true` is no evidence: the
-lane changed while the run went on, so run the base again. When the scope does
+lane moved to another commit while the run went on, so run the base again. When the scope does
 not build for itself, build on the base before judging it: build output the
 head left behind makes the base fail the way the head does. If it
 failed there too, the round starts and the service records the failure as
@@ -249,7 +249,14 @@ A failed lens is a reviewer job that ended without a report (crashed, cancelled,
 refused or stopped), reported its content missing or unreadable, or delivered a
 blind report that `blind-coverage` does not read `qualifying: true`. Record it,
 re-commission it or report the infrastructure failure as above, and treat that
-lens's coverage as missing until a replacement reports. A replacement or later
+lens's coverage as missing until a replacement reports. When the failed lens
+delivered a report (its content missing or unreadable), its replacement reviews
+the same head as the same kind of review and names it:
+`"replaces_review": { "job_id": "<failed review>", "reason": "<why it failed>" }`.
+The failed report stays on record and stops counting on that head, and
+`review-rounds` lists it as replaced; without the name the head counts both, and
+every later full round needs one lens more. Never replace a report that raised
+findings to set them aside: triage them. A replacement or later
 re-review of that lens covers from the last head where it had counted coverage (or
 the base): that head is its `target_base` and `review_delta.last_reviewed_sha`,
 never a later head it did not cover, and every surface it flagged stays in scope

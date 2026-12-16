@@ -1844,11 +1844,14 @@ interface RoundStanding {
  */
 function roundStandings(ledger: LedgerApi, jobId: string): ReadonlyMap<string, RoundStanding> {
   const counted = new Map<string, { delivered: number; rounds: number }>();
-  for (const review of ledger.listChildJobs(jobId)) {
+  const reviews = ledger.listChildJobs(jobId);
+  // A review a later one of its lens replaced no longer counts on its head.
+  const replaced = replacedAmong(ledger, reviews);
+  for (const review of reviews) {
     if (review.deliverable !== 'review' || review.targetSha === null) continue;
     const sha = review.targetSha.trim().toLowerCase();
     const head = counted.get(sha) ?? { delivered: 0, rounds: 0 };
-    if (reviewStillCounts(ledger, review)) {
+    if (!replaced.has(review.id) && reviewStillCounts(ledger, review)) {
       head.delivered += 1;
       if (reviewKindOf(ledger, review.id) === 'round') head.rounds += 1;
     }
@@ -2002,6 +2005,104 @@ export function admitFixCheck(input: {
   return { ...delta, fixCheck: { roundHead, carryReceipt } };
 }
 
+// ------------------------------------------------------------------
+// A replaced review (#703 review round 3)
+// ------------------------------------------------------------------
+
+/** #703: recorded on a review job that replaces another of its lens: the
+ * replaced review no longer counts on its head; it stays on record. */
+export const REVIEW_REPLACES_EVENT = 'job.review-replaces';
+const REVIEW_REPLACEMENT_REASON_MAX = 500;
+
+/** The review a new one replaces, and why (`replaces_review`). */
+export interface ReviewReplacementRequest {
+  readonly jobId: string;
+  readonly reason: string;
+}
+
+/** A `replaces_review` that is malformed, or names a review the new one
+ * cannot replace. Refused before any job row exists. */
+export class ReviewReplacementError extends Error {
+  constructor(message: string) { super(message); this.name = 'ReviewReplacementError'; }
+}
+
+/** Parse the HTTP `replaces_review` — `{job_id, reason}`. */
+export function parseReviewReplacement(raw: unknown): ReviewReplacementRequest {
+  if (!isRecord(raw)) throw new ReviewReplacementError('replaces_review must be an object {job_id, reason}');
+  const { job_id: jobId, reason, ...rest } = raw;
+  const [extra] = Object.keys(rest);
+  if (extra !== undefined) throw new ReviewReplacementError(`replaces_review has unknown field "${extra}"`);
+  if (typeof jobId !== 'string' || jobId.trim() === '' || jobId.trim() !== jobId || hasLineUnsafe(jobId)) {
+    throw new ReviewReplacementError('replaces_review.job_id must be the id of the review it replaces');
+  }
+  if (typeof reason !== 'string' || reason.trim() === '' || reason.length > REVIEW_REPLACEMENT_REASON_MAX || hasLineUnsafe(reason)) {
+    throw new ReviewReplacementError(`replaces_review.reason must say why, in 1-${REVIEW_REPLACEMENT_REASON_MAX} characters on one line`);
+  }
+  return { jobId, reason };
+}
+
+/** The reviews among `reviews` that a later one replaced, each with the
+ * review that took its place and why. */
+function replacedAmong(
+  ledger: Pick<LedgerApi, 'latestJobEvent'>,
+  reviews: readonly { readonly id: string }[],
+): ReadonlyMap<string, { readonly by: string; readonly reason: string }> {
+  const replaced = new Map<string, { readonly by: string; readonly reason: string }>();
+  for (const review of reviews) {
+    const record = ledger.latestJobEvent(review.id, REVIEW_REPLACES_EVENT);
+    if (record === null) continue;
+    const payload = record.payload as { readonly replaces?: unknown; readonly reason?: unknown } | null;
+    if (typeof payload?.replaces !== 'string' || typeof payload.reason !== 'string') {
+      throw new ReviewSourceRecordError(`job "${review.id}": its review replacement record (event ${String(record.seq)}) is malformed`);
+    }
+    if (!replaced.has(payload.replaces)) replaced.set(payload.replaces, { by: review.id, reason: payload.reason });
+  }
+  return replaced;
+}
+
+/** The review that replaced `jobId` and why, or null (#703). */
+export function reviewReplacedBy(ledger: LedgerApi, jobId: string): { readonly by: string; readonly reason: string } | null {
+  const parent = ledger.getJob(jobId)?.parentJobId ?? null;
+  if (parent === null) return null;
+  return replacedAmong(ledger, ledger.listChildJobs(parent)).get(jobId) ?? null;
+}
+
+/** Admit a review that replaces another (#703): the replaced one must be a
+ * review the same job commissioned, of the same head and the same kind, and
+ * not replaced already. Returns the record to write on the new job. */
+export function admitReviewReplacement(ledger: LedgerApi, input: {
+  readonly jobId: string;
+  readonly deliverable: string | undefined;
+  readonly parentJobId: string | undefined;
+  readonly targetSha: string | undefined;
+  readonly kind: ReviewDeltaKind;
+  readonly replaces: ReviewReplacementRequest;
+}): Record<string, unknown> {
+  const { replaces } = input;
+  const refuse = (why: string): never => {
+    throw new ReviewReplacementError(`job "${input.jobId}": replaces_review names "${replaces.jobId}", ${why}`);
+  };
+  if (input.deliverable !== 'review' || input.parentJobId === undefined || input.targetSha === undefined) {
+    return refuse('but only a review a job commissions, with parent_job_id and target_sha, replaces one');
+  }
+  if (replaces.jobId === input.jobId) return refuse('which is this review itself');
+  const old = ledger.getJob(replaces.jobId);
+  if (old === null) return refuse('which is not a job');
+  if (old.deliverable !== 'review') return refuse('which is not a review');
+  if ((old.parentJobId ?? null) !== input.parentJobId) {
+    return refuse(`which job "${String(old.parentJobId)}" commissioned, not "${input.parentJobId}": a replacement stays in the same lane`);
+  }
+  const head = input.targetSha.trim().toLowerCase();
+  if ((old.targetSha ?? '').trim().toLowerCase() !== head) {
+    return refuse(`which reviewed ${String(old.targetSha)}, not ${input.targetSha}: a replacement reviews the same head`);
+  }
+  const oldKind = reviewKindOf(ledger, old.id);
+  if (oldKind !== input.kind) return refuse(`which was a ${oldKind}, not a ${input.kind}: a replacement is the same kind of review`);
+  const already = replacedAmong(ledger, ledger.listChildJobs(input.parentJobId)).get(old.id);
+  if (already !== undefined && already.by !== input.jobId) return refuse(`which "${already.by}" already replaced`);
+  return { replaces: old.id, reason: replaces.reason, target_sha: head, kind: input.kind };
+}
+
 /** One reviewed head of a job (#703): the review jobs on it and the kind of
  * review it had — `round` when any of them was a first or full round. A
  * round in kind is a round head (a fix-check may start there) only when its
@@ -2017,6 +2118,10 @@ export interface ReviewRoundsHead {
   readonly counted_rounds: number;
   readonly rounds_needed: number;
   readonly round_head: boolean;
+  /** Reviews on the head a later review of the same lens replaced: on
+   * record, never counted, each with the review that took its place and
+   * why. */
+  readonly replaced: readonly { readonly job_id: string; readonly replaced_by: string; readonly reason: string }[];
 }
 
 /** A job's reviews, counted (#703): every review job it commissioned, the
@@ -2037,6 +2142,7 @@ export function reviewRoundsOf(ledger: LedgerApi, jobId: string): ReviewRounds {
   if (ledger.getJob(jobId) === null) throw new RecordNotFound(`job "${jobId}" not found`);
   const reviews = ledger.listChildJobs(jobId).filter((review) => review.deliverable === 'review');
   const heads = new Map<string, { kind: ReviewDeltaKind; jobs: string[] }>();
+  const replaced = replacedAmong(ledger, reviews);
   for (const review of reviews) {
     const sha = (review.targetSha ?? '').trim().toLowerCase();
     const kind = reviewKindOf(ledger, review.id);
@@ -2051,6 +2157,10 @@ export function reviewRoundsOf(ledger: LedgerApi, jobId: string): ReviewRounds {
     return {
       sha, kind: head.kind, jobs: head.jobs, counted_reviews: standing.delivered,
       counted_rounds: standing.counted, rounds_needed: standing.needed, round_head: standing.roundHead,
+      replaced: head.jobs.flatMap((id) => {
+        const by = replaced.get(id);
+        return by === undefined ? [] : [{ job_id: id, replaced_by: by.by, reason: by.reason }];
+      }),
     };
   });
   return {

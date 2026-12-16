@@ -46,6 +46,8 @@ import {
   parseReviewDelta,
   REVIEW_INPUT_LENSES,
   ReviewDeltaError,
+  ReviewReplacementError,
+  parseReviewReplacement,
   ReviewHeadFailingError,
   ReviewSourceUnavailableError,
   ReviewSourceUnwiredError,
@@ -1083,6 +1085,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         const inputPackage = Object.hasOwn(body, 'input_package') ? parseBlindInputPackage(body['input_package']) : undefined;
         // #636: a review round after the first (its delta and prior findings).
         const reviewDelta = Object.hasOwn(body, 'review_delta') ? parseReviewDelta(body['review_delta']) : undefined;
+        // #703: the review of its lens this one replaces, and why.
+        const replacesReview = Object.hasOwn(body, 'replaces_review') ? parseReviewReplacement(body['replaces_review']) : undefined;
         const run = options.dispatch.dispatch({
           jobId: strField(body, 'job_id'),
           repoPath: strField(body, 'repo_path'),
@@ -1098,6 +1102,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(requiredInputs !== undefined ? { requiredInputs } : {}),
           ...(sourcePackage !== undefined ? { sourcePackage } : {}),
           ...(reviewDelta !== undefined ? { reviewDelta } : {}),
+          ...(replacesReview !== undefined ? { replacesReview } : {}),
           ...(parentJobId !== undefined ? { parentJobId } : {}),
           briefing: strField(body, 'briefing'),
           ...(completionHandoff !== undefined ? { completionHandoff } : {}),
@@ -1193,6 +1198,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         // #636: a malformed or unusable review_delta, named before any job.
         if (error instanceof ReviewDeltaError) {
           json(res, 400, { error: 'review_delta_invalid', detail: error.message, retry_authorized: false });
+          return true;
+        }
+        // #703: a replaces_review that is malformed or names a review this one cannot replace.
+        if (error instanceof ReviewReplacementError) {
+          json(res, 400, { error: 'review_replacement_invalid', detail: error.message, retry_authorized: false });
           return true;
         }
         // #703: a first round on a head whose standing checks last failed.
