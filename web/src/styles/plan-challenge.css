@@ -59,6 +59,10 @@
 .plan-challenge__sofar { margin: 0; border-left: 8px solid var(--work); font-weight: 600; }
 .plan-challenge__end { border-left: 8px solid var(--rev); }
 
+/* Drawn again when the plan is read: it does not come in again, so
+   nothing moves under the pointer. */
+.plan-challenge .plan-challenge--again { animation: none; }
+
 /* The focus goes to these lines when the control that had it went. */
 .plan-challenge__said:focus-visible,
 .plan-challenge__sofar:focus-visible,

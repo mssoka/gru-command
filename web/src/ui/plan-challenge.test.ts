@@ -265,12 +265,13 @@ describe('plan challenge: one finding at a time', () => {
     expect(act.calls).toEqual(['notes']);
   });
 
-  it('keeps the focus where it was when the plan is read again', () => {
+  it('keeps the focus where it was when the plan is read again, and the card drawn again does not come in again', () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('done')], three)]));
+    expect(document.querySelector('.plan-challenge__card')?.classList.contains('plan-challenge--again')).toBe(false);
     pressed('Not a problem').focus();
     panel.update(viewOf(act, [run([reader('done')], three)], { blueprint: { ...blueprint, revision: 3 } }));
-    expect(focus()).toBe('drop');
+    expect([focus(), document.querySelector('.plan-challenge__card')?.classList.contains('plan-challenge--again')]).toEqual(['drop', true]);
   });
 
   it('keeps one pile as readers end one after the other: a reader\'s findings join its end, "Sorted so far" while one still reads, its trouble under the card, "all sorted" only after the last, counted from GC\'s record', async () => {

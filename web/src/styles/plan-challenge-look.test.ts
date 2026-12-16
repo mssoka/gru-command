@@ -69,5 +69,7 @@ describe('plan challenge: the look', () => {
     expect(declared('.plan-challenge__card')).toContain('scroll-margin-top: calc(var(--chrome-h, 100px) + 12px)');
     expect(declared('.plan-challenge__says--long')).toContain('font-weight: 600');
     expect(declared('.plan-challenge__sofar')).toContain('border-left: 8px solid var(--work)');
+    // Drawn again when the plan is read, a box does not come in again.
+    expect(declared('.plan-challenge .plan-challenge--again')).toContain('animation: none');
   });
 });

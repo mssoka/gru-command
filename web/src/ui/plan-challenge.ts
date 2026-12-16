@@ -117,6 +117,8 @@ function runOf(runs: readonly PlanHelperRunJson[], finding: PlanFindingJson): Pl
 
 /** The lines that say how a run stands; the focus can be on one. */
 const LINES = ['plan-challenge__sofar', 'plan-challenge__end', 'plan-challenge__said'] as const;
+/** What the stage draws that comes in with a movement. */
+const MOVING = ['plan-challenge__ask', 'plan-challenge__card', ...LINES] as const;
 /** What took the place of a control that went, in the order the owner meets them. */
 const IN_ITS_PLACE = ['plan-challenge__card', ...LINES].map((name) => `.${name}`).join(', ');
 
@@ -308,6 +310,15 @@ export class ChallengePanel {
       if (trouble !== null) nodes.push(trouble);
     }
     if (this.status !== '' && next === undefined && !asked) nodes.push(this.statusLine());
+    // A box drawn again (the same card, a line of the same kind) does not
+    // come in again: nothing moves under the pointer when the plan is read.
+    for (const name of MOVING) {
+      const was = this.stage.querySelector<HTMLElement>(`.${name}`);
+      const now = nodes.map((node) => (node.classList.contains(name) ? node : node.querySelector<HTMLElement>(`.${name}`))).find((found) => found !== null) ?? null;
+      if (was === null || now === null) continue;
+      if (name === 'plan-challenge__card' && was.dataset['finding'] !== now.dataset['finding']) continue;
+      now.classList.add('plan-challenge--again');
+    }
     this.stage.replaceChildren(...nodes);
     this.stage.hidden = nodes.length === 0;
     if (onCard !== null) {
@@ -624,7 +635,7 @@ export class ChallengePanel {
       if (next === null) {
         // No card: what the line says is said, for a voice user.
         const end = this.stage.querySelector<HTMLElement>('.plan-challenge__sofar, .plan-challenge__end');
-        if (end !== null) this.say(end.classList.contains('plan-challenge__end') ? `${end.querySelector('b')?.textContent ?? ''}: ${end.querySelector('span')?.textContent ?? ''}.` : end.textContent ?? '');
+        if (end !== null) this.say(end.classList.contains('plan-challenge__end') ? `${end.querySelector('b')?.textContent ?? ''}. ${end.querySelector('span')?.textContent ?? ''}.` : end.textContent ?? '');
       }
       if (hadFocus || this.lostFocus) {
         this.lostFocus = false;
