@@ -78,7 +78,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await planWithBlueprint(page);
   await control(page, '/__plan-challenge-hold');
   await page.locator('#plan-challenge-go').click();
-  await expect(page.locator('.plan-challenge__what')).toHaveText('The skeptic reads version 1 as they would, and says what could go wrong.');
+  await expect(page.locator('.plan-challenge__what')).toHaveText('The skeptic looks for what could go wrong in version 1.');
   await expect(page.locator('.plan-challenge__fine')).toContainText('It costs about as much as one Perkins reviewer.');
   expect(await focusName(page)).toBe('start');
   await shot(page, testInfo, '1440-light-1-ask');

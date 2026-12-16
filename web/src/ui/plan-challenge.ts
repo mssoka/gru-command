@@ -239,8 +239,14 @@ export class ChallengePanel {
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', 'Challenge this version');
     const ask = challengeAsk(readersFor(view.questions), revision);
+    const who = el('ul', 'plan-challenge__what');
+    for (const line of ask.readers) {
+      const item = el('li');
+      item.append(el('b', '', line.name), line.rest);
+      who.append(item);
+    }
     box.append(
-      el('p', 'plan-challenge__what', ask.what),
+      who,
       el('p', 'plan-challenge__fine', `They read the Blueprint, your decisions and the repository, never your conversation or your notes. ${ask.cost}`),
     );
     const acts = el('div', 'plan-challenge__acts');

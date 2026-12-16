@@ -57,14 +57,20 @@ describe('plan challenge: who reads, and what it costs', () => {
     expect([readerList(['skeptic']), readerList(['skeptic', 'newcomer']), readerList(['skeptic', 'newcomer', 'audience'])]).toEqual([
       'The skeptic', 'The skeptic and someone new', 'The skeptic, someone new and the person it is for',
     ]);
-    expect(challengeAsk(['skeptic'], 3)).toEqual({
-      what: 'The skeptic reads version 3 as they would, and says what could go wrong.',
-      cost: 'It costs about as much as one Perkins reviewer.',
-    });
-    expect(challengeAsk(['skeptic', 'newcomer'], 4)).toEqual({
-      what: 'The skeptic and someone new read version 4 as each would, and say what could go wrong.',
-      cost: 'It costs about as much as two Perkins reviewers.',
-    });
+    const lines = (ask: ReturnType<typeof challengeAsk>): readonly string[] => ask.readers.map((line) => `${line.name}${line.rest}`);
+    expect([lines(challengeAsk(['skeptic'], 3)), challengeAsk(['skeptic'], 3).cost]).toEqual([
+      ['The skeptic looks for what could go wrong in version 3.'],
+      'It costs about as much as one Perkins reviewer.',
+    ]);
+    // More readers: each in one short line with what they look for; the first names the version.
+    expect([lines(challengeAsk(['skeptic', 'newcomer', 'audience'], 4)), challengeAsk(['skeptic', 'newcomer'], 4).cost]).toEqual([
+      [
+        'The skeptic looks for what could go wrong in version 4.',
+        'Someone new looks for what only the people who planned it would know.',
+        'The person it is for looks for what they would miss or trip over.',
+      ],
+      'It costs about as much as two Perkins reviewers.',
+    ]);
   });
 });
 

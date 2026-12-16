@@ -42,12 +42,28 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** What pressing Challenge it does, said before the owner starts it. */
-export function challengeAsk(readers: readonly ChallengeReader[], revision: number): { readonly what: string; readonly cost: string } {
-  const cost = challengeCostWords(readers.length);
+/** What each reader looks for, in the ask's short words. */
+export const READER_LOOKS_FOR: Readonly<Record<ChallengeReader, string>> = {
+  skeptic: 'looks for what could go wrong',
+  newcomer: 'looks for what only the people who planned it would know',
+  audience: 'looks for what they would miss or trip over',
+};
+
+/** One reader in the ask: its name, then what it looks for. */
+export interface AskLine {
+  readonly name: string;
+  readonly rest: string;
+}
+
+/** What pressing Challenge it does, said before the owner starts it: one
+ * short line for each reader, the first naming the version. */
+export function challengeAsk(readers: readonly ChallengeReader[], revision: number): { readonly readers: readonly AskLine[]; readonly cost: string } {
   return {
-    what: `${readerList(readers)} read${readers.length === 1 ? 's' : ''} version ${revision} as ${readers.length === 1 ? 'they would' : 'each would'}, and say${readers.length === 1 ? 's' : ''} what could go wrong.`,
-    cost: `It costs ${cost}.`,
+    readers: readers.map((reader, index) => ({
+      name: CHALLENGE_READER_NAMES[reader],
+      rest: ` ${READER_LOOKS_FOR[reader]}${index === 0 ? ` in version ${revision}` : ''}.`,
+    })),
+    cost: `It costs ${challengeCostWords(readers.length)}.`,
   };
 }
 

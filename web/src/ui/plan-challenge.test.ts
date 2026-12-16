@@ -108,7 +108,7 @@ describe('plan challenge: Challenge it', () => {
     panel.update(viewOf(act));
     pressed('Challenge it').click();
     expect([text('.plan-challenge__what'), text('.plan-challenge__fine'), pressed('Challenge it').getAttribute('aria-expanded'), focus()]).toEqual([
-      'The skeptic reads version 2 as they would, and says what could go wrong.',
+      'The skeptic looks for what could go wrong in version 2.',
       'They read the Blueprint, your decisions and the repository, never your conversation or your notes. It costs about as much as one Perkins reviewer.',
       'true', 'start',
     ]);

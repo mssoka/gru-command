@@ -53,7 +53,8 @@
 
 .plan-challenge__ask p,
 .plan-challenge__said p { margin: 0; }
-.plan-challenge__what { font-weight: 800; }
+.plan-challenge__what { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-weight: 600; }
+.plan-challenge__what b { font-weight: 800; }
 .plan-challenge__fine { color: var(--muted); font-size: 13px; }
 
 .plan-challenge__acts {
