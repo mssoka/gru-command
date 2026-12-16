@@ -145,3 +145,16 @@ describe('the flow diagram moves by transform only', () => {
     }
   });
 });
+
+describe('one page with the Blueprint: its rings', () => {
+  it('rings every button, switch, step, note and title the focus lands on in ink, as the Blueprint page does, and leaves the box its one yellow ring', () => {
+    const rings = blocks(CSS, /:focus-visible/u).flatMap(({ prelude, body }) => declarations(body)
+      .filter(([property]) => property.startsWith('outline'))
+      .map(([property, value]) => `${prelude} → ${property}: ${value}`));
+    expect(rings.filter((ring) => !/outline: 3px solid var\(--ink\)|outline-offset|outline-color: transparent/u.test(ring) && !ring.startsWith('.plan-flow__talk-box:focus-visible')))
+      .toEqual([]);
+    expect(rings.filter((ring) => ring.startsWith('.plan-flow__talk-box:focus-visible') && ring.includes('outline:'))).toEqual(['.plan-flow__talk-box:focus-visible → outline: 3px solid var(--work)']);
+    // A step's ring, focused or open, is drawn in the SVG: in ink too, so it shows on the step Play lights yellow.
+    expect(blocks(CSS, /^\.plan-flow__ring$/u).flatMap(({ body }) => declarations(body).filter(([property]) => property === 'stroke'))).toEqual([['stroke', 'var(--ink)']]);
+  });
+});

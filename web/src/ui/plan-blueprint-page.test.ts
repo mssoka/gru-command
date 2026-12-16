@@ -4,12 +4,14 @@ import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import {
+  BLUEPRINT_READING_EVENT,
   BLUEPRINT_SHOWN_EVENT,
   blueprintPaneTitle,
   blueprintSections,
   markQuotes,
   type BlueprintActions,
   type BlueprintPartHandle,
+  type BlueprintReading,
   type BlueprintView,
 } from './plan-blueprint.js';
 
@@ -47,6 +49,8 @@ interface Rig {
   readonly part: BlueprintPartHandle;
   readonly actions: { [K in keyof BlueprintActions]: ReturnType<typeof vi.fn> };
   readonly shown: (number | null)[];
+  /** What it told the host it shows, in order. */
+  readonly reading: string[];
   view(input?: Partial<Omit<BlueprintView, 'actions'>>): BlueprintView;
   $<T extends Element = HTMLElement>(selector: string): T;
   $$(selector: string): HTMLElement[];
@@ -61,6 +65,11 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
   document.body.append(host);
   const shown: (number | null)[] = [];
   host.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => shown.push((event as CustomEvent<number | null>).detail));
+  const reading: string[] = [];
+  host.addEventListener(BLUEPRINT_READING_EVENT, (event) => {
+    const told = (event as CustomEvent<BlueprintReading>).detail;
+    reading.push(told.kind === 'earlier' ? `earlier ${told.revision} ${told.blueprint === null ? 'opening' : `r${told.blueprint.revision}`}` : told.kind);
+  });
   const actions = {
     keep: vi.fn(async () => undefined),
     star: vi.fn(async () => undefined),
@@ -79,6 +88,7 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
     part,
     actions,
     shown,
+    reading,
     view: (input = {}) => ({ plan, blueprint: revision(2), questions: [], marks: [], ...input, actions: actions as unknown as BlueprintActions }),
     $: <T extends Element = HTMLElement>(selector: string) => {
       const found = mount.querySelector<T>(selector);
@@ -1234,5 +1244,73 @@ describe('the Blueprint page: What changed? read closely', () => {
     expect(r.$('.plan-bp__cpart--removed .plan-bp__cchip').textContent).toBe('Taken out');
     expect(r.$('.plan-bp__creq[data-id="R3"] .plan-bp__cchip').textContent).toBe('Restored');
     expect(r.$('.plan-bp__creq[data-id="R5"]').textContent).toBe('R5 New Works offline too.');
+  });
+});
+
+describe('the Blueprint page: one page with How it works', () => {
+  it('tells the host what it shows, an earlier version once it is read, What changed? and the latest, so the diagram shows the same', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view());
+    expect(r.reading).toEqual([]);
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    r.part.update(r.view({ marks: [starred('recipes')] }));
+    r.$('.plan-bp__back').click();
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    r.$('.plan-bp__cdone').click();
+    expect(r.reading).toEqual(['earlier 1 opening', 'earlier 1 r1', 'latest', 'compare', 'latest']);
+  });
+
+  it('goes back to the latest for the deck\'s "See how … works", from an earlier version or What changed?, leaving the focus where it is', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view());
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    const away = document.body.appendChild(document.createElement('button'));
+    away.focus();
+    r.part.showLatest!();
+    expect([r.mount.querySelector('.plan-bp__older'), r.$<HTMLSelectElement>('#plan-bp-revision').value, r.reading.at(-1), document.activeElement]).toEqual([null, '2', 'latest', away]);
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    away.focus();
+    r.part.showLatest!();
+    expect([r.mount.querySelector('.plan-bp__compare'), r.reading.at(-1), document.activeElement]).toEqual([null, 'latest', away]);
+  });
+
+  it('opens an assumption at its row under What Margo assumed with the focus in its panel, for the diagram\'s step; none in What changed? or not on the version shown', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view());
+    expect(r.part.showAssumption!('sync-speed')).toBe(true);
+    const panel = r.$('#plan-bp-panel');
+    expect([panel.closest('.plan-bp__arow, [data-block="assumed"]') !== null, document.activeElement?.className, document.activeElement?.textContent]).toEqual([true, 'plan-bp__says', says('sync-speed')]);
+    // Asked again: the same panel stays open, the focus in it.
+    r.$('.plan-bp__close').focus();
+    expect(r.part.showAssumption!('sync-speed')).toBe(true);
+    expect([r.$('#plan-bp-panel'), document.activeElement?.className]).toEqual([panel, 'plan-bp__says']);
+    expect(r.part.showAssumption!('no-such-thing')).toBe(false);
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect([r.part.showAssumption!('sync-speed'), r.mount.querySelector('#plan-bp-panel')]).toEqual([false, null]);
+  });
+
+  it('says in What changed? that the drawing of How it works is set aside, when one is drawn over the sections and the versions have a flow', async () => {
+    const line = 'The drawing of How it works is set aside while you compare: it is compared here as words. Done brings it back.';
+    const r = rig({ 1: revision(1) });
+    r.part.update({ ...r.view(), flowDrawn: true });
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.$('.plan-bp__aside').textContent).toBe(line);
+    // No diagram drawn (the Markdown page), or no flow in either version: no such line.
+    const plain = rig({ 1: revision(1) });
+    plain.part.update(plain.view());
+    plain.$('.plan-bp__comparebtn').click();
+    await settle();
+    const flowless: BlueprintDocument = { ...pantry, flow: null };
+    const none = rig({ 1: revision(1, flowless) });
+    none.part.update({ ...none.view({ blueprint: revision(2, flowless) }), flowDrawn: true });
+    none.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect([plain.mount.querySelector('.plan-bp__aside'), none.mount.querySelector('.plan-bp__aside')]).toEqual([null, null]);
   });
 });

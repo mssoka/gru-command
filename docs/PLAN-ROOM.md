@@ -48,7 +48,9 @@ there, with or without a managed repository):
   read, `dispose` when the owner moves to another plan or leaves), so what
   the owner typed in it and the focus survive a read. The sections are the
   Blueprint page (below, "The Blueprint page"); a phase-1 revision shows
-  as it was written. A part acts through the page: keep, star, write about a
+  as it was written. The two are one page: How it works shows the version
+  the sections show, and steps aside for What changed? ("One page with
+  the Blueprint", under How it works). A part acts through the page: keep, star, write about a
   step or assumption (each followed by a read of the plan, refused or
   not), the revision list and one revision, and the deck opened at a
   step's card.
@@ -174,14 +176,17 @@ open, and to change a step.
 - **Tap a step** in the large view (each is a real button, in reading
   order; one Tab stop for the group, the arrow keys, Home and End move
   between them) to open its panel: what happens there, and what decided
-  it. A step's name gives its place, lane and title, "The start" or "The
+  it. A step reached from the keyboard comes into view as it takes the
+  focus; a pressed one only once its panel opens, so the road never moves
+  from under a tap. A step's name gives its place, lane and title, "The start" or "The
   end", where Play is, the ways on from a decision ("It goes one of two
   ways: Yes, or No signal.") and the way picked. An answered step shows
   the answer alone under its title; the panel reads "✓ You chose: …" and
   "Your answer to …" with **Change my answer**, which opens the deck at
-  that card to change it. An assumption reads "Margo's call: …" and says
-  it is under Assumed in the Blueprint, and to close the view to keep it
-  or change it.
+  that card to change it. An assumption reads "Margo's call: …", says to
+  keep it or change it under What Margo assumed in the Blueprint, and
+  **Open it in What Margo assumed** puts the large view away and opens its
+  panel there (Keep it, Change it, Ask Margo) with the focus in it.
 - **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
   yet", her pick, and **Answer it**, which opens the deck at that card. As
   soon as the card is answered the step is drawn solid with "You chose: …";
@@ -214,12 +219,30 @@ open, and to change a step.
   a move (also one leaving that decision), across a read while it is still
   a way on, and across the switch, before Play starts or when it starts
   over.
+- **One page with the Blueprint.** The diagram shows the version the
+  sections below show (they tell the host, `BLUEPRINT_READING_EVENT`).
+  An earlier version draws that version's own flow, to read only: a chip
+  says "Version 1 of 3 · can't be changed" (the large view's heading,
+  "How <plan> works · version 1 of 3"), a step's panel says "You're
+  reading version 1 of 3. It can't be changed." and has no box, no
+  Change my answer and no Answer it (a card that still waits "still waits
+  in your deck"), and nothing reads as changed since, which GC says of
+  the latest. Words typed on the latest stay for it, even on a step that
+  version lacks. Until the earlier version is read, and for one with no
+  flow, the diagram steps aside. While What changed? is up the diagram
+  steps aside too, so one version's drawing never stands over another
+  version's words; the comparison says "The drawing of How it works is
+  set aside while you compare: it is compared here as words. Done brings
+  it back." The deck's **See how <plan> works** goes back to the latest
+  first, from an earlier version or What changed?.
 - **It keeps its place.** The part keeps its elements across reads of the
   plan: the open panel, typed words, Play's position and the switch stay.
   A new revision glides from the old layout to the new one: steps move and
   grow or shrink in place by transform and the roads follow them; nothing
   fades. Play's marker moves by transform too. With reduced motion asked
-  for, everything is simply there.
+  for, everything is simply there. Its focus rings are the Blueprint
+  page's: ink on every button, step and line the focus is moved to, and
+  the text box its one yellow ring.
 - **Size.** In the large view the diagram is drawn full size where it
   fits and down to three quarters (four fifths on a phone), then scrolls
   sideways, with a small hint under the road where more of it is. A title
@@ -540,7 +563,9 @@ never renumbered.
   "Blueprint · version 1 of 3". Nothing on an earlier version, on an
   archived plan or in Compare can be kept, starred or written about. A
   version that fails to open says so only while the owner still looks at
-  it.
+  it. How it works above shows the same version (see "One page with the
+  Blueprint" under How it works), and an assumption's panel opens from a
+  step's panel there too.
 - **What changed?** (Compare) sets the version shown against the one
   before it, or any earlier one the owner picks. A version Margo writes
   while it is up does not swap what is read: a line says "Margo has

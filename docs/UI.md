@@ -645,7 +645,12 @@ whose card types the client uses too.
   **Change this step** / **Ask Margo about this step**), Play has a pick
   at each decision, and **Show what happens behind the scenes** is off by
   default. The deck's end screen opens the large view with **See how
-  <plan> works**. See [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
+  <plan> works** (at the latest version). It is one page with the
+  sections: an earlier version picked draws that version's flow to read
+  only ("Version 1 of 3 · can't be changed", no box), What changed? sets
+  the drawing aside and says so, a step Margo assumed leads to **Open it
+  in What Margo assumed**, and its rings are the page's ink. See
+  [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.

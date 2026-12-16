@@ -447,7 +447,7 @@ describe("a step's panel", () => {
     openLarge();
     step('buzz').click();
     expect(panelText()).toContain("Margo's call: Your partner's phone buzzes quietly when you add something.");
-    expect(panelText()).toContain('It is under Assumed in the Blueprint: close this view to keep it or change it.');
+    expect(panelText()).toContain('It is under What Margo assumed in the Blueprint: close this view to keep it or change it.');
     expect(document.querySelectorAll('.plan-flow__panel .plan-flow__reason button')).toHaveLength(0);
   });
 
@@ -958,5 +958,77 @@ describe('across reads of the plan', () => {
 
   it('refuses a revision with no flow to draw', () => {
     expect(() => part.update(view({ ...base, flow: null }, []))).toThrow(new FlowPartError('the flow part was given revision 2, which has no flow to draw'));
+  });
+});
+
+describe('one page with the Blueprint (the merge with the Blueprint page)', () => {
+  const bakery = exampleDocument(PLAN_EXAMPLES[1]!);
+  const earlier = (doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[], latest: number, over: Partial<BlueprintView> = {}): BlueprintView =>
+    view(doc, questions, { blueprint: { planId: plan.id, revision: 1, createdAt: 't', format: 2, document: doc }, latest, ...over });
+
+  it('draws an earlier version to read only: it says which, keeps no box, and offers no Change my answer, no Answer it and nothing changed since', () => {
+    const changed = [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in'), answered('retry-card', { changedSinceBlueprint: true })];
+    part.update(earlier(redrawn(), changed, 3));
+    expect($('.plan-flow__behind-note').hidden).toBe(true);
+    expect($('.plan-flow__head-note').textContent).toContain("Version 1 of 3 · can't be changed");
+    expect($('.plan-flow__alt').textContent).toMatch(/^Version 1 of 3\. It can't be changed\. How Pantry Pal works/u);
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    expect([$('.plan-flow__heading').textContent, document.querySelector('.plan-flow__version')]).toEqual(['How Pantry Pal works · version 1 of 3', null]);
+    expect([node('save').classList.contains('is-changed'), $('.plan-flow__key').textContent?.includes('you changed your answer since')]).toEqual([false, false]);
+    step('save').click();
+    expect(panelText()).toContain("You're reading version 1 of 3. It can't be changed.");
+    expect(panelText()).not.toContain('You changed your answer since');
+    expect([...document.querySelectorAll('.plan-flow__panel button')].map((button) => button.textContent)).not.toContain('Change my answer');
+    expect(document.querySelector('.plan-flow__talk-box')).toBeNull();
+    step('add').click();
+    expect(panelText()).toContain('It still waits in your deck: answer it there, or from the latest version.');
+    expect([...document.querySelectorAll('.plan-flow__panel button')].map((button) => button.textContent)).not.toContain('Answer it');
+    expect(document.querySelector('.plan-flow__talk-box')).toBeNull();
+    // Back on the latest: the box, and what changed since.
+    part.update(view(redrawn(), changed));
+    expect($('.plan-flow__behind-note').hidden).toBe(false);
+    expect([$('.plan-flow__heading').textContent, $('.plan-flow__head-note').textContent?.includes('Version'), document.querySelectorAll('.plan-flow__talk-box').length]).toEqual(['How Pantry Pal works', false, 1]);
+    expect(node('save').classList.contains('is-changed')).toBe(true);
+  });
+
+  it('keeps what the owner typed on the latest while an earlier version without that step is read, and puts it back in the box after', () => {
+    openLarge();
+    step('tick').click();
+    type($<HTMLTextAreaElement>('.plan-flow__talk-box'), 'Half typed');
+    key($('.plan-flow-layer'), 'Escape');
+    expect(largeOpen()).toBe(false);
+    part.update(earlier(bakery, [], 2));
+    expect([$('.plan-flow__notes').hidden, $('.plan-flow__notes').textContent]).toEqual([true, '']);
+    part.update(view(base, WAITING()));
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    step('tick').click();
+    expect([$<HTMLTextAreaElement>('.plan-flow__talk-box').value, $('.plan-flow__notes').hidden]).toEqual(['Half typed', true]);
+  });
+
+  it('leads a step Margo assumed to What Margo assumed: the large view makes way and the Blueprint opens it there, or the focus goes to See it large', () => {
+    const showAssumption = vi.fn((key: string) => {
+      outside.focus();
+      return key === 'quiet-buzz';
+    });
+    part.update(view(base, WAITING(), { showAssumption }));
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    step('buzz').click();
+    expect(panelText()).toContain('Margo assumed this without asking you. Keep it or change it under What Margo assumed in the Blueprint.');
+    const open = buttonIn('.plan-flow__panel', 'Open it in What Margo assumed');
+    expect(open.getAttribute('aria-label')).toBe("Open it in What Margo assumed: Your partner's phone buzzes quietly when you add something.");
+    open.click();
+    expect([largeOpen(), showAssumption.mock.calls, document.activeElement]).toEqual([false, [['quiet-buzz']], outside]);
+    // Not there to open (the sections could not): the focus is not lost.
+    const gone = (key: string): boolean => key === 'never';
+    part.update(view(base, WAITING(), { showAssumption: gone }));
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    step('see').click();
+    buttonIn('.plan-flow__panel', 'Open it in What Margo assumed').click();
+    expect([largeOpen(), document.activeElement]).toEqual([false, $('.plan-flow__large')]);
+    // On an earlier version it leads there to read.
+    part.update(earlier(base, WAITING(), 2, { showAssumption }));
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    step('buzz').click();
+    expect(panelText()).toContain('Margo assumed this without asking you. It is under What Margo assumed in the Blueprint.Open it in What Margo assumed');
   });
 });

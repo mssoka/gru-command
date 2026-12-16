@@ -14,7 +14,8 @@
  * - **Tap a step** (one Tab stop for them all, the arrows between) to open its panel: what
  *   happens, and what decided it. An answer shows "Your answer to …" with
  *   **Change my answer**, which opens the deck at that card; an assumption
- *   says Margo assumed it and where it is in the Blueprint. A dashed step
+ *   says Margo assumed it, with **Open it in What Margo assumed**, which
+ *   puts the large view away and opens its panel there. A dashed step
  *   reads "Margo isn't sure" with **Answer it** (the deck again), and is
  *   drawn solid, "You chose: …", as soon as its card is answered. Changing
  *   an answer starts no turn. **Change this step** and **Ask Margo about
@@ -27,6 +28,10 @@
  *   on marks the switch while those steps are hidden.
  * - **Play** walks the usual way; at a decision it waits for the owner to
  *   pick the way on.
+ * - **An earlier version.** While the Blueprint shows one, the diagram
+ *   draws that version's flow (`view.latest` set), to read only: it says
+ *   which version it is, and nothing on it changes the plan. What the owner
+ *   typed on the latest is kept for it.
  * - **Motion.** A redraw glides from the old layout to the new one: steps
  *   move by transform and grow or shrink in place, and the roads follow
  *   them; nothing fades. Play's marker moves by transform. With reduced
@@ -157,6 +162,8 @@ export interface StepFacts {
   readonly changed: boolean;
   /** The plan takes no more changes. */
   readonly archived: boolean;
+  /** An earlier version, shown to read only: which, and the latest's number. */
+  readonly version: { readonly shown: number; readonly latest: number } | null;
   readonly requirements: readonly { readonly id: string; readonly text: string; readonly dropped: boolean }[];
 }
 
@@ -170,9 +177,15 @@ function pickOf(question: PlanViewQuestionJson): string | null {
   return card.options.find((option) => option.id === card.recommendedOption)?.label ?? card.keep;
 }
 
-/** What the panel of `step` says, from the plan's view. */
-export function stepFacts(view: Pick<BlueprintView, 'plan' | 'questions'> & { readonly document: BlueprintDocument }, step: FlowStep): StepFacts {
+/** What the panel of `step` says, from the plan's view. On an earlier
+ * version (`version`) no answer reads as changed since: GC says that of the
+ * latest. */
+export function stepFacts(
+  view: Pick<BlueprintView, 'plan' | 'questions'> & { readonly document: BlueprintDocument; readonly version?: StepFacts['version'] },
+  step: FlowStep,
+): StepFacts {
   const doc = view.document;
+  const version = view.version ?? null;
   const card = (key: string): PlanViewQuestionJson | undefined => view.questions.find((question) => question.key === key);
   const unsure = step.unsure === null ? undefined : card(step.unsure);
   const answered = unsure !== undefined && unsure.status === 'answered' && unsure.answer !== null;
@@ -187,7 +200,7 @@ export function stepFacts(view: Pick<BlueprintView, 'plan' | 'questions'> & { re
       if (found.status === 'answered' && found.answer !== null) {
         decided.push({
           kind: 'answer', key, question: found.card.question, answer: describeAnswer(found.card, found.answer),
-          by: found.answeredBy ?? 'owner', changed: found.changedSinceBlueprint,
+          by: found.answeredBy ?? 'owner', changed: version === null && found.changedSinceBlueprint,
         });
       } else if (found.status === 'open') decided.push({ kind: 'waiting', key, question: found.card.question });
       continue;
@@ -209,6 +222,7 @@ export function stepFacts(view: Pick<BlueprintView, 'plan' | 'questions'> & { re
     decided,
     changed: decided.some((reason) => reason.kind === 'answer' && reason.changed),
     archived: view.plan.status === 'archived',
+    version,
     requirements: step.requirements.flatMap((id) => {
       const requirement = doc.requirements.find((candidate) => candidate.id === id);
       return requirement === undefined ? [] : [{ id, text: requirement.text, dropped: requirement.dropped }];
@@ -228,6 +242,11 @@ export function changesBehind(doc: BlueprintDocument, questions: readonly PlanVi
 }
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/** "Version 1 of 3. It can't be changed.", as the Blueprint says it. */
+function versionWords(version: NonNullable<StepFacts['version']>, capital = true): string {
+  return `${capital ? 'V' : 'v'}ersion ${version.shown} of ${version.latest}. It can't be changed.`;
+}
 
 const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six'] as const;
 const countWord = (count: number): string => NUMBER_WORDS[count] ?? String(count);
@@ -542,6 +561,9 @@ class FlowDiagram implements BlueprintPartHandle {
 
   private current: BlueprintView | null = null;
   private doc: BlueprintDocument | null = null;
+  /** The latest version's document last drawn: words typed on a step are
+   * kept against it, not against an earlier version read meanwhile. */
+  private latestDoc: BlueprintDocument | null = null;
   private signature = '';
   private layout: FlowLayout | null = null;
   private frame: Frame | null = null;
@@ -554,6 +576,9 @@ class FlowDiagram implements BlueprintPartHandle {
   private stepAfter: string | null = null;
   /** The step button that takes the Tab stop. */
   private roving: string | null = null;
+  /** A step is being pressed: its focus does not move the road, or the
+   * press would end on another element and be no tap. */
+  private pressing = false;
   private notes: Note[] = [];
   private large = false;
   private layer: HTMLElement | null = null;
@@ -615,6 +640,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.stepsGroup.setAttribute('role', 'group');
     this.stepsGroup.setAttribute('aria-describedby', this.alt.id);
     this.stepsGroup.addEventListener('keydown', (event) => this.onStepKey(event));
+    for (const type of ['pointerup', 'pointercancel'] as const) this.root.addEventListener(type, () => { this.pressing = false; }, true);
     this.canvas.append(this.svg, this.stepsGroup);
     this.view.append(this.alt, this.canvas);
     // More of the road is a swipe away, or a press of ‹ or ›: they move it
@@ -691,10 +717,13 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     this.current = view;
     const doc = view.blueprint.document;
-    const before = this.doc;
     this.doc = doc;
     const flow = doc.flow!;
-    this.keepWordsOfStepsTakenOut(before, doc);
+    // An earlier version takes nothing out: it is only read.
+    if (view.latest === undefined) {
+      this.keepWordsOfStepsTakenOut(this.latestDoc, doc);
+      this.latestDoc = doc;
+    }
     const hasBehind = flow.steps.some((step) => step.behind);
     if (!hasBehind) this.behind = false;
     this.switchWrap.hidden = !hasBehind;
@@ -827,7 +856,20 @@ class FlowDiagram implements BlueprintPartHandle {
     this.largeButton.hidden = large;
     this.panel.hidden = !(large && this.selected !== null);
     if (this.panel.hidden) delete this.panel.dataset['open'];
-    this.heading.textContent = large && this.current !== null ? `How ${this.current.plan.name} works` : 'How it works';
+    this.heading.textContent = this.headingText();
+  }
+
+  /** An earlier version shown, to read only: which, and the latest's number. */
+  private version(): StepFacts['version'] {
+    const view = this.current;
+    return view?.latest === undefined ? null : { shown: view.blueprint.revision, latest: view.latest };
+  }
+
+  private headingText(): string {
+    const view = this.current;
+    if (!this.large || view === null) return 'How it works';
+    const version = this.version();
+    return `How ${view.plan.name} works${version === null ? '' : ` · version ${version.shown} of ${version.latest}`}`;
   }
 
   // ── Words on steps Margo took out ──
@@ -923,11 +965,13 @@ class FlowDiagram implements BlueprintPartHandle {
     button.dataset['step'] = step.id;
     button.setAttribute('aria-controls', this.panel.id);
     button.addEventListener('click', (event) => this.select(step.id, event.detail === 0 ? 'key' : 'pointer'));
+    button.addEventListener('pointerdown', () => { this.pressing = true; });
     button.addEventListener('focus', () => {
       g.classList.add('is-focus');
       this.roving = step.id;
       this.paintRoving();
-      this.ensureVisible(step.id);
+      // From the keyboard it comes into view now; pressed, once its panel opens.
+      if (!this.pressing) this.ensureVisible(step.id);
     });
     button.addEventListener('blur', () => g.classList.remove('is-focus'));
     this.nodes.set(step.id, { g, inner, button, paint: '' });
@@ -1152,7 +1196,7 @@ class FlowDiagram implements BlueprintPartHandle {
       // The answer alone: the green chip says the owner chose it.
       sub: chosen ? describeAnswer(card.card, card.answer!) : step.sub,
       laneKind,
-      changed: step.decidedBy.some((key) => view.questions.some((question) => question.key === key && question.changedSinceBlueprint)),
+      changed: view.latest === undefined && step.decidedBy.some((key) => view.questions.some((question) => question.key === key && question.changedSinceBlueprint)),
     };
   }
 
@@ -1194,8 +1238,9 @@ class FlowDiagram implements BlueprintPartHandle {
     this.paintHead(flow, waiting);
     this.paintBehindNote(doc, view.questions);
     this.paintKey(waiting > 0, anyChanged, flow.steps.some((step) => step.behind));
-    this.alt.textContent = flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind, this.large);
-    this.heading.textContent = this.large ? `How ${view.plan.name} works` : 'How it works';
+    const version = this.version();
+    this.alt.textContent = `${version === null ? '' : `${versionWords(version)} `}${flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind, this.large)}`;
+    this.heading.textContent = this.headingText();
     this.paintPlay();
     if (this.selected !== null) this.fillPanel(this.selected, false);
   }
@@ -1231,15 +1276,19 @@ class FlowDiagram implements BlueprintPartHandle {
   }
 
   private paintHead(flow: NonNullable<BlueprintDocument['flow']>, waiting: number): void {
+    // In the column a chip says which version it is; the large view's heading does.
+    const version = this.version();
+    const shown = version === null || this.large ? [] : [el('span', 'pp-chip plan-flow__version', `Version ${version.shown} of ${version.latest} · can't be changed`)];
     const chips = flow.lanes.map((lane) => el('span', lane.app ? 'pp-chip pp-chip--rev' : 'pp-chip', lane.name));
     const open = waiting > 0
       ? el('span', 'pp-chip pp-chip--alert', `${plural(waiting, 'open question', 'open questions')}`)
       : el('span', 'pp-chip pp-chip--done', 'no open questions');
-    this.headNote.replaceChildren(...chips, open);
+    this.headNote.replaceChildren(...shown, ...chips, open);
   }
 
   private paintBehindNote(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[]): void {
-    const count = changesBehind(doc, questions);
+    // An earlier version says nothing of answers changed since: GC says that of the latest.
+    const count = this.version() === null ? changesBehind(doc, questions) : 0;
     const show = count > 0 && !this.behind;
     this.behindNote.hidden = !show;
     this.behindNote.textContent = show ? `You changed ${plural(count, 'answer', 'answers')} behind the scenes` : '';
@@ -1351,7 +1400,8 @@ class FlowDiagram implements BlueprintPartHandle {
       this.close(false);
       return;
     }
-    const facts = stepFacts({ plan: view.plan, questions: view.questions, document: doc }, step);
+    const facts = stepFacts({ plan: view.plan, questions: view.questions, document: doc, version: this.version() }, step);
+    const readOnly = facts.archived || facts.version !== null;
     const graph = this.layout!.graph;
     const before = (graph.preds.get(id) ?? []).find((pred) => !graph.back.has(edgeKey(pred, id))) ?? null;
     const ways = graph.out.get(id) ?? [];
@@ -1378,24 +1428,18 @@ class FlowDiagram implements BlueprintPartHandle {
         : `You changed your answer since ${PLANNER_NAME} drew this; she redraws it when you next write to her.`));
     }
     if (facts.behind) kids.push(el('p', 'plan-flow__p-note', 'Behind the scenes: you only see this step when you ask to.'));
-    if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts.archived));
+    if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts));
     if (facts.chosen !== null) {
       kids.push(el('span', 'lbl', 'Decided by'));
-      kids.push(this.answerRow(facts.chosen.key, facts.chosen.question, facts.chosen.answer, 'owner', facts.archived));
-      if (!facts.archived) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan when you next write.`));
+      kids.push(this.answerRow(facts.chosen.key, facts.chosen.question, facts.chosen.answer, 'owner', readOnly));
+      if (!readOnly) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan when you next write.`));
     }
     if (facts.decided.length > 0) {
       if (facts.chosen === null) kids.push(el('span', 'lbl', 'Decided by'));
       for (const reason of facts.decided) {
-        if (reason.kind === 'answer') kids.push(this.answerRow(reason.key, reason.question, reason.answer, reason.by, facts.archived));
-        else if (reason.kind === 'waiting') kids.push(this.waitingCard({ key: reason.key, question: reason.question, pick: null }, facts.archived));
-        else {
-          const row = el('div', 'plan-flow__reason');
-          const chip = el('span', 'pp-chip pp-chip--work plan-flow__reason-chip');
-          chip.append(`${PLANNER_NAME}'s call: `, el('b', '', reason.says));
-          row.append(chip, el('span', 'plan-flow__reason-why', `${PLANNER_NAME} assumed this without asking you. It is under Assumed in the Blueprint: close this view to keep it or change it.`));
-          kids.push(row);
-        }
+        if (reason.kind === 'answer') kids.push(this.answerRow(reason.key, reason.question, reason.answer, reason.by, readOnly));
+        else if (reason.kind === 'waiting') kids.push(this.waitingCard({ key: reason.key, question: reason.question, pick: null }, facts));
+        else kids.push(this.assumptionRow(reason, readOnly));
       }
     }
     if (facts.requirements.length > 0) {
@@ -1409,6 +1453,7 @@ class FlowDiagram implements BlueprintPartHandle {
       kids.push(list);
     }
     if (facts.archived) kids.push(el('p', 'plan-flow__p-hint', 'This plan is archived: it takes no more changes.'));
+    else if (facts.version !== null) kids.push(el('p', 'plan-flow__p-hint', `You're reading ${versionWords(facts.version, false)}`));
     // Only the facts are drawn again: the box below them, and the focus and
     // words in it, stay where they are through a read.
     const focused = document.activeElement;
@@ -1428,6 +1473,11 @@ class FlowDiagram implements BlueprintPartHandle {
           if (boxHadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
         }
       }
+    } else if (facts.version !== null) {
+      // An earlier version is read only: no box. What was typed on the
+      // latest stays in `drafts` for it.
+      this.talk?.wrap.remove();
+      this.talk = null;
     } else if (this.talk === null || this.talk.stepId !== id) {
       this.talk?.wrap.remove();
       this.talk = this.talkBox(facts);
@@ -1456,7 +1506,38 @@ class FlowDiagram implements BlueprintPartHandle {
     return row;
   }
 
-  private waitingCard(waiting: NonNullable<StepFacts['waiting']>, archived: boolean): HTMLElement {
+  /** Margo's call: what she assumed, and the way to it under What Margo
+   * assumed, where it is kept or changed. */
+  private assumptionRow(reason: Extract<StepReason, { kind: 'assumption' }>, readOnly: boolean): HTMLElement {
+    const row = el('div', 'plan-flow__reason');
+    const chip = el('span', 'pp-chip pp-chip--work plan-flow__reason-chip');
+    chip.append(`${PLANNER_NAME}'s call: `, el('b', '', reason.says));
+    const leads = this.current?.showAssumption !== undefined;
+    row.append(chip, el('span', 'plan-flow__reason-why', `${PLANNER_NAME} assumed this without asking you. ${readOnly
+      ? 'It is under What Margo assumed in the Blueprint.'
+      : leads ? 'Keep it or change it under What Margo assumed in the Blueprint.'
+      : 'It is under What Margo assumed in the Blueprint: close this view to keep it or change it.'}`));
+    if (leads) {
+      const open = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-flow__to-assumed', 'Open it in What Margo assumed');
+      open.type = 'button';
+      open.setAttribute('aria-label', `Open it in What Margo assumed: ${reason.says}`);
+      open.addEventListener('click', () => this.toAssumption(reason.key));
+      row.append(open);
+    }
+    return row;
+  }
+
+  /** What Margo assumed, in the Blueprint: the large view makes way, and the
+   * assumption's panel opens there with the focus. */
+  private toAssumption(key: string): void {
+    const show = this.current?.showAssumption;
+    if (show === undefined) return;
+    this.closeLarge(false);
+    if (!show(key)) this.largeButton.focus({ preventScroll: true });
+  }
+
+  private waitingCard(waiting: NonNullable<StepFacts['waiting']>, facts: StepFacts): HTMLElement {
+    const archived = facts.archived;
     const card = el('div', 'plan-flow__q-card');
     card.append(el('p', 'plan-flow__q-lead', `${PLANNER_NAME} isn't sure. This step waits on your answer to:`), el('b', 'plan-flow__q', waiting.question));
     if (waiting.pick !== null && waiting.pick !== '') {
@@ -1465,6 +1546,7 @@ class FlowDiagram implements BlueprintPartHandle {
       card.append(says);
     }
     if (archived) card.append(el('p', 'plan-flow__p-hint', 'This plan is archived, so the question stays open.'));
+    else if (facts.version !== null) card.append(el('p', 'plan-flow__p-hint', 'It still waits in your deck: answer it there, or from the latest version.'));
     else {
       const answer = el('button', 'plan-flow__btn', 'Answer it');
       answer.type = 'button';

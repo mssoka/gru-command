@@ -10,6 +10,9 @@ import { expect, test, type Page } from '@playwright/test';
  * "You changed your answer since" shows until Margo redraws; a branch's
  * words on the road take a tap; Play walks to a decision and goes the way
  * picked; on a phone the large view fills the screen and swipes sideways.
+ * One page with the Blueprint: an earlier version draws its own flow to
+ * read only, What changed? sets the drawing aside and says so, and a
+ * step's panel leads to What Margo assumed.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -201,7 +204,7 @@ test('Change my answer opens the deck at the card, and "You changed your answer 
   await layer.getByRole('button', { name: 'Close' }).click();
   await page.locator('#plan-input').fill('Sounds right.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 2');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await openLarge(page);
   await expect(panel(page)).toContainText('✓ You chose: Sign in with a link sent by email · kept');
@@ -288,6 +291,13 @@ test('on a phone the large view fills the screen, the road swipes sideways, and 
   const view = page.locator('.plan-flow-layer .plan-flow__view');
   expect(await view.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
   await expect(page.locator('.plan-flow__more--right')).toBeVisible();
+  // A tap on a step near the edge opens it: its focus does not move the road from under the finger.
+  await step(page, 'buzz').click();
+  await expect(panel(page)).toBeInViewport();
+  await expect(page.locator('.plan-flow__p-title')).toHaveText('Their phone buzzes');
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeHidden();
+  await view.evaluate((element) => { element.scrollLeft = 0; });
   // The hint sits under the road: no step's words under it.
   const hint = (await page.locator('.plan-flow__more--right').boundingBox())!;
   const canvas = (await page.locator('.plan-flow-layer .plan-flow__canvas').boundingBox())!;
@@ -369,4 +379,57 @@ test('at 1440 behind the scenes on, the whole drawing shows: no lane loses its r
     const box = (await lane.boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(viewBox.x + viewBox.width);
   }
+});
+
+test('one page with the Blueprint: an earlier version draws its own flow to read only, What changed? sets the drawing aside, and a step leads to What Margo assumed', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Version 1, while it is the latest, names its first lane otherwise, so the two flows differ.
+  await page.route(/\/api\/plans\/plan-[0-9a-f]{12}$/u, async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    const flow = view.blueprint?.revision === 1 ? view.blueprint.document?.flow : null;
+    if (flow) flow.lanes[0].name = 'You, at first';
+    await route.fulfill({ response, json: view });
+  });
+  await planWithFlow(page);
+  const flow = page.locator('#plan-flow');
+  await expect(flow.locator('.plan-flow__head-note')).toContainText('You, at first');
+  await page.locator('#plan-input').fill('Two of us share it.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(flow.locator('.plan-flow__head-note')).not.toContainText('You, at first');
+
+  // Version 1: its own flow, to read only.
+  await page.locator('#plan-bp-revision').selectOption('1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1 of 2');
+  await expect(flow.locator('.plan-flow__version')).toHaveText("Version 1 of 2 · can't be changed");
+  await expect(flow.locator('.plan-flow__head-note')).toContainText('You, at first');
+  await openLarge(page);
+  await expect(large(page).locator('.plan-flow__heading')).toHaveText('How Pantry Pal works · version 1 of 2');
+  await step(page, 'tick').click();
+  await expect(panel(page)).toContainText("You're reading version 1 of 2. It can't be changed.");
+  await expect(panel(page).locator('.plan-flow__talk-box')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(large(page)).toHaveCount(0);
+  await page.locator('.plan-bp__back').click();
+  await expect(flow.locator('.plan-flow__version')).toHaveCount(0);
+  await expect(flow.locator('.plan-flow__head-note')).not.toContainText('You, at first');
+
+  // What changed?: the drawing steps aside, and the comparison says so.
+  await page.locator('.plan-bp__comparebtn').click();
+  await expect(flow).toBeHidden();
+  await expect(page.locator('.plan-bp__aside')).toHaveText('The drawing of How it works is set aside while you compare: it is compared here as words. Done brings it back.');
+  await page.locator('.plan-bp__cdone').click();
+  await expect(flow).toBeVisible();
+
+  // A step Margo assumed leads to her assumption in the Blueprint, the focus in its panel.
+  await openLarge(page);
+  await step(page, 'buzz').click();
+  await panel(page).getByRole('button', { name: /^Open it in What Margo assumed/u }).click();
+  await expect(large(page)).toHaveCount(0);
+  await expect(page.locator('#plan-bp-panel')).toBeVisible();
+  await expect(page.locator('#plan-bp-panel .plan-bp__says')).toBeFocused();
+  await expect(page.locator('#plan-bp-panel .plan-bp__says')).toHaveText("Your partner's phone buzzes quietly when you add something.");
 });

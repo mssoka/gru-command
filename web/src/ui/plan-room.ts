@@ -48,8 +48,8 @@ export type PlanRoomClient = Pick<
 export const BLUEPRINT_PARTS: PlanBlueprintParts = {
   // The Blueprint page (#693 phase 2, step 2).
   sections: blueprintSections,
-
-  // flow: the flow diagram (#693 phase 2, step 3).
+  // How it works, the flow diagram (#693 phase 2, step 3): one page with the
+  // sections, showing the version they show.
   flow: flowPart,
 };
 

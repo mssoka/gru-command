@@ -4,7 +4,9 @@
    yellow never reads as mustard on the dark theme (owner ruling: no muddy
    brown), and under reduced motion nothing moves at all. Green, coral and
    yellow keep their meanings: walked or decided, waiting on the owner, and
-   where Play is.
+   where Play is. Focus rings are the Blueprint page's: ink on every button,
+   step and line the focus is moved to (a yellow ring would vanish on a
+   step Play lights), and the text box its one yellow ring.
 
    Two places, one diagram: in the Blueprint's column the whole road as a
    picture with "⤢ See it large"; the large view (.plan-flow-layer) holds
@@ -31,7 +33,7 @@
 .plan-flow > [hidden] { display: none; }
 .plan-doc__flow { scroll-margin-top: calc(var(--chrome-h, 72px) + 12px); }
 .plan-doc__flow:focus { outline: none; }
-.plan-doc__flow:focus-visible { outline: 3px solid var(--work); outline-offset: 4px; border-radius: var(--radius-md); }
+.plan-doc__flow:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; border-radius: var(--radius-md); }
 
 /* ── The large view: over the whole window, a dialog. Solid, not a
    see-through scrim: the page's yellows seen through a dark veil read as
@@ -105,7 +107,7 @@ body.plan-flow-open { overflow: hidden; }
   background: var(--soft);
 }
 .plan-flow__note:focus { outline: none; }
-.plan-flow__note:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__note:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-flow__note-lead { margin: 0; font-weight: 700; font-size: 13px; }
 .plan-flow__note-words { margin: 0; padding: 6px 10px; border-radius: 10px; background: var(--card); font-size: 13.5px; white-space: pre-wrap; user-select: text; }
 
@@ -146,7 +148,7 @@ body.plan-flow-open { overflow: hidden; }
 }
 .plan-flow__btn:hover { transform: translate(-1px, -1px); }
 .plan-flow__btn:active { transform: translate(2px, 2px); box-shadow: var(--shadow-btn-pressed); }
-.plan-flow__btn:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+.plan-flow__btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 /* Disabled keeps a solid fill: a faded yellow reads as khaki on dark. */
 .plan-flow__btn:disabled { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
 .plan-flow__btn--2 { background: var(--card); color: var(--ink); }
@@ -189,7 +191,7 @@ body.plan-flow-open { overflow: hidden; }
 }
 .plan-flow__switch-input:checked + .plan-flow__switch-ui { background: var(--work); }
 .plan-flow__switch-input:checked + .plan-flow__switch-ui::after { transform: translateX(19px); background: var(--on-state); }
-.plan-flow__switch-input:focus-visible + .plan-flow__switch-ui { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__switch-input:focus-visible + .plan-flow__switch-ui { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-flow__behind-note { font-size: 10.5px; padding: 2px 9px; }
 
 /* ── The diagram ── */
@@ -214,7 +216,7 @@ body.plan-flow-open { overflow: hidden; }
   line-height: 1;
   cursor: pointer;
 }
-.plan-flow__more:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__more:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-flow__more:disabled { background: var(--soft); color: var(--muted); cursor: default; }
 .plan-flow__more[hidden] { display: none; }
 .plan-flow__more--left { left: 10px; }
@@ -305,7 +307,7 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__chip--chosen { fill: var(--done); }
 .plan-flow__chip--app + .plan-flow__ic,
 .plan-flow__chip--chosen + .plan-flow__ic { stroke: var(--on-state); }
-.plan-flow__ring { fill: none; stroke: var(--work); stroke-width: 4; visibility: hidden; }
+.plan-flow__ring { fill: none; stroke: var(--ink); stroke-width: 4; visibility: hidden; }
 .plan-flow__node.is-focus .plan-flow__ring,
 .plan-flow__node.is-sel .plan-flow__ring { visibility: visible; }
 .plan-flow__node.is-behind .plan-flow__body { fill: var(--soft); stroke-dasharray: 6 5; }
@@ -397,7 +399,7 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__p-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-flow__p-title { margin: 0; font-size: 19px; line-height: 1.2; font-weight: 800; }
 .plan-flow__p-title:focus { outline: none; }
-.plan-flow__p-title:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; border-radius: 6px; }
+.plan-flow__p-title:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 6px; }
 .plan-flow__p-sub { margin: 0; color: var(--muted); font-weight: 700; font-size: 13px; }
 .plan-flow__p-what { margin: 0; font-size: 14px; }
 .plan-flow__p-note { margin: 0; border: 2.5px dashed var(--line); border-radius: 12px; padding: 8px 10px; background: var(--soft); font-size: 13px; font-weight: 700; }

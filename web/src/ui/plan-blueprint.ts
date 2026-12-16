@@ -4,7 +4,10 @@
  *
  * - **How it works** (`#plan-flow`): the flow diagram, the Blueprint's first
  *   section. Drawn by a `flow` part when the shown revision is a document
- *   with a flow; empty and hidden otherwise, and until a part is given.
+ *   with a flow; empty and hidden otherwise, and until a part is given. It
+ *   shows the version the sections show (`BLUEPRINT_READING_EVENT`): an
+ *   earlier one read only, and none while What changed? is up, which
+ *   compares it as words.
  * - **The sections** (`#plan-sections`): what it is, who it is for, the
  *   requirements, the decisions, the assumptions and the parked ideas.
  *   Drawn by a `sections` part when one is given; until then, the revision
@@ -93,6 +96,17 @@ export interface BlueprintView {
   readonly questions: readonly PlanViewQuestionJson[];
   readonly marks: readonly PlanMarkJson[];
   readonly actions: BlueprintActions;
+  /** Set when `blueprint` is an earlier version than the latest, shown to
+   * read only: the latest version's number. How it works gets it while the
+   * sections show that version; nothing on it can be changed. */
+  readonly latest?: number;
+  /** Set by the host when the sections can open an assumption: it shows
+   * the assumption under What Margo assumed, its panel open and the focus
+   * in it, and says whether it could. The diagram's step panel leads there. */
+  readonly showAssumption?: (key: string) => boolean;
+  /** Set by the host for the sections when a part draws How it works over
+   * them: What changed? says its drawing steps aside while it is up. */
+  readonly flowDrawn?: boolean;
 }
 
 /** A part drawn into its mount: it keeps its own elements (and so the
@@ -105,6 +119,13 @@ export interface BlueprintPartHandle {
    * focus in it (the deck's "See how … works"). A part with no full view
    * leaves this out. */
   show?(): void;
+  /** The sections: back to the latest version from an earlier one or What
+   * changed?, as Back to the latest does, leaving the focus where it is. */
+  showLatest?(): void;
+  /** The sections: open this assumption's panel at its row under What Margo
+   * assumed, with the focus in it; false when the version shown has no such
+   * assumption, or What changed? is up. */
+  showAssumption?(key: string): boolean;
   /** The plan is left (another plan, or the page): let go of anything held
    * outside the mount. The host empties the mount after. */
   dispose(): void;
@@ -131,10 +152,25 @@ export interface PlanBlueprintHost {
   /** Whether `render` draws this revision's flow diagram: it has a flow,
    * and a part draws one. */
   drawsFlow(blueprint: PlanBlueprintJson | null): boolean;
-  /** Put the flow diagram in full view (its large view). False when no
-   * diagram is drawn, or its part has no full view. */
+  /** Put the flow diagram in full view (its large view), at the latest
+   * version: an earlier one or What changed? goes back to the latest
+   * first. False when no diagram is drawn, or its part has no full view. */
   showFlow(): boolean;
 }
+
+/** What the sections show, as they tell the host (`BLUEPRINT_READING_EVENT`),
+ * so that How it works shows the same: the latest version, an earlier one
+ * (`blueprint` null until it is read), or What changed?. */
+export type BlueprintReading =
+  | { readonly kind: 'latest' }
+  | { readonly kind: 'earlier'; readonly revision: number; readonly blueprint: PlanBlueprintJson | null }
+  | { readonly kind: 'compare' };
+
+/** Fired (bubbling) from the sections mount when what it shows changes:
+ * `detail` is a `BlueprintReading`. */
+export const BLUEPRINT_READING_EVENT = 'plan-blueprint-reading';
+
+const LATEST: BlueprintReading = { kind: 'latest' };
 
 export const BLUEPRINT_EMPTY_TEXT = `No Blueprint yet. ${PLANNER_NAME} writes it from your conversation: why and who, what done looks like, the requirements, and how it is built.`;
 
@@ -163,6 +199,11 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   let shownPlan: string | null = null;
   let flowPart: BlueprintPartHandle | null = null;
   let sectionsPart: BlueprintPartHandle | null = null;
+  // What the sections show, and the last read of the plan: How it works
+  // draws the same version, read only when it is an earlier one, and steps
+  // aside for What changed?, which compares it as words.
+  let reading: BlueprintReading = LATEST;
+  let last: BlueprintView | null = null;
 
   const dropFlow = (): void => {
     flowPart?.dispose();
@@ -174,16 +215,40 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsPart?.dispose();
     sectionsPart = null;
     sectionsMount.replaceChildren();
+    reading = LATEST;
   };
   const showEmpty = (): void => {
     dropFlow();
     dropSections();
     shownPlan = null;
+    last = null;
     sectionsMount.replaceChildren(el('p', 'plan-doc__empty', BLUEPRINT_EMPTY_TEXT));
   };
   showEmpty();
   const drawsFlow = (blueprint: PlanBlueprintJson | null): boolean =>
     parts.flow !== undefined && blueprint?.format === 2 && blueprint.document.flow !== null;
+  const showAssumption = (key: string): boolean => sectionsPart?.showAssumption?.(key) ?? false;
+  const drawFlow = (): void => {
+    const view = last;
+    if (view === null) return;
+    const shown = reading.kind === 'latest' ? view.blueprint : reading.kind === 'earlier' ? reading.blueprint : null;
+    if (!drawsFlow(shown)) {
+      // The latest has no flow: the part goes. An earlier version being
+      // read or with no flow, or What changed?: it steps aside, and keeps
+      // what the owner typed in it for the latest.
+      if (reading.kind === 'latest') dropFlow();
+      else flowMount.hidden = true;
+      return;
+    }
+    flowMount.hidden = false;
+    flowPart ??= parts.flow!(flowMount);
+    const hook = sectionsPart?.showAssumption === undefined ? {} : { showAssumption };
+    flowPart.update(shown === view.blueprint ? { ...view, ...hook } : { ...view, ...hook, blueprint: shown!, latest: view.blueprint.revision });
+  };
+  sectionsMount.addEventListener(BLUEPRINT_READING_EVENT, (event) => {
+    reading = (event as CustomEvent<BlueprintReading>).detail;
+    drawFlow();
+  });
 
   return {
     flowMount,
@@ -191,7 +256,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     showEmpty,
     drawsFlow,
     showFlow(): boolean {
-      if (flowPart?.show === undefined) return false;
+      // The deck's way here: the plan as it stands now.
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      if (flowPart?.show === undefined || flowMount.hidden) return false;
       flowPart.show();
       return true;
     },
@@ -206,14 +273,13 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
         dropSections();
         shownPlan = input.plan.id;
       }
-      const view: BlueprintView = { ...input, blueprint };
-      if (!drawsFlow(blueprint)) dropFlow();
-      else {
-        flowMount.hidden = false;
-        flowPart ??= parts.flow!(flowMount);
-        flowPart.update(view);
-      }
+      const view: BlueprintView = { ...input, blueprint, ...(parts.flow === undefined ? {} : { flowDrawn: true }) };
+      last = view;
+      // Made first, so the diagram knows whether the sections open an
+      // assumption; drawn after it. A read that changes what the sections
+      // show tells it, and the diagram follows.
       sectionsPart ??= (parts.sections ?? markdownSections)(sectionsMount);
+      drawFlow();
       sectionsPart.update(view);
     },
   };
@@ -245,7 +311,7 @@ export class BlueprintRevisionError extends Error {
 }
 
 /** Where an assumption's panel was opened from: its words in the text, or
- * its line in Assumed. The panel opens there. */
+ * its line in What Margo assumed. The panel opens there. */
 type PanelFrom = 'text' | 'list';
 
 /** An assumption a new version took out while its panel was open, or while
@@ -467,6 +533,7 @@ class SectionsPart implements BlueprintPartHandle {
   private readonly said = new Map<string, string>();
   private ideaStatus = '';
   private told: number | null = null;
+  private toldReading = 'latest';
   private disposed = false;
   /** The mount outlives the part (the next plan's part draws into it), so
    * its listeners go with the part. */
@@ -499,6 +566,28 @@ class SectionsPart implements BlueprintPartHandle {
     this.listening.abort();
     this.mount.classList.remove('plan-bp');
     this.tell(null);
+  }
+
+  showLatest(): void {
+    if (this.disposed || (this.shown === null && this.comparing === null)) return;
+    this.shown = null;
+    this.endCompare();
+    this.barStatus = '';
+    this.tookOut = null;
+    this.close(false);
+    this.draw();
+  }
+
+  showAssumption(key: string): boolean {
+    if (this.disposed || this.comparing !== null || this.assumption(key) === null) return false;
+    const panel = this.panel;
+    if (panel?.key === key && panel.from === 'list') {
+      panel.root.querySelector<HTMLElement>('.plan-bp__says')?.focus({ preventScroll: true });
+      panel.root.scrollIntoView?.({ block: 'nearest' });
+    } else {
+      this.toggle(key, 'list');
+    }
+    return true;
   }
 
   // ── State ──
@@ -539,6 +628,18 @@ class SectionsPart implements BlueprintPartHandle {
     if (shown === this.told) return;
     this.told = shown;
     this.mount.dispatchEvent(new CustomEvent<number | null>(BLUEPRINT_SHOWN_EVENT, { bubbles: true, detail: shown }));
+  }
+
+  /** Tell the host what is on screen, when that changed, so How it works
+   * shows the same. */
+  private tellReading(): void {
+    const reading: BlueprintReading = this.comparing !== null ? { kind: 'compare' }
+      : this.shown === null ? LATEST
+      : { kind: 'earlier', revision: this.shown, blueprint: this.revisionOf(this.shown) };
+    const told = reading.kind === 'earlier' ? `earlier:${reading.revision}:${reading.blueprint !== null}` : reading.kind;
+    if (told === this.toldReading) return;
+    this.toldReading = told;
+    this.mount.dispatchEvent(new CustomEvent<BlueprintReading>(BLUEPRINT_READING_EVENT, { bubbles: true, detail: reading }));
   }
 
   /** Read a revision once; the drawing follows. */
@@ -937,6 +1038,7 @@ class SectionsPart implements BlueprintPartHandle {
     }
     this.refocus(keepFocus, focusKey, null);
     this.tell(this.shown);
+    this.tellReading();
   }
 
   /** Put the focus back after a draw: on the control in the panel it was
@@ -1211,6 +1313,11 @@ class SectionsPart implements BlueprintPartHandle {
     const summary = el('p', 'plan-bp__csum', comparisonSummary(comparison));
     summary.setAttribute('role', 'status');
     box.append(summary);
+    const drawn = (revision: PlanBlueprintJson): boolean => revision.format === 2 && revision.document.flow !== null;
+    if (view.flowDrawn === true && (drawn(older) || drawn(newer))) {
+      // The diagram shows one version: it is set aside, so it never stands over another's words.
+      box.append(el('p', 'plan-bp__hint plan-bp__aside', 'The drawing of How it works is set aside while you compare: it is compared here as words. Done brings it back.'));
+    }
     if (older.format === 1 || newer.format === 1) {
       box.append(el('p', 'plan-bp__hint', `Version ${older.format === 1 ? older.revision : newer.revision} was written before the Blueprint had numbered requirements, so the two are compared as text.`));
     }
