@@ -460,7 +460,7 @@ const PINS: Record<string, number> = {
   'wizard-register.test.ts': 2,
   'wizard.test.ts': 37,
   'worktree-handoff-layouts.test.ts': 57,
-  'worktree-manager.test.ts': 130,
+  'worktree-manager.test.ts': 134,
   'worktree-manifest.test.ts': 18,
   'worktree-port.test.ts': 4,
   'worktrees-server.test.ts': 15,
