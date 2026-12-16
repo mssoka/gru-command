@@ -70,6 +70,9 @@ export const NOTHING_RAN_AFTER_MS = 10 * 60 * 1000;
 export const MAIN_CHECKS_LIMIT_MS = 60 * 60 * 1000;
 /** How many of GC's merges in one repository a revert is looked for. */
 export const REVERT_WATCHED_MERGES = 200;
+/** The most of GC's newest merges whose late checks it keeps reading (review
+ * M2): one merge at a time and an hour each keep the real number small. */
+export const LATE_WATCHED_MERGES = 20;
 /** How many commits one revert scan reads before it fails loud. */
 export const REVERT_SCAN_MAX_COMMITS = 1000;
 

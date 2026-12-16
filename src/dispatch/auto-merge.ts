@@ -45,6 +45,8 @@ import {
   currentStop,
   followStopCards,
   latestSetting,
+  LATE_WATCHED_MERGES,
+  MAIN_CHECKS_LIMIT_MS,
   mainChecksOutcome,
   recordedAutoMerges,
   recordedMainChecks,
@@ -988,23 +990,31 @@ export class AutoMerger implements AutoMergeStep {
     pass.revertsScanned?.add(key);
   }
 
-  /** GC's newest merge in the repository since it was set as it is now. */
-  private lastMergeSinceSetting(repo: RepoRef, repoName: string): RecordedAutoMerge | null {
+  /** Settle the checks on GC's merges since the setting: the newest until it
+   * has an outcome, and (review M2) every one that counted as "nothing ran"
+   * until its hour is over, so checks that report late still stop GC on a
+   * failure. */
+  private async settleLastMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string): Promise<void> {
     const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
-    const latest = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, 1)[0];
-    return latest === undefined || latest.seq <= since ? null : latest;
+    const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, LATE_WATCHED_MERGES).filter((merge) => merge.seq > since);
+    for (const [index, merge] of merges.entries()) {
+      const recorded = recordedMainChecks(this.ledger, merge);
+      const late = recorded === 'nothing_ran' && this.now() - merge.at < MAIN_CHECKS_LIMIT_MS;
+      if (late || (index === 0 && recorded === null)) await this.settleMerge(input, repo, repoName, merge, late);
+    }
   }
 
-  private async settleLastMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string): Promise<void> {
-    const latest = this.lastMergeSinceSetting(repo, repoName);
-    if (latest === null || recordedMainChecks(this.ledger, latest) !== null) return;
+  /** Read the checks on one merge GC made and record their outcome; `late`
+   * when it already counted as "nothing ran", where only a failure or a pass
+   * changes it. */
+  private async settleMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string, latest: RecordedAutoMerge, late: boolean): Promise<void> {
     let ci: ReturnType<typeof headCiStatus> = 'unreadable';
     const commit = latest.mergeCommit;
     if (commit !== null) {
       const checks = await input.call(`main checks ${repoFullName(repo)}@${commit.slice(0, 12)}`, () => this.host.readHeadChecks({ repo, sha: commit }));
       ci = headCiStatus(commit, checks);
     }
-    const outcome = mainChecksOutcome(ci, this.now() - latest.at);
+    const outcome = late ? (ci === 'failed' ? 'failed' : ci === 'green' ? 'passed' : null) : mainChecksOutcome(ci, this.now() - latest.at);
     if (outcome === null) return;
     // The stop is written before the outcome (review L1): an outcome settles
     // the merge, so one written without its stop would let the next merge go.
@@ -1016,7 +1026,7 @@ export class AutoMerger implements AutoMergeStep {
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_MAIN_CHECKED_EVENT,
       jobId: latest.jobId,
-      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci },
+      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci, ...(late ? { late: true } : {}) },
     });
   }
 
