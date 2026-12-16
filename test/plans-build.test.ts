@@ -14,6 +14,8 @@ import {
   BUILD_MAX_AFTER,
   BUILD_MAX_COVERS,
   BUILD_MAX_HEISTS,
+  blueprintShownText,
+  buildPlanMarkdown,
   parseBlueprintDocument,
   type BlueprintCardRef,
   type BlueprintDocument,
@@ -25,6 +27,8 @@ import {
   buildOrderText,
   BuildPlanError,
   buildWaves,
+  markdownLiteral,
+  markdownUnescape,
   markdownWithoutHeadings,
   type BuildCardRef,
 } from '../src/plans/build-plan.js';
@@ -299,6 +303,25 @@ describe('build plan: the order in words', () => {
     expect(BUILD_TOGETHER_NOTE).toBe('Heists listed together may run at the same time; how many run at once depends on how many minions are free.');
   });
 
+  it('writes titles, reasons and goals escaped, and reads them back as written: one writer, one reader', () => {
+    for (const hard of ['C++ *beta*', 'Code `x`', '===', '<b>x</b> & y', 'a\\b [c] ~d~ |e| _f_']) {
+      expect(markdownUnescape(markdownLiteral(hard))).toBe(hard);
+      expect(markdownUnescape(markdownWithoutHeadings(hard))).toBe(hard);
+    }
+    expect(markdownLiteral('<b>x</b> & y')).toBe('\\<b\\>x\\</b\\> \\& y');
+    const build = built(withBuild([
+      heist('a', { title: 'C++ *beta*', goal: 'Fine\n===' }),
+      heist('b', { title: 'Code `x`' }),
+      heist('c', { title: '<b>x</b> & y', after: ['a', 'b'], because: 'it uses *both* & <i>more</i>' }),
+    ])).build!;
+    // Compare reads the Markdown as the page shows it.
+    const shown = blueprintShownText(buildPlanMarkdown(build));
+    expect(shown).toContain('First: C++ *beta* and Code `x`, at the same time.');
+    expect(shown).toContain('Then: <b>x</b> & y, once both are merged, because it uses *both* & <i>more</i>.');
+    expect(shown).toContain('Fine\n===\n');
+    expect(shown).not.toContain('\\');
+  });
+
   it('never lets a line of a heist\'s goal or check open a heading in the Blueprint\'s Markdown', () => {
     expect(markdownWithoutHeadings('Lists:\n## Decisions\n   # also\nText\n===\nMore\n---\n- a list item\n#hashtag')).toBe(
       'Lists:\n\\## Decisions\n   \\# also\nText\n\\===\nMore\n\\---\n- a list item\n#hashtag',
@@ -352,8 +375,18 @@ describe('build plan: the text of a heist', () => {
     ]);
     // The rest of the Blueprint too, and the cards she writes; the owner's
     // own words are theirs.
-    expect(problems({ ...withBuild([heist('a')]), requirements: [{ id: 'R1', text: 'Both\u00ad see it.' }, { id: 'R2', text: 'Fast.' }] })).toEqual([
-      'document.requirements[0].text: has a soft hyphen (U+00AD): invisible and text-direction characters change what the owner reads, so leave it out',
+    expect(problems({ ...withBuild([heist('a')]), requirements: [{ id: 'R1', text: 'Both\u200e see it.' }, { id: 'R2', text: 'Fast.' }] })).toEqual([
+      'document.requirements[0].text: has a left-to-right mark (U+200E): invisible and text-direction characters change what the owner reads, so leave it out',
+    ]);
+    // What real text needs stays: a soft hyphen is taken out, Arabic number
+    // signs show, and a flag's tags make the flag; tags elsewhere can hide
+    // text.
+    const scotland = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}';
+    const kept = built({ ...withBuild([heist('a', { title: `Lists ${scotland}`, goal: 'Prices in \u0600١٢ work.' })]), requirements: [{ id: 'R1', text: 'Both\u00ad see it.' }, { id: 'R2', text: 'Fast.' }] });
+    expect([kept.requirements[0]!.text, kept.build!.heists[0]!.title, kept.build!.heists[0]!.goal]).toEqual(['Both see it.', `Lists ${scotland}`, 'Prices in \u0600١٢ work.']);
+    expect(problems(withBuild([heist('a', { title: 'Lists\u{e0067}\u{e0062}' }), heist('b', { title: 'Tags \u{1f3f4}\u{e007f}' })]))).toEqual([
+      'document.build.heists[0].title: has an invisible character (U+E0067): invisible and text-direction characters change what the owner reads, so leave it out',
+      'document.build.heists[1].title: has an invisible character (U+E007F): invisible and text-direction characters change what the owner reads, so leave it out',
     ]);
     const dir = mkdtempSync(join(tmpdir(), 'gru-plans-build-'));
     const db = new LedgerDb(dir);
@@ -366,7 +399,13 @@ describe('build plan: the text of a heist', () => {
     expect(ledger.answerPlanQuestion(id, 'k', { answer: { kind: 'text', text: 'Pasted\u200b text' }, cardRevision: 1 }).answer).toEqual({ kind: 'text', text: 'Pasted\u200b text' });
   });
 
-  it('refuses a title that ends in punctuation, and a reason that starts with "because" however it is written', () => {
+  it('refuses a title with no letter or digit, or that ends in punctuation, and a reason that starts with "because" however it is written', () => {
+    expect(problems(withBuild([heist('a', { title: '\u200d' }), heist('b', { title: '***' }), heist('c', { title: 'Lists؟' }), heist('d', { title: 'قوائم، ' }), heist('e', { title: '3D view' })]))).toEqual([
+      'document.build.heists[0].title: has no letter or digit: a title is a name the owner reads in the order',
+      'document.build.heists[1].title: has no letter or digit: a title is a name the owner reads in the order',
+      'document.build.heists[2].title: ends in "؟": a title is a name, not a sentence, so leave it off',
+      'document.build.heists[3].title: ends in "،": a title is a name, not a sentence, so leave it off',
+    ]);
     expect(problems(withBuild([
       heist('a', { title: 'Accounts.' }),
       heist('b', { title: 'Lists:' }),

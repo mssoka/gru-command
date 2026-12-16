@@ -3,6 +3,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { canonicalJson } from '../property/freeze.js';
 import type { BlindCoverage } from './blind-review.js';
+import type { ReviewDeltaBinding, ReviewDeltaKind, ReviewOutsideReviewed } from './review-source.js';
 
 /**
  * Asynchronous review requests (#678). A lane that asks for a review with a
@@ -65,6 +66,16 @@ export interface ReviewRequestReadback {
    * stopped, failed or missing review. */
   readonly counts_as_coverage: boolean;
   readonly coverage_reason: string;
+  /** #703: the kind of coverage a delivery gives: `round` (a first or full
+   * round) or `fix-check` (a focused check of one fix commit, which covers
+   * that commit for the findings it answers, not a round). */
+  readonly coverage_kind: ReviewDeltaKind;
+  /** #703: a fix-check's files outside the reviewed change, each with the
+   * reason it was admitted on; empty for a round. */
+  readonly outside_reviewed: readonly ReviewOutsideReviewed[];
+  /** #703: the review of the same lens that replaced this one (it is on
+   * record and no longer counts); null when none did. */
+  readonly replaced_by: string | null;
 }
 
 /** The identity a retry is matched by: the SHA-256 of the request body as
@@ -113,6 +124,11 @@ export function readReviewRequest(input: {
   readonly live: ReviewRequestStage | undefined;
   readonly pool: WorkerPoolOccupancy | null;
   readonly blindCoverage: (jobId: string) => BlindCoverage;
+  /** The review delta the job's dispatch bound (null: a first round). */
+  readonly reviewDelta: (jobId: string) => ReviewDeltaBinding | null;
+  /** #703: the later review of its lens that replaced it, and why (null:
+   * not replaced). Absent: none is read. */
+  readonly replacedBy?: ((jobId: string) => { readonly by: string; readonly reason: string } | null) | undefined;
 }): ReviewRequestReadback | null {
   const { ledger, jobId } = input;
   const job = ledger.getJob(jobId);
@@ -156,6 +172,9 @@ export function readReviewRequest(input: {
   let coverageReason = delivered !== null && state !== 'delivered'
     ? `a delivery is on the record, but it no longer counts (the review job is ${job.status})`
     : `no delivered report (the request is ${state})`;
+  const delta = input.reviewDelta(jobId);
+  const coverageKind = delta?.kind ?? 'round';
+  const replaced = input.replacedBy?.(jobId) ?? null;
   if (state === 'delivered') {
     const coverage = input.blindCoverage(jobId);
     if (coverage.role === 'blind') {
@@ -166,6 +185,14 @@ export function readReviewRequest(input: {
     } else {
       countsAsCoverage = true;
       coverageReason = 'report delivered';
+    }
+    if (countsAsCoverage && replaced !== null) {
+      countsAsCoverage = false;
+      coverageReason = `report delivered, but review "${replaced.by}" replaced it (${replaced.reason}): it is on record and no longer counts`;
+    }
+    if (countsAsCoverage && coverageKind === 'fix-check') {
+      coverageReason += `; a fix-check: it covers the one fix commit ${delta!.lastReviewedSha}..${delta!.targetSha} for the findings it answers, ` +
+        'not a full round — the lenses not commissioned for it have not seen that commit';
     }
   }
 
@@ -183,5 +210,8 @@ export function readReviewRequest(input: {
     reason,
     counts_as_coverage: countsAsCoverage,
     coverage_reason: coverageReason,
+    coverage_kind: coverageKind,
+    outside_reviewed: delta?.outsideReviewed.map(({ path, reason }) => ({ path, reason })) ?? [],
+    replaced_by: replaced?.by ?? null,
   };
 }

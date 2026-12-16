@@ -122,8 +122,11 @@ restarts at once, without the drain wait, as `gru update` from a terminal
 does. Turns still running are cut, and boot recovery resumes them. The
 deploy reading shows each step, and the page reloads into the new board
 when the relaunched service reports the update done. A refusal (a dirty
-deploy clone, a failed build) shows its reason there, and the old build
-keeps serving. A self-roll cannot rewrite the service unit, so an update
+deploy clone, a failed build) shows its reason there (on a phone the
+reason wraps and the button stays in view), and the old build keeps
+serving. A click counts only once the button has held still for 600ms:
+a double-click on "details" beside it, which moves it under the pointer,
+presses nothing; Enter on the focused button counts at once. A self-roll cannot rewrite the service unit, so an update
 whose commits change `install/launchd` or `install/systemd` is refused
 before anything is pulled, with a note to run `gru update` in a terminal.
 That refusal applies to `gru roll`, `POST /api/roll` and a `gru update` run

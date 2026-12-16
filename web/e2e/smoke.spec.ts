@@ -1585,12 +1585,12 @@ test.describe('phone chrome', () => {
     expect(box!.x + box!.width, `${selector} right edge on screen`).toBeLessThanOrEqual(vw);
   }
 
-  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle', '.room-switch a[data-room="plan"]', '.room-switch a[data-room="build"]'];
+  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle', '.room-tabs a[data-room="plan"]', '.room-tabs a[data-room="build"]'];
 
   /** Top-anchored overlays must clear the sticky chrome (the command bar)
    * at whatever height it wraps to. The
    * clearance is DERIVED from the measured chrome (--chrome-h, set by
-   * main.ts measureChrome), not a static token, so a wrapped nav at any
+   * watchChromeHeight in ui/chrome-height.ts), not a static token, so a wrapped nav at any
    * width — including 320-383px where it takes three rows — is covered.
    * Returns the measurements so callers can pin further invariants. */
   async function assertOverlaysClearNav(page: Page, label: string): Promise<void> {
@@ -1625,12 +1625,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // No tagline (#693): the PLAN | BUILD switch sits in the brand, and the
-    // bar is no taller than main's.
+    // No tagline (#693): the PLAN and BUILD tabs take a full-width row of
+    // their own under the brand and the buttons.
     const bar = await barFootprint(page);
     expect(bar.tagline, 'no tagline').toBe(false);
-    expect(bar.height, "the bar no taller than main's").toBeLessThanOrEqual(bar.main);
-    await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
+    expect(bar.rows, "the bar's rows").toEqual([['brand', 'buttons'], ['tabs']]);
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }
@@ -1707,12 +1706,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // No tagline (#693): the PLAN | BUILD switch sits in the brand at every
-    // width, and the bar is no taller than main's with its tagline.
+    // No tagline (#693): below 720px the PLAN and BUILD tabs take a
+    // full-width row of their own under the brand and the buttons.
     const bar = await barFootprint(page);
     expect(bar.tagline, 'no tagline').toBe(false);
-    expect(bar.height, "the bar no taller than main's").toBeLessThanOrEqual(bar.main);
-    await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
+    expect(bar.rows, "the bar's rows").toEqual([['brand', 'buttons'], ['tabs']]);
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }
