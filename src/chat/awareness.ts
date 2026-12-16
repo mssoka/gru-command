@@ -1279,7 +1279,9 @@ export class GruAwareness {
         agentJob: new Map(this.ledger.listAgents().flatMap((agent) => (agent.jobId === null ? [] : [[agent.id, agent.jobId] as const]))),
       };
       const jobId = (row.agentId === null ? undefined : plans.agentJob.get(row.agentId))
-        ?? [...plans.byJob.keys()].find((candidate) => row.kind.endsWith(`:${candidate}`));
+        // Job rows carry the job's id in their kind (`github.ci-failed:<job>`,
+        // `dispatch.interrupted.<job>`).
+        ?? row.kind.split(/[.:]/u).find((part) => plans!.byJob.has(part));
       const heist = jobId === undefined ? undefined : plans.byJob.get(jobId);
       if (heist === undefined) return '';
       return ` plan=${JSON.stringify(promptSafe(heist.planName))} heist=${JSON.stringify(promptSafe(heist.title))} requirements=${JSON.stringify(heist.requirements.join(', '))}`;

@@ -137,11 +137,13 @@ describe('prune-stale-dist', () => {
     // #693), then the owner's approval of a build: each heist's slice of the
     // plan and the hand-off to intake (dist/plans/build-slice.js,
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
-    // the build view gives (dist/plans/build-status-types.js, #693).
+    // the build view gives (dist/plans/build-status-types.js, #693), and
+    // that status read from the records (dist/plans/build-status.js,
+    // dist/plans/build-status-reader.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5341);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5343);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('e8d47bbb30060c4786410b8a1e1848272c93139bbc3ce51f537b9dbd25d74656');
+      .toBe('d460b10278abd080f92ac96a4a53495d4bfa11f599584db3b91760f743281b20');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

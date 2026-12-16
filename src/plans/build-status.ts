@@ -275,7 +275,7 @@ function lineOf(item: HeistStatus, name: string): string {
     case 'merging': return `${name} passed; GC is merging it.`;
     case 'with-perkins': return `${name} is with Perkins.`;
     case 'working': return `A minion is building ${name}.`;
-    case 'queued': return `${name} is queued for the next free minion.`;
+    case 'queued': return `${name} is ${item.words.charAt(0).toLowerCase()}${item.words.slice(1)}.`;
     case 'waiting': {
       const words = waitingWords(item.waitingOn);
       return `${name} ${words.replace(/^Waiting for you/u, 'waits for you').replace(/^Waiting on/u, 'waits on')}.`;
