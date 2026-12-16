@@ -1,4 +1,4 @@
-import type { BoardSnapshot, MailboxItemView } from '../src/lib/board-protocol.js';
+import type { BoardSnapshot, MailboxItemView, PlanBoardView } from '../src/lib/board-protocol.js';
 /**
  * ──────────────────────────── DEV TOOLING ONLY ────────────────────────────
  * Mock Gru chat socket for frontend development (E5). Implements the WS
@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { handlePlanRequest, planControl, resetPlans } from './plans.js';
+import { handlePlanRequest, listPlanSummaries, planControl, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -274,7 +274,24 @@ function sampleSnapshot(): unknown {
   // Counts mirror the server projection: distinct live notification ids the
   // items carry (the chip and the FOR GRU head must agree).
   const attached = new Set(items.flatMap((item) => item.notificationIds));
-  return { ...source, mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+  return { ...source, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+}
+
+/** The PLANS band (#693 phase 2), as GC's board engine projects it: the
+ * mock planner's plans that are not archived, newest change first. A push
+ * (`/__pulse`, or a board that connects) carries them as they stand. */
+function boardPlans(): readonly PlanBoardView[] {
+  return listPlanSummaries()
+    .filter((plan) => plan.status !== 'archived')
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({
+      id,
+      name,
+      blueprintRevision,
+      shape,
+      openQuestions,
+      oldestWaitingAt,
+      updatedAt,
+    }));
 }
 
 /** The clear variant: drop the live machine row, settle the needs-you

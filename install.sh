@@ -759,7 +759,25 @@ update_checkout_path() {
   fi
 }
 
+# Inside the managed service the restart is a self-roll, which cannot load a
+# changed unit. Refuse such an update before pulling it, as the board's
+# Update Now and gru roll do: once pulled, nothing would refuse it again and
+# the service would keep running the old unit (#705).
+refuse_unit_change_in_service() {
+  local root="$1" changed
+  git -C "$root" fetch --quiet 2>/dev/null || true
+  changed="$(git -C "$root" diff --name-only HEAD '@{upstream}' -- install/launchd install/systemd 2>/dev/null || true)"
+  if [[ -n "$changed" ]]; then
+    err "this update changes the service unit (${changed//$'\n'/, }), which a self-update cannot apply"
+    err "run gru update in a terminal; nothing was pulled"
+    exit 1
+  fi
+}
+
 update_checkout() {
+  if inside_managed_service_pgroup; then
+    refuse_unit_change_in_service "$REPO_ROOT"
+  fi
   update_checkout_path "$REPO_ROOT"
 }
 
