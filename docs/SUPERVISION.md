@@ -206,8 +206,14 @@ reads its JavaScript call frames and resumes it at once; a silence that
 lasts gets up to three stacks, thirty seconds apart. The main thread, on
 its first late beat, reads how its event loop spent the gap and how much
 CPU the process used. The `supervision.loop-stall` event and the `event-loop stall
-detected` log line carry the result, and the FYI's detail ends with one
-`Latest stall:` sentence:
+detected` log line carry the result. The FYI's detail says what caused the
+stall only when the record shows battery power at 10% or below ("The Mac was
+on battery at 4%. Stalls like this one come when the battery is nearly
+empty: plug in the charger."), and otherwise "What caused it is not known."
+While a unit the installer made still runs as launchd's `Standard`, it adds
+"Run `gru update` in a terminal once, so macOS stops slowing the service."
+It ends with one `Latest stall:` sentence
+([EVENT-LOOP-STALLS.md](./EVENT-LOOP-STALLS.md#705-what-the-process-waits-for)):
 
 | Field | Meaning |
 | --- | --- |
@@ -216,8 +222,12 @@ detected` log line carry the result, and the FYI's detail ends with one
 | `loop_active_ms`, `loop_idle_ms` | How the main event loop spent that silence (`performance.eventLoopUtilization`). |
 | `cpu_ms` | CPU time (user + system) the whole process used during that silence. About the silence: something was computing (a JavaScript loop, garbage collection, native work). Near zero: it was waiting (a child process, a lock, blocking I/O, or not scheduled). |
 | `watchdog_lag_ms` | The largest lateness of the watchdog thread's own timer during the silence. |
+| `major_page_faults`, `voluntary_context_switches`, `involuntary_context_switches`, `block_reads` | What the kernel counted for the whole process across the silence (`getrusage`, the same call that measures `cpu_ms`): pages read back from disk, times the process gave up the CPU to wait (for the disk, a lock, a child), times the OS took the CPU away while it still wanted it, and reads the file system fetched from disk. Null when not measured (#705). |
+| `load_1m` | The machine's one-minute load average when the silence ended. |
 | `stacks` | Up to three of `{ silent_ms, pause_latency_ms, frames }`, oldest first. `silent_ms` is the silence when the stack was requested and `pause_latency_ms` how long the pause took to be served. `frames` are innermost first, each `function (file:line:column)` with the file relative to the install (`dist/…`, `node_modules/…`) or a `node:` module; a deep stack keeps its twelve innermost and four outermost frames. No arguments, values or source text are recorded. |
 | `evidence_note` | Present only when something above is missing or needs a caveat, with the reason (the watchdog thread failed or did not answer, an inspector is attached, the pause was not served, the stack request may have woken an idle loop). |
+| `power` | Stall records only: `{ source, percent, charging }`, where `source` is `battery`, `ac` or `other`, and `percent`/`charging` are null without a battery. Read once after the stall ended, bounded to 2 s (`pmset -g batt` on macOS, `/sys/class/power_supply` on Linux); never during a silence or for a sleep. No machine name, battery id or path is recorded. Null when it could not be read, with `power_note` saying why. |
+| `service_class` | Stall records only: the launchd class the service runs in, read once at boot (`interactive`, `standard`, `background`, `adaptive` or `unknown`); null off macOS or when launchd did not start the process. `standard` is throttled by macOS (#705). |
 
 Every silence of ten seconds or more also leaves one `main thread went
 silent` info line with the same fields and `from`, so a block too short for

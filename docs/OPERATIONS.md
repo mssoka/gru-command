@@ -159,6 +159,16 @@ launchctl kickstart -k gui/$(id -u)/com.gru-command.service   # restart now (or:
 tail -f ~/.gru-command/logs/service.log    # the structured stream (or: gru logs -f)
 ```
 
+The unit runs the service as launchd's `Interactive` class, the way apps and
+terminals run (#705). launchd's `Standard` class, which the unit used before,
+is throttled by macOS. What it costs: builds and tests that minions run now
+compete with your apps as equals, as they would when started from a
+terminal. The boot log line `service process class` names the class the
+running service has; an install made before #705 gets the new unit from
+`gru update` run in a terminal once (the board's Update Now refuses an
+update that changes the unit). See
+[EVENT-LOOP-STALLS.md](./EVENT-LOOP-STALLS.md#705-what-the-process-waits-for).
+
 Linux (systemd user unit):
 
 ```bash
