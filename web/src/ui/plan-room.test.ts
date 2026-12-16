@@ -139,8 +139,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       ],
       marks: [],
       notes: [],
+      helpers: [],
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [] }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], helpers: [] }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -162,7 +163,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [] });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], helpers: [] });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -209,7 +210,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     // Notes record on the plan as the routes do; only sending starts a turn.
     addNote: vi.fn(async (planId: string, text: string, on: PlanNoteOnJson) => {
       const view = views.get(planId)!;
-      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
+      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', finding: null, text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
       views.set(planId, { ...view, notes: [...view.notes, note] });
       return note;
     }),
@@ -1078,7 +1079,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], helpers: [] });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1327,7 +1328,7 @@ describe('the deck on the Plan room page', () => {
     };
     const h = harness({ blueprintParts: { sections } });
     const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
-      id, from: 'owner', text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      id, from: 'owner', finding: null, text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
       sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
     });
     const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {

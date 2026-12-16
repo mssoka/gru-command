@@ -25,6 +25,7 @@ import type {
   PlanMessageAbout,
   PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
+import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
 import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
@@ -79,6 +80,10 @@ export type PlanMessageAboutJson = PlanMessageAbout;
 export type PlanPartAboutJson = PlanPartAbout;
 /** One of the owner's notes on the Blueprint (docs/PLAN-ROOM.md "Notes"). */
 export type PlanNoteJson = PlanNote;
+
+/** A Challenge run, its readers and their findings (src/plans/challenge.ts). */
+export type PlanHelperRunJson = PlanHelperRun;
+export type PlanFindingJson = PlanFinding;
 /** Where a new note goes: a part of the latest version, the words in it
  * (and which time they show) or the part as a whole, and that version. */
 export interface PlanNoteOnJson {
@@ -111,6 +116,8 @@ export interface PlanViewJson {
   /** The owner's notes, oldest first: in the tray (`draft`), with the
    * planner (`sent`), and closed (`done` or `replied`). */
   readonly notes: readonly PlanNoteJson[];
+  /** The Challenge runs the owner asked for, oldest first. */
+  readonly helpers: readonly PlanHelperRunJson[];
 }
 
 export interface PlanMessageJson {
@@ -290,6 +297,26 @@ export class PlanClient {
    * send, with what she said kept (`note_not_closed` when it is open). */
   async reopenNote(planId: string, note: string): Promise<PlanNoteJson> {
     return (await this.request<{ note: PlanNoteJson }>('POST', `${this.note(planId, note)}/reopen`, {})).note;
+  }
+
+  /** Ask readers to challenge the latest version: as many as the plan's
+   * stakes say. Refused with `helper_busy` while one still reads. */
+  async challenge(planId: string): Promise<PlanHelperRunJson> {
+    return (await this.request<{ run: PlanHelperRunJson }>('POST', `/${encodeURIComponent(planId)}/challenge`, {})).run;
+  }
+
+  /** Stop a Challenge's readers still waiting or reading; one that ended
+   * keeps what it found (`helper_ended` once none is reading). */
+  async stopChallenge(planId: string, run: string): Promise<PlanHelperRunJson> {
+    return (await this.request<{ run: PlanHelperRunJson }>('POST', `/${encodeURIComponent(planId)}/helpers/${encodeURIComponent(run)}/stop`, {})).run;
+  }
+
+  /** Sort a finding: `note` sends it on to Margo as a note in the tray,
+   * `dropped` calls it not a problem. Refused with `finding_sorted` when it
+   * was sorted already, `finding_part_gone` when the latest version no
+   * longer has its part, `notes_full` when the tray is full. */
+  sortFinding(planId: string, finding: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanHelperRunJson; readonly note: PlanNoteJson | null }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/findings/${encodeURIComponent(finding)}/sort`, { how });
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */

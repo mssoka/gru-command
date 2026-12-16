@@ -1333,7 +1333,7 @@ describe('the Blueprint page: one page with How it works', () => {
 
 describe('the Blueprint page: notes', () => {
   const note = (id: string, more: Partial<PlanNoteJson> = {}): PlanNoteJson => ({
-    id, from: 'owner', text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+    id, from: 'owner', finding: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
     on: { part: 'section', key: 'done', quote: 'it', occurrence: 2, revision: 2 }, ...more,
   });
   const blocksWithAdd = (r: Rig): string[] => r.$$('.plan-note-add').map((add) => add.closest<HTMLElement>('[data-block]')!.dataset['block']!);

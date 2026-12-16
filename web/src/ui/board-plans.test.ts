@@ -365,6 +365,7 @@ function roomView(facts: { readonly revision: number; readonly shape: 'drafting'
     questions,
     marks: [],
     notes: [],
+    helpers: [],
   } as PlanViewJson;
 }
 

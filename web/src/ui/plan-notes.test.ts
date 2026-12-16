@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 const note = (id: string, more: Partial<PlanNote> = {}): PlanNote => ({
-  id, from: 'owner', text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+  id, from: 'owner', finding: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   on: { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 }, ...more,
 });
 

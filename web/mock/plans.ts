@@ -499,7 +499,7 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
     }
     entry.notesAdded += 1;
     const note: PlanNote = {
-      id: `N${entry.notesAdded}`, from: 'owner', text: noteText,
+      id: `N${entry.notesAdded}`, from: 'owner', finding: null, text: noteText,
       on: { part, key: partKey, quote, occurrence, revision: latest.revision },
       status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
     };
