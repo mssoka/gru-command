@@ -316,6 +316,29 @@ test('on a phone the large view fills the screen, the road swipes sideways, and 
   expect(Math.abs((await view.boundingBox())!.y - roadBefore.y)).toBeLessThan(2);
 });
 
+test.describe('with a touchscreen', () => {
+  test.use({ hasTouch: true });
+
+  test('on a phone a touch on a step near the road\'s edge opens its sheet, and the sheet is up again when the large view opens again', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await planWithFlow(page);
+    await openLarge(page);
+    // A touch sends pointerup before the focus it gives: the road must not move from under the finger.
+    await step(page, 'buzz').tap();
+    await expect(panel(page)).toBeInViewport();
+    await expect(page.locator('.plan-flow__p-title')).toHaveText('Their phone buzzes');
+    // ✕ Close, then See it large: the step left open comes up as a sheet, on the screen.
+    await page.locator('.plan-flow__close-large').tap();
+    await page.locator('.plan-flow__large').tap();
+    await expect(panel(page)).toBeInViewport();
+    await expect.poll(async () => {
+      const sheet = (await panel(page).boundingBox())!;
+      return Math.round(sheet.y + sheet.height);
+    }).toBe(844);
+  });
+});
+
 test('at 1024 ‹ and › move the road by most of a view, are off at their ends, and a step opened or reached by Play comes into view; opening a step moves neither the bar nor the road', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1024, height: 768 });

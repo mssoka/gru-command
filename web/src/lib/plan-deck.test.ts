@@ -414,6 +414,13 @@ describe('Change', () => {
     ]);
   });
 
+  it('keeps a change begun on the end screen when the deck opens again through Change my answer', () => {
+    const changing = chooseNumber(startChange(cleared(), 'data-storage'), 1);
+    expect(changing.drafts['data-storage']).toMatchObject({ choice: 'shared' });
+    const onRecord = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, answeredAt: '2026-12-16T10:00:00.000Z', note: 'cheap please' };
+    expect(createDeck([onRecord, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'shared', note: 'cheap please' });
+  });
+
   it('"Keep my answer" goes back without changing anything', () => {
     const before = cleared();
     const back = cancelChange(setNote(startChange(before, 'web-app'), 'changed my mind'));

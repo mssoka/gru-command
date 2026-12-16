@@ -113,11 +113,26 @@ describe('the flow diagram moves by transform only', () => {
     const fill = (selector: string): readonly string[] => blocks(CSS, new RegExp(`^${selector.replace(/[.]/gu, '\\.')}$`, 'u'))
       .flatMap((rule) => declarations(rule.body).filter(([property]) => property === 'fill' || property === 'opacity' || property === 'fill-opacity').map(([property, value]) => `${property}: ${value}`));
     expect(fill('.plan-flow__lane-name-back')).toEqual(fill('.plan-flow__lane-bg'));
-    expect(fill('.plan-flow__lane--app .plan-flow__lane-name-back')).toEqual(fill('.plan-flow__lane--app .plan-flow__lane-bg'));
+    // The app lane's band is see-through over the road's card; its name's
+    // backing is the same colour made solid, light and dark alike.
+    expect(fill('.plan-flow__lane--app .plan-flow__lane-bg')).toEqual(['fill: var(--pf-lane-app)']);
+    expect(fill('.plan-flow__lane--app .plan-flow__lane-name-back')).toEqual(['fill: var(--pf-lane-app-solid)']);
+    for (const prelude of [/^\.plan-flow$/u, /^\.dark \.plan-flow$/u]) {
+      const tokens = new Map(blocks(CSS, prelude).flatMap((rule) => declarations(rule.body)));
+      const band = /^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/u.exec(tokens.get('--pf-lane-app') ?? '');
+      const solid = /^color-mix\(in srgb, rgb\((\d+), (\d+), (\d+)\) ([\d.]+)%, var\(--card\)\)$/u.exec(tokens.get('--pf-lane-app-solid') ?? '');
+      expect([band?.slice(1, 4), Number(band?.[4]) * 100]).toEqual([solid?.slice(1, 4), Number(solid?.[4])]);
+    }
     // A lane behind the scenes is a dashed outline on the road's own card.
     expect(fill('.plan-flow__lane--behind .plan-flow__lane-name-back')).toEqual(['fill: var(--card)']);
     const view = blocks(CSS, /^\.plan-flow__view$/u).flatMap((rule) => declarations(rule.body)).filter(([property]) => property === 'background');
     expect(view).toEqual([['background', 'var(--card)']]);
+  });
+
+  it('keeps the drawing\'s place, unseen, while an earlier version is read, and breaks a long name in the heading rather than run it under Close', () => {
+    const rule = (selector: string): readonly (readonly [string, string])[] => blocks(CSS, new RegExp(`^${selector.replace(/[.]/gu, '\\.')}$`, 'u')).flatMap((one) => declarations(one.body));
+    expect(rule('.plan-doc__flow.is-waiting')).toEqual([['visibility', 'hidden']]);
+    expect(rule('.plan-flow__heading')).toContainEqual(['overflow-wrap', 'anywhere']);
   });
 
   it('a branch\'s words take a tap over their whole target, words and margin alike', () => {

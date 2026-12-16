@@ -332,6 +332,11 @@ describe('the large view', () => {
     part.show!();
     $<HTMLButtonElement>('.plan-flow__close-large').click();
     expect(scrolled).toHaveBeenCalledTimes(1);
+    // Below the window, it is brought up into view as well.
+    large.getBoundingClientRect = () => DOMRect.fromRect({ x: 900, y: window.innerHeight + 200, width: 130, height: 36 });
+    part.show!();
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    expect(scrolled).toHaveBeenCalledTimes(2);
   });
 
   it('is let go of with the part: the layer goes and the page is in reach again', () => {
@@ -1030,5 +1035,110 @@ describe('one page with the Blueprint (the merge with the Blueprint page)', () =
     $<HTMLButtonElement>('.plan-flow__large').click();
     step('buzz').click();
     expect(panelText()).toContain('Margo assumed this without asking you. It is under What Margo assumed in the Blueprint.Open it in What Margo assumed');
+  });
+});
+
+describe('review round 3: phones, words never lost, the head', () => {
+  const earlier = (doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[], latest: number): BlueprintView =>
+    view(doc, questions, { blueprint: { planId: plan.id, revision: 1, createdAt: 't', format: 2, document: doc }, latest });
+  const narrowRoad = (): ReturnType<typeof vi.fn> => {
+    const road = $<HTMLElement>('.plan-flow__view');
+    for (const [name, value] of [['clientWidth', 300], ['scrollWidth', 1200], ['scrollLeft', 0]] as const) Object.defineProperty(road, name, { value, configurable: true });
+    const went = vi.fn();
+    road.scrollTo = went;
+    return went;
+  };
+  const press = (target: Element, ...types: readonly string[]): void => {
+    for (const name of types) target.dispatchEvent(new PointerEvent(name, { bubbles: true }));
+  };
+
+  it('a touch on a step near the road\'s edge opens it: its focus moves no road, and after the press the keys and Tab bring steps into view', () => {
+    openLarge();
+    const went = narrowRoad();
+    // A touch sends pointerdown and pointerup before the focus the press gives.
+    press(step('end'), 'pointerdown', 'pointerup');
+    step('end').focus();
+    expect(went).not.toHaveBeenCalled();
+    tap(step('end'));
+    expect(went).toHaveBeenCalledTimes(1);
+    // The press is over: a step the arrows reach comes into view.
+    key(step('end'), 'ArrowLeft');
+    expect(went).toHaveBeenCalledTimes(2);
+    // A press that ends off its step, no click: back to the step from elsewhere, it comes into view.
+    const calls = (): number => went.mock.calls.length;
+    let before = calls();
+    press(step('end'), 'pointerdown');
+    step('end').focus();
+    $<HTMLButtonElement>('.plan-flow__close-large').focus();
+    step('end').focus();
+    expect(calls()).toBe(before + 1);
+    // A press on the step that has the focus already: its click ends it.
+    press(step('end'), 'pointerdown');
+    tap(step('end'));
+    $<HTMLButtonElement>('.plan-flow__close-large').focus();
+    before = calls();
+    step('end').focus();
+    expect(calls()).toBe(before + 1);
+    // And one that ends off it with no click: the next key ends it.
+    press(step('end'), 'pointerdown');
+    key(step('end'), 'ArrowLeft');
+    expect(calls()).toBe(before + 2);
+  });
+
+  it('a step left open shows its panel again when the large view opens again: the sheet comes up on a phone', () => {
+    const frames = motion();
+    openLarge();
+    step('buzz').click();
+    frames.run(1);
+    expect($('.plan-flow__panel').dataset['open']).toBe('true');
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    expect([$('.plan-flow__panel').hidden, $('.plan-flow__panel').dataset['open']]).toEqual([true, undefined]);
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    frames.run(2);
+    expect([$('.plan-flow__panel').hidden, $('.plan-flow__panel').dataset['open']]).toEqual([false, 'true']);
+  });
+
+  it('an archived plan keeps the words typed on a step whose box had closed: a note with the step\'s name', () => {
+    openLarge();
+    step('buzz').click();
+    type($<HTMLTextAreaElement>('.plan-flow__talk-box'), 'Make it louder');
+    step('tick').click();
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    part.update(view(base, WAITING(), { plan: { ...plan, status: 'archived' } }));
+    expect([$('.plan-flow__notes').hidden, $('.plan-flow__notes').textContent]).toEqual([false, 'The plan was archived. What you typed about “Their phone buzzes”:Make it louderPut away']);
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    step('buzz').click();
+    expect(document.querySelector('.plan-flow__talk-box')).toBeNull();
+  });
+
+  it('an earlier version shows in a step\'s panel what was typed there on the latest, kept for it', () => {
+    openLarge();
+    step('tick').click();
+    type($<HTMLTextAreaElement>('.plan-flow__talk-box'), 'Half typed');
+    part.update(earlier(base, WAITING(), 3));
+    expect(document.querySelector('.plan-flow__talk-box')).toBeNull();
+    expect(panelText()).toContain('What you typed here on the latest version, kept there for you:Half typed');
+  });
+
+  it('gives the page, as it goes, the notes on show and the words typed and not sent, and whether it held the focus', () => {
+    openLarge();
+    step('buzz').click();
+    const box = $<HTMLTextAreaElement>('.plan-flow__talk-box');
+    type(box, 'Make it louder');
+    box.focus();
+    expect(part.letGo!()).toEqual({ notes: [{ lead: 'What you typed about “Their phone buzzes”:', words: 'Make it louder' }], hadFocus: true });
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    outside.focus();
+    expect(part.letGo!().hadFocus).toBe(false);
+    // A note on show goes with it too.
+    part.update(view(base, WAITING(), { plan: { ...plan, status: 'archived' } }));
+    expect(part.letGo!().notes).toEqual([{ lead: 'The plan was archived. What you typed about “Their phone buzzes”:', words: 'Make it louder' }]);
+  });
+
+  it('says "no open questions" only when no card waits, on the road or off it', () => {
+    part.update(view(base, [answered('data-storage'), answered('sign-in'), card('elsewhere')]));
+    expect($('.plan-flow__head-note').textContent).not.toContain('open question');
+    part.update(view(base, [answered('data-storage'), answered('sign-in')]));
+    expect($('.plan-flow__head-note').textContent).toContain('no open questions');
   });
 });

@@ -167,7 +167,8 @@ open, and to change a step.
   the next card, and each loop goes back in a corridor of its own on the
   side nearer to it, outside the lanes. Roads keep off the lane names where
   they can; where one cannot, the name is drawn over it on a solid backing
-  in the lane's colour, so the name reads in full and the road shows on
+  in the lane's colour (the app lane's tint made solid over the card), so
+  the name reads in full and the road shows on
   both sides. A property test (`web/src/ui/plan-flow-drawn.test.ts`) checks
   all of this with its own reading of the drawing, never the layout's
   boxes: the demo flows, the review's hard cases, the 162 flows of the
@@ -178,7 +179,10 @@ open, and to change a step.
   between them) to open its panel: what happens there, and what decided
   it. A step reached from the keyboard comes into view as it takes the
   focus; a pressed one only once its panel opens, so the road never moves
-  from under a tap. A step's name gives its place, lane and title, "The start" or "The
+  from under a tap (a touch sends its pointerup before the focus it gives:
+  the press holds until that focus, its click or a key). A step left open
+  shows its panel again when the large view opens again, as a sheet on a
+  phone. A step's name gives its place, lane and title, "The start" or "The
   end", where Play is, the ways on from a decision ("It goes one of two
   ways: Yes, or No signal.") and the way picked. An answered step shows
   the answer alone under its title; the panel reads "✓ You chose: …" and
@@ -201,7 +205,9 @@ open, and to change a step.
   A failure says why in the panel, or, with the panel gone, in a note
   above the diagram. When Margo takes a step out, its box goes with it and
   the words typed on it stay in such a note, with **Put away**; so do words
-  typed on a step when the plan is archived, and the focus goes to the note.
+  typed on any step when the plan is archived, its box open or not, and
+  the focus goes to the note if it was in the box. Words the owner typed
+  are never gone without a trace.
 - **You changed your answer since** marks a step (a pen badge, and a line
   in its panel) while a card in its `decidedBy` reads
   `changedSinceBlueprint`: "You changed your answer since Margo drew this;
@@ -228,12 +234,17 @@ open, and to change a step.
   Change my answer and no Answer it (a card that still waits "still waits
   in your deck"), and nothing reads as changed since, which GC says of
   the latest. Words typed on the latest stay for it, even on a step that
-  version lacks. Until the earlier version is read, and for one with no
-  flow, the diagram steps aside. While What changed? is up the diagram
+  version lacks, and that step's panel shows them, "kept there for you".
+  Until the earlier version is read the diagram keeps its place, unseen,
+  so nothing below it jumps; for one with no flow it steps aside. While What changed? is up the diagram
   steps aside too, so one version's drawing never stands over another
   version's words; the comparison says "The drawing of How it works is
   set aside while you compare: it is compared here as words. Done brings
-  it back." The deck's **See how <plan> works** goes back to the latest
+  it back.", only when the version Done returns to has a drawing. A
+  latest version with no flow takes the diagram away: what was typed in
+  it and not sent, and its notes, stay above the sections under "Version
+  N has no drawing of How it works.", with **Put away**, and the focus
+  goes there if it was in the diagram or its large view. The deck's **See how <plan> works** goes back to the latest
   first, from an earlier version or What changed?.
 - **It keeps its place.** The part keeps its elements across reads of the
   plan: the open panel, typed words, Play's position and the switch stay.

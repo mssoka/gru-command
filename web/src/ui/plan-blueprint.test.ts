@@ -9,6 +9,7 @@ import {
   BLUEPRINT_READING_EVENT,
   mountPlanBlueprint,
   type BlueprintActions,
+  type BlueprintLeftovers,
   type BlueprintPart,
   type BlueprintReading,
   type BlueprintView,
@@ -63,7 +64,7 @@ function host(parts?: Parameters<typeof mountPlanBlueprint>[1]) {
 describe('the Blueprint host', () => {
   it('replaces the pane with its two mounts, the flow first and hidden, and shows the empty Blueprint', () => {
     const { root, host: h } = host();
-    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-flow', 'div#plan-sections']);
+    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-flow', 'div#plan-flow-left', 'div#plan-sections']);
     expect([h.flowMount.hidden, h.flowMount.getAttribute('aria-label')]).toEqual([true, 'How it works']);
     expect(h.sectionsMount.textContent).toBe(BLUEPRINT_EMPTY_TEXT);
   });
@@ -151,9 +152,11 @@ describe('one page: How it works shows what the sections show', () => {
   function onePage() {
     const flowViews: BlueprintView[] = [];
     const log: string[] = [];
+    let left: BlueprintLeftovers = { notes: [], hadFocus: false };
     const flow: BlueprintPart = () => ({
       update: (view) => { flowViews.push(view); },
       show: () => { log.push('flow show'); },
+      letGo: () => left,
       dispose: () => { log.push('flow dispose'); },
     });
     let sectionsMount: HTMLElement | null = null;
@@ -178,17 +181,19 @@ describe('one page: How it works shows what the sections show', () => {
     };
     const made = host({ flow, sections });
     made.host.render({ plan, blueprint: latest3, questions, marks: [], actions });
-    return { ...made, flowViews, log, say, opened };
+    const leave = (given: BlueprintLeftovers): void => { left = given; };
+    return { ...made, flowViews, log, say, opened, leave };
   }
 
   it('draws an earlier version\'s own flow, read only, while the sections show it, and the latest again after', () => {
     const { host: h, flowViews, log, say } = onePage();
     expect(flowViews.splice(0).map((view) => [view.blueprint.revision, view.latest])).toEqual([[3, undefined]]);
-    // Being read: the diagram steps aside (it never shows the latest over version 1's words), and is kept.
+    // Being read: the diagram keeps its place unseen, so nothing jumps (it
+    // never shows the latest over version 1's words), and is kept.
     say({ kind: 'earlier', revision: 1, blueprint: null });
-    expect([h.flowMount.hidden, flowViews.length, log]).toEqual([true, 0, []]);
+    expect([h.flowMount.hidden, h.flowMount.classList.contains('is-waiting'), flowViews.length, log]).toEqual([false, true, 0, []]);
     say({ kind: 'earlier', revision: 1, blueprint: earlier1 });
-    expect(h.flowMount.hidden).toBe(false);
+    expect([h.flowMount.hidden, h.flowMount.classList.contains('is-waiting')]).toEqual([false, false]);
     expect(flowViews.splice(0).map((view) => [view.blueprint.revision, view.latest, view.blueprint.format === 2 && view.blueprint.document.flow?.lanes[0]?.name])).toEqual([[1, 3, earlier1.format === 2 && earlier1.document.flow?.lanes[0]?.name]]);
     // A read meanwhile (her version 4) keeps version 1 drawn, and names the latest.
     h.render({ plan, blueprint: { ...latest3, revision: 4 }, questions, marks: [], actions });
@@ -216,6 +221,40 @@ describe('one page: How it works shows what the sections show', () => {
     flowViews.splice(0);
     expect(h.showFlow()).toBe(true);
     expect([log, h.flowMount.hidden, flowViews.map((view) => [view.blueprint.revision, view.latest])]).toEqual([['sections latest', 'flow show'], false, [[3, undefined]]]);
+  });
+
+  it('draws the new plan\'s latest when the plan is switched while an earlier version is shown, never the old plan\'s version', () => {
+    const { host: h, flowViews, say } = onePage();
+    say({ kind: 'earlier', revision: 1, blueprint: earlier1 });
+    flowViews.splice(0);
+    const other: PlanRecordJson = { ...plan, id: 'plan-ba9876543210', name: 'Bakery' };
+    h.render({ plan: other, blueprint: { ...latest3, planId: other.id }, questions, marks: [], actions });
+    expect(flowViews.map((view) => [view.plan.id, view.blueprint.revision, view.latest])).toEqual([[other.id, 3, undefined]]);
+  });
+
+  it('a latest version with no flow takes the diagram away and keeps on show what was typed in it and not sent, with the focus if it was there', () => {
+    const { host: h, root, leave } = onePage();
+    leave({ notes: [{ lead: 'What you typed about “Their phone buzzes”:', words: 'Make it louder' }], hadFocus: true });
+    h.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    const left = root.querySelector<HTMLElement>('#plan-flow-left')!;
+    expect([h.flowMount.hidden, left.hidden, left.textContent]).toEqual([true, false, 'Version 4 has no drawing of How it works. What you had there and did not send:What you typed about “Their phone buzzes”:Make it louderPut away']);
+    expect(document.activeElement).toBe(left.querySelector('.plan-flow__note'));
+    // Put away: gone, and the focus on the sections.
+    left.querySelector<HTMLButtonElement>('button')!.click();
+    expect([left.hidden, left.childElementCount, document.activeElement]).toEqual([true, 0, h.sectionsMount]);
+    // Nothing typed, the focus in the large view: a line says why it went, with the focus.
+    const held = onePage();
+    held.leave({ notes: [], hadFocus: true });
+    held.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    const heldLeft = held.root.querySelector<HTMLElement>('#plan-flow-left')!;
+    expect([heldLeft.textContent, document.activeElement]).toEqual(['Version 4 has no drawing of How it works.Put away', heldLeft.querySelector('.plan-flow__note')]);
+    // Another plan: it was this plan's, so it goes.
+    held.host.render({ plan: { ...plan, id: 'plan-ba9876543210' }, blueprint: { ...latest3, planId: 'plan-ba9876543210' }, questions, marks: [], actions });
+    expect([heldLeft.hidden, heldLeft.childElementCount]).toEqual([true, 0]);
+    // Nothing typed, the focus elsewhere: it just goes.
+    const quiet = onePage();
+    quiet.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    expect([quiet.host.flowMount.hidden, quiet.root.querySelector<HTMLElement>('#plan-flow-left')!.hidden]).toEqual([true, true]);
   });
 
   it('gives the diagram the way to an assumption under What Margo assumed, when the sections can open one', () => {

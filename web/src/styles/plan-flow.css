@@ -16,6 +16,9 @@
 .plan-flow {
   --pf-shadow: rgba(34, 48, 74, 0.13);
   --pf-lane-app: rgba(154, 215, 245, 0.18);
+  /* The same colour, solid: the band over the road's card. A lane name's
+     backing is solid, or a road under it shows through. */
+  --pf-lane-app-solid: color-mix(in srgb, rgb(154, 215, 245) 18%, var(--card));
   display: grid;
   gap: 10px;
   min-width: 0;
@@ -27,6 +30,7 @@
 .dark .plan-flow {
   --pf-shadow: rgba(0, 0, 0, 0.35);
   --pf-lane-app: rgba(124, 196, 239, 0.1);
+  --pf-lane-app-solid: color-mix(in srgb, rgb(124, 196, 239) 10%, var(--card));
 }
 
 .plan-flow > * { min-width: 0; }
@@ -34,6 +38,12 @@
 .plan-doc__flow { scroll-margin-top: calc(var(--chrome-h, 72px) + 12px); }
 .plan-doc__flow:focus { outline: none; }
 .plan-doc__flow:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; border-radius: var(--radius-md); }
+/* An earlier version being read: the drawing keeps its place, unseen, so
+   nothing below it jumps. */
+.plan-doc__flow.is-waiting { visibility: hidden; }
+/* Words the diagram held when a version with no flow took it away. */
+.plan-doc__left { margin-bottom: 18px; }
+.plan-doc__left[hidden] { display: none; }
 
 /* ── The large view: over the whole window, a dialog. Solid, not a
    see-through scrim: the page's yellows seen through a dark veil read as
@@ -113,7 +123,7 @@ body.plan-flow-open { overflow: hidden; }
 
 /* ── Head and bar ── */
 .plan-flow__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.plan-flow__heading { margin: 0; font-weight: 800; }
+.plan-flow__heading { margin: 0; font-weight: 800; overflow-wrap: anywhere; }
 .plan-flow__head-note { display: flex; flex-wrap: wrap; gap: 5px; }
 .plan-flow__head-note .pp-chip { font-size: 10.5px; padding: 2px 9px; }
 
@@ -275,7 +285,7 @@ body.plan-flow-open { overflow: hidden; }
 /* A lane's name sits over the roads on its lane's own colour, so a road that
    must pass under it shows on both sides and never hides a letter. */
 .plan-flow__lane-name-back { fill: var(--soft); }
-.plan-flow__lane--app .plan-flow__lane-name-back { fill: var(--pf-lane-app); }
+.plan-flow__lane--app .plan-flow__lane-name-back { fill: var(--pf-lane-app-solid); }
 .plan-flow__lane--behind .plan-flow__lane-name-back { fill: var(--card); }
 /* On the dark app band --faint falls under 4.5:1; --muted keeps AA. */
 .dark .plan-flow__lane-name { fill: var(--muted); }

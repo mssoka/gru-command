@@ -1268,9 +1268,12 @@ describe('the Blueprint page: one page with How it works', () => {
     pickVersion(r, '#plan-bp-revision', '1');
     await settle();
     const away = document.body.appendChild(document.createElement('button'));
+    // A panel open on version 1 closes with it.
+    expect(r.part.showAssumption!('sync-speed')).toBe(true);
     away.focus();
     r.part.showLatest!();
     expect([r.mount.querySelector('.plan-bp__older'), r.$<HTMLSelectElement>('#plan-bp-revision').value, r.reading.at(-1), document.activeElement]).toEqual([null, '2', 'latest', away]);
+    expect(r.mount.querySelector('#plan-bp-panel')).toBeNull();
     r.$('.plan-bp__comparebtn').click();
     await settle();
     away.focus();
@@ -1311,6 +1314,11 @@ describe('the Blueprint page: one page with How it works', () => {
     none.part.update({ ...none.view({ blueprint: revision(2, flowless) }), flowDrawn: true });
     none.$('.plan-bp__comparebtn').click();
     await settle();
-    expect([plain.mount.querySelector('.plan-bp__aside'), none.mount.querySelector('.plan-bp__aside')]).toEqual([null, null]);
+    // The latest has no flow and version 1 has: Done brings no drawing back, so no such line.
+    const gone = rig({ 1: revision(1) });
+    gone.part.update({ ...gone.view({ blueprint: revision(2, flowless) }), flowDrawn: true });
+    gone.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect([plain.mount.querySelector('.plan-bp__aside'), none.mount.querySelector('.plan-bp__aside'), gone.mount.querySelector('.plan-bp__aside')]).toEqual([null, null, null]);
   });
 });

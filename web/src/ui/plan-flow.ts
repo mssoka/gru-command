@@ -78,7 +78,7 @@ import {
 } from '../lib/plan-flow-layout.js';
 import { PLAY_IDLE, keepPlay, playNext, playPick, type FlowPlay } from '../lib/plan-flow-play.js';
 import type { PlanViewQuestionJson } from '../lib/plan-client.js';
-import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
+import type { BlueprintLeftovers, BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { el } from './dom.js';
 
 /** A redraw's glide, and Play's pause on each step. */
@@ -576,8 +576,10 @@ class FlowDiagram implements BlueprintPartHandle {
   private stepAfter: string | null = null;
   /** The step button that takes the Tab stop. */
   private roving: string | null = null;
-  /** A step is being pressed: its focus does not move the road, or the
-   * press would end on another element and be no tap. */
+  /** A step is being pressed: the focus the press gives it does not move
+   * the road, or the press would end on another element and be no tap. A
+   * touch sends its pointerup before that focus, so the flag holds until the
+   * focus comes, the click, or a key. */
   private pressing = false;
   private notes: Note[] = [];
   private large = false;
@@ -640,7 +642,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.stepsGroup.setAttribute('role', 'group');
     this.stepsGroup.setAttribute('aria-describedby', this.alt.id);
     this.stepsGroup.addEventListener('keydown', (event) => this.onStepKey(event));
-    for (const type of ['pointerup', 'pointercancel'] as const) this.root.addEventListener(type, () => { this.pressing = false; }, true);
+    this.root.addEventListener('pointercancel', () => { this.pressing = false; }, true);
     this.canvas.append(this.svg, this.stepsGroup);
     this.view.append(this.alt, this.canvas);
     // More of the road is a swipe away, or a press of ‹ or ›: they move it
@@ -724,6 +726,7 @@ class FlowDiagram implements BlueprintPartHandle {
       this.keepWordsOfStepsTakenOut(this.latestDoc, doc);
       this.latestDoc = doc;
     }
+    if (view.plan.status === 'archived') this.keepWordsOfArchivedPlan();
     const hasBehind = flow.steps.some((step) => step.behind);
     if (!hasBehind) this.behind = false;
     this.switchWrap.hidden = !hasBehind;
@@ -856,6 +859,13 @@ class FlowDiagram implements BlueprintPartHandle {
     this.largeButton.hidden = large;
     this.panel.hidden = !(large && this.selected !== null);
     if (this.panel.hidden) delete this.panel.dataset['open'];
+    else if (this.panel.dataset['open'] === undefined) {
+      // On a phone the panel slides up from the bottom: when a step opens,
+      // and when the large view opens again on the step left open.
+      requestAnimationFrame(() => {
+        if (this.selected !== null && !this.panel.hidden) this.panel.dataset['open'] = 'true';
+      });
+    }
     this.heading.textContent = this.headingText();
   }
 
@@ -896,6 +906,42 @@ class FlowDiagram implements BlueprintPartHandle {
     if (!added) return;
     this.paintNotes();
     if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note')?.focus({ preventScroll: true });
+  }
+
+  /** An archived plan takes no more changes: words typed on its steps and
+   * not sent stay on show, each with its step's name, as for a step taken
+   * out; a box closed meanwhile is no exception. */
+  private keepWordsOfArchivedPlan(): void {
+    if (this.drafts.size === 0) return;
+    const talk = this.talk;
+    const hadFocus = talk !== null && talk.wrap.contains(document.activeElement);
+    talk?.wrap.remove();
+    this.talk = null;
+    const doc = this.latestDoc ?? this.doc;
+    let added = false;
+    for (const [id, words] of [...this.drafts]) {
+      this.drafts.delete(id);
+      if (words.trim() === '') continue;
+      const title = doc?.flow?.steps.find((step) => step.id === id)?.title ?? id;
+      this.notes = [...this.notes, { lead: `The plan was archived. What you typed about “${title}”:`, words }];
+      added = true;
+    }
+    if (!added) return;
+    this.paintNotes();
+    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
+  }
+
+  /** The part goes (the latest version has no flow): the notes on show and
+   * the words typed on its steps and not sent, for the page to keep on
+   * show, and whether the focus was in it. */
+  letGo(): BlueprintLeftovers {
+    const active = document.activeElement;
+    const hadFocus = active instanceof Node && this.root.contains(active);
+    const doc = this.latestDoc ?? this.doc;
+    const typed = [...this.drafts]
+      .filter(([, words]) => words.trim() !== '')
+      .map(([id, words]) => ({ lead: `What you typed about “${doc?.flow?.steps.find((step) => step.id === id)?.title ?? id}”:`, words }));
+    return { notes: [...this.notes, ...typed], hadFocus };
   }
 
   private addNote(note: Note): void {
@@ -964,14 +1010,18 @@ class FlowDiagram implements BlueprintPartHandle {
     button.tabIndex = -1;
     button.dataset['step'] = step.id;
     button.setAttribute('aria-controls', this.panel.id);
-    button.addEventListener('click', (event) => this.select(step.id, event.detail === 0 ? 'key' : 'pointer'));
+    button.addEventListener('click', (event) => {
+      this.pressing = false;
+      this.select(step.id, event.detail === 0 ? 'key' : 'pointer');
+    });
     button.addEventListener('pointerdown', () => { this.pressing = true; });
     button.addEventListener('focus', () => {
       g.classList.add('is-focus');
       this.roving = step.id;
       this.paintRoving();
       // From the keyboard it comes into view now; pressed, once its panel opens.
-      if (!this.pressing) this.ensureVisible(step.id);
+      if (this.pressing) this.pressing = false;
+      else this.ensureVisible(step.id);
     });
     button.addEventListener('blur', () => g.classList.remove('is-focus'));
     this.nodes.set(step.id, { g, inner, button, paint: '' });
@@ -1280,10 +1330,11 @@ class FlowDiagram implements BlueprintPartHandle {
     const version = this.version();
     const shown = version === null || this.large ? [] : [el('span', 'pp-chip plan-flow__version', `Version ${version.shown} of ${version.latest} · can't be changed`)];
     const chips = flow.lanes.map((lane) => el('span', lane.app ? 'pp-chip pp-chip--rev' : 'pp-chip', lane.name));
-    const open = waiting > 0
-      ? el('span', 'pp-chip pp-chip--alert', `${plural(waiting, 'open question', 'open questions')}`)
-      : el('span', 'pp-chip pp-chip--done', 'no open questions');
-    this.headNote.replaceChildren(...shown, ...chips, open);
+    // "no open questions" only when none waits, on the road or off it.
+    const anyWaits = this.current?.questions.some((question) => question.status === 'open') ?? false;
+    const open = waiting > 0 ? [el('span', 'pp-chip pp-chip--alert', `${plural(waiting, 'open question', 'open questions')}`)]
+      : anyWaits ? [] : [el('span', 'pp-chip pp-chip--done', 'no open questions')];
+    this.headNote.replaceChildren(...shown, ...chips, ...open);
   }
 
   private paintBehindNote(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[]): void {
@@ -1324,6 +1375,8 @@ class FlowDiagram implements BlueprintPartHandle {
   // ── Steps: focus, keys, the panel ──
 
   private onStepKey(event: KeyboardEvent): void {
+    // A press that ended off its step leaves no flag behind for the keys.
+    this.pressing = false;
     const target = event.target;
     if (!(target instanceof HTMLButtonElement) || this.layout === null) return;
     // A panel opened with the mouse leaves the focus on its step: Escape still closes it.
@@ -1368,12 +1421,6 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     this.fillPanel(id, was !== id);
     this.paintMode();
-    if (was === null) {
-      // On a phone the panel slides up from the bottom.
-      requestAnimationFrame(() => {
-        if (this.selected !== null && !this.panel.hidden) this.panel.dataset['open'] = 'true';
-      });
-    }
     if (by === 'key' || (by === 'pointer' && isPhone())) this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
     this.ensureVisible(id);
   }
@@ -1453,29 +1500,20 @@ class FlowDiagram implements BlueprintPartHandle {
       kids.push(list);
     }
     if (facts.archived) kids.push(el('p', 'plan-flow__p-hint', 'This plan is archived: it takes no more changes.'));
-    else if (facts.version !== null) kids.push(el('p', 'plan-flow__p-hint', `You're reading ${versionWords(facts.version, false)}`));
+    else if (facts.version !== null) {
+      kids.push(el('p', 'plan-flow__p-hint', `You're reading ${versionWords(facts.version, false)}`));
+      // The box is the latest's: what was typed in it shows here, kept for it.
+      const typed = this.drafts.get(id) ?? '';
+      if (typed.trim() !== '') kids.push(el('p', 'plan-flow__p-note', 'What you typed here on the latest version, kept there for you:'), el('blockquote', 'plan-flow__note-words', typed));
+    }
     // Only the facts are drawn again: the box below them, and the focus and
     // words in it, stay where they are through a read.
     const focused = document.activeElement;
     const hadFocus = focused instanceof Node && this.panelBody.contains(focused);
     this.panelBody.replaceChildren(...kids);
-    if (facts.archived) {
-      // The plan takes no more changes: words typed in the box stay on show, as for a step taken out.
-      const talk = this.talk;
-      this.talk = null;
-      if (talk !== null) {
-        const boxHadFocus = talk.wrap.contains(document.activeElement);
-        talk.wrap.remove();
-        const words = talk.box.value;
-        this.drafts.delete(talk.stepId);
-        if (words.trim() !== '') {
-          this.addNote({ lead: `The plan was archived. What you typed about “${facts.title}”:`, words });
-          if (boxHadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
-        }
-      }
-    } else if (facts.version !== null) {
-      // An earlier version is read only: no box. What was typed on the
-      // latest stays in `drafts` for it.
+    if (readOnly) {
+      // No box: an archived plan's words are notes by now (`keepWordsOfArchivedPlan`);
+      // an earlier version's stay in `drafts` for the latest, and show above.
       this.talk?.wrap.remove();
       this.talk = null;
     } else if (this.talk === null || this.talk.stepId !== id) {

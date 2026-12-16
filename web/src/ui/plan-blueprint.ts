@@ -109,6 +109,12 @@ export interface BlueprintView {
   readonly flowDrawn?: boolean;
 }
 
+/** Words a part held when it went: each with a line that says what they are. */
+export interface BlueprintLeftovers {
+  readonly notes: readonly { readonly lead: string; readonly words: string | null }[];
+  readonly hadFocus: boolean;
+}
+
 /** A part drawn into its mount: it keeps its own elements (and so the
  * owner's focus and what they typed) from one read of the plan to the next. */
 export interface BlueprintPartHandle {
@@ -126,6 +132,10 @@ export interface BlueprintPartHandle {
    * assumed, with the focus in it; false when the version shown has no such
    * assumption, or What changed? is up. */
   showAssumption?(key: string): boolean;
+  /** The flow part only, before it goes because the latest version has no
+   * flow: what the owner typed in it and did not send, and the notes on
+   * show, for the page to keep on show; and whether the focus was in it. */
+  letGo?(): BlueprintLeftovers;
   /** The plan is left (another plan, or the page): let go of anything held
    * outside the mount. The host empties the mount after. */
   dispose(): void;
@@ -193,7 +203,11 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   flowMount.hidden = true;
   const sectionsMount = el('div', 'plan-doc__sections');
   sectionsMount.id = 'plan-sections';
-  root.replaceChildren(flowMount, sectionsMount);
+  // Words the diagram held when a version with no flow took it away.
+  const leftBox = el('div', 'plan-flow__notes plan-doc__left');
+  leftBox.id = 'plan-flow-left';
+  leftBox.hidden = true;
+  root.replaceChildren(flowMount, leftBox, sectionsMount);
 
   // The parts made for the plan shown, and which plan that is.
   let shownPlan: string | null = null;
@@ -210,6 +224,37 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     flowPart = null;
     flowMount.replaceChildren();
     flowMount.hidden = true;
+    flowMount.classList.remove('is-waiting');
+  };
+  const dropLeft = (): void => {
+    leftBox.replaceChildren();
+    leftBox.hidden = true;
+  };
+  /** The latest version has no flow: the diagram goes, and what the owner
+   * typed in it and did not send stays on show with a line that says why;
+   * the focus, if it was in the diagram, comes here. */
+  const showLeft = (left: BlueprintLeftovers, revision: number): void => {
+    if (left.notes.length === 0 && !left.hadFocus) return;
+    const note = el('div', 'plan-flow__note');
+    note.tabIndex = -1;
+    note.setAttribute('role', 'group');
+    note.setAttribute('aria-label', 'How it works');
+    note.append(el('p', 'plan-flow__note-lead', `Version ${revision} has no drawing of How it works.${left.notes.length === 0 ? '' : ' What you had there and did not send:'}`));
+    for (const one of left.notes) {
+      note.append(el('p', 'plan-flow__note-lead', one.lead));
+      if (one.words !== null) note.append(el('blockquote', 'plan-flow__note-words', one.words));
+    }
+    const away = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Put away');
+    away.type = 'button';
+    away.addEventListener('click', () => {
+      dropLeft();
+      sectionsMount.tabIndex = -1;
+      sectionsMount.focus({ preventScroll: true });
+    });
+    note.append(away);
+    leftBox.append(note);
+    leftBox.hidden = false;
+    if (left.hadFocus) note.focus({ preventScroll: true });
   };
   const dropSections = (): void => {
     sectionsPart?.dispose();
@@ -219,6 +264,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   };
   const showEmpty = (): void => {
     dropFlow();
+    dropLeft();
     dropSections();
     shownPlan = null;
     last = null;
@@ -232,12 +278,19 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     const view = last;
     if (view === null) return;
     const shown = reading.kind === 'latest' ? view.blueprint : reading.kind === 'earlier' ? reading.blueprint : null;
+    // An earlier version being read: the drawing keeps its place, unseen,
+    // so nothing below it jumps; it never shows the latest over its words.
+    flowMount.classList.toggle('is-waiting', reading.kind === 'earlier' && reading.blueprint === null && flowPart !== null);
+    if (flowMount.classList.contains('is-waiting')) return;
     if (!drawsFlow(shown)) {
-      // The latest has no flow: the part goes. An earlier version being
-      // read or with no flow, or What changed?: it steps aside, and keeps
-      // what the owner typed in it for the latest.
-      if (reading.kind === 'latest') dropFlow();
-      else flowMount.hidden = true;
+      // The latest has no flow: the part goes, and what the owner typed in
+      // it stays on show. An earlier version with no flow, or What
+      // changed?: it steps aside, and keeps what was typed for the latest.
+      if (reading.kind === 'latest') {
+        const left = flowPart?.letGo?.() ?? null;
+        dropFlow();
+        if (left !== null) showLeft(left, view.blueprint.revision);
+      } else flowMount.hidden = true;
       return;
     }
     flowMount.hidden = false;
@@ -270,6 +323,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       }
       if (shownPlan !== input.plan.id) {
         dropFlow();
+        dropLeft();
         dropSections();
         shownPlan = input.plan.id;
       }
@@ -1313,9 +1367,10 @@ class SectionsPart implements BlueprintPartHandle {
     const summary = el('p', 'plan-bp__csum', comparisonSummary(comparison));
     summary.setAttribute('role', 'status');
     box.append(summary);
-    const drawn = (revision: PlanBlueprintJson): boolean => revision.format === 2 && revision.document.flow !== null;
-    if (view.flowDrawn === true && (drawn(older) || drawn(newer))) {
-      // The diagram shows one version: it is set aside, so it never stands over another's words.
+    // The diagram shows one version: it is set aside, so it never stands over
+    // another's words. Said only when Done brings a drawing back.
+    const back = this.revisionOf(this.displayed());
+    if (view.flowDrawn === true && back !== null && back.format === 2 && back.document.flow !== null) {
       box.append(el('p', 'plan-bp__hint plan-bp__aside', 'The drawing of How it works is set aside while you compare: it is compared here as words. Done brings it back.'));
     }
     if (older.format === 1 || newer.format === 1) {
