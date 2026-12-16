@@ -1,0 +1,152 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+
+/**
+ * A plan without a repository (#693 phase 3) against the mock's
+ * new-repository mode (web/mock/plans.ts, /__plan-new-repo): Margo's build
+ * plan starts with the heist that sets the repository up; Approve names the
+ * repository GC creates, in GC's words, and waits on a name the host has
+ * already; the press shows each step; a try that fails is one line on the
+ * page and on FOR YOU, with Try again and Use another name; another name
+ * then creates it and hands the heists over. On a phone, one column and
+ * 44px controls.
+ */
+
+const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
+const MOCK_BASE = 'http://localhost:8788';
+
+async function control(page: Page, route: string): Promise<void> {
+  const response = await page.request.post(`${MOCK_BASE}${route}`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(response.status(), route).toBe(200);
+}
+
+async function say(page: Page, text: string, version: number): Promise<void> {
+  await page.locator('#plan-input').fill(text);
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText(`Blueprint · version ${version}`);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+}
+
+/** Pantry Pal, no repository, agreed with Margo: version 3. */
+async function agreedPlan(page: Page): Promise<string> {
+  await page.goto('/');
+  await page.locator('#pair-token').fill(MOCK_TOKEN);
+  await page.locator('#pair-submit').click();
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await page.goto('/plan');
+  await page.locator('#plan-new-name').fill('Pantry Pal');
+  await page.locator('#plan-new-start').click();
+  await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+  await say(page, 'A household app that knows what is in the pantry.', 1);
+  await say(page, 'Go on: slice it into pieces.', 2);
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
+  await expect(layer).toBeHidden();
+  await say(page, 'Yes, I agree with all of it.', 3);
+  return new URL(page.url()).pathname;
+}
+
+async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
+  // Approve's box at the top of the view, under the bar.
+  await page.evaluate(() => {
+    const box = document.querySelector('#plan-build .plan-waves__approve') ?? document.querySelector('#plan-build');
+    box?.scrollIntoView({ block: 'start' });
+    box?.closest<HTMLElement>('[class*="scroll"], main, section')?.scrollBy(0, -80);
+  });
+  await page.screenshot({ path: info.outputPath('new-repo', `${name}.png`) });
+}
+
+test.beforeEach(async ({ page }) => {
+  await control(page, '/__reset');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+});
+
+test.afterAll(async ({ request }) => {
+  await request.post(`${MOCK_BASE}/__reset`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+});
+
+test('Approve names the repository GC creates; a failure is one line here and on FOR YOU; another name creates it and hands the heists over', async ({ page }, info) => {
+  await control(page, '/__plan-new-repo?slow=300');
+  const path = await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const block = approve.locator('.plan-new-repo');
+
+  // The build plan starts by setting the repository up.
+  await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"]')).toContainText('Set up pantry-pal');
+  // Before the press: GC's name, GC's sentence, Approve ready.
+  await expect(block.locator('#plan-new-repo-name')).toHaveValue('pantry-pal');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
+  await expect(approve.locator('.plan-waves__sentence')).toContainText('in pantry-pal');
+  await shot(page, info, '1-before-the-press');
+
+  // A name the host has already: Approve waits, in GC's words.
+  await control(page, '/__plan-new-repo-taken?name=pantry');
+  await block.locator('#plan-new-repo-name').fill('pantry');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('pantry is taken on GitHub (mona/pantry). Choose another name.');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('Waiting for a name GC can use: see under the name.');
+  await expect(approve.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+  await shot(page, info, '2-name-taken');
+
+  // The press, failing at the host: each step shown, then one line.
+  await block.locator('#plan-new-repo-name').fill('pantry-pal');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
+  await control(page, `/__plan-new-repo-fail?step=remote&words=${encodeURIComponent('GitHub refused to create pantry-pal: your account may not create repositories there.')}`);
+  await approve.locator('.plan-waves__go').click();
+  await expect(block.locator('.plan-new-repo__step[aria-current="step"]')).toBeVisible();
+  await expect(block.locator('#plan-new-repo-name')).toBeDisabled();
+  await shot(page, info, '3-creating');
+  const failure = block.locator('.plan-new-repo__failure');
+  await expect(failure.locator('.plan-new-repo__failure-words')).toHaveText('GitHub refused to create pantry-pal: your account may not create repositories there.');
+  await expect(approve.locator('.plan-waves__refusal')).toHaveCount(0);
+  await expect(failure.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await shot(page, info, '4-failed');
+
+  // FOR YOU says it too, and leads back.
+  await page.goto('/');
+  const row = page.locator('#board-owner .board-owner__row--plan-repository');
+  await expect(row.locator('.board-owner__plan-headline')).toHaveText('GC couldn\'t create pantry-pal for Pantry Pal');
+  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('GitHub refused to create pantry-pal: your account may not create repositories there. Nothing was handed over.');
+  await row.screenshot({ path: info.outputPath('new-repo', '5-for-you.png') });
+  await row.getByRole('link', { name: 'Open the build plan' }).click();
+  await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));
+
+  // Use another name: it is created, and the heists go to the minions.
+  await failure.getByRole('button', { name: 'Use another name' }).click();
+  await expect(block.locator('#plan-new-repo-name')).toBeFocused();
+  await page.keyboard.type('pantry-pal-app');
+  await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal-app, on GitHub as mona, when you approve.');
+  await approve.locator('.plan-waves__go').click();
+  // Every heist went: what happened is said where Approve was.
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: 6 heists are with the minions now. Each card says how its heist goes.');
+  await expect(page.locator('#plan-build .plan-new-repo')).toHaveCount(0);
+  await shot(page, info, '6-created');
+
+  // FOR YOU has nothing about it any more.
+  await page.goto('/');
+  await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
+  await expect(page.locator('#board-owner .board-owner__row--plan-repository')).toHaveCount(0);
+});
+
+test('on a phone the repository\'s name, its words and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await control(page, '/__plan-new-repo?slow=0');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await expect(approve.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+  await control(page, `/__plan-new-repo-fail?step=push&words=${encodeURIComponent('git couldn\'t sign in to github.com to push to the new repository: run `gh auth setup-git --hostname github.com`, then try again.')}`);
+  await approve.locator('.plan-waves__go').click();
+  await expect(approve.locator('.plan-new-repo__failure-words')).toBeVisible();
+  const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  expect(sideways).toBe(false);
+  for (const selector of ['#plan-new-repo-name', '.plan-new-repo__failure button']) {
+    const heights = await approve.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+    expect(heights.length, selector).toBeGreaterThan(0);
+    expect(heights.every((height) => height >= 44), selector).toBe(true);
+  }
+  await shot(page, info, '7-phone-failed');
+});
