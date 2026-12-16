@@ -192,6 +192,10 @@ describe('Approve', () => {
     // for the owner to merge, then what waits; and whose account builds it.
     expect(r.text('.plan-waves__sentence')).toEqual([`GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add and 2 more go to the minions once what they wait for is merged. ${COPY_SENTENCE}`]);
     expect(r.text('.plan-waves__account')).toEqual(['Building uses your own Claude or Pi account, as every heist does.']);
+    // With GC merging for this repository (#712), the sentence says GC merges.
+    r.draw({ build: { ...buildView(), mergedBy: 'gc' } });
+    expect(r.text('.plan-waves__sentence')[0]).toContain('Each comes back as a pull request, and GC merges it once Perkins has passed it.');
+    r.draw({ build: buildView() });
     expect(r.$$('.plan-waves__tick-box').map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, true, true]);
     // The Blueprint's copy goes in too, on by default, its place shown.
     expect([r.$<HTMLInputElement>('.plan-waves__copy-box').checked, r.$('.plan-waves__copy-tick').textContent, r.$('.plan-waves__path').textContent])

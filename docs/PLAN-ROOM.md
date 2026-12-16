@@ -768,33 +768,53 @@ to the card; on a phone it is a sheet from the bottom.
 **Approve** sits at the top, once, butter yellow with dark ink when the
 plan is ready (both themes). Its lead says what is left: "Approve the build
 plan", "Approve the rest of the build plan", "Approve what changed" or "Try
-again what stopped". One sentence says what pressing does: "GC starts 2
-heists now and the other 3 as they become free to start, in pantry-pal.",
-naming a heist that is alone ("GC starts Barcode scanning now"), then
-what else it does: builds a heist again as the newest version reads it
-once the version being built finishes, puts this version of the Blueprint
-in the repository, cancels a heist this version no longer has.
+again what stopped". One sentence says, in this order, what goes to the
+minions now, that each comes back as a pull request, who merges it, and
+what goes after: "GC hands Shared list and Barcode scanning to the minions
+now. Each comes back as a pull request for you to merge. Quick add and 2
+more go to the minions once what they wait for is merged." Never "starts"
+for what may wait for a free minion. With `[merge.repos]` on for the
+repository (#712), GC merges each once Perkins has passed it, and the
+sentence says so (GET `/build`'s `mergedBy`). Then what else it does: puts
+this version of the Blueprint in the repository, cancels a heist this
+version no longer has. A quiet line under it: "Building uses your own
+Claude or Pi account, as every heist does."
 
-- **Ticks.** Each heist not yet handed over as it reads now has one: "Build
-  it" (never "now": the column and the reason say when), "Build the new
-  version" (changed since it was approved), "Build it again after" (changed
-  since it started) and "Try it again" (it stopped). The first two start
-  ticked; the last two are the owner's choice. The boxes are drawn in the
-  page's ink and card colours, in both themes and in forced colours.
-  Unticking one unticks what waits on it, unless what it waits on was
-  handed over as it reads now, and Approve says so before it is pressed:
-  "Live updates waits for a later approval, and so does Offline ticks: it
-  waits for it." The button then says "Approve 3 of 5".
+The rules the page draws by are the route's: `src/plans/build-rules.ts`, a
+pure module beside `build-plan.ts`, says which heists can be ticked, what a
+tick brings along, what an approval does and when one can be made, and
+holds the route's words. The page, the mock and "Where this stands" all
+read it, so they never disagree.
+
+- **Ticks.** Each heist not yet handed over as it reads now has one, beside
+  its status, never in its place: "Build it" (never "now": the column and
+  the reason say when), "Build the new version" (changed since it was
+  approved, not started) and "Try it again" (it stopped: a new minion
+  starts it from the beginning). The first two start ticked; "Try it
+  again" is the owner's choice. A heist that started has no tick: it is
+  built as the version it was approved in reads, and its card says so ("It
+  is built as version 3 reads it."). The boxes are drawn in the page's ink
+  and card colours, in both themes and in forced colours. Unticking one
+  unticks what waits on it, and Approve says so before it is pressed. The
+  button then says "Approve 3 of 5".
+- **The owner's choices stay** while the page is open: what they unticked,
+  the panel they opened and what they typed to Margo, across reads and
+  another plan and back. Where one can't hold (Margo changed a heist they
+  unticked), a line beside Approve says so: "Margo changed Live updates: it
+  is ticked again, look before you approve." Never a silent tick.
 - **The Blueprint in the repository**: "Put the Blueprint in pantry-pal
   too", ticked by default, with where it goes and "Anyone who can see the
-  repository can read it.". When GC says the Blueprint
-  is too large to put there, the box is off and says why.
+  repository can read it.". When GC says the Blueprint is too large to put
+  there, the box is off and says why. When the copy is all that is left to
+  approve, Approve is one quiet line with a small button, "Update the copy
+  in pantry-pal".
 - **What holds heists**: each card that holds some, in coral, with
   **Answer it**; each limit GC names, with **Ask Margo about it**. A held
   heist has no tick but says why: "Waits on your answer."
 - **No longer in the plan**: a heist approved before that this version
   dropped, said under the waves; the next approval cancels it if it has not
-  started.
+  started. One with a pull request ready says so, with the link: "merge it
+  to keep the work, or close it to let it go".
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
@@ -804,27 +824,46 @@ in the repository, cancels a heist this version no longer has.
   its own words, with the next step where there is one: "The build plan
   below is the newest version now: read it, then approve it." for a newer
   version, **Answer it** for a card that holds heists, **Approve again**
-  when GC was interrupted while handing over.
+  (the same body) when GC was interrupted and nothing changed. With no
+  answer at all: "GC did not answer, so this page can't tell whether your
+  approval went through.", with Try again; the browser's own words are
+  never shown. A refusal goes once what it was about changes. Approve
+  presses once while it goes: a second press, or a press of Approve again,
+  sends nothing, and the ticks are locked meanwhile.
+- **Words this page doesn't know.** A handover or state GC sends that the
+  page doesn't know says "GC says something this page doesn't know: reload
+  it." on the card and over Approve: never green, never a throw.
 
-After approving, Approve says what happened: "Approved: Shared list,
-Barcode scanning and Quick add are with the minions now. Each card says how
-its heist goes." That line is for the moment after the press: it goes once
-a heist it handed over moves on or another heist stops, so it never says
-what is no longer true, and Approve then says only what can be done. If the
-pointer is on the build plan when it goes, its place stays empty until the
-pointer leaves or the owner acts, so nothing moves under the pointer. Each
-card says what its heist is now, from `GET
-/api/plans/:id/build`'s status: waiting, waiting for a free minion, a
-minion is building it, Perkins is checking it, ready for you to merge (a
-green chip that leads to the pull request, as green is on the board),
-merged, stopped (coral). A heist behind one
-ready to merge says "Waiting for you to merge Shared list". The status row
-is three lines tall whatever it says, so nothing moves when a status
-changes; longer words are said whole in the card's panel.
+After approving, Approve says what happened in the route's words: "The
+build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start
+now, 3 wait for others." That line is for the moment after the press: it
+goes once a heist it handed over moves on or another heist stops, so it
+never says what is no longer true, and Approve then says only what can be
+done. Whatever goes or comes above, what is under the owner's pointer or
+finger stays where it was (the page scrolls to keep it, or holds the place
+open). Each card says what its heist is now, in GC's words from `GET
+/api/plans/:id/build`'s status: "Queued for the next free minion", "A
+minion is building it", "With Perkins", "Ready for you to merge" (a green
+chip that leads to the pull request, as green is on the board), "Passed:
+GC is merging it" (work under way, not green), "Merged", "Failed: …" and
+"Held: …" (coral). A heist that stopped links to its job on BUILD
+(`/?job=<id>` opens it there) and to its pull request. Where the page has
+no note of its own, the card says GC's `changed` line ("version 3's change
+follows once this is merged"). Status words are never cut. The head of
+the build plan counts what is merged: "1 of 5 merged" plain, "all 5
+merged" in green. Heists that wait for nothing stand side by side.
+
+"Where this stands" agrees with the cards: "ready for you" only when
+there is something to approve (`BuildSummary.approvable`), "1 of 5 merged"
+while the build goes, "all 5 merged" at the end; "Waiting on you" lists
+Approve, each pull request to merge and each heist that stopped or is
+held, each row leading to it. A build view that could not be read says so
+over the build plan, with Try again.
 
 Keyboard, screen reader, text at 200%, dark mode, forced colours and
 reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
-answers `GET /build` and approve as GC does, with test controls under
+answers `GET /build` and approve as GC does, by the same rules and in the
+route's words (a bad body, a repeat, a stale press), with test controls under
 `/__plan-build-*` for repositories, statuses, handovers, dropped heists,
 limits and refusals. It refuses a status no build can be in (409, with
 why): only a heist whose prerequisites are all merged has started or
