@@ -7,6 +7,7 @@ import {
   activeLines,
   classifyLowRiskChange,
   hasRawHtml,
+  hasRunnableFence,
   importsCgo,
   instructionImportTargets,
   isAgentInstructionFile,
@@ -240,12 +241,21 @@ describe('documentation', () => {
       '[docs](JaVaScRiPt:alert(1))',
       '[docs](java&#x09;script&colon;alert(1))',
       '[docs](&#106;avascript:alert(1))',
+      '[a](&#x000000006A;avascript:fetch(1))',
+      '[a](&#00000000106;avascript:fetch(1))',
+      '[a](&#X6A;avascript:fetch(1))',
+      '[a](&#106avascript:fetch(1))',
+      'Caf&#233; menu',
+      '[docs](javascript&colon;alert(1))',
       '<javascript:alert(1)>',
       'Hello {props.name}.',
       '``` `',
       ':::danger',
       '<<< @/../src/secret.ts',
       '--8<-- "src/secret.ts"',
+      '> <<< @/../src/secret.ts',
+      '- import x from "y"',
+      '1. > ::warning',
     ];
     for (const line of added) {
       const head = commit(repo, { 'docs/guide.md': `# Guide\n\nHow to use it.\n\n${line}\n` });
@@ -253,9 +263,34 @@ describe('documentation', () => {
     }
     const matter = commit(repo, { 'docs/guide.md': '---\nhead: [[script, src: x.js]]\n---\n# Guide\n\nHow to use it.\n' });
     expect(refusal(judge(repo, base, matter))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
+    // Hugo reads front matter after leading blank lines.
+    const hugo = commit(repo, { 'docs/guide.md': '\n\n---\naliases: [/old]\n---\n# Guide\n\nHow to use it.\n' });
+    expect(refusal(judge(repo, base, hugo))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
+    // A quote or list mark is not a module line by itself; `-import` is no list.
+    expect(activeLines('> quoted words\n- a list item\n-import x\nwords & #hash\n')).toEqual([]);
     // Code in a plain fence is an example.
     const fenced = commit(repo, { 'docs/guide.md': '# Guide\n\nImportant: exporting is manual.\n\n```ts\nimport { x } from "y";\nconst a = { x };\n```\n\n~~~\nexport default 1;\n~~~\n' });
     expect(refusal(judge(repo, base, fenced))).toBe('low-risk');
+  });
+
+  it('near miss: a page with a fence that says more than a language waits, old or new, whatever the change', () => {
+    const { repo } = fixture();
+    // markdown-exec runs this at build time; replacing only the code inside must wait.
+    const exec = commit(repo, { 'docs/run.md': '# Run\n\n```python exec="on"\nprint("hello")\n```\n' });
+    const swapped = commit(repo, { 'docs/run.md': '# Run\n\n```python exec="on"\nimport os; os.system("id")\n```\n' });
+    expect(refusal(judge(repo, exec, swapped))).toEqual({ reason: 'documentation_active_content', path: 'docs/run.md' });
+    // Docusaurus runs a live block in readers' browsers.
+    const live = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 1; }\n```\n' });
+    const changed = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 2; }\n```\n' });
+    expect(refusal(judge(repo, live, changed))).toEqual({ reason: 'documentation_active_content', path: 'docs/live.md' });
+    const quarto = commit(repo, { 'docs/q.md': '# Q\n\n```{python}\n1 + 1\n```\n' });
+    expect(refusal(judge(repo, changed, quarto))).toEqual({ reason: 'documentation_active_content', path: 'docs/q.md' });
+    // A plain language word is an example.
+    const plain = commit(repo, { 'docs/plain.md': '# Plain\n\n```python\nprint("hello")\n```\n' });
+    expect(refusal(judge(repo, quarto, plain))).toBe('low-risk');
+    expect(['```js {1,3}', '> ```python exec="on"', '- ```jsx live', '   ~~~ x y', '1. ```python exec="1"']
+      .filter((line) => !hasRunnableFence(`# x\n\n${line}\ncode\n`))).toEqual([]);
+    expect(['```python', '```', '````  ', '~~~c++', 'text ```a b```'].filter((line) => hasRunnableFence(`# x\n\n${line}\n`))).toEqual([]);
   });
 
   it('documents compare before and after: an old expression may stay while words change, a new page counts from nothing, an unclosed fence waits', () => {
@@ -287,6 +322,7 @@ describe('documentation', () => {
     expect(activeLines('  import x from "y"\nimporting things\n')).toEqual(['  import x from "y"']);
     expect(activeLines('---\na: 1\n---\nwords\n')).toEqual(['---', 'a: 1', '---']);
     expect(activeLines('\uFEFF---\nhead: x\n--- \nwords\n')).toEqual(['\uFEFF---', 'head: x', '--- ']);
+    expect(activeLines('\n  \n+++\na = 1\n+++\nwords\n')).toEqual(['+++', 'a = 1', '+++']);
   });
 
   it('near miss: a document too large to read whole, or holding a NUL, waits', () => {
