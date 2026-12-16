@@ -9,7 +9,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { INTAKE_SOURCE_POLICY } from '../src/intake/approval.js';
-import { planBuildCapture, planBuildIntakePlan, renderPlanHeistBriefing } from '../src/plans/build-slice.js';
+import { PLAN_POLICY, planBuildCapture, planBuildIntakePlan, renderPlanHeistBriefing } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
 import {
   jobPlanSlice,
@@ -246,6 +246,8 @@ const TOKEN = 'conflict-test-token';
 
 /** The plan routes over HTTP, behind the service's job-token gate, as the
  * service runs them; the log kept. */
+const JOB_TOKENS = createJobTokenAuthority();
+
 async function served(ledger: LedgerApi): Promise<{
   readonly call: (method: string, path: string, body: unknown, auth: string | null) => Promise<{ readonly status: number; readonly body: Record<string, unknown> }>;
   readonly logs: readonly Record<string, unknown>[];
@@ -255,6 +257,7 @@ async function served(ledger: LedgerApi): Promise<{
     config: { auth: { token: TOKEN }, managedRepos: ['pantry-pal'] },
     ledger,
     planner: { say: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), subscribe: () => () => {} },
+    jobTokens: JOB_TOKENS,
     log: (level, msg, fields) => { logs.push({ level, msg, ...fields }); },
   });
   const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
@@ -326,10 +329,23 @@ describe('plan conflicts: the route', () => {
     expect(replies.at(-1)!.body['detail']).toContain('That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.');
   });
 
-  it('refuses a job token: the report route is not one of its routes', async () => {
-    const { ledger } = pantry(['quick-add']);
+  it('takes the minion\'s report with its own job token, for its own heist only, and refuses a token of another boot', async () => {
+    const { ledger, planId } = pantry(['quick-add', 'shared-list']);
     const { call } = await served(ledger);
-    const minion = createJobTokenAuthority().mint('job-quick-add').reveal();
-    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, minion)).toMatchObject({ status: 403, body: { error: 'job_token_route_refused' } });
+    const minion = JOB_TOKENS.mint('job-quick-add').reveal();
+    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, minion)).toMatchObject({ status: 201, body: { state: 'carded' } });
+    expect(ledger.listPlanConflictReports(planId).map((report) => [report.jobId, report.by])).toEqual([['job-quick-add', 'minion']]);
+    expect(await call('POST', '/api/jobs/job-shared-list/plan-conflict', { ...REPORT, part: 'requirement-R1', says: 'Both people see the same list' }, minion))
+      .toMatchObject({ status: 403, body: { error: 'job_token_scope_refused', job_id: 'job-quick-add' } });
+    const stale = createJobTokenAuthority().mint('job-quick-add').reveal();
+    expect(await call('POST', '/api/jobs/job-quick-add/plan-conflict', REPORT, stale)).toMatchObject({ status: 401, body: { error: 'job_token_invalid' } });
+    // The minion learns the door from its plan policy, and the old way stays
+    // for when GC refuses or can't be reached: Gru files it from its last words.
+    expect(PLAN_POLICY).toContain('stop that part and report it with POST /api/jobs/<your job id>/plan-conflict and your job token: ' +
+      'the part by its id in the provenance below, the plan\'s exact words, what is so instead and the proof; then build the rest. ' +
+      'If GC refuses or can\'t be reached, put both exact quotes in your completion report, so Gru reports it for you.');
+    // Its token still opens no plan route.
+    expect(await call('GET', `/api/plans/${planId}`, undefined, minion)).toMatchObject({ status: 403, body: { error: 'job_token_route_refused' } });
+    expect(ledger.listPlanConflictReports(planId)).toHaveLength(1);
   });
 });

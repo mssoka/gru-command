@@ -2213,6 +2213,7 @@ async function main(): Promise<number> {
     planner,
     build: buildHandoff,
     status: buildStatus,
+    jobTokens,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };

@@ -835,6 +835,7 @@ describe('plan routes', () => {
       '    planner,',
       '    build: buildHandoff,',
       '    status: buildStatus,',
+      '    jobTokens,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',

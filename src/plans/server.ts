@@ -4,6 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import { isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
@@ -83,6 +84,9 @@ export interface PlanServerOptions {
    * plan list's `build`, the build view's `status`, and the stream's nudge
    * when a heist changes state. Without it both read null. */
   readonly status?: Pick<BuildStatusReader, 'status' | 'summaries' | 'watch'>;
+  /** The job tokens of this boot (#678): a heist's minion reports a
+   * conflict with its plan with its own (`POST /api/jobs/:id/plan-conflict`). */
+  readonly jobTokens?: Pick<JobTokenAuthority, 'jobOf'>;
 }
 
 export interface PlanServer {
@@ -249,10 +253,28 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return options.build;
   }
 
-  /** Who files a report: Gru, with the instance token, for a heist whose
-   * report came another way (its last words, a chat). */
-  function reporter(req: IncomingMessage, res: ServerResponse): PlanConflictReporter | null {
-    return authed(req, res) ? 'gru' : null;
+  /** Who files a report: the heist's own minion, with its job token (and
+   * only for its own job), or Gru, with the instance token, for a heist
+   * whose report came another way (its last words, a chat). */
+  function reporter(req: IncomingMessage, res: ServerResponse, jobId: string): PlanConflictReporter | null {
+    const header = req.headers.authorization;
+    const bearer = typeof header === 'string' ? /^Bearer (.+)$/u.exec(header.trim())?.[1] ?? null : null;
+    if (bearer === null || !isJobTokenShaped(bearer) || (configured && tokenMatches(bearer, tokenHash))) return authed(req, res) ? 'gru' : null;
+    const owner = options.jobTokens?.jobOf(bearer) ?? null;
+    if (owner === null) {
+      log('warn', 'job token refused', { code: 'job_token_invalid', job: jobId });
+      json(res, 401, {
+        error: 'job_token_invalid',
+        detail: 'This job token is not current: GC mints new job tokens when the service restarts, and the next turn of your lane carries the current one in GRU_JOB_TOKEN.',
+      });
+      return null;
+    }
+    if (owner !== jobId) {
+      log('warn', 'job token refused', { code: 'job_token_scope_refused', job: owner, path: jobId });
+      json(res, 403, { error: 'job_token_scope_refused', job_id: owner, detail: 'A job token reports only its own heist\'s conflicts with its plan.', retry_authorized: false });
+      return null;
+    }
+    return 'minion';
   }
 
   async function reportConflict(req: IncomingMessage, res: ServerResponse, rawJob: string): Promise<void> {
@@ -262,7 +284,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     let jobId: string;
     try { jobId = decodeURIComponent(rawJob); } catch { jobId = rawJob; }
-    const by = reporter(req, res);
+    const by = reporter(req, res, jobId);
     if (by === null) return;
     const body = await readBody(req);
     const outcome = ledger.reportPlanConflict({ jobId, by, body });
