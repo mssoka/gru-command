@@ -106,6 +106,13 @@ describe('the Blueprint page: the build plan', () => {
     expect(r.$$('[data-block="build"]')).toEqual([]);
   });
 
+  it('leaves the build plan out of the sections when the waves view draws it above How it works', () => {
+    const r = rig();
+    r.part.update(r.view({ buildDrawn: true }));
+    expect(r.$$('[data-block="build"]')).toEqual([]);
+    expect(r.$$('.plan-bp__block').length).toBeGreaterThan(0);
+  });
+
   it('says which questions hold which heists back and why, marks those heists, and calls a drafting build plan a draft', () => {
     const r = rig();
     r.part.update(r.view({ blueprint: revision(2, drafting), questions: [whereItLives('open'), signIn('open')] }));

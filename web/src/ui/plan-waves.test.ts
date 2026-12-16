@@ -1,0 +1,374 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import type { BuildStatus, HeistState } from '../../../src/plans/build-status-types.js';
+import { PANTRY_AGREED, PANTRY_BUILD, exampleDocument, pantryPalDocument } from '../../mock/plan-examples.js';
+import { PlanClientError, type PlanBlueprintJson, type PlanBuildApprovedJson, type PlanBuildJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
+import type { BlueprintActions, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
+import { wavesPart } from './plan-waves.js';
+
+/**
+ * The waves view (#693 phase 3): the build plan as columns of heists,
+ * Approve at the top with its sentence, ticks and refusals, what each heist
+ * is now on its card, and a panel per heist.
+ */
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+const plan: PlanRecordJson = { id: 'plan-0123456789ab', name: 'Pantry Pal', repo: 'pantry-pal', status: 'planning', blueprintRevision: 3, createdAt: 't', updatedAt: 't' };
+const agreed: BlueprintDocument = exampleDocument(PANTRY_AGREED);
+const KEYS = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
+
+function revision(n: number, document: BlueprintDocument): PlanBlueprintJson {
+  return { planId: plan.id, revision: n, createdAt: `2026-12-16T10:0${n}:00.000Z`, format: 2, document };
+}
+
+function card(key: string, question: string, status: 'open' | 'answered'): PlanViewQuestionJson {
+  return {
+    planId: plan.id, key, seq: key.length, status, cardRevision: 1,
+    card: { kind: 'open', question, context: 'c', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null },
+    answer: status === 'answered' ? { kind: 'your-call' } : null, note: null, answeredBy: status === 'answered' ? 'owner' : null,
+    askedAt: 't', answeredAt: status === 'answered' ? 't' : null, parkedAt: null, changedSinceBlueprint: false,
+  };
+}
+
+/** What each heist is now, as the status function words it. */
+function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
+  const words: Readonly<Record<HeistState, string>> = {
+    planned: 'Not approved yet', waiting: 'Waiting for Shared list to be merged', queued: 'Waiting for a free minion', working: 'A minion is building it',
+    'with-perkins': 'Perkins is checking it', 'ready-to-merge': 'Ready for you to merge', merging: 'Merging', merged: 'Merged', failed: 'It stopped', held: 'Held by you',
+  };
+  const heists = KEYS.map((key) => {
+    const state = states[key] ?? 'planned';
+    return {
+      key, state, requirements: [], steps: [], words: words[state], waitingOn: [], reason: state === 'failed' ? 'The checks failed three times.' : null,
+      heldBy: null, jobId: null, prUrl: state === 'ready-to-merge' ? 'https://example.com/pantry-pal/pull/1' : null, revision: state === 'planned' ? null : 3,
+    };
+  });
+  const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
+  return { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: heists.some((heist) => heist.state !== 'planned') }, lines: [] };
+}
+
+function buildView(input: Partial<PlanBuildJson> = {}): PlanBuildJson {
+  return { planId: plan.id, revision: 3, shape: 'agreed', sha256: 'a'.repeat(64), repo: 'pantry-pal', holds: [], approvals: [], status: status({}), ...input };
+}
+
+interface Rig {
+  readonly mount: HTMLElement;
+  readonly part: BlueprintPartHandle;
+  readonly actions: BlueprintActions & { readonly approveBuild: ReturnType<typeof vi.fn>; readonly say: ReturnType<typeof vi.fn>; readonly openDeckAt: ReturnType<typeof vi.fn> };
+  readonly showStep: ReturnType<typeof vi.fn>;
+  draw(input?: Partial<BlueprintView>): void;
+  $<T extends HTMLElement = HTMLElement>(selector: string): T;
+  $$(selector: string): HTMLElement[];
+  text(selector: string): readonly string[];
+  settle(): Promise<void>;
+}
+
+function rig(): Rig {
+  const mount = document.createElement('section');
+  document.body.append(mount);
+  const actions = {
+    keep: vi.fn(async () => undefined),
+    star: vi.fn(async () => undefined),
+    say: vi.fn(async () => undefined),
+    revisions: vi.fn(async () => []),
+    revision: vi.fn(async () => { throw new Error('not read in these tests'); }),
+    openDeckAt: vi.fn(),
+    approveBuild: vi.fn(async (input: { readonly selected: readonly string[] }): Promise<PlanBuildApprovedJson> => ({
+      approval: { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected: input.selected, blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
+      handedOver: input.selected.map((key, index) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, entryId: `e${index}`, state: 'queued' })),
+    })),
+  };
+  const showStep = vi.fn(() => true);
+  const part = wavesPart(mount);
+  let last: BlueprintView = {
+    plan, blueprint: revision(3, agreed), questions: [card('data-storage', 'Where does the list live?', 'answered'), card('sign-in', 'How do you two sign in?', 'answered')],
+    marks: [], actions, build: buildView(), turn: 'idle', showStep,
+  };
+  return {
+    mount, part, actions, showStep,
+    draw(input = {}): void {
+      last = { ...last, ...input };
+      part.update(last);
+    },
+    $: <T extends HTMLElement = HTMLElement>(selector: string): T => {
+      const found = document.querySelector<T>(selector);
+      if (found === null) throw new Error(`nothing matches ${selector}`);
+      return found;
+    },
+    $$: (selector) => [...document.querySelectorAll<HTMLElement>(selector)],
+    text: (selector) => [...document.querySelectorAll<HTMLElement>(selector)].map((node) => node.textContent ?? ''),
+    settle: async () => {
+      for (let turn = 0; turn < 5; turn += 1) await Promise.resolve();
+    },
+  };
+}
+
+describe('the waves', () => {
+  it('stands each heist in its column, First, Then and Last, with what it builds in the requirements\' words and why it waits', () => {
+    const r = rig();
+    r.draw();
+    expect(r.text('.plan-waves__col-head')).toEqual(['First2 at the same time', 'Then2 at the same time', 'Last']);
+    expect(r.$$('.plan-waves__card').map((node) => node.dataset['key'])).toEqual(['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']);
+    const quick = r.$('.plan-waves__card[data-key="quick-add"]');
+    expect(quick.querySelector('.plan-waves__open')?.textContent).toBe('Quick add');
+    expect(quick.querySelector('.plan-waves__build')?.textContent).toBe('R3 Adding something takes one scan or a few typed letters.');
+    expect(quick.querySelector('.plan-waves__after')?.textContent).toBe('After Shared list and Barcode scanning are merged, because it puts what you scan on the shared list.');
+    expect(r.$('.plan-waves__card[data-key="shared-list"]').querySelector('.plan-waves__after')).toBeNull();
+    // The card's button is its title; what it builds and why it waits describe it.
+    const open = quick.querySelector<HTMLElement>('.plan-waves__open')!;
+    expect(document.getElementById(open.getAttribute('aria-describedby')!)?.textContent).toContain('After Shared list and Barcode scanning');
+    expect(r.$('.plan-waves__frame').getAttribute('role')).toBe('region');
+  });
+
+  it('draws nothing for a version with no build plan', () => {
+    const r = rig();
+    r.draw({ blueprint: revision(3, parseBlueprintDocument(pantryPalDocument(), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'open' }] })) });
+    expect(r.mount.querySelector('.plan-waves')?.children).toHaveLength(0);
+  });
+});
+
+describe('Approve', () => {
+  it('says in one sentence what GC does, and approves every heist ticked, bound to the version read', async () => {
+    const r = rig();
+    r.draw();
+    expect(r.text('.plan-waves__lead')).toEqual(['Approve the build plan']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal.']);
+    expect(r.$$('.plan-waves__tick-box').map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, true, true]);
+    expect(r.$('.plan-waves__approve').classList.contains('is-ready')).toBe(true);
+    const go = r.$<HTMLButtonElement>('.plan-waves__go');
+    expect([go.textContent, go.getAttribute('aria-disabled')]).toEqual(['Approve', null]);
+    go.click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: KEYS });
+    expect(r.text('.plan-waves__approved')).toEqual(['Approved: 5 heists are with the minions now. Each card says how its heist goes.']);
+  });
+
+  it('leaves out what waits on a heist the owner unticks, and says so before they press', async () => {
+    const r = rig();
+    r.draw();
+    const box = (key: string): HTMLInputElement => r.$<HTMLInputElement>(`.plan-waves__card[data-key="${key}"] .plan-waves__tick-box`);
+    box('shared-list').checked = false;
+    box('shared-list').dispatchEvent(new Event('change'));
+    expect(KEYS.map((key) => box(key).checked)).toEqual([false, true, false, false, false]);
+    expect(r.text('.plan-waves__left li')).toEqual(['Shared list waits for a later approval, and so do Quick add, Live updates and Offline ticks: they wait for it.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts it now, in pantry-pal.']);
+    expect(r.$('.plan-waves__go').textContent).toBe('Approve 1 of 5');
+    // Ticking what waits ticks what it waits for.
+    box('offline-ticks').checked = true;
+    box('offline-ticks').dispatchEvent(new Event('change'));
+    expect(KEYS.map((key) => box(key).checked)).toEqual([true, true, false, true, true]);
+    expect(r.text('.plan-waves__left li')).toEqual(['Quick add waits for a later approval.']);
+    // The focus stays on the tick the owner used.
+    box('offline-ticks').focus();
+    box('offline-ticks').checked = false;
+    box('offline-ticks').dispatchEvent(new Event('change'));
+    expect((document.activeElement as HTMLElement).dataset['focus']).toBe('tick:offline-ticks');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['shared-list', 'barcode-scanning', 'live-updates'] });
+  });
+
+  it('says why it waits while Margo works, with no repository, on a draft, and with nothing ticked, and sends nothing', () => {
+    const r = rig();
+    const why = (): readonly [string | null, string] => [r.$('.plan-waves__go').getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent ?? ''];
+    r.draw({ turn: 'thinking' });
+    expect(why()).toEqual(['true', 'Margo is working on the plan. Approve once she has finished, so what you approve is what you read.']);
+    expect(r.$('.plan-waves__go').getAttribute('aria-describedby')).toBe('plan-waves-wait');
+    r.$('.plan-waves__go').click();
+    expect(r.actions.approveBuild).not.toHaveBeenCalled();
+    r.draw({ turn: 'queued' });
+    expect(why()[1]).toBe('Margo is about to work on the plan. Approve once she has finished, so what you approve is what you read.');
+    r.draw({ turn: 'idle', build: buildView({ repo: null }) });
+    expect(why()[1]).toBe("Pantry Pal has no repository yet, so its build can't start.");
+    expect(r.text('.plan-waves__sentence')).toEqual(['']);
+    r.draw({ build: buildView({ revision: 2 }) });
+    expect(why()[1]).toBe('Reading the newest version…');
+    r.draw({ build: buildView() });
+    for (const box of r.$$('.plan-waves__tick-box') as HTMLInputElement[]) {
+      if (!box.checked) continue;
+      box.checked = false;
+      box.dispatchEvent(new Event('change'));
+    }
+    expect(why()).toEqual(['true', 'Tick at least one heist to approve it.']);
+    r.$('.plan-waves__go').click();
+    expect(r.actions.approveBuild).not.toHaveBeenCalled();
+  });
+
+  it('holds back what an open question holds, says why on its card and above, and leads to the card in the deck', () => {
+    const r = rig();
+    const drafting = parseBlueprintDocument({ ...pantryPalDocument(), build: PANTRY_BUILD }, { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'open' }] });
+    r.draw({ blueprint: revision(3, drafting), questions: [card('data-storage', 'Where does the list live?', 'open'), card('sign-in', 'How do you two sign in?', 'open')], build: buildView({ shape: 'drafting' }) });
+    expect(r.text('.plan-waves__hold-words')).toEqual([
+      '“Where does the list live?” waits for your answer. Margo isn\'t sure yet how “It goes on the shared list” works, so it holds Shared list.',
+      '“How do you two sign in?” waits for your answer. Margo isn\'t sure yet how “You add oat milk” works, so it holds Barcode scanning and Quick add.',
+    ]);
+    expect(r.text('.plan-waves__row')).toEqual([
+      'Waits on your answer.', 'Waits on your answer.', 'Waits on your answer.',
+      'Waits for Shared list, which waits on your answer.', 'Waits for Shared list, which waits on your answer.',
+    ]);
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    r.$('[data-focus="answer:sign-in"]').click();
+    expect(r.actions.openDeckAt).toHaveBeenCalledWith('sign-in');
+  });
+});
+
+describe('a refusal', () => {
+  it('is shown in its own words next to the button, with the next step', async () => {
+    const r = rig();
+    r.draw();
+    const refuse = async (error: PlanClientError): Promise<HTMLElement> => {
+      r.actions.approveBuild.mockRejectedValueOnce(error);
+      r.$('.plan-waves__go').click();
+      await r.settle();
+      return r.$('.plan-waves__refusal');
+    };
+    let box = await refuse(new PlanClientError('build_interrupted', 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.', 503));
+    expect([box.getAttribute('role'), box.querySelector('.plan-waves__refusal-words')?.textContent]).toEqual(['alert', 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.']);
+    r.$('[data-focus="again"]').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledTimes(2);
+    expect(r.$$('.plan-waves__refusal')).toHaveLength(0);
+
+    r.draw();
+    box = await refuse(new PlanClientError('build_held', '“How do you two sign in?” waits for your answer, and it holds Barcode scanning.', 409, { holds: [{ key: 'sign-in', reason: 'waiting', heists: ['barcode-scanning'], steps: [], wholePlan: false }] }));
+    r.$('[data-focus="refusal-answer"]').click();
+    expect(r.actions.openDeckAt).toHaveBeenCalledWith('sign-in');
+
+    box = await refuse(new PlanClientError('build_stale', 'Margo wrote version 4 after version 3, the one you read: she changed Live updates. Read version 4, then approve it.', 409, { revision: 4, changes: [] }));
+    expect(box.textContent).toBe('Margo wrote version 4 after version 3, the one you read: she changed Live updates. Read version 4, then approve it.The build plan below is the newest version now: read it, then approve it.');
+
+    box = await refuse(new PlanClientError('planner_working', 'Margo is working on Invoice export right now. Approve once she has finished, so the plan you approve is the one you read.', 409));
+    expect(box.querySelector('button')).toBeNull();
+
+    box = await refuse(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
+    expect(box.querySelector('[data-focus="again"]')?.textContent).toBe('Try again');
+    // A tick changed: the refusal was about other ticks, and goes.
+    const first = r.$<HTMLInputElement>('.plan-waves__tick-box');
+    first.checked = false;
+    first.dispatchEvent(new Event('change'));
+    expect(r.$$('.plan-waves__refusal')).toHaveLength(0);
+  });
+});
+
+describe('after approving', () => {
+  it('says on each card what its heist is now, the pull request one tap away, and keeps every card\'s row whatever it says', () => {
+    const r = rig();
+    r.draw();
+    const rows = (): readonly number[] => r.$$('.plan-waves__card').map((node) => node.querySelectorAll('.plan-waves__row').length);
+    expect(rows()).toEqual([1, 1, 1, 1, 1]);
+    r.draw({
+      build: buildView({
+        approvals: [{ approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }],
+        status: status({ 'shared-list': 'ready-to-merge', 'barcode-scanning': 'working', 'quick-add': 'waiting', 'live-updates': 'with-perkins', 'offline-ticks': 'failed' }),
+      }),
+    });
+    expect(rows()).toEqual([1, 1, 1, 1, 1]);
+    expect(r.$$('.plan-waves__approve')).toHaveLength(0);
+    expect(r.text('.plan-waves__row')).toEqual(['Ready for you to merge ↗', 'A minion is building it', 'Waiting for Shared list to be merged', 'Perkins is checking it', 'It stopped']);
+    expect(r.$$('.plan-waves__card').map((node) => node.dataset['tone'])).toEqual(['you', 'work', 'quiet', 'perkins', 'stopped']);
+    const link = r.$<HTMLAnchorElement>('.plan-waves__pr');
+    expect([link.href, link.getAttribute('aria-label')]).toEqual(['https://example.com/pantry-pal/pull/1', 'Ready for you to merge: open the pull request for Shared list']);
+    expect(r.$('.plan-waves__sum').textContent).toBe('0 of 5 merged');
+  });
+
+  it('keeps Approve for the heists left, with what was approved said there', async () => {
+    const r = rig();
+    r.draw();
+    const box = r.$<HTMLInputElement>('.plan-waves__card[data-key="live-updates"] .plan-waves__tick-box');
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    r.draw({
+      build: buildView({
+        approvals: [{ approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected: ['shared-list', 'barcode-scanning', 'quick-add'], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }],
+        status: status({ 'shared-list': 'queued', 'barcode-scanning': 'queued', 'quick-add': 'waiting' }),
+      }),
+    });
+    expect(r.text('.plan-waves__lead')).toEqual(['Approve the rest of the build plan']);
+    expect(r.text('.plan-waves__approve .plan-waves__approved')).toEqual(['Approved: Shared list, Barcode scanning and Quick add are with the minions now. Each card says how its heist goes.']);
+    expect(r.$$('.plan-waves__tick-box').map((node) => node.closest<HTMLElement>('.plan-waves__card')!.dataset['key'])).toEqual(['live-updates', 'offline-ticks']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists as they become free to start, in pantry-pal.']);
+  });
+
+  it('shows an earlier version read only: no Approve and no row', () => {
+    const r = rig();
+    r.draw({ latest: 4 });
+    expect(r.$$('.plan-waves__approve, .plan-waves__row, .plan-waves__tick-box')).toHaveLength(0);
+  });
+});
+
+describe('a heist\'s panel', () => {
+  it('opens on a tap with its goal, done when, requirements, steps, what it waits for and what waits for it, and closes back to its card', () => {
+    const r = rig();
+    r.draw();
+    r.$<HTMLButtonElement>('.plan-waves__card[data-key="live-updates"] .plan-waves__open').click();
+    const panel = r.$('#plan-waves-panel');
+    expect(r.$('.plan-waves__card[data-key="live-updates"] .plan-waves__open').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(panel.querySelector('.plan-waves__p-title'));
+    expect(r.text('#plan-waves-panel .plan-waves__p-label')).toEqual(['What it delivers', 'Done when', 'Requirements', 'Its steps in How it works', 'It waits for', 'Waiting for it']);
+    expect(r.text('#plan-waves-panel .plan-waves__p-md')).toEqual([
+      'A change made on one phone shows on the other within a minute, with a quiet buzz.',
+      'An item added on one phone shows on the other within a minute.',
+    ]);
+    expect(r.$('[data-focus="p-heist:shared-list"]').closest('.plan-waves__p-part')?.textContent).toContain('Because it sends each change to the list both phones share');
+    // A step goes to How it works.
+    const step = r.$$('#plan-waves-panel [data-focus^="p-step:"]')[0]!;
+    step.click();
+    expect(r.showStep).toHaveBeenCalledWith(step.dataset['focus']!.slice('p-step:'.length));
+    // What it waits for opens that heist.
+    r.$('[data-focus="p-heist:offline-ticks"]').click();
+    expect(r.$('#plan-waves-panel .plan-waves__p-title').textContent).toBe('Offline ticks');
+    // Escape closes it, and the focus goes back to its card.
+    r.$('#plan-waves-panel').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(r.$$('#plan-waves-panel')).toHaveLength(0);
+    expect((document.activeElement as HTMLElement).dataset['focus']).toBe('card:offline-ticks');
+  });
+
+  it('asks Margo about the heist, the words kept through a new read until they are sent', async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__card[data-key="quick-add"] .plan-waves__open').click();
+    const box = r.$<HTMLTextAreaElement>('#plan-waves-panel-ask');
+    box.value = 'Why does it wait for both?';
+    box.dispatchEvent(new Event('input'));
+    box.focus();
+    r.draw();
+    expect(r.$<HTMLTextAreaElement>('#plan-waves-panel-ask')).toBe(box);
+    expect(document.activeElement).toBe(box);
+    r.$('#plan-waves-panel .plan-waves__talk button').click();
+    await r.settle();
+    expect(r.actions.say).toHaveBeenCalledWith('Why does it wait for both?', { kind: 'heist', key: 'quick-add', intent: 'ask', revision: 3 });
+    expect([box.value, r.$('#plan-waves-panel .plan-flow__talk-status').textContent]).toEqual(['', 'Sent. Margo answers in the conversation.']);
+  });
+
+  it('says what the heist is now, and why it stopped', () => {
+    const r = rig();
+    r.draw({ build: buildView({ approvals: [{ approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }], status: status({ 'offline-ticks': 'failed' }) }) });
+    r.$('.plan-waves__card[data-key="offline-ticks"] .plan-waves__open').click();
+    expect(r.text('#plan-waves-panel .plan-waves__p-state')).toEqual(['It stopped']);
+    expect(r.$('#plan-waves-panel').textContent).toContain('The checks failed three times.');
+  });
+});
+
+describe('the large view', () => {
+  it('lifts the waves over the page in a dialog, keeps their place, and Escape puts them back with the focus on See it large', () => {
+    const r = rig();
+    r.draw();
+    r.$('[data-focus="large"]').click();
+    const layer = r.$<HTMLDialogElement>('dialog.plan-waves-layer');
+    expect(layer.contains(r.$('.plan-waves'))).toBe(true);
+    expect(r.mount.querySelector('.plan-waves__away')).not.toBeNull();
+    expect(r.$('.plan-waves').classList.contains('is-large')).toBe(true);
+    expect(document.activeElement?.id).toBe('plan-waves-title');
+    layer.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(r.$$('dialog.plan-waves-layer')).toHaveLength(0);
+    expect(r.mount.querySelector('.plan-waves')).not.toBeNull();
+    expect((document.activeElement as HTMLElement).dataset['focus']).toBe('large');
+  });
+});

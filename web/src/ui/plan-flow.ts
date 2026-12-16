@@ -746,11 +746,12 @@ class FlowDiagram implements BlueprintPartHandle {
     this.openLarge(null);
   }
 
-  /** The waves view's way to a step a heist builds: its panel open, the
-   * diagram in view, the focus in the panel. */
+  /** The waves view's way to a step a heist builds: the large view, the
+   * step's panel open with the focus in it. Closing it gives the focus back
+   * to what opened it. */
   showStep(id: string): boolean {
     if (this.disposed || this.layout === null || !this.layout.graph.order.includes(id)) return false;
-    if (!this.large) this.mount.scrollIntoView?.({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (!this.large) this.openLarge(document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
     this.select(id, 'key');
     return true;
   }

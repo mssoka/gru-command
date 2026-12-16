@@ -140,6 +140,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('a step opened from the build plan', () => {
+  it('opens the large view at the step, its panel open with the focus in it, and closing it gives the focus back to what asked', () => {
+    part.update(view(base, WAITING()));
+    expect(part.showStep?.('nowhere')).toBe(false);
+    expect(document.querySelector('.plan-flow-layer')).toBeNull();
+    outside.focus();
+    expect(part.showStep?.('add')).toBe(true);
+    expect(document.querySelector('.plan-flow-layer')).not.toBeNull();
+    expect($('.plan-flow__p-title').textContent).toBe('You add oat milk');
+    expect(document.activeElement).toBe($('.plan-flow__p-title'));
+    document.querySelector('.plan-flow-layer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.querySelector('.plan-flow-layer')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('.plan-flow-layer')).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
+});
+
 describe('in the Blueprint: the whole road as a picture', () => {
   it('shows the picture with See it large; the steps, Play and the panel wait in the large view', () => {
     part.update(view(base, WAITING()));

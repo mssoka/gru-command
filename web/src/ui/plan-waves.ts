@@ -701,7 +701,11 @@ class WavesView implements BlueprintPartHandle {
       if (show === undefined) item.append(el('span', 'plan-waves__p-step', step.title));
       else {
         const go = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', step.title, `p-step:${step.id}`);
-        go.addEventListener('click', () => show(step.id));
+        go.addEventListener('click', () => {
+          // How it works opens its own large view: this one makes way.
+          if (this.layer !== null) this.closeLarge(false);
+          show(step.id);
+        });
         item.append(go);
       }
       list.append(item);

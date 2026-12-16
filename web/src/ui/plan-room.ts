@@ -552,8 +552,13 @@ export class PlanRoomView {
     const read = ++this.readsStarted;
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
+    let build: PlanBuildJson | null;
     try {
-      [view, conversation] = await Promise.all([this.client.view(planId), this.client.messages(planId)]);
+      [view, conversation, build] = await Promise.all([
+        this.client.view(planId),
+        this.client.messages(planId),
+        this.client.build(planId).catch((): PlanBuildJson | null => null),
+      ]);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       // A read that began after this one has the plan on screen: it stays,
@@ -578,6 +583,7 @@ export class PlanRoomView {
     if (read > this.paintedRead) {
       this.paintedRead = read;
       this.view = view;
+      if (build !== null) this.build = build;
       this.mergeConversation(conversation);
     }
     this.opened(planId, generation);

@@ -1243,6 +1243,38 @@ describe('the deck on the Plan room page', () => {
     expect(h.$('#plan-flow').hidden).toBe(true);
   });
 
+  it('gives the Blueprint the build view it read, approves through the route and reads the plan again, refused or not, and keeps the last build view when a read of it fails', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    const read: PlanBuildJson = { planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], approvals: [] };
+    h.client.build.mockResolvedValue(read);
+    await h.view.start();
+    expect(h.client.build).toHaveBeenCalledWith(PLAN);
+    expect([drawn.at(-1)!.build, drawn.at(-1)!.turn]).toEqual([read, 'idle']);
+    const approved: PlanBuildApprovedJson = {
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
+      handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'e1', state: 'queued' }],
+    };
+    h.client.approveBuild.mockResolvedValueOnce(approved);
+    let reads = h.client.view.mock.calls.length;
+    const input = { revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'] };
+    await expect(drawn.at(-1)!.actions.approveBuild!(input)).resolves.toEqual(approved);
+    expect(h.client.approveBuild).toHaveBeenCalledWith(PLAN, input);
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    reads = h.client.view.mock.calls.length;
+    h.client.approveBuild.mockRejectedValueOnce(new PlanClientError('build_stale', 'Margo wrote version 4 after version 3.', 409, { revision: 4, changes: [] }));
+    await expect(drawn.at(-1)!.actions.approveBuild!(input)).rejects.toMatchObject({ code: 'build_stale', details: { revision: 4 } });
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    // A read of the build view that fails leaves the last one on show.
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await drawn.at(-1)!.actions.keep('speed', 3);
+    expect(drawn.at(-1)!.build).toEqual(read);
+  });
+
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {
     const disposed = vi.fn();
     const sections = (mount: HTMLElement) => {
