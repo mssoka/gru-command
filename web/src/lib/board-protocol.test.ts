@@ -547,7 +547,10 @@ describe('board server-frame validator', () => {
     };
     const build = { total: 8, merged: 2, ready: 1, failed: 0, held: 1, started: true, unreadable: false };
     const unreadable = { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true };
-    for (const accepted of [plan, { ...plan, build: null }, { ...plan, build }, { ...plan, build: { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }, { ...plan, build: { ...build, merged: 8, ready: 0, held: 0 } }, { ...plan, build: unreadable }]) {
+    for (const accepted of [plan, { ...plan, build: null }, { ...plan, build }, { ...plan, build: { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }, { ...plan, build: { ...build, merged: 8, ready: 0, held: 0 } }, { ...plan, build: unreadable },
+      // Every pull request ready for the owner counts, a dropped heist's too:
+      // all 8 heists merged and one more ready.
+      { ...plan, build: { ...build, merged: 8, ready: 1, held: 0 } }]) {
       expect(isValidSnapshot({ ...snapshot(), plans: [accepted] } as unknown), JSON.stringify(accepted)).toBe(true);
     }
     for (const broken of [
@@ -561,8 +564,9 @@ describe('board server-frame validator', () => {
       { ...build, unreadable: undefined },
       { ...unreadable, total: 8 },
       { ...unreadable, started: true },
-      // More heists merged, ready, failed or held than the plan has.
-      { ...build, merged: 7 },
+      // More heists merged, failed or held than the plan has.
+      { ...build, merged: 6, failed: 1, held: 2 },
+      { ...unreadable, ready: 1 },
       // Nothing handed over, yet a heist is merged.
       { ...build, started: false },
       [],

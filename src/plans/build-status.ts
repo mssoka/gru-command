@@ -19,9 +19,12 @@ import {
  * (src/plans/build-status-reader.ts reads them), the status comes out.
  *
  * The status tells what is happening to the work, and says beside it when
- * the plan has moved on. A heist's record is the pipeline entry of the
- * newest approval that handed it over; which records prove each state,
- * checked in this order:
+ * the plan has moved on. A heist approved again after a change has an
+ * entry per approval: it shows the oldest one not settled (merged, failed
+ * or cancelled), or the newest once all are; the next one stands beside it
+ * in `changed` ("version 2's change follows once this is merged"), and once
+ * the first is merged the change is shown, with "Merged as version 1 read
+ * it" beside it. Which records prove each state, checked in this order:
  *
  * - `planned`: no approval handed the heist over.
  * - `held` by GC: the approval holds an entry the pipeline does not have
@@ -121,6 +124,8 @@ const NOTHING = { waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl:
 /** A planned heist no approval handed over. */
 export const NOT_APPROVED_WORDS = 'Not approved yet';
 const INTERRUPTED = 'GC was interrupted while handing it over: it finishes at GC\'s next start, or now if you approve the same heists again';
+/** What the owner does for a repository GC no longer manages. */
+export const UNMANAGED_REMEDY = 'put it back in managed_repos in GC\'s settings and restart GC (ask Gru how)';
 /** States whose work is over: a dropped heist in one leaves the status. */
 const OVER: ReadonlySet<HeistState> = new Set(['merged', 'failed']);
 /** States that still need GC to move: held where GC no longer manages the
@@ -135,25 +140,29 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   const planned = input.document?.build?.heists ?? [];
   if (planned.length === 0 && input.handedOver.length === 0) return null;
   const inPlan = new Map(planned.map((heist) => [heist.key, heist]));
-  // A key's current record is the newest approval's that has a pipeline
-  // entry. One with no entry was left by an interruption: only the newest
-  // approval is ever finished, so it is told as interrupted there and
-  // skipped anywhere else. One GC cannot read is told as such.
-  const newest = new Map<string, HandedOverHeist>();
+  // A key's records, oldest approval first: each approval's that has a
+  // pipeline entry, or that GC cannot read. One with no entry was left by an
+  // interruption: only the newest approval is ever finished, so it is told
+  // as interrupted there, when the key has no other record, and skipped
+  // anywhere else.
+  const records = new Map<string, HandedOverHeist[]>();
   const interrupted = new Map<string, HandedOverHeist>();
   const byEntry = new Map<string, HandedOverHeist>();
   for (const heist of input.handedOver) {
-    if (heist.entryId !== null) byEntry.set(heist.entryId, heist);
+    if (heist.entryId !== null) {
+      // An approval made again lists the same entries: one record each.
+      if (byEntry.has(heist.entryId)) continue;
+      byEntry.set(heist.entryId, heist);
+    }
     if (heist.unreadable !== null || (heist.entryId !== null && input.entries.has(heist.entryId))) {
-      newest.set(heist.key, heist);
-      interrupted.delete(heist.key);
+      records.set(heist.key, [...(records.get(heist.key) ?? []), heist]);
     } else if (heist.approvalId === input.newestApproval) {
       interrupted.set(heist.key, heist);
     }
   }
-  for (const [key, heist] of interrupted) if (!newest.has(key)) newest.set(key, heist);
-  const title = (key: string): string => inPlan.get(key)?.title ?? newest.get(key)?.title ?? key;
-  const covers = (key: string): readonly string[] => inPlan.get(key)?.covers ?? newest.get(key)?.covers ?? [];
+  for (const [key, heist] of interrupted) if (!records.has(key)) records.set(key, [heist]);
+  const title = (key: string): string => inPlan.get(key)?.title ?? records.get(key)?.at(-1)?.title ?? key;
+  const covers = (key: string): readonly string[] => inPlan.get(key)?.covers ?? records.get(key)?.at(-1)?.covers ?? [];
 
   const memo = new Map<string, EntryStatus>();
   const visiting = new Set<string>();
@@ -171,7 +180,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // Where GC no longer manages the repository, what still needs GC is
     // held; what is finished, ready or already held stays as it is.
     const status = heist.unmanaged !== null && NEEDS_GC.has(found.state)
-      ? held(found, 'gc', `GC no longer manages ${heist.unmanaged}: add it to managed_repos again so GC can go on with it`)
+      ? held(found, 'gc', `GC no longer manages ${heist.unmanaged}: ${UNMANAGED_REMEDY}, so GC can go on with it`)
       : found;
     visiting.delete(id);
     memo.set(id, status);
@@ -190,7 +199,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     const failed = (reason: string): EntryStatus => ({ ...facts, state: 'failed', words: `Failed: ${reason}`, reason });
     if (entry.state === 'failed') return failed('GC could not start a minion on it');
     if (entry.state === 'cancelled') return failed('it was cancelled before a minion started it');
-    if (job?.status === 'binned') return failed('its work was stopped and set aside');
+    if (job?.status === 'binned') return failed('its job was binned');
     if (job?.status === 'done') return failed(facts.prUrl === null ? 'it ended without a pull request to merge' : 'its pull request was closed without being merged');
     if (entry.holdReason !== null && entry.holdReason.trim() !== '') return held(facts, input.holds.get(id) ?? 'owner', entry.holdReason.trim());
     if (job?.status === 'blocked') return held(facts, 'gc', 'its work is blocked: ask Gru what it needs');
@@ -235,24 +244,49 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     const requirements = covers(key);
     const stepIds = steps.filter((step) => step.requirements.some((id) => requirements.includes(id))).map((step) => step.id);
     const base = { key, requirements, steps: stepIds };
-    const record = newest.get(key);
-    if (record === undefined) return { ...base, ...NOTHING, state: 'planned', words: NOT_APPROVED_WORDS, revision: null, changed: null };
-    const entry = entryStatus(record);
+    const list = records.get(key);
+    if (list === undefined) return { ...base, ...NOTHING, state: 'planned', words: NOT_APPROVED_WORDS, revision: null, changed: null };
+    // The work as approved: the oldest record not settled, or the newest
+    // once all are. It counts as merged only when nothing of it is under
+    // way or waiting.
+    const all = list.map((record) => ({ record, entry: entryStatus(record) }));
+    const open = all.findIndex((item) => !OVER.has(item.entry.state));
+    const shown = all[open === -1 ? all.length - 1 : open]!;
+    const moved: string[] = [];
+    if (open !== -1) {
+      // What another approval of it does beside it: the next change, or the
+      // version merged before this change.
+      const next = all.slice(open + 1).find((item) => !OVER.has(item.entry.state));
+      const merged = all.slice(0, open).reverse().find((item) => item.entry.state === 'merged');
+      if (next !== undefined) {
+        moved.push(`${movedWords(shown.entry, shown.record.revision)}; version ${next.record.revision}'s change ${alsoWords(next.entry.state)}`);
+      } else if (merged !== undefined) {
+        moved.push(`Merged as version ${merged.record.revision} read it; version ${shown.record.revision}'s change ${changeWords(shown.entry.state)}`);
+      }
+    }
+    const newest = all.at(-1)!.record;
     if (!inPlan.has(key)) {
       // Dropped by the newest version: told while its work goes on. One
       // cancelled before a minion started it went with the plan's change.
-      if (OVER.has(entry.state)) return null;
-      return { ...base, ...entry, revision: record.revision, changed: `${movedWords(entry.state, record.revision)}; version ${input.revision} drops it` };
+      if (open === -1) return null;
+      const said = moved.length > 0 ? moved[0]! : movedWords(shown.entry, shown.record.revision);
+      return { ...base, ...shown.entry, revision: shown.record.revision, changed: `${said}; version ${input.revision} drops it` };
     }
+    // The newest version reads it differently from the newest approval:
+    // ticking it queues the change.
     const now = input.identities.get(key);
-    const changed = record.identity !== null && now !== undefined && now !== record.identity
-      ? `${movedWords(entry.state, record.revision)}; version ${input.revision} changes it`
-      : null;
-    return { ...base, ...entry, revision: record.revision, changed };
+    if (newest.identity !== null && now !== undefined && now !== newest.identity) {
+      const changes = `version ${input.revision} changes it: ticking it queues the change`;
+      moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
+    }
+    return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
   };
   const ours = planned.map((heist) => statusOf(heist.key)!);
-  const dropped = [...newest.keys()].filter((key) => !inPlan.has(key)).flatMap((key) => statusOf(key) ?? []);
+  const dropped = [...records.keys()].filter((key) => !inPlan.has(key)).flatMap((key) => statusOf(key) ?? []);
   const heists = [...ours, ...dropped];
+  // Every pull request of the plan that waits for the owner, as FOR YOU
+  // offers them: a dropped heist's and a change's too.
+  const ready = [...memo.values()].filter((entry) => entry.state === 'ready-to-merge').length;
 
   const part = (id: string, covered: readonly string[]): PartStatus => {
     const states = ours.filter((heist) => heist.requirements.some((requirement) => covered.includes(requirement)));
@@ -260,7 +294,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   };
   const requirements = (input.document?.requirements ?? []).filter((requirement) => !requirement.dropped).map((requirement) => part(requirement.id, [requirement.id]));
   const stepParts = steps.map((step) => part(step.id, step.requirements));
-  const summary = summaryOf(ours, input.handedOver.length > 0);
+  const summary = summaryOf(ours, input.handedOver.length > 0, ready);
   return { heists, requirements, steps: stepParts, summary, lines: buildLines(ours, dropped, summary, title) };
 }
 
@@ -277,17 +311,46 @@ function waitingWords(waits: readonly HeistWait[]): string {
 }
 
 /** How a heist handed over stands against the version it was approved on:
- * "Merged as version 1 read it", "Being built as …", "Approved as …". */
-function movedWords(state: HeistState, approved: number): string {
-  const how = state === 'merged' ? 'Merged' : BEING_BUILT.has(state) ? 'Being built' : 'Approved';
+ * "Merged as version 1 read it", "Being built as …" (also held once a
+ * minion started it), "Approved as …". */
+function movedWords(entry: Pick<EntryStatus, 'state' | 'jobId'>, approved: number): string {
+  const built = BEING_BUILT.has(entry.state) || (entry.state === 'held' && entry.jobId !== null);
+  const how = entry.state === 'merged' ? 'Merged' : built ? 'Being built' : 'Approved';
   return `${how} as version ${approved} read it`;
 }
 
+/** A newer approval's change beside the work it changes, which is not
+ * merged yet: it waits for it, or runs beside it. */
+function alsoWords(state: HeistState): string {
+  switch (state) {
+    case 'working':
+    case 'with-perkins': return 'is also being built';
+    case 'ready-to-merge': return 'is also ready for you to merge';
+    case 'merging': return 'is also being merged';
+    default: return 'follows once this is merged';
+  }
+}
+
+/** The change being built once the work it changes is merged. */
+function changeWords(state: HeistState): string {
+  switch (state) {
+    case 'working':
+    case 'with-perkins': return 'is being built';
+    case 'ready-to-merge': return 'is ready for you to merge';
+    case 'merging': return 'is being merged';
+    case 'queued': return 'is queued';
+    case 'waiting': return 'waits its turn';
+    default: return 'is held';
+  }
+}
+
 /** The build in a few numbers: the newest version's heists only (GC's own
- * Blueprint heist and dropped heists are not counted). */
-export function summaryOf(heists: readonly HeistStatus[], started: boolean): BuildSummary {
+ * Blueprint heist and dropped heists are not counted), and every pull
+ * request of the plan ready for the owner (`ready`; by default the
+ * heists' own). */
+export function summaryOf(heists: readonly HeistStatus[], started: boolean, ready?: number): BuildSummary {
   const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
-  return { total: heists.length, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false };
+  return { total: heists.length, merged: count('merged'), ready: ready ?? count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false };
 }
 
 /** The status of a plan GC can't read: the page says so, and nothing else. */
@@ -323,6 +386,10 @@ function buildLines(heists: readonly HeistStatus[], dropped: readonly HeistStatu
   }
   for (const item of heists) if (item.changed !== null) lines.push(`${title(item.key)}: ${lower(item.changed)}.`);
   for (const item of dropped) {
+    if (item.state === 'ready-to-merge') {
+      lines.push(`${title(item.key)} is no longer in the plan, but its pull request is ready for you to merge: merge it to keep the work, or close it to let it go${item.prUrl === null ? '' : `: ${item.prUrl}`}.`);
+      continue;
+    }
     const fate = item.jobId === null ? 'your next approval cancels it' : `it finishes as version ${item.revision ?? '?'} read it`;
     lines.push(`${title(item.key)} is no longer in the plan: ${fate}, and ${lower(lineOf(item, 'it'))}`);
   }
