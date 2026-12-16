@@ -1946,9 +1946,11 @@ test('Update Now ignores a pointer press right after it moved, and Enter on it p
   await settleTransitions(page);
   await page.waitForTimeout(700);
   const before = (await update.boundingBox())!;
-  // "details" becomes "hide details": the button beside it moves.
-  await page.locator('.command-health__more').click();
-  await expect(page.locator('.command-health__more')).toHaveText('hide details');
+  // Something before it grows: the button moves. ("details" itself no
+  // longer moves it: the toggle keeps one width, open or closed.)
+  await update.evaluate((button) => {
+    button.style.marginLeft = '24px';
+  });
   expect((await update.boundingBox())!.x, 'Update Now moved').not.toBe(before.x);
   await update.click();
   await page.waitForTimeout(300);
