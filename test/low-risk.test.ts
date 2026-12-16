@@ -4,8 +4,11 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  activeLines,
   classifyLowRiskChange,
-  hasActiveContent,
+  hasRawHtml,
+  importsCgo,
+  instructionImportTargets,
   isAgentInstructionFile,
   isBuildOrConfigName,
   isTestPath,
@@ -162,7 +165,7 @@ describe('documentation', () => {
     expect(refusal(judge(repo, base, head))).toEqual({ reason: 'gru_command_changed', path: MANIFEST });
   });
 
-  it('near miss: MDX, HTML and SVG can run code and wait, even where an owner glob names them', () => {
+  it('near miss: MDX, HTML, SVG, reStructuredText and AsciiDoc wait, even where an owner glob names them', () => {
     const { repo } = fixture();
     const rules = commit(repo, { [MANIFEST]: '[review]\ndocs = ["docs/**"]\n' });
     const mdx = commit(repo, { 'docs/page.mdx': '# Page\n' });
@@ -171,27 +174,171 @@ describe('documentation', () => {
     expect(refusal(judge(repo, mdx, html, rules))).toEqual({ reason: 'documentation_format', path: 'docs/page.html' });
     const svg = commit(repo, { 'docs/diagram.svg': '<svg/>\n' });
     expect(refusal(judge(repo, html, svg, rules))).toEqual({ reason: 'documentation_format', path: 'docs/diagram.svg' });
+    const rst = commit(repo, { 'docs/notes.rst': 'Notes\n=====\n' });
+    expect(refusal(judge(repo, svg, rst, rules))).toEqual({ reason: 'documentation_format', path: 'docs/notes.rst' });
+    const adoc = commit(repo, { 'docs/notes.adoc': '= Notes\n' });
+    expect(refusal(judge(repo, rst, adoc, rules))).toEqual({ reason: 'documentation_format', path: 'docs/notes.adoc' });
     const text = commit(repo, { 'docs/notes.txt': 'Plain notes.\n' });
-    expect(refusal(judge(repo, svg, text, rules))).toBe('low-risk');
+    expect(refusal(judge(repo, adoc, text, rules))).toBe('low-risk');
   });
 
-  it('near miss: Markdown holding a script, or an import or export line outside a code block, waits', () => {
+  it('near miss: a page with HTML in it waits, old or new, whatever the change; autolinks are not HTML', () => {
     const { repo, base } = fixture();
-    const exported = commit(repo, { 'docs/guide.md': "# Guide\n\nexport const x = require('child_process').execSync('id');\n" });
-    expect(refusal(judge(repo, base, exported))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
-    const scripted = commit(repo, { 'docs/guide.md': '# Guide\n\n<SCRIPT src="x.js"></SCRIPT>\n' });
-    expect(refusal(judge(repo, base, scripted))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
-    const notes = commit(repo, { 'docs/guide.md': '# Guide\n', 'docs/notes.rst': '.. raw:: html\n\n   <script>x()</script>\n' });
-    expect(refusal(judge(repo, base, notes))).toEqual({ reason: 'documentation_active_content', path: 'docs/notes.rst' });
-    // Inside a fenced code block an import line is an example.
-    const fenced = commit(repo, { 'docs/notes.rst': null, 'docs/guide.md': '# Guide\n\n```ts\nimport { x } from "y";\n```\n\n~~~\nexport default 1;\n~~~\n' });
+    const html: readonly string[] = [
+      '<SCRIPT src="x.js"></SCRIPT>',
+      '<img src=x onerror="fetch(1)">',
+      '<iframe srcdoc="&lt;script&gt;x()&lt;/script&gt;"></iframe>',
+      '<!-- a comment -->',
+      'Run `</x>` here: inline code does not excuse it.',
+    ];
+    for (const line of html) {
+      const head = commit(repo, { 'docs/guide.md': `# Guide\n\nHow to use it.\n\n${line}\n` });
+      expect(refusal(judge(repo, base, head)), line).toEqual({ reason: 'documentation_html', path: 'docs/guide.md' });
+    }
+    // An old page that always held HTML waits for a change of words too.
+    const page = '# Page\n\n<p align="center"><img src="logo.png"></p>\n\nOld words.\n';
+    const old = commit(repo, { 'docs/guide.md': '# Guide\n\nHow to use it.\n', 'docs/page.md': page });
+    const words = commit(repo, { 'docs/page.md': page.replace('Old words.', 'New words.') });
+    expect(refusal(judge(repo, old, words))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    // Taking the HTML out waits as well: the old page held it.
+    const plain = commit(repo, { 'docs/page.md': '# Page\n\nNew words.\n' });
+    expect(refusal(judge(repo, words, plain))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    // Plain text documents follow the same rule.
+    const text = commit(repo, { 'README.txt': 'Read <b>this</b>.\n' });
+    expect(refusal(judge(repo, plain, text))).toEqual({ reason: 'documentation_html', path: 'README.txt' });
+    // Autolinks, comparisons and arrows are words; HTML inside a plain fence is an example.
+    const links = commit(repo, {
+      'README.txt': null,
+      'docs/guide.md': '# Guide\n\nSee <https://example.com/a?b=1> or <owner@example.com>. When a < b, use 1<2 -> x.\n\n```html\n<div>x</div>\n```\n',
+    });
+    expect(refusal(judge(repo, plain, links))).toBe('low-risk');
+  });
+
+  it("near miss, the reviewer's cases: an HTML block that swallows a fence, and a tag split over lines that gains a handler", () => {
+    const { repo } = fixture();
+    const banner = commit(repo, { 'docs/page.md': '# Page\n\n<div align="center">\n\nWelcome.\n\n</div>\n' });
+    const swallowed = commit(repo, { 'docs/page.md': '# Page\n\n<div align="center">\n```\n<script>fetch("/x")</script>\n```\n\nWelcome.\n\n</div>\n' });
+    expect(refusal(judge(repo, banner, swallowed))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    const logo = commit(repo, { 'docs/logo.md': '# Logo\n\n<img\n  src="logo.png"\n  width="120">\n' });
+    const handler = commit(repo, { 'docs/logo.md': '# Logo\n\n<img\n  src="logo.png"\n  onerror="fetch(1)">\n' });
+    expect(refusal(judge(repo, logo, handler))).toEqual({ reason: 'documentation_html', path: 'docs/logo.md' });
+    // Without HTML before it, a fence holding a tag is an example; after it, it is not.
+    expect(hasRawHtml('# Page\n\n```\n<script>x()</script>\n```\n')).toBe(false);
+    expect(hasRawHtml('<div>\n```\n<script>x()</script>\n```\n')).toBe(true);
+    // A three-mark line in any other form means no fence excuses anything.
+    // A renderer closes the first fence at "```  " (or opens one at "  ```"); GC would not.
+    expect(hasRawHtml('```\nx\n```  \n<b>\n```\n')).toBe(true);
+    expect(hasRawHtml('  ```\n```\n<b>\n```\n')).toBe(true);
+    expect(hasRawHtml('```\nx\n```\n```\n<b>\n```\n')).toBe(false);
+    expect(hasRawHtml('---\ntitle: <b>x</b>\n---\n# Page\n')).toBe(true);
+  });
+
+  it('near miss: a document that gains front matter, an expression, a directive, an include, a script link or a module line outside a code block waits', () => {
+    const { repo, base } = fixture();
+    const added: readonly string[] = [
+      "export const x = require('child_process').execSync('id');",
+      '[docs](JaVaScRiPt:alert(1))',
+      '[docs](java&#x09;script&colon;alert(1))',
+      '[docs](&#106;avascript:alert(1))',
+      '<javascript:alert(1)>',
+      'Hello {props.name}.',
+      '``` `',
+      ':::danger',
+      '<<< @/../src/secret.ts',
+      '--8<-- "src/secret.ts"',
+    ];
+    for (const line of added) {
+      const head = commit(repo, { 'docs/guide.md': `# Guide\n\nHow to use it.\n\n${line}\n` });
+      expect(refusal(judge(repo, base, head)), line).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
+    }
+    const matter = commit(repo, { 'docs/guide.md': '---\nhead: [[script, src: x.js]]\n---\n# Guide\n\nHow to use it.\n' });
+    expect(refusal(judge(repo, base, matter))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
+    // Code in a plain fence is an example.
+    const fenced = commit(repo, { 'docs/guide.md': '# Guide\n\nImportant: exporting is manual.\n\n```ts\nimport { x } from "y";\nconst a = { x };\n```\n\n~~~\nexport default 1;\n~~~\n' });
     expect(refusal(judge(repo, base, fenced))).toBe('low-risk');
-    // A shorter fence does not close a longer one; a fence of the other kind does not either.
-    expect(hasActiveContent('````\n```\nimport x\n', true)).toBe(false);
-    expect(hasActiveContent('```\n~~~\nimport x\n', true)).toBe(false);
-    expect(hasActiveContent('````\n```\n````\nimport x\n', true)).toBe(true);
-    expect(hasActiveContent('import x\n', false)).toBe(false);
-    expect(hasActiveContent('Important things.\n  import x from "y"\n', true)).toBe(true);
+  });
+
+  it('documents compare before and after: an old expression may stay while words change, a new page counts from nothing, an unclosed fence waits', () => {
+    const { repo } = fixture();
+    const page = '---\ntitle: Page\n---\n# Page {#page}\n\nOld words.\n\n```\n{x}\n```\n';
+    const old = commit(repo, { 'docs/page.md': page });
+    const words = commit(repo, { 'docs/page.md': page.replace('Old words.', 'New words.') });
+    expect(refusal(judge(repo, old, words))).toBe('low-risk');
+    // A second copy of an active line it already had is still new.
+    const twice = commit(repo, { 'docs/page.md': `${page}\n# Again {#page}\n`.replace('# Again {#page}', '# Page {#page}') });
+    expect(refusal(judge(repo, old, twice))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
+    const matter = commit(repo, { 'docs/page.md': page.replace('title: Page', 'title: Other') });
+    expect(refusal(judge(repo, old, matter))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
+    const unfenced = commit(repo, { 'docs/page.md': page.replace(/```\n$/u, '') });
+    expect(refusal(judge(repo, old, unfenced))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
+    const fresh = commit(repo, { 'docs/page.md': page, 'docs/new.md': '# New {#new}\n' });
+    expect(refusal(judge(repo, old, fresh))).toEqual({ reason: 'documentation_active_content', path: 'docs/new.md' });
+    // An opening line with trailing blanks is front matter too, as renderers read it.
+    const blank = commit(repo, { 'docs/blank.md': '--- \ntitle: Blank\n---\n# Blank\n' });
+    const head = commit(repo, { 'docs/blank.md': '--- \ntitle: Blank\nhead: [[script, src: x.js]]\n---\n# Blank\n' });
+    expect(refusal(judge(repo, blank, head))).toEqual({ reason: 'documentation_active_content', path: 'docs/blank.md' });
+    // A fence closes only on a plain fence of its own mark, at least as long, with no word after it.
+    expect(activeLines('````\n```\n{b}\n````\n')).toEqual([]);
+    expect(activeLines('```\n~~~\n{b}\n```\n')).toEqual([]);
+    expect(activeLines('```\n```js\n{b}\n```\n{i}\n')).toEqual(['{i}']);
+    expect(activeLines('````\n```\n````\n{b}\n')).toEqual(['{b}']);
+    expect(activeLines('```js title\n{b}\n```\n')).toEqual(['```js title', '{b}', '```']);
+    expect(activeLines('```\n``` `\n{b}\n```\n')).toEqual(['``` `', '{b}']);
+    expect(activeLines('  import x from "y"\nimporting things\n')).toEqual(['  import x from "y"']);
+    expect(activeLines('---\na: 1\n---\nwords\n')).toEqual(['---', 'a: 1', '---']);
+    expect(activeLines('\uFEFF---\nhead: x\n--- \nwords\n')).toEqual(['\uFEFF---', 'head: x', '--- ']);
+  });
+
+  it('near miss: a document too large to read whole, or holding a NUL, waits', () => {
+    const { repo, base } = fixture();
+    const large = commit(repo, { 'docs/large.md': `# Large\n\n${'word '.repeat(52_429)}\n` });
+    expect(refusal(judge(repo, base, large))).toEqual({ reason: 'documentation_unreadable', path: 'docs/large.md' });
+    const fits = commit(repo, { 'docs/large.md': `# Large\n\n${'word '.repeat(52_420)}\n` });
+    expect(refusal(judge(repo, base, fits))).toBe('low-risk');
+    const nul = commit(repo, { 'docs/large.md': null, 'docs/guide.md': '# Guide\n\x00<script>x()</script>\n' });
+    expect(refusal(judge(repo, base, nul))).toEqual({ reason: 'documentation_unreadable', path: 'docs/guide.md' });
+  });
+
+  it('a document or test that an agent instruction file imports with @path is an instruction file, followed through further imports', () => {
+    const { repo } = fixture();
+    const rules = commit(repo, {
+      'CLAUDE.md': '# Rules\n\nSee @docs/agent-rules.md and (@test/main.test.ts), and @README.MD.\n',
+      'docs/agent-rules.md': '# Agent rules\n\nAlso @./more.md, and email me@example.com.\n',
+      'docs/more.md': '# More\n',
+    });
+    const more = commit(repo, { 'docs/more.md': '# More\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, rules, more))).toEqual({ reason: 'instruction_file', path: 'docs/more.md' });
+    const direct = commit(repo, { 'docs/agent-rules.md': '# Agent rules\n\nAlso @./more.md, and more.\n' });
+    expect(refusal(judge(repo, more, direct))).toEqual({ reason: 'instruction_file', path: 'docs/agent-rules.md' });
+    const test = commit(repo, { 'test/main.test.ts': `${MAIN_TEST}// more\n` });
+    expect(refusal(judge(repo, direct, test))).toEqual({ reason: 'instruction_file', path: 'test/main.test.ts' });
+    // A case-folding filesystem opens README.md for @README.MD.
+    const readme = commit(repo, { 'README.md': '# App\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, test, readme))).toEqual({ reason: 'instruction_file', path: 'README.md' });
+    const other = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words.\n' });
+    expect(refusal(judge(repo, readme, other))).toBe('low-risk');
+    // An instruction file that is a symlink makes its target instructions.
+    symlinkSync('docs/guide.md', join(repo.path, 'GEMINI.md'));
+    repo.git(['add', '--', 'GEMINI.md']);
+    const linked = commit(repo, {});
+    const guide = commit(repo, { 'docs/guide.md': '# Guide\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, linked, guide))).toEqual({ reason: 'instruction_file', path: 'docs/guide.md' });
+    // A Claude Code slash command's references are followed like CLAUDE.md's.
+    const command = commit(repo, { 'GEMINI.md': null, '.claude/commands/release.md': 'Follow @docs/release.md.\n', 'docs/release.md': '# Release\n' });
+    const release = commit(repo, { 'docs/release.md': '# Release\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, command, release))).toEqual({ reason: 'instruction_file', path: 'docs/release.md' });
+    // An instruction file that is not UTF-8 cannot be read for imports: every change waits.
+    writeFileSync(join(repo.path, 'CLAUDE.md'), Buffer.concat([Buffer.from('# Caf'), Buffer.from([0xe9]), Buffer.from('\n\nSee @docs/agent-rules.md.\n')]));
+    repo.git(['add', '--', 'CLAUDE.md']);
+    const latin = commit(repo, {});
+    const rules2 = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words, once more.\n' });
+    expect(refusal(judge(repo, latin, rules2))).toEqual({ reason: 'instruction_imports_unreadable', path: null });
+    // An instruction file too large to read leaves every change waiting.
+    const huge = commit(repo, { 'CLAUDE.md': '# Rules\n', '.claude/commands/release.md': null, 'docs/AGENTS.md': `${'x'.repeat(300_000)}\n` });
+    const after = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words again.\n' });
+    expect(refusal(judge(repo, huge, after))).toEqual({ reason: 'instruction_imports_unreadable', path: null });
+    expect([...instructionImportTargets('Read @rules.md. Not ~/x, @/etc/x or @~/y; see `@../up.md` and @../../out.md.', 'a/CLAUDE.md')].sort())
+      .toEqual(['a/rules.md', 'a/rules.md.', 'rules.md', 'rules.md.', 'up.md'].sort());
   });
 
   it('near miss: an owner glob over a folder never makes its build files or code documentation', () => {
@@ -224,12 +371,11 @@ describe('documentation', () => {
 });
 
 describe('tests', () => {
-  it('test files, helpers and fixtures across languages are tests', () => {
+  it('test files and fixture data across languages are tests', () => {
     const { repo, base } = fixture();
     const head = commit(repo, {
       'test/main.test.ts': `${MAIN_TEST}// more\n`,
-      'test/helpers/make-repo.ts': 'export const repo = 1;\n',
-      'pkg/parse_test.go': 'package pkg\n',
+      'pkg/parse_test.go': 'package pkg\n\nimport "testing"\n\nfunc TestParse(t *testing.T) {}\n',
       'tests/test_parse.py': 'def test_parse(): pass\n',
       'spec/parse_spec.rb': 'describe "x" do end\n',
       'src/test/java/ParseTest.java': 'class ParseTest {}\n',
@@ -241,7 +387,7 @@ describe('tests', () => {
     const judgement = judge(repo, base, head);
     expect(refusal(judgement)).toBe('low-risk');
     expect(judgement.lowRisk && judgement.files.every((file) => file.class === 'test')).toBe(true);
-    expect(judgement.lowRisk && judgement.files).toHaveLength(10);
+    expect(judgement.lowRisk && judgement.files).toHaveLength(9);
   });
 
   it('near miss: a deleted test waits for the owner', () => {
@@ -250,18 +396,26 @@ describe('tests', () => {
     expect(refusal(judge(repo, base, head))).toEqual({ reason: 'file_deleted', path: 'test/main.test.ts' });
   });
 
-  it('near miss: test configuration and setup steer the tests and wait', () => {
+  it('near miss: test configuration, setup and helpers steer the tests and wait', () => {
     const { repo, base } = fixture();
     const cases: readonly (readonly [string, string])[] = [
       ['test/vitest.config.ts', 'build_or_config_file'],
       ['tests/conftest.py', 'build_or_config_file'],
       ['test/setup.ts', 'build_or_config_file'],
       ['test/helpers/env-setup.ts', 'test_setup_file'],
+      ['test/helpers/make-repo.ts', 'test_setup_file'],
       ['test/globalSetup.ts', 'test_setup_file'],
-      ['test/global-setup.ts', 'test_setup_file'],
-      ['test/support/hooks.ts', 'test_setup_file'],
+      ['test/hooks.ts', 'test_setup_file'],
+      ['test/bootstrap.mjs', 'test_setup_file'],
       ['test/support/world.ts', 'test_setup_file'],
       ['test/teardown.ts', 'test_setup_file'],
+      ['spec/spec_helper.rb', 'test_setup_file'],
+      ['spec/rails_helper.rb', 'test_setup_file'],
+      ['test/test_helper.rb', 'test_setup_file'],
+      ['tests/__init__.py', 'test_setup_file'],
+      ['tests/test_helper.py', 'test_setup_file'],
+      ['test/global-setup.test.ts', 'test_setup_file'],
+      ['src/test/java/com/acme/AbstractTestBase.java', 'test_setup_file'],
     ];
     let from = base;
     for (const [path, reason] of cases) {
@@ -281,6 +435,30 @@ describe('tests', () => {
       .map((path) => testStanding(path))).toEqual([null, null, null, null, null, null]);
   });
 
+  it('near miss: a Go test file holding a //go: directive or cgo anywhere, or defining TestMain, waits', () => {
+    const { repo, base } = fixture();
+    const plain = 'package pkg\n\nimport "testing"\n\nfunc TestParse(t *testing.T) {}\n';
+    const ok = commit(repo, { 'pkg/parse_test.go': plain });
+    expect(refusal(judge(repo, base, ok))).toBe('low-risk');
+    const cases: readonly (readonly [string, string])[] = [
+      [`${plain}\n//go:generate sh -c "echo package pkg > zz_generated.go"\n`, 'test_directive'],
+      ['package pkg\n\n/*\n#include <stdlib.h>\n*/\nimport (\n\t"testing"\n\t"C"\n)\n\nfunc TestParse(t *testing.T) {}\n', 'test_directive'],
+      [`${plain}\nfunc TestMain(m *testing.M) { os.Exit(0) }\n`, 'test_setup_file'],
+    ];
+    for (const [text, reason] of cases) {
+      const head = commit(repo, { 'pkg/parse_test.go': text });
+      expect(refusal(judge(repo, ok, head, base)), text).toEqual({ reason, path: 'pkg/parse_test.go' });
+    }
+    expect(['import "C"', 'import\t"C"', 'import (\n\t"fmt"\n\t"C"\n)', 'x\nimport("C")'].filter((text) => !importsCgo(text))).toEqual([]);
+    expect(['import (\n\t"fmt"\n)\n\nvar grade = "C"', 'reimport "C"', 'import "fmt"; var x = "C"', 'import ('].filter((text) => importsCgo(text))).toEqual([]);
+    // One pass: a file of unclosed import groups, as large as GC reads, is quick.
+    const worst = 'import (\n'.repeat(Math.floor((256 * 1024) / 9));
+    const started = performance.now();
+    expect(importsCgo(worst)).toBe(false);
+    expect(importsCgo(`${worst}"C"`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("near miss: a script in a test folder is how the suite runs, not a test", () => {
     const { repo, base } = fixture();
     const head = commit(repo, { 'test/run.sh': 'exit 0\n' });
@@ -294,10 +472,13 @@ describe('tests', () => {
   });
 
   it('names and folders alone, across languages', () => {
-    expect(['a/b.test.ts', 'a/b.spec.js', 'x_test.go', 'pkg/x_test.go', 'tests/x.rs', 'spec/x_spec.rb', 'src/test/kotlin/XTest.kt', 'test/x.exs', 'lib/__tests__/x.js', 'test/helpers/repo.ts', 'test/fixtures/a.yaml']
+    expect(['a/b.test.ts', 'a/b.spec.js', 'x_test.go', 'pkg/x_test.go', 'spec/x_spec.rb', 'src/test/kotlin/XTest.kt', 'test/x_test.exs', 'lib/__tests__/x.test.js',
+      'tests/test_x.py', 'tests/x_test.py', 'tests/FooTests.cs', 'src/test/java/FooIT.java', 'spec/x_spec.lua', 'test/fixtures/a.yaml', 'test/unit/__fixtures__/b.txt']
       .filter((path) => !isTestPath(path))).toEqual([]);
-    expect(['src/x.ts', 'SplitTest.java', 'test_x.py', 'x_spec.rb', 'test/run.sh', 'test/data.yaml', 'tests/conftest.py', 'test/jest.setup.ts', 'test/karma.conf.js', 'contest.py',
-      'latest/x.ts', 'test_x.go', 'test/package.json', 'MyApp.Tests/X.cs', 'unit_tests/x.py', 'lib/test/x.rb', 'Test/x.ts', 'pkg/testdata/golden.txt', 'web/__snapshots__/v.snap']
+    expect(['src/x.ts', 'SplitTest.java', 'test_x.py', 'x_spec.rb', 'app/x_test.py', 'test/run.sh', 'test/data.yaml', 'tests/conftest.py', 'test/jest.setup.ts', 'test/karma.conf.js', 'contest.py',
+      'latest/x.ts', 'test_x.go', 'test/package.json', 'MyApp.Tests/X.cs', 'unit_tests/x.py', 'lib/test/x.rb', 'Test/x.ts', 'pkg/testdata/golden.txt', 'web/__snapshots__/v.snap',
+      'tests/x.rs', 'test/x.exs', 'lib/__tests__/x.js', 'test/helpers/repo.ts', 'test/fixtures/sample.py', 'test/Test.java', 'src/fixtures/__tests__/x.json',
+      'pages/api/debug.test.ts', 'src/pages/env.test.ts', 'src/routes/login.spec.ts', 'test/routes/x.test.ts']
       .filter((path) => isTestPath(path))).toEqual([]);
     expect(['setup.py', 'build.gradle.kts', 'vitest.config.ts', 'Makefile', 'package.json', 'test/setupTests.ts'].filter((path) => !isBuildOrConfigName(path))).toEqual([]);
   });
@@ -320,6 +501,8 @@ describe('one merge base', () => {
     expect(refusal(judge(repo, mergeBase, head, base, null))).toEqual({ reason: 'target_unknown', path: null });
     expect(refusal(judge(repo, mergeBase, head, base, '0'.repeat(40)))).toEqual({ reason: 'target_unknown', path: null });
     expect(refusal(judge(repo, mergeBase, head, base, tip))).toBe('low-risk');
+    // A base that is an ancestor of the work but not its merge base with the target is not trusted.
+    expect(refusal(judge(repo, straight, head, base, tip))).toEqual({ reason: 'merge_base_differs', path: null });
   });
 
   it('near miss: a criss-cross history whose second merge base hides a code change waits', () => {

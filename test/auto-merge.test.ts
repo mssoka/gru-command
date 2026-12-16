@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, configPathFor, DEFAULT_MERGE_CONFIG, loadConfig, mergeSettingFor, type MergeConfig } from '../src/config.js';
+import { ConfigError, configPathFor, DEFAULT_MERGE_CONFIG, loadConfig, mergeSettingFor, type GruCommandConfig, type MergeConfig } from '../src/config.js';
 import { renderReferenceConfig } from '../src/config-reference.js';
 import { GruAwareness } from '../src/chat/awareness.js';
+import { ChatFrameLog } from '../src/chat/frame-log.js';
+import { createChatServer, surfaceNotificationInChat } from '../src/chat/server.js';
+import { GruSessionPointer } from '../src/chat/session-state.js';
 import {
+  AUTO_MERGE_BOARD_SURFACES,
   AUTO_MERGE_FIRST_DAY_MS,
   AUTO_MERGE_KEEP_ON,
   AUTO_MERGE_LEFT_EVENT,
@@ -199,10 +203,10 @@ const ORIGINS: LaneRemoteResolver = (path) => (path === REPO_PATH ? { ...REPO } 
 /** An explicit `[merge] auto = "low-risk"`: no card, no first day. */
 const EXPLICIT: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: {} };
 
-function rig(): Rig {
+function rig(onNeedsOwner?: (notification: NotificationRecord) => void): Rig {
   const ledger = makeLedger();
   const host = new FakeHost();
-  const center = new NotificationCenter({ ledger, bus: new EventBus() });
+  const center = new NotificationCenter({ ledger, bus: new EventBus(), ...(onNeedsOwner !== undefined ? { onNeedsOwner } : {}) });
   const judged: LowRiskInput[] = [];
   return {
     ledger, host, center, judged,
@@ -703,7 +707,7 @@ describe('a change on the board while GitHub is read stops the merge', () => {
     const r = rig();
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     r.merger({ config: DEFAULT_MERGE_CONFIG }).beginPass();
-    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web');
+    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web-board');
     const later = Date.now() + 2 * AUTO_MERGE_FIRST_DAY_MS;
     r.host.during.reviews = () => {
       r.ledger.recordNotificationDecision(AUTO_MERGE_ON_CARD, AUTO_MERGE_TURN_OFF, 'web');
@@ -821,7 +825,8 @@ describe('the owner hears about it first', () => {
     await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => posted + 3 * AUTO_MERGE_FIRST_DAY_MS }), unseen, openPull(unseen));
     expect(leftReasons(r.ledger, 'job-2')).toEqual(['first_day']);
     // Shown: the day runs from then; a restart neither asks again nor starts it again.
-    const shown = Date.parse(r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web')!.shownAt!);
+    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web-board');
+    const shown = Date.parse(r.ledger.firstNotificationShownOn(AUTO_MERGE_ON_CARD, AUTO_MERGE_BOARD_SURFACES)!.ts);
     const other = seedReady(r.ledger, { jobId: 'job-3', number: 9 });
     await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => shown + AUTO_MERGE_FIRST_DAY_MS - 1 }), other, openPull(other));
     expect(leftReasons(r.ledger, 'job-3')).toEqual(['first_day']);
@@ -829,7 +834,55 @@ describe('the owner hears about it first', () => {
     const fourth = seedReady(r.ledger, { jobId: 'job-4', number: 10 });
     await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => shown + AUTO_MERGE_FIRST_DAY_MS }), fourth, openPull(fourth));
     expect(r.host.merges()).toEqual(['merge app#10@aaaa']);
-    expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)?.decision?.context).toContain('24 hours after you first see this card');
+    expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)?.decision?.context).toContain('24 hours after the board first shows you this card');
+  });
+
+  it("the first day counts from the board: the card's notice in Gru's chat, logged with no one reading, is not a sighting", async () => {
+    // Wired as main.ts wires it: every needs-owner notification goes to the
+    // chat, whose receipt is written when the notice is logged. No browser.
+    const dir = mkdtempSync(join(tmpdir(), 'auto-merge-chat-'));
+    let surface: (notification: NotificationRecord) => void = () => {};
+    const r = rig((notification) => surface(notification));
+    mkdirSync(join(dir, 'chat'), { recursive: true });
+    const frameLog = ChatFrameLog.load(join(dir, 'chat'));
+    const noGru = (): Promise<never> => Promise.reject(new Error('no Gru in this test'));
+    const chat = createChatServer({
+      config: { auth: { token: 'chat-token-702' }, workspaceRoot: dir, dataDir: dir } as GruCommandConfig,
+      frameLog,
+      pointer: new GruSessionPointer(join(dir, 'chat'), () => {}),
+      spawnGru: noGru,
+      spawnFreshGru: noGru,
+    });
+    surface = (notification) => surfaceNotificationInChat(chat, r.center, notification);
+    try {
+      const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+      await consider(r.merger({ config: DEFAULT_MERGE_CONFIG }), lane, openPull(lane));
+      const card = r.ledger.getNotification(AUTO_MERGE_ON_CARD)!;
+      expect(card).toMatchObject({ shownBy: 'gru-chat' });
+      expect(card.shownAt).not.toBeNull();
+      expect(frameLog.history.some((frame) => frame.type === 'notice')).toBe(true);
+      // However long after posting: nothing merges.
+      const posted = Date.parse(card.ts);
+      for (const [index, after] of [AUTO_MERGE_FIRST_DAY_MS + 60_000, 30 * AUTO_MERGE_FIRST_DAY_MS].entries()) {
+        const later = seedReady(r.ledger, { jobId: `job-late-${index}`, number: 20 + index });
+        await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => posted + after }), later, openPull(later));
+        expect(leftReasons(r.ledger, `job-late-${index}`)).toEqual(['first_day']);
+      }
+      expect(r.host.merges()).toEqual([]);
+      // The board shows it later: the day starts then, not at the chat's receipt.
+      r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web-toast');
+      const seen = Date.parse(r.ledger.firstNotificationShownOn(AUTO_MERGE_ON_CARD, AUTO_MERGE_BOARD_SURFACES)!.ts);
+      expect(seen).toBeGreaterThanOrEqual(Date.parse(r.ledger.getNotification(AUTO_MERGE_ON_CARD)!.shownAt!));
+      const early = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+      await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => seen + AUTO_MERGE_FIRST_DAY_MS - 1 }), early, openPull(early));
+      expect(leftReasons(r.ledger, 'job-2')).toEqual(['first_day']);
+      const ready = seedReady(r.ledger, { jobId: 'job-3', number: 9 });
+      await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => seen + AUTO_MERGE_FIRST_DAY_MS }), ready, openPull(ready));
+      expect(r.host.merges()).toEqual(['merge app#9@aaaa']);
+    } finally {
+      await chat.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('"Leave it on" starts it at once; "Turn it off" stops it; the producer closes the card', async () => {
@@ -866,7 +919,7 @@ describe('the owner hears about it first', () => {
   it('a withdrawn card is a question never answered: a repository back in scope without its own line is asked about again', async () => {
     const r = rig();
     r.merger({ config: DEFAULT_MERGE_CONFIG }).beginPass();
-    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web');
+    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web-board');
     const covered: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: { app: 'off' } };
     r.merger({ config: covered, managed: ['app'] }).beginPass();
     expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)).toMatchObject({ resolvedBy: 'producer-withdrawn' });

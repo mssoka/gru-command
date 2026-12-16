@@ -98,6 +98,11 @@ const OUTCOME_EVENTS = [AUTO_MERGE_MERGED_EVENT, AUTO_MERGE_LEFT_EVENT] as const
 /** The once-per-install FOR YOU card (id and kind), posted when some managed
  * repository merges by default rather than by the owner's own line. */
 export const AUTO_MERGE_ON_CARD = 'merge.auto-on';
+/** The surfaces whose display receipt means the owner saw the card: the
+ * board's FOR YOU band, its notification panel and its toast. A notice
+ * written to Gru's chat log is not a sighting. */
+export const AUTO_MERGE_BOARD_SURFACES: readonly string[] = ['web-board', 'web-panel', 'web-toast'];
+
 /** How many times the card may be asked again after a withdrawal. */
 export const AUTO_MERGE_CARD_MAX_ASKS = 100;
 
@@ -115,8 +120,8 @@ function withdrawnUnanswered(card: NotificationRecord): boolean {
 }
 export const AUTO_MERGE_KEEP_ON = 'keep-on';
 export const AUTO_MERGE_TURN_OFF = 'turn-off';
-/** The first automatic merge waits this long after the owner first saw the
- * card, unless they answer it first. */
+/** The first automatic merge waits this long after the board first showed
+ * the owner the card, unless they answer it first. */
 export const AUTO_MERGE_FIRST_DAY_MS = 24 * 60 * 60 * 1000;
 /** A head Perkins passed that still waits (on CI, on GitHub's mergeability,
  * on a minion, or on a read GitHub did not answer) this long after the
@@ -160,7 +165,7 @@ export type AutoMergeLeftReason =
 export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string>> = {
   repository_not_managed: 'the repository is not one GC manages',
   auto_off: 'automatic merging is off for this repository',
-  first_day: 'automatic merging starts 24 hours after you first see GC\'s question about it',
+  first_day: 'automatic merging starts 24 hours after the board first shows you GC\'s question about it',
   pr_not_registered: 'the pull request is not the one recorded for this work',
   draft: 'the pull request is a draft',
   base_branch_differs: 'the pull request targets another branch than the work was given',
@@ -221,7 +226,7 @@ export type AutoMergeLedger = Pick<
   LedgerApi,
   | 'getJob' | 'listJobs' | 'listWorktrees' | 'listRounds' | 'latestRoundEvent' | 'latestJobEvent' | 'latestJobEventByPayloadField'
   | 'appendCustomEvent' | 'listDecisions' | 'listObligations' | 'listNotifications' | 'listAgents'
-  | 'getNotification' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
+  | 'getNotification' | 'firstNotificationShownOn' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
   | 'listPendingDirectives' | 'listPendingRebriefs' | 'hasOpenDirectiveRecoveryHold'
   | 'listEventsByPayloadFieldNoCase' | 'latestEventsPerPayloadGroup' | 'latestEventByPayloadField'
   | 'resolveNotificationById' | 'getEvent'
@@ -254,6 +259,8 @@ export interface AutoMergeOptions {
 interface Pending {
   readonly head: string;
   readonly payload: Readonly<Record<string, unknown>>;
+  /** When the request was recorded. */
+  readonly ts: string;
 }
 
 /** What the ledger, the config and the pull request say about one head:
@@ -362,17 +369,30 @@ export function pendingAutoMerge(
     const outcome = ledger.latestJobEventByPayloadField(jobId, kind, 'head', head);
     return outcome !== null && outcome.seq > requested.seq;
   });
-  return settled ? null : { head, payload };
+  return settled ? null : { head, payload, ts: requested.ts };
 }
 
-/** Whether GC has merged `head` by itself, or has asked GitHub to and not
- * yet seen the answer: the FOR YOU ready row then waits for GC instead of
- * offering the owner a merge already under way. A head GC left to the owner
- * is never covered. */
-export function autoMergeHasHead(ledger: Pick<LedgerApi, 'latestJobEvent' | 'latestJobEventByPayloadField'>, jobId: string, head: string): boolean {
+/** How long FOR YOU keeps a ready row hidden behind a merge request GC sent
+ * and has not seen answered: after this the owner is offered the merge
+ * again, whether or not GitHub can be read. */
+export const AUTO_MERGE_ROW_HIDE_MS = 5 * 60 * 1000;
+
+/** Whether GC has merged `head` by itself, or asked GitHub to less than
+ * {@link AUTO_MERGE_ROW_HIDE_MS} ago and not yet seen the answer: the FOR
+ * YOU ready row then waits for GC instead of offering the owner a merge
+ * already under way. A head GC left to the owner is never covered. */
+export function autoMergeHasHead(
+  ledger: Pick<LedgerApi, 'latestJobEvent' | 'latestJobEventByPayloadField'>,
+  jobId: string,
+  head: string,
+  now: number,
+): boolean {
   const normalized = head.toLowerCase();
   if (ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', normalized) !== null) return true;
-  return pendingAutoMerge(ledger, jobId)?.head === normalized;
+  const pending = pendingAutoMerge(ledger, jobId);
+  if (pending === null || pending.head !== normalized) return false;
+  const asked = Date.parse(pending.ts);
+  return Number.isFinite(asked) && now - asked < AUTO_MERGE_ROW_HIDE_MS;
 }
 
 function payloadOf(event: EventRecord | null): Readonly<Record<string, unknown>> | null {
@@ -502,10 +522,10 @@ export function autoMergeOnDecision(): NotificationDecision {
     question: 'Should GC merge pull requests that only change documentation or tests by itself?',
     context:
       'GC can now merge such a pull request by itself once Perkins approved it and its checks passed. ' +
-      'Everything else still waits for you, and GC starts 24 hours after you first see this card unless you answer first.',
+      'Everything else still waits for you, and GC starts 24 hours after the board first shows you this card unless you answer first.',
     recommendation: 'Leave it on: these changes carry little risk, and every automatic merge shows in the feed with a link.',
     recommendedOption: AUTO_MERGE_KEEP_ON,
-    ifNothing: 'If you do nothing, GC starts merging these pull requests by itself 24 hours after you first saw this card.',
+    ifNothing: 'If you do nothing, GC starts merging these pull requests by itself 24 hours after the board first showed you this card.',
     reservedClass: 'merge',
     whyNotDelegable: 'Who merges pull requests is your call; Gru and Silas never decide it for you.',
     options: [
@@ -548,6 +568,7 @@ export class AutoMerger implements AutoMergeStep {
   private readonly revertsReadAt = new Map<string, number>();
   /** Undo requests under way, by notification id. */
   private readonly undoing = new Set<string>();
+  private readonly boardShown = new Map<string, number>();
 
   constructor(options: AutoMergeOptions) {
     this.ledger = options.ledger;
@@ -1450,16 +1471,29 @@ export class AutoMerger implements AutoMergeStep {
     }
   }
 
+  /** When the board itself first showed a card, cached once known (a
+   * receipt is never taken back); null while it has not. */
+  private boardShownAt(id: string): number | null {
+    const cached = this.boardShown.get(id);
+    if (cached !== undefined) return cached;
+    const receipt = this.ledger.firstNotificationShownOn(id, AUTO_MERGE_BOARD_SURFACES);
+    const shown = receipt === null ? Number.NaN : Date.parse(receipt.ts);
+    if (!Number.isFinite(shown)) return null;
+    this.boardShown.set(id, shown);
+    return shown;
+  }
+
   /** The card's word for repositories without their own line. */
   private cardState(): 'on' | 'off' | 'waiting' {
     const card = this.currentCard();
     if (card === null || withdrawnUnanswered(card)) return 'waiting';
     if (card.decidedOption === AUTO_MERGE_TURN_OFF) return 'off';
     if (card.decidedOption === AUTO_MERGE_KEEP_ON) return 'on';
-    // The day counts from when the owner first saw the card (review M3):
-    // on by default, never started behind their back.
-    if (card.shownAt === null) return 'waiting';
-    const shown = Date.parse(card.shownAt);
-    return Number.isFinite(shown) && this.now() - shown >= AUTO_MERGE_FIRST_DAY_MS ? 'on' : 'waiting';
+    // The day counts from when the board first showed the owner the card
+    // (reviews M3, round 2 H1): on by default, never started behind their
+    // back. `shownAt` is not that: the chat log's receipt is written when
+    // the notice is logged, whether or not anyone reads it.
+    const shown = this.boardShownAt(card.id);
+    return shown !== null && this.now() - shown >= AUTO_MERGE_FIRST_DAY_MS ? 'on' : 'waiting';
   }
 }

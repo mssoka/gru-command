@@ -324,11 +324,11 @@ describe('coverage carry: documentation', () => {
     const answer = ask(r, w, reviewed.slice(0, 12), target);
     const carried = records(r, COVERAGE_CARRIED_EVENT);
     expect(carried).toHaveLength(1);
-    expect(answer).toEqual({ carried: true, class: 'documentation', receipt: carried[0]!.seq });
+    expect(answer).toEqual({ carried: true, class: 'documentation', receipt: carried[0]!.seq, source_kind: 'round' });
     expect(carried[0]!.payload).toEqual({
       range: `${reviewed}..${target}`, last_reviewed_sha: reviewed, target_sha: target, class: 'documentation',
       changed_path_count: 2, changed_paths: ['README.md', 'docs/guide.md'], changed_paths_sha256: pathsDigest(['README.md', 'docs/guide.md']),
-      manifest_blob: null, lane_base_sha: w.base,
+      manifest_blob: null, lane_base_sha: w.base, source_kind: 'round',
     });
 
     // Asked again, by full ids and with a base_sha: the same answer, nothing new.
@@ -602,12 +602,12 @@ describe('coverage carry: base integration', () => {
     expect(ask(r, w, reviewed, target)).toEqual(notCarried('not_documentation'));
     const answer = ask(r, w, reviewed, target, base.slice(0, 12));
     const carried = records(r, COVERAGE_CARRIED_EVENT);
-    expect(answer).toEqual({ carried: true, class: 'base-integration', receipt: carried[0]!.seq });
+    expect(answer).toEqual({ carried: true, class: 'base-integration', receipt: carried[0]!.seq, source_kind: 'round' });
     expect(carried[0]!.payload).toEqual({
       range: `${reviewed}..${target}`, last_reviewed_sha: reviewed, target_sha: target, class: 'base-integration',
       changed_path_count: 4, changed_paths: ['docs/guide.md', 'src/main.ts', 'src/other.ts', 'src/renamed.ts'],
       changed_paths_sha256: pathsDigest(['docs/guide.md', 'src/main.ts', 'src/other.ts', 'src/renamed.ts']),
-      base_sha: base, base_branch: 'main', manifest_blob: null, lane_base_sha: w.base,
+      base_sha: base, base_branch: 'main', manifest_blob: null, lane_base_sha: w.base, source_kind: 'round',
     });
 
     // A second merge on top of an earlier one is judged against the newest merged base.
@@ -1406,7 +1406,7 @@ describe('coverage carry (POST /api/dispatch/jobs/<job>/coverage-carry)', () => 
       const refused = await post('job-1', { last_reviewed_sha: target, target_sha: target });
       expect(refused).toEqual({ status: 200, json: { carried: false, reason: 'same_head' } });
       const carried = await post('job-1', good);
-      expect(carried).toEqual({ status: 200, json: { carried: true, class: 'documentation', receipt: records(r, COVERAGE_CARRIED_EVENT)[0]!.seq } });
+      expect(carried).toEqual({ status: 200, json: { carried: true, class: 'documentation', receipt: records(r, COVERAGE_CARRIED_EVENT)[0]!.seq, source_kind: 'round' } });
     } finally {
       await new Promise<void>((resolve) => http.close(() => resolve()));
     }

@@ -141,8 +141,34 @@ const ROUTING_LABEL: Readonly<Record<NotificationView['routing'], string>> = {
   'needs-owner': 'FOR YOU',
 };
 
+/** Whether the page is out of sight (a background tab, a minimised
+ * window): nothing drawn in it counts as seen. */
+function pageHidden(): boolean {
+  return document.visibilityState !== 'visible';
+}
+
+/** Whether a board element is in the page and not inside a hidden one. */
+function drawnInPage(node: HTMLElement): boolean {
+  return node.isConnected && !node.hidden && node.closest('[hidden]') === null;
+}
+
 /** Why the Update button's request was refused: the server's own reason,
  * or `noAnswer` when the request got none. */
+/** Text with every number in a reserved two-digit slot (`.num`): a check
+ * reading 9 and one reading 10 take the same room, so the pill's lines
+ * wrap the same and the bar keeps its height (#714). */
+function withNumberSlots(text: string): Node[] {
+  const nodes: Node[] = [];
+  let from = 0;
+  for (const match of text.matchAll(NUMBER_TOKEN)) {
+    if (match.index > from) nodes.push(document.createTextNode(text.slice(from, match.index)));
+    nodes.push(el('span', 'num', match[0]));
+    from = match.index + match[0].length;
+  }
+  if (from < text.length) nodes.push(document.createTextNode(text.slice(from)));
+  return nodes;
+}
+
 function updateRefusal(error: unknown, noAnswer: string): string {
   if (!(error instanceof BoardApiError)) return noAnswer;
   return error.detail ?? error.code ?? `HTTP ${error.status}`;
@@ -182,6 +208,8 @@ import {
 } from './lesson-review-view.js';
 import { captureLabel, openCaptureViewer, type CaptureViewerHandle } from './media-viewer.js';
 import { RepoOverviewPanel } from './repo-overview.js';
+import { watchSteadyPress, type SteadyPress } from './steady-press.js';
+import { NUMBER_TOKEN } from './health-row.js';
 
 const ROLE_EMOJI: Readonly<Record<string, string>> = {
   gru: '🧠',
@@ -283,6 +311,9 @@ export class BoardView {
   private readonly boardNav: HTMLElement;
   /** Cockpit: the command bar's health pill and the KPI cards. */
   private readonly healthMount: HTMLElement;
+  /** Update Now counts a pointer press only once it has held still: a
+   * double-click on "details" must never press it (#714). */
+  private readonly updatePress: SteadyPress;
   private readonly healthSummary: HTMLElement;
   private readonly healthParts: HTMLElement;
   private readonly kpiMount: HTMLElement;
@@ -361,7 +392,7 @@ export class BoardView {
   /** Reloads the page into the new board once the update is done. */
   private reloadPage: () => void = () => location.reload();
   /** Toast + browser-notification surface (E7). */
-  private onToast: ((notification: NotificationView) => void) | null = null;
+  private onToast: ((notification: NotificationView) => (() => boolean) | void) | null = null;
   private snapshot: BoardSnapshot | null = null;
   /** Actions and receipts are live only for a snapshot from the currently bound client. */
   private snapshotIsCurrent = false;
@@ -414,6 +445,11 @@ export class BoardView {
   private readonly seenOwnerIds = new Set<string>();
   /** E7: display receipts already sent (id → surfaces sent). */
   private readonly sentShown = new Map<string, Set<string>>();
+  /** Display receipts held while the page is not visible (a background
+   * tab, a minimised window), each with how to tell whether its card is
+   * still drawn when the page is seen again (#702: a receipt starts the
+   * first day of automatic merging). */
+  private readonly heldShown = new Map<string, { readonly notification: NotificationView; readonly surface: string; readonly drawn: () => boolean }>();
   /** E7: notification ids previously seen (new arrivals toast). */
   private readonly knownNotificationIds = new Set<string>();
   /** v4.1/v5: the SETTLED rolling window — now reversible (3-preview). */
@@ -442,6 +478,7 @@ export class BoardView {
   ) {
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
+    document.addEventListener('visibilitychange', () => this.releaseHeldShown());
     // The PLANS band sits right after FOR YOU; it is the board's own
     // element, hidden until a snapshot carries a plan.
     this.plansMount = el('section', 'board-band board-band--plans');
@@ -459,6 +496,11 @@ export class BoardView {
       observer.observe(this.boardNav);
     }
     this.healthMount = mustGet('command-health');
+    this.updatePress = watchSteadyPress(
+      this.healthMount.parentElement ?? this.healthMount,
+      () => this.healthMount.querySelector<HTMLElement>('.command-health__update'),
+      window,
+    );
     this.healthSummary = mustGet('command-health-summary');
     this.healthParts = mustGet('command-health-parts');
     this.kpiMount = mustGet('board-kpis');
@@ -489,8 +531,10 @@ export class BoardView {
   }
 
   /** E7: wire the live toast surface (main wires toasts + browser
-   * notifications after construction). */
-  setToastHandler(handler: (notification: NotificationView) => void): void {
+   * notifications after construction). A handler that returns whether its
+   * toast is still on screen earns the `web-toast` receipt; one that
+   * returns nothing proves no display. */
+  setToastHandler(handler: (notification: NotificationView) => (() => boolean) | void): void {
     this.onToast = handler;
   }
 
@@ -1235,7 +1279,7 @@ export class BoardView {
     }
     const node = this.lessonProposalCard(row, current, focusBase);
     if (current.open) this.renderLessonSheet(item.id, current);
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(node));
     return node;
   }
 
@@ -1997,7 +2041,7 @@ export class BoardView {
     this.healthMount.dataset.state = pill.state;
     this.healthMount.dataset.lastKnown = String(pill.lastKnown);
     this.healthMount.title = pill.title;
-    this.healthSummary.textContent = pill.summary;
+    this.healthSummary.replaceChildren(...withNumberSlots(pill.summary));
     // One calm line (owner pick 2026-11-20): the readings that need no look
     // fold behind "details"; a reading that needs a look always shows, by
     // name. The choice is the operator's and is remembered on this browser.
@@ -2008,9 +2052,14 @@ export class BoardView {
       node.dataset.check = part.id;
       node.dataset.problem = String(part.problem);
       node.title = part.title;
-      node.append(document.createTextNode(part.text));
+      // The reading, then its flag: one node each.
+      const reading = el('span', 'command-health__reading');
+      reading.append(...withNumberSlots(part.text));
+      node.append(reading);
       if (part.flag !== null) {
-        node.append(el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`, part.flag));
+        const flag = el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`);
+        flag.append(...withNumberSlots(part.flag));
+        node.append(flag);
       }
       this.healthParts.append(node);
     }
@@ -2052,7 +2101,11 @@ export class BoardView {
     button.title = UPDATE_BUTTON_TITLE;
     button.setAttribute('aria-label', UPDATE_BUTTON_TITLE);
     button.dataset.actionId = 'deploy-update';
-    button.addEventListener('click', () => this.startUpdate());
+    // A pointer press on a button that just moved or appeared under the
+    // pointer is a press meant for something else: it does nothing.
+    button.addEventListener('click', (event) => {
+      if (this.updatePress.counts(event)) this.startUpdate();
+    });
     slot.append(button);
   }
 
@@ -2163,7 +2216,10 @@ export class BoardView {
     this.healthMount.dataset.details = this.healthDetailsOpen ? 'open' : 'closed';
     if (toggle === null) return;
     const calm = Number(toggle.dataset.calm ?? '0');
-    toggle.textContent = this.healthDetailsOpen ? 'hide details' : 'details';
+    // The label in a span: the toggle keeps the longer label's width either
+    // way (components.css), so opening or closing details never moves
+    // Update Now beside it (#714).
+    toggle.replaceChildren(el('span', 'command-health__more-label', this.healthDetailsOpen ? 'hide details' : 'details'));
     toggle.setAttribute('aria-expanded', String(this.healthDetailsOpen));
     // The name starts with the visible text (a voice user says "details").
     toggle.setAttribute(
@@ -3639,12 +3695,14 @@ export class BoardView {
   }
 
   private markNotificationPanelShown(notifications: readonly NotificationView[]): void {
-    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent) return;
+    // A panel left open in a page nobody is looking at shows nothing: its
+    // rows are marked seen, and receipted, when the page is seen again.
+    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent || pageHidden()) return;
     // An open panel can start displaying new current rows after a reconnect;
     // receipt that render just as we do an explicit open.
     for (const notification of notifications) {
       if (notification.routing === 'needs-owner') this.seenOwnerIds.add(notification.id);
-      this.sendShown(notification, 'web-panel');
+      this.sendShown(notification, 'web-panel', () => drawnInPage(this.notificationPanel));
     }
     this.updateBadge(notifications);
   }
@@ -3894,7 +3952,7 @@ export class BoardView {
       card.append(seen);
     }
     if (item.kind === AUTO_MERGE_MERGED_KIND && item.resolvedAt === null && this.snapshotIsCurrent) card.append(this.undoControl(item.id));
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(card));
     return card;
   }
 
@@ -4285,8 +4343,8 @@ export class BoardView {
       // answered it on another device): nothing is asked of them here.
       if (firstRender || notification.ackedAt !== null || notification.resolvedAt !== null) continue;
       if (isAnsweredNotification(notification)) continue;
-      this.onToast?.(notification);
-      this.sendShown(notification, 'web-toast');
+      const onScreen = this.onToast?.(notification);
+      if (typeof onScreen === 'function') this.sendShown(notification, 'web-toast', onScreen);
     }
   }
 
@@ -4295,8 +4353,14 @@ export class BoardView {
   /** One display receipt per (id, surface) — receipts never spam. The
    * server upgrades shown_at per surface, so a toast receipt never
    * suppresses a later panel receipt. */
-  private sendShown(notification: NotificationView, surface: string): void {
+  private sendShown(notification: NotificationView, surface: string, drawn: () => boolean): void {
     if (!this.snapshotIsCurrent) return;
+    const key = `${notification.id}\n${surface}`;
+    if (pageHidden()) {
+      this.heldShown.set(key, { notification, surface, drawn });
+      return;
+    }
+    this.heldShown.delete(key);
     let surfaces = this.sentShown.get(notification.id);
     if (surfaces === undefined) {
       surfaces = new Set<string>();
@@ -4307,6 +4371,19 @@ export class BoardView {
     void this.boardClient?.markNotificationShown(notification.id, surface).then((landed) => {
       if (!landed) surfaces.delete(surface); // retry on the next upgrade
     });
+  }
+
+  /** The page is seen again: send each held receipt whose card is still
+   * drawn (a toast that came and went while hidden was never seen), and
+   * mark an open panel's rows seen. */
+  private releaseHeldShown(): void {
+    if (pageHidden()) return;
+    const held = [...this.heldShown.values()];
+    this.heldShown.clear();
+    for (const receipt of held) {
+      if (receipt.drawn()) this.sendShown(receipt.notification, receipt.surface, receipt.drawn);
+    }
+    if (!this.notificationPanel.hidden) this.markNotificationPanelShown(this.snapshot?.notifications ?? []);
   }
 
   /** Badge = unacked needs-owner items not yet seen here, at ANY severity

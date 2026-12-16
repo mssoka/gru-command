@@ -600,6 +600,8 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
     const [deploy, verify] = parts;
     expect(deploy?.classList.contains('command-health__part--alert')).toBe(true);
     expect(deploy?.firstChild?.textContent).toBe('deploy 43 behind');
+    // Its number sits in a reserved two-digit slot (#714).
+    expect([...(deploy?.querySelectorAll('.command-health__reading .num') ?? [])].map((slot) => slot.textContent)).toEqual(['43']);
     expect(deploy?.querySelector('.command-health__flag')?.textContent).toBe('RESTART PENDING');
     expect(deploy?.title).toContain('rebuild + restart');
     expect(verify?.classList.contains('command-health__part--warn')).toBe(true);
@@ -5261,6 +5263,54 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     const view2 = new BoardView(() => {}, client2);
     view2.render(snapshot({ notifications: [stop] }));
     expect(client2.markNotificationShown).not.toHaveBeenCalled();
+  });
+
+  it('a page out of sight sends no receipt; seen again, it sends what is still drawn, and a toast that came and went sends nothing (#702)', () => {
+    let visibility: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    try {
+      const client = stubClient();
+      const view = new BoardView(() => {}, client);
+      const onScreen = new Set<string>();
+      view.setToastHandler((item) => {
+        onScreen.add(item.id);
+        return () => onScreen.has(item.id);
+      });
+      view.render(snapshot({ notifications: [] })); // history: nothing toasts
+      (document.getElementById('notification-bell') as HTMLButtonElement).click(); // the panel is open
+      expect(client.markNotificationShown).not.toHaveBeenCalled();
+      // A background tab: the band, the open panel and a toast draw the cards; nobody sees them.
+      visibility = 'hidden';
+      const first = notification('toast-gone', { routing: 'needs-owner' });
+      const second = notification('toast-stays', { routing: 'needs-owner' });
+      const third = notification('resolved-unseen', { routing: 'needs-owner' });
+      view.render(snapshot({ notifications: [first, second, third] }));
+      view.render(snapshot({ notifications: [first, second] })); // the third is gone before anyone looks
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(client.markNotificationShown).not.toHaveBeenCalled();
+      expect([...onScreen].sort()).toEqual(['resolved-unseen', 'toast-gone', 'toast-stays']);
+      // The open panel did not mark them seen: the badge still counts them.
+      expect(document.getElementById('notification-badge')!.textContent).toBe('2');
+      // One toast times out while the page is hidden; then the owner comes back.
+      onScreen.delete('toast-gone');
+      onScreen.delete('resolved-unseen');
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      const calls = vi.mocked(client.markNotificationShown).mock.calls.map(([id, surface]) => `${id} ${surface}`).sort();
+      expect(calls).toEqual([
+        'toast-gone web-board', 'toast-gone web-panel',
+        'toast-stays web-board', 'toast-stays web-panel', 'toast-stays web-toast',
+      ]);
+      expect(document.getElementById('notification-badge')!.textContent).toBe('0');
+      // Seen once is enough: hiding and showing again repeats nothing.
+      visibility = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(client.markNotificationShown).toHaveBeenCalledTimes(5);
+    } finally {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+    }
   });
 
   it('an open stale panel records receipts when a fresh snapshot updates what it displays', () => {

@@ -399,7 +399,20 @@ export function sameBranchState(left: NormalizedBranchState | null, right: Norma
 
 function sameCiState(left: CiState | null, right: CiState | null): boolean {
   if (left === null || right === null) return left === right;
-  return left.sha === right.sha && left.status === right.status && left.signature === right.signature;
+  return left.sha === right.sha && left.status === right.status && left.signature === right.signature && sameRunLinks(left, right);
+}
+
+/** A re-run on the same head that ended the same way has new links (#704):
+ * a failure whose failing checks' own links changed, or a pass whose run
+ * links changed, is recorded, so a lane waiting for the re-run sees it. Other
+ * checks finishing after an early failure leave the failure as it was. It
+ * applies no new signal (`diffBranchState` compares status and the failing
+ * set). A pending state, and a legacy record without links, compare equal. */
+function sameRunLinks(left: CiState, right: CiState): boolean {
+  if (left.status === 'pending' || left.runs === undefined || right.runs === undefined) return true;
+  const key = (runs: readonly CiCheckRun[]): string => runs.map((run) => `${run.name}\u0000${run.url ?? ''}`).sort().join('\n');
+  if (left.status === 'failed') return key(left.failures) === key(right.failures);
+  return key(left.runs) === key(right.runs);
 }
 
 // ------------------------------------------------------------------

@@ -1118,11 +1118,11 @@ export class BoardEngine {
           if (typeof version !== 'number' || version < revision.required) return null;
         }
         const row = ownerReadyPr(job, readOwnerEvidence(this.ledger, job, this.now()));
-        // GC merges low-risk pull requests by itself (#702): while its merge
-        // request for this head is out, or once it has merged it, the owner
-        // is not offered the same merge. A head GC left to the owner is
-        // never covered, so its row shows as before.
-        if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha)) return null;
+        // GC merges low-risk pull requests by itself (#702): for 5 minutes
+        // while its merge request for this head is out, or once it has
+        // merged it, the owner is not offered the same merge. A head GC left
+        // to the owner is never covered, so its row shows as before.
+        if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
         if (row === null) return null;
         // #712: where GC merges code by itself, the row says why it did not
         // merge this one, such as a branch that waits to be updated.

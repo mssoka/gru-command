@@ -6,6 +6,7 @@ import type { LogLevel } from '../logger.js';
 import type { ChildWorkerRecord, EventRecord, JobDeliverable, LedgerApi } from '../ledger/api.js';
 import { JOB_DISPLAY_NAME_MAX_LENGTH, AmbiguousDirectiveError, CreationContinuationConflictError, DirectiveConflictError, JobExistsError, LaneWriterConflictError, PhaseHandoffConflictError, PipelineConflictError, RecordNotFound, ReviewRequestConflictError, requireSafeRecordId } from '../ledger/api.js';
 import { reviewRequestPayloadSha256, type ReviewRequestReadback } from './review-request.js';
+import { parseReviewWaitRequest, REVIEW_WAIT_CORRECTION, ReviewWaitRequestError, type ReviewWaits } from './review-wait.js';
 import { DIRECTIVE_RETIREMENT_CONTEXT, DirectiveRetirementError, directiveAdmissionClass, directiveStateName, readGitLabConflictBinding, type DirectiveRequestRecord, type DirectiveRetirementIntent, type LiveDirectiveState } from '../ledger/directives.js';
 import { isJobTerminal, isObligationState } from '../ledger/states.js';
 import { isReportDispositionOutcome, parseCompletionHandoffIntent, type CompletionHandoffIntent } from '../ledger/obligations.js';
@@ -46,6 +47,9 @@ import {
   parseReviewDelta,
   REVIEW_INPUT_LENSES,
   ReviewDeltaError,
+  ReviewReplacementError,
+  parseReviewReplacement,
+  ReviewHeadFailingError,
   ReviewSourceUnavailableError,
   ReviewSourceUnwiredError,
   type ReviewRequiredInput,
@@ -102,6 +106,9 @@ export interface DispatchServerOptions {
    * review routes only, for its own job (the list is in src/job-token.ts);
    * anywhere else it is a named 403. Absent = no job token verifies (401). */
   readonly jobTokens?: JobTokenAuthority;
+  /** #704: the open waits of a lane for its reviews and CI. Absent =
+   * `POST /api/dispatch/jobs/<job>/wait` answers 503 (not hosted). */
+  readonly reviewWaits?: ReviewWaits;
   /** Provider pacing: worker (minion turn) admission gate for directive
    * deliveries and re-briefs. Absent = off. */
   readonly workerGate?: PacingGate;
@@ -1082,6 +1089,8 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         const inputPackage = Object.hasOwn(body, 'input_package') ? parseBlindInputPackage(body['input_package']) : undefined;
         // #636: a review round after the first (its delta and prior findings).
         const reviewDelta = Object.hasOwn(body, 'review_delta') ? parseReviewDelta(body['review_delta']) : undefined;
+        // #703: the review of its lens this one replaces, and why.
+        const replacesReview = Object.hasOwn(body, 'replaces_review') ? parseReviewReplacement(body['replaces_review']) : undefined;
         const run = options.dispatch.dispatch({
           jobId: strField(body, 'job_id'),
           repoPath: strField(body, 'repo_path'),
@@ -1097,6 +1106,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           ...(requiredInputs !== undefined ? { requiredInputs } : {}),
           ...(sourcePackage !== undefined ? { sourcePackage } : {}),
           ...(reviewDelta !== undefined ? { reviewDelta } : {}),
+          ...(replacesReview !== undefined ? { replacesReview } : {}),
           ...(parentJobId !== undefined ? { parentJobId } : {}),
           briefing: strField(body, 'briefing'),
           ...(completionHandoff !== undefined ? { completionHandoff } : {}),
@@ -1192,6 +1202,25 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         // #636: a malformed or unusable review_delta, named before any job.
         if (error instanceof ReviewDeltaError) {
           json(res, 400, { error: 'review_delta_invalid', detail: error.message, retry_authorized: false });
+          return true;
+        }
+        // #703: a replaces_review that is malformed or names a review this one cannot replace.
+        if (error instanceof ReviewReplacementError) {
+          json(res, 400, { error: 'review_replacement_invalid', detail: error.message, retry_authorized: false });
+          return true;
+        }
+        // #703: a first round on a head whose standing checks last failed.
+        if (error instanceof ReviewHeadFailingError) {
+          json(res, 409, {
+            error: 'review_head_failing',
+            detail: error.message,
+            target_sha: error.targetSha,
+            merge_base_sha: error.mergeBaseSha,
+            scopes: error.failures.map((failure) => ({
+              scope: failure.scope, run_id: failure.runId, exit_code: failure.exitCode, timed_out: failure.timedOut,
+            })),
+            retry_authorized: false,
+          });
           return true;
         }
         // The embedding wired no review-source preflight: nothing that names
@@ -1824,6 +1853,90 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       json(res, 200, readback as unknown as Record<string, unknown>);
       return true;
     }
+    // #704: one call that waits for a lane's own reviews and the CI of a head
+    // it names, answering as soon as they settle and otherwise at the limit it
+    // states. Only the lane's own job token: the instance token is refused.
+    const reviewWaitMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/wait$/.exec(path);
+    if (req.method === 'POST' && reviewWaitMatch !== null) {
+      const who = caller(req, res, path);
+      if (who === null) return true;
+      const jobId = decodeURIComponent(reviewWaitMatch[1] ?? '');
+      if (who.kind !== 'job') {
+        json(res, 403, {
+          error: 'review_wait_job_token_only', job_id: jobId,
+          detail: 'This call waits for a lane\'s own reviews and CI: it takes that lane\'s job token ($GRU_JOB_TOKEN), never the instance token.',
+        });
+        return true;
+      }
+      if (jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token waits for its own job only: the path names "${jobId}"`);
+      }
+      const waits = options.reviewWaits;
+      if (waits === undefined) {
+        json(res, 503, { error: 'review_wait_not_hosted', detail: 'waiting for reviews and CI is not hosted on this service' });
+        return true;
+      }
+      const invalid = (error: unknown): true => {
+        json(res, 400, { error: 'invalid_request', detail: error instanceof Error ? error.message : String(error), correction: REVIEW_WAIT_CORRECTION });
+        return true;
+      };
+      let body: Record<string, unknown>;
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        return invalid(error);
+      }
+      let request: ReturnType<typeof parseReviewWaitRequest>;
+      try {
+        request = parseReviewWaitRequest(body);
+      } catch (error) {
+        if (error instanceof ReviewWaitRequestError) return invalid(error);
+        throw error;
+      }
+      for (const reviewJobId of request.reviews) {
+        if (!seesReview(who, reviewJobId)) {
+          return refuseJobScope(res, who.jobId, path, `job "${reviewJobId}" is not a review job "${who.jobId}" commissioned`);
+        }
+        if (options.dispatch.reviewRequest(reviewJobId) === null) {
+          json(res, 404, {
+            error: 'review_request_not_found', job_id: reviewJobId,
+            detail: `review "${reviewJobId}" was dispatched without a request_id, so it cannot be waited for; read its job instead`,
+          });
+          return true;
+        }
+      }
+      if (request.ciSha !== null) {
+        const watch = waits.ciWatch(jobId);
+        if (!watch.watched) {
+          json(res, 409, {
+            error: 'ci_not_watched', job_id: jobId, ci_sha: request.ciSha, retry_authorized: false,
+            detail: `GC cannot wait for CI on this lane: ${watch.reason}`,
+          });
+          return true;
+        }
+      }
+      // The caller leaving (its command timed out or was stopped) ends the wait.
+      const left = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) left.abort(); });
+      let answer: Awaited<ReturnType<typeof waits.wait>>;
+      try {
+        answer = await waits.wait(jobId, request, left.signal);
+      } catch (error) {
+        if (error instanceof ReviewWaitRequestError) return invalid(error);
+        // A record the wait cannot read answers the lane by name, at once.
+        const detail = redactCreationTokens(error instanceof Error ? error.message : String(error));
+        log('error', 'review wait failed', { job: jobId, error: detail });
+        if (!res.writableEnded) {
+          json(res, 500, {
+            error: 'review_wait_failed', job_id: jobId, retry_authorized: false,
+            detail: `GC could not read what this wait names: ${detail}. Report it; do not call the wait again for it.`,
+          });
+        }
+        return true;
+      }
+      if (answer !== null && !res.writableEnded) json(res, 200, answer);
+      return true;
+    }
     // Issue #316: blind-review validity. Derived from the admission and the
     // reviewer's observed access — settlement/disposition are not inputs.
     const blindCoverageMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/blind-coverage$/.exec(path);
@@ -1840,6 +1953,24 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       json(res, 200, options.dispatch.blindCoverage(jobId) as unknown as Record<string, unknown>);
+      return true;
+    }
+    // #703: a job's rounds and reviewer jobs, read from the ledger (an
+    // operations read: the instance token only).
+    const reviewRoundsMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/.exec(path);
+    if (req.method === 'GET' && reviewRoundsMatch !== null) {
+      const who = caller(req, res, path);
+      if (who === null) return true;
+      const jobId = decodeURIComponent(reviewRoundsMatch[1] ?? '');
+      // #703: a lane reads its own job's rounds to confirm final-head coverage.
+      if (who.kind === 'job' && jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token reads its own job's review rounds only: the path names "${jobId}"`);
+      }
+      if (options.ledger.getJob(jobId) === null) {
+        json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+        return true;
+      }
+      json(res, 200, options.dispatch.reviewRounds(jobId) as unknown as Record<string, unknown>);
       return true;
     }
     // Issue #513: the commissioner releases the same-target coverage a
