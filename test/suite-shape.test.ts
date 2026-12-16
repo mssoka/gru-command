@@ -391,7 +391,7 @@ const PINS: Record<string, number> = {
   'review-runtime-swap.test.ts': 22,
   'review-source-preflight.test.ts': 17,
   'review-request.test.ts': 14,
-  'review-wait.test.ts': 35,
+  'review-wait.test.ts': 37,
   'review-delta.test.ts': 10,
   'review-coverage-carry.test.ts': 38,
   'review-diff-git-settings.test.ts': 26,

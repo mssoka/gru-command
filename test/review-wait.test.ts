@@ -660,10 +660,19 @@ describe('waiting for reviews and CI (#704)', () => {
       `Nothing you named settled within 1 s (GC has seen no new CI result on ${HEAD.slice(0, 12)} since event ${String(green)}: ` +
       'what it has is the same result with the same runs, and it has seen no run going since): call the wait again with the same body. ' +
       'If a full 540 s wait still says so, read the run on the host yourself and act on what it says.');
-    // An event that is not this lane's CI is refused by name.
-    const foreign = await startWait(h, token, { ci_sha: HEAD, ci_after_seq: h.ledger.latestJobEvent('parent', 'job.delivered')!.seq, wait_s: 1 });
-    expect(foreign).toMatchObject({ status: 400, json: { error: 'invalid_request' } });
-    expect(String(foreign.json['detail'])).toMatch(/^"ci_after_seq" \d+ is not a CI result GC recorded for this lane: pass the "observed_seq" of an earlier answer$/u);
+    // What the watch recorded since the failure: its result, and the head it saw a run going on.
+    expect(ciProgressSince(h.ledger, 'parent', old.seq)).toEqual({ baseline: expect.objectContaining({ seq: old.seq, state: 'failed' }), pendingShas: new Set([HEAD]) });
+    // An event that is not this lane's CI is refused by name: another kind, or another lane's CI.
+    await dispatchLane(h, 'other');
+    h.ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId: 'other',
+      payload: { sha: HEAD, pr_number: 9, ci: { sha: HEAD, status: 'green', signature: '', checks: ['test'], failures: [] } },
+    });
+    for (const seq of [h.ledger.latestJobEvent('parent', 'job.delivered')!.seq, h.ledger.latestJobEvent('other', 'github.branch-state')!.seq]) {
+      const foreign = await startWait(h, token, { ci_sha: HEAD, ci_after_seq: seq, wait_s: 1 });
+      expect(foreign).toMatchObject({ status: 400, json: { error: 'invalid_request' } });
+      expect(String(foreign.json['detail'])).toBe(`"ci_after_seq" ${String(seq)} is not a CI result GC recorded for this lane: pass the "observed_seq" of an earlier answer`);
+    }
     expect(h.waits.openCount).toBe(0);
   });
 
@@ -771,6 +780,17 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(h.waits.ciWatch('parent')).toMatchObject({ watched: false });
     h.repo.git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
     expect(h.waits.ciWatch('parent')).toEqual({ watched: true });
+    // Its CI is read from the watch's record, and a re-run waited for from it.
+    branchState(h, HEAD, { sha: HEAD, status: 'failed', signature: 'test', checks: ['test'], failures: [{ name: 'test', conclusion: 'failure', url: null }] });
+    const failedAt = h.ledger.latestJobEvent('parent', 'github.branch-state')!.seq;
+    expect((await startWait(h, token, { ci_sha: HEAD, wait_s: 60 })).json).toMatchObject({ outcome: 'ci_failed', ci: { observed_seq: failedAt } });
+    expect((await startWait(h, token, { ci_sha: HEAD, ci_after_seq: failedAt, wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'limit', ci: { unseen: 'no-newer-result', after_seq: failedAt } });
+    // A delivered review names its report.
+    await commission(h, token, 'rv-done');
+    h.turnOf('rv-done').open();
+    const done = await startWait(h, token, { reviews: ['rv-done'], wait_s: 60 });
+    expect(done.json).toMatchObject({ outcome: 'settled', reviews: [{ job_id: 'rv-done', report: { agent_id: expect.any(String) } }] });
   });
 
   it('reads a provider limit as the sensor records it: the later of its two times, resuming once it lifted, overdue 30 minutes after either', async () => {
@@ -1001,6 +1021,22 @@ describe('the wait settles through the real pull-request watch (#704)', () => {
     expect((await retry).json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'pipeline 32' }] } });
   });
 
+  it('a retry seen running before the call counts once it ends, even the same way', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    h.ledger.setJobPr('parent', GL_MR);
+    let body = mergeRequest(HEAD, { sha: HEAD, status: 'failed' });
+    const poll = gitlabPoll(h, () => body);
+    await poll.pollOnce();
+    const failedAt = h.ledger.latestJobEvent('parent', 'gitlab.mr-observed')!.seq;
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'running' });
+    await poll.pollOnce();
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'failed' });
+    await poll.pollOnce();
+    expect((await startWait(h, token, { ci_sha: HEAD, ci_after_seq: failedAt, wait_s: 60 })).json)
+      .toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'pipeline 31' }] } });
+  });
+
   it('a GitLab pipeline for an older head never settles the new one', async () => {
     const h = await boot();
     const token = await dispatchLane(h, 'parent');
@@ -1204,6 +1240,29 @@ describe('the wait is settled by events (#704)', () => {
     expect(() => parseReviewWaitRequest({ reviews: ['../escape'] })).toThrow('"reviews"[0] must be a safe');
     expect(parseReviewWaitRequest({ ci_sha: HEAD, ci_after_seq: 3 }).ciAfterSeq).toBe(3);
     expect(() => parseReviewWaitRequest({ ci_sha: HEAD, ci_after_seq: 1.5 })).toThrow('"ci_after_seq" must be the positive whole number');
+  });
+
+  it('takes a re-run as another result by its state, its failing set or its run links, and the same result as none', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'] });
+    const seen = (seq: number, state: 'green' | 'failed', links: readonly string[], failing: readonly string[] = []) => ({
+      sha: HEAD, state, seq, at: '2026-12-16T10:00:00.000Z', readFailed: false, noPullRequest: false,
+      checks: links.map((url) => ({ name: 'test', url })), failures: failing.map((name) => ({ name, conclusion: 'failure', url: null })),
+    });
+    const baseline = seen(5, 'green', ['https://ci.example.invalid/run/1']);
+    let newest = baseline;
+    const waits = new ReviewWaits({
+      bus: new EventBus({}), readReview: () => null, reportOf: () => null, resumeOf: () => null,
+      latestCi: () => newest, ciSince: () => ({ baseline, pendingShas: new Set<string>() }), ciWatch: () => ({ watched: true }),
+    });
+    const after = async (observation: typeof baseline): Promise<ReviewWaitAnswer | null> => {
+      newest = observation;
+      const answer = waits.wait('lane', { reviews: [], ciSha: HEAD, ciAfterSeq: 5, limitMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      return answer;
+    };
+    expect(await after(seen(6, 'green', ['https://ci.example.invalid/run/1']))).toMatchObject({ outcome: 'limit', ci: { unseen: 'no-newer-result' } });
+    expect(await after(seen(7, 'green', ['https://ci.example.invalid/run/2']))).toMatchObject({ outcome: 'settled', ci: { state: 'green', observed_seq: 7 } });
+    expect(await after(seen(8, 'failed', ['https://ci.example.invalid/run/1'], ['test']))).toMatchObject({ outcome: 'ci_failed' });
   });
 
   it('reads the earliest decision first, and leaves no timer behind', async () => {
