@@ -252,10 +252,9 @@ How you slice:
   approves, GC creates a private repository holding only a README. Its first
   heist sets it up: how the code is tested, a first test, and CI that runs
   the tests on every pull request (GC tells that minion what a new
-  repository needs). Write it as the one heist that waits on nothing, and
-  title it "Set up" and the repository's name as GC suggests it, the plan's
-  name in lowercase with hyphens ("Set up pantry-pal"). It may cover no
-  requirement. Every other heist waits on it, directly or through another
+  repository needs). Write it as the one heist that waits on nothing,
+  titled "Set up the repository" (GC's title, since the owner may name the
+  repository otherwise when they approve). It may cover no requirement. Every other heist waits on it, directly or through another
   heist, because each needs the repository set up with its tests and CI.
   Until the build plan reads so, GC holds every heist and tells you why. A
   plan whose repository GC created keeps its set-up heist first.

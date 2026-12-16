@@ -83,6 +83,9 @@ export const FLOW_MAX_REFS = 12;
  * are a short name, a paragraph of what it delivers, and how it is checked. */
 export const BUILD_MAX_HEISTS = 30;
 export const BUILD_HEIST_TITLE_MAX_CHARS = 60;
+/** GC's name for the heist that sets a new repository up, whatever the
+ * repository is called (docs/PLAN-ROOM.md, "A plan without a repository"). */
+export const SET_UP_TITLE = 'Set up the repository';
 export const BUILD_HEIST_GOAL_MAX_CHARS = 1_000;
 export const BUILD_HEIST_VERIFY_MAX_CHARS = 1_000;
 export const BUILD_HEIST_BECAUSE_MAX_CHARS = 200;
@@ -895,6 +898,9 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan, conte
     const sameTitle = firstTitle.get(title);
     if (sameTitle !== undefined) p.add(`${path}.title`, `"${echo(heist.title)}" is the title of heists[${sameTitle}] too: every heist has its own name, so the order can say which waits for which`);
     else firstTitle.set(title, index);
+    if (heist.key === setUp && heist.covers.length === 0 && heist.title !== SET_UP_TITLE) {
+      p.add(`${path}.title`, `is the heist that sets up the new repository: its title is GC's, "${SET_UP_TITLE}", whatever the repository is called`);
+    }
     if (heist.covers.length === 0 && heist.key !== setUp) {
       p.add(`${path}.covers`, context.setUpFirst === true
         ? 'names no requirement: every heist builds at least one (R1, R2, …), except the one heist that sets up the new repository, which every other heist waits on'

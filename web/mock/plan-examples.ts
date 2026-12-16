@@ -273,7 +273,7 @@ export const PANTRY_NEW_REPO_BUILD: Readonly<Record<string, unknown>> = {
   heists: [
     {
       key: 'set-up',
-      title: 'Set up pantry-pal',
+      title: 'Set up the repository',
       goal: 'The new repository gets its test runner, a first test, and CI that runs the tests on every pull request, so each heist after it can be checked.',
       verify: 'CI runs the first test on this pull request, and it passes.',
       covers: [],

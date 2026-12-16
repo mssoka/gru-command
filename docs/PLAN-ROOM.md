@@ -1112,8 +1112,10 @@ before the press; a plan that doesn't hold to it has every heist held by
 the `setup` limit: "Pantry Pal's repository is new, so one heist sets it
 up first (how it is tested, a first test and CI) and every other heist
 waits on it: now Shared list and Barcode scanning wait on nothing." Margo
-reads it and redraws the build plan. The owner sees an ordinary first
-card, "Set up pantry-pal", which says what it does. Its briefing is GC's
+reads it and redraws the build plan. Its title is GC's, "Set up the
+repository", whatever the owner names the repository; Margo's write is
+refused with any other. The owner sees an ordinary first card, which says
+what it does. Its briefing is GC's
 (`SET_UP_SCOPE` in `src/plans/build-slice.ts`): write
 `.gru-command/worktree.toml` (`[[setup]]` and `[verify] full`), a first
 test that command runs, and the CI file for the host (`.github/workflows/`

@@ -77,7 +77,7 @@ test('Approve names the repository GC creates; a failure is one line here and on
   const block = approve.locator('.plan-new-repo');
 
   // The build plan starts by setting the repository up.
-  await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"]')).toContainText('Set up pantry-pal');
+  await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"]')).toContainText('Set up the repository');
   // Before the press: GC's name, GC's sentence, Approve ready.
   await expect(block.locator('#plan-new-repo-name')).toHaveValue('pantry-pal');
   await expect(block.locator('#plan-new-repo-sentence')).toHaveText('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');

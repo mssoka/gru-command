@@ -95,6 +95,14 @@ describe('a plan without a repository starts by setting one up', () => {
     ]);
     const withRepo = (() => { try { plan(ledger, pantryPalNewRepoDocument(), 'pantry'); } catch (error) { return error; } return null; })();
     expect((withRepo as PlanError).problems).toEqual([{ path: 'document.build.heists[0].covers', detail: 'names no requirement: every heist builds at least one (R1, R2, …)' }]);
+
+    // Its title is GC's, whatever the owner names the repository.
+    const named = structuredClone(pantryPalNewRepoDocument());
+    (named['build'] as { heists: Record<string, unknown>[] }).heists[0]!['title'] = 'Set up pantry-pal';
+    const renamed = (() => { try { plan(ledger, named); } catch (error) { return error; } return null; })();
+    expect((renamed as PlanError).problems).toEqual([
+      { path: 'document.build.heists[0].title', detail: 'is the heist that sets up the new repository: its title is GC\'s, "Set up the repository", whatever the repository is called' },
+    ]);
   });
 
   it('holds every heist, in words Margo and the owner read, until one heist sets the repository up and the others wait on it', () => {
@@ -514,9 +522,9 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     ]);
     // The copy waits on the set-up, in the repository GC just made.
     const rows = new Map(f.ledger.listPipelineEntries().map((row) => [row.title, row]));
-    expect([...rows.keys()].sort()).toEqual(['Put the Blueprint in the repository', 'Set up pantry-pal']);
-    expect(rows.get('Set up pantry-pal')).toMatchObject({ repo: 'pantry-pal', repoPath: join(f.box.workspace, 'pantry-pal'), prerequisites: [] });
-    expect(rows.get('Put the Blueprint in the repository')!.prerequisites).toEqual([expect.objectContaining({ id: rows.get('Set up pantry-pal')!.id, milestone: 'merged' })]);
+    expect([...rows.keys()].sort()).toEqual(['Put the Blueprint in the repository', 'Set up the repository']);
+    expect(rows.get('Set up the repository')).toMatchObject({ repo: 'pantry-pal', repoPath: join(f.box.workspace, 'pantry-pal'), prerequisites: [] });
+    expect(rows.get('Put the Blueprint in the repository')!.prerequisites).toEqual([expect.objectContaining({ id: rows.get('Set up the repository')!.id, milestone: 'merged' })]);
 
     // The same press again does nothing more.
     const again = await f.approve(['set-up']);
