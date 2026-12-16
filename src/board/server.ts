@@ -17,6 +17,8 @@ import { hasForbiddenControlChars, withdrawalVerdict } from '../notifications/wi
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
+import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
+import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
 
@@ -82,6 +84,9 @@ export interface BoardServerOptions {
   /** Canceled-request closeout (#523): consulted for `{"status":"binned"}`
    * before the plain status write. A non-null result is written as the
    * JSON response; `null` falls through to `ledger.setJobStatus`. */
+  /** Undo of a merge GC made (#712): opens GitHub's revert pull request for
+   * the owner to merge, and stops GC merging by itself in that repository. */
+  readonly undoAutoMerge?: (notificationId: string) => Promise<AutoMergeUndoResult>;
   readonly binningCloseout?: (jobId: string, body: Record<string, unknown>) => { readonly status: number; readonly body: unknown } | null;
 }
 
@@ -717,6 +722,38 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
             decision,
           });
           json(res, 201, row);
+          return;
+        }
+        if (req.method === 'POST' && path === '/api/merge/undo') {
+          // Undo of a merge GC made (#712): GitHub opens the revert pull
+          // request, the owner merges it. The stop is recorded before
+          // GitHub is asked, so a failure still stops GC in the repository.
+          if (!authed(req, res)) return;
+          const body = (await readBody(req)) as Record<string, unknown>;
+          const id = strField(body, 'notificationId');
+          if (options.undoAutoMerge === undefined) {
+            json(res, 503, { error: 'unavailable', detail: 'automatic merging is not running in this process' });
+            return;
+          }
+          try {
+            json(res, 200, await options.undoAutoMerge(id));
+          } catch (error) {
+            if (error instanceof AutoMergeUndoRefusal) {
+              json(res, error.code === 'not_found' ? 404 : 409, { error: error.code, detail: error.message });
+              return;
+            }
+            // What the owner reads is true whether or not a revert exists
+            // (#712 review L-e): the same words as the FOR YOU row.
+            if (error instanceof AutoMergeUndoFailed) {
+              json(res, 502, { error: 'github_failed', detail: `${error.title}. ${error.lines.join(' ')} GC stays stopped in this repository.` });
+              return;
+            }
+            if (error instanceof GhApiError) {
+              json(res, 502, { error: 'github_failed', detail: 'GC could not tell whether a revert exists: look on GitHub, or press Undo again. GC stays stopped in this repository.' });
+              return;
+            }
+            throw error;
+          }
           return;
         }
         if (req.method === 'POST' && path.startsWith('/api/notifications/') && (path.endsWith('/shown') || path.endsWith('/ack') || path.endsWith('/disposition') || path.endsWith('/decision-options') || path.endsWith('/decision') || path.endsWith('/withdraw'))) {

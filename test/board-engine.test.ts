@@ -1279,7 +1279,12 @@ describe('board engine — managed repository overview wiring', () => {
     expect(mainSource).toContain('managedRepos: resolveIntakeRepos');
     const runtimeSource = readFileSync(join(import.meta.dirname, '..', 'src', 'repos', 'runtime.ts'), 'utf8');
     expect(runtimeSource).toMatch(/managedRepos:\s*config\.managedRepos/);
-    expect(mainSource).toMatch(/repoOverview:\s*\(\)\s*=>\s*repoOverview\.view\(\)/);
+    // #712 decorates each row with whether GC merges code there by itself,
+    // and the board's Undo reaches the same merger.
+    expect(mainSource).toMatch(/repoOverview:\s*\(\)\s*=>\s*\{\s*const view = repoOverview\.view\(\);/);
+    expect(mainSource).toContain('return { rows: view.rows.map((row) => ({ ...row, merge: merger.repositoryLabel(row) })) };');
+    expect(mainSource).toMatch(/undoAutoMerge: \(id\) => \{[\s\S]{0,200}return autoMerger\.undo\(id\);/u);
+    expect(mainSource).toMatch(/autoMerge: \(autoMerger = new AutoMerger\(\{[\s\S]{0,400}reviewedHost: new GhReviewedApi\(\),/u);
     expect(mainSource).toMatch(/repoOverview\.start\(\)/);
     // The default-branch CI alert (#446) is fed by the tracker, and the
     // tracker starts only once the notification center and the watch exist

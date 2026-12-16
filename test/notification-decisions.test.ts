@@ -1347,11 +1347,12 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     // The whole in-process registry. A change here changes which owner
     // questions an agent may close, and docs/FOR-YOU.md names these families.
     // The owner stop stays on it: the owner-approval service withdraws an
-    // undecided approval card whose subject ended.
+    // undecided approval card whose subject ended. A stopped "reviewed"
+    // repository's question (#712) is withdrawn when it gets a new setting.
     expect(PRODUCER_WITHDRAWABLE_KINDS).toEqual([
       'gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch', 'disk.reclaim-proposal',
       'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
-      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop', 'merge.auto-on',
+      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop', 'merge.auto-on', 'merge.auto-stopped',
     ]);
     expect(PRODUCER_WITHDRAWABLE_PREFIXES).toEqual(['worktree-sweep-paused:']);
     // The route's door is narrower than the registry: one kind.

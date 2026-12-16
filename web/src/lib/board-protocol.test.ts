@@ -1178,3 +1178,32 @@ describe('owner decision view: the recommended option', () => {
     }
   });
 });
+
+describe('#712: merging code Perkins passed', () => {
+  const row = {
+    key: 'demo', displayName: 'demo', linked: false, provider: null, host: null, link: null, linkReason: 'no remote', fullName: null,
+    openPrs: null, openIssues: null, run: null, freshness: 'unchecked', checkedAt: null, lastAttemptAt: null, error: null,
+  };
+  const ready = {
+    id: 'owner-pr:job-1', jobId: 'job-1', jobTitle: 'Ready heist', repo: 'demo-repo', prUrl: 'https://github.com/example/demo/pull/7',
+    sha: 'a'.repeat(40), checkedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  it('a repository row may say whether GC merges code there by itself, and nothing else', () => {
+    expect(isValidSnapshot({ ...snapshot(), repoOverview: { rows: [row] } } as unknown)).toBe(true);
+    for (const merge of [null, { state: 'reviewed', label: 'Merges code Perkins passed by itself', detail: 'Code that Perkins passed …' }, { state: 'stopped', label: 'Automatic merges stopped', detail: 'GC stopped.' }]) {
+      expect(isValidSnapshot({ ...snapshot(), repoOverview: { rows: [{ ...row, merge }] } } as unknown), JSON.stringify(merge)).toBe(true);
+    }
+    for (const merge of [{ state: 'on', label: 'x', detail: 'y' }, { state: 'reviewed', label: '', detail: 'y' }, { state: 'reviewed', label: 'x' }, 'reviewed']) {
+      expect(isValidSnapshot({ ...snapshot(), repoOverview: { rows: [{ ...row, merge }] } } as unknown), JSON.stringify(merge)).toBe(false);
+    }
+  });
+
+  it('a ready row may say why GC did not merge it', () => {
+    expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, autoMergeNote: 'Waits for its branch to be updated.' }] } as unknown)).toBe(true);
+    expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, autoMergeNote: null }] } as unknown)).toBe(true);
+    for (const autoMergeNote of ['', '   ', 7]) {
+      expect(isValidSnapshot({ ...snapshot(), ownerPrs: [{ ...ready, autoMergeNote }] } as unknown), JSON.stringify(autoMergeNote)).toBe(false);
+    }
+  });
+});
