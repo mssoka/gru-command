@@ -128,12 +128,22 @@ describe('branch state-change mapping', () => {
     expect(diffBranchState(CTX, dirty, dirty)).toEqual([]);
   });
 
-  it('#704: a finished CI state whose run links changed is recorded (a re-run that ended the same way) and signals nothing new', () => {
+  it('#704: a re-run that ended the same way is recorded by its new links (a failure\'s own, any of a pass\'s), a check finishing after an early failure is not, and nothing new is signalled', () => {
     const run = (url: string, conclusion: string | null = 'failure', status = 'completed') => ({ name: 'test', status, conclusion, url });
     const failed = (url: string) => state({ ci: summarizeCheckRuns('sha-1', [run(url)]) });
     expect(sameBranchState(failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/2'))).toBe(false);
     expect(diffBranchState(CTX, failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/2'))).toEqual([]);
     expect(sameBranchState(failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/1'))).toBe(true);
+    // Another check finishing after an early failure leaves the failure as it was.
+    const lint = { name: 'lint', status: 'completed', conclusion: 'failure', url: 'https://ci.example.invalid/lint-1' };
+    const early = state({ ci: summarizeCheckRuns('sha-1', [lint, { name: 'unit', status: 'in_progress', conclusion: null, url: null }]) });
+    const later = state({ ci: summarizeCheckRuns('sha-1', [lint, { name: 'unit', status: 'completed', conclusion: 'success', url: 'https://ci.example.invalid/unit-1' }]) });
+    expect([early.ci?.status, later.ci?.status, later.ci?.runs?.length]).toEqual(['failed', 'failed', 2]);
+    expect(sameBranchState(early, later)).toBe(true);
+    // A pass whose links changed is a green re-run.
+    const green = (url: string) => state({ ci: summarizeCheckRuns('sha-1', [run(url, 'success')]) });
+    expect(sameBranchState(green('https://ci.example.invalid/run/1'), green('https://ci.example.invalid/run/2'))).toBe(false);
+    expect(diffBranchState(CTX, green('https://ci.example.invalid/run/1'), green('https://ci.example.invalid/run/2'))).toEqual([]);
     // A run in progress whose finished checks grow is one pending state.
     const pending = (urls: readonly string[]) => state({
       ci: summarizeCheckRuns('sha-1', [...urls.map((url, i) => ({ name: `lint-${String(i)}`, status: 'completed', conclusion: 'success', url })), run('', null, 'in_progress')]),

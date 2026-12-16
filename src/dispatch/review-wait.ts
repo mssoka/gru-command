@@ -244,11 +244,14 @@ const linkKey = (entries: readonly { readonly name: string; readonly url: string
   entries.map((entry) => `${entry.name}\u0000${entry.conclusion ?? ''}\u0000${entry.url ?? ''}`).sort().join('\n');
 
 /** Whether an observation is another result than the one a lane already
- * has: another head or state, another failing set, or other run links (a
- * re-run gets new ones). */
+ * has: another head, state or failing set, or new links of the failing
+ * checks themselves (a re-run of a failing check gets new ones); for a pass,
+ * new links of any check. Other checks finishing after an early failure never
+ * make the old failure new. */
 function differsFrom(baseline: CiObservation, observation: CiObservation): boolean {
-  return baseline.sha !== observation.sha || baseline.state !== observation.state
-    || linkKey(baseline.failures) !== linkKey(observation.failures) || linkKey(baseline.checks) !== linkKey(observation.checks);
+  if (baseline.sha !== observation.sha || baseline.state !== observation.state) return true;
+  if (linkKey(baseline.failures) !== linkKey(observation.failures)) return true;
+  return observation.state === 'green' && linkKey(baseline.checks) !== linkKey(observation.checks);
 }
 
 /** The newest CI observation the watch recorded for a lane, of either host:
@@ -325,10 +328,21 @@ export function reviewReportLocation(ledger: Pick<LedgerApi, 'latestJobEvent' | 
  * written (the settle races it), and the sensor decides within moments. */
 export const PROVIDER_DECIDE_GRACE_MS = 60_000;
 
-/** How long past its due time a provider-limit stop may stay unresumed
- * before the wait treats it as stopped: GC was due to check the limit again
- * (or began resuming it) and has not resumed it since. */
+/** How long past its due time (GC's next check of the limit, or the limit
+ * lifting) the provider-recovery sensor must have looked at a provider-limit
+ * stop, and left it unresumed, before the wait treats it as stopped. */
 export const PROVIDER_OVERDUE_MS = 30 * 60_000;
+
+/** Whether the provider-recovery sensor itself has looked at a stop 30
+ * minutes or more after it was due, and so left it unresumed: its last
+ * completed check started then. After a restart or a sleep it has not looked
+ * yet, and the stop is not overdue until it has. */
+export function providerStopOverdue(dueAt: string, sensorLookedAt: string | null): boolean {
+  if (sensorLookedAt === null) return false;
+  const due = Date.parse(dueAt);
+  const looked = Date.parse(sensorLookedAt);
+  return Number.isFinite(due) && Number.isFinite(looked) && looked - due >= PROVIDER_OVERDUE_MS;
+}
 
 /** A stopped review that GC resumes by itself: its reviewer was stopped by
  * its provider's usage limit, and the provider-recovery sensor holds a wait
@@ -342,9 +356,9 @@ export interface ReviewResume {
   /** `deciding` only: if no provider wait is recorded by then, the stop is
    * final for the wait. */
   readonly decide_by: string | null;
-  /** GC has not resumed it more than 30 minutes after it was due to check
-   * the limit again (or after the limit lifted): the wait treats it as
-   * stopped. */
+  /** The provider-recovery sensor checked it 30 minutes or more after it
+   * was due to check the limit again (or after the limit lifted) and has not
+   * resumed it (`providerStopOverdue`): the wait treats it as stopped. */
   readonly overdue: boolean;
 }
 
@@ -358,14 +372,20 @@ export interface ReviewResume {
 export function providerResumeOf(
   ledger: Pick<LedgerApi, 'getJob' | 'listJobEvents' | 'latestJobEvent' | 'hasOpenDirectiveRecoveryHold' | 'openProviderWaitForJob' | 'getProviderRoute' | 'latestSupervisionEvent' | 'listProviderWaits'>,
   jobId: string,
-  opts: { readonly recoveryOn: boolean; readonly now: number },
+  opts: {
+    readonly recoveryOn: boolean;
+    readonly now: number;
+    /** When the provider-recovery sensor last completed a check (its tick's
+     * start), or null before its first since the service started. */
+    readonly sensorLookedAt: string | null;
+  },
 ): ReviewResume | null {
   const job = ledger.getJob(jobId);
   if (job === null || job.status !== 'blocked' || ledger.hasOpenDirectiveRecoveryHold(jobId)) return null;
   const wait = ledger.openProviderWaitForJob(jobId);
   if (wait !== null) {
     if (wait.waiterKind !== 'job-minion' || !blockedByOwnWallSettle(ledger, { jobId, agentId: wait.agentId })) return null;
-    const overdueSince = (at: string): boolean => opts.now - Date.parse(at) > PROVIDER_OVERDUE_MS;
+    const overdueSince = (at: string): boolean => providerStopOverdue(at, opts.sensorLookedAt);
     if (wait.status === 'recovered-pending') {
       return { by: 'provider-limit', state: 'resuming', retry_at: null, decide_by: null, overdue: overdueSince(wait.updatedAt) };
     }
@@ -493,7 +513,7 @@ export function reviewWaitOutcome(rows: readonly ReviewWaitRow[], ci: ReviewWait
     const overdue = stopped.filter((row) => row.resume !== null);
     const why = [
       ...(plain.length > 0 ? [`Review ${names(plain)} stopped and GC does not resume it by itself (a failure, a hold, or a restart before it started)`] : []),
-      ...(overdue.length > 0 ? [`review ${names(overdue)} is stopped by its provider's usage limit and GC has not resumed it more than 30 minutes after it was due to`] : []),
+      ...(overdue.length > 0 ? [`review ${names(overdue)} is stopped by its provider's usage limit, and GC checked it 30 minutes or more after it was due and has not resumed it`] : []),
     ].join('; ');
     return {
       outcome: 'review_stopped',
@@ -799,8 +819,9 @@ export interface HostedReviewWaitsDeps {
   readonly ledger: LedgerApi;
   /** One review's readback (the dispatcher's `reviewRequest`). */
   readonly readReview: (jobId: string) => ReviewRequestReadback | null;
-  /** The provider-recovery sensor: whether it is on is read at every check. */
-  readonly providerRecovery: { readonly enabled: boolean };
+  /** The provider-recovery sensor: whether it is on, and when it last
+   * completed a check, are read at every check. */
+  readonly providerRecovery: { readonly enabled: boolean; readonly lastLookedAt: string | null };
   /** The pull-request watch runs while Silas is on and polls. */
   readonly silas: { readonly enabled: boolean; readonly pollIntervalMs: number };
   readonly log?: Log;
@@ -816,7 +837,9 @@ export function hostReviewWaits(deps: HostedReviewWaitsDeps): ReviewWaits {
     bus: deps.bus,
     readReview: deps.readReview,
     reportOf: (jobId) => reviewReportLocation(ledger, jobId),
-    resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: deps.providerRecovery.enabled, now: Date.now() }),
+    resumeOf: (jobId) => providerResumeOf(ledger, jobId, {
+      recoveryOn: deps.providerRecovery.enabled, now: Date.now(), sensorLookedAt: deps.providerRecovery.lastLookedAt,
+    }),
     latestCi: (jobId) => latestCiObservation(ledger, jobId),
     ciSince: (jobId, afterSeq) => ciProgressSince(ledger, jobId, afterSeq),
     ciWatch: (jobId) => laneCiWatch({

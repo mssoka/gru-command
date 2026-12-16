@@ -319,7 +319,7 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('keep waiting for a `stopped` row with `resume` set, which GC resumes by itself once its provider\'s usage limit lifts');
     expect(flat).toContain('wait again naming the new job id in its place and every other review not yet delivered');
     expect(flat).toContain('never name it in another wait, which would answer at once');
-    expect(flat).toContain('a review stopped that GC does not resume by itself (or one it has not resumed long after it was due, whose `resume.overdue` is true)');
+    expect(flat).toContain('a review stopped that GC does not resume by itself (or one GC has checked long after it was due and still not resumed, whose `resume.overdue` is true)');
     expect(flat).toContain('or a wait answers `review_stopped`, stop and report the nested-admission capability gap loudly');
     // Owner clarification j-761: never a fixed skill-name dependency —
     // not just the retired `bmad-build` literal.

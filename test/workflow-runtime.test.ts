@@ -198,8 +198,8 @@ describe('GC-owned workflow resources', () => {
     expect(flatReview).toContain('then wait again naming the new job id in its place and every other review that has not delivered.');
     expect(flatReview).toContain('so its part is not covered and you may not replace it. Report it, naming its request id and state, and end your turn');
     expect(flatReview).toContain('Never name it in another wait: that wait answers at once.');
-    expect(flatReview).toContain('A stop GC was to resume but has not resumed 30 minutes after it was due answers the same way, '
-      + 'its row\'s `resume.overdue` true: treat it as stopped.');
+    expect(flatReview).toContain('A stop GC was to resume answers the same way once GC has checked it 30 minutes or more after it was due '
+      + 'and still not resumed it, its row\'s `resume.overdue` true: treat it as stopped.');
     expect(flatReview).not.toMatch(/\bsleep\b(?! and)|\bpoll/u);
     const flatPresent = textAt(invocation.snapshotDir, 'present.md').replace(/\s+/gu, ' ');
     expect(flatPresent).toContain('Wait for it with the wait call');

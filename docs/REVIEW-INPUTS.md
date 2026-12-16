@@ -1458,7 +1458,7 @@ otherwise as soon as it does:
 | --- | --- | --- |
 | `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules |
 | `review_failed` | a named review is `failed` | its part is uncovered: it replaces it with a new request and a new job id, then waits naming the new id in its place and every other review not yet delivered |
-| `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has not resumed it 30 minutes after it was due to (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
+| `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has checked it 30 minutes or more after it was due and not resumed it (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
 | `ci_failed` | the CI on `ci_sha` failed | it fixes it and waits on the new head, or after a re-run on the same head waits with `ci_after_seq` set to the answer's `ci.observed_seq` |
 | `limit` | `wait_s` seconds passed first | it calls again with the same body |
 | `service_stopping` | the service is stopping (below) | it calls again with the same body once its turn resumes |
@@ -1472,10 +1472,13 @@ directive recovery hold stands, and an open provider wait names the job. Its
 row then carries `resume`: `{ "by": "provider-limit", "state": "waiting" |
 "resuming", "retry_at", "overdue" }`, `retry_at` being when GC next checks
 whether the limit lifted (the later of the route's next check and its
-suspension), and a `limit` answer says so. A stop GC has not resumed more than
-30 minutes after `retry_at` (or, once `resuming`, after the limit lifted) is
-`overdue: true` and answers `review_stopped`, so a lane never waits on a
-provider wait the sensor holds without moving it. The dispatch can record the block a
+suspension), and a `limit` answer says so. A stop is `overdue: true`, and
+answers `review_stopped`, once the provider-recovery sensor has itself checked
+30 minutes or more after `retry_at` (or, once `resuming`, after the limit
+lifted) and it is still not resumed, so a lane never waits on a provider wait
+the sensor holds without moving it. The sensor says when its last pass
+started, and after a restart or a sleep it has made none until its first, so a
+stop it is about to resume keeps waiting however late the clock says it is. The dispatch can record the block a
 moment before the sensor records its wait; while the reviewer's last
 supervision stop is a provider usage limit (`quota_wall`) and provider recovery
 is on, the row's `resume` is `"deciding"` for at most 60 s after that stop
@@ -1527,11 +1530,13 @@ anything they track changes, not only CI (a pull request's mergeability, its
 merge commit, which moves with main, a merge request's mergeability), so an
 event newer than `ci_after_seq` can carry the old result. With `ci_after_seq`,
 an observation counts only when it is newer than that event and either another
-result than the one recorded there (another state, failing set, or run links)
-or one after a run was seen pending on the head since. A re-run gets new run
-links, so one that ends the way the run before it did is still another result:
-the GitHub watch records a finished CI state whose run links changed, even
-between two polls, and applies no new signal for it (its failure and green
+result than the one recorded there (another state or failing set, new links
+of its failing checks, or, for a pass, new links of any check) or one after a
+run was seen pending on the head since. Other checks finishing after an early
+failure leave it the same result. A re-run gets new run links, so one that
+ends the way the run before it did is still another result: the GitHub watch
+records a failure whose failing checks' links changed, or a pass whose run
+links changed, even between two polls, and applies no new signal for it (its failure and green
 signals compare the state and the failing set); on GitLab a new pipeline has
 a new id, and a retried one is seen while it runs unless it ends within one
 poll interval. What the watch could still miss answers `unseen:

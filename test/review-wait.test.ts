@@ -16,7 +16,7 @@ import { createJobTokenAuthority, jobTokenRoute, type JobTokenAuthority } from '
 import type { ReviewRequestReadback } from '../src/dispatch/review-request.js';
 import {
   ciObservationOf, ciProgressSince, hostReviewWaits, laneCiWatch, latestCiObservation, parseReviewWaitRequest, PROVIDER_DECIDE_GRACE_MS,
-  PROVIDER_OVERDUE_MS, providerResumeOf, ReviewWaits, reviewReportLocation, REVIEW_WAIT_MAX_S, type CiWatch, type ReviewResume,
+  PROVIDER_OVERDUE_MS, providerResumeOf, providerStopOverdue, ReviewWaits, reviewReportLocation, REVIEW_WAIT_MAX_S, type CiWatch, type ReviewResume,
   type ReviewWaitAnswer,
 } from '../src/dispatch/review-wait.js';
 import { GitHubSignalPoll, type GhApiPort, type GhCheckRun, type GhPull } from '../src/dispatch/github-poll.js';
@@ -77,6 +77,8 @@ interface Harness {
   recoveryOn: boolean;
   /** Reviews whose readback fails, as a malformed record does. */
   readonly brokenReads: Set<string>;
+  /** When the provider-recovery sensor last completed a check. */
+  sensorLookedAt: string | null;
   /** What the dispatch server logged. */
   readonly logged: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[];
 }
@@ -134,13 +136,14 @@ async function boot(opts: { readonly hosted?: boolean; readonly wiring?: 'servic
     reads: () => reads,
     recoveryOn: true,
     brokenReads: new Set<string>(),
+    sensorLookedAt: null,
     logged: [],
     waits: undefined as unknown as ReviewWaits,
   };
   const waits = opts.wiring === 'service'
     ? hostReviewWaits({
       bus, ledger, readReview: (jobId) => dispatch.reviewRequest(jobId),
-      providerRecovery: { get enabled() { return harness.recoveryOn; } },
+      providerRecovery: { get enabled() { return harness.recoveryOn; }, get lastLookedAt() { return harness.sensorLookedAt; } },
       silas: { enabled: true, pollIntervalMs: 60_000 },
     })
     : new ReviewWaits({
@@ -151,7 +154,7 @@ async function boot(opts: { readonly hosted?: boolean; readonly wiring?: 'servic
         return dispatch.reviewRequest(jobId);
       },
       reportOf: (jobId) => reviewReportLocation(ledger, jobId),
-      resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: harness.recoveryOn, now: Date.now() }),
+      resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: harness.recoveryOn, now: Date.now(), sensorLookedAt: harness.sensorLookedAt }),
       latestCi: (jobId) => latestCiObservation(ledger, jobId),
       ciSince: (jobId, afterSeq) => ciProgressSince(ledger, jobId, afterSeq),
       ciWatch: () => harness.watch,
@@ -590,7 +593,7 @@ describe('waiting for reviews and CI (#704)', () => {
     await waitFor(() => h.waits.openCount === 1);
     await settleTicks();
     expect(h.waits.openCount).toBe(1);
-    const deciding = providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt });
+    const deciding = providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt, sensorLookedAt: null });
     expect(deciding).toEqual({
       by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(stoppedAt + PROVIDER_DECIDE_GRACE_MS).toISOString(), overdue: false,
     });
@@ -598,36 +601,36 @@ describe('waiting for reviews and CI (#704)', () => {
     providerWait(h, 'rv-race', agent);
     await settleTicks();
     expect(h.waits.openCount).toBe(1);
-    expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt })).toMatchObject({ state: 'waiting' });
+    expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt, sensorLookedAt: null })).toMatchObject({ state: 'waiting' });
     // A directive recovery hold keeps recovery from resuming it, so the wait does not wait for it.
     const held = new Proxy(h.ledger, { get: (target, key) => key === 'hasOpenDirectiveRecoveryHold' ? () => true : Reflect.get(target, key, target) as unknown });
-    expect(providerResumeOf(held, 'rv-race', { recoveryOn: true, now: stoppedAt })).toBeNull();
+    expect(providerResumeOf(held, 'rv-race', { recoveryOn: true, now: stoppedAt, sensorLookedAt: null })).toBeNull();
     h.waits.stop();
     expect((await waiting).json).toMatchObject({ outcome: 'service_stopping' });
     // A provider wait the sensor recorded and closed has decided the stop.
     h.ledger.setProviderWaitStatus('wait-rv-race', 'cancelled', { why: 'recovery evidence no longer current' });
-    expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt, sensorLookedAt: null })).toBeNull();
 
     // Without that wait the stop is final once GC had its time to decide, with
     // provider recovery off, after another kind of stop, or after a plain crash.
     const plain = await crashReview(h, token, 'rv-plain');
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: Date.now() })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: Date.now(), sensorLookedAt: null })).toBeNull();
     quotaStop(h, plain);
     const at = Date.parse(h.ledger.latestSupervisionEvent(plain)!.ts);
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toMatchObject({ state: 'deciding' });
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at + PROVIDER_DECIDE_GRACE_MS })).toBeNull();
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: false, now: at })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at, sensorLookedAt: null })).toMatchObject({ state: 'deciding' });
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at + PROVIDER_DECIDE_GRACE_MS, sensorLookedAt: null })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: false, now: at, sensorLookedAt: null })).toBeNull();
     quotaStop(h, plain, 'authentication_wall');
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at, sensorLookedAt: null })).toBeNull();
     // A person's hold is final whatever stopped the reviewer, and so is a
     // block that is not its reviewer's own failing turn, even with a provider wait.
     quotaStop(h, plain);
     h.ledger.setJobStatus('rv-plain', 'parked');
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at, sensorLookedAt: null })).toBeNull();
     h.ledger.setJobStatus('rv-plain', 'blocked');
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at, sensorLookedAt: null })).toBeNull();
     providerWait(h, 'rv-plain', plain);
-    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at, sensorLookedAt: null })).toBeNull();
   });
 
   it('waits for a re-run on the same head when told which result it already has', async () => {
@@ -764,6 +767,11 @@ describe('waiting for reviews and CI (#704)', () => {
     providerWait(h, 'rv-wall', await crashReview(h, token, 'rv-wall'));
     expect((await startWait(h, token, { reviews: ['rv-wall'], wait_s: 1 })).json)
       .toMatchObject({ outcome: 'limit', reviews: [{ job_id: 'rv-wall', state: 'stopped', resume: { state: 'waiting', retry_at: NEXT_CHECK } }] });
+    // ...until the sensor reports a check 30 minutes after it was due.
+    h.sensorLookedAt = new Date(Date.parse(NEXT_CHECK) + PROVIDER_OVERDUE_MS).toISOString();
+    expect((await startWait(h, token, { reviews: ['rv-wall'], wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'review_stopped', reviews: [{ job_id: 'rv-wall', resume: { overdue: true } }] });
+    h.sensorLookedAt = null;
     // A quota stop with no provider wait yet is held while GC decides, with
     // provider recovery on, and only then.
     quotaStop(h, await crashReview(h, token, 'rv-quota'));
@@ -799,7 +807,8 @@ describe('waiting for reviews and CI (#704)', () => {
     const agent = await crashReview(h, token, 'rv-wall');
     const waitId = providerWait(h, 'rv-wall', agent);
     const at = Date.parse(NEXT_CHECK);
-    const read = (now: number): ReviewResume | null => providerResumeOf(h.ledger, 'rv-wall', { recoveryOn: true, now });
+    const read = (now: number, looked: number | null = null): ReviewResume | null =>
+      providerResumeOf(h.ledger, 'rv-wall', { recoveryOn: true, now, sensorLookedAt: looked === null ? null : new Date(looked).toISOString() });
     expect(read(at)).toEqual({ by: 'provider-limit', state: 'waiting', retry_at: NEXT_CHECK, decide_by: null, overdue: false });
     // A suspension past the next check: GC checks again only then.
     const later = new Date(at + 6 * 3_600_000).toISOString();
@@ -808,35 +817,53 @@ describe('waiting for reviews and CI (#704)', () => {
     // One before it does not bring the check forward.
     providerRoute(h, { nextCheckAt: NEXT_CHECK, suspendedUntil: new Date(at - 3_600_000).toISOString() });
     expect(read(at)).toMatchObject({ retry_at: NEXT_CHECK });
-    expect(read(at + PROVIDER_OVERDUE_MS)).toMatchObject({ overdue: false });
-    expect(read(at + PROVIDER_OVERDUE_MS + 1)).toMatchObject({ overdue: true });
-    // Once the limit lifted, GC is resuming it, and that too is overdue after 30 minutes.
+    // Overdue only once the sensor itself has checked 30 minutes or more
+    // after it was due: the wall clock alone (a sleep, a restart) is not enough.
+    expect(read(at + 2 * PROVIDER_OVERDUE_MS)).toMatchObject({ overdue: false });
+    expect(read(at + 2 * PROVIDER_OVERDUE_MS, at + PROVIDER_OVERDUE_MS - 1)).toMatchObject({ overdue: false });
+    expect(read(at + 2 * PROVIDER_OVERDUE_MS, at + PROVIDER_OVERDUE_MS)).toMatchObject({ overdue: true });
+    // Once the limit lifted, GC is resuming it, and that too is overdue once
+    // the sensor has checked 30 minutes after.
     h.ledger.setProviderWaitStatus(waitId, 'recovered-pending');
     const lifted = Date.parse(h.ledger.listProviderWaits().find((row) => row.id === waitId)!.updatedAt);
     expect(read(lifted)).toEqual({ by: 'provider-limit', state: 'resuming', retry_at: null, decide_by: null, overdue: false });
-    expect(read(lifted + PROVIDER_OVERDUE_MS + 1)).toMatchObject({ state: 'resuming', overdue: true });
+    expect(read(lifted + 2 * PROVIDER_OVERDUE_MS, lifted + PROVIDER_OVERDUE_MS - 1)).toMatchObject({ state: 'resuming', overdue: false });
+    expect(read(lifted + 2 * PROVIDER_OVERDUE_MS, lifted + PROVIDER_OVERDUE_MS)).toMatchObject({ state: 'resuming', overdue: true });
     // Only the supervisor's escalation at a quota wall is a stop GC decides about.
     const other = await crashReview(h, token, 'rv-other');
     h.ledger.appendCustomEvent({ kind: 'supervision.breaker', agentId: other, payload: { class: 'quota_wall', restarts: 0, slot: null } });
-    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now() })).toBeNull();
+    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now(), sensorLookedAt: null })).toBeNull();
     quotaStop(h, other);
-    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now() })).toMatchObject({ state: 'deciding' });
+    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now(), sensorLookedAt: null })).toMatchObject({ state: 'deciding' });
   });
 
-  it('a provider-limit stop GC has not resumed 30 minutes after it was due ends the wait as stopped', async () => {
+  it('a provider-limit stop ends the wait as stopped only once the sensor has checked it 30 minutes after it was due and not resumed it', async () => {
     const h = await boot();
     const token = await dispatchLane(h, 'parent');
     providerWait(h, 'rv-late', await crashReview(h, token, 'rv-late'));
+    // The check was due 31 minutes ago (a sleep, a long downtime), and the
+    // sensor has not looked since the service started: the wait goes on.
     const due = new Date(Date.now() - PROVIDER_OVERDUE_MS - 60_000).toISOString();
+    providerRoute(h, { nextCheckAt: due, suspendedUntil: null });
+    expect((await startWait(h, token, { reviews: ['rv-late'], wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'limit', reviews: [{ job_id: 'rv-late', resume: { state: 'waiting', retry_at: due, overdue: false } }] });
+    // One check moves the limit's next check on, and the wait goes on.
+    const next = new Date(Date.now() + 300_000).toISOString();
+    providerRoute(h, { nextCheckAt: next, suspendedUntil: null });
+    h.sensorLookedAt = new Date().toISOString();
+    expect((await startWait(h, token, { reviews: ['rv-late'], wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'limit', reviews: [{ resume: { retry_at: next, overdue: false } }] });
+    // A sensor that has checked late enough and still leaves it waiting: stopped.
     providerRoute(h, { nextCheckAt: due, suspendedUntil: null });
     const answer = await startWait(h, token, { reviews: ['rv-late'], wait_s: 60 });
     expect(answer.json).toMatchObject({
       outcome: 'review_stopped', reviews: [{ job_id: 'rv-late', state: 'stopped', resume: { state: 'waiting', retry_at: due, overdue: true } }],
     });
     expect(String(answer.json['detail'])).toBe(
-      'Review "rv-late" is stopped by its provider\'s usage limit and GC has not resumed it more than 30 minutes after it was due to, ' +
+      'Review "rv-late" is stopped by its provider\'s usage limit, and GC checked it 30 minutes or more after it was due and has not resumed it, ' +
       'so its part is not covered, and you may not replace it. Report it, naming its request id and state, and end your turn: ' +
       'operations resumes or bins it. Do not name it in another wait: the wait answers at once.');
+    expect(providerStopOverdue(due, null)).toBe(false);
   });
 
   it('a caller that leaves ends its wait', async () => {
@@ -982,6 +1009,45 @@ describe('the wait settles through the real pull-request watch (#704)', () => {
     expect((await rerun).json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'test', url: 'https://ci.example.invalid/run/2' }] } });
     // The same failing set raises nothing new.
     expect(incidents).toHaveLength(raised);
+  });
+
+  it('a check that finishes after an early failure does not make the failure new, and a re-run of the failing check does', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    h.ledger.setJobPr('parent', 'https://github.com/o/r/pull/704');
+    const lint = (run: number): GhCheckRun => ({ name: 'lint', status: 'completed', conclusion: 'failure', url: `https://ci.example.invalid/job/lint-${String(run)}` });
+    const gh: { head: string; runs: GhCheckRun[] } = { head: HEAD, runs: [lint(1), { name: 'test', status: 'in_progress', conclusion: null, url: null }] };
+    const poll = new GitHubSignalPoll({
+      ledger: h.ledger, notifications: { postIncident: () => ({}) }, api: githubApi(gh), resolveRemote: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+    });
+    // lint fails while test still runs.
+    await poll.pollOnce();
+    const first = await startWait(h, token, { ci_sha: HEAD, wait_s: 60 });
+    expect(first.json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'lint', url: 'https://ci.example.invalid/job/lint-1' }] } });
+    const failedAt = Number((first.json['ci'] as Record<string, unknown>)['observed_seq']);
+    // test finishes while the lane reads the failure: the failure is the
+    // same, and the watch records nothing for it.
+    gh.runs = [lint(1), { name: 'test', status: 'completed', conclusion: 'success', url: 'https://ci.example.invalid/job/test-1' }];
+    await poll.pollOnce();
+    expect(h.ledger.listJobEventsByKinds('parent', ['github.branch-state']).filter((event) => event.seq > failedAt)).toHaveLength(0);
+    // The same answer from a record that does carry test's finish (another
+    // change recorded with it) is not the re-run's either.
+    h.ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId: 'parent',
+      payload: {
+        sha: HEAD, pr_number: 704, pr_url: 'https://github.com/o/r/pull/704', mergeable_state: 'unstable',
+        ci: { sha: HEAD, status: 'failed', signature: 'lint', failures: [{ name: 'lint', conclusion: 'failure', url: 'https://ci.example.invalid/job/lint-1' }],
+          checks: ['lint', 'test'], runs: [{ name: 'lint', url: 'https://ci.example.invalid/job/lint-1' }, { name: 'test', url: 'https://ci.example.invalid/job/test-1' }] },
+      },
+    });
+    const rerun = startWait(h, token, { ci_sha: HEAD, ci_after_seq: failedAt, wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    // The lane re-runs lint, and it fails again: its own link is new.
+    gh.runs = [lint(2), { name: 'test', status: 'completed', conclusion: 'success', url: 'https://ci.example.invalid/job/test-1' }];
+    await poll.pollOnce();
+    expect((await rerun).json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'lint', url: 'https://ci.example.invalid/job/lint-2' }] } });
   });
 
   it('a GitLab read with the same pipeline is not the re-run\'s; a new pipeline that fails the same way is, and so is a retry seen running', async () => {
@@ -1263,6 +1329,32 @@ describe('the wait is settled by events (#704)', () => {
     expect(await after(seen(6, 'green', ['https://ci.example.invalid/run/1']))).toMatchObject({ outcome: 'limit', ci: { unseen: 'no-newer-result' } });
     expect(await after(seen(7, 'green', ['https://ci.example.invalid/run/2']))).toMatchObject({ outcome: 'settled', ci: { state: 'green', observed_seq: 7 } });
     expect(await after(seen(8, 'failed', ['https://ci.example.invalid/run/1'], ['test']))).toMatchObject({ outcome: 'ci_failed' });
+  });
+
+  it('takes a failure as new only by its failing set or the failing checks\' own links, never by other checks finishing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'] });
+    const failed = (seq: number, checks: readonly { name: string; url: string }[], failing: readonly { name: string; url: string }[]) => ({
+      sha: HEAD, state: 'failed' as const, seq, at: '2026-12-16T10:00:00.000Z', readFailed: false, noPullRequest: false,
+      checks, failures: failing.map((failure) => ({ ...failure, conclusion: 'failure' })),
+    });
+    const lint1 = { name: 'lint', url: 'https://ci.example.invalid/job/lint-1' };
+    const baseline = failed(5, [lint1], [lint1]);
+    let newest = baseline;
+    const waits = new ReviewWaits({
+      bus: new EventBus({}), readReview: () => null, reportOf: () => null, resumeOf: () => null,
+      latestCi: () => newest, ciSince: () => ({ baseline, pendingShas: new Set<string>() }), ciWatch: () => ({ watched: true }),
+    });
+    const after = async (observation: typeof baseline): Promise<ReviewWaitAnswer | null> => {
+      newest = observation;
+      const answer = waits.wait('lane', { reviews: [], ciSha: HEAD, ciAfterSeq: 5, limitMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      return answer;
+    };
+    const test1 = { name: 'test', url: 'https://ci.example.invalid/job/test-1' };
+    expect(await after(failed(6, [lint1, test1], [lint1]))).toMatchObject({ outcome: 'limit', ci: { unseen: 'no-newer-result' } });
+    const lint2 = { name: 'lint', url: 'https://ci.example.invalid/job/lint-2' };
+    expect(await after(failed(7, [lint2, test1], [lint2]))).toMatchObject({ outcome: 'ci_failed', ci: { observed_seq: 7 } });
+    expect(await after(failed(8, [lint1, test1], [lint1, test1]))).toMatchObject({ outcome: 'ci_failed', ci: { observed_seq: 8 } });
   });
 
   it('reads the earliest decision first, and leaves no timer behind', async () => {

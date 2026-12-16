@@ -165,8 +165,8 @@ resumes by itself once its provider's usage limit lifts; `review_failed`
 means that review's part is uncovered: replace it as below and wait
 again naming the new job id in its place and every other review not yet
 delivered; `review_stopped` means a review stopped that GC does not resume
-by itself (or one it has not resumed long after it was due, whose
-`resume.overdue` is true), so its part is uncovered and may not be
+by itself (or one GC has checked long after it was due and still not
+resumed, whose `resume.overdue` is true), so its part is uncovered and may not be
 replaced: report it as below and never name it in another wait, which would
 answer at once;
 `ci_failed` means fix it and wait on the new head (after a re-run on the
