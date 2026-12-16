@@ -137,16 +137,18 @@ describe('prune-stale-dist', () => {
     // #693), then the owner's approval of a build: each heist's slice of the
     // plan and the hand-off to intake (dist/plans/build-slice.js,
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
-    // the build view gives (dist/plans/build-status-types.js, #693).
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693).
     // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
     // and its classifier dist/dispatch/low-risk.js, #702). Then merging code
     // Perkins passed in a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5345);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5346);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('da0819564e654e56a3a73ef5cc794a226f05a54421e70e48854651bafcecceb0');
+      .toBe('4f0d563a6af961bc99c04912431e0d821cbf44c574883f27b14b7bc13e51e08f');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

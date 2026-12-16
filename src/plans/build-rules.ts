@@ -274,9 +274,9 @@ export function firstTicks(facts: BuildFacts): ReadonlySet<string> {
   const start = facts.build.heists
     .map((heist) => heist.key)
     .filter((key) => !blocked.has(key) && (tickKind(facts, key) === 'build' || tickKind(facts, key) === 'new-version' || (forced.has(key) && tickKind(facts, key) !== null)));
-  let ticks: ReadonlySet<string> = new Set();
-  for (const key of start) ticks = tickHeist(facts, ticks, key);
-  return ticks;
+  // Nothing comes along that is not ticked here: one that needs a heist
+  // that stopped stays unticked with it.
+  return settleTicks(facts, new Set(start));
 }
 
 /** A refusal, in the words the route answers with. */
