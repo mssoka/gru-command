@@ -157,7 +157,7 @@ class FakeHost implements GhMergePort, GhReviewedPort {
   targetTip = TIP;
   mergeCommits = [MERGE_COMMIT, MERGE_COMMIT_2];
   branchCommits: BranchCommit[] = [];
-  branchTip = NEW_TIP;
+  tip: string | null = NEW_TIP;
   gap: number | null = null;
   revertAnswer: { readonly number: number; readonly url: string } | Error = { number: 99, url: prUrl(99) };
   during: Partial<Record<'checks' | 'reviews' | 'mergeBase' | 'revert', () => void>> = {};
@@ -185,9 +185,14 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return { merged: true, sha: this.mergeCommits.shift() ?? MERGE_COMMIT, message: 'merged' };
   }
 
+  async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {
+    this.calls.push(`tip of ${input.branch}`);
+    return this.tip;
+  }
+
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
     this.calls.push(`commits since ${input.from.slice(0, 4)} on ${input.branch}`);
-    if (this.gap !== null) throw new RevertScanGapError('too many', this.gap, NEW_TIP);
+    if (this.gap !== null) throw new RevertScanGapError('too many', this.gap, this.tip);
     return { commits: this.branchCommits, tip: this.branchCommits.at(-1)?.sha ?? input.from };
   }
 
@@ -602,6 +607,32 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(after.host.calls.filter((call) => call === 'checks eeee')).toHaveLength(2);
   });
 
+  it('a cancelled run on GC\'s merge decides nothing: the checks of a later commit do', async () => {
+    const CANCELLED: GhCheckRun = { name: 'test', status: 'completed', conclusion: 'cancelled', url: null };
+    async function cancelledThen(later: GhCheckRun): Promise<Rig> {
+      const r = rig();
+      r.host.checks.set(MERGE_COMMIT, { checkRuns: [CANCELLED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      r.host.tip = MERGE_COMMIT;
+      const { merger, second } = await afterOneMerge(r);
+      // Nothing later on the branch yet: the merge waits, and nothing stops.
+      await consider(merger, second, openPull(second, { headSha: H2 }));
+      expect(r.host.merges()).toEqual(['merge #7']);
+      expect(currentStop(r.ledger, REPO)).toBeNull();
+      expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([]);
+      r.host.tip = NEW_TIP;
+      r.host.checks.set(NEW_TIP, { checkRuns: [later], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      await consider(merger, second, openPull(second, { headSha: H2 }));
+      return r;
+    }
+    const passed = await cancelledThen(GREEN);
+    expect(passed.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(currentStop(passed.ledger, REPO)).toBeNull();
+    expect(allEvents(passed.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'passed', merge_commit_sha: MERGE_COMMIT, decided_on: NEW_TIP })]);
+    const failed = await cancelledThen(FAILED);
+    expect(failed.host.merges()).toEqual(['merge #7']);
+    expect(currentStop(failed.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
+  });
+
   it('only skipped checks count as nothing ran', () => {
     expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS)).toBe('nothing_ran');
     expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS - 1)).toBeNull();
@@ -909,7 +940,9 @@ describe('a revert of a pull request GC merged stops the repository', () => {
   it('a revert scan GitHub does not answer holds the merge, and it is tried again', async () => {
     const r = rig();
     const { merger, second } = await afterOneMerge(r);
-    const failing: GhReviewedPort = { commitsSince: async () => { throw new GhApiError('down'); }, revertPull: async () => { throw new GhApiError('down'); } };
+    const failing: GhReviewedPort = {
+      commitsSince: async () => { throw new GhApiError('down'); }, revertPull: async () => { throw new GhApiError('down'); }, branchTip: async () => { throw new GhApiError('down'); },
+    };
     const blind = new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: failing, config: () => REVIEWED, managedRepos: () => ['app'],
       repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
