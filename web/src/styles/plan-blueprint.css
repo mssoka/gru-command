@@ -455,9 +455,10 @@
   .plan-bp__req > .plan-bp__dropped { grid-column: 2; justify-self: start; }
 }
 
-/* Touch: every control at least 44px tall (the inline yellow words each
-   have their row under What Margo assumed). */
+/* Touch: every control at least 44px tall, the rows under What Margo
+   assumed too (the inline yellow words each have one). */
 @media (max-width: 640px), (pointer: coarse) {
+  .plan-bp__abtn,
   .plan-bp__select,
   .plan-bp__comparebtn,
   .plan-bp__back,

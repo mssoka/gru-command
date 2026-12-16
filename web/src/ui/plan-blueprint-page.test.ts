@@ -182,7 +182,7 @@ describe('the Blueprint page: an assumption\'s panel', () => {
     expect(r.$('[data-block="who"] mark[data-assume="household"]').classList.contains('plan-bp__assume--open')).toBe(true);
     expect(r.$('.plan-bp__says').textContent).toBe(says('household'));
     expect(document.activeElement).toBe(r.$('.plan-bp__says'));
-    expect(r.$('.plan-bp__where').textContent).toBe('Where it shows, in Who it is for: The two people who share a kitchen, each on their own phone.');
+    expect(r.$('.plan-bp__where').textContent).toBe('Where it shows, in “Who it is for”: The two people who share a kitchen, each on their own phone.');
     expect(r.$('.plan-bp__where .plan-bp__quote').textContent).toBe('two people');
     r.$('.plan-bp__keepbtn').focus();
     r.$('.plan-bp__keepbtn').click();
@@ -316,10 +316,11 @@ describe('the Blueprint page: parked ideas', () => {
 describe('the Blueprint page: revisions and Compare', () => {
   it('shows an earlier revision to read, tells the page which one, and goes back to the latest', async () => {
     const older = revision(1, { ...pantry, sections: { ...pantry.sections, what: 'The first draft.' } });
+    // One version: no picker.
+    const solo = rig();
+    solo.part.update(solo.view({ blueprint: revision(1), plan: { ...plan, blueprintRevision: 1 } }));
+    expect(solo.mount.querySelector('#plan-bp-revision')).toBeNull();
     const r = rig({ 1: older });
-    // One revision: no picker.
-    r.part.update(r.view({ blueprint: revision(1), plan: { ...plan, blueprintRevision: 1 } }));
-    expect(r.mount.querySelector('#plan-bp-revision')).toBeNull();
     r.part.update(r.view());
     const select = r.$<HTMLSelectElement>('#plan-bp-revision');
     expect([...select.options].map((option) => [option.value, option.textContent, option.selected])).toEqual([['2', '2 · latest', true], ['1', '1', false]]);
@@ -349,18 +350,18 @@ describe('the Blueprint page: revisions and Compare', () => {
     r.$('#plan-bp-revision').dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
     expect(r.actions.revision).toHaveBeenCalledTimes(1);
-    // One that cannot be read says so, and the latest stays.
-    r.part.update(r.view({ blueprint: revision(3) }));
-    expect(r.$('.plan-bp__older').textContent).toContain('version 1 of 3');
-    r.$<HTMLSelectElement>('#plan-bp-revision').value = '2';
-    r.$('#plan-bp-revision').dispatchEvent(new Event('change', { bubbles: true }));
+    // One that cannot be read says so, and the latest stays. (Version 3
+    // was never on this page: the plan was read at 2, then at 4.)
+    r.part.update(r.view({ blueprint: revision(4) }));
+    expect(r.$('.plan-bp__older').textContent).toContain('version 1 of 4');
+    pickVersion(r, '#plan-bp-revision', '3');
     await settle();
-    expect(r.$('.plan-bp__barstatus').textContent).toBe('Could not open version 2: this plan has no Blueprint revision 2');
+    expect(r.$('.plan-bp__barstatus').textContent).toBe('Could not open version 3: this plan has no Blueprint revision 3');
     expect(r.mount.querySelector('.plan-bp__older')).toBeNull();
-    expect(r.shown).toEqual([1, null, 1, 2, null]);
+    expect(r.shown).toEqual([1, null, 1, 3, null]);
   });
 
-  it('compares the revision shown with the one before it or any earlier one, word by word, and follows a new revision', async () => {
+  it('compares the version shown with the one before it or any earlier one, word by word, and keeps the pair it opened on when a new version comes', async () => {
     const one = revision(1, { ...pantry, sections: { ...pantry.sections, who: 'The two people who share a kitchen, each on one phone.' }, requirements: pantry.requirements.slice(0, 3) });
     const r = rig({ 1: one, 2: revision(2) });
     r.part.update(r.view());
@@ -378,20 +379,29 @@ describe('the Blueprint page: revisions and Compare', () => {
     expect([...who.querySelectorAll('ins')].map((node) => node.textContent)).toEqual(['their own']);
     expect(who.querySelector('.plan-bp__diff')!.textContent).toBe('The two people who share a kitchen, each on onetheir own phone.');
     expect(r.$('.plan-bp__same').textContent).toContain('The same in both: How it works, What this is,');
-    // Margo writes revision 3 while it is up: it compares the new one,
-    // against the revision the owner set it against.
+    expect(r.mount.querySelector('.plan-bp__since')).toBeNull();
+    // Margo writes version 3 while it is up: what the owner reads stays,
+    // and a line says a newer one is in.
     r.part.update(r.view({ blueprint: revision(3, { ...pantry, sections: { ...pantry.sections, done: 'Nobody buys a double, ever.' } }) }));
     await settle();
-    expect(r.$('.plan-bp__against').textContent).toMatch(/^Changes from version 2version 1 to version 3$/u);
-    expect([...r.$<HTMLSelectElement>('#plan-bp-against').options].map((option) => [option.value, option.selected])).toEqual([['2', false], ['1', true]]);
-    expect(r.$('.plan-bp__csum').textContent).toBe('2 sections changed. Requirements: 1 new (R4).');
-    // Against any earlier one.
-    r.$<HTMLSelectElement>('#plan-bp-against').value = '2';
-    r.$('#plan-bp-against').dispatchEvent(new Event('change', { bubbles: true }));
+    expect(r.$('.plan-bp__against').textContent).toBe('Changes from version 1 to version 2');
+    expect(r.$('.plan-bp__csum').textContent).toBe('1 section changed. Requirements: 1 new (R4).');
+    expect(r.$('.plan-bp__since').textContent).toBe('Margo has written version 3 since.');
+    // Done goes to the latest; opened again, it compares that one.
+    r.$('.plan-bp__cdone').click();
+    expect(r.mount.querySelector('.plan-bp__compare')).toBeNull();
+    expect(r.$('[data-block="done"]').textContent).toContain('Nobody buys a double, ever.');
+    r.$('.plan-bp__comparebtn').click();
     await settle();
+    expect(r.$('.plan-bp__against').textContent).toBe('Changes from version 2version 1 to version 3');
+    expect(r.mount.querySelector('.plan-bp__since')).toBeNull();
     expect(r.$('.plan-bp__csum').textContent).toBe('1 section changed.');
     expect(r.$('.plan-bp__cpart[data-section="What done looks like"] .plan-bp__cchip').textContent).toBe('Rewritten');
     expect(r.$$('.plan-bp__cpart[data-section="What done looks like"] .plan-bp__side > .lbl').map((label) => label.textContent)).toEqual(['Before', 'After']);
+    // Against any earlier one.
+    pickVersion(r, '#plan-bp-against', '1');
+    await settle();
+    expect(r.$('.plan-bp__csum').textContent).toBe('2 sections changed. Requirements: 1 new (R4).');
     r.$('.plan-bp__cdone').click();
     expect(r.mount.querySelector('.plan-bp__compare')).toBeNull();
     expect(document.activeElement).toBe(r.$('.plan-bp__comparebtn'));
@@ -425,6 +435,17 @@ describe('the Blueprint page: revisions and Compare', () => {
     await settle();
     expect(r.$('.plan-doc__md .md-h1').textContent).toBe('Pantry Pal');
     expect(r.mount.querySelector('.plan-bp__block')).toBeNull();
+  });
+
+  it('keeps the version that was the latest when Margo writes another, and shows it without reading it again', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, sections: { ...pantry.sections, what: 'Version three.' } }) }));
+    pickVersion(r, '#plan-bp-revision', '2');
+    await settle();
+    expect(r.actions.revision).not.toHaveBeenCalled();
+    expect(r.$('.plan-bp__older').textContent).toContain('version 2 of 3');
+    expect(r.$('[data-block="what"]').textContent).toContain(pantry.sections.what);
   });
 
   it('names the version shown in the pane\'s heading', () => {
@@ -614,7 +635,9 @@ describe('the Blueprint page: the panel moves in once', () => {
     const r = rig();
     r.part.update(r.view());
     r.$('.plan-bp__abtn[data-key="household"]').click();
-    expect(r.$('#plan-bp-panel').classList.contains('plan-bp__panel--opening')).toBe(true);
+    // It wears the panel's own class with the move, so its layout and the
+    // reduced-motion rule hold.
+    expect([...r.$('#plan-bp-panel').classList]).toEqual(['plan-bp__panel', 'plan-bp__panel--opening']);
     r.part.update(r.view({ marks: [starred('recipes')] }));
     expect(r.$('#plan-bp-panel').classList.contains('plan-bp__panel--opening')).toBe(false);
     r.$('.plan-bp__close').click();
@@ -624,12 +647,25 @@ describe('the Blueprint page: the panel moves in once', () => {
 });
 
 describe('the Blueprint page: names, keys and focus', () => {
-  it('names each yellow mark by what Margo assumed and whether it is kept, says when its panel is open, and names each star by its idea', () => {
+  it('names each yellow mark by its own words and describes it by what Margo assumed and whether it is kept, says when its panel is open, and names each star by its idea', () => {
     const r = rig();
     r.part.update(r.view({ marks: [kept('sync-speed', says('sync-speed'))] }));
+    const description = (mark: HTMLElement): string | null => {
+      const id = mark.getAttribute('aria-describedby');
+      return id === null ? null : document.getElementById(id)?.textContent ?? null;
+    };
     const household = r.$('mark[data-assume="household"]');
-    expect([household.getAttribute('aria-label'), household.getAttribute('aria-expanded')]).toEqual([`Margo assumed: ${says('household')}`, 'false']);
-    expect(r.$('mark[data-assume="sync-speed"]').getAttribute('aria-label')).toBe(`Margo assumed: ${says('sync-speed')}, kept by you`);
+    // The name is the words on screen: no label or title over them.
+    expect([household.textContent, household.getAttribute('aria-label'), household.getAttribute('title'), household.getAttribute('aria-expanded')]).toEqual(['two people', null, null, 'false']);
+    expect(description(household)).toBe(`Margo assumed: ${says('household')}`);
+    const syncSpeed = r.$('mark[data-assume="sync-speed"]');
+    expect([syncSpeed.textContent, syncSpeed.getAttribute('aria-label'), description(syncSpeed)]).toEqual(['within a minute', null, `Margo assumed: ${says('sync-speed')}, kept by you`]);
+    // The descriptions are hidden and outside every block, so no quote is
+    // found in them and none of the page's text changes.
+    const descriptions = r.$('.plan-bp__descs');
+    expect([descriptions.hidden, descriptions.closest('.plan-bp__block')]).toEqual([true, null]);
+    expect(r.$$('.plan-bp__descs mark')).toEqual([]);
+    expect(r.$('[data-block="who"]').textContent).toBe('Who it is forThe two people who share a kitchen, each on their own phone.');
     household.click();
     expect(r.$('mark[data-assume="household"]').getAttribute('aria-expanded')).toBe('true');
     expect(r.$('.plan-bp__idea[data-key="recipes"]').getAttribute('aria-label')).toBe('Star: Suggest a recipe from what is in the pantry.');
@@ -828,5 +864,229 @@ describe('the Blueprint page: the picker and Compare', () => {
     r.$('.plan-bp__comparebtn').click();
     await settle();
     expect(r.$('.plan-bp__compare .plan-bp__status').textContent).toBe('These two cannot be compared: version 2 has no R5, which version 1 has: a requirement id is never removed');
+  });
+});
+
+describe('the Blueprint page: one write per assumption', () => {
+  it('turns Ask Margo off in the panel where Change it was pressed, sends one message, and a press that reaches it anyway sends nothing', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const sent = gate();
+    r.actions.say.mockImplementationOnce(() => sent.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    expect([r.$<HTMLButtonElement>('.plan-bp__change').disabled, r.$<HTMLButtonElement>('.plan-bp__ask').disabled]).toEqual([true, true]);
+    r.$('.plan-bp__ask').click();
+    expect(r.actions.say).toHaveBeenCalledTimes(1);
+    // A button off drops the click; one left on (a draw that missed it)
+    // still sends nothing while the message is out.
+    r.$<HTMLButtonElement>('.plan-bp__ask').disabled = false;
+    r.$('.plan-bp__ask').click();
+    expect(r.actions.say).toHaveBeenCalledTimes(1);
+    sent.open(undefined);
+    await settle();
+    expect([r.$<HTMLButtonElement>('.plan-bp__change').disabled, r.$<HTMLButtonElement>('.plan-bp__ask').disabled]).toEqual([false, false]);
+  });
+
+  it('keeps the focus in the panel when Ask Margo is pressed', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const sent = gate();
+    r.actions.say.mockImplementationOnce(() => sent.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    const input = r.$<HTMLTextAreaElement>('.plan-bp__input');
+    input.value = 'Why two?';
+    r.$('.plan-bp__ask').focus();
+    r.$('.plan-bp__ask').click();
+    expect(document.activeElement).toBe(input);
+    sent.open(undefined);
+    await settle();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('turns Keep off while a message about it is out, and the message off while Keep is out, "Sending…" staying until it is in', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const sent = gate();
+    r.actions.say.mockImplementationOnce(() => sent.promise);
+    r.$('.plan-bp__abtn[data-key="sync-speed"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Make it instant.';
+    r.$('.plan-bp__change').click();
+    expect(r.$<HTMLButtonElement>('.plan-bp__keepbtn').disabled).toBe(true);
+    // Left on by a draw that missed it, it still keeps nothing.
+    r.$<HTMLButtonElement>('.plan-bp__keepbtn').disabled = false;
+    r.$('.plan-bp__keepbtn').click();
+    expect(r.actions.keep).not.toHaveBeenCalled();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Sending…');
+    sent.open(undefined);
+    await settle();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Sent. Margo changes it and answers in the conversation.');
+    expect(r.$<HTMLButtonElement>('.plan-bp__keepbtn').disabled).toBe(false);
+    // And the other way: Keep out, no message.
+    const keeping = gate();
+    r.actions.keep.mockImplementationOnce(() => keeping.promise);
+    r.$('.plan-bp__keepbtn').click();
+    expect([r.$<HTMLButtonElement>('.plan-bp__change').disabled, r.$<HTMLButtonElement>('.plan-bp__ask').disabled]).toEqual([true, true]);
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Make it instant.';
+    r.$<HTMLButtonElement>('.plan-bp__change').disabled = false;
+    r.$('.plan-bp__change').click();
+    expect(r.actions.say).toHaveBeenCalledTimes(1);
+    keeping.open(undefined);
+    await settle();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Kept. Margo wasn\'t messaged.');
+    expect(r.$<HTMLButtonElement>('.plan-bp__change').disabled).toBe(false);
+  });
+
+  it('takes the sent words out of the box when the send lands with the panel closed, and keeps words typed after it', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const sent = gate();
+    r.actions.say.mockImplementationOnce(() => sent.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    r.$('.plan-bp__close').click();
+    sent.open(undefined);
+    await settle();
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    expect(r.$<HTMLTextAreaElement>('.plan-bp__input').value).toBe('');
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Sent. Margo changes it and answers in the conversation.');
+    // Words typed after the press, in a panel closed again before it lands.
+    const second = gate();
+    r.actions.say.mockImplementationOnce(() => second.promise);
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    r.$('.plan-bp__close').click();
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people. And a cat.';
+    r.$('.plan-bp__close').click();
+    second.open(undefined);
+    await settle();
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    expect(r.$<HTMLTextAreaElement>('.plan-bp__input').value).toBe('Three people. And a cat.');
+  });
+});
+
+describe('the Blueprint page: when a new version takes out what is open', () => {
+  it('moves a panel opened from the yellow words to its row when the words are gone, with what was typed, what it said and the focus', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$('[data-block="who"] mark[data-assume="household"]').click();
+    const input = r.$<HTMLTextAreaElement>('.plan-bp__input');
+    input.value = 'Three of us.';
+    input.dispatchEvent(new Event('input'));
+    r.$('.plan-bp__change').focus();
+    r.$('.plan-bp__change').click();
+    await settle();
+    expect(document.activeElement).toBe(input);
+    const unquoted: BlueprintDocument = { ...pantry, assumptions: pantry.assumptions.map((assumption) => (assumption.key === 'household' ? { ...assumption, on: null, quote: null } : assumption)) };
+    r.part.update(r.view({ blueprint: revision(3, unquoted) }));
+    const panel = r.$('#plan-bp-panel');
+    expect(panel.parentElement!.dataset['key']).toBe('household');
+    expect(panel.closest('[data-block]')!.getAttribute('data-block')).toBe('assumed');
+    expect(r.$('.plan-bp__abtn[data-key="household"]').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(input);
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Sent. Margo changes it and answers in the conversation.');
+    expect(r.$('.plan-bp__where').textContent).toBe('It is not in the text: Margo noted it only in this list.');
+  });
+
+  it('says what Margo took out, where the list is, and puts the focus there, when a new version takes out the open assumption', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$('.plan-bp__input').focus();
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect(r.mount.querySelector('#plan-bp-panel')).toBeNull();
+    const status = r.$('[data-block="assumed"] .plan-bp__tookout');
+    expect([status.textContent, status.getAttribute('role'), status.previousElementSibling?.id]).toEqual([`Margo took this out: ${says('household')}`, 'status', 'plan-bp-count']);
+    // A line a browser focuses only with a tabindex, out of the tab order.
+    expect(r.$('#plan-bp-count').getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(r.$('#plan-bp-count'));
+    // Opening another panel lets it go.
+    r.$('.plan-bp__abtn[data-key="sync-speed"]').click();
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+  });
+
+  it('says it under the bar, and puts the focus there, when she took out the last one, and leaves the focus alone when it was not in the panel', () => {
+    const one: BlueprintDocument = { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key === 'household') };
+    const r = rig();
+    r.part.update(r.view({ blueprint: revision(2, one) }));
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$('.plan-bp__input').focus();
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, assumptions: [] }) }));
+    expect(r.mount.querySelector('[data-block="assumed"]')).toBeNull();
+    const status = r.$('.plan-bp__tookout');
+    expect([status.textContent, status.getAttribute('tabindex')]).toEqual([`Margo took this out: ${says('household')}`, '-1']);
+    expect(document.activeElement).toBe(status);
+    // Focus elsewhere: told, not moved.
+    const s = rig();
+    s.part.update(s.view());
+    s.$('.plan-bp__abtn[data-key="household"]').click();
+    s.$('.plan-bp__idea[data-key="recipes"]').focus();
+    s.part.update(s.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect(s.$('.plan-bp__tookout').textContent).toBe(`Margo took this out: ${says('household')}`);
+    expect(document.activeElement).toBe(s.$('.plan-bp__idea[data-key="recipes"]'));
+  });
+});
+
+describe('the Blueprint page: Escape while composing', () => {
+  it('leaves the panel open on Escape that ends an input method\'s composition, or that something else took', () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    const input = r.$('.plan-bp__input');
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }));
+    expect(r.mount.querySelector('#plan-bp-panel')).not.toBeNull();
+    // Safari's confirming key: keyCode 229.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true }));
+    expect(r.mount.querySelector('#plan-bp-panel')).not.toBeNull();
+    const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    taken.preventDefault();
+    input.dispatchEvent(taken);
+    expect(r.mount.querySelector('#plan-bp-panel')).not.toBeNull();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(r.mount.querySelector('#plan-bp-panel')).toBeNull();
+  });
+});
+
+describe('the Blueprint page: What changed? read closely', () => {
+  it('names the "from" picker on its own', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view());
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.$('#plan-bp-against').getAttribute('aria-label')).toBe('Changes from');
+  });
+
+  it('says a version that fails to open while What changed? waits for it, and closes What changed?', async () => {
+    const r = rig({ 2: revision(2) });
+    r.part.update(r.view({ blueprint: revision(4) }));
+    const opening = gate<PlanBlueprintJson>();
+    r.actions.revision.mockImplementation(async (n: number) => {
+      if (n === 3) return opening.promise;
+      if (n === 2) return revision(2);
+      throw new PlanClientError('blueprint_not_found', `this plan has no Blueprint revision ${n}`, 404);
+    });
+    pickVersion(r, '#plan-bp-revision', '3');
+    r.$('.plan-bp__comparebtn').click();
+    expect(r.$('.plan-bp__against').textContent).toBe('Changes from version 2version 1 to version 3');
+    opening.fail(new PlanClientError('plan_unreachable', 'GC did not answer', 0));
+    await settle();
+    expect(r.$('.plan-bp__barstatus').textContent).toBe('Could not open version 3: GC did not answer. Check the connection and try again.');
+    expect(r.mount.querySelector('.plan-bp__compare')).toBeNull();
+    expect(r.mount.querySelector('.plan-bp__older')).toBeNull();
+  });
+
+  it('marks a section taken out "Taken out", a requirement brought back "Restored", and a new one without its Markdown marks', async () => {
+    const older: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, today: 'A paper list on the fridge.' }, requirements: pantry.requirements.map((requirement) => (requirement.id === 'R3' ? { ...requirement, dropped: true } : requirement)) };
+    const newer: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, today: null }, requirements: [...pantry.requirements, { id: 'R5', text: 'Works **offline** too.', dropped: false }] };
+    const r = rig({ 1: revision(1, older) });
+    r.part.update(r.view({ blueprint: revision(2, newer) }));
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.$('.plan-bp__cpart--removed .plan-bp__cchip').textContent).toBe('Taken out');
+    expect(r.$('.plan-bp__creq[data-id="R3"] .plan-bp__cchip').textContent).toBe('Restored');
+    expect(r.$('.plan-bp__creq[data-id="R5"]').textContent).toBe('R5 New Works offline too.');
   });
 });

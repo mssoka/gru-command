@@ -18,6 +18,7 @@ import {
   quoteContext,
   quoteSpans,
   quotesOn,
+  type ComparedSection,
 } from './plan-blueprint.js';
 
 /**
@@ -102,7 +103,7 @@ describe('the Blueprint page: where a quote sits', () => {
     const household = pantry.assumptions.find((assumption) => assumption.key === 'household')!;
     expect(quoteContext(pantry, household)).toEqual({
       on: 'who',
-      where: 'Who it is for',
+      where: '“Who it is for”',
       before: 'The ',
       quote: 'two people',
       after: ' who share a kitchen, each on their own phone.',
@@ -112,7 +113,7 @@ describe('the Blueprint page: where a quote sits', () => {
     // Markdown marks are not in the words the page shows.
     const marked: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, done: 'First line.\nThey agree **within** a minute, _always_.' } };
     expect(quoteContext(marked, { key: 'k', says: 's', on: 'done', quote: 'agree within a minute' }))
-      .toEqual({ on: 'done', where: 'What done looks like', before: 'They ', quote: 'agree within a minute', after: ', always.' });
+      .toEqual({ on: 'done', where: '“What done looks like”', before: 'They ', quote: 'agree within a minute', after: ', always.' });
     // A long line is cut around it.
     const long: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, done: `${'a'.repeat(200)} the quote ${'b'.repeat(200)}` } };
     const cut = quoteContext(long, { key: 'k', says: 's', on: 'done', quote: 'the quote' })!;
@@ -234,8 +235,19 @@ describe('the Blueprint page: Compare', () => {
     const phase1 = text(1, '# Pantry Pal\n\n## Who it is for\n\nThe two people who share a kitchen, each on their own phone.');
     const comparison = compareBlueprints(phase1, doc(2, pantry), []);
     expect(comparison.sections.some((section) => section.title === '')).toBe(false);
+    // The other way round, the name is not "new" either.
+    expect(compareBlueprints(text(1, '## What this is\n\nA list.'), text(2, '# Pantry Pal\n\n## What this is\n\nA list.'), []).same).toBe(true);
     expect(comparison.sections.find((section) => section.title === 'Who it is for')!.change).toBe('same');
     expect(comparisonSummary(comparison)).not.toContain('taken out');
+  });
+
+  it('compares two openings of phase 1 when both have one, so a new name, or the name against a name with words, is a change', () => {
+    const renamed = compareBlueprints(text(1, '# Pantry Pal\n\n## What this is\n\nA list.'), text(2, '# Pantry Pal for two\n\n## What this is\n\nA list.'), []);
+    expect(renamed.same).toBe(false);
+    expect(renamed.sections.filter((section) => section.change !== 'same').map((section) => [section.title, section.change])).toEqual([['', 'changed']]);
+    expect(renamed.sections[0]!.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([{ kind: 'change', removed: '', added: ' for two' }]);
+    const said = compareBlueprints(text(1, '# Pantry Pal\n\n## What this is\n\nA list.'), text(2, '# Pantry Pal\n\nOur first plan.\n\n## What this is\n\nA list.'), []);
+    expect(said.sections.filter((section) => section.change !== 'same').map((section) => [section.title, section.change])).toEqual([['', 'changed']]);
   });
 
   it('pairs Markdown headings whatever their case, and two alike in order', () => {
@@ -327,6 +339,62 @@ describe('the Blueprint page: Compare', () => {
     ).sections.find((section) => section.key === 'how')!;
     expect([one.change, one.size, one.whole]).toEqual(['changed', null, true]);
     expect(one.diff.segments).toEqual([{ kind: 'change', removed: long, added: long.replace('Start', 'Begin').replace('end.', 'finish.') }]);
+  });
+
+  it('keeps the first and last paragraphs of a long section when the edits are inside them, and an insertion between two edits is a small change', () => {
+    const paragraph = (n: number): string => `Paragraph ${n} ${'word '.repeat(100).trim()}.`;
+    const many = Array.from({ length: 30 }, (_, index) => paragraph(index + 1));
+    const before = many.join('\n\n');
+    const how = (after: string): ComparedSection => compareBlueprints(
+      doc(1, { ...pantry, sections: { ...pantry.sections, how: before } }),
+      doc(2, { ...pantry, sections: { ...pantry.sections, how: after } }),
+      [],
+    ).sections.find((section) => section.key === 'how')!;
+    // Edits in paragraphs 2 and 29: paragraphs 1 and 30, the same on both
+    // sides, are still in the diff.
+    const inner = [many[0]!, `${many[1]!} Edited.`, ...many.slice(2, 28), many[28]!.replace('Paragraph 29', 'Paragraph twenty-nine'), many[29]!].join('\n\n');
+    expect(wordDiffAligns(blueprintShownText(before), blueprintShownText(inner))).toBe(false);
+    const edges = how(inner);
+    expect(sides(edges.diff.segments)).toEqual({ before: blueprintShownText(before), after: blueprintShownText(inner) });
+    expect([edges.size, edges.whole]).toEqual(['small', false]);
+    expect(edges.diff.segments[0]).toEqual({ kind: 'same', text: expect.stringMatching(/^Paragraph 1 word/u) as unknown as string });
+    expect(edges.diff.segments.at(-1)).toEqual({ kind: 'same', text: expect.stringMatching(/Paragraph 30 word[^]*\.$/u) as unknown as string });
+    // A paragraph added between two edits: lines only added are a change,
+    // not too long to compare.
+    const inserted = [`${many[0]!} Edited.`, ...many.slice(1, 15), 'A new paragraph.', ...many.slice(15, -1), many.at(-1)!.replace('Paragraph 30', 'Paragraph thirty')].join('\n\n');
+    const added = how(inserted);
+    expect([added.size, added.whole]).toEqual(['small', false]);
+    expect(added.diff.segments).toContainEqual({ kind: 'change', removed: '', added: 'A new paragraph.\n' });
+    expect(sides(added.diff.segments)).toEqual({ before: blueprintShownText(before), after: blueprintShownText(inserted) });
+    // A quarter of the paragraphs reworded: some changes, measured against
+    // both sides, not mostly rewritten.
+    const quarter = how(many.map((text, index) => (index % 4 === 0 ? text.replace(/word/gu, 'term') : text)).join('\n\n'));
+    expect([quarter.size, quarter.whole]).toEqual(['some', false]);
+  });
+
+  it('compares a long section changed in every paragraph line by line, and a hunk of unlike lengths as too long to compare', () => {
+    const paragraph = (n: number): string => `Paragraph ${n}: Sam ${'word '.repeat(40).trim()} and the rest.`;
+    const many = Array.from({ length: 30 }, (_, index) => paragraph(index + 1));
+    const before = many.join('\n\n');
+    const after = many.map((text) => text.replace('Sam', 'Alex')).join('\n\n');
+    expect(wordDiffAligns(blueprintShownText(before), blueprintShownText(after))).toBe(false);
+    const compare = (to: string): ComparedSection => compareBlueprints(
+      doc(1, { ...pantry, sections: { ...pantry.sections, how: before } }),
+      doc(2, { ...pantry, sections: { ...pantry.sections, how: to } }),
+      [],
+    ).sections.find((section) => section.key === 'how')!;
+    const renamed = compare(after);
+    expect([renamed.change, renamed.size, renamed.whole]).toEqual(['changed', 'small', false]);
+    const changes = renamed.diff.segments.filter((segment) => segment.kind === 'change');
+    expect(changes).toHaveLength(30);
+    expect(changes.every((change) => change.kind === 'change' && change.removed === 'Sam' && change.added === 'Alex')).toBe(true);
+    expect(sides(renamed.diff.segments)).toEqual({ before: blueprintShownText(before), after: blueprintShownText(after) });
+    // One paragraph more on the new side, every one renamed: no pairs to
+    // trust, so it is shown whole.
+    const longer = `${after}\n\nOne more paragraph.`;
+    const whole = compare(longer);
+    expect([whole.size, whole.whole]).toEqual([null, true]);
+    expect(sides(whole.diff.segments)).toEqual({ before: blueprintShownText(before), after: blueprintShownText(longer) });
   });
 
   it('refuses by name two revisions of different plans, the newer first, and a document that lost a requirement id', () => {

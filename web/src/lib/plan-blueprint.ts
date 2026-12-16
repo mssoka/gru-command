@@ -155,7 +155,8 @@ export const QUOTE_CONTEXT_CHARS = 80;
 export interface QuoteContext {
   /** The section key or requirement id it rests on. */
   readonly on: string;
-  /** Where that is, in words: a section's heading, or "requirement R2". */
+  /** Where that is, in words: a section's heading in quotes (“Who it is
+   * for”), or "requirement R2". */
   readonly where: string;
   /** Its line as the page shows it, cut around the quote with "…". */
   readonly before: string;
@@ -179,7 +180,8 @@ export function quoteContext(doc: BlueprintDocument, assumption: BlueprintAssump
   const section = (BLUEPRINT_SECTION_TITLES as Readonly<Record<string, string>>)[assumption.on];
   return {
     on: assumption.on,
-    where: section ?? `requirement ${assumption.on}`,
+    // A section's title is quoted, so it reads as a name mid-sentence.
+    where: section === undefined ? `requirement ${assumption.on}` : `“${section}”`,
     before: head.length > QUOTE_CONTEXT_CHARS ? `…${head.slice(-QUOTE_CONTEXT_CHARS).trimStart()}` : head,
     quote,
     after: tail.length > QUOTE_CONTEXT_CHARS ? `${tail.slice(0, QUOTE_CONTEXT_CHARS).trimEnd()}…` : tail,
@@ -288,28 +290,41 @@ interface TextBlock {
   readonly key: string;
   readonly title: string;
   readonly shown: string;
+  /** Markdown's opening that is only the plan's `#` title. */
+  readonly titleOnly?: boolean;
 }
 
 function sectionKey(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/gu, ' ');
 }
 
-/** Phase 1's opening when it is only the plan's name as a `#` title: no
- * part of the plan, so not "taken out" of a document, which has none. */
+/** Phase 1's opening when it is only the plan's name as a `#` title. */
 const TITLE_ONLY = /^#[ \t]+[^\n]*$/u;
+
+/** The key of the text before the first `##` heading. */
+const OPENING = `${sectionKey('')}#1`;
 
 /** Markdown's sections keyed by heading, a second one of the same heading
  * by its place among them, so two `## Notes` pair in order. */
 function markdownBlocks(markdown: string): readonly TextBlock[] {
   const seen = new Map<string, number>();
-  return markdownSections(markdown)
-    .filter((section) => section.title !== '' || !TITLE_ONLY.test(section.body))
-    .map((section) => {
-      const base = sectionKey(section.title);
-      const count = (seen.get(base) ?? 0) + 1;
-      seen.set(base, count);
-      return { key: `${base}#${count}`, title: MARKDOWN_HEADINGS[base] ?? section.title, shown: blueprintShownText(section.body) };
-    });
+  return markdownSections(markdown).map((section) => {
+    const base = sectionKey(section.title);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    const block = { key: `${base}#${count}`, title: MARKDOWN_HEADINGS[base] ?? section.title, shown: blueprintShownText(section.body) };
+    return section.title === '' && TITLE_ONLY.test(section.body) ? { ...block, titleOnly: true } : block;
+  });
+}
+
+/** A side whose opening is only the plan's name, against a side with no
+ * opening (a document has none), leaves it out: the name is no part of
+ * the plan, so it is not "taken out" or "new". Two openings compare. */
+function withoutLoneTitle(older: readonly TextBlock[], newer: readonly TextBlock[]): readonly [readonly TextBlock[], readonly TextBlock[]] {
+  const opening = (blocks: readonly TextBlock[]): TextBlock | undefined => blocks.find((block) => block.key === OPENING);
+  const lone = (blocks: readonly TextBlock[], other: readonly TextBlock[]): readonly TextBlock[] =>
+    opening(blocks)?.titleOnly === true && opening(other) === undefined ? blocks.filter((block) => block.key !== OPENING) : blocks;
+  return [lone(older, newer), lone(newer, older)];
 }
 
 /** "How it works" as `blueprintMarkdown` writes it, without its heading:
@@ -375,7 +390,8 @@ function paragraphDiff(before: string, after: string): { readonly diff: WordDiff
   const n = midA.length;
   const m = midB.length;
   if ((n + 1) * (m + 1) > MAX_LINE_CELLS) {
-    steps.push({ kind: 'removed', text: midA.join('') }, { kind: 'added', text: midB.join('') });
+    for (const line of midA) steps.push({ kind: 'removed', text: line });
+    for (const line of midB) steps.push({ kind: 'added', text: line });
   } else {
     const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
     for (let i = n - 1; i >= 0; i -= 1) {
@@ -409,29 +425,52 @@ function paragraphDiff(before: string, after: string): { readonly diff: WordDiff
     else segments.push({ kind: 'same', text });
   };
   let tooLong = false;
-  let removed = '';
-  let added = '';
-  const flush = (): void => {
-    if (removed === '' && added === '') return;
-    if (removed !== '' && added !== '' && wordDiffAligns(removed, added)) {
-      for (const segment of wordDiff(removed, added).segments) {
-        if (segment.kind === 'same') same(segment.text);
-        else segments.push(segment);
-      }
-    } else {
-      if (removed !== '' && added !== '') tooLong = true;
-      segments.push({ kind: 'change', removed, added });
+  let removed: string[] = [];
+  let added: string[] = [];
+  const words = (from: string, to: string): void => {
+    for (const segment of wordDiff(from, to).segments) {
+      if (segment.kind === 'same') same(segment.text);
+      else segments.push(segment);
     }
-    removed = '';
-    added = '';
+  };
+  const flush = (): void => {
+    const from = removed.join('');
+    const to = added.join('');
+    removed = [];
+    added = [];
+    if (from === '' && to === '') return;
+    if (from === '' || to === '') {
+      // Lines only taken out, or only added: nothing to align.
+      segments.push({ kind: 'change', removed: from, added: to });
+    } else if (wordDiffAligns(from, to)) {
+      words(from, to);
+    } else if (from.split(/(?<=\n)/u).length === to.split(/(?<=\n)/u).length) {
+      // As many lines each side (a word changed in every paragraph): each
+      // line against its own, in order.
+      const pairs = to.split(/(?<=\n)/u);
+      from.split(/(?<=\n)/u).forEach((line, index) => {
+        const into = pairs[index]!;
+        if (wordDiffAligns(line, into)) {
+          words(line, into);
+        } else {
+          tooLong = true;
+          segments.push({ kind: 'change', removed: line, added: into });
+        }
+      });
+    } else {
+      // Pairs guessed across a different number of lines would read worse
+      // than the whole hunk, marked too long to compare word by word.
+      tooLong = true;
+      segments.push({ kind: 'change', removed: from, added: to });
+    }
   };
   same(a.slice(0, prefix).join(''));
   for (const step of steps) {
     if (step.kind === 'same') {
       flush();
       same(step.text);
-    } else if (step.kind === 'removed') removed += step.text;
-    else added += step.text;
+    } else if (step.kind === 'removed') removed.push(step.text);
+    else added.push(step.text);
   }
   flush();
   same(a.slice(a.length - suffix).join(''));
@@ -510,7 +549,7 @@ export function compareBlueprints(before: BlueprintRevision, after: BlueprintRev
     sections = compareBlocks(documentBlocks(before.document, cards), documentBlocks(after.document, cards));
   } else {
     const read = (revision: BlueprintRevision) => markdownBlocks(revisionMarkdown(revision, cards, { flow: true }));
-    sections = compareBlocks(read(before), read(after));
+    sections = compareBlocks(...withoutLoneTitle(read(before), read(after)));
   }
   return {
     before: before.revision,

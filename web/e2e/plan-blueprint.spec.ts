@@ -74,7 +74,7 @@ test('Change sends a message about the assumption and the version shown, and her
   await planWithBlueprint(page);
   await page.locator('#plan-sections [data-block="who"] mark[data-assume="household"]').click();
   const panel = page.locator('#plan-bp-panel');
-  await expect(panel.locator('.plan-bp__where')).toHaveText('Where it shows, in Who it is for: The two people who share a kitchen, each on their own phone.');
+  await expect(panel.locator('.plan-bp__where')).toHaveText('Where it shows, in “Who it is for”: The two people who share a kitchen, each on their own phone.');
   await panel.locator('.plan-bp__input').fill('Three of us: my sister lives with us.');
   const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/messages'));
   await panel.locator('.plan-bp__change').click();
@@ -141,7 +141,7 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
     expect(boxes.length, selector).toBeGreaterThan(0);
     return boxes;
   };
-  for (const selector of ['#plan-bp-panel .plan-bp__keepbtn', '#plan-bp-panel .plan-bp__change', '#plan-bp-panel .plan-bp__ask', '#plan-bp-panel .plan-bp__close', '#plan-sections .plan-bp__idea']) {
+  for (const selector of ['#plan-bp-panel .plan-bp__keepbtn', '#plan-bp-panel .plan-bp__change', '#plan-bp-panel .plan-bp__ask', '#plan-bp-panel .plan-bp__close', '#plan-sections .plan-bp__idea', '#plan-sections .plan-bp__abtn']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
   await page.locator('#plan-bp-panel .plan-bp__input').fill('Three of us.');
@@ -160,5 +160,8 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   }
   await page.locator('.plan-bp__cdone').click();
   await page.locator('#plan-bp-revision').selectOption('1');
+  // On an earlier version the rows have no hint to wrap them: still 44px.
+  await expect(page.locator('.plan-bp__older')).toBeVisible();
   expect((await heights('.plan-bp__back')).every((height) => height >= 44)).toBe(true);
+  expect((await heights('#plan-sections .plan-bp__abtn')).every((height) => height >= 44)).toBe(true);
 });

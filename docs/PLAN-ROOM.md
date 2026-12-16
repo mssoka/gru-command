@@ -325,8 +325,10 @@ drawn by the inline rules, as GC reads it (a line that starts with `#` or
 never renumbered.
 
 - **What Margo assumed** is yellow where its `quote` is (found in the
-  words the page shows, by the rule GC checked it with), named for a
-  screen reader by what she assumed, and listed under What Margo assumed,
+  words the page shows, by the rule GC checked it with). Its name for a
+  screen reader is those words; "Margo assumed: …" (", kept by you" when
+  kept) is its description, held outside the text so no quote is found in
+  it. Each is listed under What Margo assumed,
   headed "N made by Margo · M kept by you" (a keep counts while the words
   are the ones kept). Tapping one opens its panel where it was
   tapped: what she assumed, the line its words are in with the words
@@ -335,11 +337,17 @@ never renumbered.
   green under its yellow until she rewords it and the keep lapses. Change
   it and Ask Margo send the box's words as a message with `about: {kind:
   "assumption", key, intent, revision}`, which starts her turn; without
-  words nothing is sent. One message per assumption is out at a time: the
-  part holds "Sending…" for it, so a panel closed and opened again shows
-  it with its buttons off, then the result; the focus stays in the panel,
-  and words typed while it sends stay in the box. Escape closes the panel
-  wherever the focus is on the page.
+  words nothing is sent. One write per assumption is out at a time, Keep
+  or a message: while one is out the others are off, on every panel drawn
+  for it, and the part holds "Sending…" until the message is in, so a
+  panel closed and opened again shows it, then the result. The focus
+  stays in the panel, and words typed while it sends stay in the box.
+  Escape closes the panel wherever the focus is on the page, but not when
+  it ends an input method's composition. When a new version takes the
+  words out, the panel moves to the assumption's row; when it takes the
+  assumption out, "Margo took this out: …" shows by the count line and
+  the focus goes there, if it was in the panel. A section's title is
+  quoted mid-sentence: Where it shows, in “Who it is for”.
 - **Ideas for later** are chips with a star, each named "Star: …": a
   starred idea stays. Starring and taking a star off start no turn.
 - **Versions.** From the second version a picker lists every one, the
@@ -351,8 +359,10 @@ never renumbered.
   version that fails to open says so only while the owner still looks at
   it.
 - **What changed?** (Compare) sets the version shown against the one
-  before it, or any earlier one the owner picks, and stays open across a
-  new version, comparing the new one. Between two documents each block is
+  before it, or any earlier one the owner picks. A version Margo writes
+  while it is up does not swap what is read: a line says "Margo has
+  written version 4 since.", and Done goes to the latest. The version that
+  was the latest is kept as read. Between two documents each block is
   compared from the document itself: the sections through
   `blueprintShownText`, How it works as its Markdown, the decisions as
   each question and its answer, what Margo assumed and the ideas for later
@@ -361,18 +371,21 @@ never renumbered.
   changed). A `##` line inside a section stays in that section. When a
   side is a phase-1 version both are read as Markdown instead (the
   document through `blueprintMarkdown`), split at their `##` headings and
-  paired by heading, an opening that is only the plan's `#` title left
-  out; there are no ids then, so the requirements are compared as text.
+  paired by heading; an opening that is only the plan's `#` title is left
+  out when the other side has no opening (two openings compare). There
+  are no ids then, so the requirements are compared as text.
   Each block is diffed with the Book of Lessons review's `wordDiff` (new
   words green and underlined, removed ones red and struck); one too long
-  for that is diffed paragraph by paragraph, and a paragraph still too
-  long is shown whole, marked "Too long to compare word by word". A block
+  for that is diffed paragraph by paragraph, a run of changed paragraphs
+  line by line when both sides have as many, and what is still too long
+  is shown whole, marked "Too long to compare word by word". A block
   or requirement mostly rewritten (`changeSize`) is shown before and
   after, side by side, marked "Rewritten". The blocks that did not change
   are named in one line.
 - The panel moves in when it opens (not when it is drawn again), transform
   only, and nothing moves under reduced motion. On a phone or a touch
-  screen every control is at least 44px tall. Rings on yellow are in ink,
+  screen every control, the rows under What Margo assumed included, is at
+  least 44px tall. Rings on yellow are in ink,
   which shows in both themes.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
