@@ -1133,15 +1133,17 @@ async function runCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, 
   return { exitCode: exit.code, signal: exit.signal, timedOut, stopped, spawnError: exit.error, ms, outputBytes, hasOutput, tail: recordedTail([capture.finish()]) };
 }
 
-/** What `ps` says of one live pid: its process group and command line.
+/** What `ps` says of one pid: its process group and command line, or null
+ * when it has ended and is not reaped yet (a zombie, which `ps` lists as
+ * `<defunct>`): gone, as {@link gone} has it, never another process.
  * Rejects when `ps` cannot run or prints nothing it can read: never taken
  * as the process being gone. */
-function processOf(pid: number): Promise<{ readonly pgid: number; readonly command: string }> {
+function processOf(pid: number): Promise<{ readonly pgid: number; readonly command: string } | null> {
   return new Promise((resolveProcess, reject) => {
-    execFile('ps', ['-ww', '-o', 'pgid=', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 30_000 }, (error, stdout) => {
-      const line = /^\s*(\d+)\s+(.*?)\s*$/su.exec(stdout);
-      if (line !== null) resolveProcess({ pgid: Number(line[1]), command: line[2]! });
-      else reject(new Error(`ps could not read pid ${String(pid)}: ${oneLine(error ?? (stdout.trim() === '' ? '(no output)' : stdout))}`));
+    execFile('ps', ['-ww', '-o', 'pgid=', '-o', 'stat=', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 30_000 }, (error, stdout) => {
+      const line = /^\s*(\d+)\s+(\S+)\s+(.*?)\s*$/su.exec(stdout);
+      if (line === null) reject(new Error(`ps could not read pid ${String(pid)}: ${oneLine(error ?? (stdout.trim() === '' ? '(no output)' : stdout))}`));
+      else resolveProcess(line[2]!.startsWith('Z') ? null : { pgid: Number(line[1]), command: line[3]! });
     });
   });
 }
@@ -1239,7 +1241,8 @@ async function slotHolders(pid: number): Promise<Pick<KeptProofSlot, 'members' |
  * left behind still holds its budget slot (its pid was bound to it, as the
  * leader of its own process group). Each one whose pid is alive and runs
  * the argv bound with it has that group ended and its slot released. A pid
- * `ps` cannot read is judged again (it may have just ended). When the
+ * `ps` cannot read is judged again (it may have just ended), and one `ps`
+ * shows ended but not yet reaped (a zombie) is gone. When the
  * leader is gone (a zombie counts as gone) but a member of its group
  * lives, the group is ended as one, once a member is confirmed the
  * proof's (it carries this instance's marker or is rooted under its probes
