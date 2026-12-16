@@ -878,5 +878,6 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+    reportPlanConflict: (input) => ledger.reportPlanConflict(input),
   };
 }
