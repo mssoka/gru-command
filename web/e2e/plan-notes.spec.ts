@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
 /**
  * The owner's notes on the Blueprint (#693 phase 4) against the mock's plan
@@ -8,10 +8,13 @@ import { expect, test, type Page } from '@playwright/test';
  * to send" leading to the tray, the tray sent to
  * Margo as one message, her turn closing each note honestly (done only
  * where she changed the part, replied otherwise), a reopen, and the tray
- * through a reload. On a touch phone: words selected in a requirement offer
- * Add a note from a bar at the bottom of the screen, clear of the system's
- * own selection menu, nothing scrolls sideways, every note control is
- * 44px tall, and the note waits where Waiting on you stands.
+ * through a reload; a note being written kept as a draft and moved to her
+ * new version; the focus after each write; why words take no note; a
+ * note over the limit. On a touch phone: words selected in a requirement
+ * offer Add a note from a bar at the bottom of the screen, clear of the
+ * system's own selection menu, or at the top when the words or a control
+ * are under it; nothing scrolls sideways, every note control is 44px tall,
+ * and the note waits where Waiting on you stands.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -66,6 +69,25 @@ async function barPlace(page: Page): Promise<{ readonly covers: readonly string[
   });
 }
 
+/** Where the bar is on a touch screen once it has moved in: against an
+ * edge (the bottom, or the top half), whether over the selected words, and
+ * the controls it covers. */
+async function touchBarPlace(page: Page): Promise<{ readonly edge: boolean; readonly top: boolean; readonly overWords: boolean; readonly covers: readonly string[] }> {
+  const bar = page.locator('.plan-note-bar');
+  await bar.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  return bar.evaluate((element) => {
+    const own = element.getBoundingClientRect();
+    const words = document.getSelection()!.getRangeAt(0).getBoundingClientRect();
+    const covers = [...document.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])')]
+      .filter((control) => !element.contains(control))
+      .map((control) => [control.className || control.tagName, control.getBoundingClientRect()] as const)
+      .filter(([, box]) => box.width > 0 && box.height > 0 && box.left < own.right && box.right > own.left && box.top < own.bottom && box.bottom > own.top)
+      .map(([name]) => name);
+    const top = own.bottom < window.innerHeight / 2;
+    return { edge: top || Math.round(own.bottom) >= window.innerHeight - 12, top, overWords: own.top < words.bottom && own.bottom > words.top, covers };
+  });
+}
+
 /** Where `words` show in the first text of `selector`'s element: the middle of their box. */
 async function middleOf(page: Page, selector: string, words: string): Promise<{ readonly x: number; readonly y: number }> {
   return page.locator(selector).evaluate((element, wanted) => {
@@ -82,6 +104,17 @@ async function middleOf(page: Page, selector: string, words: string): Promise<{ 
     throw new Error(`no "${wanted}" in ${element.className}`);
   }, words);
 }
+
+/** A shot of the page for the record, in the test's own output folder. */
+async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+  await page.screenshot({ path: testInfo.outputPath('notes-captures', `${name}.png`) });
+}
+
+/** The focus's `data-focus`, or its id. */
+const focusName = (page: Page): Promise<string | null> => page.evaluate(() => {
+  const active = document.activeElement as HTMLElement | null;
+  return active?.dataset['focus'] ?? (active?.id || active?.tagName) ?? null;
+});
 
 const posted = (page: Page, path: RegExp): Promise<unknown> =>
   page.waitForRequest((request) => request.method() === 'POST' && path.test(new URL(request.url()).pathname)).then((request) => request.postDataJSON());
@@ -174,10 +207,112 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(waiting).toHaveText('1 note to sendIn Your notes, under the Blueprint');
 });
 
+test('a note being written waits as a draft for another, follows Margo\'s new version, and every write in the tray leaves the focus on the note or the tray\'s title', async ({ page }, testInfo) => {
+  await planWithBlueprint(page);
+  const sections = page.locator('#plan-sections');
+  const tray = sections.locator('.plan-notes');
+  // Begun on Who it is for, then words in What done looks like: the first
+  // waits, and its Add a note says so.
+  await sections.locator('[data-block="who"] .plan-note-add').click();
+  await page.keyboard.type('Our lodger too.');
+  await sections.locator('[data-block="done"]').scrollIntoViewIfNeeded();
+  const month = await middleOf(page, '[data-block="done"] .plan-bp__md', 'month');
+  await page.mouse.dblclick(month.x, month.y);
+  await page.locator('.plan-note-bar__add').click();
+  await expect(sections.locator('.plan-note-form')).toHaveCount(1);
+  await expect(sections.locator('[data-block="who"] .plan-note-add')).toHaveText('Finish your note');
+  await shot(page, testInfo, 'draft-finish-your-note');
+  await sections.locator('.plan-note-form__cancel').click();
+  await sections.locator('[data-block="who"] .plan-note-add').click();
+  await expect(sections.locator('[data-block="who"] .plan-note-form textarea')).toHaveValue('Our lodger too.');
+  await expect(sections.locator('[data-block="who"] .plan-note-form textarea')).toBeFocused();
+
+  // She writes version 2 while the note is being written: it goes on that.
+  await page.locator('#plan-input').fill('One more: a pantry in the garage.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  const form = sections.locator('[data-block="who"] .plan-note-form');
+  await expect(form.locator('[role="status"]')).toHaveText('Margo wrote version 2 while you were writing. Your note now goes on that version.');
+  await expect(form.locator('textarea')).toHaveValue('Our lodger too.');
+  await form.scrollIntoViewIfNeeded();
+  await shot(page, testInfo, 'moved-to-version-2');
+  const moved = posted(page, /\/notes$/u);
+  await form.locator('.plan-note-form__add').click();
+  expect(await moved).toEqual({ text: 'Our lodger too.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision: 2 } });
+
+  // The build plan's form names its heist, and the focus starts on Which one?.
+  await sections.locator('[data-block="build"] .plan-note-add').focus();
+  await page.keyboard.press('Enter');
+  const pick = sections.locator('[data-block="build"] .plan-note-form select');
+  await expect(pick).toBeFocused();
+  await expect(pick).toHaveValue('');
+  await sections.locator('.plan-note-form__cancel').click();
+
+  // Three notes, then each write by keyboard.
+  for (const key of ['what', 'scope']) {
+    await sections.locator(`[data-block="${key}"] .plan-note-add`).click();
+    await page.keyboard.type(`About ${key}.`);
+    await page.keyboard.press('Control+Enter');
+    await expect(sections.locator('.plan-note-form')).toHaveCount(0);
+  }
+  await expect(tray.locator('.plan-note')).toHaveCount(3);
+  // Save: the note.
+  await tray.locator('[data-note="N2"] button', { hasText: 'Change' }).click();
+  await tray.locator('[data-note="N2"] textarea').fill('About what, again.');
+  await tray.locator('[data-note="N2"] button', { hasText: 'Save' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(tray.locator('[data-note="N2"] .plan-note__text')).toHaveText('About what, again.');
+  await expect.poll(() => focusName(page)).toBe('note:N2');
+  // Take back: the note after it.
+  await tray.locator('[data-note="N2"] button', { hasText: 'Take back' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(tray.locator('[data-note="N2"]')).toHaveCount(0);
+  await expect.poll(() => focusName(page)).toBe('note:N3');
+  // Send: the tray's title.
+  await tray.locator('.plan-notes__sendbtn').focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => focusName(page)).toBe('plan-notes-title');
+  await expect(tray.locator('[data-note="N3"] .pp-chip')).toHaveText('Replied');
+  // Reopen: the note.
+  await tray.locator('[data-note="N3"] button', { hasText: 'Reopen' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(tray.locator('[data-note="N3"] .pp-chip')).toHaveText('To send');
+  await expect.poll(() => focusName(page)).toBe('note:N3');
+  await shot(page, testInfo, 'tray-after-reopen');
+});
+
+test('the bar says why where words take no note, and a note over the limit is shown as over, never cut', async ({ page }, testInfo) => {
+  await planWithBlueprint(page);
+  const sections = page.locator('#plan-sections');
+  const bar = page.locator('.plan-note-bar');
+  // Words in What Margo assumed: through its Add a note.
+  await sections.locator('[data-block="assumed"]').scrollIntoViewIfNeeded();
+  await sections.locator('[data-block="assumed"] ul').evaluate((list) => {
+    const walker = document.createTreeWalker(list, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode() as Text;
+    while (text.data.trim().length < 6) text = walker.nextNode() as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 6);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+  });
+  await expect(bar.locator('.plan-note-bar__reason')).toHaveText('Words here take a note through Add a note by What Margo assumed: choose the assumption there.');
+  await expect(bar.locator('.plan-note-bar__add')).toBeHidden();
+  await shot(page, testInfo, 'bar-says-why');
+  // A paste over the limit.
+  await sections.locator('[data-block="what"] .plan-note-add').click();
+  const input = sections.locator('.plan-note-form textarea');
+  await input.fill('x'.repeat(1116));
+  await expect(input).toHaveValue('x'.repeat(1116));
+  await expect(sections.locator('.plan-note-form__over')).toHaveText('Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.');
+  await shot(page, testInfo, 'note-over-the-limit');
+});
+
 test.describe('on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  test('words selected in a requirement offer Add a note at the bottom of the screen; nothing scrolls sideways and every note control is 44px tall', async ({ page }) => {
+  test('words selected in a requirement offer Add a note at an edge of the screen, over neither the words nor a control; nothing scrolls sideways and every note control is 44px tall', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
     const sections = page.locator('#plan-sections');
@@ -193,11 +328,9 @@ test.describe('on a touch phone', () => {
     });
     const bar = page.locator('.plan-note-bar');
     await expect(bar).toBeVisible();
-    // Once it has moved in: the width of the screen, at its bottom.
-    await expect.poll(async () => {
-      const box = (await bar.boundingBox())!;
-      return [Math.round(box.x), Math.round(box.x + box.width), Math.round(box.y + box.height)];
-    }).toEqual([12, 378, 832]);
+    // Once it has moved in: at the bottom or the top of the screen, over
+    // neither the words nor a control.
+    await expect.poll(() => touchBarPlace(page)).toMatchObject({ edge: true, overWords: false, covers: [] });
     await bar.locator('.plan-note-bar__add').tap();
     const form = sections.locator('.plan-bp__req[data-id="R3"] .plan-note-form');
     await expect(form.locator('.plan-note-form__on')).toHaveText('On Requirement R3: one scan');
@@ -224,5 +357,28 @@ test.describe('on a touch phone', () => {
     expect((await waiting.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await waiting.tap();
     await expect(sections.locator('.plan-notes [data-note="N1"]')).toBeFocused();
+  });
+
+  test('the bar goes to the top of the part\'s column when the words, or a note\'s buttons, are under the bottom of the screen', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await planWithBlueprint(page);
+    const sections = page.locator('#plan-sections');
+    const bar = page.locator('.plan-note-bar');
+    const select = (selector: string, words: string, block: 'center' | 'end'): Promise<void> => sections.locator(selector).evaluate((element, [wanted, where]) => {
+      element.scrollIntoView({ block: where as ScrollLogicalPosition });
+      const text = element.firstChild as Text;
+      const at = text.data.indexOf(wanted!);
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + wanted!.length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    }, [words, block]);
+    await select('.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'one scan', 'center');
+    await expect.poll(() => touchBarPlace(page)).toMatchObject({ edge: true, overWords: false, covers: [] });
+    // At the bottom of the screen: the bar would be over them, so it is at the top.
+    await select('.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'typed letters', 'end');
+    await expect.poll(() => touchBarPlace(page)).toEqual({ edge: true, top: true, overWords: false, covers: [] });
+    await shot(page, testInfo, 'touch-bar-at-the-top');
   });
 });

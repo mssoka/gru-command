@@ -412,7 +412,7 @@ describe('plan notes: the bar for selected words', () => {
     bar.dispose();
   });
 
-  it('on a touch screen sits at the bottom, and at the top of the part\'s column when the words are under it', () => {
+  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it', () => {
     const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
     document.body.append(part);
     const bar = new SelectionBar(() => ({ root: part, part: 'section', key: 'what' }), () => {}, () => true, () => null);
@@ -431,7 +431,7 @@ describe('plan notes: the bar for selected words', () => {
     expect(bar.root.classList.contains('plan-note-bar--top')).toBe(false);
     words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 800, width: 100, height: 20 }));
     bar.read();
-    expect([bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([true, '208px']);
+    expect([bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([true, '8px']);
     touch.mockRestore();
     bar.dispose();
     vi.restoreAllMocks();

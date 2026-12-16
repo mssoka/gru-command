@@ -286,8 +286,10 @@ export function barSpot(
 /** Where the bar for selected words goes on a touch screen: at the bottom
  * of the screen, out of the way of the system's own menu by the words,
  * unless it would cover the words or a control there (a note's buttons,
- * say); then at the top of the part's column (`column`), or of the screen,
- * whichever is clear first. A `top` is in the window. */
+ * say); then at the top, in the part's column (`column`, across), just
+ * under the controls that stand there (on a phone, the app's own header),
+ * or under the words, within the top half of the screen. A `top` is in the
+ * window. */
 export function touchBarSpot(
   words: WindowBox,
   barHeight: number,
@@ -299,6 +301,9 @@ export function touchBarSpot(
   const meets = (a: WindowBox, b: WindowBox): boolean => a.top < b.top + b.height && b.top < a.top + a.height && a.left < b.left + b.width && b.left < a.left + a.width;
   const clear = (top: number): boolean => !meets(band(top), words) && controls.every((box) => !meets(band(top), box));
   if (clear(screenHeight - barHeight - BAR_GAP)) return { edge: 'bottom' };
-  const top = [Math.max(column.top, 0) + BAR_GAP, BAR_GAP].find((candidate) => candidate + barHeight + BAR_GAP <= screenHeight && clear(candidate));
+  const top = [BAR_GAP, ...[...controls, words].map((box) => box.top + box.height + BAR_GAP)]
+    .filter((candidate) => candidate >= BAR_GAP && candidate + barHeight <= screenHeight / 2)
+    .sort((a, b) => a - b)
+    .find(clear);
   return top === undefined ? { edge: 'bottom' } : { edge: 'top', top };
 }

@@ -165,19 +165,23 @@ describe('plan notes: where the bar for selected words goes', () => {
 
 describe('plan notes: on a touch screen', () => {
   const column = { left: 0, top: 120, width: 390, height: 2000 };
+  // The app's header on a phone: its tabs and the plan picker.
+  const header = [{ left: 12, top: 54, width: 366, height: 44 }, { left: 12, top: 110, width: 236, height: 36 }];
+
   it('keeps the bar at the bottom while nothing is under it', () => {
-    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, [])).toEqual({ edge: 'bottom' });
+    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, header)).toEqual({ edge: 'bottom' });
   });
 
-  it('moves it to the top of the part\'s column when the words, or a note\'s buttons, are under the bottom, and to the top of the screen when the column\'s top is off it', () => {
-    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, column, [])).toEqual({ edge: 'top', top: 128 });
-    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, [{ left: 200, top: 780, width: 120, height: 44 }])).toEqual({ edge: 'top', top: 128 });
-    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, { ...column, top: -400 }, [])).toEqual({ edge: 'top', top: 8 });
+  it('moves it to the top, under the header\'s controls, when the words or a note\'s buttons are under the bottom', () => {
+    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, column, header)).toEqual({ edge: 'top', top: 154 });
+    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, [...header, { left: 200, top: 780, width: 120, height: 44 }])).toEqual({ edge: 'top', top: 154 });
+    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, column, [])).toEqual({ edge: 'top', top: 8 });
   });
 
-  it('never covers the words at the top either: the column\'s top taken, the screen\'s, else the bottom as before', () => {
-    expect(touchBarSpot({ left: 20, top: 140, width: 100, height: 20 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'top', top: 8 });
-    expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 700 }, 52, 844, { ...column, top: 0 }, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'bottom' });
+  it('only across the part\'s column, never over the words at the top either, and at the bottom as before when the top half has no room', () => {
+    expect(touchBarSpot({ left: 280, top: 800, width: 100, height: 20 }, 52, 844, { ...column, left: 260, width: 130 }, [header[1]!])).toEqual({ edge: 'top', top: 8 });
+    expect(touchBarSpot({ left: 20, top: 160, width: 100, height: 20 }, 52, 844, column, [...header, { left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'top', top: 188 });
+    expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 800 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'bottom' });
   });
 });
 
