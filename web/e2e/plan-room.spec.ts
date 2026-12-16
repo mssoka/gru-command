@@ -98,7 +98,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   // She writes as she works, as the real planner does: the Blueprint and
   // her cards arrive with a `plan` event while she is still thinking, and
   // that read does not end her turn on screen.
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
   await expect(page.locator('#plan-turn')).toHaveText('thinking');
   await expect(live).toBeVisible();
@@ -112,7 +112,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 
   // The Blueprint she wrote, formatted, and what now waits on the owner.
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-sections [data-block="what"]')).toContainText('Pantry Pal is one shared pantry list');
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
   await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
@@ -124,7 +124,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   const address = page.url();
   await page.reload();
   await expect(page).toHaveURL(address);
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg:not(#plan-live)')).toHaveCount(2);
 
   // BUILD is the cockpit, as it was.
@@ -146,7 +146,7 @@ test('a turn that fails says so and leaves the message owed; asking again gets h
   await page.locator('#plan-retry button').click();
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-retry')).toBeHidden();
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
 });
 
 test('on a phone the room is one column with no sideways scroll, and the switch stays inside the brand', async ({ page }) => {
@@ -156,7 +156,7 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
   await startPlan(page, 'A plan with a rather long name for a small screen');
   await page.locator('#plan-input').fill('Short idea.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   const geometry = await page.evaluate(() => {
     const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
     return {
@@ -294,7 +294,7 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   await expect(asked).toContainText('What does the server cost?');
   // Her answer is in the conversation behind the deck; the turn is held
   // after her last word, then let go.
-  await expect(page.locator('#plan-live')).toContainText('Noted. I have added that to the Blueprint (revision 2).');
+  await expect(page.locator('#plan-live')).toContainText('Noted. I have added that to the Blueprint (version 2).');
   await control(page, '/__plan-turn-release');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(2);
   await expect(question).toHaveText('Where does the list live?');

@@ -315,7 +315,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const first = entry.blueprint === null;
   const reply = first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
-    : `Noted. I have added that to the Blueprint (revision ${(entry.blueprint?.revision ?? 0) + 1}).`;
+    : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
   // planner does: the page hears `plan` mid-turn. The cards first: a dashed
   // step names the card it waits on.

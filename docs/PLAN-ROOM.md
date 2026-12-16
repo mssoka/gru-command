@@ -317,43 +317,63 @@ step says only "You changed this since", with no promise of a redraw.
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
 document in its fixed order: what it is, who it is for, what done looks
 like, in and out, what is there today, the requirements, how it is built,
-the decisions (the answered cards), Assumed and Parked. Each requirement
-has its id beside it, quietly; a dropped one is struck through in its
-place, never renumbered.
+the decisions (the answered cards), "What Margo assumed" and "Ideas for
+later". The page says "version" where GC says revision, and Margo does too
+(`roles/margo.md`). Each requirement has its id beside it, quietly, and is
+drawn by the inline rules, as GC reads it (a line that starts with `#` or
+`>` is still a requirement); a dropped one is struck through in its place,
+never renumbered.
 
 - **What Margo assumed** is yellow where its `quote` is (found in the
-  words the page shows, by the rule GC checked it with) and listed under
-  Assumed, headed "N made by Margo · M kept by you" (a keep counts while
-  the words are the ones kept). Tapping one opens its panel where it was
+  words the page shows, by the rule GC checked it with), named for a
+  screen reader by what she assumed, and listed under What Margo assumed,
+  headed "N made by Margo · M kept by you" (a keep counts while the words
+  are the ones kept). Tapping one opens its panel where it was
   tapped: what she assumed, the line its words are in with the words
   marked, **Keep it**, and a box with **Change it** and **Ask Margo**.
   Keep writes the mark and starts no turn; a kept one has the owner's
   green under its yellow until she rewords it and the keep lapses. Change
   it and Ask Margo send the box's words as a message with `about: {kind:
   "assumption", key, intent, revision}`, which starts her turn; without
-  words nothing is sent.
-- **Parked ideas** are chips with a star: a starred idea stays. Starring
-  and taking a star off start no turn.
-- **Revisions.** From the second revision a picker lists every one, the
+  words nothing is sent. One message per assumption is out at a time: the
+  part holds "Sending…" for it, so a panel closed and opened again shows
+  it with its buttons off, then the result; the focus stays in the panel,
+  and words typed while it sends stay in the box. Escape closes the panel
+  wherever the focus is on the page.
+- **Ideas for later** are chips with a star, each named "Star: …": a
+  starred idea stays. Starring and taking a star off start no turn.
+- **Versions.** From the second version a picker lists every one, the
   latest first (1 to N, as GC numbers them, none missing). An earlier one
-  is shown to read, with a line saying which and **Back to the latest**,
-  and the pane's heading says "Blueprint · revision 1 of 3". Nothing on an
-  earlier revision, on an archived plan or in Compare can be kept,
-  starred or written about.
-- **Compare** sets the revision shown against the one before it, or any
-  earlier one the owner picks, and stays open across a new revision,
-  comparing the new one. Both sides are read as Markdown (a phase-1
-  revision as it was written, a document through `blueprintMarkdown`),
-  split at their `##` headings and paired by heading; each section is
-  diffed on the words the page shows with the Book of Lessons review's
-  `wordDiff` (new words green, removed ones red and struck), and a section
-  mostly rewritten (`changeSize`) is shown before and after, side by side,
-  marked "rewritten". Between two documents the requirements are compared
-  by id instead: added, changed, dropped or restored. A phase-1 revision
-  has no ids, so there they are compared as text. The sections that did
-  not change are named in one line.
-- The panel opens with a short move, transform only, and none under
-  reduced motion.
+  is shown to read, with "You're reading version 1 of 3 … It can't be
+  changed." and **Back to the latest**, and the pane's heading says
+  "Blueprint · version 1 of 3". Nothing on an earlier version, on an
+  archived plan or in Compare can be kept, starred or written about. A
+  version that fails to open says so only while the owner still looks at
+  it.
+- **What changed?** (Compare) sets the version shown against the one
+  before it, or any earlier one the owner picks, and stays open across a
+  new version, comparing the new one. Between two documents each block is
+  compared from the document itself: the sections through
+  `blueprintShownText`, How it works as its Markdown, the decisions as
+  each question and its answer, what Margo assumed and the ideas for later
+  from their own lists, and the requirements by id (new, changed,
+  restored or dropped; changed only when the words the page shows
+  changed). A `##` line inside a section stays in that section. When a
+  side is a phase-1 version both are read as Markdown instead (the
+  document through `blueprintMarkdown`), split at their `##` headings and
+  paired by heading, an opening that is only the plan's `#` title left
+  out; there are no ids then, so the requirements are compared as text.
+  Each block is diffed with the Book of Lessons review's `wordDiff` (new
+  words green and underlined, removed ones red and struck); one too long
+  for that is diffed paragraph by paragraph, and a paragraph still too
+  long is shown whole, marked "Too long to compare word by word". A block
+  or requirement mostly rewritten (`changeSize`) is shown before and
+  after, side by side, marked "Rewritten". The blocks that did not change
+  are named in one line.
+- The panel moves in when it opens (not when it is drawn again), transform
+  only, and nothing moves under reduced motion. On a phone or a touch
+  screen every control is at least 44px tall. Rings on yellow are in ink,
+  which shows in both themes.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { blueprintShownText, type BlueprintDocument, type BlueprintRevision } from '../../../src/plans/blueprint-doc.js';
+import { blueprintShownText, type BlueprintCard, type BlueprintDocument, type BlueprintRevision } from '../../../src/plans/blueprint-doc.js';
 import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { wordDiffAligns } from './lesson-review.js';
 import {
   BLUEPRINT_BLOCK_ORDER,
+  BLUEPRINT_BLOCK_TITLES,
   BlueprintCompareError,
   QUOTE_CONTEXT_CHARS,
   assumptionCounts,
@@ -23,6 +25,8 @@ import {
  * fixed order, the Assumed counter, where a quote sits in the words the
  * page shows, and Compare between revisions of either format.
  */
+
+const PANTRY = PLAN_EXAMPLES[0]!;
 
 const pantry: BlueprintDocument = exampleDocument(PLAN_EXAMPLES[0]!);
 const PLAN = 'plan-0123456789ab';
@@ -104,7 +108,7 @@ describe('the Blueprint page: where a quote sits', () => {
       after: ' who share a kitchen, each on their own phone.',
     });
     const syncSpeed = pantry.assumptions.find((assumption) => assumption.key === 'sync-speed')!;
-    expect(quoteContext(pantry, syncSpeed)).toMatchObject({ on: 'R2', where: 'R2', before: 'A change made by one shows for the other ', quote: 'within a minute', after: '.' });
+    expect(quoteContext(pantry, syncSpeed)).toMatchObject({ on: 'R2', where: 'requirement R2', before: 'A change made by one shows for the other ', quote: 'within a minute', after: '.' });
     // Markdown marks are not in the words the page shows.
     const marked: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, done: 'First line.\nThey agree **within** a minute, _always_.' } };
     expect(quoteContext(marked, { key: 'k', says: 's', on: 'done', quote: 'agree within a minute' }))
@@ -118,6 +122,11 @@ describe('the Blueprint page: where a quote sits', () => {
     expect(cut.after.endsWith('…')).toBe(true);
     expect(cut.before.length).toBeLessThanOrEqual(QUOTE_CONTEXT_CHARS + 1);
     expect(cut.after.length).toBeLessThanOrEqual(QUOTE_CONTEXT_CHARS + 1);
+    // Exactly the limit is not cut; a cut that lands on a space drops it.
+    const edge: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, done: `${'a'.repeat(QUOTE_CONTEXT_CHARS - 1)} the quote` } };
+    expect(quoteContext(edge, { key: 'k', says: 's', on: 'done', quote: 'the quote' })!.before).toBe(`${'a'.repeat(QUOTE_CONTEXT_CHARS - 1)} `);
+    const spaced: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, done: `${'x'.repeat(50)} ${'y'.repeat(QUOTE_CONTEXT_CHARS - 1)}the quote` } };
+    expect(quoteContext(spaced, { key: 'k', says: 's', on: 'done', quote: 'the quote' })!.before).toBe(`…${'y'.repeat(QUOTE_CONTEXT_CHARS - 1)}`);
     // One that quotes nothing, or whose words are not there.
     expect(quoteContext(pantry, pantry.assumptions.find((assumption) => assumption.key === 'quiet-buzz')!)).toBeNull();
     expect(quoteContext(pantry, { key: 'k', says: 's', on: 'who', quote: 'three people' })).toBeNull();
@@ -136,6 +145,11 @@ describe('the Blueprint page: Compare', () => {
       { title: 'Requirements', body: '- R1 x' },
     ]);
     expect(markdownSections('## Only\n\ntext')).toEqual([{ title: 'Only', body: 'text' }]);
+    // A fence line with an info string opens a fence; only a bare one closes it.
+    expect(markdownSections('```ts\n```js\n## inside\n```\n## After\n\nx')).toEqual([
+      { title: '', body: '```ts\n```js\n## inside\n```' },
+      { title: 'After', body: 'x' },
+    ]);
   });
 
   it('compares two documents section by section on the words the page shows, and the requirements by id: added, changed, dropped and restored', () => {
@@ -163,9 +177,9 @@ describe('the Blueprint page: Compare', () => {
     expect(r2.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([{ kind: 'change', removed: 'minute', added: 'few seconds' }]);
     expect(comparison.requirements![3]!.diff.segments).toEqual([{ kind: 'change', removed: '', added: 'Works for a third person too.' }]);
     // The sections: the Requirements are compared by id, not here.
-    expect(comparison.sections.map((section) => [section.title, section.change])).toEqual([
-      ['How it works', 'same'], ['What this is', 'same'], ['Who it is for', 'changed'], ['What done looks like', 'same'], ['In and out', 'same'],
-      ['What is there today', 'added'], ['How it is built', 'same'], ['Assumed', 'same'], ['Parked', 'same'],
+    expect(comparison.sections.map((section) => [section.key, section.title, section.change])).toEqual([
+      ['flow', 'How it works', 'same'], ['what', 'What this is', 'same'], ['who', 'Who it is for', 'changed'], ['done', 'What done looks like', 'same'], ['scope', 'In and out', 'same'],
+      ['today', 'What is there today', 'added'], ['how', 'How it is built', 'same'], ['assumed', 'What Margo assumed', 'same'], ['parked', 'Ideas for later', 'same'],
     ]);
     const who = comparison.sections[2]!;
     expect(who.size).toBe('small');
@@ -173,13 +187,14 @@ describe('the Blueprint page: Compare', () => {
     expect(who.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([{ kind: 'change', removed: 'two', added: 'three' }]);
     expect(comparison.sections[5]!.diff.segments).toEqual([{ kind: 'change', removed: '', added: 'A list on the fridge.' }]);
     expect(comparison.same).toBe(false);
-    expect(comparisonSummary(comparison)).toBe('1 section changed · 1 section added · R2 changed · R3 dropped · R4 restored · R5 added');
+    expect(comparisonSummary(comparison)).toBe('1 section changed, 1 new. Requirements: 1 new (R5), 1 changed (R2), 1 restored (R4), 1 dropped (R3).');
     // The other way round, the section is taken out.
     const back = compareBlueprints(doc(2, newer), doc(3, { ...newer, sections: { ...newer.sections, today: null } }), []);
     expect(back.sections.filter((section) => section.change !== 'same')).toEqual([
-      { title: 'What is there today', change: 'removed', size: null, diff: { segments: [{ kind: 'change', removed: 'A list on the fridge.', added: '' }], ratio: 1 } },
+      { key: 'today', title: 'What is there today', change: 'removed', size: null, whole: false, diff: { segments: [{ kind: 'change', removed: 'A list on the fridge.', added: '' }], ratio: 1 } },
     ]);
-    expect(comparisonSummary(back)).toBe('1 section taken out');
+    expect(comparisonSummary(back)).toBe('1 section taken out.');
+    expect(comparisonSummary(compareBlueprints(doc(1, { ...newer, sections: { ...newer.sections, today: null } }), doc(2, newer), []))).toBe('1 new section.');
   });
 
   it('calls a big change "rewritten", and two revisions that read the same, the same', () => {
@@ -187,7 +202,7 @@ describe('the Blueprint page: Compare', () => {
     const comparison = compareBlueprints(doc(1, pantry), doc(2, newer), []);
     const done = comparison.sections.find((section) => section.title === 'What done looks like')!;
     expect([done.change, done.size]).toEqual(['changed', 'rewritten']);
-    expect(comparisonSummary(comparison)).toBe('1 section changed');
+    expect(comparisonSummary(comparison)).toBe('1 section changed.');
     const same = compareBlueprints(doc(1, pantry), doc(4, pantry), []);
     expect(same.same).toBe(true);
     expect(same.requirements).toEqual([]);
@@ -210,15 +225,117 @@ describe('the Blueprint page: Compare', () => {
     expect(byTitle.get('What this is')!.change).toBe('added');
     expect(comparison.sections.slice(-2).map((section) => [section.title, section.change])).toEqual([['', 'removed'], ['Risks', 'removed']]);
     expect(sides(comparison.sections.at(-2)!.diff.segments).before).toBe('Pantry Pal\nA first draft.');
+    // The document's "Assumed" and "Parked" go by the page's names.
+    expect(byTitle.get(BLUEPRINT_BLOCK_TITLES.assumed)!.change).toBe('added');
+    expect(byTitle.get(BLUEPRINT_BLOCK_TITLES.parked)!.change).toBe('added');
+  });
+
+  it('leaves out phase 1\'s opening when it is only the plan\'s name, so the name is not "taken out"', () => {
+    const phase1 = text(1, '# Pantry Pal\n\n## Who it is for\n\nThe two people who share a kitchen, each on their own phone.');
+    const comparison = compareBlueprints(phase1, doc(2, pantry), []);
+    expect(comparison.sections.some((section) => section.title === '')).toBe(false);
+    expect(comparison.sections.find((section) => section.title === 'Who it is for')!.change).toBe('same');
+    expect(comparisonSummary(comparison)).not.toContain('taken out');
+  });
+
+  it('pairs Markdown headings whatever their case, and two alike in order', () => {
+    const older = text(1, '## who it is for\n\nThe two people.\n\n## Notes\n\nFirst.\n\n## Notes\n\nSecond.');
+    const newer = text(2, '## Who It Is For\n\nThe two people.\n\n## Notes\n\nFirst.\n\n## Notes\n\nSecond, changed.');
+    const comparison = compareBlueprints(older, newer, []);
+    expect(comparison.sections.map((section) => [section.key, section.change])).toEqual([['who it is for#1', 'same'], ['notes#1', 'same'], ['notes#2', 'changed']]);
+    expect(sides(comparison.sections[2]!.diff.segments)).toEqual({ before: 'Second.', after: 'Second, changed.' });
+  });
+
+  it('between two documents compares each block from the document, so a "##" line inside a section stays in it', () => {
+    const how = (last: string): BlueprintDocument => ({ ...pantry, sections: { ...pantry.sections, how: `Spine.\n\n## Requirements\n\n${last}\n\n## Who it is for\n\nNobody new.` } });
+    const comparison = compareBlueprints(doc(1, how('The server keeps one list.')), doc(2, how('Each phone keeps its own list.')), []);
+    expect(comparison.same).toBe(false);
+    expect(comparison.sections.filter((section) => section.change !== 'same').map((section) => [section.key, section.change])).toEqual([['how', 'changed']]);
+    expect(comparison.sections.filter((section) => section.title === 'Who it is for')).toHaveLength(1);
+    expect(comparisonSummary(comparison)).toBe('1 section changed.');
+  });
+
+  it('compares How it works, what Margo assumed and the ideas for later from their own lists, and the decisions alike on both sides', () => {
+    const cards: BlueprintCard[] = PANTRY.cards.map((ref) => ({
+      ...ref,
+      status: ref.key === 'data-storage' ? 'answered' : ref.status,
+      card: { question: `Card ${ref.key}?`, options: [{ id: 'shared', label: 'A shared account' }], recommendedOption: 'shared', keep: null },
+      answer: ref.key === 'data-storage' ? { kind: 'option', optionId: 'shared' } : null,
+      note: ref.key === 'data-storage' ? 'We both shop.' : null,
+    }));
+    const newer: BlueprintDocument = {
+      ...pantry,
+      flow: { ...pantry.flow!, steps: pantry.flow!.steps.map((step) => (step.id === 'tick' ? { ...step, title: 'They tick it off fast' } : step)) },
+      assumptions: pantry.assumptions.map((assumption) => (assumption.key === 'quiet-buzz' ? { ...assumption, says: 'Your partner\'s phone stays silent.' } : assumption)),
+      ideas: [...pantry.ideas, { key: 'barcodes', text: 'Scan a receipt.' }],
+    };
+    const comparison = compareBlueprints(doc(1, pantry), doc(2, newer), cards);
+    expect(comparison.sections.map((section) => [section.key, section.change])).toEqual([
+      ['flow', 'changed'], ['what', 'same'], ['who', 'same'], ['done', 'same'], ['scope', 'same'], ['how', 'same'],
+      ['decisions', 'same'], ['assumed', 'changed'], ['parked', 'changed'],
+    ]);
+    const flow = comparison.sections[0]!;
+    // Its own line and the step before it ("Then: They tick it off").
+    expect(flow.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([{ kind: 'change', removed: '', added: ' fast' }, { kind: 'change', removed: '', added: ' fast' }]);
+    expect(sides(comparison.sections[7]!.diff.segments).after).toContain('Your partner\'s phone stays silent.');
+    expect(sides(comparison.sections[8]!.diff.segments).after.endsWith('\nScan a receipt.')).toBe(true);
+    expect([comparison.sections[6]!.title, sides(comparison.sections[6]!.diff.segments).after]).toEqual(['Decisions', 'Card data-storage? A shared account We both shop.']);
+  });
+
+  it('counts a requirement changed only when the words the page shows changed, and diffs those words', () => {
+    const marked: BlueprintDocument = { ...pantry, requirements: pantry.requirements.map((requirement) => (requirement.id === 'R2' ? { ...requirement, text: 'A change made by one shows for the other **within a minute**.' } : requirement)) };
+    const same = compareBlueprints(doc(1, pantry), doc(2, marked), []);
+    expect(same.requirements).toEqual([]);
+    expect(same.same).toBe(true);
+    const reworded: BlueprintDocument = { ...marked, requirements: marked.requirements.map((requirement) => (requirement.id === 'R2' ? { ...requirement, text: 'A change made by one shows for the other **within a few seconds**.' } : requirement)) };
+    const changed = compareBlueprints(doc(2, marked), doc(3, reworded), []).requirements!;
+    expect(changed.map((change) => [change.id, change.change, change.before, change.after])).toEqual([
+      ['R2', 'changed', 'A change made by one shows for the other within a minute.', 'A change made by one shows for the other within a few seconds.'],
+    ]);
+    expect(changed[0]!.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([{ kind: 'change', removed: 'minute', added: 'few seconds' }]);
+    // The diff is of the words shown: no Markdown marks in it.
+    expect(sides(changed[0]!.diff.segments)).toEqual({ before: changed[0]!.before, after: changed[0]!.after });
+    // A change to a requirement alone is a change.
+    expect(comparisonSummary(compareBlueprints(doc(2, marked), doc(3, reworded), []))).toBe('Requirements: 1 changed (R2).');
+    // Rewritten end to end.
+    const rewritten: BlueprintDocument = { ...pantry, requirements: pantry.requirements.map((requirement) => (requirement.id === 'R1' ? { ...requirement, text: 'Every phone in the house gets its own copy, emailed nightly.' } : requirement)) };
+    expect(compareBlueprints(doc(1, pantry), doc(2, rewritten), []).requirements!.map((change) => [change.id, change.size])).toEqual([['R1', 'rewritten']]);
+  });
+
+  it('compares a section too long to align word by word paragraph by paragraph, and says when even a paragraph is too long', () => {
+    const paragraph = (n: number): string => `Paragraph ${n} ${'word '.repeat(100).trim()}.`;
+    const many = Array.from({ length: 30 }, (_, index) => paragraph(index + 1));
+    const before = many.join('\n\n');
+    const after = [`${many[0]!} Edited.`, ...many.slice(1, -1), many.at(-1)!.replace('Paragraph 30', 'Paragraph thirty')].join('\n\n');
+    const older: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, how: before } };
+    const newer: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, how: after } };
+    // Too long for the word diff as a whole.
+    expect(wordDiffAligns(blueprintShownText(before), blueprintShownText(after))).toBe(false);
+    const how = compareBlueprints(doc(1, older), doc(2, newer), []).sections.find((section) => section.key === 'how')!;
+    expect([how.change, how.size, how.whole]).toEqual(['changed', 'small', false]);
+    expect(how.diff.segments.filter((segment) => segment.kind === 'change')).toEqual([
+      { kind: 'change', removed: '', added: ' Edited.' },
+      { kind: 'change', removed: '30', added: 'thirty' },
+    ]);
+    expect(sides(how.diff.segments)).toEqual({ before: blueprintShownText(before), after: blueprintShownText(after) });
+    // One paragraph, edited at both ends, is shown whole: too long to compare.
+    const long = `Start ${'word '.repeat(1500).trim()} end.`;
+    const one = compareBlueprints(
+      doc(1, { ...pantry, sections: { ...pantry.sections, how: long } }),
+      doc(2, { ...pantry, sections: { ...pantry.sections, how: long.replace('Start', 'Begin').replace('end.', 'finish.') } }),
+      [],
+    ).sections.find((section) => section.key === 'how')!;
+    expect([one.change, one.size, one.whole]).toEqual(['changed', null, true]);
+    expect(one.diff.segments).toEqual([{ kind: 'change', removed: long, added: long.replace('Start', 'Begin').replace('end.', 'finish.') }]);
   });
 
   it('refuses by name two revisions of different plans, the newer first, and a document that lost a requirement id', () => {
     const other: BlueprintRevision = { ...doc(1, pantry), planId: 'plan-ffffffffffff' };
     expect(() => compareBlueprints(other, doc(2, pantry), [])).toThrow(BlueprintCompareError);
-    expect(() => compareBlueprints(other, doc(2, pantry), [])).toThrow('Compare sets two revisions of one plan side by side');
-    expect(() => compareBlueprints(doc(2, pantry), doc(1, pantry), [])).toThrow('Compare takes the older revision first: 2 is not older than 1');
+    expect(() => compareBlueprints(other, doc(2, pantry), [])).toThrow('Compare sets two versions of one plan side by side');
+    expect(() => compareBlueprints(doc(2, pantry), doc(1, pantry), [])).toThrow('Compare takes the older version first: 2 is not older than 1');
     expect(() => compareBlueprints(doc(2, pantry), doc(2, pantry), [])).toThrow(BlueprintCompareError);
     const lost: BlueprintDocument = { ...pantry, requirements: pantry.requirements.slice(0, 3) };
-    expect(() => compareBlueprints(doc(1, pantry), doc(2, lost), [])).toThrow('revision 2 has no R4, which revision 1 has: a requirement id is never removed');
+    expect(() => compareBlueprints(doc(1, pantry), doc(2, lost), [])).toThrow('version 2 has no R4, which version 1 has: a requirement id is never removed');
   });
 });

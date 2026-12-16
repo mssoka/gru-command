@@ -132,6 +132,8 @@ describe('role definitions (E8)', () => {
       'Never add\n`-f`',
       '`not_your_turn`',
       'the owner takes the\nBlueprint to Gru',
+      // The owner's page calls a revision a version (#693 phase 2).
+      'call it a version ("version 3")',
     ]) expect(margo.systemPrompt).toContain(clause);
     expect(margo.systemPrompt).not.toContain('curl -sf');
     // Her copies of the token line are the one her turn message carries,

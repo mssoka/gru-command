@@ -7,7 +7,7 @@
 
 .plan-bp { display: grid; gap: 16px; min-width: 0; }
 
-/* ── The revision picker and Compare ── */
+/* ── The version picker and Compare ── */
 .plan-bp__bar {
   display: flex;
   flex-wrap: wrap;
@@ -39,12 +39,12 @@
   max-width: 100%;
 }
 
-.plan-bp__select:focus-visible,
+/* The pickers and the box take the room's yellow ring (.pp-input); the
+   buttons an ink one, which shows on yellow and flips with the theme. */
 .plan-bp .pp-btn:focus-visible,
 .plan-bp__abtn:focus-visible,
-.plan-bp__idea:focus-visible,
-.plan-bp__input:focus-visible {
-  outline: 3px solid var(--rev);
+.plan-bp__idea:focus-visible {
+  outline: 3px solid var(--ink);
   outline-offset: 2px;
 }
 
@@ -130,7 +130,7 @@
   color: var(--muted);
 }
 
-.plan-bp__dropped { font-size: 10px; padding: 1px 8px; border-style: dashed; color: var(--muted); background: transparent; }
+.plan-bp__dropped { font-size: 11px; padding: 1px 8px; border-style: dashed; color: var(--muted); background: transparent; }
 
 /* ── What Margo assumed, where its words are ── */
 .plan-bp__assume {
@@ -146,8 +146,8 @@
 
 /* Kept by the owner: still her words, with the owner's green under them. */
 .plan-bp__assume--kept { box-shadow: inset 0 -3px 0 var(--done); }
-.plan-bp__assume--open { outline: 2.5px solid var(--line); outline-offset: 1px; }
-.plan-bp__assume:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+.plan-bp__assume--open { outline: 2.5px solid var(--ink); outline-offset: 1px; }
+.plan-bp__assume:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 /* ── Decisions ── */
 .plan-bp__dec {
@@ -223,8 +223,10 @@
   gap: 10px;
   min-width: 0;
   font-size: 14px;
-  animation: plan-bp-open 0.24s var(--ease-pop) both;
 }
+
+/* It moves in when it opens, not when it is drawn again. */
+.plan-bp__panel--opening { animation: plan-bp-open 0.24s var(--ease-pop) both; }
 
 @keyframes plan-bp-open {
   from { transform: translateY(-6px); }
@@ -254,7 +256,7 @@
   outline: none;
 }
 
-.plan-bp__says:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+.plan-bp__says:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .plan-bp__where { margin: 0; font-size: 13px; color: var(--muted); }
 .plan-bp__where-on { font-weight: 800; color: var(--ink); }
@@ -321,9 +323,9 @@
   font-size: 13px;
   font-weight: 700;
   text-align: left;
-  color: var(--muted);
+  color: var(--ink);
   background: transparent;
-  border: 2.5px dashed var(--line);
+  border: 2.5px dashed var(--ink);
   border-radius: 999px;
   padding: 4px 12px 4px 5px;
   cursor: pointer;
@@ -331,7 +333,8 @@
 }
 
 .plan-bp__idea:hover:not(:disabled) { transform: translate(-1px, -1px); }
-.plan-bp__idea:disabled { cursor: default; }
+/* On an earlier version or an archived plan: to read, not to press. */
+.plan-bp__idea:disabled { cursor: default; color: var(--muted); border-color: var(--line); box-shadow: none; }
 
 .plan-bp__idea--starred {
   color: var(--ink);
@@ -388,7 +391,7 @@
 
 .plan-bp__cpart { display: grid; gap: 6px; min-width: 0; }
 .plan-bp__cpart .plan-bp__title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.plan-bp__cchip { font-size: 10px; padding: 1px 8px; letter-spacing: 0.04em; text-transform: none; color: var(--ink); }
+.plan-bp__cchip { font-size: 11px; padding: 1px 8px; letter-spacing: 0.04em; text-transform: none; color: var(--ink); }
 .plan-bp__cchip.pp-chip--done,
 .plan-bp__cchip.pp-chip--rev { color: var(--on-state); }
 .plan-bp__cchip--rewritten { background: var(--rev); color: var(--on-state); }
@@ -413,7 +416,10 @@
 .plan-bp__ins {
   background: var(--diff-ins-bg);
   color: var(--diff-ins-ink);
-  text-decoration: none;
+  /* Not by colour alone: new words are underlined, removed ones struck. */
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
   border-radius: 4px;
   padding: 0 2px;
 }
@@ -449,11 +455,25 @@
   .plan-bp__req > .plan-bp__dropped { grid-column: 2; justify-self: start; }
 }
 
+/* Touch: every control at least 44px tall (the inline yellow words each
+   have their row under What Margo assumed). */
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-bp__select,
+  .plan-bp__comparebtn,
+  .plan-bp__back,
+  .plan-bp__cdone,
+  .plan-bp__keepbtn,
+  .plan-bp__change,
+  .plan-bp__ask,
+  .plan-bp__idea { min-height: 44px; }
+  .plan-bp__close { width: 44px; height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .plan-bp__panel,
-  .plan-bp__idea[aria-busy='true'] .plan-bp__star { animation: none; }
+  .plan-bp__star,
   .plan-bp__abtn,
-  .plan-bp__idea { transition: none; }
+  .plan-bp__idea { animation: none !important; transition: none !important; }
   .plan-bp__abtn:hover,
   .plan-bp__idea:hover:not(:disabled) { transform: none; }
 }

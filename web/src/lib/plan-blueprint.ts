@@ -5,17 +5,20 @@
  * sits in the words the page shows, and Compare between two revisions.
  * Pure: the page (web/src/ui/plan-blueprint.ts) draws what these return.
  *
- * Compare reads both revisions as Markdown, the way `revisionMarkdown`
- * writes them (phase 1's text as written, a document through
- * `blueprintMarkdown`), section by section, and diffs the words the page
- * shows with the Book of Lessons' `wordDiff`. Between two documents the
- * requirements are compared by id instead.
+ * Compare diffs the words the page shows with the Book of Lessons'
+ * `wordDiff`. Between two documents it goes block by block from the
+ * documents themselves: each section, the requirements by id, How it works,
+ * the decisions, what Margo assumed and the ideas for later. When a side is
+ * phase 1's Markdown it reads both as Markdown (`revisionMarkdown`) and
+ * pairs their `##` sections by heading.
  */
 
 import {
   BLUEPRINT_FORMAT_DOCUMENT,
   BLUEPRINT_SECTION_TITLES,
+  blueprintMarkdown,
   blueprintShownBlock,
+  describeCardAnswer,
   blueprintShownText,
   revisionMarkdown,
   type BlueprintAssumption,
@@ -26,7 +29,7 @@ import {
   type BlueprintSectionKey,
   type PlanMark,
 } from '../../../src/plans/blueprint-doc.js';
-import { changeSize, wordDiff, type ChangeSize, type WordDiff } from './lesson-review.js';
+import { changeSize, wordDiff, wordDiffAligns, type ChangeSize, type DiffSegment, type WordDiff } from './lesson-review.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
 // ---------------------------------------------------------------------
@@ -41,14 +44,25 @@ export const BLUEPRINT_BLOCK_ORDER: readonly BlueprintBlockKey[] = [
   'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked',
 ];
 
-/** Each block's heading: the same words `blueprintMarkdown` writes, so the
- * page and Compare name a block alike. */
+/** Each block's heading on the page, and in Compare. The sections and
+ * the requirements read as `blueprintMarkdown` writes them; what it heads
+ * "Assumed" and "Parked" the page names in plain words. */
 export const BLUEPRINT_BLOCK_TITLES: Readonly<Record<BlueprintBlockKey, string>> = {
   ...BLUEPRINT_SECTION_TITLES,
   requirements: 'Requirements',
   decisions: 'Decisions',
-  assumed: 'Assumed',
-  parked: 'Parked',
+  assumed: `What ${PLANNER_NAME} assumed`,
+  parked: 'Ideas for later',
+};
+
+/** The flow diagram's heading, as `blueprintMarkdown` writes it. */
+export const FLOW_TITLE = 'How it works';
+
+/** `blueprintMarkdown`'s headings for the blocks the page names otherwise:
+ * Compare pairs Markdown sections by heading and shows the page's words. */
+const MARKDOWN_HEADINGS: Readonly<Record<string, string>> = {
+  assumed: BLUEPRINT_BLOCK_TITLES.assumed,
+  parked: BLUEPRINT_BLOCK_TITLES.parked,
 };
 
 /** The blocks a document shows, in order: a section left out (`today`,
@@ -141,7 +155,7 @@ export const QUOTE_CONTEXT_CHARS = 80;
 export interface QuoteContext {
   /** The section key or requirement id it rests on. */
   readonly on: string;
-  /** Where that is, in words: a section's heading or the requirement's id. */
+  /** Where that is, in words: a section's heading, or "requirement R2". */
   readonly where: string;
   /** Its line as the page shows it, cut around the quote with "…". */
   readonly before: string;
@@ -165,7 +179,7 @@ export function quoteContext(doc: BlueprintDocument, assumption: BlueprintAssump
   const section = (BLUEPRINT_SECTION_TITLES as Readonly<Record<string, string>>)[assumption.on];
   return {
     on: assumption.on,
-    where: section ?? assumption.on,
+    where: section ?? `requirement ${assumption.on}`,
     before: head.length > QUOTE_CONTEXT_CHARS ? `…${head.slice(-QUOTE_CONTEXT_CHARS).trimStart()}` : head,
     quote,
     after: tail.length > QUOTE_CONTEXT_CHARS ? `${tail.slice(0, QUOTE_CONTEXT_CHARS).trimEnd()}…` : tail,
@@ -222,12 +236,20 @@ export function markdownSections(markdown: string): readonly MarkdownSection[] {
 export type SectionChange = 'same' | 'changed' | 'added' | 'removed';
 
 export interface ComparedSection {
-  /** The heading; '' for the text before the first one (phase 1's title). */
+  /** What pairs the two sides: a block's key between two documents, the
+   * heading (and its place among those alike) between Markdown. */
+  readonly key: string;
+  /** The heading, as the page names it; '' for the text before the first
+   * one. */
   readonly title: string;
   readonly change: SectionChange;
-  /** How much a changed section changed; null otherwise. "rewritten" is
-   * shown before and after, side by side, not as a word diff. */
+  /** How much a changed section changed; null otherwise, and for one too
+   * long to compare word by word. "rewritten" is shown before and after,
+   * side by side, not as a word diff. */
   readonly size: ChangeSize | null;
+  /** Too long to compare word by word: its changed paragraphs are shown
+   * whole, the older struck and the newer marked new. */
+  readonly whole: boolean;
   /** The words the page shows, older to newer. An added section is all
    * added, a removed one all removed. */
   readonly diff: WordDiff;
@@ -238,7 +260,8 @@ export type RequirementChangeKind = 'added' | 'changed' | 'dropped' | 'restored'
 export interface RequirementChange {
   readonly id: string;
   readonly change: RequirementChangeKind;
-  /** Its words in the older revision; null when it is new. */
+  /** Its words as the page shows them in the older revision; null when it
+   * is new. */
   readonly before: string | null;
   readonly after: string;
   readonly diff: WordDiff;
@@ -251,28 +274,79 @@ export interface BlueprintComparison {
   /** By requirement id, in the newer revision's order; null when either
    * side is phase 1's Markdown, which has no reliable ids. */
   readonly requirements: readonly RequirementChange[] | null;
-  /** Every section, in the newer revision's order, then any the older one
-   * had and the newer has not. Between two documents the requirements are
-   * compared by id above, not here. */
+  /** Every block (two documents) or `##` section (Markdown), in the newer
+   * revision's order, then any the older one had and the newer has not.
+   * Between two documents the requirements are compared by id above, not
+   * here. */
   readonly sections: readonly ComparedSection[];
   /** Nothing differs. */
   readonly same: boolean;
+}
+
+/** One block of text to compare, as the page shows it. */
+interface TextBlock {
+  readonly key: string;
+  readonly title: string;
+  readonly shown: string;
 }
 
 function sectionKey(title: string): string {
   return title.trim().toLowerCase().replace(/\s+/gu, ' ');
 }
 
-/** Each section keyed by its heading, a second one of the same heading by
- * its place among them, so two `## Notes` pair in order. */
-function keyedSections(markdown: string): readonly (MarkdownSection & { readonly key: string; readonly shown: string })[] {
+/** Phase 1's opening when it is only the plan's name as a `#` title: no
+ * part of the plan, so not "taken out" of a document, which has none. */
+const TITLE_ONLY = /^#[ \t]+[^\n]*$/u;
+
+/** Markdown's sections keyed by heading, a second one of the same heading
+ * by its place among them, so two `## Notes` pair in order. */
+function markdownBlocks(markdown: string): readonly TextBlock[] {
   const seen = new Map<string, number>();
-  return markdownSections(markdown).map((section) => {
-    const base = sectionKey(section.title);
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return { ...section, key: `${base}#${count}`, shown: blueprintShownText(section.body) };
-  });
+  return markdownSections(markdown)
+    .filter((section) => section.title !== '' || !TITLE_ONLY.test(section.body))
+    .map((section) => {
+      const base = sectionKey(section.title);
+      const count = (seen.get(base) ?? 0) + 1;
+      seen.set(base, count);
+      return { key: `${base}#${count}`, title: MARKDOWN_HEADINGS[base] ?? section.title, shown: blueprintShownText(section.body) };
+    });
+}
+
+/** "How it works" as `blueprintMarkdown` writes it, without its heading:
+ * the document's Markdown with the flow, less the same without it. */
+function flowMarkdown(doc: BlueprintDocument, cards: readonly BlueprintCard[]): string | null {
+  if (doc.flow === null) return null;
+  const head = `## ${FLOW_TITLE}\n\n`;
+  const all = blueprintMarkdown(doc, cards, { flow: true });
+  const rest = blueprintMarkdown(doc, cards, { flow: false });
+  if (!all.startsWith(head) || !all.endsWith(`\n\n${rest}`)) {
+    throw new BlueprintCompareError(`blueprintMarkdown no longer writes "${FLOW_TITLE}" first: Compare cannot read the flow from it`);
+  }
+  return all.slice(head.length, all.length - rest.length - 2);
+}
+
+/** A document's blocks in the page's order, How it works first; the
+ * requirements are compared by id instead. */
+function documentBlocks(doc: BlueprintDocument, cards: readonly BlueprintCard[]): readonly TextBlock[] {
+  const blocks: TextBlock[] = [];
+  const flow = flowMarkdown(doc, cards);
+  if (flow !== null) blocks.push({ key: 'flow', title: FLOW_TITLE, shown: blueprintShownText(flow) });
+  for (const key of blueprintBlocks(doc, cards)) {
+    const title = BLUEPRINT_BLOCK_TITLES[key];
+    switch (key) {
+      case 'requirements': break;
+      case 'decisions': {
+        const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
+        const lines = decided.map((card) => [card.card.question, describeCardAnswer(card.card, card.answer!), card.note ?? ''].filter((part) => part !== '').join(' '));
+        blocks.push({ key, title, shown: lines.join('\n') });
+        break;
+      }
+      case 'assumed': blocks.push({ key, title, shown: doc.assumptions.map((assumption) => assumption.says).join('\n') }); break;
+      case 'parked': blocks.push({ key, title, shown: doc.ideas.map((idea) => idea.text).join('\n') }); break;
+      default: blocks.push({ key, title, shown: blueprintShownText(doc.sections[key] ?? '') });
+    }
+  }
+  return blocks;
 }
 
 function whole(side: 'removed' | 'added', text: string): WordDiff {
@@ -280,30 +354,141 @@ function whole(side: 'removed' | 'added', text: string): WordDiff {
   return { segments: [{ kind: 'change', removed: side === 'removed' ? text : '', added: side === 'added' ? text : '' }], ratio: 1 };
 }
 
+/** Above this many line pairs, paragraphs are not aligned either. */
+const MAX_LINE_CELLS = 4_000_000;
+
+/** Two texts too long for `wordDiff` to align word by word, compared
+ * paragraph by paragraph (each line the page shows): the paragraphs alike
+ * stay plain, and each run of changed ones is diffed word by word, or shown
+ * whole (`whole`) when it too is too long. */
+function paragraphDiff(before: string, after: string): { readonly diff: WordDiff; readonly whole: boolean } {
+  // Each line with its own line break, so the pieces join back exactly.
+  const a = before.split(/(?<=\n)/u);
+  const b = after.split(/(?<=\n)/u);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix += 1;
+  const midA = a.slice(prefix, a.length - suffix);
+  const midB = b.slice(prefix, b.length - suffix);
+  const steps: { readonly kind: 'same' | 'removed' | 'added'; readonly text: string }[] = [];
+  const n = midA.length;
+  const m = midB.length;
+  if ((n + 1) * (m + 1) > MAX_LINE_CELLS) {
+    steps.push({ kind: 'removed', text: midA.join('') }, { kind: 'added', text: midB.join('') });
+  } else {
+    const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        lcs[i]![j] = midA[i] === midB[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (midA[i] === midB[j]) {
+        steps.push({ kind: 'same', text: midA[i]! });
+        i += 1;
+        j += 1;
+      } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) {
+        steps.push({ kind: 'removed', text: midA[i]! });
+        i += 1;
+      } else {
+        steps.push({ kind: 'added', text: midB[j]! });
+        j += 1;
+      }
+    }
+    while (i < n) steps.push({ kind: 'removed', text: midA[i++]! });
+    while (j < m) steps.push({ kind: 'added', text: midB[j++]! });
+  }
+  const segments: DiffSegment[] = [];
+  const same = (text: string): void => {
+    if (text === '') return;
+    const last = segments.at(-1);
+    if (last?.kind === 'same') segments[segments.length - 1] = { kind: 'same', text: last.text + text };
+    else segments.push({ kind: 'same', text });
+  };
+  let tooLong = false;
+  let removed = '';
+  let added = '';
+  const flush = (): void => {
+    if (removed === '' && added === '') return;
+    if (removed !== '' && added !== '' && wordDiffAligns(removed, added)) {
+      for (const segment of wordDiff(removed, added).segments) {
+        if (segment.kind === 'same') same(segment.text);
+        else segments.push(segment);
+      }
+    } else {
+      if (removed !== '' && added !== '') tooLong = true;
+      segments.push({ kind: 'change', removed, added });
+    }
+    removed = '';
+    added = '';
+  };
+  same(a.slice(0, prefix).join(''));
+  for (const step of steps) {
+    if (step.kind === 'same') {
+      flush();
+      same(step.text);
+    } else if (step.kind === 'removed') removed += step.text;
+    else added += step.text;
+  }
+  flush();
+  same(a.slice(a.length - suffix).join(''));
+  const changed = segments.reduce((total, segment) => total + (segment.kind === 'change' ? segment.removed.length + segment.added.length : 0), 0);
+  return { diff: { segments, ratio: changed / Math.max(1, before.length + after.length) }, whole: tooLong };
+}
+
+/** The words the page shows, compared: word by word, or paragraph by
+ * paragraph when they are too long for that. */
+function compareText(before: string, after: string): { readonly diff: WordDiff; readonly whole: boolean } {
+  return wordDiffAligns(before, after) ? { diff: wordDiff(before, after), whole: false } : paragraphDiff(before, after);
+}
+
 function compareRequirements(before: BlueprintDocument, after: BlueprintDocument, from: number, to: number): readonly RequirementChange[] {
   const older = new Map(before.requirements.map((requirement) => [requirement.id, requirement]));
   for (const id of older.keys()) {
     if (!after.requirements.some((requirement) => requirement.id === id)) {
-      throw new BlueprintCompareError(`revision ${to} has no ${id}, which revision ${from} has: a requirement id is never removed`);
+      throw new BlueprintCompareError(`version ${to} has no ${id}, which version ${from} has: a requirement id is never removed`);
     }
   }
+  // A requirement as the page shows it: its line through the inline rules.
+  const shown = (doc: BlueprintDocument, id: string): string => blueprintShownBlock(doc, id) ?? '';
   const changes: RequirementChange[] = [];
   for (const requirement of after.requirements) {
+    const now = shown(after, requirement.id);
     const was = older.get(requirement.id);
     if (was === undefined) {
-      const diff = whole('added', requirement.text);
-      changes.push({ id: requirement.id, change: 'added', before: null, after: requirement.text, diff, size: changeSize(diff.ratio) });
+      const diff = whole('added', now);
+      changes.push({ id: requirement.id, change: 'added', before: null, after: now, diff, size: changeSize(diff.ratio) });
       continue;
     }
+    const then = shown(before, requirement.id);
     const change: RequirementChangeKind | null = !was.dropped && requirement.dropped ? 'dropped'
       : was.dropped && !requirement.dropped ? 'restored'
-      : was.text !== requirement.text ? 'changed'
+      : then !== now ? 'changed'
       : null;
     if (change === null) continue;
-    const diff = wordDiff(blueprintShownText(was.text), blueprintShownText(requirement.text));
-    changes.push({ id: requirement.id, change, before: was.text, after: requirement.text, diff, size: changeSize(diff.ratio) });
+    const { diff } = compareText(then, now);
+    changes.push({ id: requirement.id, change, before: then, after: now, diff, size: changeSize(diff.ratio) });
   }
   return changes;
+}
+
+function compareBlocks(older: readonly TextBlock[], newer: readonly TextBlock[]): readonly ComparedSection[] {
+  const sections: ComparedSection[] = newer.map((block) => {
+    const was = older.find((candidate) => candidate.key === block.key);
+    if (was === undefined) return { key: block.key, title: block.title, change: 'added', size: null, whole: false, diff: whole('added', block.shown) };
+    if (was.shown === block.shown) return { key: block.key, title: block.title, change: 'same', size: null, whole: false, diff: wordDiff(was.shown, block.shown) };
+    const compared = compareText(was.shown, block.shown);
+    return { key: block.key, title: block.title, change: 'changed', size: compared.whole ? null : changeSize(compared.diff.ratio), whole: compared.whole, diff: compared.diff };
+  });
+  for (const was of older) {
+    if (!newer.some((block) => block.key === was.key)) {
+      sections.push({ key: was.key, title: was.title, change: 'removed', size: null, whole: false, diff: whole('removed', was.shown) });
+    }
+  }
+  return sections;
 }
 
 /**
@@ -313,31 +498,19 @@ function compareRequirements(before: BlueprintDocument, after: BlueprintDocument
  */
 export function compareBlueprints(before: BlueprintRevision, after: BlueprintRevision, cards: readonly BlueprintCard[]): BlueprintComparison {
   if (before.planId !== after.planId) {
-    throw new BlueprintCompareError(`revision ${before.revision} is of plan "${before.planId}" and revision ${after.revision} of plan "${after.planId}": Compare sets two revisions of one plan side by side`);
+    throw new BlueprintCompareError(`version ${before.revision} is of plan "${before.planId}" and version ${after.revision} of plan "${after.planId}": Compare sets two versions of one plan side by side`);
   }
   if (before.revision >= after.revision) {
-    throw new BlueprintCompareError(`Compare takes the older revision first: ${before.revision} is not older than ${after.revision}`);
+    throw new BlueprintCompareError(`Compare takes the older version first: ${before.revision} is not older than ${after.revision}`);
   }
-  const documents = before.format === BLUEPRINT_FORMAT_DOCUMENT && after.format === BLUEPRINT_FORMAT_DOCUMENT;
-  const requirements = documents ? compareRequirements(before.document, after.document, before.revision, after.revision) : null;
-  // Between two documents the requirements are compared by id instead.
-  const byId = `${sectionKey(BLUEPRINT_BLOCK_TITLES.requirements)}#`;
-  const read = (revision: BlueprintRevision) => keyedSections(revisionMarkdown(revision, cards, { flow: true }))
-    .filter((section) => !documents || !section.key.startsWith(byId));
-  const olderSections = read(before);
-  const newerSections = read(after);
-  const sections: ComparedSection[] = newerSections.map((section) => {
-    const was = olderSections.find((candidate) => candidate.key === section.key);
-    if (was === undefined) return { title: section.title, change: 'added', size: null, diff: whole('added', section.shown) };
-    const diff = wordDiff(was.shown, section.shown);
-    return was.shown === section.shown
-      ? { title: section.title, change: 'same', size: null, diff }
-      : { title: section.title, change: 'changed', size: changeSize(diff.ratio), diff };
-  });
-  for (const was of olderSections) {
-    if (!newerSections.some((section) => section.key === was.key)) {
-      sections.push({ title: was.title, change: 'removed', size: null, diff: whole('removed', was.shown) });
-    }
+  let requirements: readonly RequirementChange[] | null = null;
+  let sections: readonly ComparedSection[];
+  if (before.format === BLUEPRINT_FORMAT_DOCUMENT && after.format === BLUEPRINT_FORMAT_DOCUMENT) {
+    requirements = compareRequirements(before.document, after.document, before.revision, after.revision);
+    sections = compareBlocks(documentBlocks(before.document, cards), documentBlocks(after.document, cards));
+  } else {
+    const read = (revision: BlueprintRevision) => markdownBlocks(revisionMarkdown(revision, cards, { flow: true }));
+    sections = compareBlocks(read(before), read(after));
   }
   return {
     before: before.revision,
@@ -348,19 +521,33 @@ export function compareBlueprints(before: BlueprintRevision, after: BlueprintRev
   };
 }
 
-/** "3 sections changed · R5 added · R2 changed · R3 dropped", or that
- * nothing changed. */
+const REQUIREMENT_WORDS: readonly (readonly [RequirementChangeKind, string])[] = [
+  ['added', 'new'],
+  ['changed', 'changed'],
+  ['restored', 'restored'],
+  ['dropped', 'dropped'],
+];
+
+/** "2 sections changed, 1 new. Requirements: 1 new (R5), 3 changed (R1,
+ * R2, R4), 1 dropped (R3).", or that nothing changed. */
 export function comparisonSummary(comparison: BlueprintComparison): string {
   if (comparison.same) return 'Nothing changed between them.';
-  const parts: string[] = [];
-  const counted = comparison.sections.filter((section) => section.change !== 'same');
-  const count = (change: SectionChange, word: string): void => {
-    const n = counted.filter((section) => section.change === change).length;
-    if (n > 0) parts.push(`${n} ${n === 1 ? 'section' : 'sections'} ${word}`);
-  };
-  count('changed', 'changed');
-  count('added', 'added');
-  count('removed', 'taken out');
-  for (const change of comparison.requirements ?? []) parts.push(`${change.id} ${change.change}`);
-  return parts.join(' · ');
+  const sentences: string[] = [];
+  const count = (change: SectionChange): number => comparison.sections.filter((section) => section.change === change).length;
+  const counts = ([['changed', count('changed')], ['added', count('added')], ['removed', count('removed')]] as const).filter(([, n]) => n > 0);
+  if (counts.length > 0) {
+    const noun = (n: number): string => (n === 1 ? 'section' : 'sections');
+    sentences.push(`${counts.map(([change, n], index) => {
+      const word = change === 'changed' ? 'changed' : change === 'added' ? 'new' : 'taken out';
+      if (index > 0) return `${n} ${word}`;
+      return change === 'added' ? `${n} new ${noun(n)}` : `${n} ${noun(n)} ${word}`;
+    }).join(', ')}.`);
+  }
+  const changes = comparison.requirements ?? [];
+  const groups = REQUIREMENT_WORDS.flatMap(([kind, word]) => {
+    const ids = changes.filter((change) => change.change === kind).map((change) => change.id);
+    return ids.length === 0 ? [] : [`${ids.length} ${word} (${ids.join(', ')})`];
+  });
+  if (groups.length > 0) sentences.push(`Requirements: ${groups.join(', ')}.`);
+  return sentences.join(' ');
 }

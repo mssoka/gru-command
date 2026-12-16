@@ -27,7 +27,7 @@
 import '../styles/plan-blueprint.css';
 import { revisionMarkdown, type BlueprintAssumption, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { CHANGE_SIZE_LABEL, type DiffSegment } from '../lib/lesson-review.js';
-import { renderMarkdown } from '../lib/markdown.js';
+import { renderMarkdown, renderMarkdownInline } from '../lib/markdown.js';
 import {
   BLUEPRINT_BLOCK_TITLES,
   assumptionCounts,
@@ -41,6 +41,7 @@ import {
   quoteSpans,
   quotesOn,
   type BlueprintComparison,
+  type ComparedSection,
   type RequirementChange,
 } from '../lib/plan-blueprint.js';
 import {
@@ -211,14 +212,15 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
 
 /** Fired (bubbling) from the sections mount when the revision it shows
  * changes: `detail` is the earlier revision shown, or null for the latest.
- * The page names it in the pane's heading. */
+ * The page names it in the pane's heading. The owner reads a revision as a
+ * "version". */
 export const BLUEPRINT_SHOWN_EVENT = 'plan-blueprint-shown';
 
-/** The Blueprint pane's heading: the latest revision, or the earlier one
+/** The Blueprint pane's heading: the latest version, or the earlier one
  * shown and the latest beside it. */
 export function blueprintPaneTitle(latest: number | null, shown: number | null): string {
   if (latest === null) return 'Blueprint';
-  return shown === null || shown === latest ? `Blueprint · revision ${latest}` : `Blueprint · revision ${shown} of ${latest}`;
+  return shown === null || shown === latest ? `Blueprint · version ${latest}` : `Blueprint · version ${shown} of ${latest}`;
 }
 
 /** A page bug: GC answered a revision with another one. */
@@ -369,19 +371,35 @@ const REQUIREMENT_CHANGE_CHIP: Readonly<Record<RequirementChange['change'], stri
   dropped: 'pp-chip--park',
 };
 
+const REQUIREMENT_CHANGE_WORD: Readonly<Record<RequirementChange['change'], string>> = {
+  added: 'New',
+  changed: 'Changed',
+  restored: 'Restored',
+  dropped: 'Dropped',
+};
+
+/** A section's chip in Compare. */
+function sectionChip(section: ComparedSection): string {
+  if (section.change === 'added') return 'New';
+  if (section.change === 'removed') return 'Taken out';
+  if (section.whole) return 'Too long to compare word by word';
+  return section.size === 'rewritten' ? 'Rewritten' : CHANGE_SIZE_LABEL[section.size ?? 'small'];
+}
+
 /**
  * The sections part: the Blueprint as a page, in its fixed order.
  *
  * - The sections, with each requirement's id beside it; a dropped one is
  *   struck through in its place, never renumbered.
  * - What Margo assumed, in yellow where its words are and listed under
- *   Assumed with "N made by Margo · M kept by you". Tapping one opens its
- *   panel: Keep (no turn; it lapses when she rewords it), Change it and Ask
- *   Margo (a message `about` it, which starts her turn), and the words it
- *   hangs on in their line.
- * - The parked ideas as chips, each with a star (no turn).
- * - A revision picker, for any earlier revision (to read only), and
- *   Compare against any revision before the one shown.
+ *   "What Margo assumed" with "N made by Margo · M kept by you". Tapping
+ *   one opens its panel: Keep (no turn; it lapses when she rewords it),
+ *   Change it and Ask Margo (a message `about` it, which starts her turn),
+ *   and the words it hangs on in their line.
+ * - The ideas for later as chips, each with a star (no turn).
+ * - A version picker, for any earlier revision (to read only), and
+ *   Compare against any revision before the one shown. The owner reads a
+ *   revision as a "version".
  *
  * Only the latest revision of a plan still being planned can be marked or
  * written about. A read of the plan that changes nothing it shows leaves
@@ -405,6 +423,12 @@ class SectionsPart implements BlueprintPartHandle {
   private readonly drafts = new Map<string, string>();
   /** Marks being written, by `kind:key`, with the state they ask for. */
   private readonly pending = new Map<string, boolean>();
+  /** Messages about an assumption being sent, by its key: a panel closed
+   * and opened again shows it, with its buttons off, until it is in. */
+  private readonly sending = new Set<string>();
+  /** What the last Keep, Change it or Ask said, by assumption key: the
+   * panel open for it shows that, whichever panel the owner pressed in. */
+  private readonly said = new Map<string, string>();
   private ideaStatus = '';
   private told: number | null = null;
   private disposed = false;
@@ -486,13 +510,16 @@ class SectionsPart implements BlueprintPartHandle {
     const planId = view.plan.id;
     view.actions.revision(revision).then((got) => {
       if (got.planId !== planId || got.revision !== revision) {
-        throw new BlueprintRevisionError(`asked for revision ${revision} of plan "${planId}", got revision ${got.revision} of plan "${got.planId}"`);
+        throw new BlueprintRevisionError(`asked for version ${revision} of plan "${planId}", got version ${got.revision} of plan "${got.planId}"`);
       }
       this.read.set(revision, got);
     }).catch((error: unknown) => {
-      this.barStatus = `Could not read revision ${revision}: ${failure(error)}`;
+      // Said only while the owner still looks at it: shown, or in Compare.
+      const comparing = this.comparing !== null && (this.comparing === revision || this.displayed() === revision);
+      if (this.shown !== revision && !comparing) return;
+      this.barStatus = `Could not open version ${revision}: ${failure(error)}`;
       if (this.shown === revision) this.shown = null;
-      if (this.comparing === revision) this.comparing = null;
+      if (comparing) this.comparing = null;
     }).finally(() => {
       this.reading.delete(revision);
       if (!this.disposed) this.draw();
@@ -523,7 +550,7 @@ class SectionsPart implements BlueprintPartHandle {
 
   private onKey(event: KeyboardEvent): void {
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (event.key === 'Escape' && this.panel !== null && target !== null && this.panel.root.contains(target)) {
+    if (event.key === 'Escape' && this.panel !== null) {
       event.preventDefault();
       this.close(true);
       return;
@@ -602,13 +629,17 @@ class SectionsPart implements BlueprintPartHandle {
     const panel = this.panel;
     if (panel === null) return;
     this.drafts.set(panel.key, panel.input.value);
+    // What a write said is kept while it is still going, for the panel
+    // opened again; once it is in, closing the panel lets it go.
+    if (!this.sending.has(panel.key) && !this.pending.has(`kept:${panel.key}`)) this.said.delete(panel.key);
     this.panel = null;
     this.draw();
     if (back) this.mount.querySelector<HTMLElement>(`[data-focus="${panel.from}:${CSS.escape(panel.key)}"]`)?.focus({ preventScroll: true });
   }
 
   private makePanel(key: string, from: PanelFrom): OpenPanel {
-    const root = el('div', 'plan-bp__panel');
+    // It moves in once, when it opens: a later draw takes the class off.
+    const root = el('div', 'plan-bp__panel plan-bp__panel--opening');
     root.id = 'plan-bp-panel';
     root.setAttribute('role', 'region');
     const info = el('div', 'plan-bp__panel-info');
@@ -625,6 +656,8 @@ class SectionsPart implements BlueprintPartHandle {
     ask.type = 'button';
     change.addEventListener('click', () => void this.send('change'));
     ask.addEventListener('click', () => void this.send('ask'));
+    change.disabled = this.sending.has(key);
+    ask.disabled = this.sending.has(key);
     buttons.append(change, ask);
     talk.append(input, buttons, el('p', 'plan-bp__hint', `Either one writes to ${PLANNER_NAME}: she changes the Blueprint or answers in the conversation.`));
     const status = el('p', 'plan-bp__status');
@@ -652,9 +685,9 @@ class SectionsPart implements BlueprintPartHandle {
     const context = quoteContext(doc, assumption);
     const where = el('p', 'plan-bp__where');
     if (context === null) {
-      where.textContent = `It is not in the text: ${PLANNER_NAME} noted it only under Assumed.`;
+      where.textContent = `It is not in the text: ${PLANNER_NAME} noted it only in this list.`;
     } else {
-      where.append(el('span', 'plan-bp__where-on', `It rests on ${context.where}: `));
+      where.append(el('span', 'plan-bp__where-on', `Where it shows, in ${context.where}: `));
       const line = el('span', 'plan-bp__line');
       line.append(context.before, el('mark', 'plan-bp__quote', context.quote), context.after);
       where.append(line);
@@ -671,26 +704,32 @@ class SectionsPart implements BlueprintPartHandle {
       keep.dataset['key'] = assumption.key;
       keep.dataset['focus'] = `keep:${assumption.key}`;
       keep.disabled = busy;
-      keepRow.append(keep, el('span', 'plan-bp__hint', `Keeping it sends ${PLANNER_NAME} nothing now.`));
+      keepRow.append(keep, el('span', 'plan-bp__hint', `Keeping it doesn't message ${PLANNER_NAME}.`));
     }
     if (keepRow.childElementCount > 0) parts.push(keepRow);
     if (!writable) {
       const why = this.view?.plan.status === 'archived' ? 'This plan is archived: nothing in it changes now.'
-        : this.shown !== null ? 'This is an earlier revision, to read. Go back to the latest to keep or change it.'
+        : this.shown !== null ? 'This is an earlier version, to read. Go back to the latest to keep or change it.'
         : '';
       if (why !== '') parts.push(el('p', 'plan-bp__hint', why));
     }
     panel.info.replaceChildren(...parts);
     panel.talk.hidden = !writable;
+    const sending = this.sending.has(assumption.key);
+    panel.change.disabled = sending;
+    panel.ask.disabled = sending;
+    const status = this.said.get(assumption.key) ?? '';
+    // Written only when it changes, so a screen reader hears it once.
+    if (panel.status.textContent !== status) panel.status.textContent = status;
   }
 
   private async keep(key: string): Promise<void> {
     const view = this.view;
-    const panel = this.panel;
     if (view === null || !this.writable() || this.pending.has(`kept:${key}`)) return;
     this.pending.set(`kept:${key}`, true);
+    this.said.delete(key);
     this.draw();
-    let said = 'Kept. Nothing is sent to her now.';
+    let said = `Kept. ${PLANNER_NAME} wasn't messaged.`;
     try {
       await view.actions.keep(key, view.blueprint.revision);
     } catch (error) {
@@ -701,37 +740,48 @@ class SectionsPart implements BlueprintPartHandle {
       this.pending.delete(`kept:${key}`);
     }
     if (this.disposed) return;
-    if (panel !== null && this.panel === panel) panel.status.textContent = said;
+    this.said.set(key, said);
     this.draw();
   }
 
   private async send(intent: 'change' | 'ask'): Promise<void> {
     const view = this.view;
     const panel = this.panel;
+    // One message per assumption at a time: while one is out, its buttons
+    // are off on every panel drawn for it (fillPanel, makePanel).
     if (view === null || panel === null || !this.writable()) return;
+    const key = panel.key;
     const text = panel.input.value.trim();
     if (text === '') {
-      panel.status.textContent = intent === 'change' ? 'Say what it should be first.' : 'Write your question first.';
+      this.said.set(key, intent === 'change' ? 'Say what it should be first.' : 'Write your question first.');
+      this.draw();
       panel.input.focus();
       return;
     }
-    const about: PlanMessageAboutJson = { kind: 'assumption', key: panel.key, intent, revision: view.blueprint.revision };
-    panel.change.disabled = true;
-    panel.ask.disabled = true;
-    panel.status.textContent = 'Sending…';
+    const about: PlanMessageAboutJson = { kind: 'assumption', key, intent, revision: view.blueprint.revision };
+    // The pressed button goes off while it sends: the focus moves to the
+    // box, still in the panel.
+    if (document.activeElement === panel.change || document.activeElement === panel.ask) panel.input.focus({ preventScroll: true });
+    this.sending.add(key);
+    this.said.set(key, 'Sending…');
+    this.draw();
+    let said: string;
     try {
       await view.actions.say(text, about);
-      if (panel.input.value.trim() === text) panel.input.value = '';
-      this.drafts.set(panel.key, panel.input.value);
-      panel.status.textContent = intent === 'change'
+      // What was sent leaves the box; words typed while it was sending stay.
+      if ((this.drafts.get(key) ?? '').trim() === text) this.drafts.set(key, '');
+      if (this.panel?.key === key && this.panel.input.value.trim() === text) this.panel.input.value = '';
+      said = intent === 'change'
         ? `Sent. ${PLANNER_NAME} changes it and answers in the conversation.`
         : `Sent. ${PLANNER_NAME} answers in the conversation.`;
     } catch (error) {
-      panel.status.textContent = `Not sent: ${failure(error)}`;
+      said = `Not sent: ${failure(error)}`;
     } finally {
-      panel.change.disabled = false;
-      panel.ask.disabled = false;
+      this.sending.delete(key);
     }
+    if (this.disposed) return;
+    this.said.set(key, said);
+    this.draw();
   }
 
   // ── Stars ──
@@ -762,6 +812,9 @@ class SectionsPart implements BlueprintPartHandle {
     const keepFocus = active !== null && this.panel?.root.contains(active) === true ? active : null;
     const focusKey = keepFocus === null ? active?.dataset['focus'] ?? null : null;
 
+    // A panel already on screen is drawn again, not opened: it does not
+    // move in again.
+    if (this.panel?.root.isConnected === true) this.panel.root.classList.remove('plan-bp__panel--opening');
     const nodes: HTMLElement[] = [];
     const bar = this.drawBar();
     if (bar !== null) nodes.push(bar);
@@ -771,7 +824,7 @@ class SectionsPart implements BlueprintPartHandle {
     } else {
       if (this.shown !== null) nodes.push(this.drawOlder());
       const revision = this.revisionOf(this.displayed());
-      if (revision === null) nodes.push(el('p', 'plan-bp__reading', `Reading revision ${this.displayed()}…`));
+      if (revision === null) nodes.push(el('p', 'plan-bp__reading', `Opening version ${this.displayed()}…`));
       else if (revision.format === 1) nodes.push(renderMarkdown(revision.body, el('div', 'plan-doc__md')));
       else nodes.push(...this.drawDocument(revision.document, view));
     }
@@ -799,7 +852,7 @@ class SectionsPart implements BlueprintPartHandle {
     if (latest < 2) return null;
     const bar = el('div', 'plan-bp__bar');
     const label = el('label', 'plan-bp__pick');
-    label.append(el('span', 'lbl', 'Revision'));
+    label.append(el('span', 'lbl', 'Version'));
     const select = el('select', 'pp-input plan-bp__select');
     select.id = 'plan-bp-revision';
     select.dataset['act'] = 'pick';
@@ -811,7 +864,7 @@ class SectionsPart implements BlueprintPartHandle {
       select.append(option);
     }
     label.append(select);
-    const compare = el('button', 'pp-btn pp-btn--secondary plan-bp__comparebtn', 'Compare');
+    const compare = el('button', 'pp-btn pp-btn--secondary plan-bp__comparebtn', 'What changed?');
     compare.type = 'button';
     compare.dataset['act'] = this.comparing === null ? 'compare' : 'compare-close';
     compare.dataset['focus'] = 'compare';
@@ -826,7 +879,7 @@ class SectionsPart implements BlueprintPartHandle {
     box.setAttribute('role', 'note');
     const revision = this.revisionOf(this.displayed());
     const when = revision === null ? null : shortDate(revision.createdAt);
-    box.append(el('span', '', `Revision ${this.displayed()} of ${this.latest()}${when === null ? '' : `, written ${when}`}. An earlier one, to read.`));
+    box.append(el('span', '', `You're reading version ${this.displayed()} of ${this.latest()}${when === null ? '' : `, from ${when}`}. It can't be changed.`));
     const back = el('button', 'pp-btn pp-btn--secondary plan-bp__back', 'Back to the latest');
     back.type = 'button';
     back.dataset['act'] = 'latest';
@@ -852,6 +905,7 @@ class SectionsPart implements BlueprintPartHandle {
       mark.dataset['focus'] = `text:${key}`;
       mark.setAttribute('aria-expanded', String(panel?.key === key && panel.from === 'text'));
       mark.title = `${PLANNER_NAME} assumed: ${assumption.says}`;
+      mark.setAttribute('aria-label', `${PLANNER_NAME} assumed: ${assumption.says}${isKept(assumption, marks) ? ', kept by you' : ''}`);
     };
     const blocks: HTMLElement[] = [];
     for (const key of blueprintBlocks(doc, view.questions)) {
@@ -895,10 +949,11 @@ class SectionsPart implements BlueprintPartHandle {
     for (const requirement of doc.requirements) {
       const item = el('li', requirement.dropped ? 'plan-bp__req plan-bp__req--dropped' : 'plan-bp__req');
       item.dataset['id'] = requirement.id;
-      const text = renderMarkdown(requirement.text, el('div', 'plan-doc__md plan-bp__rtext'));
+      // One line, read by the inline rules, as GC reads it to find a quote.
+      const text = renderMarkdownInline(requirement.text, el('span', 'plan-bp__rtext'));
       markQuotes(text, quotesOn(doc, requirement.id), decorate);
       item.append(el('span', 'plan-bp__rid', requirement.id), ' ', text);
-      if (requirement.dropped) item.append(' ', el('span', 'pp-chip plan-bp__dropped', 'dropped'));
+      if (requirement.dropped) item.append(' ', el('span', 'pp-chip plan-bp__dropped', 'Dropped'));
       if (panel?.from === 'text' && open?.on === requirement.id) item.append(panel.root);
       list.append(item);
     }
@@ -939,7 +994,7 @@ class SectionsPart implements BlueprintPartHandle {
       row.dataset['focus'] = `list:${assumption.key}`;
       row.setAttribute('aria-expanded', String(panel?.key === assumption.key && panel.from === 'list'));
       row.append(el('span', 'plan-bp__asays', assumption.says));
-      if (kept) row.append(el('span', 'pp-chip pp-chip--done plan-bp__akept', '✓ kept by you'));
+      if (kept) row.append(el('span', 'pp-chip pp-chip--done plan-bp__akept', '✓ Kept by you'));
       else if (writable) row.append(el('span', 'plan-bp__ahint', 'Keep or change'));
       item.append(row);
       if (panel?.from === 'list' && panel.key === assumption.key) item.append(panel.root);
@@ -966,12 +1021,13 @@ class SectionsPart implements BlueprintPartHandle {
       const star = el('span', 'plan-bp__star', starred ? '★' : '☆');
       star.setAttribute('aria-hidden', 'true');
       chip.append(star, el('span', 'plan-bp__idea-text', idea.text));
-      chip.title = starred ? 'Starred: it stays in the plan. Tap to take the star off.' : 'Star it if it stays in the plan.';
+      chip.setAttribute('aria-label', `Star: ${idea.text}`);
+      chip.title = starred ? 'Starred: it stays in the plan. Tap to take the star off.' : 'Star it to keep it in the plan.';
       item.append(chip);
       list.append(item);
     }
     block.append(list);
-    if (writable) block.append(el('p', 'plan-bp__legend', `Star the ideas that stay. A star sends ${PLANNER_NAME} nothing now.`));
+    if (writable) block.append(el('p', 'plan-bp__legend', `Star the ideas you want to keep in the plan. Starring doesn't message ${PLANNER_NAME}.`));
     if (this.ideaStatus !== '') {
       const status = el('p', 'plan-bp__status', this.ideaStatus);
       status.setAttribute('role', 'status');
@@ -984,21 +1040,21 @@ class SectionsPart implements BlueprintPartHandle {
     const shown = this.displayed();
     const against = this.comparing!;
     const box = el('section', 'plan-bp__compare');
-    box.setAttribute('aria-label', 'Compare revisions');
+    box.setAttribute('aria-label', 'Compare versions');
     const head = el('div', 'plan-bp__chead');
     const label = el('label', 'plan-bp__against');
-    label.append(el('b', '', `Revision ${shown}`), ' against ');
+    label.append('Changes from ');
     const select = el('select', 'pp-input plan-bp__select');
     select.id = 'plan-bp-against';
     select.dataset['act'] = 'against';
     select.dataset['focus'] = 'against';
     for (let revision = shown - 1; revision >= 1; revision -= 1) {
-      const option = el('option', '', `revision ${revision}`);
+      const option = el('option', '', `version ${revision}`);
       option.value = String(revision);
       option.selected = revision === against;
       select.append(option);
     }
-    label.append(select);
+    label.append(select, ' to ', el('b', '', `version ${shown}`));
     const done = el('button', 'pp-btn pp-btn--secondary plan-bp__cdone', 'Done');
     done.type = 'button';
     done.dataset['act'] = 'compare-close';
@@ -1007,7 +1063,7 @@ class SectionsPart implements BlueprintPartHandle {
     const older = this.revisionOf(against);
     const newer = this.revisionOf(shown);
     if (older === null || newer === null) {
-      box.append(el('p', 'plan-bp__reading', 'Reading the revisions…'));
+      box.append(el('p', 'plan-bp__reading', 'Opening the versions…'));
       return box;
     }
     let comparison: BlueprintComparison;
@@ -1021,7 +1077,7 @@ class SectionsPart implements BlueprintPartHandle {
     summary.setAttribute('role', 'status');
     box.append(summary);
     if (older.format === 1 || newer.format === 1) {
-      box.append(el('p', 'plan-bp__hint', `Revision ${older.format === 1 ? older.revision : newer.revision} was written before the Blueprint had numbered requirements, so the two are compared as text.`));
+      box.append(el('p', 'plan-bp__hint', `Version ${older.format === 1 ? older.revision : newer.revision} was written before the Blueprint had numbered requirements, so the two are compared as text.`));
     }
     if (comparison.requirements !== null && comparison.requirements.length > 0) {
       const part = el('div', 'plan-bp__cpart');
@@ -1030,7 +1086,8 @@ class SectionsPart implements BlueprintPartHandle {
       for (const change of comparison.requirements) {
         const item = el('li', `plan-bp__creq plan-bp__creq--${change.change}`);
         item.dataset['id'] = change.id;
-        item.append(el('span', 'plan-bp__rid', change.id), ' ', el('span', `pp-chip ${REQUIREMENT_CHANGE_CHIP[change.change]} plan-bp__cchip`, change.change), ' ');
+        const rewritten = change.change === 'changed' && change.size === 'rewritten';
+        item.append(el('span', 'plan-bp__rid', change.id), ' ', el('span', `pp-chip ${REQUIREMENT_CHANGE_CHIP[change.change]} plan-bp__cchip`, rewritten ? 'Rewritten' : REQUIREMENT_CHANGE_WORD[change.change]), ' ');
         if (change.change === 'added') item.append(el('p', 'plan-bp__diff', change.after));
         else if (change.size === 'rewritten') item.append(beforeAfter(change.diff.segments));
         else item.append(diffText(change.diff.segments));
@@ -1049,8 +1106,7 @@ class SectionsPart implements BlueprintPartHandle {
       const part = el('div', `plan-bp__cpart plan-bp__cpart--${section.change}`);
       part.dataset['section'] = title;
       const heading = el('h3', 'plan-bp__title', title);
-      const chip = section.change === 'changed' ? CHANGE_SIZE_LABEL[section.size!] : section.change === 'added' ? 'new' : 'taken out';
-      heading.append(' ', el('span', `pp-chip plan-bp__cchip${section.size === 'rewritten' ? ' plan-bp__cchip--rewritten' : ''}`, section.size === 'rewritten' ? 'rewritten' : chip));
+      heading.append(' ', el('span', `pp-chip plan-bp__cchip${section.size === 'rewritten' ? ' plan-bp__cchip--rewritten' : ''}`, sectionChip(section)));
       part.append(heading);
       part.append(section.size === 'rewritten' ? beforeAfter(section.diff.segments) : diffText(section.diff.segments));
       box.append(part);
