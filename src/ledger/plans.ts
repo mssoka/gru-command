@@ -300,6 +300,9 @@ export interface PlanView {
    * the planner, or closed (src/plans/notes.ts). The planner's read leaves
    * out the tray. */
   readonly notes: readonly PlanNote[];
+  /** Notes an event this version of GC cannot read left out (one a later
+   * version wrote, say): the page says so in the tray; the log names each. */
+  readonly unreadableNotes: number;
 }
 
 export interface PlanMessage {
@@ -697,7 +700,8 @@ export function parseNoteResolve(value: unknown): PlanNoteClosingInput {
   onlyKeys(raw, ['how', 'key', 'reply'], 'resolve');
   const how = raw['how'];
   if (typeof how !== 'string' || !(PLAN_NOTE_CLOSINGS as readonly string[]).includes(how)) refuse(`resolve how must be one of ${PLAN_NOTE_CLOSINGS.join(', ')}`);
-  const reply = plainText(raw['reply'], 'resolve reply', PLAN_NOTE_REPLY_MAX_CHARS);
+  // Her line, read by the owner beside the note: checked as her other words are.
+  const reply = plannerText(raw['reply'], 'resolve reply', PLAN_NOTE_REPLY_MAX_CHARS);
   const named = how === 'card' || how === 'assumption' || how === 'idea';
   const key = raw['key'];
   if (!named) {
@@ -1034,7 +1038,17 @@ export function selectNoteEvents(db: DatabaseSync, planId: string): readonly Pla
   const kinds = PLAN_NOTE_EVENT_KINDS.map(() => '?').join(', ');
   return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
     .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
-    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: JSON.parse(text(row['payload'], 'events.payload')) as unknown }));
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** An event's payload, or null when it is not JSON: the fold then names
+ * the event as one it cannot read, and only its note is lost. */
+function parsedOrNull(payload: string): unknown {
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 /** How many notes a plan was ever given: the next one is numbered after them. */

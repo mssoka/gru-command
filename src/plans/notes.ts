@@ -161,25 +161,80 @@ export function heistShown(heist: BuildHeist): string {
   return [heist.title, blueprintShownText(markdownWithoutHeadings(heist.goal)), blueprintShownText(markdownWithoutHeadings(heist.verify))].join('\n');
 }
 
+/** Words as the owner reads them: a run of spaces is one space, and a
+ * line's spaces at either end are not seen. */
+function asRead(text: string): string {
+  return text.split('\n').map((line) => line.replace(/[ \t]+/gu, ' ').trim()).join('\n');
+}
+
 /**
- * Everything a part holds, to tell whether a version changed it: the
- * section's Markdown, the requirement with whether it is dropped, the
- * assumption with where it shows, the idea's words, the whole build plan,
- * or the heist with what it builds and waits on. Undefined when the
- * document has no such part.
+ * What the owner reads of a part, to tell whether a version changed it: its
+ * words as the page shows them (`notePartText`), with what the page shows
+ * beside them: whether a requirement is dropped, where an assumption shows,
+ * what a heist builds and waits on and why, and for the build plan as a
+ * whole every heist as it shows. Keys, spacing and
+ * the order fields are stored in are not seen. Undefined when the document
+ * has no such part.
  */
-export function notePartContent(doc: BlueprintDocument, part: PlanNotePart, key: string): string | undefined {
-  const found = ((): unknown => {
+export function notePartSeen(doc: BlueprintDocument, part: PlanNotePart, key: string): string | undefined {
+  const shown = notePartText(doc, part, key);
+  if (shown === undefined) return undefined;
+  const words = asRead(shown ?? '');
+  const beside = ((): unknown => {
     switch (part) {
-      case 'section': return isSectionKey(key) ? doc.sections[key] : undefined;
-      case 'requirement': return doc.requirements.find((requirement) => requirement.id === key);
-      case 'assumption': return doc.assumptions.find((assumption) => assumption.key === key);
-      case 'idea': return doc.ideas.find((idea) => idea.key === key);
-      case 'build': return key === PLAN_NOTE_BUILD_KEY && doc.build !== null ? doc.build : undefined;
-      case 'heist': return doc.build?.heists.find((heist) => heist.key === key);
+      case 'requirement': return doc.requirements.find((requirement) => requirement.id === key)?.dropped;
+      case 'assumption': {
+        const assumption = doc.assumptions.find((candidate) => candidate.key === key);
+        return [assumption?.on ?? null, assumption?.quote === null || assumption?.quote === undefined ? null : asRead(assumption.quote)];
+      }
+      case 'heist': {
+        const heist = doc.build?.heists.find((candidate) => candidate.key === key);
+        return heist === undefined ? null : [heist.covers, heist.after.map((after) => titleOf(doc, after)), asRead(heist.because ?? '')];
+      }
+      // The build plan as a whole shows every heist in it.
+      case 'build': return doc.build?.heists.map((heist) => notePartSeen(doc, 'heist', heist.key));
+      default: return null;
     }
   })();
-  return found === undefined ? undefined : JSON.stringify(found);
+  return JSON.stringify([words, beside]);
+}
+
+function titleOf(doc: BlueprintDocument, heist: string): string {
+  return asRead(doc.build?.heists.find((candidate) => candidate.key === heist)?.title ?? heist);
+}
+
+/** Whether `words` (a part's words as the owner read them) still show in
+ * a part of the same kind of `doc`, under any key. */
+function wordsStillThere(doc: BlueprintDocument, part: PlanNotePart, words: string): boolean {
+  const keys = ((): readonly string[] => {
+    switch (part) {
+      case 'section': return BLUEPRINT_SECTION_KEYS;
+      case 'requirement': return doc.requirements.map((requirement) => requirement.id);
+      case 'assumption': return doc.assumptions.map((assumption) => assumption.key);
+      case 'idea': return doc.ideas.map((idea) => idea.key);
+      case 'build': return doc.build === null ? [] : [PLAN_NOTE_BUILD_KEY];
+      case 'heist': return doc.build?.heists.map((heist) => heist.key) ?? [];
+    }
+  })();
+  return keys.some((key) => {
+    const shown = notePartText(doc, part, key);
+    return shown !== undefined && shown !== null && asRead(shown) === words;
+  });
+}
+
+/**
+ * Whether `after` changed a part from what `before` showed, as the owner
+ * reads it (`notePartSeen`). A part that is gone counts only when its words
+ * are gone too: one moved to another key, with the same words, is not a
+ * change. A part that was not there and is now, is.
+ */
+export function notePartChanged(before: BlueprintDocument, after: BlueprintDocument, part: PlanNotePart, key: string): boolean {
+  const was = notePartSeen(before, part, key);
+  const is = notePartSeen(after, part, key);
+  if (is !== undefined) return was !== is;
+  if (was === undefined) return false;
+  const words = notePartText(before, part, key);
+  return !wordsStillThere(after, part, asRead(words ?? ''));
 }
 
 /** Where `quote` starts in `text`, every time, in order; a time may overlap
@@ -279,69 +334,118 @@ function onOf(event: PlanNoteEvent, value: unknown): PlanNoteOn {
   };
 }
 
+/** An event GC could not read, and the note it cost. */
+export interface PlanNoteUnreadable {
+  readonly seq: number;
+  /** The note it names; null when it names none GC can read. */
+  readonly note: string | null;
+  readonly error: PlanNoteEventError;
+}
+
+export interface PlanNotesRead {
+  readonly notes: readonly PlanNote[];
+  /** Each event that does not read as GC writes them: the note it names is
+   * left out from there on, never guessed at, and the rest of the plan's
+   * notes read on. A later version of GC may have written it (a rollback). */
+  readonly unreadable: readonly PlanNoteUnreadable[];
+}
+
+/** The note ids an event names, as far as they can be read. */
+function namedNotes(payload: unknown): readonly string[] {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return [];
+  const raw = payload as Raw;
+  if (typeof raw['note'] === 'string') return [raw['note']];
+  return Array.isArray(raw['notes']) ? raw['notes'].filter((id): id is string => typeof id === 'string') : [];
+}
+
 /**
  * A plan's notes from its `plan.note.*` events, oldest first: what the plan's
- * view shows. A note taken back from the tray is left out. Throws a
- * `PlanNoteEventError` on an event GC would not have written (a note added
- * twice, a change to a note that is not in the tray, a field missing):
- * nothing is guessed.
+ * view shows. A note taken back is left out. An event GC would not have
+ * written (a note added twice, a change to a note that is not in the tray,
+ * a field missing) costs the note it names, not the plan: that note is
+ * left out and the event listed in `unreadable`; nothing is guessed.
  */
-export function foldPlanNotes(events: readonly PlanNoteEvent[]): readonly PlanNote[] {
+export function readPlanNotes(events: readonly PlanNoteEvent[]): PlanNotesRead {
   const notes = new Map<string, PlanNote>();
+  const unreadable: PlanNoteUnreadable[] = [];
+  const lost = new Set<string>();
+  for (const event of events) {
+    const ids = namedNotes(event.payload);
+    // The note this event is about is already lost: so is the event.
+    if (ids.length > 0 && ids.every((id) => lost.has(id))) continue;
+    const kept = ids.some((id) => lost.has(id)) ? { ...event, payload: { ...(event.payload as Raw), notes: ids.filter((id) => !lost.has(id)) } } : event;
+    try {
+      applyNoteEvent(notes, kept);
+    } catch (error) {
+      if (!(error instanceof PlanNoteEventError)) throw error;
+      unreadable.push({ seq: event.seq, note: ids[0] ?? null, error });
+      for (const id of ids) {
+        lost.add(id);
+        notes.delete(id);
+      }
+    }
+  }
+  return { notes: [...notes.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))), unreadable };
+}
+
+/** `readPlanNotes`, strictly: throws the first event's `PlanNoteEventError`. */
+export function foldPlanNotes(events: readonly PlanNoteEvent[]): readonly PlanNote[] {
+  const read = readPlanNotes(events);
+  const first = read.unreadable[0];
+  if (first !== undefined) throw first.error;
+  return read.notes;
+}
+
+function applyNoteEvent(notes: Map<string, PlanNote>, event: PlanNoteEvent): void {
   const need = (event: PlanNoteEvent, id: string, status: readonly PlanNoteStatus[]): PlanNote => {
     const note = notes.get(id);
     if (note === undefined) throw new PlanNoteEventError(event.seq, `names note ${id}, which is not there`);
     if (!status.includes(note.status)) throw new PlanNoteEventError(event.seq, `names note ${id}, which is ${note.status}`);
     return note;
   };
-  for (const event of events) {
-    if (typeof event.payload !== 'object' || event.payload === null || Array.isArray(event.payload)) throw new PlanNoteEventError(event.seq, 'has no payload');
-    const raw = event.payload as Raw;
-    const at = field(event, raw, 'at');
-    switch (event.kind) {
-      case 'plan.note.added': {
-        const id = field(event, raw, 'note');
-        if (notes.has(id)) throw new PlanNoteEventError(event.seq, `adds note ${id} again`);
-        notes.set(id, {
-          id, from: oneOf(event, raw, 'from', PLAN_NOTE_FROM), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
-          status: 'draft', addedAt: at, sent: null, closing: null, earlier: [],
-        });
-        break;
+  if (typeof event.payload !== 'object' || event.payload === null || Array.isArray(event.payload)) throw new PlanNoteEventError(event.seq, 'has no payload');
+  const raw = event.payload as Raw;
+  const at = field(event, raw, 'at');
+  switch (event.kind) {
+    case 'plan.note.added': {
+      const id = field(event, raw, 'note');
+      if (notes.has(id)) throw new PlanNoteEventError(event.seq, `adds note ${id} again`);
+      notes.set(id, {
+        id, from: oneOf(event, raw, 'from', PLAN_NOTE_FROM), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
+        status: 'draft', addedAt: at, sent: null, closing: null, earlier: [],
+      });
+      break;
+    }
+    case 'plan.note.changed': {
+      const note = need(event, field(event, raw, 'note'), ['draft']);
+      notes.set(note.id, { ...note, text: field(event, raw, 'text') });
+      break;
+    }
+    case 'plan.note.withdrawn':
+      notes.delete(need(event, field(event, raw, 'note'), ['draft', 'sent']).id);
+      break;
+    case 'plan.note.sent': {
+      const ids = raw['notes'];
+      if (!Array.isArray(ids) || ids.length === 0) throw new PlanNoteEventError(event.seq, 'sends no notes');
+      const sent: PlanNoteSending = { at, messageId: count(event, raw, 'messageId'), revision: count(event, raw, 'revision') };
+      for (const id of ids) {
+        if (typeof id !== 'string') throw new PlanNoteEventError(event.seq, 'sends a note with no id');
+        const note = need(event, id, ['draft']);
+        notes.set(id, { ...note, status: 'sent', sent });
       }
-      case 'plan.note.changed': {
-        const note = need(event, field(event, raw, 'note'), ['draft']);
-        notes.set(note.id, { ...note, text: field(event, raw, 'text') });
-        break;
-      }
-      case 'plan.note.withdrawn':
-        notes.delete(need(event, field(event, raw, 'note'), ['draft']).id);
-        break;
-      case 'plan.note.sent': {
-        const ids = raw['notes'];
-        if (!Array.isArray(ids) || ids.length === 0) throw new PlanNoteEventError(event.seq, 'sends no notes');
-        const sent: PlanNoteSending = { at, messageId: count(event, raw, 'messageId'), revision: count(event, raw, 'revision') };
-        for (const id of ids) {
-          if (typeof id !== 'string') throw new PlanNoteEventError(event.seq, 'sends a note with no id');
-          const note = need(event, id, ['draft']);
-          notes.set(id, { ...note, status: 'sent', sent });
-        }
-        break;
-      }
-      case 'plan.note.resolved': {
-        const note = need(event, field(event, raw, 'note'), ['sent']);
-        const how = oneOf(event, raw, 'how', PLAN_NOTE_CLOSINGS);
-        const closing: PlanNoteClosing = { how, key: nullable(event, raw, 'key'), revision: count(event, raw, 'revision'), reply: field(event, raw, 'reply'), at };
-        notes.set(note.id, { ...note, status: how === 'reply' ? 'replied' : 'done', closing });
-        break;
-      }
-      case 'plan.note.reopened': {
-        const note = need(event, field(event, raw, 'note'), ['done', 'replied']);
-        notes.set(note.id, { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] });
-        break;
-      }
-      default:
-        throw new PlanNoteEventError(event.seq, `is of the kind "${event.kind}", which is not a note event`);
+      break;
+    }
+    case 'plan.note.resolved': {
+      const note = need(event, field(event, raw, 'note'), ['sent']);
+      const how = oneOf(event, raw, 'how', PLAN_NOTE_CLOSINGS);
+      const closing: PlanNoteClosing = { how, key: nullable(event, raw, 'key'), revision: count(event, raw, 'revision'), reply: field(event, raw, 'reply'), at };
+      notes.set(note.id, { ...note, status: how === 'reply' ? 'replied' : 'done', closing });
+      break;
+    }
+    case 'plan.note.reopened': {
+      const note = need(event, field(event, raw, 'note'), ['done', 'replied']);
+      notes.set(note.id, { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] });
+      break;
     }
   }
-  return [...notes.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
 }

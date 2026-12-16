@@ -537,6 +537,20 @@ describe('the planner\'s turns', () => {
     expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
   });
 
+  it('starts that limit again when the owner sends notes: what is said during that turn gets a following turn', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.recordPlanBlueprint(id, { document: doc('A list.') });
+    await reachFollowUpLimit(f, id);
+    f.ledger.addPlanNote(id, { text: 'Make it seconds.', on: { part: 'section', key: 'what', quote: null, revision: 1 } });
+    f.planner.sendNotes(id, {});
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(5);
+    expect(f.session().prompts[4]?.endsWith('\n\nThe owner says:\n> While turn 4 ran.')).toBe(true);
+    expect(f.ledger.pendingPlanMessages(id)).toEqual([]);
+    expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
+  });
+
   it('starts that limit again when the owner retries: what is said during that turn gets a following turn', async () => {
     const f = fixture();
     const id = f.start();

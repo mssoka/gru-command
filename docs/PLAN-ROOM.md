@@ -782,19 +782,38 @@ and never on an archived plan.
 
 Margo closes each note with `POST …/notes/:note/resolve {how, key?,
 reply}`. `reply` is her line, which the owner reads on the note (at most
-500 characters, one line). What GC checks:
+500 characters, one line, checked as her other words are). One rule holds
+for every closing, and for what the Challenge and Research send her as
+notes: what it claims must have happened after the note was sent. What GC
+checks:
 
 | `how` | GC checks | The note reads |
 |---|---|---|
-| `version` | a version written after the note was sent changes its part: the latest version is newer than `sent.revision`, and the part differs between them (for the build plan, any heist; for a heist, anything it holds, what it waits on included) | done |
-| `card` | `key` is a card of the plan that was not taken back | done |
-| `assumption` | `key` is an assumption in the latest version | done |
-| `idea` | `key` is an idea for later in the latest version | done |
+| `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
+| `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
+| `assumption` | `key` is an assumption in the latest version, new or reworded since `sent.revision` | done |
+| `idea` | `key` is an idea for later in the latest version, new or reworded since `sent.revision` | done |
 | `reply` | nothing more: she changed nothing, and says why | replied |
+
+"As the owner reads it" (`notePartChanged`) is the part's words as the
+page shows them, with what the page shows beside them: whether a
+requirement is dropped, where an assumption shows, what a heist builds,
+what it waits on and why; for the build plan, every heist. Spacing, the
+order fields are stored in and a key the owner never sees are not a
+change. A part that is gone is a change only when its words are gone too:
+an assumption or an idea moved under another key with the same words is
+not. A version closing names the newest version that changed the part,
+not simply the latest.
 
 A note closed with only a reply reads as replied, never as done. The owner
 can reopen any closed note: it goes back into the tray, her line kept in
-`earlier`, to be changed and sent again.
+`earlier`, to be changed and sent again, when the tray and the plan have
+room for it.
+
+The owner can also take back a note that is with Margo (`…/withdraw`, as
+for one in the tray), except while her turn runs (`note_sent`): nothing
+she leaves open can then keep the plan full or from agreed. Her next turn
+no longer lists it.
 
 While a note she was sent is open, an agreed Blueprint is refused
 (`document.shape`), as it is while a card waits. Notes in the tray are the
@@ -804,7 +823,17 @@ owner's: her read (`?for=planner`) leaves them out, and closing one is
 The tray holds 20 notes and a plan 40 open ones (tray and sent together):
 one more is `notes_full`. Notes are `plan.note.*` events
 ([LEDGER.md](./LEDGER.md)) that GC folds into the plan's view; no table
-holds them.
+holds them. An event this version of GC cannot read (one a later version
+wrote, before a rollback) costs only the note it names: the plan opens,
+its other notes work, the view's `unreadableNotes` counts the notes left
+out, the tray says so, and the service log names each event once.
+
+Who may do what is fixed by the routes: the owner adds, changes, takes
+back, sends and reopens; Margo only closes, during her turn, and only
+notes that were sent. What she reads of the tray is the route's too: her
+read (`?for=planner`) and her turn's prompt leave out every note still in
+the tray. That she never writes to the owner's routes is her role text's
+rule (`roles/margo.md`), as for messages.
 
 **On the page** (`web/src/ui/plan-notes.ts`, placed by the Blueprint
 page's sections part; what they read off the page in

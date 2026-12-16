@@ -667,6 +667,9 @@ describe('plan routes', () => {
       // The owner adds another note while she works: it stays in the tray, out of her read.
       await call('POST', `/api/plans/${id}/notes`, { text: 'Later.', on: { part: 'section', key: 'who', revision: 1 } });
       inTurn.push(((await call('GET', `/api/plans/${id}?for=planner`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status]));
+      // A note with her comes back only once her turn ends.
+      const back = await call('POST', `/api/plans/${id}/notes/N1/withdraw`);
+      inTurn.push([back.status, back.body['error']]);
       const closed = await call('POST', `/api/plans/${id}/notes/N1/resolve`, { how: 'reply', reply: 'Minutes is what the phones can do.' });
       inTurn.push([closed.status, (closed.body['note'] as { status: string }).status]);
       stub.say('Done.');
@@ -675,7 +678,7 @@ describe('plan routes', () => {
     const sent = await call('POST', `/api/plans/${id}/notes/send`, {});
     expect([sent.status, (sent.body['message'] as { body: string }).body, (sent.body['notes'] as { id: string }[]).map((note) => note.id)]).toEqual([202, 'Here is a note on the Blueprint.', ['N1']]);
     await planner.idle();
-    expect(inTurn).toEqual([[['N1', 'sent']], [200, 'replied']]);
+    expect(inTurn).toEqual([[['N1', 'sent']], [409, 'note_sent'], [200, 'replied']]);
     expect(session.prompts[0]).toContain('- N1, on the section "What this is" as version 1 has it, where these words show the first time:\n> a few minutes\n  The owner\'s note:\n> Seconds, please.');
     expect((await call('POST', `/api/plans/${id}/notes/N1/reopen`)).body['note']).toMatchObject({ id: 'N1', status: 'draft', earlier: [{ reply: 'Minutes is what the phones can do.' }] });
     expect(((await call('GET', `/api/plans/${id}`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status])).toEqual([['N1', 'draft'], ['N3', 'draft']]);
