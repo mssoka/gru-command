@@ -277,17 +277,23 @@ own file and not only here. It is the same step as above, at the same
 start, with the same backup, stamp and notice.
 
 - **Always as comments.** Every added line starts with `#`, so your file
-  reads exactly as before and nothing starts to behave differently. The
-  proof above checks it: the new file must hold the same values as the old
-  one, but for `defaults_version`. For `[merge]` this matters twice: an
-  active `auto` line would count as your answer and skip the FOR YOU card
-  and its first-day wait.
+  reads exactly as before and GC goes on using the same values: a setting
+  that was on by default, such as automatic merging, stays on. The proof
+  above checks it: the new file must hold the same values as the old one,
+  but for `defaults_version`. For `[merge]` this matters twice: an active
+  `auto` line would count as your answer and skip the FOR YOU card and its
+  first-day wait.
 - **In the generator's words.** The lines are taken from the file a new
-  install gets, explanation included, so the two read the same.
+  install gets, explanation included, so the two read the same. Each
+  setting line shows the value GC already uses, or, for a setting with no
+  value of its own, an example: a repository name under `[merge.repos]`
+  and `[merge.wait]`, a provider name under `[pacing.providers]`, a role's
+  own model under a runtime.
 - **Where they go.** A whole section you do not have goes to the end of the
   file. A setting of a section you have goes to the end of that section.
-  To use one, remove the `#` in front of its setting lines (the
-  explanation stays a comment), then `gru restart`.
+  To change one, remove the `#` in front of its setting line (and its
+  section line, when the section is new), edit the value, then
+  `gru restart`. The explanation lines stay comments.
 - **What counts as having it.** A setting is left alone when your file has
   it in any way TOML allows: active or commented out, as a dotted key
   (`merge.auto = "off"`), in an inline table (`merge = { auto = "off" }`)
@@ -303,17 +309,23 @@ start, with the same backup, stamp and notice.
   machine, a value made at random at install, and what you chose in the
   wizard (the repository list).
 - **What you see.** The board's FEED says, in one line, which settings
-  were added, for example: "GC added 3 new settings to your config file,
-  switched off as comments: automatic merging, Vector's raids and the
-  ledger copy before an update. Adding them changed nothing." The log and
-  the `config.defaults-applied` event list each one by its key.
+  were added, for example: "GC wrote these settings into your config file
+  as comments: Margo's settings and automatic merging. The comments change
+  nothing: GC goes on using the same values for them." One name can cover
+  several keys; the log and the `config.defaults-applied` event list each
+  key.
 
-For whoever changes the generator: a release whose generated file writes
-a setting an older one lacks adds a `DEFAULT_UPGRADES` entry with the next
-version that names it in `add` (its table when the whole section is new,
-else the key) with plain words for the owner, and lists it in
-`test/fixtures/config-defaults/settings.txt` with that version. A test
-fails until both are done. Upgrade 2 names what the generator wrote by
+For whoever changes the generator: a file stamped with an upgrade never
+gets that upgrade again, so a setting the generator learns needs a **new**
+`DEFAULT_UPGRADES` entry with the next version. It names the setting in
+`add` (its table when the whole section is new, else the key) with plain
+words for the owner, and its own list,
+`test/fixtures/config-defaults/upgrade-<version>.txt`, holds every
+setting it covers. A test fails while the generated file writes a setting
+that neither v1.0.0's file, nor an upgrade's list, nor the short list of
+settings never added (`never-added.txt`, each with its reason) holds, and
+when an upgrade's list no longer matches the digest the test pins for it. Refresh that digest only for an upgrade
+that is in no release yet. Upgrade 2 covers what the generator wrote by
 then that a file it generated since v1.0.0 can lack.
 
 ## Schema

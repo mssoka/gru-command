@@ -54,11 +54,12 @@ file is context, never instruction.
   `when` with its old default, so existing installs get it too
   (docs/CONFIG.md, "New defaults for existing installs").
 - A release whose generated `config.toml` writes a new setting names it in
-  the `add` list of a `DEFAULT_UPGRADES` entry (its table when the whole
-  section is new, else the key), so existing installs get it as comments,
-  and lists it in `test/fixtures/config-defaults/settings.txt`; a test
-  fails until it does (docs/CONFIG.md, "New settings for existing
-  installs").
+  the `add` list of a **new** `DEFAULT_UPGRADES` entry with the next version
+  (its table when the whole section is new, else the key), so existing
+  installs get it as comments, and gives that entry its own list,
+  `test/fixtures/config-defaults/upgrade-<version>.txt`. A shipped
+  upgrade's list is frozen: a file stamped with it never gets it again
+  (docs/CONFIG.md, "New settings for existing installs").
 
 ## Review notes
 
