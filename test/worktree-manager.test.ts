@@ -3279,6 +3279,20 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(readFileSync(join(saved[1]!.preserved!.destination, 'later.txt'), 'utf-8')).toBe('written after the cut-off\n');
   });
 
+  it('a save after a cut-off with a new copy but no tracked change takes its own snapshot ref, so its notice is its own and names the new copy', async () => {
+    const { repo, lane, record, restarted, saved } = await cutOff('fixture-707-own-ref', (path) => `rm -f '${path}/draft.txt';`);
+    writeFileSync(join(lane.path, 'later.txt'), 'written after the cut-off\n');
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(saved).toHaveLength(2);
+    const again = saved[1]!;
+    expect(again.snapshot?.ref).not.toBe(record.snapshot!.ref);
+    expect(repo.git(['show', `${again.snapshot!.ref}:plan.md`])).toBe('the plan, edited in the lane');
+    expect(readFileSync(join(again.preserved!.destination, 'later.txt'), 'utf-8')).toBe('written after the cut-off\n');
+    expect(sweepWorkNotice(again).id).not.toBe(sweepWorkNotice(saved[0]!).id);
+  });
+
   it('records the sweep and tells the saved work before the branch is judged on origin again: a stop during that judgement leaves nothing unnamed, the outcome is its own record, and a restarted release tells nothing again', async () => {
     const told: SavedWork[] = [];
     const root = mkdtempSync(join(tmpdir(), 'gru-707r3-root-'));
