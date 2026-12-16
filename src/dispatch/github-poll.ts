@@ -136,6 +136,9 @@ export interface GhPull {
   /** The target repository's default branch; absent when the read did not
    * say. */
   readonly defaultBranch?: string | null;
+  /** The pull request's title; absent when the read did not say (#712
+   * matches a revert squash-merged under its title only). */
+  readonly title?: string;
 }
 
 /** One check run as the poll consumes it. */
@@ -815,6 +818,7 @@ function mapPull(value: unknown): GhPull | null {
     ...(typeof raw['draft'] === 'boolean' ? { draft: raw['draft'] } : {}),
     ...(baseRef !== null ? { baseRef } : {}),
     ...(defaultBranch !== null ? { defaultBranch } : {}),
+    ...(typeof raw['title'] === 'string' ? { title: raw['title'] } : {}),
   };
 }
 

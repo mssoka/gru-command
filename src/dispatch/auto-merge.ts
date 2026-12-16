@@ -846,6 +846,7 @@ export class AutoMerger implements AutoMergeStep {
       payload: {
         head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), host: lane.repo.host, repo_name: input.repoName, mode: input.mode,
         merge_commit_sha: input.merge_commit_sha,
+        ...(pr.title !== undefined ? { title: pr.title.slice(0, 300) } : {}),
         ...(input.seenAfterRestart === true ? { seen_after_restart: true } : {}),
       },
     });

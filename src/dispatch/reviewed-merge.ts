@@ -220,6 +220,8 @@ export interface RecordedAutoMerge {
   readonly head: string;
   readonly mergeCommit: string | null;
   readonly url: string | null;
+  /** The pull request's title, when the merge recorded it. */
+  readonly title?: string;
 }
 
 function recordedMerge(event: EventRecord): RecordedAutoMerge | null {
@@ -237,6 +239,7 @@ function recordedMerge(event: EventRecord): RecordedAutoMerge | null {
     head: head.toLowerCase(),
     mergeCommit: typeof commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(commit) ? commit.toLowerCase() : null,
     url: typeof payload['url'] === 'string' ? payload['url'] : null,
+    ...(typeof payload['title'] === 'string' ? { title: payload['title'] } : {}),
   };
 }
 
@@ -303,9 +306,13 @@ export function revertedMerge(
     const named = [...message.matchAll(/Reverts ([\w.-]+\/[\w.-]+)#(\d+)/gu)]
       .filter((match) => match[1]!.toLowerCase() === fullName)
       .map((match) => Number(match[2]));
+    // A revert squash-merged with its title only: `Revert "<title>" (#N)`
+    // (review L2), matched against the titles of GC's own merges.
+    const titled = /^Revert "(.+)"(?: \(#\d+\))?$/u.exec((message.split('\n', 1)[0] ?? '').trim())?.[1] ?? null;
     for (const merge of merges) {
       const byId = ids.some((id) => (merge.mergeCommit?.startsWith(id) ?? false) || merge.head.startsWith(id));
-      if (byId || branchNumbers.includes(merge.pr) || named.includes(merge.pr)) return { merge, commit: commit.sha };
+      const byTitle = titled !== null && merge.title !== undefined && merge.title.trim() === titled.trim();
+      if (byId || byTitle || branchNumbers.includes(merge.pr) || named.includes(merge.pr)) return { merge, commit: commit.sha };
     }
   }
   return null;
