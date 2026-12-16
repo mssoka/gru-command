@@ -6068,7 +6068,10 @@ export class WorktreeManager {
     }
     const remaining = left();
     const deleted = remaining > 0 ? spawnGit(row.repoPath, ['branch', '-D', branch], { timeoutMs: remaining }) : null;
-    if (deleted?.status === 0) return 'deleted';
+    if (deleted?.status === 0) {
+      this.log('info', 'lane branch deleted', { id: row.id, branch });
+      return 'deleted';
+    }
     if (deleted === null || deleted.timedOut) {
       return this.branchDeleteFailed(row, `deleting branch ${branch} took more than ${String(BRANCH_DELETE_BUDGET_MS)} ms; git was stopped and the branch kept`);
     }
