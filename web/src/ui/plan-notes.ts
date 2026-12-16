@@ -15,6 +15,7 @@
 import '../styles/plan-notes.css';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
+  barSpot,
   closingWords,
   NOTE_STATUS_CHIPS,
   notePlace,
@@ -298,6 +299,15 @@ export class NotesTray {
   }
 
   /** Bring a note into view and give it focus. */
+  /** Bring the first note to send into view and give it focus; false when
+   * the tray holds none. */
+  focusToSend(): boolean {
+    const first = this.notes.find((note) => note.status === 'draft');
+    if (first === undefined) return false;
+    this.focusNote(first.id);
+    return true;
+  }
+
   focusNote(id: string): void {
     const item = this.list.querySelector<HTMLElement>(`[data-note="${CSS.escape(id)}"]`);
     item?.scrollIntoView({ block: 'nearest' });
@@ -500,6 +510,9 @@ export interface NotablePart {
  * keeps the selection on a mouse press, and it remembers the words, since
  * a tap may clear the selection before the click lands.
  */
+/** What the bar never covers: anything the owner can press or type in. */
+const BAR_CONTROLS = 'button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])';
+
 export class SelectionBar {
   readonly root: HTMLElement;
   private readonly button: HTMLButtonElement;
@@ -521,7 +534,7 @@ export class SelectionBar {
   ) {
     this.root = el('div', 'plan-note-bar');
     this.root.hidden = true;
-    this.button = el('button', 'pp-btn plan-note-bar__add', 'Add a note');
+    this.button = el('button', 'pp-btn plan-note-bar__add', 'Add a note on these words');
     this.button.type = 'button';
     this.reason = el('span', 'plan-note-bar__reason');
     this.reason.setAttribute('aria-live', 'polite');
@@ -564,16 +577,26 @@ export class SelectionBar {
     this.reason.textContent = words.ok ? '' : words.reason;
     this.reason.hidden = words.ok;
     this.root.hidden = false;
-    this.place(range);
+    this.place(range, start.root);
   }
 
-  private place(range: Range): void {
+  /** With a mouse, above the words and clear of every control, in the
+   * column of the part they are in (`barSpot`); on a touch screen the
+   * stylesheet keeps it at the bottom of the screen instead, clear of the
+   * system's own menu. */
+  private place(range: Range, part: HTMLElement): void {
     const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
     if (rect === null) return;
-    const width = this.root.offsetWidth;
-    const left = Math.max(8, Math.min(rect.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - width - 8));
-    this.root.style.left = `${left}px`;
-    this.root.style.top = `${rect.bottom + window.scrollY + 8}px`;
+    const controls = [...document.querySelectorAll<HTMLElement>(BAR_CONTROLS)]
+      .filter((control) => !this.root.contains(control))
+      .map((control) => control.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0);
+    const column = part.getBoundingClientRect();
+    const left = Math.max(0, column.left);
+    const area = { left, top: 0, width: Math.min(document.documentElement.clientWidth, column.right) - left, height: window.innerHeight };
+    const spot = barSpot(rect, { width: this.root.offsetWidth, height: this.root.offsetHeight }, area, controls);
+    this.root.style.left = `${spot.left + window.scrollX}px`;
+    this.root.style.top = `${spot.top + window.scrollY}px`;
   }
 
   private hide(): void {

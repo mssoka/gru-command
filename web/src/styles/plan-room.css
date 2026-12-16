@@ -337,6 +337,36 @@
 /* An archived plan's open cards take no answer: listed, never coral. */
 .plan-side__count[data-tone='quiet']:not([data-count='0']) { background: var(--soft); color: var(--ink); }
 .plan-side__deck { justify-self: start; }
+
+/* "2 notes to send": a waiting row in the notes' blue, leading to the
+   tray under the Blueprint. Moves by transform only, and only when the
+   system has no wish for less motion. */
+.plan-side__notes {
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--rev);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--ink);
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-side__notes[hidden] { display: none; }
+.plan-side__notes:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-side__notes-count { font-size: 13.5px; }
+.plan-side__notes-where { color: var(--muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-side__notes { transition: transform 0.12s var(--ease-pop); }
+  .plan-side__notes:hover { transform: translate(-1px, -1px); }
+  .plan-side__notes:active { transform: translate(1px, 1px); }
+}
 .plan-side__status:empty { display: none; }
 .plan-side__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
 .plan-side__decided-head { margin-top: 6px; }

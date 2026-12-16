@@ -55,6 +55,30 @@ describe('plan notes: the look', () => {
     }
   });
 
+  it('keeps each part\'s Add a note quiet beside the plan\'s words, full strength when pointed at, focused, pressed or open, its ink 4.5:1 in both themes', () => {
+    const quiet = declared('.pp-btn.plan-note-add');
+    for (const rule of ['background: transparent', 'color: var(--muted)', 'border-color: transparent', 'box-shadow: inset 0 0 0 1.5px var(--muted)']) expect(quiet).toContain(rule);
+    for (const state of [':hover', ':focus-visible', ':active', '[aria-expanded=\'true\']']) {
+      const full = declared(`.pp-btn.plan-note-add${state}`);
+      for (const rule of ['background: var(--card)', 'color: var(--ink)', 'border-color: var(--line)']) expect([state, full]).toEqual([state, expect.stringContaining(rule)]);
+    }
+    // Muted ink on the card a block sits on, and on the page, light and dark.
+    const tokens = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
+    const themes = [tokens.slice(tokens.indexOf(':root'), tokens.indexOf('.dark {')), tokens.slice(tokens.indexOf('.dark {'))];
+    const value = (theme: string, name: string): string => new RegExp(`--${name}:\\s*(#[0-9a-f]{6});`, 'iu').exec(theme)![1]!;
+    const luminance = (hex: string): number => {
+      const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: string, b: string): number => {
+      const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+      return (light! + 0.05) / (dark! + 0.05);
+    };
+    for (const theme of themes) {
+      for (const behind of ['card', 'paper']) expect(contrast(value(theme, 'muted'), value(theme, behind))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it('gives every control 44px on a phone, and keeps the bar clear of the system\'s selection menu on a touch screen', () => {
     const phone = '@media (max-width: 640px), (pointer: coarse)';
     for (const selector of ['.plan-note-add', '.plan-note__btn', '.plan-notes__sendbtn', '.plan-note-form__add', '.plan-note-form__cancel', '.plan-note-form__pick', '.plan-note-bar__add', '.plan-note__words']) {

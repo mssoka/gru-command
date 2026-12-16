@@ -3,13 +3,15 @@ import { expect, test, type Page } from '@playwright/test';
 /**
  * The owner's notes on the Blueprint (#693 phase 4) against the mock's plan
  * routes and scripted planner (web/mock/plans.ts): a note on a whole part
- * by keyboard, one on words selected with the mouse, the tray sent to
+ * by keyboard, one on words selected with the mouse (the bar above them,
+ * beside them in their column, over no control), Waiting on you's "2 notes
+ * to send" leading to the tray, the tray sent to
  * Margo as one message, her turn closing each note honestly (done only
  * where she changed the part, replied otherwise), a reopen, and the tray
  * through a reload. On a touch phone: words selected in a requirement offer
  * Add a note from a bar at the bottom of the screen, clear of the system's
- * own selection menu, nothing scrolls sideways, and every note control is
- * 44px tall.
+ * own selection menu, nothing scrolls sideways, every note control is
+ * 44px tall, and the note waits where Waiting on you stands.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -35,6 +37,33 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+}
+
+/** Where the bar for selected words is once it has moved in, against the
+ * words selected, the column of their part, and every control on the page
+ * but its own. Beside the words is over their width or within 48px of them. */
+async function barPlace(page: Page): Promise<{ readonly covers: readonly string[]; readonly beside: boolean; readonly inColumn: boolean; readonly overWords: boolean; readonly above: boolean }> {
+  const bar = page.locator('.plan-note-bar');
+  await bar.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
+  return bar.evaluate((element) => {
+    const own = element.getBoundingClientRect();
+    const range = document.getSelection()!.getRangeAt(0);
+    const words = range.getBoundingClientRect();
+    const start = range.startContainer;
+    const column = (start instanceof Element ? start : start.parentElement)!.closest('[data-note-part]')!.getBoundingClientRect();
+    const covers = [...document.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])')]
+      .filter((control) => !element.contains(control))
+      .map((control) => [control.className || control.tagName, control.getBoundingClientRect()] as const)
+      .filter(([, box]) => box.width > 0 && box.height > 0 && box.left < own.right && box.right > own.left && box.top < own.bottom && box.bottom > own.top)
+      .map(([name]) => name);
+    return {
+      covers,
+      beside: own.left < words.right + 48 && own.right > words.left - 48,
+      inColumn: own.left >= column.left && own.right <= column.right,
+      overWords: own.top < words.bottom && own.bottom > words.top,
+      above: own.bottom <= words.top,
+    };
+  });
 }
 
 /** Where `words` show in the first text of `selector`'s element: the middle of their box. */
@@ -81,13 +110,23 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(form).toHaveCount(0);
   await expect(sections.locator('[data-block="who"] .plan-note-add')).toBeFocused();
 
-  // With the mouse: a word double-clicked in What this is offers Add a note under it.
+  // With the mouse: a word double-clicked offers a note on it in a bar above
+  // it, the words after it in sight, where nothing is in the way: Who it
+  // is for's Add a note is at the far end of its title's row.
+  await sections.locator('[data-block="who"]').scrollIntoViewIfNeeded();
+  const kitchen = await middleOf(page, '[data-block="who"] .plan-bp__md', 'kitchen');
+  await page.mouse.dblclick(kitchen.x, kitchen.y);
+  const bar = page.locator('.plan-note-bar');
+  await expect(bar).toBeVisible();
+  await expect(bar.locator('.plan-note-bar__add')).toHaveText('Add a note on these words');
+  await expect.poll(() => barPlace(page)).toEqual({ covers: [], beside: true, inColumn: true, overWords: false, above: true });
+  // Above "double", at the end of its line, are one line and its title's
+  // row with Add a note: wherever it goes, beside the words and in their
+  // column, never over them or a control.
   await sections.locator('[data-block="what"]').scrollIntoViewIfNeeded();
   const word = await middleOf(page, '[data-block="what"] .plan-bp__md', 'double');
   await page.mouse.dblclick(word.x, word.y);
-  const bar = page.locator('.plan-note-bar');
-  await expect(bar).toBeVisible();
-  await expect.poll(async () => (await bar.boundingBox())!.y > word.y).toBe(true);
+  await expect.poll(async () => { const { above: _, ...rest } = await barPlace(page); return rest; }).toEqual({ covers: [], beside: true, inColumn: true, overWords: false });
   await bar.locator('.plan-note-bar__add').click();
   await expect(form.locator('.plan-note-form__on')).toHaveText('On What this is: double');
   await form.locator('textarea').fill('Doubles are fine for milk.');
@@ -96,6 +135,11 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   expect(await words).toEqual({ text: 'Doubles are fine for milk.', on: { part: 'section', key: 'what', quote: 'double', occurrence: 1, revision: 1 } });
   await expect(sections.locator('mark[data-note="N2"]')).toHaveText('double');
   await expect(tray.locator('.plan-notes__count')).toHaveText('2 notes to send');
+  // Waiting on you says so, and leads to the first of them.
+  const waiting = page.locator('#plan-notes-waiting');
+  await expect(waiting).toHaveText('2 notes to sendIn Your notes, under the Blueprint');
+  await waiting.click();
+  await expect(tray.locator('[data-note="N1"]')).toBeFocused();
   // Adding notes starts no turn.
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-log .plan-msg:not(#plan-live)')).toHaveCount(2);
@@ -111,6 +155,7 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(page.locator('#plan-log .plan-msg--owner').last()).toHaveText('With your 2 notes on version 1 of the BlueprintHere are 2 notes on the Blueprint.');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(waiting).toBeHidden();
   // She changed What this is, so that note is done; the other she only answered.
   await expect(tray.locator('[data-note="N2"] .pp-chip')).toHaveText('Done');
   await expect(tray.locator('[data-note="N2"] .plan-note__closing')).toHaveText('Changed in version 2: I put your note into What this is.');
@@ -126,6 +171,7 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   await expect(tray.locator('.plan-note .pp-chip')).toHaveText(['To send', 'Done']);
   await expect(tray.locator('.plan-notes__count')).toHaveText('1 note to send');
+  await expect(waiting).toHaveText('1 note to sendIn Your notes, under the Blueprint');
 });
 
 test.describe('on a touch phone', () => {
@@ -169,5 +215,11 @@ test.describe('on a touch phone', () => {
       expect(heights.length, selector).toBeGreaterThan(0);
       expect(heights.filter((height) => height < 44), selector).toEqual([]);
     }
+    // Where Waiting on you stands on a phone, the note waits too, and leads to the tray.
+    const waiting = page.locator('#plan-notes-waiting');
+    await expect(waiting).toHaveText('1 note to sendIn Your notes, under the Blueprint');
+    expect((await waiting.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await waiting.tap();
+    await expect(sections.locator('.plan-notes [data-note="N1"]')).toBeFocused();
   });
 });

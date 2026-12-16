@@ -59,7 +59,9 @@ there, with or without a managed repository):
   (each followed by a read of the plan, refused or not), the revision
   list and one revision, and the deck opened at a step's card.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
-  **Answer the deck**, and **Decided**: every answered card with its
+  **Answer the deck**, a row such as "2 notes to send" while the owner's
+  [notes](#notes) wait in the tray (it leads to the first of them, at the
+  latest version), and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
   conversation. An archived plan's open cards are listed without the
   coral "for you": nothing there can be answered.
@@ -814,12 +816,18 @@ archived plan show none, and the tray shows only under the latest.
   section's takes a note on the whole of it; the requirements', What
   Margo assumed's and the ideas for later's ask which one first, and the
   build plan's asks for the whole build plan or one heist. It works
-  from the keyboard, and pressed again it closes the form.
+  from the keyboard, and pressed again it closes the form. It is quiet
+  beside the plan's words (a thin muted line, muted ink, no shadow) and
+  at full strength when pointed at, focused, pressed or open.
 - **Selected words.** Words selected in a section, a requirement, the
   build plan's order or a heist offer
-  **Add a note** in a small bar: under the words with a mouse, and at the
-  bottom of the screen on a touch screen, clear of the system's own
-  selection menu. Words on more than one line, or longer than a quote
+  **Add a note on these words** in a small bar: with a mouse above the
+  words, so the words after them stay in sight, and below them when
+  there is no room above. It never covers a button, a link, a field or
+  Margo's yellow words: it slides along the row past one, or goes a row
+  further off. It stays beside the words, within the column of the part
+  they are in. On a touch screen it sits at the bottom of the screen,
+  clear of the system's own selection menu. Words on more than one line, or longer than a quote
   may be, say so in the bar instead. The page finds the words, and which
   time they show, in the text as it draws it, as GC reads the part. A
   click that ends a selection opens nothing (not even Margo's yellow

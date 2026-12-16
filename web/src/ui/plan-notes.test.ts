@@ -220,8 +220,9 @@ describe('plan notes: the bar for selected words', () => {
     };
     const first = part.querySelector('p')!.firstChild as Text;
     select(first, 9, first, 22);
-    expect([bar.root.hidden, (bar.root.querySelector('.plan-note-bar__add') as HTMLElement).hidden]).toEqual([false, false]);
-    (bar.root.querySelector('.plan-note-bar__add') as HTMLButtonElement).click();
+    const add = bar.root.querySelector<HTMLButtonElement>('.plan-note-bar__add')!;
+    expect([bar.root.hidden, add.hidden, add.textContent]).toEqual([false, false, 'Add a note on these words']);
+    add.click();
     expect([opened, bar.root.hidden]).toEqual([[{ part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1 }], true]);
     select(first, 9, part.querySelectorAll('p')[1]!.firstChild!, 6);
     expect([bar.root.hidden, bar.root.querySelector('.plan-note-bar__reason')?.textContent]).toEqual([false, 'Select words on one line, or use Add a note for the whole part.']);
@@ -229,6 +230,50 @@ describe('plan notes: the bar for selected words', () => {
     expect(bar.root.hidden).toBe(true);
     bar.dispose();
     expect(document.querySelector('.plan-note-bar')).toBeNull();
+  });
+
+  it('puts itself above the words with a mouse, clear of the page\'s controls and of its own button, scrolled with the page', () => {
+    const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
+    part.dataset['notePart'] = 'section:what';
+    const control = Object.assign(document.createElement('button'), { textContent: 'Add a note' });
+    const hiddenControl = document.createElement('button');
+    document.body.append(part, control, hiddenControl);
+    const bar = new SelectionBar((node) => (node.parentElement?.closest<HTMLElement>('[data-note-part]') ? { root: part, part: 'section', key: 'what' } : null), () => {}, () => true);
+    const box = (left: number, top: number, width: number, height: number): DOMRect => DOMRect.fromRect({ x: left, y: top, width, height });
+    // Words 300px from the left and 400px down; a bar 200 by 40.
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(box(300, 400, 120, 20));
+    // The part's column, from 250 to 900.
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue(box(250, 380, 650, 60));
+    Object.defineProperties(bar.root, { offsetWidth: { value: 200 }, offsetHeight: { value: 40 } });
+    vi.spyOn(bar.root.querySelector('.plan-note-bar__add')!, 'getBoundingClientRect').mockReturnValue(box(300, 352, 200, 40));
+    // A control not shown has no size, wherever it would be.
+    vi.spyOn(hiddenControl, 'getBoundingClientRect').mockReturnValue(box(350, 360, 0, 0));
+    const controlAt = vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(box(600, 0, 50, 30));
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(1000);
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1000);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(800);
+    const select = (): void => {
+      const text = part.querySelector('p')!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 9);
+      range.setEnd(text, 22);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      bar.read();
+    };
+    select();
+    expect([bar.root.style.left, bar.root.style.top]).toEqual(['300px', '1352px']);
+    // A control above the words, where the bar would start and end: below them.
+    controlAt.mockReturnValue(box(200, 340, 400, 36));
+    select();
+    expect([bar.root.style.left, bar.root.style.top]).toEqual(['300px', '1428px']);
+    // Words near the column's end: it ends 8px inside the column, not the window.
+    vi.mocked(Range.prototype.getBoundingClientRect).mockReturnValue(box(800, 400, 60, 20));
+    controlAt.mockReturnValue(box(600, 0, 50, 30));
+    select();
+    expect([bar.root.style.left, bar.root.style.top]).toEqual(['692px', '1352px']);
+    bar.dispose();
+    vi.restoreAllMocks();
   });
 
   it('reads the selection again when the page or a pane in it scrolls, so it stays with the words, and stops once it is let go', async () => {

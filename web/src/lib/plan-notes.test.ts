@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { blueprintShownText } from '../../../src/plans/blueprint-doc.js';
 import { quoteStarts, type PlanNote } from '../../../src/plans/notes.js';
 import { renderMarkdown } from './markdown.js';
-import { closingWords, NOTE_STATUS_CHIPS, notePlace, selectedWords, shownWalk, traySummary } from './plan-notes.js';
+import { barSpot, closingWords, NOTE_STATUS_CHIPS, notePlace, selectedWords, shownWalk, traySummary } from './plan-notes.js';
 
 /**
  * The page's reading of the owner's notes (#693 phase 4): words selected in
@@ -82,6 +82,69 @@ describe('plan notes: selected words', () => {
     spaces.setEnd(text, 4);
     expect(selectedWords(root, spaces)).toBeNull();
     expect(selectedWords(long, rangeOver(root, 'and'))).toBeNull();
+  });
+});
+
+describe('plan notes: where the bar for selected words goes', () => {
+  const view = { left: 0, top: 0, width: 1000, height: 800 };
+  const bar = { width: 200, height: 40 };
+  // Words in the middle of a line: 300px from the left, 400px down, 120px wide.
+  const words = { left: 300, top: 400, width: 120, height: 20 };
+  const box = (left: number, top: number, width = 100, height = 36) => ({ left, top, width, height });
+
+  it('goes above the words, starting where they start, so the words after them stay in sight', () => {
+    expect(barSpot(words, bar, view, [])).toEqual({ left: 300, top: 352 });
+  });
+
+  it('ends where the words end when a control is in the way of the bar starting where they start, and goes below when both are', () => {
+    // The bar is wider than the words: from 300 it reaches 500, from 220 it ends at 420.
+    const pastTheirEnd = box(430, 340, 50);
+    expect(barSpot(words, bar, view, [pastTheirEnd])).toEqual({ left: 220, top: 352 });
+    expect(barSpot(words, bar, view, [pastTheirEnd, box(250, 340, 80)])).toEqual({ left: 300, top: 428 });
+    // A control touching the spot's edge is not under it.
+    expect(barSpot(words, bar, view, [box(300, 312, 200, 40)])).toEqual({ left: 300, top: 352 });
+  });
+
+  it('slides along the row just past a control in the way when neither end is clear, still beside the words', () => {
+    // From 200 to 350: in the way starting at 300 and ending at 420; the bar goes on from 358.
+    expect(barSpot(words, bar, view, [box(200, 340, 150)])).toEqual({ left: 358, top: 352 });
+    // Slid left of a control at 450, it would end at 442; nearer the words' start than the end's 220.
+    expect(barSpot(words, bar, view, [box(215, 340, 10), box(450, 340, 100)])).toEqual({ left: 242, top: 352 });
+    // Over none of their width, ending 40px before them: still beside them.
+    expect(barSpot(words, bar, view, [box(268, 340, 600)])).toEqual({ left: 60, top: 352 });
+    // Ending 50px before them is too far: below.
+    expect(barSpot(words, bar, view, [box(250, 340, 600)])).toEqual({ left: 300, top: 428 });
+  });
+
+  it('stays in the column of the part the words are in', () => {
+    const column = { left: 100, top: 0, width: 400, height: 800 };
+    // From 300 it would end past the column's 500: it ends 8px inside it.
+    expect(barSpot(words, bar, column, [])).toEqual({ left: 292, top: 352 });
+    expect(barSpot({ ...words, left: 102 }, bar, column, [])).toEqual({ left: 108, top: 352 });
+    // The window's top, not the column's, is the edge above.
+    expect(barSpot({ ...words, top: 30 }, bar, { ...column, top: 0 }, [])).toEqual({ left: 292, top: 58 });
+  });
+
+  it('goes a row further off, the nearer the better, when both rows by the words are full, never over the words', () => {
+    const rows = [box(0, 340, 1000), box(0, 428, 1000)];
+    expect(barSpot(words, bar, view, rows)).toEqual({ left: 300, top: 472 });
+    expect(barSpot(words, bar, view, [...rows, box(0, 472, 1000)])).toEqual({ left: 300, top: 292 });
+  });
+
+  it('goes below when the window has no room above, and above when it has none below', () => {
+    expect(barSpot({ ...words, top: 30 }, bar, view, [])).toEqual({ left: 300, top: 58 });
+    expect(barSpot({ ...words, top: 760 }, bar, view, [])).toEqual({ left: 300, top: 712 });
+  });
+
+  it('keeps inside the window at either edge', () => {
+    expect(barSpot({ ...words, left: 2 }, bar, view, [])).toEqual({ left: 8, top: 352 });
+    expect(barSpot({ ...words, left: 950, width: 40 }, bar, view, [])).toEqual({ left: 792, top: 352 });
+  });
+
+  it('covers a control only when every place does, above the words then', () => {
+    const everywhere = box(0, 0, 1000, 800);
+    expect(barSpot(words, bar, view, [everywhere])).toEqual({ left: 300, top: 352 });
+    expect(barSpot(words, bar, { ...view, height: 60 }, [])).toEqual({ left: 300, top: 352 });
   });
 });
 

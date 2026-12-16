@@ -142,3 +142,76 @@ export function selectedWords(root: Node, range: Range): SelectedWords | null {
   const occurrence = quoteStarts(walk.text, quote).filter((at) => at <= start).length;
   return { ok: true, quote, occurrence: Math.max(occurrence, 1) };
 }
+
+// ---------------------------------------------------------------------
+// Where the bar for selected words goes
+// ---------------------------------------------------------------------
+
+/** A box in the window, as `getBoundingClientRect` gives it. */
+export interface WindowBox {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** How far the bar keeps from the words and from the edges of its room. */
+export const BAR_GAP = 8;
+
+/** How far to one side of the words the bar may end: some of it is over
+ * their width, or it ends or starts this close to them. */
+export const BAR_REACH = 48;
+
+/**
+ * Where the bar for selected words goes with a mouse, in the window, inside
+ * `area` (the window, as wide as the part the words are in, so it stays in
+ * their column), beside the words (over their width, or within `BAR_REACH`
+ * of them) and never over them:
+ *
+ * - above them, so the words after them stay in sight, starting where they
+ *   start, else ending where they end, else slid along the row just past
+ *   the control in the way, the nearer to their start the better;
+ * - else below them, the same way (no room above: the window's top, or
+ *   controls all along the row);
+ * - else a row further off, just past a control above or below, the nearer
+ *   the words the better.
+ *
+ * It never covers a control (`controls`: the page's buttons, links, fields
+ * and her yellow words) and keeps `BAR_GAP` inside `area`. Only when
+ * every such place covers a control or leaves the window, as in a window
+ * too small for any, does it go above the words where they start, or below
+ * them when above leaves the window.
+ */
+export function barSpot(
+  words: WindowBox,
+  bar: { readonly width: number; readonly height: number },
+  area: WindowBox,
+  controls: readonly WindowBox[],
+): { readonly left: number; readonly top: number } {
+  const inside = (left: number): number => Math.max(area.left + BAR_GAP, Math.min(left, area.left + area.width - bar.width - BAR_GAP));
+  const right = words.left + words.width;
+  const above = words.top - BAR_GAP - bar.height;
+  const below = words.top + words.height + BAR_GAP;
+  const start = inside(words.left);
+  // The controls a bar beside the words could meet.
+  const near = controls.filter((box) => box.left < right + BAR_REACH + bar.width && box.left + box.width > words.left - BAR_REACH - bar.width);
+  const beside = (left: number): boolean => left < right + BAR_REACH && left + bar.width > words.left - BAR_REACH;
+  const slid = near
+    .flatMap((box) => [box.left + box.width + BAR_GAP, box.left - BAR_GAP - bar.width])
+    .map(inside)
+    .sort((a, b) => Math.abs(a - start) - Math.abs(b - start));
+  const lefts = [...new Set([start, inside(right - bar.width), ...slid])].filter(beside);
+  const fits = (top: number): boolean => top >= area.top + BAR_GAP && top + bar.height <= area.top + area.height - BAR_GAP;
+  // How far a row is from the words; above before below at the same distance.
+  const off = (top: number): number => (top <= above ? above - top : top - below + 0.5);
+  const tops = [...new Set([above, below, ...near.flatMap((box) => [box.top - BAR_GAP - bar.height, box.top + box.height + BAR_GAP])])]
+    .filter((top) => (top <= above || top >= below) && fits(top))
+    .sort((a, b) => off(a) - off(b));
+  const clear = (left: number, top: number): boolean => near.every((box) =>
+    box.left >= left + bar.width || box.left + box.width <= left || box.top >= top + bar.height || box.top + box.height <= top);
+  for (const top of tops) {
+    const left = lefts.find((candidate) => clear(candidate, top));
+    if (left !== undefined) return { left, top };
+  }
+  return { left: start, top: above >= area.top + BAR_GAP ? above : below };
+}

@@ -1319,6 +1319,48 @@ describe('the deck on the Plan room page', () => {
     expect(h.client.say).not.toHaveBeenCalled();
   });
 
+  it('says under Waiting on you how many notes wait to be sent, and leads to them; a sent note, an archived plan or none leaves it out', async () => {
+    const showNotes = vi.fn(() => true);
+    const sections = (mount: HTMLElement) => {
+      mount.append(Object.assign(document.createElement('p'), { textContent: 'sections' }));
+      return { update: vi.fn(), showNotes, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
+      id, from: 'owner', text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
+    });
+    const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(planId)!;
+      h.views.set(planId, { ...view, plan: { ...view.plan, status }, notes: [...list] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-notes-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
+    expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under the Blueprint']);
+    // Under the cards that wait, the deck's button with them; the count of cards is the cards' alone.
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-notes-waiting']);
+    expect(h.text('#plan-waiting-count')).toBe('3 for you');
+    row().click();
+    expect(showNotes).toHaveBeenCalledTimes(1);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
+    expect(row().textContent).toBe('1 note to send' + 'In Your notes, under the Blueprint');
+    await notes(PLAN, [note('N2', 'sent')]);
+    expect(row().hidden).toBe(true);
+    // An archived plan sends nothing.
+    await notes(PLAN, [note('N1', 'draft')], 'archived');
+    expect(row().hidden).toBe(true);
+    // With no card waiting, the notes are what waits: "nothing is waiting" would say otherwise.
+    await h.view.show(OTHER);
+    expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
+    await notes(OTHER, [note('N1', 'draft')]);
+    expect([h.text('#plan-waiting'), row().hidden, row().textContent]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint']);
+  });
+
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {
     const disposed = vi.fn();
     const sections = (mount: HTMLElement) => {

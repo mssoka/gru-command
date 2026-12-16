@@ -1463,6 +1463,27 @@ describe('the Blueprint page: notes', () => {
     expect([r.$$('mark[data-note]'), r.$$('.plan-notes')]).toEqual([[], []]);
   });
 
+  it('brings the first note to send into view with the focus for Waiting on you, at the latest version, from an earlier one or What changed?; none to send, nothing', async () => {
+    const r = rig({ 1: revision(1) });
+    const notes = [note('N1', { status: 'sent' }), note('N2'), note('N3')];
+    r.part.update(r.view({ notes }));
+    expect(r.part.showNotes!()).toBe(true);
+    expect(document.activeElement).toBe(r.$('.plan-notes [data-note="N2"]'));
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    expect(r.$$('.plan-notes')).toEqual([]);
+    expect(r.part.showNotes!()).toBe(true);
+    expect([r.reading.at(-1), r.$<HTMLSelectElement>('#plan-bp-revision').value, document.activeElement]).toEqual(['latest', '2', r.$('.plan-notes [data-note="N2"]')]);
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.part.showNotes!()).toBe(true);
+    expect([r.mount.querySelector('.plan-bp__compare'), r.reading.at(-1), document.activeElement]).toEqual([null, 'latest', r.$('.plan-notes [data-note="N2"]')]);
+    r.part.update(r.view({ notes: [note('N1', { status: 'sent' })] }));
+    const away = document.body.appendChild(document.createElement('button'));
+    away.focus();
+    expect([r.part.showNotes!(), document.activeElement]).toEqual([false, away]);
+  });
+
   it('offers Add a note for words selected in a section or a requirement, adds it on them at the time they show, and a click that ends a selection opens nothing', async () => {
     const r = rig();
     r.part.update(r.view());

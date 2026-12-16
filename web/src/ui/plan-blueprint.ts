@@ -150,6 +150,9 @@ export interface BlueprintPartHandle {
    * assumed, with the focus in it; false when the version shown has no such
    * assumption, or What changed? is up. */
   showAssumption?(key: string): boolean;
+  /** The sections: back to the latest version, the owner's notes in view,
+   * the focus on the first one to send; false when none waits to be sent. */
+  showNotes?(): boolean;
   /** The flow part only, before it goes because the latest version has no
    * flow: what the owner typed in it and did not send, and the notes on
    * show, for the page to keep on show; and whether the focus was in it. */
@@ -184,6 +187,10 @@ export interface PlanBlueprintHost {
    * version: an earlier one or What changed? goes back to the latest
    * first. False when no diagram is drawn, or its part has no full view. */
   showFlow(): boolean;
+  /** The owner's notes to send in view, at the latest version, the focus on
+   * the first (Waiting on you's "2 notes to send"). False when none waits,
+   * or the sections' part keeps no notes. */
+  showNotes(): boolean;
 }
 
 /** What the sections show, as they tell the host (`BLUEPRINT_READING_EVENT`),
@@ -326,6 +333,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsMount,
     showEmpty,
     drawsFlow,
+    showNotes(): boolean {
+      return sectionsPart?.showNotes?.() ?? false;
+    },
     showFlow(): boolean {
       // The deck's way here: the plan as it stands now.
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
@@ -723,6 +733,12 @@ class SectionsPart implements BlueprintPartHandle {
     this.tookOut = null;
     this.close(false);
     this.draw();
+  }
+
+  showNotes(): boolean {
+    if (this.disposed) return false;
+    this.showLatest();
+    return this.tray.focusToSend();
   }
 
   showAssumption(key: string): boolean {

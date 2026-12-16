@@ -23,6 +23,7 @@ import {
 import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { traySummary } from '../lib/plan-notes.js';
 import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
@@ -185,6 +186,9 @@ export class PlanRoomView {
   private deckFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
+  /** "2 notes to send", under Waiting on you while notes wait in the tray:
+   * it leads to them. */
+  private readonly notesRow: HTMLButtonElement;
   private readonly deckStatus: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
@@ -397,6 +401,11 @@ export class PlanRoomView {
     this.deckButton.id = 'plan-deck-open';
     this.deckButton.hidden = true;
     this.deckButton.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-side__notes');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
     this.deckStatus = el('div', 'plan-side__status');
     this.deckStatus.setAttribute('role', 'status');
     this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
@@ -404,7 +413,7 @@ export class PlanRoomView {
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
     this.stageStrip = mountPlanStageStrip();
-    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
@@ -1225,9 +1234,13 @@ export class PlanRoomView {
     this.waitCount.dataset['count'] = String(waiting.length);
     this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
     this.stageStrip.update(view);
+    // Notes in the tray wait on the owner too: a row leads to them.
+    const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
     this.waitList.replaceChildren(
       ...(waiting.length === 0
-        ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
+        ? (toSend === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])
         : waiting.map((question) => this.waitingRow(question, planning))),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
