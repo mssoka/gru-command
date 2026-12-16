@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
-import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, processTableAsync, psEnumerator, WorktreeManager, type PausedProcess, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, WorktreeManager, type PausedProcess, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { laneLifecycleHooks } from '../src/worktrees/slimming.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
 import { createHash } from 'node:crypto';
 import { laneProvenanceFromLedger } from '../src/worktrees/lane-provenance.js';
@@ -3057,6 +3058,219 @@ describe('a release keeps git off the event loop, and nothing runs between its r
     expect(eventsOf(h, 'worktree.sweep-tail-failed').map((event) => (event.payload as { readonly error: string }).error)).toEqual([
       `deleting branch ${row.branch!} took more than 2000 ms; git was stopped and the branch kept`,
     ]);
+  });
+});
+
+/**
+ * #707 round 1: a removal cut off part way is finished, never saved again;
+ * the branch is judged first and the checks come last, before the listing;
+ * a removal that runs long is not silent; git past its bound gets SIGTERM,
+ * then SIGKILL; a vanished branch is told by git's exit code.
+ */
+describe('a release finishes a removal that was cut off, checks last, and says when a removal runs long (#707 round 1)', () => {
+  const eventsOf = (h: Harness, kind: string) => h.ledger.listEvents({ limit: 500 }).filter((event) => event.kind === kind);
+  const refsOf = (repo: FixtureRepo, laneId: string) => repo.git(['for-each-ref', '--format=%(refname)', `refs/gru/preserved/${laneId}/`]).split('\n').filter((ref) => ref !== '');
+  function shim(arms: string) {
+    const installed = installGitShim(`case "$*" in\n${arms}\nesac`);
+    onTestFinished(installed.restore);
+    return installed;
+  }
+  function marker(name: string): string {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-707r1-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    return join(dir, name);
+  }
+  /** A lane with an uncommitted edit of a tracked file and an untracked
+   * file, whose first release is cut off during its removal: the git that
+   * removes it runs `cut` (what it deleted before it was stopped), then
+   * hangs, as when the service stops while it runs. A second manager over
+   * the same ledger and folders, which has seen none of it, is the restart. */
+  async function cutOff(name: string, cut: (lane: string) => string) {
+    const saved: SavedWork[] = [];
+    const root = mkdtempSync(join(tmpdir(), 'gru-707r1-root-'));
+    const h = harness(false, { root });
+    const repo = h.make(name);
+    repo.commitFile('plan.md', 'the plan\n');
+    ledgerJob(h, 'job-cut', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-cut' });
+    writeFileSync(join(lane.path, 'plan.md'), 'the plan, edited in the lane\n');
+    writeFileSync(join(lane.path, 'draft.txt'), 'an untracked draft\n');
+    const admin = repo.git(['rev-parse', '--absolute-git-dir'], lane.path);
+    const hung = marker('git-pid');
+    // `exec`: the pid is git's own, and killing it closes the output the first release waits on.
+    const installed = shim(`"worktree remove"*) if [ ! -e '${hung}' ]; then ${cut(lane.path)} echo $$ > '${hung}'; exec sleep 600; fi ;;`);
+    const first = h.manager.release({ worktreeId: lane.id }).then(() => null, (error: unknown) => error);
+    while (!existsSync(hung) || readFileSync(hung, 'utf-8').trim() === '') await new Promise((settle) => setTimeout(settle, 20));
+    onTestFinished(async () => {
+      try { process.kill(Number(readFileSync(hung, 'utf-8').trim()), 'SIGKILL'); } catch { /* already gone */ }
+      await first;
+    });
+    installed.restore();
+    const started = h.ledger.latestEventByPayloadField('worktree.removal-started', 'id', lane.id);
+    const record = started?.payload as { readonly snapshot: { readonly ref: string; readonly sha: string } | null; readonly preserved: { readonly destination: string } | null };
+    const restarted = new WorktreeManager({ ledger: h.ledger, root, preserveRoot: h.preserveRoot, setupTimeoutMs: 30_000, killGraceMs: 25, enumerateProcesses: () => [], onWorkSaved: (work) => { saved.push(work); }, log: (level, msg, fields) => h.logs.push({ level, msg, fields: fields ?? {} }) });
+    return { h, repo, lane, admin, record, restarted, saved };
+  }
+
+  it('git stopped part way with the lane\'s .git file still there: the next release finishes the removal and tells the first snapshot and copy, which hold the edit; nothing is saved again', async () => {
+    const { h, repo, lane, admin, record, restarted, saved } = await cutOff('fixture-707-cut-git-kept', (path) => `rm -f '${path}/plan.md';`);
+    expect(existsSync(join(lane.path, '.git')) && existsSync(admin) && !existsSync(join(lane.path, 'plan.md'))).toBe(true);
+    expect(record.snapshot).not.toBeNull();
+    expect(record.preserved).not.toBeNull();
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(existsSync(lane.path) || existsSync(admin)).toBe(false);
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('swept');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ snapshot: { ref: record.snapshot!.ref, sha: record.snapshot!.sha }, preserved: { destination: record.preserved!.destination } });
+    expect(repo.git(['show', `${record.snapshot!.ref}:plan.md`])).toBe('the plan, edited in the lane');
+    expect(readFileSync(join(record.preserved!.destination, 'draft.txt'), 'utf-8')).toBe('an untracked draft\n');
+    expect(refsOf(repo, lane.id)).toEqual([record.snapshot!.ref]);
+    expect(readdirSync(join(h.preserveRoot, lane.id))).toHaveLength(1);
+    expect(eventsOf(h, 'worktree.sweep-tail-failed').map((event) => (event.payload as { readonly stage?: string }).stage)).toContain('remove');
+  });
+
+  it('git stopped part way after it deleted the lane\'s .git file first: the next release finishes it the same way, where every git call in the lane would fail', async () => {
+    const { h, repo, lane, admin, record, restarted, saved } = await cutOff('fixture-707-cut-git-first', (path) => `rm -f '${path}/.git' '${path}/plan.md';`);
+    expect(!existsSync(join(lane.path, '.git')) && existsSync(admin)).toBe(true);
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(existsSync(lane.path) || existsSync(admin)).toBe(false);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ snapshot: { ref: record.snapshot!.ref }, preserved: { destination: record.preserved!.destination } });
+    expect(repo.git(['show', `${record.snapshot!.ref}:plan.md`])).toBe('the plan, edited in the lane');
+    expect(refsOf(repo, lane.id)).toEqual([record.snapshot!.ref]);
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('swept');
+  });
+
+  it('a removal on the record as begun that deleted nothing (the tree whole): the next release is an ordinary one, reusing the work that removal rested on', async () => {
+    const { h, repo, lane, record, restarted, saved } = await cutOff('fixture-707-cut-whole', () => '');
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(existsSync(lane.path)).toBe(false);
+    expect(saved).toEqual([expect.objectContaining({ snapshot: expect.objectContaining({ ref: record.snapshot!.ref }), preserved: expect.objectContaining({ destination: record.preserved!.destination }) })]);
+    expect(refsOf(repo, lane.id)).toEqual([record.snapshot!.ref]);
+    expect(eventsOf(h, 'worktree.swept')).toHaveLength(1);
+    expect(eventsOf(h, 'worktree.sweep-tail-failed')).toEqual([]);
+    expect(h.logs.some((log) => log.msg === 'a lane\'s removal is on the record as begun, but its tree is whole; it is released as usual')).toBe(true);
+  });
+
+  it('lists the lane\'s processes after the branch is judged: a process that started while the judgement waited pauses the release', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-listing-last');
+    ledgerJob(h, 'job-listed', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-listed' });
+    const started = marker('started');
+    shim(`"merge-base --is-ancestor"*) : > '${started}' ;;`);
+    h.enumerator.mockImplementation((treePath) => (treePath === lane.path && existsSync(started) ? [{ pid: 424242, command: 'claude --print a turn', evidence: 'cwd' }] : []));
+
+    const result = await h.manager.release({ worktreeId: lane.id });
+
+    expect(result).toMatchObject({ status: 'paused', processes: [{ pid: 424242 }] });
+    expect(existsSync(lane.path)).toBe(true);
+  });
+
+  it('a disk budget release refuses by name when a session in the lane is busy after its listing, which ran off the event loop: a turn may have started its CLI meanwhile', async () => {
+    let busy = false;
+    const h = harness(false, { laneQuiet: () => !busy });
+    const { repo } = originBacked(h, 'fixture-707-busy');
+    ledgerJob(h, 'job-busy-turn', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-busy-turn' });
+    h.enumerator.mockImplementation(() => { busy = true; return []; });
+
+    await expect(h.manager.release({ worktreeId: lane.id, requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true })).rejects.toBeInstanceOf(LaneSessionBusyError);
+
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('active');
+    expect(existsSync(lane.path)).toBe(true);
+    expect(eventsOf(h, 'worktree.removal-started')).toEqual([]);
+  });
+
+  it('a removal that runs long is logged when it starts, warned about, told to Gru once with the repository it holds up, and closed when it ends', async () => {
+    const told: { readonly state: string; readonly elapsedMs: number }[] = [];
+    const h = harness(false, { removalWarnMs: 300, removalNoticeMs: 800, onRemovalSlow: ({ state, elapsedMs }) => { told.push({ state, elapsedMs }); } });
+    const repo = h.make('fixture-707-slow-removal');
+    ledgerJob(h, 'job-slow-removal', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-slow-removal' });
+    shim('"worktree remove"*) sleep 2 ;;');
+
+    expect(await h.manager.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    const said = h.logs.map((log) => `${log.level} ${log.msg}`);
+    const at = (line: string) => said.indexOf(line);
+    expect(at('info lane tree removal started')).toBeGreaterThan(-1);
+    expect(at('info lane tree removal started')).toBeLessThan(at('warn a lane\'s removal is taking long; the lane and its repository wait for it'));
+    expect(at('warn a lane\'s removal is taking long; the lane and its repository wait for it')).toBeLessThan(at('warn a lane\'s removal is still running; Gru is told'));
+    expect(at('warn a lane\'s removal is still running; Gru is told')).toBeLessThan(at('info lane tree removed'));
+    expect(h.logs.find((log) => log.msg === 'lane tree removal started')?.fields).toMatchObject({ id: lane.id, repo_path: repo.path });
+    expect(told.map(({ state }) => state)).toEqual(['running', 'ended']);
+    expect(told[0]!.elapsedMs).toBeGreaterThanOrEqual(800);
+
+    // The service posts Gru's row while it runs and closes it when it ends.
+    const posted: { readonly id: string; readonly title: string; readonly detail: string }[] = [];
+    const closed: string[] = [];
+    const hooks = laneLifecycleHooks({
+      manager: () => null,
+      notifications: { post: (notice) => { posted.push(notice as { readonly id: string; readonly title: string; readonly detail: string }); return null as never; } },
+      ledger: { resolveNotificationById: (id: string) => { closed.push(id); return null as never; } } as never,
+      stopSignal: new AbortController().signal,
+    });
+    const row = h.ledger.getWorktree(lane.id)!;
+    hooks.onRemovalSlow({ worktree: row, elapsedMs: 11 * 60_000, state: 'running' });
+    hooks.onRemovalSlow({ worktree: row, elapsedMs: 12 * 60_000, state: 'ended' });
+    expect(posted).toEqual([expect.objectContaining({ id: slowRemovalNoticeId(lane.id), title: `Removing lane ${lane.id} has taken 11 minutes, and ${row.repoName} waits for it` })]);
+    expect(posted[0]!.detail).toContain(repo.path);
+    expect(closed).toEqual([slowRemovalNoticeId(lane.id)]);
+    expect(slowRemovalNotice({ worktree: row, elapsedMs: 11 * 60_000 }).routing).toBe('action-required');
+    const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(mainSource).toMatch(/onRemovalSlow: laneHooks\.onRemovalSlow/u);
+  });
+
+  it('git past its bound gets SIGTERM first, so it can drop its lock files on the way out', async () => {
+    const h = harness(false, { localGitTimeoutMs: 1_000 });
+    const repo = h.make('fixture-707-sigterm');
+    ledgerJob(h, 'job-sigterm', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-sigterm' });
+    const told = marker('signal');
+    shim(`"rev-parse --git-path MERGE_HEAD"*) trap "echo TERM > '${told}'; exit 143" TERM; sleep 10; exit 0 ;;`);
+
+    await expect(h.manager.release({ worktreeId: lane.id })).rejects.toBeInstanceOf(LaneGitTimeoutError);
+
+    expect(readFileSync(told, 'utf-8').trim()).toBe('TERM');
+    expect(existsSync(lane.path)).toBe(true);
+  });
+
+  it('git that ignores SIGTERM gets SIGKILL 2 s later', async () => {
+    const h = harness(false, { localGitTimeoutMs: 1_000 });
+    const repo = h.make('fixture-707-sigkill');
+    ledgerJob(h, 'job-sigkill', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-sigkill' });
+    shim('"rev-parse --git-path MERGE_HEAD"*) trap "" TERM; sleep 10; exit 0 ;;');
+
+    const started = Date.now();
+    await expect(h.manager.release({ worktreeId: lane.id })).rejects.toBeInstanceOf(LaneGitTimeoutError);
+    const took = Date.now() - started;
+
+    // The bound (1 s), then the 2 s grace, then SIGKILL; never the 10 s git would take.
+    expect(took).toBeGreaterThanOrEqual(2_900);
+    expect(took).toBeLessThan(8_000);
+  });
+
+  it('a branch deleted by someone else before its step is told by git\'s exit code, even from a git that warns on every command', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-vanished');
+    ledgerJob(h, 'job-vanished', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-vanished' });
+    shim([
+      `"worktree remove"*) '${REAL_GIT}' -C '${repo.path}' branch -D '${lane.branch!}' >/dev/null ;;`,
+      '"rev-parse --verify --quiet refs/heads/"*) echo "warning: a setting this git does not know" >&2 ;;',
+    ].join('\n'));
+
+    expect(await h.manager.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept', branch: 'deleted' });
+
+    expect(eventsOf(h, 'worktree.sweep-tail-failed')).toEqual([]);
   });
 });
 

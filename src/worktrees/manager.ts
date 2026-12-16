@@ -496,6 +496,40 @@ export class LaneGitTimeoutError extends Error {
  * repository or the lane may take before it is ended (#707). */
 const LOCAL_GIT_TIMEOUT_MS = 120_000;
 
+/** A git call past its bound gets SIGTERM, so it can drop its lock files,
+ * and SIGKILL this long after if it is still running (#707). */
+const GIT_KILL_GRACE_MS = 2_000;
+
+/** A lane's removal still running after this long is logged as a warning
+ * (#707): the lane and its repository wait for it. */
+const REMOVAL_WARN_MS = 120_000;
+
+/** A lane's removal still running after this long is told to Gru once
+ * (#707), with the repository it holds up. */
+const REMOVAL_NOTICE_MS = 600_000;
+
+/** A disk budget release whose lane has a busy session after its listing
+ * (#707): the listing runs off the event loop, so a turn that started its
+ * CLI while it ran may not be in it. Refused by name before anything is
+ * removed: the tree is retained, and the budget tries again later. */
+export class LaneSessionBusyError extends Error {
+  constructor(readonly path: string) {
+    super(`sweep refused: a session GC runs in ${path} is busy (a turn is starting or running there) though the listing named no process of it — the tree is retained and nothing is killed; the release is tried again later`);
+    this.name = 'LaneSessionBusyError';
+  }
+}
+
+/** A release could not write the record that its removal begins (#707):
+ * without it, a removal cut off part way could not be told from a lane
+ * whose work was never saved. Refused before the removal: the tree is
+ * retained, and a retry reuses what was saved. */
+export class LaneRemovalRecordError extends Error {
+  constructor(readonly path: string, detail: string) {
+    super(`sweep refused: the record that the removal of ${path} begins could not be written (${detail}) — the tree is retained; release again`);
+    this.name = 'LaneRemovalRecordError';
+  }
+}
+
 /** The whole time the git calls between a lane's removal and its row's flip
  * may take (#707): reading the branch's tip and deleting the branch. Past
  * it the branch is kept and the flip goes on. */
@@ -778,6 +812,17 @@ export interface WorktreeManagerOptions {
    * Past it the call is ended: a check refuses the release by name, a read
    * that judges the branch keeps it. */
   readonly localGitTimeoutMs?: number;
+  /** #707: how long a lane's removal runs before it is logged as a warning
+   * (default {@link REMOVAL_WARN_MS}). */
+  readonly removalWarnMs?: number;
+  /** #707: how long a lane's removal runs before Gru is told, once (default
+   * {@link REMOVAL_NOTICE_MS}). */
+  readonly removalNoticeMs?: number;
+  /** #707: a lane's removal has run past {@link removalNoticeMs} (`running`,
+   * once per removal), and later ended (`ended`, only after `running`), so
+   * Gru hears which lane and repository it holds up
+   * ({@link slowRemovalNotice}). */
+  readonly onRemovalSlow?: (input: { readonly worktree: WorktreeRecord; readonly elapsedMs: number; readonly state: 'running' | 'ended' }) => void;
   /** FYI sink when a lane could not fetch origin and fell back to local
    * HEAD (the degraded path is also recorded in the registry row; owner
    * incident 2026-09-23 — staleness is visible, never silent). Wired to
@@ -1279,6 +1324,8 @@ export class WorktreeManager {
   private readonly enumerateAsync: (treePath: string) => Promise<readonly TreeProcess[]>;
   private readonly fetchTimeoutMs: number;
   private readonly localGitTimeoutMs: number;
+  private readonly removalWarnMs: number;
+  private readonly removalNoticeMs: number;
   /** Same-repo serialization (ruling 18e): one creation at a time. */
   private readonly repoLocks = new Map<string, Promise<unknown>>();
   /** Per-lane serialization of a slim and the restore before a turn or a
@@ -1317,6 +1364,8 @@ export class WorktreeManager {
       });
     this.fetchTimeoutMs = opts.fetchTimeoutMs ?? 30_000;
     this.localGitTimeoutMs = opts.localGitTimeoutMs ?? LOCAL_GIT_TIMEOUT_MS;
+    this.removalWarnMs = opts.removalWarnMs ?? REMOVAL_WARN_MS;
+    this.removalNoticeMs = opts.removalNoticeMs ?? REMOVAL_NOTICE_MS;
   }
 
   /** Git off the event loop for a release of `row` (#707): each call bounded
@@ -3322,10 +3371,20 @@ export class WorktreeManager {
     // `recorded` is false when that record could not be written: only then does
     // this request carry the notice itself.
     const finishedHere: { saved: SavedWorkParts | null; recorded: boolean } = { saved: null, recorded: true };
-    if (existsSync(row.path) && this.laneAdminGone(row)) {
+    // A removal on the record as begun and never finished (#707): the
+    // service stopped, or git was killed, while it ran. Whatever it left (the
+    // folder, its `.git` file, the lane's git folder, in any state) is
+    // finished here, and the work that removal rested on is told: what
+    // stands now is not the lane's work any more, so it is never saved
+    // again. Only a tree that is provably whole ({@link removalNeverBegan})
+    // is released as usual, reusing that work while it is unchanged.
+    const started = this.openRemoval(row);
+    const begun = started !== null && !(await this.removalNeverBegan(row, started));
+    if (started !== null && !begun) this.log('info', 'a lane\'s removal is on the record as begun, but its tree is whole; it is released as usual', { id: row.id });
+    if (begun || (existsSync(row.path) && this.laneAdminGone(row))) {
       await this.withRepoLock(row.repoPath, async () => {
-        if (!existsSync(row.path) || !this.laneAdminGone(row)) return;
-        const aborted = this.abortedBeforeRemains(row);
+        if (!begun && (!existsSync(row.path) || !this.laneAdminGone(row))) return;
+        const aborted = this.abortedBeforeRemains(row) ?? (begun ? started : null);
         const remains = aborted === null ? await this.preserveRemains(row) : null;
         try {
           this.removeLaneRemains(row);
@@ -3335,7 +3394,9 @@ export class WorktreeManager {
           throw error;
         }
         const saved = aborted === null ? { snapshot: null, preserved: remains } : { snapshot: aborted.snapshot, preserved: aborted.preserved };
-        finishedHere.recorded = this.recordRemovalFinished(row, 'a git worktree remove failed part way, after git had deleted the lane\'s git folder', saved);
+        finishedHere.recorded = this.recordRemovalFinished(row, begun
+          ? 'a removal of the lane began (it is on the record) and did not finish: the service stopped, or git was stopped, while it ran'
+          : 'a git worktree remove failed part way, after git had deleted the lane\'s git folder', saved);
         finishedHere.saved = saved;
       });
     }
@@ -3447,11 +3508,26 @@ export class WorktreeManager {
     const reaped = refuse ? tracked : [...tracked, ...await this.reapLaneTokenProcesses(row, () => this.enumerateListed(row.path), 'sweep')];
     assertCleanup();
 
+    // (1.9) Judge first, check last (#707): the branch is judged against the
+    // origin default fetched again (a wait of up to the fetch bound), then
+    // the checks run again, then the processes are listed, so nothing a
+    // writer did during those waits (a nested repository's commit, a turn
+    // that started) comes after the step that would see it. From the
+    // listing to the start of the removal nothing waits, but for the disk
+    // budget's listing itself.
+    const verdict = await this.judgeBranch(row, input.baseBranch, attempt.proof, true);
+    assertCleanup();
+    const discarded = await this.checkBeforeRemoval(row, attempt);
+    assertCleanup();
+
     // (2) Enumerate processes rooted in the tree BEFORE removal (off the
     // event loop for a disk budget release, which refuses on a listing that
     // could not read working directories, #427 PR 3).
     const rooted = attempt.diskBudget ? await this.enumerateAsync(row.path) : this.enumerate(row.path);
     const processes = rooted.filter((proc) => !reaped.includes(proc.pid));
+    // The disk budget's listing ran off the event loop (#707): a turn whose
+    // CLI started meanwhile may not be in it, but its session is busy.
+    if (attempt.diskBudget && processes.length === 0 && !(this.opts.laneQuiet?.(row.id) ?? true)) throw new LaneSessionBusyError(row.path);
     // #464: a recorded process this enumeration no longer finds rooted here,
     // and that is dead, left on its own. Its row leaves `live`, so it can
     // never fence a writer. One still alive stays live (an enumeration that
@@ -3490,7 +3566,7 @@ export class WorktreeManager {
               .map((proc) => ({ pid: proc.pid, command: proc.command, commandSha256: proc.commandSha256, evidence: proc.evidence }))
           : [];
       if (input.confirmKill === true && acknowledged.length > 0) {
-        return this.killAcknowledgedAndContinue(row, acknowledged, preserved, input.baseBranch, assertCleanup, attempt);
+        return this.killAcknowledgedAndContinue(row, acknowledged, preserved, input.baseBranch, verdict, assertCleanup, attempt);
       }
 
       // (3) PAUSE AND ASK — a live process is never silently killed.
@@ -3518,7 +3594,7 @@ export class WorktreeManager {
     }
 
     // No live processes: straight to the removal tail.
-    return this.finishSweep(row, preserved, input.baseBranch, assertCleanup, attempt);
+    return this.finishSweep(row, preserved, { verdict, discarded }, assertCleanup, attempt);
   }
 
   /**
@@ -4628,6 +4704,7 @@ export class WorktreeManager {
     acknowledged: readonly { pid: number; command: string; commandSha256: string | null; evidence: string }[],
     preserved: SweepPreservation | null,
     baseBranch: string | undefined,
+    verdict: BranchVerdict,
     assertCleanup: () => void,
     attempt: SweepAttempt,
   ): Promise<SweepResult> {
@@ -4671,6 +4748,11 @@ export class WorktreeManager {
     // Settle, then decide: a survivor is a pid still alive AND still
     // enumerated in the tree (zombies die on the enumeration check).
     await new Promise((resolve) => setTimeout(resolve, Math.min(this.opts.killGraceMs ?? 1_500, 300)));
+    // What the killed processes did on their way out is checked (#707: the
+    // checks come last before the listing), and the listing follows.
+    assertCleanup();
+    const discarded = await this.checkBeforeRemoval(row, attempt);
+    assertCleanup();
     const fresh = this.enumerate(row.path);
     const survivors = pids.filter((pid) => alive(pid) && fresh.some((proc) => proc.pid === pid));
     if (survivors.length > 0) {
@@ -4707,43 +4789,45 @@ export class WorktreeManager {
       await this.announcePause(row, unacknowledged, 'post-kill-new-processes', baseBranch);
       return { status: 'paused', processes: unacknowledged, preserved, note };
     }
-    return this.finishSweep(row, preserved, baseBranch, assertCleanup, attempt);
+    return this.finishSweep(row, preserved, { verdict, discarded }, assertCleanup, attempt);
+  }
+
+  /** The checks a release makes again right before its listing (#707): an
+   * unfinished git operation, a sparse checkout, and submodule work, off
+   * the event loop. Returns the submodule work an operator's discard
+   * covers. */
+  private async checkBeforeRemoval(row: WorktreeRecord, attempt: SweepAttempt): Promise<readonly SubmoduleWork[]> {
+    await this.assertNoOperationInProgress(row);
+    await this.assertNotSparse(row);
+    return (await this.assertSubmoduleWork(row, attempt.discardSubmoduleWork)).discarded;
   }
 
   /** Removal + containment branch delete + fresh head (shared tail, #707).
-   * What can wait runs off the event loop before the removal: the checks
-   * again, and the branch judgement, which fetches the origin default again
-   * ({@link judgeBranch}). The removal runs off the event loop for every
-   * release. From its end to the row's flip nothing is awaited: the proof of
-   * what stands, the branch delete ({@link settleBranch}) and the flip run
-   * in one synchronous stretch. The fresh head is the one the release's
-   * proof resolved before it touched anything. */
+   * What waits ran before it, in this order: the branch judgement, which
+   * fetches the origin default again ({@link judgeBranch}), the checks
+   * again, and the process listing (`ready` carries what the first two
+   * found). From here nothing is awaited until the removal, which runs off
+   * the event loop for every release; from its end to the row's flip
+   * nothing is awaited either: the proof of what stands, the branch delete
+   * ({@link settleBranch}) and the flip run in one synchronous stretch. The
+   * fresh head is the one the release's proof resolved before it touched
+   * anything. */
   private async finishSweep(
     row: WorktreeRecord,
     preserved: SweepPreservation | null,
-    baseBranch: string | undefined,
+    ready: { readonly verdict: BranchVerdict; readonly discarded: readonly SubmoduleWork[] },
     assertCleanup: () => void,
     attempt: SweepAttempt,
   ): Promise<SweepResult> {
+    const { verdict, discarded } = ready;
     // (4a) Worktree removal. A failure HERE throws with the tree intact
     // and the row unchanged — retry-safe.
-    assertCleanup();
     // (4a.0) Lossless (#427): `remove --force` keeps only the untracked
     // deliverables preserved above, so the lane's uncommitted tracked work
-    // is saved to a ref first. The early checks run again (the tree may have
-    // changed while the release waited or killed), off the event loop
-    // (#707), and the snapshot is built and proven now that the lane's
-    // processes are handled; a refusal here throws with the tree intact and
-    // withdraws the preserve copy.
-    await this.assertNoOperationInProgress(row);
-    await this.assertNotSparse(row);
-    const { discarded } = await this.assertSubmoduleWork(row, attempt.discardSubmoduleWork);
-    // (4a.1) The lane's branch is judged before anything is removed, off the
-    // event loop, against the origin default fetched again (#707).
-    const verdict = await this.judgeBranch(row, baseBranch, attempt.proof, true);
-    // Nothing is awaited from here to the removal: the custody proof, the
-    // folder git must delete, the snapshot and its records all describe the
-    // tree the removal deletes.
+    // is saved to a ref first, built and proven now that the lane's
+    // processes are handled. Nothing is awaited from here to the removal:
+    // the custody proof, the folder git must delete, the snapshot and its
+    // records all describe the tree the removal deletes.
     assertCleanup();
     // The folder git must delete with the checkout, read while the checkout
     // still names it: the proof after the removal looks for exactly that.
@@ -4772,12 +4856,24 @@ export class WorktreeManager {
         // The removal's cost grows with the tree: it runs off the event loop
         // for every release (#427 PR 3, #707), after the same records and
         // ref. It has no bound: git stopped part way could leave part of the
-        // tree deleted with its git folder still there, and the next release
-        // would snapshot the missing files as the lane's own deletions.
+        // tree deleted with its git folder still there. The record that it
+        // begins comes first (#707), so a removal cut off part way (the
+        // service stopped, or git was killed) is finished by the next
+        // release, which tells this work and never saves the lane again
+        // ({@link openRemoval}). A removal that runs long is logged, and Gru
+        // is told once ({@link watchRemoval}).
+        this.recordRemovalStarted(row, { preserved, snapshot, discarded: discardedDigest });
         const removing = Date.now();
-        await runGitAsync(row.repoPath, ['worktree', 'remove', '--force', row.path]);
+        this.log('info', 'lane tree removal started', { id: row.id, path: row.path, repo_path: row.repoPath });
+        const watch = this.watchRemoval(row, removing);
+        try {
+          await runGitAsync(row.repoPath, ['worktree', 'remove', '--force', row.path]);
+        } finally {
+          watch.stop();
+        }
         this.log('info', 'lane tree removed', { id: row.id, removal_ms: Date.now() - removing });
       } catch (removal) {
+        if (removal instanceof LaneRemovalRecordError) throw removal;
         // Git deletes the lane's git folder even when it could not delete all
         // of its tree (#427): no git command runs in what is left, so GC
         // finishes the removal rather than leave a lane no release completes.
@@ -5379,13 +5475,24 @@ export class WorktreeManager {
     return { ref: saved.ref, sha: saved.sha, files: built.files };
   }
 
-  /** The lane's newest `worktree.release-aborted` (#427), or null. */
+  /** The work the lane's newest release saved and then did not finish
+   * with (#427, #707): its newest `worktree.release-aborted` or
+   * `worktree.removal-started`, whichever came last, or null. Both name the
+   * saved work in the same shapes. */
   private abortedRelease(row: WorktreeRecord): AbortedRelease | null {
+    const aborted = this.savedRecord(row, 'worktree.release-aborted');
+    const started = this.savedRecord(row, REMOVAL_STARTED_KIND);
+    if (aborted === null || started === null) return aborted ?? started;
+    return started.seq > aborted.seq ? started : aborted;
+  }
+
+  /** The lane's newest record of `kind` naming saved work, parsed, or null. */
+  private savedRecord(row: WorktreeRecord, kind: string): AbortedRelease | null {
     let event: ReturnType<LedgerApi['latestEventByPayloadField']>;
     try {
-      event = this.opts.ledger.latestEventByPayloadField('worktree.release-aborted', 'id', row.id);
+      event = this.opts.ledger.latestEventByPayloadField(kind, 'id', row.id);
     } catch (error) {
-      this.log('warn', 'the lane\'s aborted releases could not be read; nothing of theirs is reused', { id: row.id, error: String(error) });
+      this.log('warn', 'the lane\'s aborted releases could not be read; nothing of theirs is reused', { id: row.id, kind, error: String(error) });
       return null;
     }
     if (event === null) return null;
@@ -5400,6 +5507,62 @@ export class WorktreeManager {
         : null,
       discarded: typeof payload.discarded === 'string' ? payload.discarded : null,
     };
+  }
+
+  /** The lane's removal that is on the record as begun and not finished
+   * (#707), or null: its newest `worktree.removal-started`, when no record
+   * of a completed removal (`worktree.swept`, `worktree.reconciled`,
+   * `worktree.sweep-tail-failed`) follows it. A swept row has none. Records
+   * that cannot be read refuse the release by name: either answer could
+   * lose work (a new snapshot of a half-removed tree, or a removal of work
+   * nothing saved). */
+  private openRemoval(row: WorktreeRecord): AbortedRelease | null {
+    if (row.status === 'swept') return null;
+    try {
+      const started = this.opts.ledger.latestEventByPayloadField(REMOVAL_STARTED_KIND, 'id', row.id);
+      if (started === null) return null;
+      const later = this.opts.ledger.listEventsAfter(started.seq, {
+        kinds: ['worktree.swept', 'worktree.reconciled', 'worktree.sweep-tail-failed'],
+        payload: { key: 'id', equals: row.id },
+        limit: 1,
+      });
+      return later.length === 0 ? this.savedRecord(row, REMOVAL_STARTED_KIND) : null;
+    } catch (error) {
+      throw new Error(`sweep refused: the records of earlier removals of ${row.path} could not be read (${oneLineErrorText(error instanceof Error ? error.message : error, 400)}) — nothing is touched; release again`);
+    }
+  }
+
+  /** Whether a removal on the record as begun ({@link openRemoval}) never
+   * deleted anything the work it rested on holds (#707): the lane's folder,
+   * its `.git` file and the git folder that names all stand, git finds no
+   * tracked file missing from the folder, and every file of the preserve
+   * copy stands at its path. Git's removal only deletes, so a removal that
+   * deleted none of these left nothing that work does not still hold in
+   * place (at most files that were never saved, such as ignored ones), and
+   * an ordinary release, which reuses that work while it is unchanged, is
+   * right. Anything else (a tracked file missing, even one a writer deleted
+   * before the release, which the snapshot already holds) counts as begun. */
+  private async removalNeverBegan(row: WorktreeRecord, started: AbortedRelease): Promise<boolean> {
+    if (!existsSync(row.path) || this.laneAdminGone(row)) return false;
+    try {
+      const text = readWorktreeMetadata(join(row.path, '.git')).trim();
+      if (!text.startsWith('gitdir: ') || !existsSync(resolve(row.path, text.slice('gitdir: '.length)))) return false;
+    } catch {
+      return false;
+    }
+    const status = await this.boundedGit(row).spawn(row.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=no'], { maxBuffer: LISTING_MAX_BUFFER });
+    if (status.status !== 0 || status.stdout.split('\0').some((entry) => entry.length > 3 && entry[1] === 'D')) return false;
+    const copy = started.preserved;
+    if (copy === null) return true;
+    if (!existsSync(copy.destination)) return false;
+    for (const rel of await copiedPaths(copy.destination)) {
+      try {
+        await lstatAsync(join(row.path, rel));
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** The aborted release that already saved what a part-way removal left of
@@ -5461,16 +5624,19 @@ export class WorktreeManager {
     return true;
   }
 
-  /** Finish a removal git left part way (#427): delete what is left of the
-   * lane's tree (read-only folders made writable first, a link removed as a
-   * link) and prune the repository's worktree records. When the tree cannot
-   * be deleted, refuses by name with what is left in place. */
+  /** Finish a removal git left part way (#427, #707): delete what is left
+   * of the lane's tree (read-only folders made writable first, a link
+   * removed as a link), then the lane's own git folder when it stands (a
+   * removal cut off before git reached it), and prune the repository's
+   * worktree records. When either cannot be deleted, refuses by name with
+   * what is left in place. */
   private removeLaneRemains(row: WorktreeRecord): void {
     try {
       removeTreeSync(row.path);
+      for (const admin of laneAdministrationsStanding(row)) removeTreeSync(admin);
     } catch (error) {
       throw new Error(
-        `sweep refused: git deleted the git folder of ${row.path} but not all of its tree, and GC could not delete the rest ` +
+        `sweep refused: a removal of ${row.path} stopped part way, and GC could not delete the rest ` +
           `(${oneLineErrorText(error instanceof Error ? error.message : error, 400)}) — free what holds it (a busy mount, a read-only file system), then release again`,
       );
     }
@@ -5771,6 +5937,67 @@ export class WorktreeManager {
     }
   }
 
+  /** The record that a lane's removal begins (#707):
+   * `worktree.removal-started { id, path, preserved, snapshot, discarded }`
+   * (the shapes of `worktree.release-aborted`), written just before git
+   * starts, naming the saved work the removal rests on. Until a record of a
+   * completed removal follows it ({@link openRemoval}), a later release
+   * finishes what the removal left and tells this work, never saving the
+   * lane again. Not best-effort: a release that cannot write it refuses
+   * before the removal ({@link LaneRemovalRecordError}). */
+  private recordRemovalStarted(row: WorktreeRecord, saved: { readonly preserved: SweepPreservation | null; readonly snapshot: SweepSnapshot | null; readonly discarded: string | null }): void {
+    try {
+      this.opts.ledger.appendCustomEvent({
+        kind: REMOVAL_STARTED_KIND,
+        jobId: row.jobId,
+        roundId: row.roundId,
+        payload: {
+          id: row.id,
+          path: row.path,
+          preserved: saved.preserved === null ? null : { destination: saved.preserved.destination, files: saved.preserved.count },
+          snapshot: saved.snapshot === null ? null : { ref: saved.snapshot.ref, sha: saved.snapshot.sha, files: saved.snapshot.files },
+          discarded: saved.discarded,
+        },
+      });
+    } catch (error) {
+      throw new LaneRemovalRecordError(row.path, oneLineErrorText(error instanceof Error ? error.message : error, 400));
+    }
+  }
+
+  /** Say how a lane's removal goes while it runs (#707): a warning after
+   * {@link removalWarnMs}, and Gru told once after {@link removalNoticeMs}
+   * ({@link WorktreeManagerOptions.onRemovalSlow}), naming the repository
+   * whose creations and releases wait for it; told again when it ends, so
+   * the notice closes. `stop` is synchronous. */
+  private watchRemoval(row: WorktreeRecord, started: number): { readonly stop: () => void } {
+    let told = false;
+    const fields = (): Record<string, unknown> => ({ id: row.id, path: row.path, repo_path: row.repoPath, elapsed_ms: Date.now() - started });
+    const tell = (state: 'running' | 'ended'): void => {
+      try {
+        this.opts.onRemovalSlow?.({ worktree: row, elapsedMs: Date.now() - started, state });
+      } catch (error) {
+        this.log('warn', 'the notice of a slow lane removal failed', { id: row.id, state, error: String(error) });
+      }
+    };
+    const warn = setTimeout(() => {
+      this.log('warn', 'a lane\'s removal is taking long; the lane and its repository wait for it', fields());
+    }, this.removalWarnMs);
+    const notice = setTimeout(() => {
+      told = true;
+      this.log('warn', 'a lane\'s removal is still running; Gru is told', fields());
+      tell('running');
+    }, this.removalNoticeMs);
+    warn.unref();
+    notice.unref();
+    return {
+      stop: () => {
+        clearTimeout(warn);
+        clearTimeout(notice);
+        if (told) tell('ended');
+      },
+    };
+  }
+
   /** A release that failed after its records (#427): `worktree.release-
    * aborted { id, path, preserved, snapshot, discarded, error }` names the
    * preserve folder and any snapshot ref already written, once per change
@@ -5781,7 +6008,7 @@ export class WorktreeManager {
     const detail = oneLineErrorText(error instanceof Error ? error.message : error, 400);
     this.log('error', 'release aborted after its records; the tree is retained and a retry reuses what was saved', { id: row.id, preserved, snapshot, error: detail });
     try {
-      const last = this.abortedRelease(row);
+      const last = this.savedRecord(row, 'worktree.release-aborted');
       if (last !== null && last.preserved?.destination === preserved?.destination && last.snapshot?.ref === snapshot?.ref && last.discarded === saved.discarded) return;
       this.opts.ledger.appendCustomEvent({
         kind: 'worktree.release-aborted',
@@ -5916,7 +6143,8 @@ export class WorktreeManager {
   private async branchStands(row: WorktreeRecord): Promise<boolean> {
     if ((row.kind !== 'job' && row.kind !== 'child') || row.branch === null) return false;
     try {
-      return (await this.boundedGit(row).spawn(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}`])).status === 0;
+      // Only git's "no such ref" (exit 1) says the branch is gone (#707).
+      return (await this.boundedGit(row).spawn(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}`])).status !== 1;
     } catch (error) {
       if (error instanceof LaneGitTimeoutError) return true;
       throw error;
@@ -5990,7 +6218,11 @@ export class WorktreeManager {
     try {
       // Already gone (a healed retry, a prior disposal): disposal is
       // idempotent, never a misleading 'retained' for a missing branch.
-      if ((await git.spawn(at, ['rev-parse', '--verify', '--quiet', laneRef])).status !== 0) return { kind: 'gone' };
+      // Git's exit code says so (#707: 1 is a ref that does not exist), not
+      // what it printed; any other failure leaves the branch unjudged.
+      const present = await git.spawn(at, ['rev-parse', '--verify', '--quiet', laneRef]);
+      if (present.status === 1) return { kind: 'gone' };
+      if (present.status !== 0) return { kind: 'keep', why: 'unjudged', detail: `git rev-parse --verify ${laneRef} failed (exit ${String(present.status)}): ${present.stderr.trim() || present.error || 'no output'}` };
       if (proof.keepBranch !== null) return { kind: 'keep', why: 'unjudged', detail: proof.keepBranch };
       const branchTip = await git.spawn(at, ['rev-parse', `${laneRef}^{commit}`]);
       const tip = branchTip.stdout.trim();
@@ -6059,8 +6291,9 @@ export class WorktreeManager {
     const left = (): number => BRANCH_DELETE_BUDGET_MS - (Date.now() - started);
     const now = spawnGit(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { timeoutMs: left() });
     if (now.timedOut) return this.branchDeleteFailed(row, `git rev-parse took more than ${String(BRANCH_DELETE_BUDGET_MS)} ms before branch ${branch} could be deleted; it was stopped and the branch kept`);
-    // `--verify --quiet` says nothing and exits 1 for a missing ref.
-    if (now.status === 1 && now.stderr.trim() === '') return gone;
+    // `--verify --quiet` exits 1 for a missing ref (#707: told by the exit
+    // code, so a git that warns on every command still reports it gone).
+    if (now.status === 1) return gone;
     if (now.status !== 0) return this.branchDeleteFailed(row, `git rev-parse --verify refs/heads/${branch} failed (exit ${String(now.status)}): ${now.stderr.trim() || now.error || 'no output'}`);
     if (now.stdout.trim() !== verdict.tip) {
       this.recordBranchKept(row, { kind: 'keep', why: 'unjudged', detail: `the branch moved from ${verdict.tip} to ${now.stdout.trim()} after it was judged` });
@@ -6400,6 +6633,21 @@ function porcelainUntracked(status: string): string[] {
   return status.split('\0').filter((entry) => entry.startsWith('?? ')).map((entry) => entry.slice(3)).filter((rel) => rel !== '');
 }
 
+/** Every path in a preserve copy, relative to it (#707): files, links and
+ * folders, never following a link. Off the event loop. */
+async function copiedPaths(root: string): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (rel: string): Promise<void> => {
+    for (const entry of await readdirAsync(join(root, rel), { withFileTypes: true })) {
+      const path = rel === '' ? entry.name : join(rel, entry.name);
+      found.push(path);
+      if (entry.isDirectory()) await walk(path);
+    }
+  };
+  await walk('');
+  return found;
+}
+
 /** Remove a tree, a link inside it as a link; a failed removal makes the
  * tree's folders writable (never following a link) and tries once more. */
 function removeTreeSync(dir: string): void {
@@ -6672,6 +6920,46 @@ export function sparseCheckoutNotice(input: { readonly worktree: WorktreeRecord 
 /** The kind of {@link sparseCheckoutNotice}'s rows. */
 export const SPARSE_CHECKOUT_NOTICE_KIND = 'worktree.sparse-checkout';
 
+/** The record that a lane's removal begins (#707; see
+ * `WorktreeManager.recordRemovalStarted`). */
+export const REMOVAL_STARTED_KIND = 'worktree.removal-started';
+
+/** Gru's row for a lane whose removal has run for a long time (#707): one
+ * per lane (its id). The removal holds the lane's lock and its repository's,
+ * so every lane creation and release in that repository waits for it. It
+ * closes when the removal ends or the lane is gone. */
+export function slowRemovalNotice(input: { readonly worktree: WorktreeRecord; readonly elapsedMs: number }): {
+  readonly id: string;
+  readonly kind: typeof SLOW_REMOVAL_NOTICE_KIND;
+  readonly routing: 'action-required';
+  readonly severity: 'error';
+  readonly title: string;
+  readonly detail: string;
+} {
+  const { worktree } = input;
+  const minutes = Math.floor(input.elapsedMs / 60_000);
+  return {
+    id: slowRemovalNoticeId(worktree.id),
+    kind: SLOW_REMOVAL_NOTICE_KIND,
+    routing: 'action-required',
+    severity: 'error',
+    title: `Removing lane ${worktree.id} has taken ${String(minutes)} minutes, and ${worktree.repoName} waits for it`,
+    detail:
+      `GC has been removing lane ${worktree.id} (job ${worktree.jobId ?? 'none'}) at ${worktree.path} for ${String(minutes)} minutes (git worktree remove). ` +
+      `Until it ends, no lane of ${worktree.repoName} (${worktree.repoPath}) is created or released, and the lane's job cannot start a turn. ` +
+      'Its work was saved before the removal began. Look at what holds the folder: a full or slow disk, a network or cloud-synced folder, or a program with many files open in it. ' +
+      'If GC is restarted now, the next release of the lane finishes the removal and tells you what was saved.',
+  };
+}
+
+/** The kind of {@link slowRemovalNotice}'s rows. */
+export const SLOW_REMOVAL_NOTICE_KIND = 'worktree.removal-slow';
+
+/** The id of a lane's slow-removal row. */
+export function slowRemovalNoticeId(laneId: string): string {
+  return `worktree-removal-slow:${laneId}`;
+}
+
 /** The id of a lane's sparse-checkout row. */
 export function sparseCheckoutNoticeId(laneId: string): string {
   return `worktree-sparse-checkout:${laneId}`;
@@ -6846,12 +7134,14 @@ function repositoryVerdict(candidate: string, found: RepoIdentity | { readonly e
  * at once, without waiting for the output to close. */
 export function spawnGitAsync(repoPath: string, args: readonly string[], opts: Omit<SpawnGitOptions, 'gcIdentity'> = {}): Promise<GitAsyncOutcome> {
   return new Promise((resolveOut) => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timers: ReturnType<typeof setTimeout>[] = [];
     let settled = false;
+    let timedOut = false;
+    const bounded = (): string => `git ${args.join(' ')} timed out after ${String(opts.timeoutMs)} ms`;
     const settle = (outcome: { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly error: string | null; readonly timedOut: boolean }): void => {
       if (settled) return;
       settled = true;
-      if (timer !== null) clearTimeout(timer);
+      for (const timer of timers) clearTimeout(timer);
       resolveOut(outcome);
     };
     const child = execFile('git', [...args], {
@@ -6866,13 +7156,15 @@ export function spawnGitAsync(repoPath: string, args: readonly string[], opts: O
       ...(opts.timeoutMs !== undefined ? { detached: true } : {}),
     }, (error, stdout, stderr) => {
       const code = (error as { readonly code?: unknown } | null)?.code;
-      settle({
-        status: error === null ? 0 : typeof code === 'number' ? code : null,
-        stdout: stdout ?? '',
-        stderr: stderr ?? '',
-        error: error === null || typeof code === 'number' ? null : String(error),
-        timedOut: false,
-      });
+      settle(timedOut
+        ? { status: null, stdout: '', stderr: '', error: bounded(), timedOut: true }
+        : {
+          status: error === null ? 0 : typeof code === 'number' ? code : null,
+          stdout: stdout ?? '',
+          stderr: stderr ?? '',
+          error: error === null || typeof code === 'number' ? null : String(error),
+          timedOut: false,
+        });
     });
     child.stdin?.on('error', () => {
       // git that exits before reading its input (or is killed at its bound) closes the pipe; its exit answers.
@@ -6880,11 +7172,18 @@ export function spawnGitAsync(repoPath: string, args: readonly string[], opts: O
     if (opts.input !== undefined) child.stdin?.end(opts.input);
     else child.stdin?.end();
     if (opts.timeoutMs !== undefined) {
-      const timeoutMs = opts.timeoutMs;
-      timer = setTimeout(() => {
-        if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL');
-        settle({ status: null, stdout: '', stderr: '', error: `git ${args.join(' ')} timed out after ${String(timeoutMs)} ms`, timedOut: true });
-      }, timeoutMs);
+      // Past the bound, the whole group first gets SIGTERM, so git can drop
+      // its lock files on the way out, and the outcome waits for it to end;
+      // SIGKILL follows GIT_KILL_GRACE_MS later. A group that still holds the
+      // output open a second after that is not waited for.
+      timers.push(setTimeout(() => {
+        timedOut = true;
+        if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGTERM');
+        timers.push(setTimeout(() => {
+          if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL');
+          timers.push(setTimeout(() => settle({ status: null, stdout: '', stderr: '', error: bounded(), timedOut: true }), 1_000));
+        }, GIT_KILL_GRACE_MS));
+      }, opts.timeoutMs));
     }
   });
 }

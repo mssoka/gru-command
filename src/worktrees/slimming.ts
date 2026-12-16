@@ -14,6 +14,9 @@ import {
   SPARSE_CHECKOUT_NOTICE_KIND,
   sparseCheckoutNotice,
   sparseCheckoutNoticeId,
+  slowRemovalNotice,
+  slowRemovalNoticeId,
+  SLOW_REMOVAL_NOTICE_KIND,
   SUBMODULE_WORK_NOTICE_KIND,
   submoduleWorkNotice,
   submoduleWorkNoticeId,
@@ -313,9 +316,12 @@ export interface LaneLifecycleHooks {
   /** `WorktreeManagerOptions.onSparseCheckoutRefused`: one action-required
    * row for Gru per lane. */
   readonly onSparseCheckoutRefused: NonNullable<WorktreeManagerOptions['onSparseCheckoutRefused']>;
+  /** `WorktreeManagerOptions.onRemovalSlow` (#707): one action-required row
+   * for Gru per lane while its removal runs long, closed when it ends. */
+  readonly onRemovalSlow: NonNullable<WorktreeManagerOptions['onRemovalSlow']>;
   /** Part of `WorktreeManagerOptions.onSwept`: a lane swept by any path
    * closes every submodule-work row of it (each digest), and its
-   * restore-incomplete and sparse-checkout rows. */
+   * restore-incomplete, sparse-checkout and slow-removal rows. */
   readonly onSwept: (input: { readonly worktree: WorktreeRecord }) => void;
   /** Close the lane rows (submodule work, restore incomplete, sparse
    * checkout) whose lane is swept or no longer in the registry, or whose
@@ -359,6 +365,7 @@ export function laneLifecycleHooks(deps: {
     deps.ledger.resolveNotificationsByIdPrefix(submoduleWorkNoticeId(laneId, ''), by);
     deps.ledger.resolveNotificationById(restoreIncompleteNoticeId(laneId), by);
     deps.ledger.resolveNotificationById(sparseCheckoutNoticeId(laneId), by);
+    deps.ledger.resolveNotificationById(slowRemovalNoticeId(laneId), by);
   };
   return {
     onWorkSaved: (input: SavedWork) => { deps.notifications.post(sweepWorkNotice(input)); },
@@ -369,9 +376,13 @@ export function laneLifecycleHooks(deps: {
     },
     onRestoreIncomplete: (input) => { deps.notifications.post(restoreIncompleteNotice(input)); },
     onSparseCheckoutRefused: (input) => { deps.notifications.post(sparseCheckoutNotice(input)); },
+    onRemovalSlow: (input) => {
+      if (input.state === 'running') deps.notifications.post(slowRemovalNotice(input));
+      else deps.ledger.resolveNotificationById(slowRemovalNoticeId(input.worktree.id), 'removal-ended');
+    },
     onSwept: ({ worktree }) => { closeLaneRows(worktree.id, resolved); },
     settleLaneRows: () => {
-      for (const row of deps.ledger.listOpenNotificationsByKinds([SUBMODULE_WORK_NOTICE_KIND, RESTORE_INCOMPLETE_NOTICE_KIND, SPARSE_CHECKOUT_NOTICE_KIND])) {
+      for (const row of deps.ledger.listOpenNotificationsByKinds([SUBMODULE_WORK_NOTICE_KIND, RESTORE_INCOMPLETE_NOTICE_KIND, SPARSE_CHECKOUT_NOTICE_KIND, SLOW_REMOVAL_NOTICE_KIND])) {
         const laneId = laneOfRow(row.id);
         if (laneId === null) continue;
         const lane = deps.ledger.getWorktree(laneId);
@@ -399,7 +410,7 @@ function laneOfRow(id: string): string | null {
     const digest = rest.lastIndexOf(':');
     return digest > 0 ? rest.slice(0, digest) : null;
   }
-  for (const prefix of [restoreIncompleteNoticeId(''), sparseCheckoutNoticeId('')]) {
+  for (const prefix of [restoreIncompleteNoticeId(''), sparseCheckoutNoticeId(''), slowRemovalNoticeId('')]) {
     if (id.startsWith(prefix) && id.length > prefix.length) return id.slice(prefix.length);
   }
   return null;

@@ -1362,6 +1362,8 @@ async function main(): Promise<number> {
     onSubmoduleWorkRefused: laneHooks.onSubmoduleWorkRefused,
     onRestoreIncomplete: laneHooks.onRestoreIncomplete,
     onSparseCheckoutRefused: laneHooks.onSparseCheckoutRefused,
+    // A lane removal that runs long tells Gru which repository waits (#707).
+    onRemovalSlow: laneHooks.onRemovalSlow,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   laneManager = worktreeManager;
