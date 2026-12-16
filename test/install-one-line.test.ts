@@ -1206,6 +1206,54 @@ describe('install.sh setup mode (one-line path)', () => {
     expect(calls).not.toContain('restart gru-command');
   });
 
+  it('an update run inside the service refuses one that changes the service unit before pulling it, as the board does (#705)', async () => {
+    // Inside the service the restart is a self-roll, which cannot load a
+    // changed unit, and once pulled nothing would refuse it again.
+    const home = tempDir('gru-command-in-service-unit-');
+    const { manager, managerLog } = inServiceManagerSeam(home);
+    const upstream = tempDir('gru-command-in-service-upstream-');
+    writeFileSync(join(upstream, 'README.md'), 'one\n');
+    gitInitCommit(upstream);
+    const commit = (file: string, body: string): void => {
+      mkdirSync(join(upstream, file, '..'), { recursive: true });
+      writeFileSync(join(upstream, file), body);
+      execFileSync('git', ['-C', upstream, 'add', '-A']);
+      execFileSync('git', ['-C', upstream, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=fixture', 'commit', '-qm', file]);
+    };
+    const clone = join(tempDir('gru-command-in-service-clone-'), 'gru-command');
+    execFileSync('git', ['clone', '-q', `file://${upstream}`, clone], { stdio: 'pipe' });
+    const installScript = join(import.meta.dirname, '..', 'install.sh');
+    const update = () => spawnSync('bash', ['-c', [
+      `REPO_ROOT=${shellQuote(clone)}`,
+      'err() { echo "install.sh: $*" >&2; }',
+      `OS=${process.platform === 'darwin' ? 'darwin' : 'linux'}`,
+      'LABEL=com.gru-command.service',
+      `LAUNCHCTL_BIN=${shellQuote(manager)}`,
+      `SYSTEMCTL_BIN=${shellQuote(manager)}`,
+      `GRU_MANAGER_LOG=${shellQuote(managerLog)}`,
+      'export GRU_MANAGER_LOG',
+      `eval "$(for f in managed_service_pid inside_managed_service_pgroup update_checkout_path refuse_unit_change_in_service update_checkout; do sed -n "/^$f()/,/^}/p" ${shellQuote(installScript)}; done)"`,
+      'update_checkout',
+      '',
+    ].join('\n')], { env: { ...process.env, HOME: home }, encoding: 'utf-8' });
+    const head = (): string => execFileSync('git', ['-C', clone, 'rev-parse', 'HEAD'], { encoding: 'utf-8' }).trim();
+
+    // An update that leaves the unit alone is pulled as before.
+    commit('README.md', 'two\n');
+    const plain = update();
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(head()).toBe(execFileSync('git', ['-C', upstream, 'rev-parse', 'HEAD'], { encoding: 'utf-8' }).trim());
+
+    // One that changes it is refused, named, and nothing is pulled.
+    const before = head();
+    commit('install/launchd/com.gru-command.service.plist.template', '<plist/>\n');
+    const refused = update();
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('this update changes the service unit (install/launchd/com.gru-command.service.plist.template), which a self-update cannot apply');
+    expect(refused.stderr).toContain('run gru update in a terminal; nothing was pulled');
+    expect(head()).toBe(before);
+  });
+
   it('an in-service roll the service refuses fails the update, named, and never claims a relaunch (#463)', async () => {
     // Function-level pin for the delegation branch: the in-service process
     // group IS detected (fake manager reports our own pgid), the unit IS

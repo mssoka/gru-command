@@ -11,6 +11,10 @@
  *   as Markdown: phase 1's text as it was written, a document through
  *   `blueprintMarkdown` (with the plan's name as its heading, the owner's
  *   marks, and without the flow, which is the other mount's).
+ *   `blueprintSections` (at the end of this file, docs/PLAN-ROOM.md "The
+ *   Blueprint page") is that part: the sections in order with their ids,
+ *   what Margo assumed in yellow with Keep, Change it and Ask Margo, the
+ *   parked ideas' stars, the revision picker and Compare.
  *
  * A part draws into its own mount and owns nothing else. It is made once
  * for each plan shown and keeps its elements: `update` shows each read of
@@ -20,17 +24,37 @@
  * follows with a read of the plan.
  */
 
-import { revisionMarkdown } from '../../../src/plans/blueprint-doc.js';
-import { renderMarkdown } from '../lib/markdown.js';
-import type {
-  PlanBlueprintJson,
-  PlanBlueprintRevisionJson,
-  PlanMarkJson,
-  PlanMessageAboutJson,
-  PlanRecordJson,
-  PlanViewQuestionJson,
+import '../styles/plan-blueprint.css';
+import { revisionMarkdown, type BlueprintAssumption, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { CHANGE_SIZE_LABEL, type DiffSegment } from '../lib/lesson-review.js';
+import { renderMarkdown, renderMarkdownInline } from '../lib/markdown.js';
+import {
+  BLUEPRINT_BLOCK_TITLES,
+  assumptionCounts,
+  assumptionCountText,
+  blueprintBlocks,
+  compareBlueprints,
+  comparisonSummary,
+  isKept,
+  isStarred,
+  quoteContext,
+  quoteSpans,
+  quotesOn,
+  type BlueprintComparison,
+  type ComparedSection,
+  type RequirementChange,
+} from '../lib/plan-blueprint.js';
+import {
+  PlanClientError,
+  type PlanBlueprintJson,
+  type PlanBlueprintRevisionJson,
+  type PlanMarkJson,
+  type PlanMessageAboutJson,
+  type PlanRecordJson,
+  type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
-import { PLANNER_NAME } from '../lib/plan-deck.js';
+import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { isComposing } from './plan-deck.js';
 import { el } from './dom.js';
 
 /** What a part can do for the owner. Each write resolves once the write is
@@ -182,3 +206,1038 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     },
   };
 }
+
+// ---------------------------------------------------------------------
+// The Blueprint page: the sections part (#693 phase 2, step 2)
+// ---------------------------------------------------------------------
+
+/** Fired (bubbling) from the sections mount when the revision it shows
+ * changes: `detail` is the earlier revision shown, or null for the latest.
+ * The page names it in the pane's heading. The owner reads a revision as a
+ * "version". */
+export const BLUEPRINT_SHOWN_EVENT = 'plan-blueprint-shown';
+
+/** The Blueprint pane's heading: the latest version, or the earlier one
+ * shown and the latest beside it. */
+export function blueprintPaneTitle(latest: number | null, shown: number | null): string {
+  if (latest === null) return 'Blueprint';
+  return shown === null || shown === latest ? `Blueprint · version ${latest}` : `Blueprint · version ${shown} of ${latest}`;
+}
+
+/** A page bug: GC answered a revision with another one. */
+export class BlueprintRevisionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BlueprintRevisionError';
+  }
+}
+
+/** Where an assumption's panel was opened from: its words in the text, or
+ * its line in Assumed. The panel opens there. */
+type PanelFrom = 'text' | 'list';
+
+/** An assumption a new version took out while its panel was open, or while
+ * a write about it was out. */
+interface TookOut {
+  readonly key: string;
+  readonly says: string;
+  /** How a write about it that was out then went ('' for none). */
+  readonly result: string;
+  /** The words of a message that was not sent, there to copy. */
+  readonly words: string;
+}
+
+interface OpenPanel {
+  readonly key: string;
+  readonly from: PanelFrom;
+  readonly root: HTMLElement;
+  /** Rebuilt on every draw: what it says, where, and Keep. */
+  readonly info: HTMLElement;
+  /** Kept as it is, so what the owner typed and the focus survive a read. */
+  readonly talk: HTMLElement;
+  readonly input: HTMLTextAreaElement;
+  readonly change: HTMLButtonElement;
+  readonly ask: HTMLButtonElement;
+  readonly status: HTMLElement;
+}
+
+/** The id of what a yellow mark's assumption says, its description. */
+function describedId(key: string): string {
+  return `plan-bp-says-${key}`;
+}
+
+const BLOCK_TAGS = new Set(['P', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'DIV', 'HR']);
+
+/**
+ * Mark each quote where the page shows it, inside `root` (Markdown the
+ * page rendered): its text read with a line break between lines and
+ * blocks, as `blueprintShownText` reads the source, so a quote GC found
+ * is found here. A quote across inline marks (`agree **within** a
+ * minute`) is marked piece by piece; `decorate` is told which piece comes
+ * first.
+ */
+export function markQuotes(
+  root: HTMLElement,
+  quotes: readonly { readonly key: string; readonly quote: string }[],
+  decorate: (mark: HTMLElement, key: string, first: boolean) => void,
+): number {
+  if (quotes.length === 0) return 0;
+  const pieces: { readonly node: Text; readonly start: number }[] = [];
+  let text = '';
+  const lineBreak = (): void => {
+    if (text !== '' && !text.endsWith('\n')) text += '\n';
+  };
+  const collect = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      pieces.push({ node: node as Text, start: text.length });
+      text += (node as Text).data;
+      return;
+    }
+    if (!(node instanceof HTMLElement) || node.classList.contains('md-code__lang')) return;
+    if (node.tagName === 'BR') {
+      text += '\n';
+      return;
+    }
+    const block = BLOCK_TAGS.has(node.tagName);
+    if (block) lineBreak();
+    for (const child of [...node.childNodes]) collect(child);
+    if (block) lineBreak();
+  };
+  collect(root);
+  const spans = quoteSpans(text, quotes);
+  // From the last span back, and within one from its last piece back: a
+  // split keeps the head of a text node in the node itself, so every
+  // offset still to be used stays where it was.
+  for (const span of [...spans].reverse()) {
+    const touched = pieces.filter((piece) => piece.start < span.end && span.start < piece.start + piece.node.data.length);
+    touched.forEach((piece, index) => {
+      const from = Math.max(span.start, piece.start) - piece.start;
+      const to = Math.min(span.end, piece.start + piece.node.data.length) - piece.start;
+      const middle = from === 0 ? piece.node : piece.node.splitText(from);
+      if (to - from < middle.data.length) middle.splitText(to - from);
+      const mark = el('mark', 'plan-bp__assume');
+      mark.dataset['assume'] = span.key;
+      middle.replaceWith(mark);
+      mark.append(middle);
+      decorate(mark, span.key, index === 0);
+    });
+  }
+  return spans.length;
+}
+
+function shortDate(iso: string): string | null {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return null;
+  return at.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+function failure(error: unknown): string {
+  if (error instanceof PlanClientError && error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A change's words, marked: line breaks at its ends stay plain text, so
+ * a new paragraph is not marked from the end of the line before it. */
+function appendMarked(into: HTMLElement, tag: 'ins' | 'del', text: string): void {
+  const [, head = '', body = '', tail = ''] = /^(\s*\n)?([\s\S]*?)(\n\s*)?$/u.exec(text) ?? [];
+  if (head !== '') into.append(head);
+  if (body !== '') into.append(el(tag, tag === 'ins' ? 'plan-bp__ins' : 'plan-bp__del', body));
+  if (tail !== '') into.append(tail);
+}
+
+/** A word diff as one paragraph, the changes marked in place. */
+function diffText(segments: readonly DiffSegment[], className = 'plan-bp__diff'): HTMLElement {
+  const text = el('p', className);
+  for (const segment of segments) {
+    if (segment.kind === 'same') {
+      text.append(segment.text);
+      continue;
+    }
+    appendMarked(text, 'del', segment.removed);
+    appendMarked(text, 'ins', segment.added);
+  }
+  return text;
+}
+
+/** A rewrite: the older words and the newer ones side by side. */
+function beforeAfter(segments: readonly DiffSegment[]): HTMLElement {
+  const pair = el('div', 'plan-bp__pair');
+  const sides = [el('p', 'plan-bp__diff'), el('p', 'plan-bp__diff')] as const;
+  for (const segment of segments) {
+    if (segment.kind === 'same') {
+      sides[0].append(segment.text);
+      sides[1].append(segment.text);
+      continue;
+    }
+    appendMarked(sides[0], 'del', segment.removed);
+    appendMarked(sides[1], 'ins', segment.added);
+  }
+  const side = (label: string, body: HTMLElement): HTMLElement => {
+    const box = el('div', 'plan-bp__side');
+    box.append(el('span', 'lbl', label), body);
+    return box;
+  };
+  pair.append(side('Before', sides[0]), side('After', sides[1]));
+  return pair;
+}
+
+const REQUIREMENT_CHANGE_CHIP: Readonly<Record<RequirementChange['change'], string>> = {
+  added: 'pp-chip--done',
+  changed: 'pp-chip--rev',
+  restored: 'pp-chip--rev',
+  dropped: 'pp-chip--park',
+};
+
+const REQUIREMENT_CHANGE_WORD: Readonly<Record<RequirementChange['change'], string>> = {
+  added: 'New',
+  changed: 'Changed',
+  restored: 'Restored',
+  dropped: 'Dropped',
+};
+
+/** A section's chip in Compare. */
+function sectionChip(section: ComparedSection): string {
+  if (section.change === 'added') return 'New';
+  if (section.change === 'removed') return 'Taken out';
+  if (section.whole) return 'Too long to compare word by word';
+  return section.size === 'rewritten' ? 'Rewritten' : CHANGE_SIZE_LABEL[section.size ?? 'small'];
+}
+
+/**
+ * The sections part: the Blueprint as a page, in its fixed order.
+ *
+ * - The sections, with each requirement's id beside it; a dropped one is
+ *   struck through in its place, never renumbered.
+ * - What Margo assumed, in yellow where its words are and listed under
+ *   "What Margo assumed" with "N made by Margo · M kept by you". Tapping
+ *   one opens its panel: Keep (no turn; it lapses when she rewords it),
+ *   Change it and Ask Margo (a message `about` it, which starts her turn),
+ *   and the words it hangs on in their line.
+ * - The ideas for later as chips, each with a star (no turn).
+ * - A version picker, for any earlier revision (to read only), and
+ *   Compare against any revision before the one shown. The owner reads a
+ *   revision as a "version".
+ *
+ * Only the latest revision of a plan still being planned can be marked or
+ * written about. A read of the plan that changes nothing it shows leaves
+ * the part as it is; one that does draws it again, keeping an open panel's
+ * elements (what the owner typed, the focus) and the focus on any control.
+ */
+class SectionsPart implements BlueprintPartHandle {
+  private view: BlueprintView | null = null;
+  private drawnFrom = '';
+  /** The earlier revision shown; null for the latest. */
+  private shown: number | null = null;
+  /** Compare: the earlier revision set against `comparedTo`. */
+  private comparing: number | null = null;
+  /** Compare: the revision it was opened on. It stays while Compare is up,
+   * so a version Margo writes meanwhile does not swap what is read. */
+  private comparedTo: number | null = null;
+  /** Compare: the latest revision when it was opened. */
+  private comparedAt = 0;
+  /** What Margo took out with the assumption whose panel was open. */
+  private tookOut: TookOut | null = null;
+  /** Revisions read, by number: one never changes once written. */
+  private readonly read = new Map<number, PlanBlueprintJson>();
+  private reading = new Set<number>();
+  private barStatus = '';
+  private panel: OpenPanel | null = null;
+  /** What the owner typed to Margo about each assumption, kept while the
+   * plan is shown, so closing a panel loses nothing. */
+  private readonly drafts = new Map<string, string>();
+  /** Marks being written, by `kind:key`, with the state they ask for. */
+  private readonly pending = new Map<string, boolean>();
+  /** Messages about an assumption being sent, by its key: a panel closed
+   * and opened again shows it, with its buttons off, until it is in. */
+  private readonly sending = new Set<string>();
+  /** What the last Keep, Change it or Ask said, by assumption key: the
+   * panel open for it shows that, whichever panel the owner pressed in. */
+  private readonly said = new Map<string, string>();
+  private ideaStatus = '';
+  private told: number | null = null;
+  private disposed = false;
+  /** The mount outlives the part (the next plan's part draws into it), so
+   * its listeners go with the part. */
+  private readonly listening = new AbortController();
+
+  constructor(private readonly mount: HTMLElement) {
+    mount.classList.add('plan-bp');
+    const { signal } = this.listening;
+    mount.addEventListener('click', (event) => this.onClick(event), { signal });
+    mount.addEventListener('keydown', (event) => this.onKey(event), { signal });
+    mount.addEventListener('change', (event) => this.onChange(event), { signal });
+  }
+
+  update(view: BlueprintView): void {
+    const was = this.view?.blueprint;
+    // The latest revision, once another comes, is an earlier one: it is
+    // kept as read (it never changes), for Compare and the picker.
+    if (was !== undefined && was.planId === view.blueprint.planId && was.revision < view.blueprint.revision) this.read.set(was.revision, was);
+    this.view = view;
+    const latest = view.blueprint.revision;
+    if (this.shown !== null && this.shown >= latest) this.shown = null;
+    const from = this.drawingOf(view);
+    if (from === this.drawnFrom) return;
+    this.drawnFrom = from;
+    this.draw();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.listening.abort();
+    this.mount.classList.remove('plan-bp');
+    this.tell(null);
+  }
+
+  // ── State ──
+
+  private latest(): number {
+    return this.view?.blueprint.revision ?? 0;
+  }
+
+  /** The revision on screen. */
+  private displayed(): number {
+    return this.shown ?? this.latest();
+  }
+
+  private revisionOf(revision: number): PlanBlueprintJson | null {
+    const view = this.view;
+    if (view === null) return null;
+    return revision === view.blueprint.revision ? view.blueprint : this.read.get(revision) ?? null;
+  }
+
+  /** Marks and writes about the Blueprint: the latest revision of a plan
+   * still being planned only. */
+  private writable(): boolean {
+    return this.view !== null && this.shown === null && this.comparing === null && this.view.plan.status === 'planning';
+  }
+
+  /** What a read changes on screen: the revision, the plan's state, the
+   * marks and the answered cards. */
+  private drawingOf(view: BlueprintView): string {
+    const answered = view.questions
+      .filter((question) => question.status === 'answered')
+      .map((question) => [question.key, question.seq, question.card.question, question.answer, question.note]);
+    const marks = view.marks.map((mark) => [mark.kind, mark.key, mark.text]);
+    return JSON.stringify([view.plan.id, view.plan.status, view.blueprint.revision, marks, answered]);
+  }
+
+  /** Tell the page which revision is on screen, when that changed. */
+  private tell(shown: number | null): void {
+    if (shown === this.told) return;
+    this.told = shown;
+    this.mount.dispatchEvent(new CustomEvent<number | null>(BLUEPRINT_SHOWN_EVENT, { bubbles: true, detail: shown }));
+  }
+
+  /** Read a revision once; the drawing follows. */
+  private load(revision: number): void {
+    const view = this.view;
+    if (view === null || this.revisionOf(revision) !== null || this.reading.has(revision)) return;
+    this.reading.add(revision);
+    const planId = view.plan.id;
+    view.actions.revision(revision).then((got) => {
+      if (got.planId !== planId || got.revision !== revision) {
+        throw new BlueprintRevisionError(`asked for version ${revision} of plan "${planId}", got version ${got.revision} of plan "${got.planId}"`);
+      }
+      this.read.set(revision, got);
+    }).catch((error: unknown) => {
+      // Said only while the owner still looks at it: shown, or in Compare.
+      const comparing = this.comparing !== null && (this.comparing === revision || this.comparedTo === revision);
+      if (this.shown !== revision && !comparing) return;
+      this.barStatus = `Could not open version ${revision}: ${failure(error)}`;
+      if (this.shown === revision) this.shown = null;
+      if (comparing) this.endCompare();
+    }).finally(() => {
+      this.reading.delete(revision);
+      if (!this.disposed) this.draw();
+    });
+  }
+
+  // ── Events ──
+
+  private onClick(event: MouseEvent): void {
+    const target = event.target instanceof Element ? event.target : null;
+    const control = target?.closest<HTMLElement>('[data-act]');
+    if (control === null || control === undefined || !this.mount.contains(control)) {
+      const mark = target?.closest<HTMLElement>('mark[data-assume]');
+      if (mark !== null && mark !== undefined && this.mount.contains(mark)) this.toggle(mark.dataset['assume']!, 'text');
+      return;
+    }
+    const key = control.dataset['key'] ?? '';
+    switch (control.dataset['act']) {
+      case 'assume': this.toggle(key, 'list'); break;
+      case 'close': this.close(true); break;
+      case 'keep': void this.keep(key); break;
+      case 'star': void this.star(key); break;
+      case 'compare': this.openCompare(); break;
+      case 'compare-close': this.closeCompare(); break;
+      case 'latest': this.pick(null); break;
+    }
+  }
+
+  private onKey(event: KeyboardEvent): void {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    // Escape that ends an input method's composition, or that something
+    // else took, is not the owner's.
+    if (event.key === 'Escape' && this.panel !== null && !event.defaultPrevented && !isComposing(event)) {
+      event.preventDefault();
+      this.close(true);
+      return;
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && target?.matches('mark[data-assume][role="button"]') === true) {
+      event.preventDefault();
+      this.toggle(target.dataset['assume']!, 'text');
+    }
+  }
+
+  private onChange(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLSelectElement)) return;
+    const value = Number(target.value);
+    if (target.dataset['act'] === 'pick') this.pick(value === this.latest() ? null : value);
+    else if (target.dataset['act'] === 'against') {
+      this.comparing = value;
+      this.load(value);
+      this.draw();
+    }
+  }
+
+  // ── The picker and Compare ──
+
+  private pick(revision: number | null): void {
+    this.shown = revision;
+    this.endCompare();
+    this.barStatus = '';
+    this.tookOut = null;
+    this.close(false);
+    if (revision !== null) this.load(revision);
+    this.draw();
+    if (revision === null) this.mount.querySelector<HTMLElement>('[data-focus="pick"]')?.focus({ preventScroll: true });
+  }
+
+  private openCompare(): void {
+    const shown = this.displayed();
+    if (shown < 2) return;
+    this.close(false);
+    this.barStatus = '';
+    this.tookOut = null;
+    this.comparing = shown - 1;
+    this.comparedTo = shown;
+    this.comparedAt = this.latest();
+    this.load(shown - 1);
+    this.load(shown);
+    this.draw();
+    this.mount.querySelector<HTMLElement>('[data-focus="against"]')?.focus({ preventScroll: true });
+  }
+
+  private endCompare(): void {
+    this.comparing = null;
+    this.comparedTo = null;
+  }
+
+  private closeCompare(): void {
+    this.endCompare();
+    this.draw();
+    this.mount.querySelector<HTMLElement>('[data-focus="compare"]')?.focus({ preventScroll: true });
+  }
+
+  // ── The assumption panel ──
+
+  private assumption(key: string): BlueprintAssumption | null {
+    const shown = this.revisionOf(this.displayed());
+    if (shown?.format !== 2) return null;
+    return shown.document.assumptions.find((assumption) => assumption.key === key) ?? null;
+  }
+
+  private toggle(key: string, from: PanelFrom): void {
+    if (this.assumption(key) === null) return;
+    if (this.panel?.key === key && this.panel.from === from) {
+      this.close(true);
+      return;
+    }
+    this.close(false);
+    this.tookOut = null;
+    this.panel = this.makePanel(key, from);
+    this.draw();
+    this.panel.root.querySelector<HTMLElement>('.plan-bp__says')?.focus({ preventScroll: true });
+    this.panel.root.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** Close the panel; `back` puts the focus where it was opened from. */
+  private close(back: boolean): void {
+    const panel = this.panel;
+    if (panel === null) return;
+    this.drafts.set(panel.key, panel.input.value);
+    // What a write said is kept while it is still going, for the panel
+    // opened again; once it is in, closing the panel lets it go.
+    if (!this.sending.has(panel.key) && !this.pending.has(`kept:${panel.key}`)) this.said.delete(panel.key);
+    this.panel = null;
+    this.draw();
+    if (back) this.mount.querySelector<HTMLElement>(`[data-focus="${panel.from}:${CSS.escape(panel.key)}"]`)?.focus({ preventScroll: true });
+  }
+
+  private makePanel(key: string, from: PanelFrom): OpenPanel {
+    // It moves in once, when it opens: a later draw takes the class off.
+    const root = el('div', 'plan-bp__panel plan-bp__panel--opening');
+    root.id = 'plan-bp-panel';
+    root.setAttribute('role', 'region');
+    const info = el('div', 'plan-bp__panel-info');
+    const talk = el('div', 'plan-bp__talk');
+    const input = el('textarea', 'pp-input plan-bp__input');
+    input.rows = 2;
+    input.placeholder = `Say what it should be, or ask ${PLANNER_NAME} about it`;
+    input.value = this.drafts.get(key) ?? '';
+    input.addEventListener('input', () => this.drafts.set(key, input.value));
+    const buttons = el('div', 'plan-bp__acts');
+    const change = el('button', 'pp-btn plan-bp__change', 'Change it');
+    change.type = 'button';
+    const ask = el('button', 'pp-btn pp-btn--secondary plan-bp__ask', `Ask ${PLANNER_NAME}`);
+    ask.type = 'button';
+    change.addEventListener('click', () => void this.send('change'));
+    ask.addEventListener('click', () => void this.send('ask'));
+    change.disabled = this.busy(key);
+    ask.disabled = this.busy(key);
+    buttons.append(change, ask);
+    talk.append(input, buttons, el('p', 'plan-bp__hint', `Either one writes to ${PLANNER_NAME}: she changes the Blueprint or answers in the conversation.`));
+    const status = el('p', 'plan-bp__status');
+    status.setAttribute('role', 'status');
+    root.append(info, talk, status);
+    return { key, from, root, info, talk, input, change, ask, status };
+  }
+
+  /** A write about the assumption is out, Keep or a message: one at a
+   * time, so their words do not cross. */
+  private busy(key: string): boolean {
+    return this.sending.has(key) || this.pending.has(`kept:${key}`);
+  }
+
+  /** The panel's own words, drawn again with each read. */
+  private fillPanel(panel: OpenPanel, doc: BlueprintDocument, assumption: BlueprintAssumption, marks: readonly Pick<PlanMarkJson, 'kind' | 'key' | 'text'>[]): void {
+    const writable = this.writable();
+    const kept = isKept(assumption, marks);
+    panel.root.setAttribute('aria-label', `${PLANNER_NAME} assumed: ${assumption.says}`);
+    panel.root.dataset['key'] = assumption.key;
+    panel.root.dataset['says'] = assumption.says;
+    const head = el('div', 'plan-bp__panel-head');
+    head.append(el('span', 'lbl', `${PLANNER_NAME} assumed`));
+    const close = el('button', 'pp-btn pp-btn--secondary plan-bp__close', '✕');
+    close.type = 'button';
+    close.dataset['act'] = 'close';
+    close.setAttribute('aria-label', 'Close');
+    head.append(close);
+    const says = el('p', 'plan-bp__says', assumption.says);
+    says.tabIndex = -1;
+    const parts: HTMLElement[] = [head, says];
+    const context = quoteContext(doc, assumption);
+    const where = el('p', 'plan-bp__where');
+    if (context === null) {
+      where.textContent = `It is not in the text: ${PLANNER_NAME} noted it only in this list.`;
+    } else {
+      where.append(el('span', 'plan-bp__where-on', `Where it shows, in ${context.where}: `));
+      const line = el('span', 'plan-bp__line');
+      line.append(context.before, el('mark', 'plan-bp__quote', context.quote), context.after);
+      where.append(line);
+    }
+    parts.push(where);
+    const keepRow = el('div', 'plan-bp__keep');
+    if (kept) {
+      keepRow.append(el('span', 'pp-chip pp-chip--done plan-bp__kept', '✓ Kept by you'), el('span', 'plan-bp__hint', `It stays kept until ${PLANNER_NAME} rewords it.`));
+    } else if (writable) {
+      const busy = this.pending.has(`kept:${assumption.key}`);
+      const keep = el('button', 'pp-btn plan-bp__keepbtn', busy ? 'Keeping…' : 'Keep it');
+      keep.type = 'button';
+      keep.dataset['act'] = 'keep';
+      keep.dataset['key'] = assumption.key;
+      keep.dataset['focus'] = `keep:${assumption.key}`;
+      keep.disabled = this.busy(assumption.key);
+      keepRow.append(keep, el('span', 'plan-bp__hint', `Keeping it doesn't message ${PLANNER_NAME}.`));
+    }
+    if (keepRow.childElementCount > 0) parts.push(keepRow);
+    if (!writable) {
+      const why = this.view?.plan.status === 'archived' ? 'This plan is archived: nothing in it changes now.'
+        : this.shown !== null ? 'This is an earlier version, to read. Go back to the latest to keep or change it.'
+        : '';
+      if (why !== '') parts.push(el('p', 'plan-bp__hint', why));
+    }
+    panel.info.replaceChildren(...parts);
+    panel.talk.hidden = !writable;
+    const busy = this.busy(assumption.key);
+    panel.change.disabled = busy;
+    panel.ask.disabled = busy;
+    const status = this.said.get(assumption.key) ?? '';
+    // Written only when it changes, so a screen reader hears it once.
+    if (panel.status.textContent !== status) panel.status.textContent = status;
+  }
+
+  private async keep(key: string): Promise<void> {
+    const view = this.view;
+    if (view === null || !this.writable() || this.busy(key)) return;
+    const says = this.assumption(key)?.says ?? key;
+    this.pending.set(`kept:${key}`, true);
+    this.said.delete(key);
+    this.draw();
+    let said = `Kept. ${PLANNER_NAME} wasn't messaged.`;
+    try {
+      await view.actions.keep(key, view.blueprint.revision);
+    } catch (error) {
+      said = error instanceof PlanClientError && error.code === 'blueprint_changed'
+        ? `${PLANNER_NAME} reworded it since: read it again.`
+        : `Not kept: ${failure(error)}`;
+    } finally {
+      this.pending.delete(`kept:${key}`);
+    }
+    if (!this.disposed) this.report(key, says, said, '');
+  }
+
+  private async send(intent: 'change' | 'ask'): Promise<void> {
+    const view = this.view;
+    const panel = this.panel;
+    // One write per assumption at a time: while one is out, the buttons
+    // are off on every panel drawn for it (fillPanel, makePanel), and a
+    // press that reaches one anyway sends nothing.
+    if (view === null || panel === null || !this.writable() || this.busy(panel.key)) return;
+    const key = panel.key;
+    const says = panel.root.dataset['says'] ?? key;
+    const text = panel.input.value.trim();
+    if (text === '') {
+      this.said.set(key, intent === 'change' ? 'Say what it should be first.' : 'Write your question first.');
+      this.draw();
+      panel.input.focus();
+      return;
+    }
+    const about: PlanMessageAboutJson = { kind: 'assumption', key, intent, revision: view.blueprint.revision };
+    // The pressed button goes off while it sends: the focus moves to the
+    // box, still in the panel.
+    if (document.activeElement === panel.change || document.activeElement === panel.ask) panel.input.focus({ preventScroll: true });
+    this.sending.add(key);
+    this.said.set(key, 'Sending…');
+    this.draw();
+    let said: string;
+    let unsent = '';
+    try {
+      await view.actions.say(text, about);
+      // What was sent leaves the box; words typed while it was sending stay.
+      if ((this.drafts.get(key) ?? '').trim() === text) this.drafts.set(key, '');
+      if (this.panel?.key === key && this.panel.input.value.trim() === text) this.panel.input.value = '';
+      said = intent === 'change'
+        ? `Sent. ${PLANNER_NAME} changes it and answers in the conversation.`
+        : `Sent. ${PLANNER_NAME} answers in the conversation.`;
+    } catch (error) {
+      said = `Not sent: ${failure(error)}`;
+      unsent = text;
+    } finally {
+      this.sending.delete(key);
+    }
+    if (!this.disposed) this.report(key, says, said, unsent);
+  }
+
+  /** How a write went: in its panel, or, when a new version took its
+   * assumption out while it was out, in the took-out line (shown again if
+   * the owner moved on), with the words of a message not sent. Nothing is
+   * kept against a key that has gone, so a version that brings it back
+   * opens clean. */
+  private report(key: string, says: string, said: string, unsent: string): void {
+    const latest = this.view?.blueprint;
+    if (latest?.format === 2 && latest.document.assumptions.some((assumption) => assumption.key === key)) {
+      this.said.set(key, said);
+    } else {
+      this.said.delete(key);
+      this.tookOut = { key, says, result: said, words: unsent };
+    }
+    this.draw();
+  }
+
+  // ── Stars ──
+
+  private async star(key: string): Promise<void> {
+    const view = this.view;
+    if (view === null || !this.writable() || this.pending.has(`starred:${key}`)) return;
+    const starred = !view.marks.some((mark) => mark.kind === 'starred' && mark.key === key);
+    this.pending.set(`starred:${key}`, starred);
+    this.ideaStatus = '';
+    this.draw();
+    try {
+      await view.actions.star(key, starred);
+    } catch (error) {
+      this.ideaStatus = `${starred ? 'Not starred' : 'The star is still on'}: ${failure(error)}`;
+    } finally {
+      this.pending.delete(`starred:${key}`);
+    }
+    if (!this.disposed) this.draw();
+  }
+
+  // ── Drawing ──
+
+  private draw(): void {
+    const view = this.view;
+    if (view === null || this.disposed) return;
+    const active = document.activeElement instanceof HTMLElement && this.mount.contains(document.activeElement) ? document.activeElement : null;
+    const keepFocus = active !== null && this.panel?.root.contains(active) === true ? active : null;
+    const focusKey = keepFocus === null ? active?.dataset['focus'] ?? null : null;
+    // Focus on the yellow words (or the row) that opened the panel counts
+    // as focus in it, if a new version takes them out.
+    const opener = this.panel !== null && active?.dataset['focus'] === `${this.panel.from}:${this.panel.key}` ? active : null;
+
+    // A panel already on screen is drawn again, not opened: it does not
+    // move in again.
+    if (this.panel?.root.isConnected === true) this.panel.root.classList.remove('plan-bp__panel--opening');
+    const nodes: HTMLElement[] = [];
+    const bar = this.drawBar();
+    if (bar !== null) nodes.push(bar);
+    if (this.barStatus !== '') nodes.push(el('p', 'plan-bp__status plan-bp__barstatus', this.barStatus));
+    const doc = this.comparing === null ? this.revisionOf(this.displayed()) : null;
+    if (this.tookOut !== null && (doc?.format !== 2 || doc.document.assumptions.length === 0)) {
+      // No What Margo assumed to say it in: it is said under the bar.
+      nodes.push(this.drawTookOut(this.tookOut));
+    }
+    if (this.comparing !== null) {
+      nodes.push(this.drawCompare());
+    } else {
+      if (this.shown !== null) nodes.push(this.drawOlder());
+      const revision = this.revisionOf(this.displayed());
+      if (revision === null) nodes.push(el('p', 'plan-bp__reading', `Opening version ${this.displayed()}…`));
+      else if (revision.format === 1) nodes.push(renderMarkdown(revision.body, el('div', 'plan-doc__md')));
+      else nodes.push(...this.drawDocument(revision.document, view));
+    }
+    this.mount.replaceChildren(...nodes);
+    const panel = this.panel;
+    if (panel !== null && !panel.root.isConnected) {
+      if (panel.from === 'text' && this.assumption(panel.key) !== null) {
+        // Opened from the yellow words, and a new revision took the words
+        // out: it moves to its row in What Margo assumed, with what the
+        // owner typed, what it said and the focus.
+        this.panel = { ...panel, from: 'list' };
+        this.draw();
+        this.refocus(keepFocus ?? opener, focusKey, null);
+        return;
+      }
+      // Its assumption is gone: the owner is told where the list is, and
+      // the focus goes there if it was in the panel. What the panel said
+      // goes with it; a write still out says how it went in that line.
+      this.drafts.set(panel.key, panel.input.value);
+      this.said.delete(panel.key);
+      this.panel = null;
+      const result = this.sending.has(panel.key) ? 'Sending…' : this.pending.has(`kept:${panel.key}`) ? 'Keeping…' : '';
+      this.tookOut = { key: panel.key, says: panel.root.dataset['says'] ?? panel.key, result, words: '' };
+      this.draw();
+      this.refocus(keepFocus ?? opener, focusKey, '#plan-bp-count, .plan-bp__tookout');
+      return;
+    }
+    this.refocus(keepFocus, focusKey, null);
+    this.tell(this.shown);
+  }
+
+  /** Put the focus back after a draw: on the control in the panel it was
+   * on (on what the panel says, if this draw replaced that control; on
+   * `lost` if the panel went), or on the control with the same
+   * `data-focus`. */
+  private refocus(keepFocus: HTMLElement | null, focusKey: string | null, lost: string | null): void {
+    if (keepFocus !== null) {
+      const into = keepFocus.isConnected ? keepFocus
+        : lost !== null ? this.mount.querySelector<HTMLElement>(lost)
+        : this.panel?.root.querySelector<HTMLElement>('.plan-bp__says') ?? null;
+      into?.focus({ preventScroll: true });
+    } else if (focusKey !== null) {
+      this.mount.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  private drawBar(): HTMLElement | null {
+    const latest = this.latest();
+    if (latest < 2) return null;
+    const bar = el('div', 'plan-bp__bar');
+    const label = el('label', 'plan-bp__pick');
+    label.append(el('span', 'lbl', 'Version'));
+    const select = el('select', 'pp-input plan-bp__select');
+    select.id = 'plan-bp-revision';
+    select.dataset['act'] = 'pick';
+    select.dataset['focus'] = 'pick';
+    for (let revision = latest; revision >= 1; revision -= 1) {
+      const option = el('option', '', revision === latest ? `${revision} · latest` : String(revision));
+      option.value = String(revision);
+      option.selected = revision === this.displayed();
+      select.append(option);
+    }
+    label.append(select);
+    const compare = el('button', 'pp-btn pp-btn--secondary plan-bp__comparebtn', 'What changed?');
+    compare.type = 'button';
+    compare.dataset['act'] = this.comparing === null ? 'compare' : 'compare-close';
+    compare.dataset['focus'] = 'compare';
+    compare.setAttribute('aria-pressed', String(this.comparing !== null));
+    compare.disabled = this.displayed() < 2;
+    bar.append(label, compare);
+    return bar;
+  }
+
+  private drawOlder(): HTMLElement {
+    const box = el('div', 'plan-bp__older');
+    box.setAttribute('role', 'note');
+    const revision = this.revisionOf(this.displayed());
+    const when = revision === null ? null : shortDate(revision.createdAt);
+    box.append(el('span', '', `You're reading version ${this.displayed()} of ${this.latest()}${when === null ? '' : `, from ${when}`}. It can't be changed.`));
+    const back = el('button', 'pp-btn pp-btn--secondary plan-bp__back', 'Back to the latest');
+    back.type = 'button';
+    back.dataset['act'] = 'latest';
+    box.append(back);
+    return box;
+  }
+
+  private drawDocument(doc: BlueprintDocument, view: BlueprintView): HTMLElement[] {
+    const writable = this.writable();
+    const marks = this.marksShown(view.marks);
+    const panel = this.panel;
+    const open = panel === null ? null : this.assumption(panel.key);
+    if (panel !== null && open !== null) this.fillPanel(panel, doc, open, marks);
+    const says = new Map(doc.assumptions.map((assumption) => [assumption.key, assumption]));
+    const decorate = (mark: HTMLElement, key: string, first: boolean): void => {
+      const assumption = says.get(key);
+      if (assumption === undefined) return;
+      if (isKept(assumption, marks)) mark.classList.add('plan-bp__assume--kept');
+      if (panel?.key === key) mark.classList.add('plan-bp__assume--open');
+      if (!first) return;
+      mark.setAttribute('role', 'button');
+      mark.tabIndex = 0;
+      mark.dataset['focus'] = `text:${key}`;
+      mark.setAttribute('aria-expanded', String(panel?.key === key && panel.from === 'text'));
+      // Its name is the words on screen; what she assumed describes it.
+      mark.setAttribute('aria-describedby', describedId(key));
+    };
+    const blocks: HTMLElement[] = [];
+    for (const key of blueprintBlocks(doc, view.questions)) {
+      const block = el('section', 'plan-bp__block');
+      block.dataset['block'] = key;
+      const title = el('h3', 'plan-bp__title', BLUEPRINT_BLOCK_TITLES[key]);
+      block.append(title);
+      switch (key) {
+        case 'requirements': block.append(this.drawRequirements(doc, decorate)); break;
+        case 'decisions': block.append(this.drawDecisions(view.questions)); break;
+        case 'assumed': this.drawAssumed(block, doc, marks, writable); break;
+        case 'parked': this.drawParked(block, doc, marks, writable); break;
+        default: {
+          const body = renderMarkdown(doc.sections[key] ?? '', el('div', 'plan-doc__md plan-bp__md'));
+          markQuotes(body, quotesOn(doc, key), decorate);
+          block.append(body);
+          if (panel?.from === 'text' && open?.on === key) block.append(panel.root);
+        }
+      }
+      blocks.push(block);
+    }
+    // What each yellow mark is: outside every block, so no quote is found
+    // in it, and hidden, read only as the marks' description.
+    const descriptions = el('div', 'plan-bp__descs');
+    descriptions.hidden = true;
+    for (const assumption of doc.assumptions) {
+      const description = el('span', '', `${PLANNER_NAME} assumed: ${assumption.says}${isKept(assumption, marks) ? ', kept by you' : ''}`);
+      description.id = describedId(assumption.key);
+      descriptions.append(description);
+    }
+    blocks.push(descriptions);
+    return blocks;
+  }
+
+  private drawTookOut(took: TookOut): HTMLElement {
+    const status = el('p', 'plan-bp__status plan-bp__tookout', `${PLANNER_NAME} took this out: ${took.says}`);
+    status.setAttribute('role', 'status');
+    status.tabIndex = -1;
+    if (took.result !== '') status.append(el('span', 'plan-bp__tookresult', took.result));
+    if (took.words !== '') {
+      const words = el('span', 'plan-bp__tookwords', 'What you wrote: ');
+      words.append(el('q', 'plan-bp__words', took.words));
+      status.append(words);
+    }
+    return status;
+  }
+
+  /** The marks as the owner will see them once the writes in flight land. */
+  private marksShown(marks: readonly PlanMarkJson[]): readonly Pick<PlanMarkJson, 'kind' | 'key' | 'text'>[] {
+    let shown: Pick<PlanMarkJson, 'kind' | 'key' | 'text'>[] = [...marks];
+    for (const [id, on] of this.pending) {
+      const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
+      if (kind !== 'starred') continue;
+      shown = shown.filter((mark) => !(mark.kind === 'starred' && mark.key === key));
+      if (on) shown.push({ kind: 'starred', key, text: '' });
+    }
+    return shown;
+  }
+
+  private drawRequirements(doc: BlueprintDocument, decorate: (mark: HTMLElement, key: string, first: boolean) => void): HTMLElement {
+    const list = el('ul', 'plan-bp__reqs');
+    const panel = this.panel;
+    const open = panel === null ? null : this.assumption(panel.key);
+    for (const requirement of doc.requirements) {
+      const item = el('li', requirement.dropped ? 'plan-bp__req plan-bp__req--dropped' : 'plan-bp__req');
+      item.dataset['id'] = requirement.id;
+      // One line, read by the inline rules, as GC reads it to find a quote.
+      const text = renderMarkdownInline(requirement.text, el('span', 'plan-bp__rtext'));
+      markQuotes(text, quotesOn(doc, requirement.id), decorate);
+      item.append(el('span', 'plan-bp__rid', requirement.id), ' ', text);
+      if (requirement.dropped) item.append(' ', el('span', 'pp-chip plan-bp__dropped', 'Dropped'));
+      if (panel?.from === 'text' && open?.on === requirement.id) item.append(panel.root);
+      list.append(item);
+    }
+    return list;
+  }
+
+  private drawDecisions(questions: readonly PlanViewQuestionJson[]): HTMLElement {
+    const list = el('ul', 'plan-bp__decs');
+    for (const question of [...questions].sort((a, b) => a.seq - b.seq)) {
+      if (question.status !== 'answered' || question.answer === null) continue;
+      const item = el('li', 'plan-bp__dec');
+      item.dataset['key'] = question.key;
+      const body = el('div', 'plan-bp__dec-body');
+      body.append(el('b', 'plan-bp__dec-q', question.card.question), el('span', 'plan-bp__dec-a', describeAnswer(question.card, question.answer)));
+      if (question.note !== null) body.append(el('span', 'plan-bp__dec-note', question.note));
+      const tick = el('span', 'plan-bp__tick', '✓');
+      tick.setAttribute('aria-hidden', 'true');
+      item.append(tick, body);
+      list.append(item);
+    }
+    return list;
+  }
+
+  private drawAssumed(block: HTMLElement, doc: BlueprintDocument, marks: readonly Pick<PlanMarkJson, 'kind' | 'key' | 'text'>[], writable: boolean): void {
+    const count = el('p', 'plan-bp__count', assumptionCountText(assumptionCounts(doc, marks)));
+    count.id = 'plan-bp-count';
+    // Where the focus goes when a new version takes out the open one.
+    count.tabIndex = -1;
+    block.querySelector('.plan-bp__title')?.after(count);
+    if (this.tookOut !== null) count.after(this.drawTookOut(this.tookOut));
+    const list = el('ul', 'plan-bp__assumed');
+    const panel = this.panel;
+    for (const assumption of doc.assumptions) {
+      const kept = isKept(assumption, marks);
+      const item = el('li', kept ? 'plan-bp__arow plan-bp__arow--kept' : 'plan-bp__arow');
+      item.dataset['key'] = assumption.key;
+      const row = el('button', 'plan-bp__abtn');
+      row.type = 'button';
+      row.dataset['act'] = 'assume';
+      row.dataset['key'] = assumption.key;
+      row.dataset['focus'] = `list:${assumption.key}`;
+      row.setAttribute('aria-expanded', String(panel?.key === assumption.key && panel.from === 'list'));
+      row.append(el('span', 'plan-bp__asays', assumption.says));
+      if (kept) row.append(el('span', 'pp-chip pp-chip--done plan-bp__akept', '✓ Kept by you'));
+      else if (writable) row.append(el('span', 'plan-bp__ahint', 'Keep or change'));
+      item.append(row);
+      if (panel?.from === 'list' && panel.key === assumption.key) item.append(panel.root);
+      list.append(item);
+    }
+    block.append(list, el('p', 'plan-bp__legend', writable
+      ? `Yellow is what ${PLANNER_NAME} assumed. Tap one to keep it or change it.`
+      : `Yellow is what ${PLANNER_NAME} assumed.`));
+  }
+
+  private drawParked(block: HTMLElement, doc: BlueprintDocument, marks: readonly Pick<PlanMarkJson, 'kind' | 'key' | 'text'>[], writable: boolean): void {
+    const list = el('ul', 'plan-bp__ideas');
+    for (const idea of doc.ideas) {
+      const starred = isStarred(idea, marks);
+      const item = el('li', 'plan-bp__idea-item');
+      const chip = el('button', starred ? 'plan-bp__idea plan-bp__idea--starred' : 'plan-bp__idea');
+      chip.type = 'button';
+      chip.dataset['act'] = 'star';
+      chip.dataset['key'] = idea.key;
+      chip.dataset['focus'] = `star:${idea.key}`;
+      chip.setAttribute('aria-pressed', String(starred));
+      chip.disabled = !writable;
+      if (this.pending.has(`starred:${idea.key}`)) chip.setAttribute('aria-busy', 'true');
+      const star = el('span', 'plan-bp__star', starred ? '★' : '☆');
+      star.setAttribute('aria-hidden', 'true');
+      chip.append(star, el('span', 'plan-bp__idea-text', idea.text));
+      chip.setAttribute('aria-label', `Star: ${idea.text}`);
+      chip.title = starred ? 'Starred: it stays in the plan. Tap to take the star off.' : 'Star it to keep it in the plan.';
+      item.append(chip);
+      list.append(item);
+    }
+    block.append(list);
+    if (writable) block.append(el('p', 'plan-bp__legend', `Star the ideas you want to keep in the plan. Starring doesn't message ${PLANNER_NAME}.`));
+    if (this.ideaStatus !== '') {
+      const status = el('p', 'plan-bp__status', this.ideaStatus);
+      status.setAttribute('role', 'status');
+      block.append(status);
+    }
+  }
+
+  private drawCompare(): HTMLElement {
+    const view = this.view!;
+    const shown = this.comparedTo ?? this.displayed();
+    const against = this.comparing!;
+    const box = el('section', 'plan-bp__compare');
+    box.setAttribute('aria-label', 'Compare versions');
+    const head = el('div', 'plan-bp__chead');
+    const label = el('label', 'plan-bp__against');
+    label.append('Changes from ');
+    const select = el('select', 'pp-input plan-bp__select');
+    select.id = 'plan-bp-against';
+    select.setAttribute('aria-label', 'Changes from');
+    select.dataset['act'] = 'against';
+    select.dataset['focus'] = 'against';
+    for (let revision = shown - 1; revision >= 1; revision -= 1) {
+      const option = el('option', '', `version ${revision}`);
+      option.value = String(revision);
+      option.selected = revision === against;
+      select.append(option);
+    }
+    label.append(select, ' to ', el('b', '', `version ${shown}`));
+    const done = el('button', 'pp-btn pp-btn--secondary plan-bp__cdone', 'Done');
+    done.type = 'button';
+    done.dataset['act'] = 'compare-close';
+    head.append(label, done);
+    box.append(head);
+    if (this.latest() > this.comparedAt) box.append(el('p', 'plan-bp__hint plan-bp__since', `${PLANNER_NAME} has written version ${this.latest()} since.`));
+    const older = this.revisionOf(against);
+    const newer = this.revisionOf(shown);
+    if (older === null || newer === null) {
+      box.append(el('p', 'plan-bp__reading', 'Opening the versions…'));
+      return box;
+    }
+    let comparison: BlueprintComparison;
+    try {
+      comparison = compareBlueprints(older, newer, view.questions);
+    } catch (error) {
+      box.append(el('p', 'plan-bp__status', `These two cannot be compared: ${failure(error)}`));
+      return box;
+    }
+    const summary = el('p', 'plan-bp__csum', comparisonSummary(comparison));
+    summary.setAttribute('role', 'status');
+    box.append(summary);
+    if (older.format === 1 || newer.format === 1) {
+      box.append(el('p', 'plan-bp__hint', `Version ${older.format === 1 ? older.revision : newer.revision} was written before the Blueprint had numbered requirements, so the two are compared as text.`));
+    }
+    if (comparison.requirements !== null && comparison.requirements.length > 0) {
+      const part = el('div', 'plan-bp__cpart');
+      part.append(el('h3', 'plan-bp__title', BLUEPRINT_BLOCK_TITLES.requirements));
+      const list = el('ul', 'plan-bp__creqs');
+      for (const change of comparison.requirements) {
+        const item = el('li', `plan-bp__creq plan-bp__creq--${change.change}`);
+        item.dataset['id'] = change.id;
+        const rewritten = change.change === 'changed' && change.size === 'rewritten';
+        item.append(el('span', 'plan-bp__rid', change.id), ' ', el('span', `pp-chip ${REQUIREMENT_CHANGE_CHIP[change.change]} plan-bp__cchip`, rewritten ? 'Rewritten' : REQUIREMENT_CHANGE_WORD[change.change]), ' ');
+        if (change.change === 'added') item.append(el('p', 'plan-bp__diff', change.after));
+        else if (change.size === 'rewritten') item.append(beforeAfter(change.diff.segments));
+        else item.append(diffText(change.diff.segments));
+        list.append(item);
+      }
+      part.append(list);
+      box.append(part);
+    }
+    const same: string[] = [];
+    for (const section of comparison.sections) {
+      const title = section.title === '' ? 'Opening' : section.title;
+      if (section.change === 'same') {
+        same.push(title);
+        continue;
+      }
+      const part = el('div', `plan-bp__cpart plan-bp__cpart--${section.change}`);
+      part.dataset['section'] = title;
+      const heading = el('h3', 'plan-bp__title', title);
+      heading.append(' ', el('span', `pp-chip plan-bp__cchip${section.size === 'rewritten' ? ' plan-bp__cchip--rewritten' : ''}`, sectionChip(section)));
+      part.append(heading);
+      part.append(section.size === 'rewritten' ? beforeAfter(section.diff.segments) : diffText(section.diff.segments));
+      box.append(part);
+    }
+    if (same.length > 0) box.append(el('p', 'plan-bp__same', `The same in both: ${same.join(', ')}.`));
+    return box;
+  }
+}
+
+/** The Blueprint page: the sections part for `BLUEPRINT_PARTS`. */
+export const blueprintSections: BlueprintPart = (mount) => new SectionsPart(mount);

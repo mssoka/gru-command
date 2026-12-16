@@ -46,10 +46,9 @@ there, with or without a managed repository):
   the sections (`#plan-sections`). Each is drawn by a part, made once for
   the plan shown and kept from one read to the next (`update` on every
   read, `dispose` when the owner moves to another plan or leaves), so what
-  the owner typed in it and the focus survive a read. Until the sections
-  have their own part, a document revision shows as the Markdown
-  `blueprintMarkdown` writes, without the flow; a phase-1 revision shows as
-  it was written. A part acts through the page: keep, star, write about a
+  the owner typed in it and the focus survive a read. The sections are the
+  Blueprint page (below, "The Blueprint page"); a phase-1 revision shows
+  as it was written. A part acts through the page: keep, star, write about a
   step or assumption (each followed by a read of the plan, refused or
   not), the revision list and one revision, and the deck opened at a
   step's card.
@@ -58,6 +57,11 @@ there, with or without a managed repository):
   answer and note, and a line when Margo recorded it from the
   conversation. An archived plan's open cards are listed without the
   coral "for you": nothing there can be answered.
+- **Where this stands**, at the top of that column (#693 phase 2): Shape,
+  Decide and Build plan, each with a dot (passed green, in motion yellow,
+  ahead empty) and a chip. It draws the same table as the board's PLANS
+  band, from the same facts, so the two read alike
+  ([On the board](#on-the-board)).
 
 **Answer the deck** puts the question deck over the page on a solid
 backdrop; nothing outside it, the top bar included, takes the focus until
@@ -103,6 +107,63 @@ time:
 The page hands the deck every card of the plan, whatever its status, on
 opening and after every read: the deck decides what it shows, and reads a
 card missing from its list as taken back.
+
+**`/plan/<planId>?deck=1`** (the board's **Open the deck**) opens that
+plan's deck after its first read, once, when a card of it waits and the
+plan is not archived; otherwise the page opens as usual. The page takes
+`deck=1` out of the address as it starts (`history.replaceState`), so a
+reload or a copied link does not open the deck again. A bare
+`/plan?deck=1` names no plan and opens no deck, and the deck stays shut
+when the owner picks another plan before the named one is read.
+
+## On the board
+
+BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
+
+- **FOR YOU** carries one row per plan whose cards wait, never one per
+  card: `Margo has 4 questions on Pantry Pal`, and **Open the deck**,
+  which goes to `/plan/<planId>?deck=1`. It is a projection of the plan
+  list, not a notification: it rings nothing and goes when the last card
+  is answered.
+- **PLANS**, right after FOR YOU, lists up to five plans that are not
+  archived, with the stage each is at, then **All plans** (`/plan`).
+
+The stage comes from the plan list's `shape`, `openQuestions` and
+`oldestWaitingAt` (`GET /api/plans`; the board snapshot's `plans` carries
+the same fields), in `web/src/lib/plan-stage.ts`:
+
+| Stage | When |
+| --- | --- |
+| Decide | a card waits (`openQuestions > 0`, parked ones included) |
+| Build plan | none waits and the current Blueprint is `agreed` |
+| Shape | otherwise: Margo drafts, with no card waiting |
+
+A phase-1 plan's Blueprint is Markdown and has no shape, so it is Shape or
+Decide. GC refuses an agreed Blueprint while a card waits, so Decide and
+Build plan never meet.
+
+Each step's colour and words come from one table (`planStepTable`), which
+the band and the strip both draw; nothing in it claims more than GC knows:
+
+| Step | Says | Colour |
+| --- | --- | --- |
+| Shape | `not started` until Margo draws a Blueprint; `drafting` until it is agreed, also while cards wait (she drafts on with her picks); `agreed` | dashed; yellow; green |
+| Decide | `N for you` while cards wait; `none waiting` otherwise | coral; dashed, green once agreed |
+| Build plan | `not yet` until the Blueprint is agreed, then `next up` | dashed; yellow |
+
+An archived plan takes no more changes, so its strip (the band never shows
+one) holds each step where the plan was left: no step is current and
+nothing is yellow. Shape says `agreed` (green), `not agreed` (quiet) when a
+Blueprint was drawn and never agreed, or `not started` (dashed); Decide says
+`N left open` (quiet: those cards take no answer) or `none waiting`; Build
+plan says `not yet` (dashed).
+
+The band shows each step's name, a tick once passed and the count while
+cards wait; the words follow for a screen reader. A name stored before
+names needed a visible character is drawn as "A plan with no name", and as
+"a plan with no name" inside a sentence (FOR YOU's row, its button's title,
+the band's list of steps). The strip shows the
+words. Neither has hover text: what a step means is in its words.
 
 ## The planner
 
@@ -314,8 +375,84 @@ changed this since; Margo redraws it when you next write." On an archived
 plan, where no one writes again, the view still gives the true flag and the
 step says only "You changed this since", with no promise of a redraw.
 
-**Compare** across formats reads both sides as Markdown: a phase-1
-revision as it was written, a document through `blueprintMarkdown`.
+**The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
+what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
+document in its fixed order: what it is, who it is for, what done looks
+like, in and out, what is there today, the requirements, how it is built,
+the decisions (the answered cards), "What Margo assumed" and "Ideas for
+later". The page says "version" where GC says revision, and Margo does too
+(`roles/margo.md`). Each requirement has its id beside it, quietly, and is
+drawn by the inline rules, as GC reads it (a line that starts with `#` or
+`>` is still a requirement); a dropped one is struck through in its place,
+never renumbered.
+
+- **What Margo assumed** is yellow where its `quote` is (found in the
+  words the page shows, by the rule GC checked it with). Its name for a
+  screen reader is those words; "Margo assumed: …" (", kept by you" when
+  kept) is its description, held outside the text so no quote is found in
+  it. Each is listed under What Margo assumed,
+  headed "N made by Margo · M kept by you" (a keep counts while the words
+  are the ones kept). Tapping one opens its panel where it was
+  tapped: what she assumed, the line its words are in with the words
+  marked, **Keep it**, and a box with **Change it** and **Ask Margo**.
+  Keep writes the mark and starts no turn; a kept one has the owner's
+  green under its yellow until she rewords it and the keep lapses. Change
+  it and Ask Margo send the box's words as a message with `about: {kind:
+  "assumption", key, intent, revision}`, which starts her turn; without
+  words nothing is sent. One write per assumption is out at a time, Keep
+  or a message: while one is out the others are off, on every panel drawn
+  for it, and the part holds "Sending…" until the message is in, so a
+  panel closed and opened again shows it, then the result. The focus
+  stays in the panel, and words typed while it sends stay in the box.
+  Escape closes the panel wherever the focus is on the page, but not when
+  it ends an input method's composition. When a new version takes the
+  words out, the panel moves to the assumption's row; when it takes the
+  assumption out, "Margo took this out: …" shows by the count line and
+  the focus goes there, if it was in the panel or on the words that
+  opened it. A write about it that was out then says how it went in that
+  line (shown again if the owner moved on), a message not sent with its
+  words to copy, and nothing it said is kept for a version that brings
+  the assumption back. A section's title is
+  quoted mid-sentence: Where it shows, in “Who it is for”.
+- **Ideas for later** are chips with a star, each named "Star: …": a
+  starred idea stays. Starring and taking a star off start no turn.
+- **Versions.** From the second version a picker lists every one, the
+  latest first (1 to N, as GC numbers them, none missing). An earlier one
+  is shown to read, with "You're reading version 1 of 3 … It can't be
+  changed." and **Back to the latest**, and the pane's heading says
+  "Blueprint · version 1 of 3". Nothing on an earlier version, on an
+  archived plan or in Compare can be kept, starred or written about. A
+  version that fails to open says so only while the owner still looks at
+  it.
+- **What changed?** (Compare) sets the version shown against the one
+  before it, or any earlier one the owner picks. A version Margo writes
+  while it is up does not swap what is read: a line says "Margo has
+  written version 4 since.", and Done goes to the latest. The version that
+  was the latest is kept as read. Between two documents each block is
+  compared from the document itself: the sections through
+  `blueprintShownText`, How it works as its Markdown, the decisions as
+  each question and its answer, what Margo assumed and the ideas for later
+  from their own lists, and the requirements by id (new, changed,
+  restored or dropped; changed only when the words the page shows
+  changed). A `##` line inside a section stays in that section. When a
+  side is a phase-1 version both are read as Markdown instead (the
+  document through `blueprintMarkdown`), split at their `##` headings and
+  paired by heading; an opening that is only the plan's `#` title is left
+  out when the other side has no opening (two openings compare). There
+  are no ids then, so the requirements are compared as text.
+  Each block is diffed with the Book of Lessons review's `wordDiff` (new
+  words green and underlined, removed ones red and struck); one too long
+  for that is diffed paragraph by paragraph, a run of changed paragraphs
+  line by line when both sides have as many, and what is still too long
+  is shown whole, marked "Too long to compare word by word". A block
+  or requirement mostly rewritten (`changeSize`) is shown before and
+  after, side by side, marked "Rewritten". The blocks that did not change
+  are named in one line.
+- The panel moves in when it opens (not when it is drawn again), transform
+  only, and nothing moves under reduced motion. On a phone or a touch
+  screen every control, the rows under What Margo assumed included, is at
+  least 44px tall. Rings on yellow are in ink,
+  which shows in both themes.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a
@@ -402,7 +539,7 @@ objects of at most 1 MiB.
 | Route | Who | Body | Result |
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
-| `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
+| `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |

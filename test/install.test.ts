@@ -169,10 +169,15 @@ describe('install.sh --print rendering', () => {
   it('the service runs at normal priority on macOS and Linux — never throttled as a background job (owner decision 2026-10-07)', () => {
     // A launchd ProcessType of Background throttled the service and every
     // minion it spawned; the event-loop stalls it caused were logged as
-    // "system sleep" and spent the Perkins admission budget.
+    // "system sleep" and spent the Perkins admission budget. Standard is
+    // throttled too: launchd runs it in the utility class (priority 20, all
+    // of its CPU time at utility QoS on the live instance, #705). Only
+    // Interactive runs it as apps and terminals run.
     const plist = readFileSync(join(repoRoot, 'install', 'launchd', 'com.gru-command.service.plist.template'), 'utf-8');
-    expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Standard<\/string>/u);
+    expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/u);
     expect(plist).not.toContain('<string>Background</string>');
+    expect(plist).not.toContain('<string>Standard</string>');
+    expect(plist).not.toContain('<key>LowPriorityIO</key>');
     const unit = readFileSync(join(repoRoot, 'install', 'systemd', 'gru-command.service.template'), 'utf-8');
     expect(unit).not.toMatch(/^\s*(?:Nice=\s*[1-9]|CPUSchedulingPolicy=\s*(?:idle|batch)|IOSchedulingClass=\s*idle)/mu);
   });

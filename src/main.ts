@@ -25,6 +25,7 @@ import { reconcileLegacyOwnerAttention } from './notifications/legacy-owner.js';
 import { bindSupervisorNotificationDisposition } from './supervision/notification-disposition.js';
 import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
+import { startStallContext } from './supervision/stall-context.js';
 import {
   FREEZE_RESTART_NOTE_KIND,
   FREEZE_RESTART_REQUESTED_BY,
@@ -1070,8 +1071,14 @@ async function main(): Promise<number> {
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no
     // watchdog either. Disposed with the supervisor.
+    // #705: the power the machine ran on (read once per recorded stall,
+    // after it ended) and the launchd class the service runs in (read once
+    // now, logged as `service process class`).
     ...(config.supervision.enabled
-      ? { stallEvidence: startLoopStallWatchdog({ log: (level, msg, fields) => logger.log(level, msg, fields) }) }
+      ? {
+          stallEvidence: startLoopStallWatchdog({ log: (level, msg, fields) => logger.log(level, msg, fields) }),
+          stallContext: startStallContext({ log: (level, msg, fields) => logger.log(level, msg, fields) }),
+        }
       : {}),
     rateLimitBackoff: pacing.backoff,
     workerGate: pacing.gate,

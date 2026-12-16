@@ -37,6 +37,7 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
+import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
@@ -315,7 +316,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const first = entry.blueprint === null;
   const reply = first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
-    : `Noted. I have added that to the Blueprint (revision ${(entry.blueprint?.revision ?? 0) + 1}).`;
+    : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
   // planner does: the page hears `plan` mid-turn. The cards first: a dashed
   // step names the card it waits on.
@@ -448,6 +449,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       return;
     }
     const name = text(body['name'], 'plan name', 80);
+    // As GC's ledger: a name of only zero-width, format or combining
+    // characters would show the owner nothing.
+    if (!hasVisibleCharacters(name)) throw new Refusal(400, 'plan_invalid', 'plan name must carry a visible character; give the plan a name the owner can read');
     const repo = body['repo'];
     if (repo !== undefined && repo !== null && (typeof repo !== 'string' || !MANAGED_REPOS.includes(repo))) {
       throw new Refusal(400, 'plan_invalid', `plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);

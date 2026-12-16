@@ -37,8 +37,12 @@
     <false/>
   </dict>
 
+  <!-- Interactive runs the service, and everything it starts, the way apps
+       and terminals run. Standard (like no ProcessType at all) puts it in
+       the utility class, which macOS throttles; Background throttles it
+       more (#705, docs/EVENT-LOOP-STALLS.md). -->
   <key>ProcessType</key>
-  <string>Standard</string>
+  <string>Interactive</string>
 
   <key>StandardOutPath</key>
   <string>{{GRU_COMMAND_HOME}}/logs/launchd.out.log</string>
