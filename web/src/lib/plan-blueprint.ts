@@ -41,10 +41,13 @@ import { PLANNER_NAME } from './plan-deck.js';
 
 export type BlueprintBlockKey = BlueprintSectionKey | 'requirements' | 'decisions' | 'assumed' | 'parked' | 'build';
 
-/** The Blueprint's blocks in the order `blueprintMarkdown` writes them:
- * "How it works" (the flow) is drawn above them, in its own mount. */
+/** The Blueprint's blocks in the page's order. "How it works" (the flow)
+ * is drawn above them, in its own mount; the build plan comes right under
+ * it, so what will be built, and what holds it, is read first. The rest
+ * follow in the order `blueprintMarkdown` writes them, which puts the
+ * build plan last, as a document ends with its plan. */
 export const BLUEPRINT_BLOCK_ORDER: readonly BlueprintBlockKey[] = [
-  'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked', 'build',
+  'build', 'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked',
 ];
 
 /** Each block's heading on the page, and in Compare. The sections and
