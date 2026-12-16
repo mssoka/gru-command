@@ -186,6 +186,30 @@ describe('the PLANS band', () => {
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
   });
 
+  it('names the plan on FOR YOU\'s pull request card, as the job row does, so two heists of one name are told apart (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    const pr = (jobId: string, plan?: { readonly id: string; readonly name: string } | null): NonNullable<BoardSnapshot['ownerPrs']>[number] => ({
+      id: `owner-pr:${jobId}`, jobId, jobTitle: 'Live updates', repo: 'pantry', prUrl: `https://github.com/acme/pantry/pull/${jobId.length}`,
+      sha: 'aaaa1111bbbb2222', checkedAt: minutesAgo(2), provider: 'github', ...(plan === undefined ? {} : { plan }),
+    });
+    const prs = [pr('job-a-home', { id: 'plan-home', name: 'Pantry Pal' }), pr('job-b-work', { id: 'plan-work', name: 'Pantry Pal at work' }), pr('job-c-bare'), pr('job-d-null', null)];
+    const sent = { ...snapshot([plan('plan-home', { name: 'Pantry Pal' }), plan('plan-work', { name: 'Pantry Pal at work' })]), ownerPrs: prs };
+    expect(isValidSnapshot(sent)).toBe(true);
+    view.render(sent);
+    const cards = [...document.querySelectorAll<HTMLElement>('#board-owner .board-owner__row--pr')];
+    expect(cards.map((card) => card.querySelector('.board-owner__title')?.textContent)).toEqual(Array(4).fill('🔀 Live updates'));
+    const links = cards.map((card) => card.querySelector<HTMLAnchorElement>('.board-owner__plan'));
+    expect(links.map((link) => link?.textContent ?? null)).toEqual(['📐 Pantry Pal', '📐 Pantry Pal at work', null, null]);
+    expect(links.slice(0, 2).map((link) => link?.getAttribute('href'))).toEqual(['/plan/plan-home', '/plan/plan-work']);
+    expect(links[0]?.title).toBe('A heist of Pantry Pal: open the plan');
+    // The link keeps the focus across a push.
+    links[1]!.focus();
+    view.render(sent);
+    expect(document.activeElement?.textContent).toBe('📐 Pantry Pal at work');
+    // A plan with no id is refused, as on a job row.
+    expect(isValidSnapshot({ ...sent, ownerPrs: [pr('job-bad', { id: ' ', name: 'Pantry Pal' })] })).toBe(false);
+  });
+
   it('says "not started" until Margo draws a Blueprint', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([plan('fresh', { name: 'Weekend trip', blueprintRevision: 0, shape: null })]));

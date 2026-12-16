@@ -480,6 +480,9 @@ export interface OwnerPrView {
   readonly media?: OwnerPrMediaView | null;
   /** Where GC merges code by itself (#712), why it did not merge this head. */
   readonly autoMergeNote?: string | null;
+  /** The plan whose heist it builds (#693 phase 3), as the job row names
+   * it; absent for a job no plan made and on older servers. */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -1434,6 +1437,13 @@ function isPipelineView(value: unknown): value is PipelineView {
   );
 }
 
+/** The plan a job's heist belongs to, on its row and its FOR YOU card:
+ * absent or null for a job no plan made. */
+function isPlanLink(value: unknown): boolean {
+  return value === undefined || value === null ||
+    (isRecord(value) && typeof value.id === 'string' && value.id.trim() !== '' && typeof value.name === 'string');
+}
+
 function isOwnerPrView(value: unknown): value is OwnerPrView {
   if (
     !isRecord(value) ||
@@ -1446,7 +1456,8 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     typeof value.checkedAt !== 'string' ||
     !(value.provider === undefined || isRepoProvider(value.provider)) ||
     !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
-    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote)))
+    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote))) ||
+    !isPlanLink(value.plan)
   ) {
     return false;
   }
@@ -1847,8 +1858,7 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
           (job.lastAgentActivity === null || typeof job.lastAgentActivity === 'string') &&
           (job.parentJobId === undefined || job.parentJobId === null ||
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
-          (job.plan === undefined || job.plan === null ||
-            (isRecord(job.plan) && typeof job.plan.id === 'string' && job.plan.id.trim() !== '' && typeof job.plan.name === 'string')) &&
+          isPlanLink(job.plan) &&
           Array.isArray(job.rounds) &&
           job.rounds.every(
             (round) =>

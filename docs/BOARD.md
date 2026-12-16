@@ -165,7 +165,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   feed. The row's action is **OPEN PR** for a GitHub pull and **OPEN
   MR** for a GitLab merge request (external https link only) — a link
   click is never a merge; the provider is the job's own link, never
-  inferred from whichever observation exists. Readiness is projected
+  inferred from whichever observation exists. A heist of a plan names it
+  above its facts ("📐 Pantry Pal", `plan` on the row, a link to the plan),
+  as its job row does, so two heists of one name in two plans are told
+  apart. Readiness is projected
   SERVER-side (`ownerPrs` on the snapshot) from the conjunction of
   durable exact-head facts: `in-review` job + a recorded PR/MR link that
   parses on a supported host, an observation of that same provider — a

@@ -2775,6 +2775,19 @@ body {
   padding: 0 14px;
 }
 
+/* The plan a ready heist belongs to (#693 phase 3), as its job row names
+   it: a link to the plan, above the facts. */
+.board-owner__plan {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
 /* The evidence line under the plain facts: mixed case at reading size
    (the band's uppercase label treatment made a long line hard to read),
    and its own grid cell — never the base row's named `meta` area. */

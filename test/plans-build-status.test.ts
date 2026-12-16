@@ -673,6 +673,8 @@ describe('when the plan, the pull request or the repository moves on', () => {
     const board = (): ReturnType<BoardEngine['snapshot']> => new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(board().plans?.find((plan) => plan.id === planId)?.build?.ready).toBe(1);
     expect(board().ownerPrs?.map((row) => row.jobId)).toEqual([first]);
+    // FOR YOU's card names the plan, as the job row does.
+    expect(board().ownerPrs?.map((row) => row.plan)).toEqual([{ id: planId, name: 'Pantry Pal' }]);
     // Before the change waits for the work it changes, both can run at once.
     await h.settle(1);
     h.ledger.setJobStatus(change, 'working');

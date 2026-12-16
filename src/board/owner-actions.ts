@@ -155,6 +155,9 @@ export interface OwnerPrView {
   /** In a repository where GC merges code by itself (#712), why it did not
    * merge this head: what the row waits for. Absent/null otherwise. */
   readonly autoMergeNote?: string | null;
+  /** The plan whose heist this pull request builds (#693 phase 3), as its
+   * job row names it; absent for a job no plan made. */
+  readonly plan?: { readonly id: string; readonly name: string };
 }
 
 /** One capture as the FOR YOU card lists it (bytes come from

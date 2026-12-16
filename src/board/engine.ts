@@ -1118,10 +1118,12 @@ export class BoardEngine {
         // to the owner is never covered, so its row shows as before.
         if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
         if (row === null) return null;
+        // A heist of a plan names it, as its job row does (#693 phase 3).
+        const planned = job.plan === null ? row : { ...row, plan: job.plan };
         // #712: where GC merges code by itself, the row says why it did not
         // merge this one, such as a branch that waits to be updated.
         const note = autoMergeNote(this.ledger, job.id, row.sha);
-        const noted = note === null ? row : { ...row, autoMergeNote: note };
+        const noted = note === null ? planned : { ...planned, autoMergeNote: note };
         const prMedia = this.prMedia?.();
         if (prMedia === undefined) return noted;
         const media = ownerPrMediaView(this.ledger, noted, prMedia, this.prMediaPublishing());

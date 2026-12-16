@@ -1695,6 +1695,16 @@ export class BoardView {
       el('span', 'board-owner__tick', 'Can be merged'),
     );
     const facts = el('div', 'board-owner__facts');
+    // A heist of a plan names it, as its job row does (#693 phase 3): two
+    // heists of one name in two plans are told apart.
+    const plan = pr.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-owner__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      if (surface === 'band') link.dataset.ownerFocusKey = `${row.actionId}:plan`;
+      facts.append(link);
+    }
     facts.append(
       ticks,
       el(
