@@ -58,6 +58,8 @@ export const AUTO_MERGE_START_AGAIN = 'start-again';
 /** FEED notices: a repository now merges code by itself; an Undo's revert. */
 export const AUTO_MERGE_REVIEWED_ON_NOTICE = 'merge.reviewed-on';
 export const AUTO_MERGE_UNDO_NOTICE = 'merge.auto-undo';
+/** The FEED row of an Undo GitHub did not carry out: no revert exists. */
+export const AUTO_MERGE_UNDO_FAILED_NOTICE = 'merge.auto-undo-missing';
 
 /** A merge commit on which no check ran counts as passed this long after
  * the merge. */

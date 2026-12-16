@@ -743,7 +743,7 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               return;
             }
             if (error instanceof GhApiError) {
-              json(res, 502, { error: 'github_failed', detail: `GitHub did not open the revert: ${error.message.slice(0, 300)}. GC stays stopped in this repository.` });
+              json(res, 502, { error: 'github_failed', detail: `GitHub did not open the revert: ${error.message.slice(0, 300)}. No revert exists: to undo it by hand, open the pull request on GitHub and press Revert, or press Undo again. GC stays stopped in this repository.` });
               return;
             }
             throw error;

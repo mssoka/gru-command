@@ -38,6 +38,7 @@ import {
   AUTO_MERGE_SETTING_EVENT,
   AUTO_MERGE_STOP_CARD,
   AUTO_MERGE_UNDO_FAILED_EVENT,
+  AUTO_MERGE_UNDO_FAILED_NOTICE,
   AUTO_MERGE_UNDO_NOTICE,
   AUTO_MERGE_UNDO_OPENED_EVENT,
   AUTO_MERGE_UNDO_REQUESTED_EVENT,
@@ -1040,8 +1041,17 @@ export class AutoMerger implements AutoMergeStep {
       this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
       return true;
     }
-    const hit = revertedMerge(read.commits, merges, repo);
+    // A merge the owner undid with Undo already stopped GC: its revert
+    // (the one GitHub opened, or one made by hand) stops nothing again, and
+    // ends the row that said GitHub did not open it.
+    const undone = (merge: RecordedAutoMerge): boolean => merge.jobId !== null &&
+      this.ledger.latestJobEventByPayloadField(merge.jobId, AUTO_MERGE_UNDO_REQUESTED_EVENT, 'head', merge.head) !== null;
+    const hit = revertedMerge(read.commits, merges.filter((merge) => !undone(merge)), repo);
     if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
+    for (const merge of merges.filter(undone)) {
+      if (revertedMerge(read.commits, [merge], repo) === null) continue;
+      this.ledger.resolveNotificationById(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${merge.jobId!}:${merge.head}`, 'revert-found');
+    }
     if (read.tip !== start) {
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: read.tip } });
     }
@@ -1126,6 +1136,20 @@ export class AutoMerger implements AutoMergeStep {
       } catch (error) {
         const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
         this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_FAILED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, message } });
+        // The row stays until the owner marks it seen, Undo works, or a
+        // revert of the merge appears on the main branch.
+        this.notifications.post({
+          id: `${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}`,
+          kind: AUTO_MERGE_UNDO_FAILED_NOTICE,
+          routing: 'fyi',
+          severity: 'error',
+          title: `No revert exists for ${repoFullName(repo)} PR #${parsed.number}: GitHub did not open it`,
+          detail: [
+            `GitHub said: ${message}`,
+            `To undo it by hand, open ${url!} on GitHub, press Revert, then merge the pull request GitHub opens. You can also press Undo again.`,
+            'GC merges nothing by itself in this repository until you start it again on FOR YOU.',
+          ].join('\n'),
+        });
         throw error;
       }
       this.ledger.appendCustomEvent({
@@ -1145,6 +1169,7 @@ export class AutoMerger implements AutoMergeStep {
         ].join('\n'),
       });
       this.ledger.resolveNotificationById(notificationId, 'undo');
+      this.ledger.resolveNotificationById(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}`, 'undo');
       this.log('info', 'automatic merge: the owner pressed Undo; GitHub opened the revert', { job: jobId, pr: parsed.number, revert: revert.number });
       return { revertNumber: revert.number, revertUrl: revert.url, already: false };
     } finally {
