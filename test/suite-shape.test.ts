@@ -345,7 +345,7 @@ const PINS: Record<string, number> = {
   'pi-gemini-thinking-level.test.ts': 1,
   'plans-build.test.ts': 21,
   'plans-challenge.test.ts': 16,
-  'plans-helpers.test.ts': 14,
+  'plans-helpers.test.ts': 15,
   'plans-ledger.test.ts': 64,
   'plans-notes.test.ts': 22,
   'plans-planner.test.ts': 37,

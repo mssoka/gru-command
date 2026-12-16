@@ -8,7 +8,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { parseBlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { promptQuote } from '../src/plans/planner.js';
-import { CHALLENGE_CHECK_FIRST, challengeFindingsTool, CHALLENGE_SUBMIT_TOOL, createPlanHelpers, isUsageLimit, limitResetWords, type PlanHelpersOptions } from '../src/plans/helpers.js';
+import { CHALLENGE_CHECK_FIRST, challengeFindingsTool, challengePrompt, CHALLENGE_SUBMIT_TOOL, createPlanHelpers, isUsageLimit, limitResetWords, type PlanHelpersOptions } from '../src/plans/helpers.js';
 import type { AgentHandle, IsolatedReviewPolicy } from '../src/runtime/types.js';
 
 /**
@@ -178,6 +178,36 @@ describe('challenge readers: what each one is given', () => {
       expect([told.every((where) => where > 0 && where < at), at < prompt.indexOf(`Then call ${CHALLENGE_SUBMIT_TOOL}`)]).toEqual([true, true]);
     }
     expect(CHALLENGE_CHECK_FIRST).toBe('Before you say that something is missing or never said, look for it in every part above, in the assumptions and in what the owner decided: when the plan answers it, it is not missing. If you think its answer is wrong, say so, and quote the answer.');
+  });
+
+  it('gives every reader How it works as text, each step with who does it and where it leads, and says where a finding about a step goes', () => {
+    const doc = parseBlueprintDocument({
+      sections: { what: 'A shared list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' },
+      requirements: [{ id: 'R1', text: 'Adding takes one scan.' }, { id: 'R2', text: 'It works with no signal.' }],
+      flow: {
+        lanes: [{ id: 'you', name: 'You' }, { id: 'app', name: 'Pantry Pal', app: true }],
+        steps: [
+          { id: 'start', lane: 'you', kind: 'start', title: 'Running low', next: 'add' },
+          { id: 'add', lane: 'you', kind: 'step', title: 'You add oat milk', sub: 'scan it or type it', what: 'You scan the carton.', next: 'signal', requirements: ['R1'] },
+          { id: 'signal', lane: 'app', kind: 'decision', title: 'Signal?', branches: [{ label: 'Yes', to: 'save' }, { label: 'No signal', to: 'later', side: true }] },
+          { id: 'later', lane: 'app', kind: 'step', title: 'It waits for signal', next: 'save', requirements: ['R2'] },
+          { id: 'save', behind: true, kind: 'step', title: 'A small server keeps it', next: 'end' },
+          { id: 'end', lane: 'you', kind: 'end', title: 'On the list' },
+        ],
+      },
+    }, { previous: null, cards: [] });
+    const prompt = challengePrompt({ name: 'Pantry Pal', repository: 'none', revision: 1, doc, decisions: [], reader: 'skeptic' });
+    expect(prompt).toContain([
+      'How it works, the diagram on the owner\'s page, as text: each step, who does it, and where it leads. It is not a part a finding can be on: a finding about a step goes on the requirement the step serves, or else on the section "what" as a whole.',
+      '> - "Running low": where it starts, You. Then: "You add oat milk".',
+      '> - "You add oat milk" (scan it or type it): a step, You. You scan the carton. Requirements: R1. Then: "Signal?".',
+      '> - "Signal?": a decision, Pantry Pal. Then, one way or another: "Yes" leads to "A small server keeps it"; "No signal" leads to "It waits for signal" (a side way).',
+      '> - "It waits for signal": a step, Pantry Pal. Requirements: R2. Then: "A small server keeps it".',
+      '> - "A small server keeps it": a step, behind the scenes. Then: "On the list".',
+      '> - "On the list": where it ends, You.',
+    ].join('\n'));
+    // No diagram, no such lines.
+    expect(challengePrompt({ name: 'Pantry Pal', repository: 'none', revision: 1, doc: { ...doc, flow: null }, decisions: [], reader: 'skeptic' })).not.toContain('How it works');
   });
 
   it('starts readers of a plan with no repository in an empty folder', async () => {

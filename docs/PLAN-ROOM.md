@@ -1002,6 +1002,15 @@ the owner added to an answer: the owner's notes are theirs. They are
 told never to quote a secret they come across (a key, a password, a
 token), only to say that one is there, and where.
 
+Readers get How it works as text too (`flowText`, src/plans/helpers.ts):
+each step with who does it (its lane, or behind the scenes), what
+happens, the requirements it serves, and where it leads, each way a
+decision branches. A reader that cannot see the diagram would otherwise
+call missing what it shows. The diagram is not a part a finding can be
+on: a finding about a step goes on the requirement the step serves, or
+else on the section "what" as a whole. Notes on the diagram itself are
+for a later phase.
+
 **What a reader gives back.** One call to `gc_submit_findings` with at
 most four findings (`src/plans/challenge.ts`, `checkFindings`), each
 with:
