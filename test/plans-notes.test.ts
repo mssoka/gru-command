@@ -41,14 +41,18 @@ function fixture() {
   return { db, ledger, events, id, write, add, notes, status };
 }
 
-/** A Blueprint document: four sections, two requirements, an assumption
- * and an idea for later. */
+/** A Blueprint document: four sections, two requirements, an assumption,
+ * an idea for later and a build plan of two heists. */
 function document(more: Record<string, unknown> = {}, sections: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     sections: { what: 'A shared list that syncs in **a few minutes**, a few minutes at most.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', ...sections },
     requirements: [{ id: 'R1', text: 'Both phones show the same list.' }, { id: 'R2', text: 'Works offline.' }],
     assumptions: [{ key: 'one-store', says: 'You shop at one store.' }],
     ideas: [{ key: 'recipes', text: 'Recipes later.' }],
+    build: { heists: [
+      { key: 'list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone; it shows on the other.', covers: ['R1'] },
+      { key: 'offline', title: 'Offline ticks', goal: 'Ticks made with no signal catch up.', verify: 'Tick with no signal, reconnect, see it on both.', covers: ['R2'], after: ['list'], because: 'it sends ticks to the shared list' },
+    ] },
     ...more,
   };
 }
@@ -204,7 +208,10 @@ describe('notes: Margo closes them', () => {
     expect([done.status, done.closing]).toEqual(['done', { how: 'version', key: null, revision: 4, reply: 'It syncs in seconds now.', at: done.closing?.at }]);
     // A requirement dropped is a requirement changed.
     expect(refusal(() => f.ledger.resolvePlanNote(f.id, 'N2', { how: 'version', reply: 'Dropped.' })).code).toBe('note_unchanged');
-    f.write({ requirements: [{ id: 'R1', text: 'Both phones show the same list.' }, { id: 'R2', text: 'Works offline.', dropped: true }] }, { what: 'A shared list that syncs in seconds.' });
+    f.write({
+      requirements: [{ id: 'R1', text: 'Both phones show the same list.' }, { id: 'R2', text: 'Works offline.', dropped: true }],
+      build: { heists: [{ key: 'list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone; it shows on the other.', covers: ['R1'] }] },
+    }, { what: 'A shared list that syncs in seconds.' });
     expect(f.ledger.resolvePlanNote(f.id, 'N2', { how: 'version', reply: 'Dropped: it needs the server.' }).status).toBe('done');
     const again = refusal(() => f.ledger.resolvePlanNote(f.id, 'N2', { how: 'reply', reply: 'Again.' }));
     expect([again.code, again.message]).toEqual(['note_closed', 'note N2 is closed already; only the owner can open it again, by reopening it']);

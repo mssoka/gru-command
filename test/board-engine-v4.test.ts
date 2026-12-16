@@ -303,7 +303,7 @@ describe('board engine — v4 snapshot blocks', () => {
     // A parked card still waits for the owner.
     api.parkPlanQuestion(deciding, 'stakes', at(6));
     const agreed = api.createPlan({ name: 'Invoice export' }, () => false, at(7)).id;
-    api.recordPlanBlueprint(agreed, { document: { shape: 'agreed', sections } }, at(8));
+    api.recordPlanBlueprint(agreed, { document: { shape: 'agreed', sections, requirements: [{ id: 'R1', text: 'One list.' }], build: { heists: [{ key: 'list', title: 'One list', goal: 'One list for both.', verify: 'Both phones show it.', covers: ['R1'] }] } } }, at(8));
     const archived = api.createPlan({ name: 'Old idea' }, () => false, at(9)).id;
     api.askPlanQuestions(archived, [card('stakes')], at(10));
     api.archivePlan(archived, at(11));

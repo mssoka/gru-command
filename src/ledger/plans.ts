@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import {
   BLUEPRINT_DOCUMENT_MAX_CHARS,
   BLUEPRINT_QUOTE_MAX_CHARS,
@@ -362,6 +362,22 @@ function optionalText(value: unknown, what: string, max: number, multiline = fal
   return absent(value) ? null : plainText(value, what, max, multiline);
 }
 
+/** Text the planner writes on a card: `plainText`, with soft hyphens taken
+ * out and no other invisible or text-direction character, named when
+ * refused (the Blueprint's rule too, src/plans/blueprint-doc.ts). The
+ * owner's own words keep `plainText`: what they paste is theirs. */
+function plannerText(value: unknown, what: string, max: number, multiline = false): string {
+  if (typeof value !== 'string') return plainText(value, what, max, multiline);
+  const shown = value.replaceAll(SOFT_HYPHEN, '');
+  const invisible = invisibleCharacterIn(shown);
+  if (invisible !== null) refuse(`${what} has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
+  return plainText(shown, what, max, multiline);
+}
+
+function optionalPlannerText(value: unknown, what: string, max: number, multiline = false): string | null {
+  return absent(value) ? null : plannerText(value, what, max, multiline);
+}
+
 export function newPlanId(): string {
   return `plan-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
 }
@@ -405,8 +421,8 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
     seen.add(id);
     return {
       id,
-      label: plainText(raw['label'], `${what} option "${id}" label`, 120),
-      consequence: plainText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+      label: plannerText(raw['label'], `${what} option "${id}" label`, 120),
+      consequence: plannerText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
     };
   });
 }
@@ -427,10 +443,10 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   const kind = raw['kind'];
   if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_CARD_KINDS.join(', ')}`);
   const base = {
-    question: plainText(raw['question'], `${what} question`, 300),
-    context: plainText(raw['context'], `${what} context`, 600, true),
-    tag: optionalText(raw['tag'], `${what} tag`, 40),
-    recommendation: optionalText(raw['recommendation'], `${what} recommendation`, 300),
+    question: plannerText(raw['question'], `${what} question`, 300),
+    context: plannerText(raw['context'], `${what} context`, 600, true),
+    tag: optionalPlannerText(raw['tag'], `${what} tag`, 40),
+    recommendation: optionalPlannerText(raw['recommendation'], `${what} recommendation`, 300),
   };
   if (kind !== 'keep' && !absent(raw['keep'])) refuse(`${what}: only a keep card carries "keep"`);
   if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
@@ -446,7 +462,7 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
     return { key, card: { kind, ...base, options, recommendedOption, keep: null } };
   }
   if (kind === 'keep') {
-    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plainText(raw['keep'], `${what} keep`, 200) } };
+    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200) } };
   }
   return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null } };
 }
@@ -808,7 +824,14 @@ function blueprintFromRow(row: Row): PlanBlueprint {
   const body = text(row['body'], 'plan_blueprints.body');
   return blueprintFormat(row['format']) === BLUEPRINT_FORMAT_MARKDOWN
     ? { ...base, format: 1, body }
-    : { ...base, format: 2, document: JSON.parse(body) as BlueprintDocument };
+    : { ...base, format: 2, document: storedDocument(jsonObject(body, 'plan_blueprints.body')) };
+}
+
+/** A stored document as GC reads it. A revision written before the build
+ * plan existed (#693 phase 3) has no `build`: it had none, so it reads as
+ * null, as the parser stores a document sent without one. */
+function storedDocument(stored: Record<string, unknown>): BlueprintDocument {
+  return ('build' in stored ? stored : { ...stored, build: null }) as unknown as BlueprintDocument;
 }
 
 export function selectBlueprint(db: DatabaseSync, planId: string, revision: number): PlanBlueprint | null {

@@ -701,7 +701,10 @@ whose card types the client uses too.
   only ("Version 1 of 3 · can't be changed", no box), What changed? sets
   the drawing aside and says so, a step Margo assumed leads to **Open it
   in What Margo assumed**, and its rings are the page's ink. See
-  [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
+  [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works). Under it (or first, with
+  no flow) comes the build plan: the order in words, each heist, and on
+  the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
+  "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.
@@ -777,8 +780,9 @@ and on a phone the deck takes the whole screen.
   `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
   and reduced motion stops every deck animation; a reduce block narrowed
   by a width counts only there), and
-  `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
-  release sent before its hold), and the Blueprint page's
+  `mock-plans.test.ts` (the mock planner writes mid-turn, keeps a
+  release sent before its hold, drafts the build plan and agrees only once
+  no card waits), and the Blueprint page's
   `plan-blueprint.test.ts` in `lib/` (the order, the counter, where a
   quote sits, Compare in both formats, block by block between two
   documents, paragraph by paragraph past the word-diff limit),
@@ -789,13 +793,16 @@ and on a phone the deck takes the whole screen.
   selected words sit) and `ui/` (the blue words, the form, the tray, the
   bar), `plan-notes-look.test.ts` (tokens only, 44px on a phone, the bar
   at the bottom of a touch screen, no motion under reduced motion),
-  `plan-blueprint-motion.test.ts` (the
+  `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
+  holds them, on the latest version only, drawn again when a hold
+  changes), `plan-blueprint-motion.test.ts` (the
   deck's reduced-motion rule, and the panel moving in once) and
   `plan-blueprint-look.test.ts` (ink rings, underlined new words, no text
   under 11px, 44px controls on a phone). The `plan-blueprint` e2e project
   keeps an assumption through a reload, sends Change with its `about`,
   shows her next version in What changed?, stars an idea through a reload,
-  and checks the phone width and 44px controls. The
+  shows the build plan and what holds it until the cards are answered,
+  redrawn from and agreed, and checks the phone width and 44px controls. The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from

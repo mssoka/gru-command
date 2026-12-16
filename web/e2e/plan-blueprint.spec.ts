@@ -4,8 +4,10 @@ import { expect, test, type Page } from '@playwright/test';
  * The Blueprint page (#693 phase 2, step 2) against the mock's plan routes
  * and scripted planner (web/mock/plans.ts): what Margo assumed, kept with
  * no turn and kept through a reload; Change sending a message about the
- * assumption; a star that stays; her next version in "What changed?"; and
- * on a phone, nothing scrolled sideways and every control 44px tall.
+ * assumption; a star that stays; her next version in "What changed?"; the
+ * build plan (#693 phase 3) and what holds it back, until she redraws from
+ * the owner's answers and they agree; and on a phone, nothing scrolled
+ * sideways and every control 44px tall.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -95,7 +97,7 @@ test('Change sends a message about the assumption and the version shown, and her
   const compare = page.locator('.plan-bp__compare');
   await expect(compare.locator('.plan-bp__against')).toHaveText('Changes from version 1 to version 2');
   await expect(compare.locator('#plan-bp-against')).toHaveValue('1');
-  await expect(compare.locator('.plan-bp__csum')).toHaveText('2 sections changed.');
+  await expect(compare.locator('.plan-bp__csum')).toHaveText('2 sections changed, 1 new.');
   await expect(compare.locator('.plan-bp__cpart[data-section="What this is"] ins')).toHaveText('Notes from you: Three of us: my sister lives with us.');
   await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] del')).toHaveText('One household of two people; no sharing beyond it');
   await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] ins')).toHaveText('Three of us: my sister lives with us');
@@ -132,6 +134,53 @@ test('a star starts no turn and stays through a reload, and so does taking it of
   await expect(chip).toHaveAttribute('aria-pressed', 'false');
 });
 
+test('the build plan says what runs first and why the others wait, which questions hold which heists, and goes quiet once she redraws from the answers', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithBlueprint(page);
+  const build = page.locator('#plan-sections [data-block="build"]');
+  await expect(build).toHaveCount(0);
+  await page.locator('#plan-input').fill('Go on: slice it into pieces.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  await expect(build.locator('.plan-bp__title')).toHaveText('Build plan');
+  await expect(build.locator('.plan-build__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
+  await expect(build.locator('.plan-build__line')).toHaveText([
+    'First: Shared list and Barcode scanning, at the same time.',
+    'Then, at the same time:Quick add, once both are merged, because it puts what you scan on the shared list.Live updates, once Shared list is merged, because it sends each change to the list both phones share.',
+    'Last: Offline ticks, once Live updates is merged, because a tick made with no signal catches up through the same updates.',
+  ]);
+  const holds = build.getByRole('group', { name: 'Waiting on you before it can be built' });
+  await expect(holds.locator('.plan-build__hold')).toHaveText([
+    '“Where does the list live?” waits for your answer. Margo isn\'t sure yet how “It goes on the shared list” works, so it holds Shared list.',
+    '“How do you two sign in?” waits for your answer. Margo isn\'t sure yet how “You add oat milk” works, so it holds Barcode scanning and Quick add.',
+  ]);
+  await expect(build.locator('.plan-build__heist:has(.plan-build__waits)')).toHaveCount(3);
+
+  // Her picks locked in: answered after version 2, so they still hold the
+  // same heists, as answers she has yet to draw from.
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
+  await expect(layer).toBeHidden();
+  await expect(holds.locator('.plan-build__hold')).toHaveText([
+    'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
+    'Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it.',
+  ]);
+
+  // She redraws from the answers, and the owner agrees: nothing holds it.
+  await page.locator('#plan-input').fill('Yes, I agree with all of it.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(build.locator('.plan-build__heist')).toHaveCount(5);
+  await expect(holds).toHaveCount(0);
+  await expect(build.locator('.plan-build__state')).toHaveCount(0);
+  await expect(build.locator('.plan-build__waits')).toHaveCount(0);
+  await expect(page.locator('#plan-stage [data-step="shape"]')).toHaveText('Shapeagreed');
+});
+
 test('on a phone the Blueprint page, an open panel and What changed? scroll nothing sideways, and every control is 44px tall', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await planWithBlueprint(page);
@@ -152,8 +201,12 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   for (const selector of ['#plan-bp-revision', '.plan-bp__comparebtn']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
+  // Version 2 has her build plan: its order and heists fit the phone too.
+  await expect(page.locator('#plan-sections .plan-build__heist')).toHaveCount(5);
+  await page.locator('#plan-sections [data-block="build"]').scrollIntoViewIfNeeded();
+  expect(await overflow()).toBe(false);
   await page.locator('.plan-bp__comparebtn').click();
-  await expect(page.locator('.plan-bp__csum')).toHaveText('2 sections changed.');
+  await expect(page.locator('.plan-bp__csum')).toHaveText('2 sections changed, 1 new.');
   expect(await overflow()).toBe(false);
   for (const selector of ['#plan-bp-against', '.plan-bp__cdone']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);

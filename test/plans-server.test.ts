@@ -438,7 +438,7 @@ describe('plan routes', () => {
     expect([resting.status, resting.body['error'], resting.body['detail']]).toEqual([409, 'card_in_blueprint',
       'the Blueprint\'s step "add" rests on the card "c": write the Blueprint without it first, then withdraw the card']);
     await call('POST', `/api/plans/${other}/questions/c/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
-    expect((await call('POST', `/api/plans/${other}/blueprint`, { document: doc('one', { flow: flow(null), shape: 'agreed' }) })).status).toBe(200);
+    expect((await call('POST', `/api/plans/${other}/blueprint`, { document: doc('one', { flow: flow(null), shape: 'agreed', requirements: [{ id: 'R1', text: 'One list.' }], build: { heists: [{ key: 'list', title: 'One list', goal: 'One list for both.', verify: 'Both phones show it.', covers: ['R1'] }] } }) })).status).toBe(200);
     const agreed = await call('POST', `/api/plans/${other}/questions`, { questions: [openCard('late')] });
     expect([agreed.status, agreed.body['error'], String(agreed.body['detail'])]).toEqual([409, 'blueprint_agreed',
       'the Blueprint is agreed, and an agreed Blueprint has no card waiting: write the Blueprint back to drafting first ("shape": "drafting"), then ask']);
