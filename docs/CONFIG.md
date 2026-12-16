@@ -1287,8 +1287,9 @@ under it; `*.sql` matches at any depth; a leading `/` (or a `/` inside, as
 in `docs/legal`) ties the path to the top of the repository; a trailing `/`
 names only a folder; `*` stays within one folder and `**` spans any number.
 A path that can match nothing is refused when the config loads, by name:
-an empty one, one starting with `!` (GC has no exceptions), and one using
-`[ ]`, `{ }` or `\`, which GC does not read here.
+an empty one, one starting with `!` (GC has no exceptions) or with `#`
+(which `.gitignore` reads as a comment), and one using `[ ]`, `{ }` or `\`,
+which GC does not read here.
 
 `[merge] auto = "reviewed"` is refused when the config loads: GC merges code
 by itself only where you named the repository. A repository written

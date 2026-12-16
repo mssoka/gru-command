@@ -362,7 +362,7 @@ describe('the "reviewed" setting', () => {
     expect(() => load('managed_repos = ["app"]\n[merge.repos]\nother = "reviewed"\n')).toThrow(/not in managed_repos/u);
     expect(() => load('managed_repos = ["app"]\n[merge.wait]\nother = ["x/**"]\n')).toThrow(/not in managed_repos/u);
     expect(() => load('managed_repos = ["app"]\n[merge.wait]\napp = "x/**"\n')).toThrow(/must be a list/u);
-    for (const pattern of ['', '   ', '!payments', '/', 'a//b', '../x', '[ab].ts', '*.{ts,js}']) {
+    for (const pattern of ['', '   ', '!payments', '#', '# payments', '/', 'a//b', '../x', '[ab].ts', '*.{ts,js}']) {
       expect(() => load(`managed_repos = ["app"]\n[merge.wait]\napp = [${JSON.stringify(pattern)}]\n`)).toThrow(`the path ${JSON.stringify(pattern)}`);
     }
     expect(() => load('managed_repos = ["app"]\n[merge.repos]\napp = "yes"\n')).toThrow(/"low-risk", "off", "reviewed"/u);

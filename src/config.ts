@@ -418,13 +418,14 @@ function foldedWaitText(text: string): string {
  * Why a `[merge.wait]` pattern can match nothing, or null when it can. GC
  * refuses such a pattern at load rather than read it as narrower than the
  * owner meant: empty or blank, an exception (`!`, which GC does not have),
- * no path at all (`/`), an empty, `.` or `..` folder, and the characters
+ * a comment (`#`, which `.gitignore` skips), no path at all (`/`), an empty, `.` or `..` folder, and the characters
  * `.gitignore` gives a meaning GC does not read (`[`, `]`, `{`, `}`, `\`).
  */
 export function mergeWaitPatternProblem(pattern: string): string | null {
   const text = pattern.trim();
   if (text === '') return 'is empty';
   if (text.startsWith('!')) return 'starts with "!": GC has no exceptions to a path that waits';
+  if (text.startsWith('#')) return 'starts with "#", which .gitignore reads as a comment: write the path without it';
   if (/[[\]{}\\]/u.test(text)) return 'uses [ ], { } or \\, which GC does not read here: write each path or a * pattern';
   const body = text.replace(/^\/+/u, '').replace(/\/+$/u, '');
   if (body === '') return 'names no path';
