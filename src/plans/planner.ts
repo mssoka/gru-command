@@ -231,10 +231,10 @@ export function changedSinceRead(view: PlanView, dealt: PlannerRead | null): { r
   };
 }
 
-/** Who said it, and about what, for an owner message sent from a step or an
- * assumption of the Blueprint. */
+/** Who said it, and about what, for an owner message sent from a step, an
+ * assumption or a heist of the Blueprint. */
 function aboutLine(about: PlanMessageAbout): string {
-  const what = about.kind === 'step' ? `the step "${about.key}"` : `your assumption "${about.key}"`;
+  const what = about.kind === 'step' ? `the step "${about.key}"` : about.kind === 'heist' ? `the heist "${about.key}" of the build plan` : `your assumption "${about.key}"`;
   return about.intent === 'change'
     ? `The owner wants ${what} changed, as revision ${about.revision} of the Blueprint has it, and says:`
     : `The owner asks about ${what}, as revision ${about.revision} of the Blueprint has it:`;

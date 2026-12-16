@@ -1180,7 +1180,7 @@ describe('plans: the Blueprint document', () => {
     ]);
   });
 
-  it('takes an owner message about a step or an assumption of the revision it names', () => {
+  it('takes an owner message about a step, an assumption or a heist of the revision it names', () => {
     const { db, ledger, events, start } = fixture();
     const id = start();
     ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { assumptions: [{ key: 'speed', says: 'A minute.' }] }) });
@@ -1190,16 +1190,23 @@ describe('plans: the Blueprint document', () => {
     expect(message).toMatchObject({ author: 'owner', questionKey: null, about, body: 'Scan it instead.' });
     expect(ledger.listPlanMessages(id).at(-1)?.about).toEqual(about);
     expect(ledger.addPlanOwnerMessage(id, { text: 'Why?', about: { kind: 'assumption', key: 'speed', intent: 'ask', revision: 1 } }).about).toMatchObject({ kind: 'assumption' });
+    // A heist of the build plan the owner was shown (the waves view's Ask
+    // Margo): one the revision has, and no other.
+    const built = start('Built');
+    ledger.recordPlanBlueprint(built, { document: withFlow(steps(), { requirements: [{ id: 'R1', text: 'One list.' }], build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'One list.', verify: 'Both see it.', covers: ['R1'] }] } }) });
+    expect(ledger.addPlanOwnerMessage(built, { text: 'Why first?', about: { kind: 'heist', key: 'shared-list', intent: 'ask', revision: 1 } }).about).toEqual({ kind: 'heist', key: 'shared-list', intent: 'ask', revision: 1 });
+    expect(refusal(() => ledger.addPlanOwnerMessage(built, { text: 'Hi.', about: { kind: 'heist', key: 'add', intent: 'ask', revision: 1 } })).message).toBe('revision 1 of the Blueprint has no heist "add"');
     expect(events.filter((event) => event.kind === 'plan.message').at(0)?.payload).toEqual({ planId: id, messageId: message.id, author: 'owner', questionKey: null, about });
     ledger.askPlanQuestions(id, [openCard('q')]);
     const bad: [unknown, string][] = [
       [{ ...about, revision: 2 }, 'revision 2 of the Blueprint has no step "add"'],
       [{ ...about, revision: 3 }, 'message about.revision 3 is not a Blueprint document of this plan'],
       [{ ...about, kind: 'assumption' }, 'revision 1 of the Blueprint has no assumption "add"'],
-      [{ ...about, kind: 'card' }, 'message about.kind must be one of step, assumption'],
+      [{ ...about, kind: 'card' }, 'message about.kind must be one of step, assumption, heist'],
+      [{ ...about, kind: 'heist' }, 'revision 1 of the Blueprint has no heist "add"'],
       [{ ...about, intent: 'drop' }, 'message about.intent must be one of change, ask'],
       [{ ...about, revision: 0 }, 'message about.revision must be the Blueprint revision that was shown'],
-      [{ ...about, key: 'Add' }, 'message about.key must be the id of a step or the key of an assumption'],
+      [{ ...about, key: 'Add' }, 'message about.key must be the id of a step or the key of an assumption or a heist'],
       [{ ...about, extra: 1 }, 'message about has an unknown field "extra" (allowed: kind, key, intent, revision)'],
     ];
     for (const [value, detail] of bad) {

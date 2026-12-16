@@ -360,6 +360,31 @@ describe('FOR YOU plan rows', () => {
     expect(rows()[0]?.dataset.stage).toBe('shape');
   });
 
+  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, until a heist is handed over', () => {
+    const view = new BoardView(() => {});
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
+    view.render(snapshot([pantry]));
+    const owner = document.getElementById('board-owner')!;
+    const row = owner.querySelector<HTMLElement>('.board-owner__row--plan')!;
+    expect([row.dataset.reason, row.classList.contains('board-owner__row--plan-build')]).toEqual(['build', true]);
+    expect(row.querySelector('.board-owner__plan-headline')?.textContent).toBe('The build plan for Pantry Pal is ready');
+    expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('ready 4m');
+    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
+    const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open')!;
+    expect([open.textContent, open.getAttribute('href'), open.title, open.dataset.actionId]).toEqual([
+      'Open the build plan', '/plan/plan-pantry', 'Opens Pantry Pal in the Plan room at its build plan', 'owner-plan-build:plan-pantry',
+    ]);
+    expect([owner.querySelector('.board-band__count-num')?.textContent, owner.dataset.attention]).toEqual(['1', 'ready']);
+    expect(document.querySelectorAll('#notification-list .board-owner__row--plan-build')).toHaveLength(1);
+    // A card waiting asks first; the build plan's row comes back after.
+    view.render(snapshot([{ ...pantry, openQuestions: 1, oldestWaitingAt: minutesAgo(1) }]));
+    expect([...owner.querySelectorAll<HTMLElement>('.board-owner__row--plan')].map((node) => node.dataset.reason)).toEqual(['questions']);
+    // Handed over: nothing left to approve on FOR YOU.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+  });
+
   it('raises a row for each plan with cards waiting, the newest wait first', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([

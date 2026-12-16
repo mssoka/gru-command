@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { handlePlanRequest, listPlanSummaries, planControl, resetPlans } from './plans.js';
+import { MockBuildStateError, handlePlanRequest, listPlanSummaries, planControl, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -283,7 +283,7 @@ function sampleSnapshot(): unknown {
 function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
-    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build }) => ({
       id,
       name,
       blueprintRevision,
@@ -291,6 +291,7 @@ function boardPlans(): readonly PlanBoardView[] {
       openQuestions,
       oldestWaitingAt,
       updatedAt,
+      build: build ?? null,
     }));
 }
 
@@ -838,7 +839,15 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       res.end('{"error":"unauthorized"}\n');
       return;
     }
-    const known = planControl(url.pathname);
+    let known: boolean;
+    try {
+      known = planControl(url.pathname, url.searchParams);
+    } catch (error) {
+      if (!(error instanceof MockBuildStateError)) throw error;
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify({ error: error.message })}\n`);
+      return;
+    }
     res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
     res.end(known ? '{"ok":true}\n' : '{"error":"unknown plan control"}\n');
     return;

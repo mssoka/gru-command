@@ -155,6 +155,13 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // The build plan's waves (#693 phase 3): Approve, ticks, refusals and
+      // what each heist is now, against the mock's build routes.
+      name: 'plan-waves',
+      testMatch: 'plan-waves.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       name: 'intake',
       testMatch: 'intake.spec.ts',
       use: { baseURL: `http://localhost:${REAL_PORT}` },

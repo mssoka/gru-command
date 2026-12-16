@@ -1,0 +1,373 @@
+/* The waves view (#693 phase 3, web/src/ui/plan-waves.ts): the build plan
+   in How it works' look — cards with an ink outline and a hard shadow,
+   lines in the gaps between columns, Approve at the top. Nothing on a card
+   changes its size when a status changes: the colour stripe is drawn over
+   the padding, and the status row keeps its height. */
+
+.plan-doc__build { scroll-margin-top: calc(var(--chrome-h, 72px) + 12px); margin-bottom: 18px; }
+.plan-doc__build.is-waiting { visibility: hidden; }
+
+.plan-waves { display: grid; gap: 14px; min-width: 0; }
+.plan-waves__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.plan-waves__title { margin: 0; font-size: 17px; font-weight: 800; }
+.plan-waves__title:focus { outline: none; }
+.plan-waves__title:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 6px; }
+.plan-waves__state { font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.plan-waves__sum { background: var(--done); color: var(--on-state); }
+.plan-waves__spacer { flex: 1 1 0; }
+.plan-waves__large { font-size: 13px; padding: 7px 14px; }
+
+/* ── The large view: the waves over the whole page ── */
+
+.plan-waves-layer {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 12px;
+  border: 0;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.plan-waves-layer::backdrop { background: var(--paper); }
+.plan-waves-layer__box {
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 18px 20px;
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+body.plan-waves-open { overflow: hidden; }
+.plan-waves.is-large .plan-waves__title { font-size: 20px; }
+.plan-waves.is-large .plan-waves__grid { grid-template-columns: repeat(var(--waves, 1), minmax(200px, 250px)); column-gap: 56px; }
+/* A panel opened in the large view stands beside the waves, which keep
+   their place. */
+.plan-waves.is-large.is-open {
+  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-areas: 'head head' 'approve approve' 'frame panel' 'note panel' '. panel';
+  grid-template-rows: auto auto auto auto 1fr;
+  column-gap: 18px;
+  align-items: start;
+}
+.plan-waves.is-large.is-open > .plan-waves__head { grid-area: head; }
+.plan-waves.is-large.is-open > .plan-waves__approve,
+.plan-waves.is-large.is-open > .plan-waves__approved { grid-area: approve; }
+.plan-waves.is-large.is-open > .plan-waves__frame { grid-area: frame; }
+.plan-waves.is-large.is-open > .plan-waves__note { grid-area: note; }
+.plan-waves.is-large.is-open > .plan-waves__panel { grid-area: panel; position: sticky; top: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
+
+/* ── Approve ── */
+
+.plan-waves__approve {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.plan-waves__approve > * { min-width: 0; }
+/* Ready: the owner's butter yellow with dark ink, in both themes. A yellow
+   mixed into the dark card reads as muddy brown (owner ruling), so the box
+   brings its own ink, muted ink, line and card for what it holds (a hold,
+   a button). */
+.plan-waves__approve.is-ready {
+  --ink: #22304a;
+  --muted: #4e5a70;
+  --line: #22304a;
+  --card: #fffaf0;
+  background: var(--gru-soft);
+  color: var(--ink);
+  border-color: var(--line);
+}
+.plan-waves__lead { margin: 0; font-size: 15.5px; font-weight: 800; }
+.plan-waves__sentence { margin: 0; font-size: 14.5px; font-weight: 700; }
+.plan-waves__sentence:empty { display: none; }
+.plan-waves__left { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
+.plan-waves__left:empty { display: none; }
+/* The Blueprint's copy in the repository: a tick of its own, its place
+   under it in the code face, why it can't go in when GC says so. */
+.plan-waves__copy { display: grid; gap: 2px; justify-items: start; }
+.plan-waves__copy-tick { font-size: 13.5px; }
+.plan-waves__copy-box:disabled, .plan-waves__copy-box:disabled + span { cursor: not-allowed; }
+.plan-waves__copy-box:disabled + span { color: var(--muted); }
+.plan-waves__path { margin: 0 0 0 25px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-waves__path code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink); }
+/* What GC says is too large, said where it applies. */
+.plan-waves__limit { margin: 0; padding-left: 10px; border-left: 4px solid var(--band-needs-you); font-size: 13px; font-weight: 700; }
+.plan-waves__copy > .plan-waves__limit { margin-left: 25px; }
+.plan-waves__go-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.plan-waves__go { font-size: 15px; padding: 9px 22px; background: var(--work); color: var(--on-state); }
+.plan-waves__go[aria-disabled='true'] { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
+/* Two lines kept whatever it says, so the waves under it stay put. */
+.plan-waves__why-wait { margin: 0; flex: 1 1 220px; min-height: calc(2 * 1.4em); font-size: 13px; font-weight: 700; color: var(--muted); line-height: 1.4; }
+.plan-waves__holds { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.plan-waves__hold {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+.plan-waves__hold-words { margin: 0; font-size: 13px; }
+.plan-waves__refusal {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--alert);
+  color: var(--on-state);
+}
+.plan-waves__refusal-words,
+.plan-waves__refusal-next { margin: 0; font-size: 13.5px; font-weight: 700; }
+.plan-waves__refusal-next { font-weight: 600; }
+.plan-waves__approved {
+  margin: 0;
+  padding: 10px 14px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--done);
+  color: var(--on-state);
+  font-size: 14px;
+  font-weight: 700;
+}
+.plan-waves__approved:focus { outline: none; }
+.plan-waves__approved:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+/* ── The waves ── */
+
+.plan-waves__frame { overflow-x: auto; overflow-y: hidden; padding: 4px 8px 12px 4px; margin: -4px -8px -12px -4px; }
+.plan-waves__frame:focus { outline: none; }
+.plan-waves__frame:focus-visible { outline: 3px solid var(--ink); outline-offset: -1px; border-radius: var(--radius-md); }
+.plan-waves__grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--waves, 1), minmax(150px, 1fr));
+  column-gap: 40px;
+  align-items: start;
+  min-width: min-content;
+  padding-bottom: var(--under, 0px);
+}
+.plan-waves__lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.plan-waves__line { fill: none; stroke: var(--muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.plan-waves__arrow { fill: var(--muted); }
+.plan-waves__col { display: grid; gap: 10px; min-width: 0; }
+.plan-waves__col-head { display: grid; gap: 1px; }
+.plan-waves__col-lead { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 800; color: var(--faint); }
+.plan-waves__col-together { font-size: 12px; font-weight: 700; color: var(--muted); }
+.plan-waves__cards { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+
+.plan-waves__card {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 10px 10px 8px 16px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+.plan-waves__card > * { min-width: 0; }
+/* The status colour: a stripe over the left padding, never a wider border. */
+.plan-waves__card::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 10px;
+  bottom: 10px;
+  width: 5px;
+  border-radius: 3px;
+  background: transparent;
+}
+.plan-waves__card[data-tone='work']::before { background: var(--work); }
+.plan-waves__card[data-tone='perkins']::before { background: var(--perkins); }
+/* Ready for the owner to merge is green, good news one step from them, as
+   on the board (owner ruling); a filled chip that leads to the pull
+   request tells it from merged, which is plain words. Coral is a heist that
+   stopped or is held. */
+.plan-waves__card[data-tone='stopped']::before { background: var(--band-needs-you); }
+.plan-waves__card[data-tone='you']::before,
+.plan-waves__card[data-tone='done']::before { background: var(--done); }
+.plan-waves__card.is-open { box-shadow: 0 0 0 3px var(--work), var(--shadow-card); }
+.plan-waves__card:has(.plan-waves__open:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+/* The title is the card's button; it takes taps on the whole card. */
+.plan-waves__open {
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.plan-waves__open::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.plan-waves__open:focus { outline: none; }
+.plan-waves__builds { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; line-height: 1.35; }
+.plan-waves__build { overflow-wrap: anywhere; }
+.plan-waves__rid {
+  display: inline-block;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 0 4px;
+  border: 1.5px solid var(--line);
+  border-radius: 5px;
+  vertical-align: 1px;
+}
+.plan-waves__after { margin: 0; font-size: 12px; line-height: 1.35; color: var(--muted); }
+/* A card approved before: how it stands against this version. */
+.plan-waves__handover { margin: 0; font-size: 12px; line-height: 1.35; font-weight: 800; color: var(--ink); }
+
+
+/* The status row is three lines tall, whatever it says: a status that
+   changes never moves a card, and "waiting for" two heists fits a narrow
+   column whole. Longer words are cut at three lines here and said whole in
+   the card's panel. */
+.plan-waves__row {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: calc(3 * 1.3em + 12px);
+  box-sizing: border-box;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 2px dashed var(--line);
+  font-size: 12px;
+  line-height: 1.3;
+  overflow: hidden;
+}
+.plan-waves__row > * { min-width: 0; max-width: 100%; }
+.plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
+/* The ticks are drawn from the house tokens, never the browser's own grey
+   box: an ink outline on the card, filled with ink and a tick in the card's
+   colour when ticked. Both flip with the theme, and the ready box's own ink
+   and card carry them onto butter. */
+.plan-waves__tick-box, .plan-waves__copy-box {
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 2.5px solid var(--ink);
+  border-radius: 5px;
+  background: var(--card);
+  cursor: pointer;
+}
+.plan-waves__tick-box::before, .plan-waves__copy-box::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background: var(--card);
+  visibility: hidden;
+}
+.plan-waves__tick-box:checked, .plan-waves__copy-box:checked { background: var(--ink); }
+.plan-waves__tick-box:checked::before, .plan-waves__copy-box:checked::before { visibility: visible; }
+.plan-waves__tick-box:disabled:not(:checked), .plan-waves__copy-box:disabled:not(:checked) { border-color: var(--muted); background: var(--soft); }
+.plan-waves__tick-box:focus-visible, .plan-waves__copy-box:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* What the heist is now: plain words, the card's stripe giving the colour;
+   what needs the owner on coral, so it is never missed. */
+.plan-waves__chip {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.plan-waves__chip--quiet { color: var(--muted); }
+.plan-waves__chip--you { padding: 1px 7px; border-radius: 8px; background: var(--done); color: var(--on-state); }
+.plan-waves__chip--stopped { padding: 1px 7px; border-radius: 8px; background: var(--alert); color: var(--on-state); }
+p.plan-waves__chip { margin: 0; justify-self: start; }
+p.plan-waves__chip--work { padding: 1px 8px; border-radius: 8px; background: var(--work); color: var(--on-state); }
+p.plan-waves__chip--perkins { padding: 1px 8px; border-radius: 8px; background: var(--perkins); color: var(--on-state); }
+p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var(--done); color: var(--on-state); }
+.plan-waves__pr { text-decoration: none; cursor: pointer; }
+.plan-waves__pr > :first-child { text-decoration: underline; text-underline-offset: 2px; }
+.plan-waves__pr:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-waves__note { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* Heists handed over before that this version no longer has. */
+.plan-waves__dropped { display: grid; gap: 6px; padding: 10px 14px; border: var(--outline-thin); border-style: dashed; border-radius: var(--radius-md); }
+.plan-waves__dropped-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.plan-waves__dropped-list b { color: var(--ink); }
+
+/* ── The panel ── */
+
+.plan-waves__panel { scroll-margin: calc(var(--chrome-h, 72px) + 12px) 0 12px; }
+.plan-waves__p-part { display: grid; gap: 4px; }
+.plan-waves__p-label { margin: 0; font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 800; color: var(--faint); }
+.plan-waves__p-md { font-size: 14px; }
+.plan-waves__p-md > :first-child { margin-top: 0; }
+.plan-waves__p-md > :last-child { margin-bottom: 0; }
+.plan-waves__p-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13.5px; }
+.plan-waves__p-links { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-waves__p-step { font-size: 13.5px; font-weight: 700; }
+.plan-waves__p-state { justify-self: start; margin: 0; }
+
+/* On a phone the columns stand one under the other, read top to bottom:
+   the "After … is merged" words carry what the lines say. */
+@media (max-width: 640px) {
+  .plan-waves__large { display: none; }
+  .plan-waves__frame { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves__grid { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves__lines { display: none; }
+  /* Every control a thumb can hit: 44px at least (the row's three lines
+     are more). */
+  .plan-waves__tick, .plan-waves__copy-tick { min-height: 44px; }
+  .plan-waves__pr { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
+  .plan-waves__p-links button { min-height: 44px; }
+  .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
+  /* Below the button here: with nothing to say it takes no room, and the
+     button stays where it is when it has. */
+  .plan-waves__why-wait { min-height: 0; }
+  .plan-waves__why-wait:empty { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-waves *,
+  .plan-waves *::before,
+  .plan-waves *::after { animation: none !important; transition: none !important; }
+}
+
+@media (forced-colors: active) {
+  .plan-waves__line { stroke: CanvasText; }
+  .plan-waves__arrow { fill: CanvasText; }
+  .plan-waves__card:not([data-tone='quiet'])::before { background: CanvasText; }
+  .plan-waves__card:has(.plan-waves__open:focus-visible),
+  .plan-waves__card.is-open { outline: 3px solid Highlight; outline-offset: 3px; }
+  .plan-waves__go[aria-disabled='true'] { color: GrayText; border-color: GrayText; }
+  /* The ticks in the system's colours: kept as drawn, not flattened. */
+  .plan-waves__tick-box, .plan-waves__copy-box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+  .plan-waves__tick-box::before, .plan-waves__copy-box::before { background: HighlightText; }
+  .plan-waves__tick-box:checked, .plan-waves__copy-box:checked { border-color: Highlight; background: Highlight; }
+  .plan-waves__tick-box:disabled:not(:checked), .plan-waves__copy-box:disabled:not(:checked) { border-color: GrayText; background: Canvas; }
+  .plan-waves__tick-box:focus-visible, .plan-waves__copy-box:focus-visible { outline-color: Highlight; }
+}
