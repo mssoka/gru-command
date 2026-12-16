@@ -5455,7 +5455,7 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const entries = [
       pipeEntry('p1', { priority: 0, enqueueSeq: 1, state: 'ready', reason: null }),
       pipeEntry('p2', { priority: 0, enqueueSeq: 2, reason: 'owner hold: deciding' }),
-      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'prerequisite p-dead cancelled' }),
+      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'waiting for intake-b09a0551980e to be merged (now working)', words: 'waiting for Live updates to be merged (being built now)' }),
       pipeEntry('p4', { priority: 2, enqueueSeq: 4, reason: 'dependency cycle: p4 → p5 → p4' }),
       pipeEntry('p5', { priority: 3, enqueueSeq: 5, reason: 'exclusive scope "repo:demo" held by p1' }),
       pipeEntry('p6', { priority: 4, enqueueSeq: 6, reason: 'waiting for p-ghost — not enqueued' }),
@@ -5478,6 +5478,10 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const held = section.querySelectorAll<HTMLElement>('.board-pipeline')[1]!;
     expect(held.querySelector('.board-pipeline__state')?.textContent).toBe('waiting');
     expect(held.querySelector('.board-pipeline__reason')?.textContent).toBe('owner hold: deciding');
+    // The owner reads the heist it waits on by its title, never the id
+    // Gru's reason carries.
+    const behind = section.querySelectorAll<HTMLElement>('.board-pipeline')[2]!;
+    expect(behind.querySelector('.board-pipeline__reason')?.textContent).toBe('waiting for Live updates to be merged (being built now)');
     expect(held.querySelector('.board-pipeline__priority')?.textContent).toBe('P0');
     expect(held.querySelector('.board-pipeline__seq')?.textContent).toBe('#2');
 

@@ -160,6 +160,7 @@ import {
 } from './directives.js';
 import {
   evaluatePipelineEntry,
+  pipelineWaitWords,
   isPipelineState,
   isSafePipelineRecordId,
   parseExclusiveScopes,
@@ -14093,6 +14094,7 @@ export class LedgerApi {
       .filter((entry) => entry.state !== 'admitted' && entry.state !== 'cancelled')
       .map((entry) => {
         const evaluation = evaluatePipelineEntry(entry, ctx);
+        const waits = evaluation.state === 'waiting' ? pipelineWaitWords(entry, ctx) : null;
         return {
           id: entry.id,
           repo: entry.repo,
@@ -14101,6 +14103,7 @@ export class LedgerApi {
           enqueueSeq: entry.enqueueSeq,
           state: evaluation.state,
           reason: evaluation.reason,
+          words: waits ?? evaluation.reason,
           correction: entry.correction === null ? null : summarizePipelineCorrection(entry.correction),
           queuedAt: entry.queuedAt,
         };

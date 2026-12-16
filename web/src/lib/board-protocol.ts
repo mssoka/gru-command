@@ -684,7 +684,12 @@ export interface PipelineEntryView {
   readonly priority: number;
   readonly enqueueSeq: number;
   readonly state: 'waiting' | 'ready' | 'admitting' | 'failed';
+  /** Why it waits, with ids (what Gru reads). */
   readonly reason: string | null;
+  /** The same in the owner's words, the heist it waits on by its title:
+   * what the board shows. Absent on older servers (the board shows
+   * `reason`). */
+  readonly words?: string | null;
   readonly queuedAt: string;
 }
 
@@ -1424,6 +1429,7 @@ function isPipelineEntryView(value: unknown): value is PipelineEntryView {
     typeof value.enqueueSeq === 'number' && Number.isSafeInteger(value.enqueueSeq) && value.enqueueSeq >= 1 &&
     (value.state === 'waiting' || value.state === 'ready' || value.state === 'admitting' || value.state === 'failed') &&
     (value.reason === null || typeof value.reason === 'string') &&
+    (value.words === undefined || value.words === null || typeof value.words === 'string') &&
     typeof value.queuedAt === 'string'
   );
 }

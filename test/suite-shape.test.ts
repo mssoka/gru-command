@@ -295,7 +295,7 @@ const PINS: Record<string, number> = {
   'disk-budget.test.ts': 57,
   'ledger-api.test.ts': 106,
   'ledger-api-records-command.test.ts': 1,
-  'ledger-pipeline.test.ts': 34,
+  'ledger-pipeline.test.ts': 35,
   'ledger-db.test.ts': 16,
   'ledger-job-parent.test.ts': 5,
   'ledger-shared-reads.test.ts': 8,

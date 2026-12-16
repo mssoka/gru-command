@@ -2889,8 +2889,11 @@ export class BoardView {
       el('span', 'board-pipeline__seq', `#${entry.enqueueSeq}`),
       this.ageNode('board-pipeline__age', entry.queuedAt, 'queued ', ''),
     );
-    if (entry.reason !== null && entry.reason !== '') {
-      meta.append(el('span', 'board-pipeline__reason', entry.reason));
+    // The owner's words: the heist it waits on by its title (an older
+    // server sends only the reason with ids).
+    const why = entry.words ?? entry.reason;
+    if (why !== null && why !== '') {
+      meta.append(el('span', 'board-pipeline__reason', why));
     }
     row.append(head, meta);
     return row;

@@ -289,6 +289,16 @@ A `ready` entry's reason is `waiting behind N older resident admission(s) in the
 shared queue` or `waiting for a resident worker slot (<busy>/<capacity> busy)`.
 A `failed` entry's reason is its failure, for example `admission failed: …`.
 
+Each entry also carries `words`: the same wait in the owner's words, which the
+board shows. The entry it waits on is named by its title, its id only where
+no title is known: `waiting for Live updates to be merged (being built now)`,
+`waiting for Shared list to be merged (in review now)`, `waiting for First to
+start (queued)`, `waiting for <id>, which is not queued`, `waiting for Dead
+end, which was cancelled` (or `which failed`), `it waits on itself: A → B →
+A`, `waiting for Live updates to finish: both need "<scope>"`. Where the
+reason names no entry, `words` is the reason itself. Gru reads `reason`, whose
+ids it acts on.
+
 ## Prerequisites and milestones
 
 A prerequisite names another **pipeline entry** and the milestone it must have
