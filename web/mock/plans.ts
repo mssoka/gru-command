@@ -30,7 +30,8 @@
  * makes the next turn fail the way a real one does (a notice, the message
  * left owed) before she writes anything. POST /__plan-challenge-hold keeps
  * Challenge's readers reading until POST /__plan-challenge-release; POST
- * /__plan-challenge-limit has the next Challenge's readers stop at a usage limit.
+ * /__plan-challenge-limit has the next Challenge's readers stop at a usage limit,
+ * and POST /__plan-challenge-nothing has them find nothing.
  * /__reset clears it all through `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets
  * the wait between her words, GRU_MOCK_CHALLENGE_MS how long readers read.
  * ───────────────────────────────────────────────────────────────────────────
@@ -102,8 +103,9 @@ let hold: { readonly promise: Promise<void>; readonly release: () => void } | nu
 let failNext = false;
 /** While set, Challenge's readers keep reading until it is released. */
 let challengeHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
-/** The next Challenge's readers stop at a usage limit. */
-let limitNext = false;
+/** How the next Challenge's readers end: with their findings, at a usage
+ * limit, or with nothing found. */
+let nextEnd: 'found' | 'limit' | 'nothing' = 'found';
 /** In-process tests only: the next turn waits here, at its read or at its
  * write, until released. */
 let pause: { readonly at: 'read' | 'write'; readonly reached: () => void; readonly promise: Promise<void> } | null = null;
@@ -535,7 +537,7 @@ function foundIn(entry: MockPlan, reader: ChallengeReader): readonly FindingDraf
 }
 
 /** The readers of a run read, then end: with their findings, or at a usage limit. */
-async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], limit: boolean): Promise<void> {
+async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], end: typeof nextEnd): Promise<void> {
   const mine = generation;
   await wait(DELTA_MS * 3);
   if (mine !== generation) return;
@@ -545,8 +547,8 @@ async function readRun(entry: MockPlan, runId: string, readers: readonly Challen
   await (held === null ? wait(CHALLENGE_MS) : held.promise);
   if (mine !== generation) return;
   for (const reader of readers) {
-    if (limit) setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'limit', detail: 'the limit resets in about two hours', endedAt: now() });
-    else setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'done', detail: null, endedAt: now() }, foundIn(entry, reader));
+    if (end === 'limit') setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'limit', detail: 'the limit resets in about two hours', endedAt: now() });
+    else setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'done', detail: null, endedAt: now() }, end === 'nothing' ? [] : foundIn(entry, reader));
   }
   touch(entry);
   emit(entry, { type: 'plan' });
@@ -570,8 +572,8 @@ function challenge(entry: MockPlan, res: ServerResponse, part: string, key: stri
     touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 202, { run });
-    void readRun(entry, run.id, readers, limitNext);
-    limitNext = false;
+    void readRun(entry, run.id, readers, nextEnd);
+    nextEnd = 'found';
     return;
   }
   if (part === 'helpers' && key !== undefined && action === 'stop') {
@@ -927,7 +929,11 @@ export function planControl(path: string): boolean {
     return true;
   }
   if (path === '/__plan-challenge-limit') {
-    limitNext = true;
+    nextEnd = 'limit';
+    return true;
+  }
+  if (path === '/__plan-challenge-nothing') {
+    nextEnd = 'nothing';
     return true;
   }
   return false;
@@ -944,7 +950,7 @@ export function resetPlans(): void {
   failNext = false;
   challengeHold?.release();
   challengeHold = null;
-  limitNext = false;
+  nextEnd = 'found';
   hold?.release();
   hold = null;
   pause = null;

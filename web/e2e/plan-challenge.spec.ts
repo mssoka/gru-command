@@ -113,8 +113,10 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await shot(page, testInfo, '1440-light-4-all-sorted');
   await sent.scrollIntoViewIfNeeded();
   await shot(page, testInfo, '1440-light-5-tray');
-  await page.locator('.plan-challenge__end .plan-challenge__away').click();
-  expect(await focusName(page)).toBe('go');
+  // Not sent yet: the end leads to Your notes, and the focus goes there.
+  await page.locator('.plan-challenge__end').getByRole('button', { name: 'Go to your notes' }).click();
+  await expect(page.locator('.plan-challenge__end')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.querySelector('#plan-sections .plan-notes')?.contains(document.activeElement) ?? false)).toBe(true);
 });
 
 test('Stop ends the readers and puts the focus on Challenge it; a usage limit says when to go on', async ({ page }, testInfo) => {
@@ -135,6 +137,24 @@ test('Stop ends the readers and puts the focus on Challenge it; a usage limit sa
     'The skeptic stopped at a usage limit (the limit resets in about two hours). Challenge it again once the limit resets.',
   );
   await shot(page, testInfo, '1440-light-6-usage-limit');
+});
+
+test('a Challenge that finds nothing says so plainly, by reader, and praises nothing', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await planWithBlueprint(page);
+  await control(page, '/__plan-challenge-nothing');
+  await page.locator('#plan-challenge-go').click();
+  await page.locator('.plan-challenge__start').click();
+  const said = page.locator('.plan-challenge__said');
+  await expect(said.locator('p')).toHaveText(['The skeptic found nothing that could sink it.']);
+  await expect(page.locator('.plan-challenge__said--trouble, .plan-challenge__card, #plan-challenge-waiting:visible')).toHaveCount(0);
+  await shot(page, testInfo, '1440-light-7-nothing');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await said.scrollIntoViewIfNeeded();
+  await shot(page, testInfo, '390-light-3-nothing');
+  await said.getByRole('button', { name: 'Put away' }).click();
+  await expect(said).toHaveCount(0);
+  await expect.poll(() => focusName(page)).toBe('go');
 });
 
 test('in dark, the card reads as in light', async ({ page }, testInfo) => {

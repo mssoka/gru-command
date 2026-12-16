@@ -163,6 +163,17 @@ export function readerTrouble(run: PlanHelperRun): readonly string[] {
   });
 }
 
+/** The readers that finished and found nothing, said plainly and no more
+ * than that ("The skeptic found nothing that could sink it."): never praise
+ * the reading did not earn. Null when every reader that finished found
+ * something. */
+export function nothingFoundWords(run: PlanHelperRun): string | null {
+  const quiet = run.readers
+    .filter((reader) => reader.state === 'done' && !run.findings.some((finding) => finding.reader === reader.reader))
+    .map((reader) => reader.reader);
+  return quiet.length === 0 ? null : `${readerList(quiet)} found nothing that could sink it.`;
+}
+
 /** A reader's name from a note's finding, which names it as text. */
 export function readerName(reader: string): string {
   return (CHALLENGE_READER_NAMES as Readonly<Record<string, string>>)[reader] ?? 'A Challenge reader';

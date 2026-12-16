@@ -18,6 +18,7 @@ import {
   findingLine,
   findingPlace,
   findingsToSort,
+  nothingFoundWords,
   readersFor,
   readerTrouble,
   sortedWords,
@@ -279,12 +280,15 @@ export class ChallengePanel {
 
   private drawTrouble(run: PlanHelperRunJson): HTMLElement | null {
     const lines = readerTrouble(run);
-    const nothing = lines.length === 0 && run.findings.length === 0 && run.readers.every((reader) => reader.state === 'done');
-    if (lines.length === 0 && !nothing) return null;
-    const box = el('div', `plan-challenge__said${nothing ? '' : ' plan-challenge__said--trouble'}`);
+    // Who found nothing is said when nothing was found at all, or beside
+    // what stopped the others; with findings to sort, the cards say enough.
+    const quiet = nothingFoundWords(run);
+    const sayQuiet = quiet !== null && (run.findings.length === 0 || lines.length > 0);
+    if (lines.length === 0 && !sayQuiet) return null;
+    const box = el('div', `plan-challenge__said${lines.length === 0 ? '' : ' plan-challenge__said--trouble'}`);
     box.setAttribute('role', 'status');
-    if (nothing) box.append(el('p', '', `Challenge found nothing that matters enough in version ${run.revision}.`));
     for (const line of lines) box.append(el('p', '', line));
+    if (sayQuiet) box.append(el('p', '', quiet));
     const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
     away.addEventListener('click', () => {
       this.putAway.add(run.id);

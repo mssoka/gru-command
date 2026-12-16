@@ -273,11 +273,15 @@ describe('plan challenge: what a run left', () => {
   it('says what readers that did not finish ran into, or that nothing was found, and Put away puts the focus on Challenge it', () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('limit', 'skeptic', 'the limit resets in about two hours'), reader('done', 'newcomer')])]));
-    expect(text('.plan-challenge__said--trouble p')).toBe('The skeptic stopped at a usage limit (the limit resets in about two hours). Challenge it again once the limit resets.');
+    expect([...document.querySelectorAll('.plan-challenge__said--trouble p')].map((line) => line.textContent)).toEqual([
+      'The skeptic stopped at a usage limit (the limit resets in about two hours). Challenge it again once the limit resets.',
+      'Someone new found nothing that could sink it.',
+    ]);
     pressed('Put away').click();
     expect([document.querySelector('.plan-challenge__said'), focus()]).toEqual([null, 'go']);
     panel.update(viewOf(act, [{ ...run([reader('done')]), id: 'H2' }]));
-    expect(text('.plan-challenge__said p')).toBe('Challenge found nothing that matters enough in version 2.');
+    // Nothing found: said plainly, with no praise the reading did not earn.
+    expect([text('.plan-challenge__said p'), document.querySelector('.plan-challenge__said--trouble')]).toEqual(['The skeptic found nothing that could sink it.', null]);
   });
 
   it('says how many runs this version cannot read', () => {

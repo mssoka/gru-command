@@ -1011,6 +1011,10 @@ first impression a reader can give. When it thinks the plan's answer is
 wrong, it says so and quotes it. The mock's findings follow the same
 rule: each is one a good reader could make on Pantry Pal.
 
+A Challenge that finds nothing says so plainly, by reader, and no more:
+"The skeptic found nothing that could sink it." It never praises what the
+reading did not earn.
+
 **How a run ends.** Each reader ends `done` (submitted), `stopped` (the
 owner pressed Stop, or GC restarted while it read), `failed` (it ended
 without submitting, or its session failed), `limit` (a usage limit

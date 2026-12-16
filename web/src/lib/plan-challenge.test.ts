@@ -5,6 +5,7 @@ import {
   challengeAsk,
   findingLine,
   findingPlace,
+  nothingFoundWords,
   readerList,
   readerName,
   readersFor,
@@ -84,6 +85,17 @@ describe('plan challenge: a run', () => {
       workingWords(run([reading, { ...reading, reader: 'newcomer' }])),
       workingWords(run([waiting])),
     ]).toEqual(['The skeptic and someone new wait for a turn', 'The skeptic is reading', 'The skeptic and someone new are reading', 'The skeptic waits for a turn']);
+  });
+
+  it('names the readers that finished and found nothing, and no more than that', () => {
+    const done = (reader: 'skeptic' | 'newcomer' | 'audience') => ({ reader, state: 'done', detail: null, endedAt: 't' }) as const;
+    const one = { id: 'F1', reader: 'newcomer', weight: 'look', says: 'Hm.', sorted: null, on: { part: 'section', key: 'who', quote: null, occurrence: null } } as const;
+    expect([
+      nothingFoundWords(run([done('skeptic')])),
+      nothingFoundWords(run([done('skeptic'), done('newcomer'), { ...done('audience'), state: 'limit' }])),
+      nothingFoundWords({ ...run([done('skeptic'), done('newcomer')]), findings: [one] }),
+      nothingFoundWords({ ...run([done('newcomer')]), findings: [one] }),
+    ]).toEqual(['The skeptic found nothing that could sink it.', 'The skeptic and someone new found nothing that could sink it.', 'The skeptic found nothing that could sink it.', null]);
   });
 
   it('says what each reader that did not finish ran into, and nothing for one that finished or was stopped', () => {
