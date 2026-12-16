@@ -550,7 +550,7 @@ describe('the planner\'s turns', () => {
     expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
   });
 
-  it('runs one turn at a time across plans, in the order they were asked', async () => {
+  it('runs one turn at a time across plans, in the order they were asked, and says whose turn runs (what a build approval waits for)', async () => {
     const f = fixture();
     const a = f.start('Plan A');
     const b = f.start('Plan B');
@@ -566,17 +566,18 @@ describe('the planner\'s turns', () => {
       live -= 1;
       return OK;
     };
+    expect(f.planner.busy()).toBeNull();
     f.planner.say(a, { text: 'For A.' });
     f.planner.say(b, { text: 'For B.' });
     f.planner.say(b, { text: 'More for B.' });
     await tick();
-    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state]).toEqual(['thinking', 'queued']);
+    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state, f.planner.busy()]).toEqual(['thinking', 'queued', a]);
     expect(onB.filter((event) => event.type === 'turn')).toEqual([{ type: 'turn', state: 'queued', partial: '' }]);
     gate.resolve(OK);
     await f.planner.idle();
     expect(most).toBe(1);
     expect(f.session().prompts.map(planOf)).toEqual(['Plan A', 'Plan B']);
-    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state]).toEqual(['idle', 'idle']);
+    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state, f.planner.busy()]).toEqual(['idle', 'idle', null]);
   });
 
   it('keeps a message owed when she cannot start, says so once, and waits for the owner to retry', async () => {

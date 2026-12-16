@@ -10,6 +10,7 @@ import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perki
 import { EventBus } from '../src/events/bus.js';
 import { IntakeApprovalService } from '../src/intake/approval.js';
 import { IntakeService } from '../src/intake/service.js';
+import { IntakeSlicingService } from '../src/intake/slicing.js';
 import type { Heist } from '../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -282,6 +283,26 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(h.ledger.listPipelineEntries()).toHaveLength(4);
   });
 
+  it('finishes an approval an interruption cut short when it is sent again: what was queued stays, the rest follows, nothing twice', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const enqueue = h.pipeline.enqueue.bind(h.pipeline);
+    let calls = 0;
+    const cut = vi.spyOn(h.pipeline, 'enqueue').mockImplementation((entry) => {
+      calls += 1;
+      if (calls === 3) throw new Error('the machine went to sleep');
+      return enqueue(entry);
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({
+      status: 503,
+      body: { error: 'build_interrupted', detail: 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.' },
+    });
+    expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([2, 1]);
+    cut.mockRestore();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([ALL.length + 1, 1]);
+  });
+
   it('refreshes the Blueprint in the repository with each approved change, and leaves a heist already handed over to finish as approved', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
@@ -337,8 +358,11 @@ describe('who can approve', () => {
     for (const decide of [() => h.approval.review(decision), () => h.approval.reject(decision), () => h.approval.approve({ ...decision, selected: ['shared-list'] })]) {
       expect(thrown(decide)).toMatchObject({ code: 'intake_plan_source', status: 409 });
     }
+    const slicing = new IntakeSlicingService({ intake: h.intake, ledger: h.ledger, dispatch: vi.fn(async () => ({})), notifications: { post: vi.fn() } });
+    await expect(slicing.commission({ repoPath: h.repoPath, intakeId: planId, requestId: 'r2', revisionId: proposal.revisionId }))
+      .rejects.toMatchObject({ code: 'intake_plan_source', status: 409, message: expect.stringContaining('never sliced again') });
     await expect(h.intake.revise({ repoPath: h.repoPath, intakeId: planId, requestId: 'r3', previousRequestId: 'r2', revisionId: proposal.revisionId, plan: proposal.plan }))
-      .rejects.toMatchObject({ code: 'intake_invalid_request' });
+      .rejects.toMatchObject({ code: 'intake_invalid_request', message: expect.stringContaining('a plan\'s proposal is not refined here') });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
   });
 });
