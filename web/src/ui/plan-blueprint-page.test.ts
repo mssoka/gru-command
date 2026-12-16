@@ -1697,7 +1697,7 @@ describe('the Blueprint page: notes', () => {
     r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
   });
 
-  it('keeps a note being written when another form opens, per plan and part while the page is open: its Add a note reads Finish your note and brings the words back, after another plan too', async () => {
+  it('keeps a note being written when another form opens, per plan and part while the page is open: its Add a note reads Finish your note and brings the words back, after another plan too, on the same page or a new one', async () => {
     const r = rig();
     r.part.update(r.view());
     r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
@@ -1716,6 +1716,12 @@ describe('the Blueprint page: notes', () => {
     await selectWords(r.$('[data-block="done"] .plan-bp__md p').firstChild as Text, done.data.indexOf('it already'), 2);
     document.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
     expect(r.$<HTMLTextAreaElement>('[data-block="done"] .plan-note-form textarea').value).toBe('Say what it is.');
+    // Another plan on the same page: no form of this one shows on it, and
+    // back on this one the note waits as a draft.
+    r.part.update(r.view({ plan: { ...plan, id: 'plan-ba9876543210' } }));
+    expect([r.$$('.plan-note-form').length, r.$('[data-block="done"] .plan-note-add').textContent]).toEqual([0, 'Add a note']);
+    r.part.update(r.view());
+    expect([r.$$('.plan-note-form').length, r.$('[data-block="done"] .plan-note-add').textContent]).toEqual([0, 'Finish your note']);
     // Another plan, then this one again: still there.
     r.part.dispose();
     const other = rig();
