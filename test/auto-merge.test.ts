@@ -859,8 +859,12 @@ describe('the owner hears about it first', () => {
     const covered: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: { app: 'off' } };
     r.merger({ config: covered, managed: ['app'] }).beginPass();
     expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)).toMatchObject({ resolvedBy: 'producer-withdrawn' });
-    // Days later `site` is added with no line of its own.
+    // Days later `site` is added with no line of its own. Before GC asks
+    // again, the withdrawn card, shown long ago, still counts as unanswered.
     const later = Date.now() + 3 * AUTO_MERGE_FIRST_DAY_MS;
+    const early = seedReady(r.ledger, { jobId: 'job-0', number: 6, repo: OTHER_REPO });
+    await consider(r.merger({ config: covered, now: () => later }), early, openPull(early), { repositoriesMerged: new Set() });
+    expect(leftReasons(r.ledger, 'job-0')).toEqual(['first_day']);
     const site = seedReady(r.ledger, { jobId: 'job-1', number: 8, repo: OTHER_REPO });
     await consider(r.merger({ config: covered, now: () => later }), site, openPull(site));
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['first_day']);
@@ -1101,9 +1105,12 @@ describe("Gru's view", () => {
     seedReady(ledger, { jobId: 'job-1', number: 7 });
     seedReady(ledger, { jobId: 'job-2', number: 8 });
     ledger.appendCustomEvent({ kind: AUTO_MERGE_MERGED_EVENT, jobId: 'job-1', payload: { head: H, pr: 7 } });
-    ledger.appendCustomEvent({ kind: AUTO_MERGE_LEFT_EVENT, jobId: 'job-2', payload: { head: H, pr: 8, reason: 'no_ci', why: 'no CI ran on this commit' } });
+    ledger.appendCustomEvent({ kind: AUTO_MERGE_LEFT_EVENT, jobId: 'job-2', payload: { head: H, pr: 8, reason: 'no_ci', why: 'no check ran and passed on this commit' } });
+    seedReady(ledger, { jobId: 'job-3', number: 9 });
+    ledger.appendCustomEvent({ kind: AUTO_MERGE_THROTTLED_EVENT, jobId: 'job-3', payload: { head: H, pr: 9 } });
     const text = awareness.prepare()?.text ?? '';
     expect(text).toContain('job job-1: GC merged the low-risk pull request by itself');
-    expect(text).toContain('job job-2: not merged automatically — no CI ran on this commit; the owner merges it');
+    expect(text).toContain('job job-2: not merged automatically — no check ran and passed on this commit; the owner merges it');
+    expect(text).toContain("job job-3: GitHub was too busy to take GC's merge request; GC asks again on a later pass");
   });
 });
