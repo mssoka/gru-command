@@ -1,0 +1,130 @@
+/* Challenge on the page (#693 phase 4; web/src/ui/plan-challenge.ts), look
+   B: one finding at a time over the Blueprint, like the question deck,
+   whose stage, card, stamp and fly-off it borrows (plan-deck.css). Coral is
+   a finding's words and "could sink it"; blue goes to Margo, as a note
+   does; yellow is readers at work; green says nothing needed sorting.
+   Tokens only; motion by transform, stilled under reduced motion. */
+
+/* ── In the Blueprint pane's head ── */
+.plan-challenge__head {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-challenge__go,
+.plan-challenge__stop {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.plan-challenge__chip { white-space: normal; }
+
+/* ── Above the Blueprint ── */
+.plan-challenge {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  min-width: 0;
+}
+
+.plan-challenge__ask,
+.plan-challenge__said,
+.plan-challenge__end {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  font-size: 14px;
+  line-height: 1.45;
+  animation: plan-challenge-in 0.34s var(--ease-pop) both;
+}
+
+.plan-challenge__ask { background: var(--card); }
+.plan-challenge__said { border-left: 8px solid var(--done); }
+.plan-challenge__said--trouble { border-left-color: var(--band-needs-you); }
+.plan-challenge__end { border-left: 8px solid var(--rev); }
+
+.plan-challenge__ask p,
+.plan-challenge__said p { margin: 0; }
+.plan-challenge__what { font-weight: 800; }
+.plan-challenge__fine { color: var(--muted); font-size: 13px; }
+
+.plan-challenge__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-challenge__acts .pp-btn,
+.plan-challenge__away {
+  padding: 7px 14px;
+  font-size: 13px;
+  justify-self: start;
+}
+
+.plan-challenge__keys { font-size: 12px; color: var(--muted); }
+
+/* The stack: smaller than the deck, in the pane. */
+.plan-challenge__stack { min-height: 0; padding: 4px 2px 26px; }
+.plan-challenge__stack .plan-deck__card { width: 100%; padding: 16px; gap: 10px; }
+.plan-challenge__says { margin: 0; font-size: 18px; }
+
+.plan-challenge__chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.plan-challenge__who,
+.plan-challenge__weight { font-size: 11px; padding: 2px 10px; white-space: normal; }
+
+.plan-challenge__line { margin: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+.plan-challenge__mark {
+  background: var(--alert);
+  color: var(--on-state);
+  border-radius: 4px;
+  padding: 0 3px;
+  font-weight: 700;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.plan-challenge__send { background: var(--rev); color: var(--on-state); }
+
+.plan-challenge__stamp--note { background: var(--rev); }
+.plan-challenge__stamp--dropped { background: var(--park); color: var(--ink); border-color: var(--ink); }
+
+.plan-challenge__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
+
+@keyframes plan-challenge-in {
+  from { transform: translateY(-6px); }
+  to { transform: none; }
+}
+
+/* ── Phone width: every control 44px, the keys left out ── */
+@media (max-width: 560px) {
+  .plan-challenge__go,
+  .plan-challenge__stop,
+  .plan-challenge__acts .pp-btn,
+  .plan-challenge__away { min-height: 44px; }
+  .plan-challenge__acts .pp-btn { flex: 1 1 auto; }
+  .plan-challenge__keys { display: none; }
+  .plan-challenge__stack { padding: 4px 0 10px; }
+  .plan-challenge__says { font-size: 17px; }
+}
+
+/* ── Motion off when the system asks ── */
+@media (prefers-reduced-motion: reduce) {
+  .plan-challenge__ask,
+  .plan-challenge__said,
+  .plan-challenge__end,
+  .plan-challenge__stamp,
+  .plan-challenge__card {
+    animation: none !important;
+    transition: none !important;
+  }
+}

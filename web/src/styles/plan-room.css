@@ -358,6 +358,8 @@
 }
 
 .plan-side__notes[hidden] { display: none; }
+/* A Challenge's findings to sort: coral, as their words are. */
+.plan-side__challenge { border-left-color: var(--band-needs-you); }
 .plan-side__notes:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-side__notes-count { font-size: 13.5px; }
 .plan-side__notes-where { color: var(--muted); }

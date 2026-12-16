@@ -1,0 +1,128 @@
+/**
+ * Challenge on the page (#693 phase 4, docs/PLAN-ROOM.md "Challenge"): the
+ * words the panel shows, worked out from the plan as read. The model and
+ * its rules are the backend's (src/plans/challenge.ts), imported here, as
+ * the Blueprint's are; this module only words them for the owner.
+ */
+
+import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import {
+  CHALLENGE_READER_NAMES,
+  challengeCostWords,
+  challengeReaders,
+  FINDING_WEIGHT_WORDS,
+  findingsToSort,
+  PLAN_STAKES_KEY,
+  type ChallengeReader,
+  type PlanFinding,
+  type PlanHelperRun,
+} from '../../../src/plans/challenge.js';
+import { notePartName, notePartText, quoteStarts } from '../../../src/plans/notes.js';
+import type { PlanViewQuestionJson } from './plan-client.js';
+import { PLANNER_NAME } from './plan-deck.js';
+
+export { CHALLENGE_READER_NAMES, FINDING_WEIGHT_WORDS, findingsToSort };
+export type { ChallengeReader };
+
+/** The readers a Challenge asks now: as the stakes card was answered. */
+export function readersFor(questions: readonly PlanViewQuestionJson[]): readonly ChallengeReader[] {
+  const stakes = questions.find((question) => question.key === PLAN_STAKES_KEY);
+  const answer = stakes?.status === 'answered' ? stakes.answer : null;
+  return challengeReaders(answer?.kind === 'option' ? answer.optionId : null);
+}
+
+/** "The skeptic", "The skeptic and Someone new", "The skeptic, Someone new and The person it is for". */
+export function readerList(readers: readonly ChallengeReader[]): string {
+  const names = readers.map((reader, index) => (index === 0 ? CHALLENGE_READER_NAMES[reader] : lowerFirst(CHALLENGE_READER_NAMES[reader])));
+  return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+}
+
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+/** What pressing Challenge it does, said before the owner starts it. */
+export function challengeAsk(readers: readonly ChallengeReader[], revision: number): { readonly what: string; readonly cost: string } {
+  const cost = challengeCostWords(readers.length);
+  return {
+    what: `${readerList(readers)} read${readers.length === 1 ? 's' : ''} version ${revision} as ${readers.length === 1 ? 'they would' : 'each would'}, and say${readers.length === 1 ? 's' : ''} what could go wrong.`,
+    cost: `It costs ${cost}.`,
+  };
+}
+
+/** "1 reader at work", "2 readers at work", or "Waiting for a turn" while none has started. */
+export function workingWords(run: PlanHelperRun): string {
+  const reading = run.readers.filter((reader) => reader.state === 'reading').length;
+  if (reading === 0) return 'Waiting for a turn';
+  return `${reading} reader${reading === 1 ? '' : 's'} at work`;
+}
+
+/** The line a finding is about, from the latest version: the words before,
+ * the quoted words, the words after, on their own line of the part, cut to
+ * a readable length. Null when it is on a part as a whole, or the latest
+ * version no longer has its words there. */
+export interface FindingLine {
+  readonly before: string;
+  readonly words: string;
+  readonly after: string;
+}
+
+const AROUND = 60;
+
+export function findingLine(doc: BlueprintDocument | null, finding: PlanFinding): FindingLine | null {
+  const { part, key, quote } = finding.on;
+  if (quote === null || doc === null) return null;
+  const text = notePartText(doc, part, key);
+  if (text === undefined || text === null) return null;
+  const starts = quoteStarts(text, quote);
+  const at = starts[Math.min(finding.on.occurrence ?? 1, starts.length) - 1];
+  if (at === undefined) return null;
+  const lineStart = text.lastIndexOf('\n', at - 1) + 1;
+  const lineEnd = text.indexOf('\n', at + quote.length);
+  const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd);
+  const from = at - lineStart;
+  const before = line.slice(0, from);
+  const after = line.slice(from + quote.length);
+  return {
+    before: before.length > AROUND ? `…${before.slice(before.length - AROUND).trimStart()}` : before,
+    words: quote,
+    after: after.length > AROUND ? `${after.slice(0, AROUND).trimEnd()}…` : after,
+  };
+}
+
+/** Where a finding is, when no line of the latest version shows it. */
+export function findingPlace(doc: BlueprintDocument | null, finding: PlanFinding): string {
+  const where = notePartName(finding.on.part, finding.on.key);
+  const there = doc === null ? undefined : notePartText(doc, finding.on.part, finding.on.key);
+  if (there === undefined || there === null) return `About ${where}, which the latest version no longer has.`;
+  if (finding.on.quote === null) return `About ${where} as a whole.`;
+  return `About “${finding.on.quote}” in ${where}, words the latest version no longer has there.`;
+}
+
+/** What each reader that did not finish says, for the owner: nothing for
+ * one that finished or that they stopped. */
+export function readerTrouble(run: PlanHelperRun): readonly string[] {
+  return run.readers.flatMap((reader) => {
+    const name = CHALLENGE_READER_NAMES[reader.reader];
+    switch (reader.state) {
+      case 'limit':
+        return [`${name} stopped at a usage limit${reader.detail === null ? '' : ` (${reader.detail})`}. Challenge it again once the limit resets.`];
+      case 'timeout':
+        return [`${name} ran out of time: ${reader.detail ?? 'it did not send its findings in time'}.`];
+      case 'failed':
+        return [`${name} could not finish: ${reader.detail ?? 'its session failed'}.`];
+      default:
+        return [];
+    }
+  });
+}
+
+/** "Challenge · 3 to sort", for Waiting on you. */
+export function toSortWords(count: number): string {
+  return `Challenge · ${count} to sort`;
+}
+
+/** The end of a run's findings: how they were sorted. */
+export function sortedWords(kept: number, dropped: number): string {
+  return `${kept} ${kept === 1 ? 'goes' : 'go'} to ${PLANNER_NAME} with your notes · ${dropped} not a problem`;
+}
