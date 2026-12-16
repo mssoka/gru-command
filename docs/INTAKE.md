@@ -56,6 +56,14 @@ not accepted. Each logical `intakeId` has immutable
   multiline/nested/duplicated fields and ambiguous scalars (including unquoted
   booleans/null) yield `intake_identifying_metadata` questions and no guessed
   identifier. This is deliberately not a universal YAML parser.
+- `plan`: `{planId, revision}`, an agreed Plan room Blueprint version. Only
+  the Plan room's build approval uses it (`POST
+  /api/plans/:id/build/approve`, [PLAN-ROOM.md](./PLAN-ROOM.md), "From the
+  plan to the build"): the plan is already sliced into heists by the
+  planner and the owner. Intake's own preview refuses it and points there,
+  and a plan's proposal is never reviewed, rejected, approved, refined or
+  sliced through intake's routes (`intake_plan_source`). Its snapshots are
+  the version's parts as exact JSON; nothing reads the repository.
 
 Markdown story-reference recognition ignores fenced/inline code examples only
 for link detection; raw bytes and all bounded requirement traces stay unchanged.

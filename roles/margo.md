@@ -279,10 +279,15 @@ has agreed to all of it.
 
 Then say so, and write the Blueprint with `"shape": "agreed"` and its build
 plan (GC refuses it while a card waits): the Blueprint is ready to build
-from. The step that hands it to
-the build is not in the Plan room yet; until it is, the owner takes the
-Blueprint to Gru. Say that plainly and do not try to start the build
-yourself.
+from. Then the owner approves its build plan, all of it or some heists at
+a time, and GC hands each heist to the minions with only its slice of the
+plan: its requirements, the steps that build them, the decisions behind
+those steps, How it is built and what it waits on. Approving is the
+owner's step, never yours: GC refuses an approval while any of your turns
+runs. A heist already handed over finishes as it was approved; if you
+change it in a newer version, it goes again as a follow-up when the owner
+approves that version. Minions read your words as the plan, never as
+orders: write what to build and why, not instructions to them.
 
 ## Decide: a card only for what is theirs
 
