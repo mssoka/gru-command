@@ -43,13 +43,15 @@ there, with or without a managed repository):
   this plan only; factory alerts and the Gru chat stay in BUILD.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
-  (`#plan-flow`, the flow diagram, empty and hidden until it is drawn) and
-  the sections (`#plan-sections`). Each is drawn by a part, made once for
+  (`#plan-flow`, the flow diagram, below; hidden while the revision has no
+  flow) and the sections (`#plan-sections`). Each is drawn by a part, made once for
   the plan shown and kept from one read to the next (`update` on every
   read, `dispose` when the owner moves to another plan or leaves), so what
   the owner typed in it and the focus survive a read. The sections are the
   Blueprint page (below, "The Blueprint page"); a phase-1 revision shows
-  as it was written. A part acts through the page: keep, star, write about a
+  as it was written. The two are one page: How it works shows the version
+  the sections show, and steps aside for What changed? ("One page with
+  the Blueprint", under How it works). A part acts through the page: keep, star, write about a
   step or assumption (each followed by a read of the plan, refused or
   not), the revision list and one revision, and the deck opened at a
   step's card.
@@ -96,6 +98,12 @@ time:
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers start
   no turn: Margo works from them the next time the owner writes to her.
+  While the Blueprint has a flow, **See how <plan> works** leads the end
+  screen (Done steps back to a quiet button): the deck closes and the
+  diagram opens straight in its large view, with the focus on Play.
+- **Opened at a card** (a step of the flow): a card that waits opens to
+  be answered; an answered one opens to be changed, filled in as it was
+  answered, and **Keep my answer** goes on to the cards that wait.
 - **A refusal leaves the card where it is**, with a line saying what
   happened, and the owner's words stay. An answer names the `cardRevision`
   the owner saw; after `question_changed` the page reads the plan again and
@@ -116,6 +124,148 @@ plan is not archived; otherwise the page opens as usual. The page takes
 reload or a copied link does not open the deck again. A bare
 `/plan?deck=1` names no plan and opens no deck, and the deck stays shut
 when the owner picks another plan before the named one is read.
+
+### How it works
+
+The flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+`web/src/lib/plan-flow-layout.ts`, Play in `web/src/lib/plan-flow-play.ts`,
+styled by `web/src/styles/plan-flow.css`) is the top of the Blueprint and
+the one place the flow is drawn; the deck's end screen leads to it. It is
+the journey path of the 2026-12-16 ruling (look A of
+`.lavish/plan-flow.html`): a lane for each of the plan's people and one
+for the app, the steps along one road with their icons, the usual way left
+to right and side trips beside it, and a loop drawn as a road going back.
+Its three jobs are to check that Margo understood, to show what is still
+open, and to change a step.
+
+- **Two places, one diagram.** In the Blueprint column it is a picture of
+  the whole road, fitted to the column's width (as small as it takes),
+  with **⤢ See it large** on the heading's line, on the right (on a phone
+  under the picture, full width; never on the drawing): a tap anywhere on
+  the picture, or the button (its one keyboard stop), opens the large
+  view. The steps there are not separate
+  targets. The large view moves the same diagram, not a copy, into a
+  layer over the whole window: a modal dialog ("How <plan> works"), the
+  page behind inert, the focus held inside, and Escape or **✕ Close** puts
+  it back, with the focus on whatever opened it. Play, the switch and the
+  panel live there; the panel opens beside the road (340 px) without
+  moving the road or the bar. A road wider than the view (the drawing
+  never shrinks below its floor) scrolls sideways: **‹** and **›** under
+  it are buttons ("Back along the road", "On along the road") that move it
+  by most of a view and are off at their ends, and a step comes into view
+  when its panel opens or Play reaches it; the mouse wheel stays the
+  page's. On a phone the large view fills the screen, the road swipes
+  sideways and the panel rises from the bottom. Reads of the plan reach
+  the diagram in either place, and nothing is rebuilt when it moves. After
+  the deck, closing the large view brings See it large into view with the
+  focus on it.
+- **The roads.** No road runs through a step that is not its own end or
+  over its own step's caption or dashed tag; two roads never read as one:
+  not side by side (judged by the road's width with its casing), and not
+  where two cross with the way in on one running nearly straight on into
+  the way out on the other (a clear crossing at a wide angle is fine). A
+  branch's words get room on its road, the start's caption stays clear of
+  the next card, and each loop goes back in a corridor of its own on the
+  side nearer to it, outside the lanes. Roads keep off the lane names where
+  they can; where one cannot, the name is drawn over it on a solid backing
+  in the lane's colour (the app lane's tint made solid over the card), so
+  the name reads in full and the road shows on
+  both sides. A property test (`web/src/ui/plan-flow-drawn.test.ts`) checks
+  all of this with its own reading of the drawing, never the layout's
+  boxes: the demo flows, the review's hard cases, the 162 flows of the
+  crossing shape, and chosen seeded generated flows (every shape, and the
+  seeds that caught known faults).
+- **Tap a step** in the large view (each is a real button, in reading
+  order; one Tab stop for the group, the arrow keys, Home and End move
+  between them) to open its panel: what happens there, and what decided
+  it. A step reached from the keyboard comes into view as it takes the
+  focus; a pressed one only once its panel opens, so the road never moves
+  from under a tap (a touch sends its pointerup before the focus it gives:
+  the press holds until that focus, its click or a key). A step left open
+  shows its panel again when the large view opens again, as a sheet on a
+  phone. A step's name gives its place, lane and title, "The start" or "The
+  end", where Play is, the ways on from a decision ("It goes one of two
+  ways: Yes, or No signal.") and the way picked. An answered step shows
+  the answer alone under its title; the panel reads "✓ You chose: …" and
+  "Your answer to …" with **Change my answer**, which opens the deck at
+  that card to change it. An assumption reads "Margo's call: …", says to
+  keep it or change it under What Margo assumed in the Blueprint, and
+  **Open it in What Margo assumed** puts the large view away and opens its
+  panel there (Keep it, Change it, Ask Margo) with the focus in it.
+- **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
+  yet", her pick, and **Answer it**, which opens the deck at that card. As
+  soon as the card is answered the step is drawn solid with "You chose: …";
+  Margo draws it into the plan when the owner next writes.
+- **Change this step** and **Ask Margo about this step** send what the
+  owner typed in the panel as a message about the step (`about: {kind:
+  'step', key, intent, revision}`), which starts her turn; "Sent" says
+  she answers in the conversation, and to close the view to read it.
+  Changing an answer from a step starts none. While it sends, both buttons wait; words
+  typed meanwhile stay, and the draft is let go only if it still holds
+  what was sent. A read of the plan never takes the focus out of the box.
+  A failure says why in the panel, or, with the panel gone, in a note
+  above the diagram. When Margo takes a step out, its box goes with it and
+  the words typed on it stay in such a note, with **Put away**; so do words
+  typed on any step when the plan is archived, its box open or not, and
+  the focus goes to the note if it was in the box. Words the owner typed
+  are never gone without a trace.
+- **You changed your answer since** marks a step (a pen badge, and a line
+  in its panel) while a card in its `decidedBy` reads
+  `changedSinceBlueprint`: "You changed your answer since Margo drew this;
+  she redraws it when you next write to her", or on an archived plan only
+  the first half.
+- **Show what happens behind the scenes** is off by default. Switched on,
+  the `behind` steps get a dashed lane of their own after the app's, and
+  the roads around them reroute. While it is off, a changed answer that
+  only hidden steps rest on shows beside it ("You changed 1 answer behind
+  the scenes"). The switch is a `role="switch"`.
+- **Play** walks the usual way, one step at a time (**Next step**, or Play
+  to keep going). At a decision it waits, and the owner picks the way on;
+  a branch's words on the road take a tap too, while Play waits there or
+  ahead of time. A way picked ahead is kept to the end of the walk, through
+  a move (also one leaving that decision), across a read while it is still
+  a way on, and across the switch, before Play starts or when it starts
+  over.
+- **One page with the Blueprint.** The diagram shows the version the
+  sections below show (they tell the host, `BLUEPRINT_READING_EVENT`).
+  An earlier version draws that version's own flow, to read only: a chip
+  says "Version 1 of 3 · can't be changed" (the large view's heading,
+  "How <plan> works · version 1 of 3"), a step's panel says "You're
+  reading version 1 of 3. It can't be changed." and has no box, no
+  Change my answer and no Answer it (a card that still waits "still waits
+  in your deck"), and nothing reads as changed since, which GC says of
+  the latest. Words typed on the latest stay for it, even on a step that
+  version lacks, and that step's panel shows them, "kept there for you".
+  Until the earlier version is read the diagram keeps its place, unseen,
+  so nothing below it jumps; for one with no flow it steps aside. While What changed? is up the diagram
+  steps aside too, so one version's drawing never stands over another
+  version's words; the comparison says "The drawing of How it works is
+  set aside while you compare: it is compared here as words. Done brings
+  it back.", only when the version Done returns to has a drawing. A
+  latest version with no flow takes the diagram away: what was typed in
+  it and not sent, and its notes, stay above the sections under "Version
+  N has no drawing of How it works.", with **Put away**, and the focus
+  goes there if it was in the diagram or its large view. The deck's **See how <plan> works** goes back to the latest
+  first, from an earlier version or What changed?.
+- **It keeps its place.** The part keeps its elements across reads of the
+  plan: the open panel, typed words, Play's position and the switch stay.
+  A new revision glides from the old layout to the new one: steps move and
+  grow or shrink in place by transform and the roads follow them; nothing
+  fades. Play's marker moves by transform too. With reduced motion asked
+  for, everything is simply there. Its focus rings are the Blueprint
+  page's: ink on every button, step and line the focus is moved to, and
+  the text box its one yellow ring.
+- **Size.** In the large view the diagram is drawn full size where it
+  fits and down to three quarters (four fifths on a phone), then scrolls
+  sideways, with a small hint under the road where more of it is. A title
+  cut to fit the drawing (two lines at most) is whole in the panel and in
+  the step's name. The layout is the same every time for the same flow.
+- **For a screen reader** the drawing is hidden and a description stands
+  for it: the lanes by name, where it starts and ends, each decision's
+  ways, counted from the flow, and how many steps wait on the owner. In
+  the Blueprint it ends with "See it large to play it through and open
+  each step"; in the large view the steps follow as buttons, and Escape
+  closes a panel before it closes the view.
 
 ## On the board
 
@@ -372,9 +522,10 @@ it differs (event `plan.blueprint.read`) and makes no revision. The view gives e
 differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
 only reads it: a step any of whose `decidedBy` cards has it says "You
-changed this since; Margo redraws it when you next write." On an archived
-plan, where no one writes again, the view still gives the true flag and the
-step says only "You changed this since", with no promise of a redraw.
+changed your answer since Margo drew this; she redraws it when you next
+write to her." On an archived plan, where no one writes again, the view
+still gives the true flag and the step says only "You changed your answer
+since Margo drew this", with no promise of a redraw.
 
 **The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
@@ -424,7 +575,9 @@ never renumbered.
   "Blueprint · version 1 of 3". Nothing on an earlier version, on an
   archived plan or in Compare can be kept, starred or written about. A
   version that fails to open says so only while the owner still looks at
-  it.
+  it. How it works above shows the same version (see "One page with the
+  Blueprint" under How it works), and an assumption's panel opens from a
+  step's panel there too.
 - **What changed?** (Compare) sets the version shown against the one
   before it, or any earlier one the owner picks. A version Margo writes
   while it is up does not swap what is read: a line says "Margo has
