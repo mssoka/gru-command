@@ -1720,6 +1720,35 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
+  /** Events of one kind whose top-level payload `field` equals `value`
+   * compared without letter case (repository names), newest first, at most
+   * `limit` (#712). Meant for rare kinds: it reads every event of the kind. */
+  listEventsByPayloadFieldNoCase(kind: string, field: string, value: string, limit: number): readonly EventRecord[] {
+    if (!/^[a-z][a-z0-9_]*$/u.test(field)) throw new Error(`listEventsByPayloadFieldNoCase: "${field}" is not a plain snake_case payload field`);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('listEventsByPayloadFieldNoCase: limit must be a positive integer');
+    const rows = this.db
+      .prepare('SELECT * FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE ORDER BY seq DESC LIMIT ?')
+      .all(kind, `$.${field}`, value, limit) as Row[];
+    return rows.map((row) => this.eventFromRow(row));
+  }
+
+  /** For one kind, the newest event per distinct payload `group` value, among
+   * events whose payload `field` equals `value` without letter case (#712:
+   * each default-branch workflow's newest #446 cursor of one repository).
+   * Ordered by seq. Meant for rare kinds. */
+  latestEventsPerPayloadGroup(kind: string, field: string, value: string, group: string): readonly EventRecord[] {
+    for (const name of [field, group]) {
+      if (!/^[a-z][a-z0-9_]*$/u.test(name)) throw new Error(`latestEventsPerPayloadGroup: "${name}" is not a plain snake_case payload field`);
+    }
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE ' +
+          'GROUP BY json_extract(payload, ?)) ORDER BY seq',
+      )
+      .all(kind, `$.${field}`, value, `$.${group}`) as Row[];
+    return rows.map((row) => this.eventFromRow(row));
+  }
+
   /** Latest durable event for one review round/kind (restart reconciliation). */
   latestRoundEvent(roundId: string, kind: string): EventRecord | null {
     const row = this.db

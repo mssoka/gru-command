@@ -787,8 +787,21 @@ max_concurrent_children = 2
 # auto = "low-risk"
 
 # [merge.repos]
-# One repository's own setting, by its name in managed_repos.
+# One repository's own setting, by its name in managed_repos: "low-risk",
+# "off" or "reviewed".
+# "reviewed" is off unless you write it (docs/CONFIG.md, "Merging code
+# Perkins passed"): Code that Perkins passed reaches your main branch
+# without you reading it first. Where that main branch goes live by itself,
+# these merges go live too. GC merges only when Perkins passed the exact
+# head and every check and the main branch are green. Changes to CI, agent
+# instructions, dependencies, deploys and migrations still wait for you,
+# and each merge has Undo on the board.
 # my-site = "off"
+# my-app = "reviewed"
+
+# [merge.wait]
+# Paths of one repository that always wait for you, whatever its setting.
+# my-app = ["payments/**"]
 
 [verify]
 # Verification scheduler: lanes request their project's verify command

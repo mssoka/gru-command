@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
 import type { MergeConfig } from '../config.js';
-import { mergeSettingFor } from '../config.js';
+import { mergeSettingFor, mergeWaitFor, type MergeRepoMode } from '../config.js';
 import type { EventRecord, LedgerApi, NotificationRecord } from '../ledger/api.js';
 import { NotificationDecisionRefusal } from '../ledger/api.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
@@ -29,7 +29,35 @@ import {
   type TrackedLane,
 } from './github-poll.js';
 import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
+import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
+import {
+  AUTO_MERGE_MAIN_CHECKED_EVENT,
+  AUTO_MERGE_REVERT_SCAN_EVENT,
+  AUTO_MERGE_REVIEWED_ON_NOTICE,
+  AUTO_MERGE_SETTING_EVENT,
+  AUTO_MERGE_STOP_CARD,
+  AUTO_MERGE_UNDO_FAILED_EVENT,
+  AUTO_MERGE_UNDO_NOTICE,
+  AUTO_MERGE_UNDO_OPENED_EVENT,
+  AUTO_MERGE_UNDO_REQUESTED_EVENT,
+  currentStop,
+  followStopCards,
+  latestSetting,
+  mainChecksOutcome,
+  recordedAutoMerges,
+  recordedMainChecks,
+  recordStop,
+  redMainWorkflow,
+  REVERT_WATCHED_MERGES,
+  repoKeyOf,
+  revertedMerge,
+  RevertScanGapError,
+  type AutoMergeStopReason,
+  type GhReviewedPort,
+  type RecordedAutoMerge,
+} from './reviewed-merge.js';
 import { LANE_BASE_BRANCH_EVENT } from './worktree-port.js';
+import type { RepoMergeView } from '../repos/overview.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -114,6 +142,9 @@ export type AutoMergeLeftReason =
   | 'ci_failed'
   | 'changes_requested'
   | 'not_low_risk'
+  | 'auto_stopped'
+  | 'behind_base'
+  | 'kept_for_owner'
   | 'still_waiting'
   | 'github_refused'
   | 'outcome_unknown';
@@ -139,6 +170,10 @@ export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string
   ci_failed: 'a check failed on this commit',
   changes_requested: 'a reviewer asked for changes',
   not_low_risk: 'it changes more than documentation or tests',
+  auto_stopped: 'GC has stopped merging by itself in this repository until you start it again on FOR YOU',
+  behind_base:
+    'the main branch moved on since Perkins passed it, so it waits until its branch is updated and Perkins and CI pass it again',
+  kept_for_owner: 'it changes something that always waits for you',
   still_waiting: 'checks or GitHub were still not finished an hour after Perkins passed it',
   github_refused: 'GitHub refused the merge',
   outcome_unknown: 'GC asked GitHub to merge it but never saw the answer',
@@ -162,6 +197,12 @@ export interface AutoMergeConsideration {
  * pull request is judged against the base the first one left. */
 export interface AutoMergePass {
   readonly repositoriesMerged: Set<string>;
+  /** Repositories whose last merge and reverts this pass already looked at
+   * (#712). A pass made without it looks each time. */
+  readonly repositoriesWatched?: Set<string>;
+  /** Repositories whose reverts this pass already looked for. A pass made
+   * without it looks each time. */
+  readonly revertsScanned?: Set<string>;
 }
 
 /** The step the GitHub signal poll calls for every observed lane. */
@@ -176,6 +217,8 @@ export type AutoMergeLedger = Pick<
   | 'appendCustomEvent' | 'listDecisions' | 'listObligations' | 'listNotifications' | 'listAgents'
   | 'getNotification' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
   | 'listPendingDirectives' | 'listPendingRebriefs' | 'hasOpenDirectiveRecoveryHold'
+  | 'listEventsByPayloadFieldNoCase' | 'latestEventsPerPayloadGroup' | 'latestEventByPayloadField'
+  | 'resolveNotificationById' | 'getEvent'
 >;
 
 export interface AutoMergeOptions {
@@ -192,6 +235,12 @@ export interface AutoMergeOptions {
   readonly laneRemote: LaneRemoteResolver;
   /** The classifier; the real one unless a test swaps it. */
   readonly classify?: (input: LowRiskInput) => LowRiskJudgement;
+  /** What a `"reviewed"` repository merges (#712); the real one unless a
+   * test swaps it. */
+  readonly judgeReviewed?: (input: ReviewedInput) => ReviewedJudgement;
+  /** The default branch's commits and GitHub's revert (#712). Needed only
+   * when a repository is set to `"reviewed"`, or for Undo. */
+  readonly reviewedHost?: GhReviewedPort;
   readonly now?: () => number;
   readonly log?: Log;
 }
@@ -207,12 +256,14 @@ type Go = {
   readonly kind: 'go';
   readonly readyAt: number;
   readonly repoPath: string;
+  readonly repoName: string;
+  readonly mode: Exclude<MergeRepoMode, 'off'>;
   readonly recorded: { readonly branch: string; readonly sha: string };
   readonly baseRef: string;
 };
 type Standing =
   | { readonly kind: 'nothing' }
-  | { readonly kind: 'wait'; readonly why: string; readonly readyAt: number }
+  | { readonly kind: 'wait'; readonly why: string; readonly readyAt: number; readonly reviewed?: boolean }
   | { readonly kind: 'leave'; readonly reason: AutoMergeLeftReason; readonly extra: Readonly<Record<string, unknown>> }
   | Go;
 const NOTHING: Standing = { kind: 'nothing' };
@@ -222,9 +273,53 @@ function sameRepository(left: { readonly host: string; readonly owner: string; r
     left.repo.toLowerCase() === right.repo.toLowerCase();
 }
 
+/** How often a `"reviewed"` repository's main branch is read for reverts
+ * when no merge is about to happen (#712). */
+export const REVERT_SCAN_EVERY_MS = 5 * 60 * 1000;
+
+export interface AutoMergeUndoResult {
+  readonly revertNumber: number;
+  readonly revertUrl: string;
+  /** The revert was opened by an earlier Undo. */
+  readonly already: boolean;
+}
+
+/** Undo refused before GitHub was asked. */
+export class AutoMergeUndoRefusal extends Error {
+  constructor(readonly code: 'not_found' | 'not_undoable' | 'in_progress', message: string) {
+    super(message);
+    this.name = 'AutoMergeUndoRefusal';
+  }
+}
+
+const REVIEWED_ON_DETAIL = [
+  'Code that Perkins passed reaches your main branch without you reading it first. Where that main branch goes live by itself, these merges go live too.',
+  'GC merges a pull request only when Perkins passed its exact head, every check on it is green, the main branch is green and the branch is up to date with it.',
+  'It merges one at a time: the checks on its last merge must pass first.',
+  'Changes to CI, agent instructions, dependencies, deploys, migrations, build settings and the paths under [merge.wait] always wait for you.',
+  'Every merge shows in this feed with Undo, which opens a pull request that reverts it, for you to merge.',
+  'Undo, a revert, or failed checks on GC\'s merge stop GC here until you start it again on FOR YOU.',
+  'To stop: set the repository to "low-risk" or "off" under [merge.repos] in config.toml, then gru restart (docs/CONFIG.md).',
+].join('\n');
+
 /** Waiting: nothing is recorded, and the next pass looks again. */
 class AutoMergeWait {
   constructor(readonly why: string) {}
+}
+
+/** In a `"reviewed"` repository (#712), why GC left `head` to the owner,
+ * for the FOR YOU ready row: what it waits for. Null for any other head. */
+export function autoMergeNote(ledger: Pick<LedgerApi, 'latestJobEventByPayloadField'>, jobId: string, head: string): string | null {
+  const payload = payloadOf(ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_LEFT_EVENT, 'head', head.toLowerCase()));
+  if (payload === null || payload['mode'] !== 'reviewed') return null;
+  if (payload['reason'] === 'behind_base') {
+    return 'Waits for its branch to be updated: the main branch moved on since Perkins passed it. GC merges it by itself once Perkins and CI pass the updated branch, or you can merge it now.';
+  }
+  if (payload['reason'] === 'still_waiting' && typeof payload['waiting_on'] === 'string') {
+    return `GC left this one to you: an hour after Perkins passed it, it still waited (${payload['waiting_on']}).`;
+  }
+  const why = payload['why'];
+  return typeof why === 'string' && why !== '' ? `GC left this one to you: ${why}.` : null;
 }
 
 /** The job's newest merge request that has no outcome yet (merged, left,
@@ -309,8 +404,35 @@ export function headCiStatus(sha: string, checks: GhHeadChecks): 'green' | 'pend
   return passed ? 'green' : 'none';
 }
 
-function describeClasses(files: readonly LowRiskFile[]): string {
-  const counts = classCounts(files);
+/** A changed file as an automatic merge's notice lists it. */
+interface MergedFile {
+  readonly path: string;
+  /** Its class (documentation, test) or, for code, what happened to it. */
+  readonly label: string;
+}
+
+const STATUS_WORD: Readonly<Record<ReviewedFile['status'], string>> = { A: 'added', M: 'changed', D: 'deleted', T: 'type changed' };
+
+function lowRiskFileView(file: LowRiskFile): MergedFile {
+  return { path: file.path, label: file.class };
+}
+
+function reviewedFileView(file: ReviewedFile): MergedFile {
+  return { path: file.path, label: STATUS_WORD[file.status] };
+}
+
+function reviewedFilesRecord(files: readonly ReviewedFile[]): Readonly<Record<string, unknown>> {
+  const hash = createHash('sha256');
+  for (const file of files) hash.update(`${file.status}\0${file.path}\0`);
+  return {
+    file_count: files.length,
+    files: files.slice(0, AUTO_MERGE_RECORDED_PATHS).map((file) => ({ path: file.path, status: file.status })),
+    files_sha256: hash.digest('hex'),
+  };
+}
+
+function describeClasses(files: readonly MergedFile[]): string {
+  const counts = { documentation: files.filter((file) => file.label === 'documentation').length, test: files.filter((file) => file.label === 'test').length };
   const parts = (['documentation', 'test'] as const)
     .filter((name) => counts[name] > 0)
     .map((name) => (name === 'test' ? 'tests' : name));
@@ -391,9 +513,15 @@ export class AutoMerger implements AutoMergeStep {
   private readonly repoNameFor: (repoPath: string) => string | null;
   private readonly laneRemote: LaneRemoteResolver;
   private readonly classify: (input: LowRiskInput) => LowRiskJudgement;
+  private readonly judgeReviewed: (input: ReviewedInput) => ReviewedJudgement;
+  private readonly reviewedHost: GhReviewedPort | null;
   private readonly now: () => number;
   private readonly log: Log;
   private restartSettled = false;
+  /** When each repository's reverts were last looked for (#712). */
+  private readonly revertsReadAt = new Map<string, number>();
+  /** Undo requests under way, by notification id. */
+  private readonly undoing = new Set<string>();
 
   constructor(options: AutoMergeOptions) {
     this.ledger = options.ledger;
@@ -404,6 +532,8 @@ export class AutoMerger implements AutoMergeStep {
     this.repoNameFor = options.repoNameFor;
     this.laneRemote = options.laneRemote;
     this.classify = options.classify ?? classifyLowRiskChange;
+    this.judgeReviewed = options.judgeReviewed ?? judgeReviewedChange;
+    this.reviewedHost = options.reviewedHost ?? null;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => {});
   }
@@ -413,8 +543,10 @@ export class AutoMerger implements AutoMergeStep {
       this.restartSettled = true;
       this.settleFinishedJobs();
     }
+    this.recordSettings();
     this.followOnCard();
-    return { repositoriesMerged: new Set() };
+    followStopCards(this.ledger, (msg, fields) => this.log('info', msg, fields));
+    return { repositoriesMerged: new Set(), repositoriesWatched: new Set(), revertsScanned: new Set() };
   }
 
   async consider(pass: AutoMergePass, input: AutoMergeConsideration): Promise<void> {
@@ -425,6 +557,8 @@ export class AutoMerger implements AutoMergeStep {
       this.settleObserved(lane, pull, pending);
       return;
     }
+    const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
+    await this.watchOncePerPass(pass, input, repoKey);
     const head = pull.headSha?.toLowerCase() ?? null;
     if (head === null || !FULL_SHA.test(head)) return;
     const first = this.standing(lane, pull, head);
@@ -432,13 +566,12 @@ export class AutoMerger implements AutoMergeStep {
       this.carryOut(first, lane, pull, head);
       return;
     }
-    const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
     if (pass.repositoriesMerged.has(repoKey)) return;
     try {
       await this.decide(pass, input, head, first, repoKey);
     } catch (error) {
       if (error instanceof AutoMergeWait) {
-        this.carryOut({ kind: 'wait', why: error.why, readyAt: first.readyAt }, lane, pull, head);
+        this.carryOut({ kind: 'wait', why: error.why, readyAt: first.readyAt, reviewed: first.mode === 'reviewed' }, lane, pull, head);
         return;
       }
       if (error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
@@ -446,7 +579,7 @@ export class AutoMerger implements AutoMergeStep {
         // A read GitHub did not answer is tried again next pass, up to the
         // same hour as any other wait.
         this.log('warn', 'automatic merge: a GitHub read failed; trying again next pass', { job: lane.jobId, error: error.message.slice(0, 300) });
-        this.carryOut({ kind: 'wait', why: 'GitHub could not be read', readyAt: first.readyAt }, lane, pull, head);
+        this.carryOut({ kind: 'wait', why: 'GitHub could not be read', readyAt: first.readyAt, reviewed: first.mode === 'reviewed' }, lane, pull, head);
         return;
       }
       throw error;
@@ -468,7 +601,11 @@ export class AutoMerger implements AutoMergeStep {
     if (this.decided(lane.jobId, head) || this.pendingRequest(lane.jobId) !== null) return NOTHING;
     const readyAt = perkinsReadyAt(this.ledger, lane.jobId, head);
     if (readyAt === null) return NOTHING;
-    const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): Standing => ({ kind: 'leave', reason, extra });
+    // Once the repository's setting is known, a `"reviewed"` repository's
+    // leaves say so: its FOR YOU row then says why (#712).
+    let reviewed = false;
+    const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): Standing =>
+      ({ kind: 'leave', reason, extra: reviewed ? { ...extra, mode: 'reviewed' } : extra });
     const laneRecord = this.ledger.listWorktrees({ jobId: lane.jobId }).find((record) => record.kind === 'job' && record.status !== 'swept');
     if (laneRecord === undefined) return leave('lane_unavailable');
     // The pull request must be in the lane's own repository (review M2):
@@ -478,12 +615,19 @@ export class AutoMerger implements AutoMergeStep {
     const repoName = this.repoNameFor(laneRecord.repoPath);
     if (repoName === null || !this.managedRepos().includes(repoName)) return leave('repository_not_managed');
     const setting = mergeSettingFor(this.config(), repoName);
-    if (setting.mode === 'off') return leave('auto_off', { setting: 'config' });
+    const mode = setting.mode;
+    reviewed = mode === 'reviewed';
+    if (mode === 'off') return leave('auto_off', { setting: 'config' });
     if (!setting.explicit) {
       const card = this.cardState();
       if (card === 'off') return leave('auto_off', { setting: 'card' });
       if (card === 'waiting') return leave('first_day');
     }
+    // A stop (#712: Undo, a revert, or failed or unfinished checks on GC's
+    // own merge) holds every automatic merge in the repository until the
+    // owner starts it again or writes a new setting.
+    const stop = currentStop(this.ledger, lane.repo);
+    if (stop !== null) return leave('auto_stopped', { stop: stop.seq, stop_reason: payloadOf(stop)?.['reason'] ?? null });
     const registered = job.prUrl === null ? null : parseGitHubPrUrl(job.prUrl);
     if (registered === null || registered.number !== pr.number || registered.owner.toLowerCase() !== lane.repo.owner.toLowerCase() ||
       registered.repo.toLowerCase() !== lane.repo.repo.toLowerCase()) return leave('pr_not_registered');
@@ -498,7 +642,8 @@ export class AutoMerger implements AutoMergeStep {
     // target is another lane's branch, could bring its own rules.
     const defaultBranch = pr.defaultBranch ?? null;
     if (defaultBranch === null || baseRef !== defaultBranch) return leave('not_default_branch', { base: baseRef, default_branch: defaultBranch });
-    if (pr.mergeableState === null || pr.mergeableState === 'unknown') return { kind: 'wait', why: 'GitHub has not worked out whether it can merge', readyAt };
+    if (pr.mergeableState === null || pr.mergeableState === 'unknown') return { kind: 'wait', why: 'GitHub has not worked out whether it can merge', readyAt, reviewed };
+    if (reviewed && pr.mergeableState === 'behind') return leave('behind_base', { mergeable_state: pr.mergeableState });
     if (pr.mergeableState !== 'clean') return leave('not_mergeable', { mergeable_state: pr.mergeableState });
     const hold = this.ownerHold(lane, pr);
     if (hold !== null) return leave(hold.reason, hold.extra);
@@ -506,9 +651,38 @@ export class AutoMerger implements AutoMergeStep {
       return leave('work_unsettled');
     }
     if (this.ledger.listPendingDirectives({ jobId: lane.jobId, states: LIVE_DIRECTIVE_STATES }).length > 0) {
-      return { kind: 'wait', why: 'a minion is still working on it', readyAt };
+      return { kind: 'wait', why: 'a minion is still working on it', readyAt, reviewed };
     }
-    return { kind: 'go', readyAt, repoPath: laneRecord.repoPath, recorded, baseRef };
+    // A red main branch pauses every automatic merge in the repository
+    // (#712), whoever turned it red; green lifts the pause.
+    if (redMainWorkflow(this.ledger, lane.repo) !== null) return { kind: 'wait', why: 'the main branch is red', readyAt, reviewed };
+    if (mode === 'reviewed') {
+      const previous = this.previousMergeUnsettled(lane.repo, repoName);
+      if (previous !== null) return { kind: 'wait', why: previous, readyAt, reviewed };
+    }
+    return { kind: 'go', readyAt, repoPath: laneRecord.repoPath, repoName, mode, recorded, baseRef };
+  }
+
+  /**
+   * One at a time (#712): in a `"reviewed"` repository, GC merges only once
+   * its previous merge there is settled: GitHub answered the merge request,
+   * and the checks on the merge commit passed, or nothing ran on it (see
+   * {@link mainChecksOutcome}). Merges from before the repository was set to
+   * `"reviewed"` do not count. Returns what it waits for, or null.
+   */
+  private previousMergeUnsettled(repo: RepoRef, repoName: string): string | null {
+    const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
+    const requested = this.ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_REQUESTED_EVENT, 'repo', repoFullName(repo), 1)[0] ?? null;
+    if (requested !== null && requested.seq > since && requested.jobId !== null && pendingAutoMerge(this.ledger, requested.jobId) !== null) {
+      return 'GitHub has not answered GC\'s last merge in this repository';
+    }
+    const latest = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, 1)[0];
+    if (latest === undefined || latest.seq <= since) return null;
+    const outcome = recordedMainChecks(this.ledger, latest);
+    // A failed or unfinished outcome recorded a stop: while it stands the
+    // head is left above, and once the owner starts GC again it is settled.
+    if (outcome !== null) return null;
+    return 'the checks on GC\'s last merge in this repository have not finished';
   }
 
   /** Act on a standing that is not `go`: record a leave, or a wait that ran
@@ -516,7 +690,7 @@ export class AutoMerger implements AutoMergeStep {
   private carryOut(standing: Exclude<Standing, { readonly kind: 'go' }>, lane: TrackedLane, pr: GhPull, head: string): void {
     if (standing.kind === 'leave') this.leave(lane, pr, head, standing.reason, standing.extra);
     else if (standing.kind === 'wait' && this.now() - standing.readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) {
-      this.leave(lane, pr, head, 'still_waiting', { waiting_on: standing.why });
+      this.leave(lane, pr, head, 'still_waiting', { waiting_on: standing.why, ...(standing.reviewed === true ? { mode: 'reviewed' } : {}) });
     }
   }
 
@@ -526,8 +700,10 @@ export class AutoMerger implements AutoMergeStep {
     const { lane, pull } = input;
     const pr = pull!;
     const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): void => {
-      this.leave(lane, pr, head, reason, extra);
+      this.leave(lane, pr, head, reason, first.mode === 'reviewed' ? { ...extra, mode: 'reviewed' } : extra);
     };
+    // A revert that landed since the last look stops this merge (#712).
+    if (first.mode === 'reviewed') await this.watchRepository(pass, input, first.repoName, first.baseRef, true);
     const checks = await input.call(`head checks ${repoFullName(lane.repo)}@${head.slice(0, 12)}`, () => this.host.readHeadChecks({ repo: lane.repo, sha: head }));
     const ci = headCiStatus(head, checks);
     if (ci === 'unreadable') return leave('checks_unreadable', { check_runs: checks.checkRunTotal, statuses: checks.statusTotal });
@@ -544,18 +720,45 @@ export class AutoMerger implements AutoMergeStep {
       this.carryOut(final, lane, pr, head);
       return;
     }
-    const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha });
-    if (!judgement.lowRisk) {
-      return leave('not_low_risk', { why: LOW_RISK_REFUSAL_TEXT[judgement.reason], merge_base: mergeBase, target: targetTip, refusal: judgement.reason, path: judgement.path });
+    let files: readonly MergedFile[];
+    let record: Readonly<Record<string, unknown>>;
+    if (final.mode === 'reviewed') {
+      // Perkins read the change against the main branch as it then was. A
+      // branch behind the main branch's tip would bring in, untested
+      // together, whatever landed since: it waits to be updated, then for
+      // Perkins and CI to pass the new head (owner, 2026-12-16).
+      const reviewedBase = this.reviewedDiffBase(lane.jobId, head);
+      if (mergeBase !== targetTip || reviewedBase !== mergeBase) {
+        return leave('behind_base', { merge_base: mergeBase, target: targetTip, reviewed_base: reviewedBase });
+      }
+      const judgement = this.judgeReviewed({
+        repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha,
+        ownerWait: mergeWaitFor(this.config(), final.repoName),
+      });
+      if (!judgement.mergeable) {
+        return leave('kept_for_owner', { why: REVIEWED_REFUSAL_TEXT[judgement.reason], refusal: judgement.reason, path: judgement.path, merge_base: mergeBase });
+      }
+      files = judgement.files.map(reviewedFileView);
+      record = reviewedFilesRecord(judgement.files);
+    } else {
+      const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha });
+      if (!judgement.lowRisk) {
+        return leave('not_low_risk', { why: LOW_RISK_REFUSAL_TEXT[judgement.reason], merge_base: mergeBase, target: targetTip, refusal: judgement.reason, path: judgement.path });
+      }
+      files = judgement.files.map(lowRiskFileView);
+      record = { ...filesRecord(judgement.files), manifest_blob: judgement.manifestBlob };
     }
     // The merge call is the one request that must not be cut off by the
     // budget after its record is written: without room for it, wait.
     if (input.callsLeft() < 1) throw new AutoMergeWait('the poll budget for this pass is spent');
-    const identity = { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), branch: lane.branch, base_branch: final.baseRef, merge_base: mergeBase };
+    const identity = {
+      head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), host: lane.repo.host, repo_name: final.repoName, mode: final.mode,
+      branch: lane.branch, base_branch: final.baseRef, merge_base: mergeBase,
+    };
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_REQUESTED_EVENT,
       jobId: lane.jobId,
-      payload: { ...identity, ...filesRecord(judgement.files), rules_at: final.recorded.sha, manifest_blob: judgement.manifestBlob },
+      payload: { ...identity, ...record, rules_at: final.recorded.sha },
     });
     pass.repositoriesMerged.add(repoKey);
     let answer;
@@ -572,7 +775,7 @@ export class AutoMerger implements AutoMergeStep {
       }
       const status = ghHttpStatus(error);
       if (status !== null && status >= 400 && status < 500) {
-        this.leave(lane, pr, head, 'github_refused', { status, message: error instanceof Error ? error.message.slice(0, 300) : String(error) }, judgement.files);
+        this.leave(lane, pr, head, 'github_refused', { status, message: error instanceof Error ? error.message.slice(0, 300) : String(error) }, files);
         return;
       }
       // A timeout, a server error or no answer: the merge may have happened.
@@ -581,26 +784,34 @@ export class AutoMerger implements AutoMergeStep {
       return;
     }
     if (!answer.merged) {
-      this.leave(lane, pr, head, 'github_refused', { status: 200, message: answer.message.slice(0, 300) }, judgement.files);
+      this.leave(lane, pr, head, 'github_refused', { status: 200, message: answer.message.slice(0, 300) }, files);
       return;
     }
-    this.recordMerged(lane, pr, head, { merge_commit_sha: answer.sha, files: judgement.files });
+    this.recordMerged(lane, pr, head, { merge_commit_sha: answer.sha, files, mode: final.mode, repoName: final.repoName });
   }
 
   private recordMerged(
     lane: TrackedLane, pr: GhPull, head: string,
-    input: { readonly merge_commit_sha: string | null; readonly files: readonly LowRiskFile[] | null; readonly seenAfterRestart?: boolean },
+    input: {
+      readonly merge_commit_sha: string | null;
+      readonly files: readonly MergedFile[] | null;
+      readonly mode: Exclude<MergeRepoMode, 'off'>;
+      readonly repoName: string | null;
+      readonly seenAfterRestart?: boolean;
+    },
   ): void {
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_MERGED_EVENT,
       jobId: lane.jobId,
       payload: {
-        head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), merge_commit_sha: input.merge_commit_sha,
+        head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), host: lane.repo.host, repo_name: input.repoName, mode: input.mode,
+        merge_commit_sha: input.merge_commit_sha,
         ...(input.seenAfterRestart === true ? { seen_after_restart: true } : {}),
       },
     });
     const files = input.files ?? [];
-    const what = files.length > 0 ? ` (${describeClasses(files)})` : '';
+    const reviewed = input.mode === 'reviewed';
+    const what = reviewed ? ' (code Perkins passed)' : files.length > 0 ? ` (${describeClasses(files)})` : '';
     this.notifications.post({
       id: `${AUTO_MERGE_MERGED_NOTICE}:${lane.jobId}:${head}`,
       kind: AUTO_MERGE_MERGED_NOTICE,
@@ -611,43 +822,303 @@ export class AutoMerger implements AutoMergeStep {
         ...(pr.url !== null ? [pr.url] : []),
         input.seenAfterRestart === true
           ? 'GC asked GitHub to merge it before a restart; GitHub shows it merged.'
-          : 'It counted as low-risk because every changed file is one of these:',
-        ...files.slice(0, AUTO_MERGE_RECORDED_PATHS).map((file) => `- ${file.path}: ${file.class}`),
+          : reviewed
+            ? 'Perkins passed this exact head (his review is on the pull request), every check on it was green, the main branch was green and the branch was up to date with it. The changed files:'
+            : 'It counted as low-risk because every changed file is one of these:',
+        ...files.slice(0, AUTO_MERGE_RECORDED_PATHS).map((file) => `- ${file.path}: ${file.label}`),
         ...(files.length > AUTO_MERGE_RECORDED_PATHS ? [`- and ${files.length - AUTO_MERGE_RECORDED_PATHS} more`] : []),
         `Merged head ${head}${input.merge_commit_sha !== null ? `, merge commit ${input.merge_commit_sha}` : ''}.`,
-        'To stop automatic merges: [merge] auto = "off" in config.toml, then gru restart (docs/CONFIG.md).',
+        ...(reviewed
+          ? [
+            'GC merges nothing else here until the checks on this merge pass; if they fail, it stops and asks you.',
+            'Undo opens a pull request that reverts this one, for you to merge; GC never merges it. Undo also stops GC merging by itself here until you start it again.',
+            'To stop automatic merges here: set the repository to "low-risk" or "off" under [merge.repos] in config.toml, then gru restart (docs/CONFIG.md).',
+          ]
+          : ['To stop automatic merges: [merge] auto = "off" in config.toml, then gru restart (docs/CONFIG.md).']),
       ].join('\n'),
     });
-    this.log('info', 'automatic merge: merged a low-risk pull request', { job: lane.jobId, pr: pr.number, head });
+    this.log('info', reviewed ? 'automatic merge: merged code Perkins passed' : 'automatic merge: merged a low-risk pull request', { job: lane.jobId, pr: pr.number, head });
   }
 
-  /** Record that `head` is left to the owner. A head GC had judged low-risk
-   * (`files`) also gets a FEED notice saying why. */
+  /** Record that `head` is left to the owner. A head GC had judged it could
+   * merge (`files`), and in a `"reviewed"` repository a head that waits for
+   * an update or for the owner, also get a FEED notice saying why. */
   private leave(
     lane: TrackedLane, pr: GhPull, head: string, reason: AutoMergeLeftReason,
-    extra: Readonly<Record<string, unknown>> = {}, files: readonly LowRiskFile[] | null = null,
+    extra: Readonly<Record<string, unknown>> = {}, files: readonly MergedFile[] | null = null,
   ): void {
+    const why = typeof extra['why'] === 'string' && reason === 'kept_for_owner' ? extra['why'] : AUTO_MERGE_REASON_TEXT[reason];
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_LEFT_EVENT,
       jobId: lane.jobId,
       payload: { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), reason, why: AUTO_MERGE_REASON_TEXT[reason], ...extra },
     });
-    if (files !== null || reason === 'outcome_unknown') {
+    if (files !== null || reason === 'outcome_unknown' || reason === 'behind_base' || reason === 'kept_for_owner') {
+      const behind = reason === 'behind_base';
       this.notifications.post({
         id: `${AUTO_MERGE_LEFT_NOTICE}:${lane.jobId}:${head}`,
         kind: AUTO_MERGE_LEFT_NOTICE,
         routing: 'fyi',
         severity: 'info',
-        title: `${repoFullName(lane.repo)} PR #${pr.number} waits for you to merge it: ${AUTO_MERGE_REASON_TEXT[reason]}`,
+        title: behind
+          ? `${repoFullName(lane.repo)} PR #${pr.number} waits for its branch to be updated`
+          : `${repoFullName(lane.repo)} PR #${pr.number} waits for you to merge it: ${why}`,
         detail: [
           ...(pr.url !== null ? [pr.url] : []),
-          `GC did not merge head ${head}: ${AUTO_MERGE_REASON_TEXT[reason]}.`,
+          `GC did not merge head ${head}: ${why}.`,
+          ...(typeof extra['path'] === 'string' && extra['path'] !== '' ? [`The file: ${extra['path']}`] : []),
           ...(typeof extra['message'] === 'string' && extra['message'] !== '' ? [`GitHub said: ${extra['message']}`] : []),
-          'GC will not try this head again.',
+          behind
+            ? 'GC merges it by itself once its branch is updated and Perkins and CI pass the new head. You can also merge it yourself.'
+            : 'GC will not try this head again.',
         ].join('\n'),
       });
     }
     this.log('info', 'automatic merge: left to the owner', { job: lane.jobId, pr: pr.number, head, reason });
+  }
+
+  /** The base Perkins read the newest round's change against. */
+  private reviewedDiffBase(jobId: string, head: string): string | null {
+    const round = this.ledger.listRounds(jobId).at(-1);
+    if (round === undefined || round.targetRef?.trim().toLowerCase() !== head) return null;
+    const base = payloadOf(this.ledger.latestRoundEvent(round.id, 'round.perkins-review'))?.['diffBaseSha'];
+    return typeof base === 'string' && FULL_SHA.test(base.trim().toLowerCase()) ? base.trim().toLowerCase() : null;
+  }
+
+  /** Record each managed repository's setting when it changes; a repository
+   * that is now `"reviewed"` gets one FEED notice (#712). */
+  private recordSettings(): void {
+    const config = this.config();
+    for (const name of this.managedRepos()) {
+      const mode = mergeSettingFor(config, name).mode;
+      if (payloadOf(latestSetting(this.ledger, name))?.['mode'] === mode) continue;
+      const event = this.ledger.appendCustomEvent({ kind: AUTO_MERGE_SETTING_EVENT, payload: { repo_name: name, mode } }) as EventRecord;
+      if (mode !== 'reviewed') continue;
+      this.notifications.post({
+        id: `${AUTO_MERGE_REVIEWED_ON_NOTICE}:${name}:${event.seq}`,
+        kind: AUTO_MERGE_REVIEWED_ON_NOTICE,
+        routing: 'fyi',
+        severity: 'info',
+        title: `GC now merges code Perkins passed in ${name} by itself`,
+        detail: REVIEWED_ON_DETAIL,
+      });
+      this.log('info', 'automatic merge: a repository merges code Perkins passed by itself', { repo: name });
+    }
+  }
+
+  /** In a `"reviewed"` repository, the GitHub repository and default branch
+   * the lane works in; null otherwise. */
+  private reviewedTarget(lane: TrackedLane, pull: GhPull): { readonly repoName: string; readonly branch: string } | null {
+    const laneRecord = this.ledger.listWorktrees({ jobId: lane.jobId }).find((record) => record.kind === 'job' && record.status !== 'swept');
+    if (laneRecord === undefined) return null;
+    const origin = this.laneRemote(laneRecord.repoPath);
+    if (origin === null || !sameRepository(origin, lane.repo)) return null;
+    const repoName = this.repoNameFor(laneRecord.repoPath);
+    if (repoName === null || !this.managedRepos().includes(repoName)) return null;
+    if (mergeSettingFor(this.config(), repoName).mode !== 'reviewed') return null;
+    const branch = pull.defaultBranch ?? null;
+    return branch === null ? null : { repoName, branch };
+  }
+
+  /** Once per pass per repository: in a `"reviewed"` repository, settle the
+   * checks on GC's last merge and look for reverts, so a failure stops GC
+   * even when no pull request is waiting to merge. A read GitHub does not
+   * answer is tried again next pass. */
+  private async watchOncePerPass(pass: AutoMergePass, input: AutoMergeConsideration, repoKey: string): Promise<void> {
+    if (pass.repositoriesWatched?.has(repoKey) === true || input.pull === null) return;
+    pass.repositoriesWatched?.add(repoKey);
+    const target = this.reviewedTarget(input.lane, input.pull);
+    if (target === null) return;
+    try {
+      await this.watchRepository(pass, input, target.repoName, target.branch, false);
+    } catch (error) {
+      if (!(error instanceof GhApiError) || error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
+      this.log('warn', 'automatic merge: watching the main branch failed; trying again next pass', { repo: repoFullName(input.lane.repo), error: error.message.slice(0, 300) });
+    }
+  }
+
+  /** Settle the checks on GC's last merge in the repository, then look for
+   * reverts: every few minutes, and always (`force`) right before a merge. */
+  private async watchRepository(pass: AutoMergePass, input: AutoMergeConsideration, repoName: string, branch: string, force: boolean): Promise<void> {
+    const repo = input.lane.repo;
+    await this.settleLastMerge(input, repo, repoName);
+    const key = repoKeyOf(repo);
+    if (pass.revertsScanned?.has(key) === true) return;
+    const last = this.revertsReadAt.get(key);
+    if (!force && last !== undefined && this.now() - last < REVERT_SCAN_EVERY_MS) return;
+    // Only a look GitHub answered counts: a failed one is tried again, and
+    // right before a merge it holds the merge.
+    if (await this.scanReverts(input, repo, repoName, branch)) this.revertsReadAt.set(key, this.now());
+    pass.revertsScanned?.add(key);
+  }
+
+  /** GC's newest merge in the repository since it was set as it is now. */
+  private lastMergeSinceSetting(repo: RepoRef, repoName: string): RecordedAutoMerge | null {
+    const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
+    const latest = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, 1)[0];
+    return latest === undefined || latest.seq <= since ? null : latest;
+  }
+
+  private async settleLastMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string): Promise<void> {
+    const latest = this.lastMergeSinceSetting(repo, repoName);
+    if (latest === null || recordedMainChecks(this.ledger, latest) !== null) return;
+    let ci: ReturnType<typeof headCiStatus> = 'unreadable';
+    const commit = latest.mergeCommit;
+    if (commit !== null) {
+      const checks = await input.call(`main checks ${repoFullName(repo)}@${commit.slice(0, 12)}`, () => this.host.readHeadChecks({ repo, sha: commit }));
+      ci = headCiStatus(commit, checks);
+    }
+    const outcome = mainChecksOutcome(ci, this.now() - latest.at);
+    if (outcome === null) return;
+    this.ledger.appendCustomEvent({
+      kind: AUTO_MERGE_MAIN_CHECKED_EVENT,
+      jobId: latest.jobId,
+      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci },
+    });
+    if (outcome === 'failed' || outcome === 'undecided') {
+      this.stop(repo, repoName, outcome === 'failed' ? 'main_red_after_merge' : 'main_checks_undecided', {
+        pull_request: latest.url ?? `#${latest.pr}`, ...(commit !== null ? { merge_commit: commit } : {}),
+      });
+    }
+  }
+
+  /** Look for reverts of GC's merges since the repository's setting; true
+   * when GitHub was read. */
+  private async scanReverts(input: AutoMergeConsideration, repo: RepoRef, repoName: string, branch: string): Promise<boolean> {
+    const host = this.requireReviewedHost();
+    const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
+    const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, REVERT_WATCHED_MERGES).filter((merge) => merge.seq > since);
+    if (merges.length === 0) return false;
+    const key = repoKeyOf(repo);
+    const cursor = this.ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_REVERT_SCAN_EVENT, 'repo_key', key, 1)[0] ?? null;
+    const tip = cursor !== null && cursor.seq > since ? payloadOf(cursor)?.['tip'] : null;
+    let from = typeof tip === 'string' ? tip : null;
+    if (from === null) {
+      // No mark yet (or a gap reset it): start at the oldest merge since.
+      const after = Math.max(since, cursor?.seq ?? 0);
+      from = merges.filter((merge) => merge.seq > after && merge.mergeCommit !== null).at(-1)?.mergeCommit ?? null;
+      if (from === null) return false;
+    }
+    const start = from;
+    let read: Awaited<ReturnType<GhReviewedPort['commitsSince']>>;
+    try {
+      read = await input.call(`commits ${repoFullName(repo)} since ${start.slice(0, 12)}`, () => host.commitsSince({ repo, from: start, branch }));
+    } catch (error) {
+      if (!(error instanceof RevertScanGapError)) throw error;
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: null, gap: error.total } });
+      this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
+      return true;
+    }
+    const hit = revertedMerge(read.commits, merges, repo);
+    if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
+    if (read.tip !== start) {
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: read.tip } });
+    }
+    return true;
+  }
+
+  private stop(repo: RepoRef, repoName: string | null, reason: AutoMergeStopReason, detail: Readonly<Record<string, string | number>>): void {
+    const before = currentStop(this.ledger, repo);
+    const stop = recordStop(this.ledger, this.notifications, { repo, repoName, reason, detail });
+    if (before === null) this.log('warn', 'automatic merge: stopped in a repository', { repo: repoFullName(repo), reason, stop: stop.seq });
+  }
+
+  private requireReviewedHost(): GhReviewedPort {
+    if (this.reviewedHost === null) throw new Error('automatic merge: a "reviewed" repository and Undo need the GitHub reviewed port, and none was given');
+    return this.reviewedHost;
+  }
+
+  /** What a repository's board row says about automatic merging (#712):
+   * code merges by itself here, or GC stopped; null otherwise. */
+  repositoryLabel(row: { readonly key: string; readonly host: string | null; readonly fullName: string | null }): RepoMergeView | null {
+    if (!this.managedRepos().includes(row.key)) return null;
+    const mode = mergeSettingFor(this.config(), row.key).mode;
+    if (mode === 'off') return null;
+    const [owner = '', name = '', ...more] = row.fullName?.split('/') ?? [];
+    if (row.host !== null && owner !== '' && name !== '' && more.length === 0) {
+      const stop = currentStop(this.ledger, { host: row.host, owner, repo: name });
+      if (stop !== null) {
+        const why = payloadOf(stop)?.['why'];
+        return {
+          state: 'stopped',
+          label: 'Automatic merges stopped',
+          detail: `${typeof why === 'string' ? `GC stopped: ${why}. ` : ''}Every pull request here waits for you until you start GC again on FOR YOU.`,
+        };
+      }
+    }
+    if (mode !== 'reviewed') return null;
+    return {
+      state: 'reviewed',
+      label: 'Merges code Perkins passed by itself',
+      detail: 'Code that Perkins passed reaches your main branch without you reading it first. Where that main branch goes live by itself, these merges go live too.',
+    };
+  }
+
+  /**
+   * Undo (#712): open GitHub's revert pull request for a pull request GC
+   * merged, for the owner to merge; GC never merges it. The stop is recorded
+   * first, so GC merges nothing more in the repository by itself even when
+   * GitHub then fails. Asking again for the same merge returns the revert
+   * already opened.
+   */
+  async undo(notificationId: string): Promise<AutoMergeUndoResult> {
+    const notice = this.ledger.getNotification(notificationId);
+    if (notice === null || notice.kind !== AUTO_MERGE_MERGED_NOTICE) {
+      throw new AutoMergeUndoRefusal('not_found', `"${notificationId}" is not a notice of a merge GC made`);
+    }
+    const rest = notificationId.slice(AUTO_MERGE_MERGED_NOTICE.length + 1);
+    const cut = rest.lastIndexOf(':');
+    const jobId = rest.slice(0, cut);
+    const head = rest.slice(cut + 1);
+    const merged = cut < 1 ? null : this.ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', head);
+    const payload = payloadOf(merged);
+    const url = typeof payload?.['url'] === 'string' ? payload['url'] : null;
+    const parsed = url === null ? null : parseGitHubPrUrl(url);
+    if (merged === null || payload === null || parsed === null || parsed.number !== payload['pr']) {
+      throw new AutoMergeUndoRefusal('not_undoable', 'GC has no record of which pull request this merge was');
+    }
+    const repo: RepoRef = { host: parsed.host, owner: parsed.owner, repo: parsed.repo };
+    const opened = payloadOf(this.ledger.latestEventByPayloadField(AUTO_MERGE_UNDO_OPENED_EVENT, 'notification', notificationId));
+    if (opened !== null && typeof opened['revert_pr'] === 'number' && typeof opened['revert_url'] === 'string') {
+      return { revertNumber: opened['revert_pr'], revertUrl: opened['revert_url'], already: true };
+    }
+    if (this.undoing.has(notificationId)) throw new AutoMergeUndoRefusal('in_progress', 'GC is already asking GitHub to revert this pull request');
+    const host = this.requireReviewedHost();
+    this.undoing.add(notificationId);
+    try {
+      const repoName = typeof payload['repo_name'] === 'string' ? payload['repo_name'] : null;
+      this.stop(repo, repoName, 'undo', { pull_request: url! });
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_REQUESTED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head } });
+      let revert: { readonly number: number; readonly url: string };
+      try {
+        revert = await host.revertPull({ repo, number: parsed.number });
+      } catch (error) {
+        const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
+        this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_FAILED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, message } });
+        throw error;
+      }
+      this.ledger.appendCustomEvent({
+        kind: AUTO_MERGE_UNDO_OPENED_EVENT, jobId,
+        payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head, revert_pr: revert.number, revert_url: revert.url },
+      });
+      this.notifications.post({
+        id: `${AUTO_MERGE_UNDO_NOTICE}:${jobId}:${head}`,
+        kind: AUTO_MERGE_UNDO_NOTICE,
+        routing: 'fyi',
+        severity: 'info',
+        title: `GC opened PR #${revert.number}, which reverts ${repoFullName(repo)} PR #${parsed.number}: merge it to undo the change`,
+        detail: [
+          revert.url,
+          `It reverts ${url!}. GC never merges it: merge it yourself on GitHub, or close it to keep the change.`,
+          'GC merges nothing by itself in this repository until you start it again on FOR YOU.',
+        ].join('\n'),
+      });
+      this.ledger.resolveNotificationById(notificationId, 'undo');
+      this.log('info', 'automatic merge: the owner pressed Undo; GitHub opened the revert', { job: jobId, pr: parsed.number, revert: revert.number });
+      return { revertNumber: revert.number, revertUrl: revert.url, already: false };
+    } finally {
+      this.undoing.delete(notificationId);
+    }
   }
 
   /** The newest merge request recorded for the job without an outcome. */
@@ -667,7 +1138,10 @@ export class AutoMerger implements AutoMergeStep {
   private settleObserved(lane: TrackedLane, pull: GhPull, pending: Pending): void {
     const files = this.recordedFiles(pending.payload);
     if (pull.merged && pull.headSha?.toLowerCase() === pending.head) {
-      this.recordMerged(lane, pull, pending.head, { merge_commit_sha: pull.mergeCommitSha, files, seenAfterRestart: true });
+      // A request from before #712 carries no mode: it was a low-risk one.
+      const mode = pending.payload['mode'] === 'reviewed' ? 'reviewed' : 'low-risk';
+      const repoName = typeof pending.payload['repo_name'] === 'string' ? pending.payload['repo_name'] : null;
+      this.recordMerged(lane, pull, pending.head, { merge_commit_sha: pull.mergeCommitSha, files, mode, repoName, seenAfterRestart: true });
       return;
     }
     this.leave(lane, pull, pending.head, 'outcome_unknown', { observed: pull.merged ? 'merged at another head' : pull.state }, files);
@@ -697,11 +1171,17 @@ export class AutoMerger implements AutoMergeStep {
     }
   }
 
-  private recordedFiles(payload: Readonly<Record<string, unknown>>): readonly LowRiskFile[] | null {
+  private recordedFiles(payload: Readonly<Record<string, unknown>>): readonly MergedFile[] | null {
     const files = payload['files'];
     if (!Array.isArray(files)) return null;
-    return files.filter((file): file is LowRiskFile =>
-      typeof file === 'object' && file !== null && typeof (file as LowRiskFile).path === 'string' && typeof (file as LowRiskFile).class === 'string');
+    return files.flatMap((file): MergedFile[] => {
+      if (typeof file !== 'object' || file === null) return [];
+      const { path, class: fileClass, status } = file as { readonly path?: unknown; readonly class?: unknown; readonly status?: unknown };
+      if (typeof path !== 'string') return [];
+      if (typeof fileClass === 'string') return [{ path, label: fileClass }];
+      if (typeof status === 'string' && Object.hasOwn(STATUS_WORD, status)) return [{ path, label: STATUS_WORD[status as ReviewedFile['status']] }];
+      return [];
+    });
   }
 
   private recordedLaneBase(jobId: string, laneId: string): { readonly branch: string; readonly sha: string } | null {
@@ -738,7 +1218,8 @@ export class AutoMerger implements AutoMergeStep {
     const cards: NotificationRecord[] = [];
     for (let offset = 0; ; offset += 500) {
       const page = this.ledger.listNotifications({ unackedOnly: true, routing: 'needs-owner', limit: 500, offset });
-      cards.push(...page.filter((card) => card.id !== AUTO_MERGE_ON_CARD));
+      // Repository-wide cards are no question about one piece of work.
+      cards.push(...page.filter((card) => card.id !== AUTO_MERGE_ON_CARD && card.kind !== AUTO_MERGE_STOP_CARD));
       if (page.length < 500) return cards;
     }
   }

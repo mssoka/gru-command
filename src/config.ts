@@ -7,6 +7,7 @@ import { parseQuietHours } from './chat/wake-policy.js';
 import { DEFAULT_INPUT_PRICE_PER_MTOK, validateProviderProfile } from './decisions/profile.js';
 import { DECISION_SURFACES } from './decisions/questions.js';
 import { displayManagedRepoName, managedRepoNameError } from './repos/managed-names.js';
+import { CaptureGlobError, compileCaptureGlob } from './media/capture-paths.js';
 import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
@@ -377,6 +378,12 @@ export const DEFAULT_PR_MEDIA_CONFIG: PrMediaConfig = {
  * condition docs/CONFIG.md names; `off`: the owner merges every pull request. */
 export const MERGE_AUTO_MODES = ['low-risk', 'off'] as const;
 export type MergeAutoMode = (typeof MERGE_AUTO_MODES)[number];
+/** A repository's own line may also say `reviewed` (issue #712): GC merges
+ * any pull request Perkins passed and CI found green, code included, except
+ * what always waits for the owner. Off by default, and per repository only:
+ * `[merge] auto` never takes it. */
+export const MERGE_REPO_MODES = [...MERGE_AUTO_MODES, 'reviewed'] as const;
+export type MergeRepoMode = (typeof MERGE_REPO_MODES)[number];
 
 /** `[merge]` and `[merge.repos]` (issue #702). On by default (owner ruling
  * 2026-12-16). It lives in GC's own config, never in a repository's
@@ -389,13 +396,21 @@ export interface MergeConfig {
   readonly autoExplicit: boolean;
   /** One repository's own setting, by its managed name (each one is also
    * the owner's own decision for that repository). */
-  readonly repos: Readonly<Record<string, MergeAutoMode>>;
+  readonly repos: Readonly<Record<string, MergeRepoMode>>;
+  /** `[merge.wait]` (#712): paths of one repository, as globs, that always
+   * wait for the owner whatever its setting. Absent: none. */
+  readonly wait?: Readonly<Record<string, readonly string[]>>;
 }
 
 export const DEFAULT_MERGE_CONFIG: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: {} };
 
+/** The owner's own paths of a repository that always wait (`[merge.wait]`). */
+export function mergeWaitFor(merge: MergeConfig, repoName: string): readonly string[] {
+  return merge.wait !== undefined && Object.hasOwn(merge.wait, repoName) ? merge.wait[repoName]! : [];
+}
+
 /** A managed repository's setting and whether the owner wrote it. */
-export function mergeSettingFor(merge: MergeConfig, repoName: string): { readonly mode: MergeAutoMode; readonly explicit: boolean } {
+export function mergeSettingFor(merge: MergeConfig, repoName: string): { readonly mode: MergeRepoMode; readonly explicit: boolean } {
   const own = Object.hasOwn(merge.repos, repoName) ? merge.repos[repoName] : undefined;
   return own !== undefined ? { mode: own, explicit: true } : { mode: merge.auto, explicit: merge.autoExplicit };
 }
@@ -893,7 +908,7 @@ export interface GruCommandConfig {
   readonly vector: VectorConfig;
   /** `[pr_media]`: screenshots and clips in PRs and on FOR YOU. */
   readonly prMedia: PrMediaConfig;
-  /** `[merge]`: low-risk pull requests GC merges by itself (#702). */
+  /** `[merge]`: pull requests GC merges by itself (#702, #712). */
   readonly merge: MergeConfig;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
@@ -1155,33 +1170,66 @@ function requireString(
 }
 
 /** `[merge]` (#702): `auto` and the `[merge.repos]` table, each value
- * `"low-risk"` or `"off"`. A repository line must name a managed
- * repository: a typo fails loud instead of silently merging another. */
+ * `"low-risk"` or `"off"`; a repository line may also be `"reviewed"`
+ * (#712), and `[merge.wait]` lists a repository's paths that always wait. A
+ * repository line must name a managed repository: a typo fails loud instead
+ * of silently merging another. */
 function parseMergeTable(raw: unknown, managedRepos: readonly string[], file: string): MergeConfig {
   const table = requireTable(raw, file, 'merge');
-  const mode = (value: unknown, field: string): MergeAutoMode => {
-    if (typeof value !== 'string' || !(MERGE_AUTO_MODES as readonly string[]).includes(value)) {
-      throw new ConfigError(`${field} must be one of ${MERGE_AUTO_MODES.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`, file, field);
+  const mode = <T extends string>(value: unknown, field: string, modes: readonly T[]): T => {
+    if (typeof value !== 'string' || !(modes as readonly string[]).includes(value)) {
+      const reviewedHere = value === 'reviewed' && !(modes as readonly string[]).includes('reviewed');
+      throw new ConfigError(
+        reviewedHere
+          ? `${field} cannot be "reviewed": GC merges code by itself only in a repository you name under [merge.repos] (for example my-app = "reviewed")`
+          : `${field} must be one of ${modes.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`,
+        file, field,
+      );
     }
-    return value as MergeAutoMode;
+    return value as T;
   };
   for (const key of Object.keys(table)) {
-    if (key !== 'auto' && key !== 'repos') throw new ConfigError(`unknown key \`${key}\` in [merge] (valid keys: auto, repos)`, file, `merge.${key}`);
+    if (key !== 'auto' && key !== 'repos' && key !== 'wait') throw new ConfigError(`unknown key \`${key}\` in [merge] (valid keys: auto, repos, wait)`, file, `merge.${key}`);
   }
-  const repos: Record<string, MergeAutoMode> = {};
+  const managed = (name: string, field: string): void => {
+    if (!managedRepos.includes(name)) {
+      throw new ConfigError(`${field} names "${name}", which is not in managed_repos (a repository is named here exactly as in managed_repos)`, file, `${field}.${name}`);
+    }
+  };
+  const repos: Record<string, MergeRepoMode> = {};
   if (table['repos'] !== undefined) {
     const entries = requireTable(table['repos'], file, 'merge.repos');
     for (const [name, value] of Object.entries(entries)) {
-      if (!managedRepos.includes(name)) {
-        throw new ConfigError(`merge.repos names "${name}", which is not in managed_repos (a repository is named here exactly as in managed_repos)`, file, `merge.repos.${name}`);
+      managed(name, 'merge.repos');
+      repos[name] = mode(value, `merge.repos.${name}`, MERGE_REPO_MODES);
+    }
+  }
+  const wait: Record<string, readonly string[]> = {};
+  if (table['wait'] !== undefined) {
+    const entries = requireTable(table['wait'], file, 'merge.wait');
+    for (const [name, value] of Object.entries(entries)) {
+      managed(name, 'merge.wait');
+      const field = `merge.wait.${name}`;
+      if (!Array.isArray(value) || value.some((glob) => typeof glob !== 'string')) {
+        throw new ConfigError(`${field} must be a list of paths as globs, for example ["db/**", "payments/**"]`, file, field);
       }
-      repos[name] = mode(value, `merge.repos.${name}`);
+      for (const glob of value as string[]) {
+        try {
+          compileCaptureGlob(glob);
+        } catch (error) {
+          if (!(error instanceof CaptureGlobError)) throw error;
+          throw new ConfigError(`${field}: ${error.message}`, file, field);
+        }
+      }
+      wait[name] = [...(value as string[])];
     }
   }
   return {
-    auto: table['auto'] === undefined ? DEFAULT_MERGE_CONFIG.auto : mode(table['auto'], 'merge.auto'),
+    auto: table['auto'] === undefined ? DEFAULT_MERGE_CONFIG.auto : mode(table['auto'], 'merge.auto', MERGE_AUTO_MODES),
     autoExplicit: table['auto'] !== undefined,
     repos,
+    // Present only when written, so a config without it reads as before.
+    ...(Object.keys(wait).length > 0 ? { wait } : {}),
   };
 }
 

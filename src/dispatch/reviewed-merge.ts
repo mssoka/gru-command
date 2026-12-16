@@ -1,0 +1,456 @@
+import type { EventRecord, LedgerApi, NotificationRecord } from '../ledger/api.js';
+import { NotificationDecisionRefusal } from '../ledger/api.js';
+import type { NotificationDecision } from '../ledger/notification-decision.js';
+import { notificationIsDecided } from '../ledger/notification-decision.js';
+import type { NotificationCenter } from '../notifications/center.js';
+import { DEFAULT_BRANCH_CI_EVENT } from '../repos/default-branch-ci.js';
+import {
+  defaultGhRunner,
+  GhApiError,
+  ghApiJson,
+  ghApiWriteJson,
+  repoFullName,
+  type GhCommandRunner,
+  type RepoRef,
+} from './github-poll.js';
+
+/**
+ * Issue #712: what a repository set to `"reviewed"` needs beyond #702's
+ * conditions before GC merges code by itself, and what stops it.
+ *
+ * - **The main branch is green.** Every default-branch workflow's newest
+ *   decisive run passed (#446's cursors). While one is red, no automatic merge
+ *   in that repository happens, low-risk ones included; green lifts it. Such a
+ *   pause is never a stop: a merge GC did not make cannot stop it for good.
+ * - **One at a time.** Before the next merge, the checks on the previous
+ *   automatic merge's commit must have passed. Nothing that ran there counts
+ *   as passed ten minutes after the merge: a repository whose workflows do not
+ *   run on the main branch, or not for those paths, is never held for ever.
+ * - **Stops.** The checks on GC's own merge failing, or not deciding within an
+ *   hour, an Undo, or a revert of a pull request GC merged stop the
+ *   repository's automatic merges. A stop lasts until the owner answers
+ *   "Start again" on FOR YOU, or until the repository's setting is no longer
+ *   `"reviewed"` (a new setting is a new decision).
+ *
+ * Everything is recorded as ledger events, read synchronously in the merge
+ * step's final check right before the merge request: a stop that lands while
+ * GitHub is read holds.
+ */
+
+export const AUTO_MERGE_STOPPED_EVENT = 'merge.auto-stopped';
+export const AUTO_MERGE_STARTED_EVENT = 'merge.auto-started';
+/** The checks on one automatic merge's commit, decided once. */
+export const AUTO_MERGE_MAIN_CHECKED_EVENT = 'merge.auto-main-checked';
+/** How far the default branch has been read for reverts. */
+export const AUTO_MERGE_REVERT_SCAN_EVENT = 'merge.auto-revert-scanned';
+/** A repository's setting as GC last saw it, recorded when it changes. */
+export const AUTO_MERGE_SETTING_EVENT = 'merge.auto-setting';
+export const AUTO_MERGE_UNDO_REQUESTED_EVENT = 'merge.auto-undo-requested';
+export const AUTO_MERGE_UNDO_OPENED_EVENT = 'merge.auto-undo-opened';
+export const AUTO_MERGE_UNDO_FAILED_EVENT = 'merge.auto-undo-failed';
+
+/** The FOR YOU card of a stop (kind; its id adds the stop's seq). */
+export const AUTO_MERGE_STOP_CARD = 'merge.auto-stopped';
+export const AUTO_MERGE_START_AGAIN = 'start-again';
+/** FEED notices: a repository now merges code by itself; an Undo's revert. */
+export const AUTO_MERGE_REVIEWED_ON_NOTICE = 'merge.reviewed-on';
+export const AUTO_MERGE_UNDO_NOTICE = 'merge.auto-undo';
+
+/** A merge commit on which no check ran counts as passed this long after
+ * the merge. */
+export const NOTHING_RAN_AFTER_MS = 10 * 60 * 1000;
+/** Checks on GC's merge that are still undecided this long after it stop
+ * the repository. */
+export const MAIN_CHECKS_LIMIT_MS = 60 * 60 * 1000;
+/** How many of GC's merges in one repository a revert is looked for. */
+export const REVERT_WATCHED_MERGES = 200;
+/** How many commits one revert scan reads before it fails loud. */
+export const REVERT_SCAN_MAX_COMMITS = 1000;
+
+export type AutoMergeStopReason = 'undo' | 'reverted' | 'main_red_after_merge' | 'main_checks_undecided' | 'reverts_unreadable';
+
+export const AUTO_MERGE_STOP_TEXT: Readonly<Record<AutoMergeStopReason, string>> = {
+  undo: 'you pressed Undo on a pull request GC merged',
+  reverted: 'a pull request GC merged was reverted',
+  main_red_after_merge: 'the checks on the main branch failed on a merge GC made',
+  main_checks_undecided: 'the checks on the main branch did not finish within an hour of a merge GC made',
+  reverts_unreadable: 'GC could not read far enough back on the main branch to see whether a merge it made was reverted',
+};
+
+/** The default branch moved on by more commits than one revert scan reads:
+ * GC cannot tell whether one of its merges was reverted. */
+export class RevertScanGapError extends GhApiError {
+  constructor(message: string, readonly total: number) {
+    super(message);
+    this.name = 'RevertScanGapError';
+  }
+}
+
+/** One repository, as every #712 record names it: host, owner and name,
+ * folded. */
+export function repoKeyOf(repo: RepoRef): string {
+  return `${repo.host}/${repo.owner}/${repo.repo}`.toLowerCase();
+}
+
+function payloadOf(event: EventRecord | null | undefined): Readonly<Record<string, unknown>> | null {
+  const payload = event?.payload;
+  return typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
+}
+
+type StopLedger = Pick<LedgerApi, 'listEventsByPayloadFieldNoCase'>;
+
+/** The newest setting recorded for a managed repository, or null. */
+export function latestSetting(ledger: StopLedger, repoName: string): EventRecord | null {
+  return ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_SETTING_EVENT, 'repo_name', repoName, 1)[0] ?? null;
+}
+
+/** Whether `stop` still stands: no "Start again" after it, and no new
+ * setting for its repository since (a new setting is a new decision). */
+function stopStands(ledger: StopLedger, stop: EventRecord): boolean {
+  const payload = payloadOf(stop);
+  const key = payload?.['repo_key'];
+  if (typeof key !== 'string') return false;
+  const started = ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STARTED_EVENT, 'repo_key', key, 1)[0] ?? null;
+  if (started !== null && started.seq > stop.seq) return false;
+  const name = payload?.['repo_name'];
+  const setting = typeof name === 'string' ? latestSetting(ledger, name) : null;
+  return setting === null || setting.seq < stop.seq;
+}
+
+/** The repository's standing stop (its event), or null when it merges. */
+export function currentStop(ledger: StopLedger, repo: RepoRef): EventRecord | null {
+  const stopped = ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STOPPED_EVENT, 'repo_key', repoKeyOf(repo), 1)[0] ?? null;
+  return stopped !== null && stopStands(ledger, stopped) ? stopped : null;
+}
+
+/** A red default-branch workflow of the repository (#446's newest cursor per
+ * workflow), or null when none is red. */
+export function redMainWorkflow(
+  ledger: Pick<LedgerApi, 'latestEventsPerPayloadGroup'>,
+  repo: RepoRef,
+): { readonly workflow: string; readonly sha: string } | null {
+  const cursors = ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', repoFullName(repo), 'scope');
+  for (const cursor of cursors) {
+    const payload = payloadOf(cursor);
+    if (payload === null || payload['verdict'] !== 'red') continue;
+    if (typeof payload['host'] === 'string' && payload['host'].toLowerCase() !== repo.host.toLowerCase()) continue;
+    return {
+      workflow: typeof payload['workflow'] === 'string' ? payload['workflow'].slice(0, 120) : 'a workflow',
+      sha: typeof payload['sha'] === 'string' ? payload['sha'] : '',
+    };
+  }
+  return null;
+}
+
+/** One automatic merge GC made, as its record says. */
+export interface RecordedAutoMerge {
+  readonly seq: number;
+  readonly at: number;
+  readonly jobId: string | null;
+  readonly pr: number;
+  readonly head: string;
+  readonly mergeCommit: string | null;
+  readonly url: string | null;
+}
+
+function recordedMerge(event: EventRecord): RecordedAutoMerge | null {
+  const payload = payloadOf(event);
+  const pr = payload?.['pr'];
+  const head = payload?.['head'];
+  if (payload === null || typeof pr !== 'number' || typeof head !== 'string') return null;
+  const commit = payload['merge_commit_sha'];
+  const at = Date.parse(event.ts);
+  return {
+    seq: event.seq,
+    at: Number.isFinite(at) ? at : 0,
+    jobId: event.jobId,
+    pr,
+    head: head.toLowerCase(),
+    mergeCommit: typeof commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(commit) ? commit.toLowerCase() : null,
+    url: typeof payload['url'] === 'string' ? payload['url'] : null,
+  };
+}
+
+/** GC's automatic merges in one repository, newest first. */
+export function recordedAutoMerges(
+  ledger: Pick<LedgerApi, 'listEventsByPayloadFieldNoCase'>,
+  mergedKind: string,
+  repo: RepoRef,
+  limit: number,
+): readonly RecordedAutoMerge[] {
+  return ledger.listEventsByPayloadFieldNoCase(mergedKind, 'repo', repoFullName(repo), limit)
+    .map(recordedMerge)
+    .filter((merge): merge is RecordedAutoMerge => merge !== null);
+}
+
+/** What the checks on a merge commit say, as the merge step reads them. */
+export type MainChecksOutcome = 'passed' | 'nothing_ran' | 'failed' | 'undecided';
+
+/**
+ * Decide the checks on an automatic merge's commit, or null to wait: green
+ * passed; a failure failed; nothing that ran and passed (no check, or only
+ * skipped and neutral ones) counts as passed {@link NOTHING_RAN_AFTER_MS}
+ * after the merge; checks still running, or an answer GC could not read
+ * whole, decide as undecided {@link MAIN_CHECKS_LIMIT_MS} after it.
+ */
+export function mainChecksOutcome(
+  ci: 'green' | 'pending' | 'failed' | 'none' | 'unreadable',
+  sinceMergeMs: number,
+): MainChecksOutcome | null {
+  if (ci === 'green') return 'passed';
+  if (ci === 'failed') return 'failed';
+  if (ci === 'none') return sinceMergeMs >= NOTHING_RAN_AFTER_MS ? 'nothing_ran' : null;
+  return sinceMergeMs >= MAIN_CHECKS_LIMIT_MS ? 'undecided' : null;
+}
+
+/** The recorded outcome of the checks on one automatic merge, or null. */
+export function recordedMainChecks(ledger: Pick<LedgerApi, 'latestEventByPayloadField'>, merge: RecordedAutoMerge): MainChecksOutcome | null {
+  const result = payloadOf(ledger.latestEventByPayloadField(AUTO_MERGE_MAIN_CHECKED_EVENT, 'merged_seq', String(merge.seq)))?.['result'];
+  return result === 'passed' || result === 'nothing_ran' || result === 'failed' || result === 'undecided' ? result : null;
+}
+
+/** One commit on the default branch: its id and message. */
+export interface BranchCommit {
+  readonly sha: string;
+  readonly message: string;
+}
+
+/**
+ * The first merge among `merges` that one of `commits` reverts: git's
+ * "This reverts commit <id>" naming its merge commit or head, GitHub's
+ * revert branch `revert-<number>-…`, or GitHub's revert text
+ * "Reverts <owner>/<repo>#<number>".
+ */
+export function revertedMerge(
+  commits: readonly BranchCommit[],
+  merges: readonly RecordedAutoMerge[],
+  repo: RepoRef,
+): { readonly merge: RecordedAutoMerge; readonly commit: string } | null {
+  const fullName = repoFullName(repo).toLowerCase();
+  for (const commit of commits) {
+    const message = commit.message;
+    const ids = [...message.matchAll(/This reverts commit ([0-9a-f]{7,64})/giu)].map((match) => match[1]!.toLowerCase());
+    const branchNumbers = [...message.matchAll(/(?:^|[\s/:])revert-(\d+)-/gmu)].map((match) => Number(match[1]));
+    const named = [...message.matchAll(/Reverts ([\w.-]+\/[\w.-]+)#(\d+)/gu)]
+      .filter((match) => match[1]!.toLowerCase() === fullName)
+      .map((match) => Number(match[2]));
+    for (const merge of merges) {
+      const byId = ids.some((id) => (merge.mergeCommit?.startsWith(id) ?? false) || merge.head.startsWith(id));
+      if (byId || branchNumbers.includes(merge.pr) || named.includes(merge.pr)) return { merge, commit: commit.sha };
+    }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------
+// The stop card
+// ------------------------------------------------------------------
+
+export function stopCardId(stopSeq: number): string {
+  return `${AUTO_MERGE_STOP_CARD}:${stopSeq}`;
+}
+
+/** The stop card's typed decision. Its only answer starts GC again; doing
+ * nothing keeps the repository stopped. */
+export function stopDecision(repoName: string, reason: AutoMergeStopReason): NotificationDecision {
+  return {
+    question: `Should GC start merging pull requests Perkins passed in ${repoName} by itself again?`,
+    context:
+      `GC stopped merging by itself in ${repoName}: ${AUTO_MERGE_STOP_TEXT[reason]}. ` +
+      'Until you answer, every pull request there waits for you to merge it.',
+    recommendation: 'Look at what went wrong first. Start again once the main branch is green and you trust the change that caused it.',
+    recommendedOption: AUTO_MERGE_START_AGAIN,
+    ifNothing: `If you do nothing, GC stays stopped in ${repoName} and you merge every pull request there yourself.`,
+    reservedClass: 'merge',
+    whyNotDelegable: 'Who merges pull requests is your call; Gru and Silas never decide it for you.',
+    options: [
+      {
+        id: AUTO_MERGE_START_AGAIN,
+        label: 'Start again',
+        consequence: `GC merges pull requests Perkins passed in ${repoName} by itself again, under the same rules.`,
+      },
+    ],
+    discussion: false,
+  };
+}
+
+export type StopLedgerWrites = Pick<
+  LedgerApi,
+  | 'appendCustomEvent' | 'listEventsByPayloadFieldNoCase' | 'getNotification' | 'getEvent' | 'listNotifications'
+  | 'resolveOwnerDecision' | 'withdrawOwnerProposal'
+>;
+
+/** Record a stop and ask the owner on FOR YOU. A repository already stopped
+ * keeps its first stop (and card). */
+export function recordStop(
+  ledger: StopLedgerWrites,
+  notifications: Pick<NotificationCenter, 'post'>,
+  input: {
+    readonly repo: RepoRef;
+    readonly repoName: string | null;
+    readonly reason: AutoMergeStopReason;
+    readonly detail: Readonly<Record<string, string | number>>;
+  },
+): EventRecord {
+  const standing = currentStop(ledger, input.repo);
+  if (standing !== null) return standing;
+  const shown = input.repoName ?? repoFullName(input.repo);
+  const event = ledger.appendCustomEvent({
+    kind: AUTO_MERGE_STOPPED_EVENT,
+    payload: {
+      repo_key: repoKeyOf(input.repo), repo: repoFullName(input.repo), repo_name: input.repoName, reason: input.reason,
+      why: AUTO_MERGE_STOP_TEXT[input.reason], ...input.detail,
+    },
+  }) as EventRecord;
+  notifications.post({
+    id: stopCardId(event.seq),
+    kind: AUTO_MERGE_STOP_CARD,
+    routing: 'needs-owner',
+    severity: 'error',
+    title: `GC stopped merging by itself in ${shown}`,
+    detail: [
+      `Why: ${AUTO_MERGE_STOP_TEXT[input.reason]}.`,
+      ...Object.entries(input.detail).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`),
+      'To stop it for good instead, set the repository to "low-risk" or "off" under [merge.repos] in config.toml, then gru restart.',
+    ].join('\n'),
+    decision: stopDecision(shown, input.reason),
+  });
+  return event;
+}
+
+function openStopCards(ledger: Pick<LedgerApi, 'listNotifications'>): readonly NotificationRecord[] {
+  const cards: NotificationRecord[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const page = ledger.listNotifications({ unackedOnly: true, routing: 'needs-owner', limit: 500, offset });
+    cards.push(...page.filter((card) => card.kind === AUTO_MERGE_STOP_CARD));
+    if (page.length < 500) return cards;
+  }
+}
+
+/**
+ * Carry out the open stop cards, once per pass: "Start again" lifts the
+ * stop and closes the card; a card whose stop no longer stands (a new
+ * setting for its repository) is withdrawn unanswered.
+ */
+export function followStopCards(
+  ledger: StopLedgerWrites,
+  log: (msg: string, fields: Record<string, unknown>) => void,
+): void {
+  for (const card of openStopCards(ledger)) {
+    const stop = ledger.getEvent(Number(card.id.slice(AUTO_MERGE_STOP_CARD.length + 1)));
+    const payload = payloadOf(stop);
+    const key = payload?.['repo_key'];
+    const live = stop !== null && stop.kind === AUTO_MERGE_STOPPED_EVENT && stopStands(ledger, stop);
+    if (notificationIsDecided(card) && card.decidedOption === AUTO_MERGE_START_AGAIN) {
+      if (live && typeof key === 'string') {
+        ledger.appendCustomEvent({
+          kind: AUTO_MERGE_STARTED_EVENT,
+          payload: { repo_key: key, repo: payload?.['repo'] ?? null, stop_seq: stop.seq, by: 'owner' },
+        });
+        log('automatic merge: the owner started a repository again', { repo: payload?.['repo'] ?? null });
+      }
+      try {
+        ledger.resolveOwnerDecision(card.id, 'GC merges pull requests Perkins passed in this repository by itself again.', {
+          credential: 'internal', declaredActor: null,
+        });
+      } catch (error) {
+        if (!(error instanceof NotificationDecisionRefusal)) throw error;
+        log('automatic merge: the stop card could not be closed', { card: card.id, error: error.message });
+      }
+      continue;
+    }
+    if (!live && !notificationIsDecided(card)) {
+      ledger.withdrawOwnerProposal(card.id, 'The repository has a new merge setting, so this question is closed.');
+      log('automatic merge: a stop lifted by a new setting', { card: card.id });
+    }
+  }
+}
+
+// ------------------------------------------------------------------
+// GitHub: the default branch's commits, and GitHub's revert
+// ------------------------------------------------------------------
+
+/** The reads and the one write #712 adds (real one: {@link GhReviewedApi}). */
+export interface GhReviewedPort {
+  /** The commits on `branch` after `from` (oldest first), and its tip. Fails
+   * loud past {@link REVERT_SCAN_MAX_COMMITS}. */
+  commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
+    readonly commits: readonly BranchCommit[];
+    readonly tip: string;
+  }>;
+  /** Ask GitHub to open its revert pull request for a merged one (its
+   * Revert button). */
+  revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }>;
+}
+
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+export class GhReviewedApi implements GhReviewedPort {
+  constructor(
+    private readonly run: GhCommandRunner = defaultGhRunner(),
+    private readonly binary = 'gh',
+  ) {}
+
+  async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
+    readonly commits: readonly BranchCommit[];
+    readonly tip: string;
+  }> {
+    const label = `commits ${repoFullName(input.repo)} ${input.from.slice(0, 12)}...${input.branch}`;
+    const commits: BranchCommit[] = [];
+    let tip: string | null = null;
+    for (let page = 1; page <= REVERT_SCAN_MAX_COMMITS / 100; page += 1) {
+      const parsed = record(await ghApiJson(this.run, this.binary, label, input.repo.host,
+        `repos/${input.repo.owner}/${input.repo.repo}/compare/${input.from}...${encodeURIComponent(input.branch)}?per_page=100&page=${page}`));
+      const total = parsed?.['total_commits'];
+      const list = parsed?.['commits'];
+      if (parsed === null || typeof total !== 'number' || !Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no commits list or total_commits`);
+      if (total > REVERT_SCAN_MAX_COMMITS) throw new RevertScanGapError(`${label}: ${total} commits since the last read, more than ${REVERT_SCAN_MAX_COMMITS}`, total);
+      for (const entry of list) {
+        const raw = record(entry);
+        const sha = typeof raw?.['sha'] === 'string' ? raw['sha'].toLowerCase() : null;
+        const message = record(raw?.['commit'])?.['message'];
+        if (sha === null || !SHA.test(sha) || typeof message !== 'string') throw new GhApiError(`${label}: a commit could not be read`);
+        commits.push({ sha, message });
+      }
+      if (commits.length >= total || list.length < 100) {
+        if (commits.length !== total) throw new GhApiError(`${label}: read ${commits.length} of ${total} commits`);
+        tip = commits.at(-1)?.sha ?? null;
+        break;
+      }
+    }
+    if (tip === null) {
+      if (commits.length > 0) throw new GhApiError(`${label}: the commits did not end`);
+      return { commits, tip: input.from.toLowerCase() };
+    }
+    return { commits, tip };
+  }
+
+  async revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }> {
+    if (!Number.isSafeInteger(input.number) || input.number < 1) throw new GhApiError(`revert: ${input.number} is not a pull request number`);
+    const label = `revert ${repoFullName(input.repo)}#${input.number}`;
+    const found = record(await ghApiWriteJson(this.run, this.binary, label, input.repo.host, 'POST', 'graphql', {
+      query: `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { pullRequest(number: ${input.number}) { id merged } } }`,
+      owner: input.repo.owner,
+      name: input.repo.repo,
+    }));
+    const pull = record(record(record(found?.['data'])?.['repository'])?.['pullRequest']);
+    const id = pull?.['id'];
+    if (typeof id !== 'string' || id === '') throw new GhApiError(`${label}: GitHub names no such pull request`);
+    if (pull?.['merged'] !== true) throw new GhApiError(`${label}: the pull request is not merged`);
+    const made = record(await ghApiWriteJson(this.run, this.binary, label, input.repo.host, 'POST', 'graphql', {
+      query: 'mutation($id: ID!) { revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number url } } }',
+      id,
+    }));
+    const revert = record(record(record(made?.['data'])?.['revertPullRequest'])?.['revertPullRequest']);
+    const number = revert?.['number'];
+    const url = revert?.['url'];
+    if (typeof number !== 'number' || typeof url !== 'string' || !url.startsWith('https://')) {
+      throw new GhApiError(`${label}: GitHub did not name the revert pull request it opened`);
+    }
+    return { number, url };
+  }
+}

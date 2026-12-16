@@ -918,7 +918,8 @@ function tomlKey(name: string): string {
 function mergeSection(preserved: GruCommandConfig | null | undefined): string[] {
   const merge = preserved?.merge;
   const repos = Object.entries(merge?.repos ?? {});
-  const active = merge !== undefined && (merge.autoExplicit || repos.length > 0);
+  const wait = Object.entries(merge?.wait ?? {});
+  const active = merge !== undefined && (merge.autoExplicit || repos.length > 0 || wait.length > 0);
   return [
     active ? '[merge]' : '# [merge]',
     '# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic',
@@ -930,8 +931,22 @@ function mergeSection(preserved: GruCommandConfig | null | undefined): string[] 
     merge?.autoExplicit === true ? `auto = ${tomlString(merge.auto)}` : '# auto = "low-risk"',
     '',
     active && repos.length > 0 ? '[merge.repos]' : '# [merge.repos]',
-    '# One repository\'s own setting, by its name in managed_repos.',
-    ...(repos.length > 0 ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`) : ['# my-site = "off"']),
+    '# One repository\'s own setting, by its name in managed_repos: "low-risk",',
+    '# "off" or "reviewed".',
+    '# "reviewed" is off unless you write it (docs/CONFIG.md, "Merging code',
+    '# Perkins passed"): Code that Perkins passed reaches your main branch',
+    '# without you reading it first. Where that main branch goes live by itself,',
+    '# these merges go live too. GC merges only when Perkins passed the exact',
+    '# head and every check and the main branch are green. Changes to CI, agent',
+    '# instructions, dependencies, deploys and migrations still wait for you,',
+    '# and each merge has Undo on the board.',
+    ...(repos.length > 0 ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`) : ['# my-site = "off"', '# my-app = "reviewed"']),
+    '',
+    active && wait.length > 0 ? '[merge.wait]' : '# [merge.wait]',
+    '# Paths of one repository that always wait for you, whatever its setting.',
+    ...(wait.length > 0
+      ? wait.map(([name, globs]) => `${tomlKey(name)} = [${globs.map(tomlString).join(', ')}]`)
+      : ['# my-app = ["payments/**"]']),
   ];
 }
 

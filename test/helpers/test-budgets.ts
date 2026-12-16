@@ -171,6 +171,7 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
   { file: 'review-git-environment.test.ts', workload: 'real review admission, canonical Git identities, invocation-custody races, worktree lifecycle and environment isolation' },
   { file: 'review-coverage-carry.test.ts', workload: 'real git histories, merges, partial and shallow clones and a real worktree manager behind the review coverage carry' },
   { file: 'low-risk.test.ts', workload: 'real git histories judged by the low-risk classifier, and its command line over the built module' },
+  { file: 'reviewed-change.test.ts', workload: 'real git histories judged by the classifier for repositories set to "reviewed"' },
   { file: 'service-port-guard.test.ts', workload: 'real service spawns and port behavior' },
   { file: 'shutdown.test.ts', workload: 'real service signal lifecycle' },
   {

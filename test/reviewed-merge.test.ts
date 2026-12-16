@@ -1,0 +1,827 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ConfigError, configPathFor, loadConfig, mergeWaitFor, type MergeConfig } from '../src/config.js';
+import { renderReferenceConfig } from '../src/config-reference.js';
+import { GruAwareness } from '../src/chat/awareness.js';
+import {
+  AUTO_MERGE_LEFT_EVENT,
+  AUTO_MERGE_MERGED_EVENT,
+  AUTO_MERGE_ON_CARD,
+  AUTO_MERGE_REQUESTED_EVENT,
+  AUTO_MERGE_WAIT_LIMIT_MS,
+  AutoMerger,
+  AutoMergeUndoRefusal,
+  autoMergeNote,
+  REVERT_SCAN_EVERY_MS,
+  type AutoMergePass,
+} from '../src/dispatch/auto-merge.js';
+import {
+  GhApiError,
+  repoFullName,
+  type GhCheckRun,
+  type GhCommandRunner,
+  type GhHeadChecks,
+  type GhMergeBase,
+  type GhMergePort,
+  type GhMergeResult,
+  type GhPull,
+  type GhPullReview,
+  type LaneRemoteResolver,
+  type RepoRef,
+  type TrackedLane,
+} from '../src/dispatch/github-poll.js';
+import type { LowRiskInput, LowRiskJudgement } from '../src/dispatch/low-risk.js';
+import type { ReviewedInput, ReviewedJudgement } from '../src/dispatch/reviewed-change.js';
+import {
+  AUTO_MERGE_MAIN_CHECKED_EVENT,
+  AUTO_MERGE_REVERT_SCAN_EVENT,
+  AUTO_MERGE_SETTING_EVENT,
+  AUTO_MERGE_START_AGAIN,
+  AUTO_MERGE_STARTED_EVENT,
+  AUTO_MERGE_STOPPED_EVENT,
+  AUTO_MERGE_UNDO_FAILED_EVENT,
+  AUTO_MERGE_UNDO_OPENED_EVENT,
+  currentStop,
+  GhReviewedApi,
+  mainChecksOutcome,
+  MAIN_CHECKS_LIMIT_MS,
+  NOTHING_RAN_AFTER_MS,
+  recordStop,
+  REVERT_SCAN_MAX_COMMITS,
+  revertedMerge,
+  RevertScanGapError,
+  stopCardId,
+  type BranchCommit,
+  type GhReviewedPort,
+  type RecordedAutoMerge,
+} from '../src/dispatch/reviewed-merge.js';
+import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
+import { EventBus } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { DEFAULT_BRANCH_CI_EVENT } from '../src/repos/default-branch-ci.js';
+
+/**
+ * Issue #712: in a repository set to `"reviewed"`, GC merges code Perkins
+ * passed by itself, under #702's conditions and more: the branch is up to
+ * date with the main branch Perkins read it against, the main branch is
+ * green, GC's previous merge there passed its checks, and nothing that
+ * always waits for the owner changed. Undo, a revert, or failed checks on
+ * GC's merge stop it until the owner starts it again.
+ */
+
+const REPO: RepoRef = { host: 'github.com', owner: 'acme', repo: 'app' };
+const H = 'a'.repeat(40);
+const H2 = 'b'.repeat(40);
+const TIP = 'c'.repeat(40);
+const LANE_BASE = 'd'.repeat(40);
+const MERGE_COMMIT = 'e'.repeat(40);
+const MERGE_COMMIT_2 = '1'.repeat(40);
+const OLD_TIP = '2'.repeat(40);
+const NEW_TIP = '3'.repeat(40);
+const REPO_PATH = '/repos/app';
+const GREEN: GhCheckRun = { name: 'test', status: 'completed', conclusion: 'success', url: null };
+const RUNNING: GhCheckRun = { name: 'test', status: 'in_progress', conclusion: null, url: null };
+const FAILED: GhCheckRun = { name: 'test', status: 'completed', conclusion: 'failure', url: null };
+const REVIEWED: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: { app: 'reviewed' } };
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  while (cleanups.length > 0) cleanups.pop()!();
+});
+
+function makeLedger(bus?: EventBus): LedgerApi {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-command-reviewed-merge-'));
+  const db = new LedgerDb(dir);
+  cleanups.push(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return new LedgerApi(db.handle, bus !== undefined ? { bus } : undefined);
+}
+
+function prUrl(number: number): string {
+  return `https://github.com/${repoFullName(REPO)}/pull/${number}`;
+}
+
+/** A job in review whose newest round is a complete Perkins READY on `head`,
+ * read against `diffBase` (the merge base when the review froze). */
+function seedReady(ledger: LedgerApi, input: { readonly jobId: string; readonly number: number; readonly head?: string; readonly diffBase?: string }): TrackedLane {
+  const head = input.head ?? H;
+  ledger.addJob({ id: input.jobId, repo: REPO.repo, title: `t-${input.jobId}`, baseBranch: 'main', briefing: 'b' });
+  ledger.setJobStatus(input.jobId, 'working');
+  ledger.setJobPr(input.jobId, prUrl(input.number));
+  ledger.setJobStatus(input.jobId, 'in-review');
+  const laneId = `lane-${input.jobId}`;
+  ledger.registerWorktree({
+    id: laneId, kind: 'job', repoPath: REPO_PATH, repoName: REPO.repo,
+    path: `/lanes/${input.jobId}`, branch: `gru/${input.jobId}`, sha: LANE_BASE, jobId: input.jobId,
+  });
+  ledger.appendCustomEvent({ kind: LANE_BASE_BRANCH_EVENT, jobId: input.jobId, payload: { id: laneId, base_branch: 'main', base_sha: LANE_BASE } });
+  passPerkins(ledger, input.jobId, head, input.diffBase ?? TIP);
+  return { jobId: input.jobId, repo: REPO, branch: `gru/${input.jobId}`, prNumber: input.number, prUrl: prUrl(input.number) };
+}
+
+function passPerkins(ledger: LedgerApi, jobId: string, head: string, diffBase: string): void {
+  const round = ledger.addRound({ jobId, targetRef: head });
+  ledger.setRoundStatus(round.id, 'live');
+  ledger.appendCustomEvent({
+    kind: 'round.perkins-review', roundId: round.id, jobId,
+    payload: {
+      canonicalVerdict: 'READY TO MERGE', blockers: 0, complete: true, headMoved: false, reviewScope: 'whole', targetSha: head,
+      baseRefSha: TIP, diffBaseSha: diffBase,
+    },
+  });
+  ledger.setRoundVerdict(round.id, 'approved');
+  ledger.setRoundStatus(round.id, 'verdict-posted');
+}
+
+function openPull(lane: TrackedLane, overrides: Partial<GhPull> = {}): GhPull {
+  return {
+    number: lane.prNumber!, headRef: lane.branch, headSha: H, state: 'open', merged: false, mergeableState: 'clean',
+    mergeCommitSha: null, url: lane.prUrl, draft: false, baseRef: 'main', defaultBranch: 'main', ...overrides,
+  };
+}
+
+class FakeHost implements GhMergePort, GhReviewedPort {
+  readonly calls: string[] = [];
+  /** Checks by commit; the head's by default. */
+  checks = new Map<string, GhHeadChecks>();
+  mergeBaseSha = TIP;
+  targetTip = TIP;
+  mergeCommits = [MERGE_COMMIT, MERGE_COMMIT_2];
+  branchCommits: BranchCommit[] = [];
+  branchTip = NEW_TIP;
+  gap: number | null = null;
+  revertAnswer: { readonly number: number; readonly url: string } | Error = { number: 99, url: prUrl(99) };
+  during: Partial<Record<'checks' | 'reviews' | 'mergeBase' | 'revert', () => void>> = {};
+
+  async readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks> {
+    this.calls.push(`checks ${input.sha.slice(0, 4)}`);
+    this.during.checks?.();
+    return this.checks.get(input.sha) ?? { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 };
+  }
+
+  async listPullReviews(input: { readonly repo: RepoRef; readonly number: number }): Promise<readonly GhPullReview[]> {
+    this.calls.push(`reviews #${input.number}`);
+    this.during.reviews?.();
+    return [];
+  }
+
+  async mergeBase(): Promise<GhMergeBase> {
+    this.calls.push('merge-base');
+    this.during.mergeBase?.();
+    return { mergeBase: this.mergeBaseSha, targetTip: this.targetTip };
+  }
+
+  async mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult> {
+    this.calls.push(`merge #${input.number}`);
+    return { merged: true, sha: this.mergeCommits.shift() ?? MERGE_COMMIT, message: 'merged' };
+  }
+
+  async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
+    this.calls.push(`commits since ${input.from.slice(0, 4)} on ${input.branch}`);
+    if (this.gap !== null) throw new RevertScanGapError('too many', this.gap);
+    return { commits: this.branchCommits, tip: this.branchCommits.at(-1)?.sha ?? input.from };
+  }
+
+  async revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }> {
+    this.calls.push(`revert #${input.number}`);
+    this.during.revert?.();
+    if (this.revertAnswer instanceof Error) throw this.revertAnswer;
+    return this.revertAnswer;
+  }
+
+  merges(): readonly string[] {
+    return this.calls.filter((call) => call.startsWith('merge #'));
+  }
+}
+
+const ORIGINS: LaneRemoteResolver = (path) => (path === REPO_PATH ? { ...REPO } : null);
+const CODE: ReviewedJudgement = { mergeable: true, base: TIP, head: H, files: [{ path: 'src/app.ts', status: 'M' }, { path: 'src/new.ts', status: 'A' }] };
+
+interface Rig {
+  readonly ledger: LedgerApi;
+  readonly host: FakeHost;
+  readonly center: NotificationCenter;
+  readonly judged: ReviewedInput[];
+  readonly lowRiskJudged: LowRiskInput[];
+  merger(overrides?: { readonly config?: MergeConfig; readonly now?: () => number; readonly judgement?: ReviewedJudgement; readonly managed?: readonly string[] }): AutoMerger;
+}
+
+function rig(bus?: EventBus): Rig {
+  const ledger = makeLedger(bus);
+  const host = new FakeHost();
+  const center = new NotificationCenter({ ledger, bus: new EventBus() });
+  const judged: ReviewedInput[] = [];
+  const lowRiskJudged: LowRiskInput[] = [];
+  return {
+    ledger, host, center, judged, lowRiskJudged,
+    merger(overrides = {}) {
+      return new AutoMerger({
+        ledger,
+        notifications: center,
+        host,
+        reviewedHost: host,
+        config: () => overrides.config ?? REVIEWED,
+        managedRepos: () => overrides.managed ?? ['app'],
+        repoNameFor: (path) => (path === REPO_PATH ? 'app' : null),
+        laneRemote: ORIGINS,
+        classify: (input): LowRiskJudgement => {
+          lowRiskJudged.push(input);
+          return { lowRisk: false, reason: 'code_changed', path: 'src/app.ts' };
+        },
+        judgeReviewed: (input) => {
+          judged.push(input);
+          return overrides.judgement ?? { ...CODE, head: input.head };
+        },
+        ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+      });
+    },
+  };
+}
+
+async function consider(merger: AutoMerger, lane: TrackedLane, pull: GhPull, pass: AutoMergePass = merger.beginPass()): Promise<void> {
+  await merger.consider(pass, { lane, pull, call: async (_label, work) => work(), callsLeft: () => 50 });
+}
+
+function events(ledger: LedgerApi, jobId: string, kind: string): readonly Record<string, unknown>[] {
+  return ledger.listJobEvents(jobId, { limit: 500 }).filter((event) => event.kind === kind).map((event) => event.payload as Record<string, unknown>);
+}
+
+function allEvents(ledger: LedgerApi, kind: string): readonly Record<string, unknown>[] {
+  return ledger.listEvents({ limit: 5000 }).filter((event) => event.kind === kind).sort((left, right) => left.seq - right.seq)
+    .map((event) => event.payload as Record<string, unknown>);
+}
+
+function leftReasons(ledger: LedgerApi, jobId: string): readonly unknown[] {
+  return events(ledger, jobId, AUTO_MERGE_LEFT_EVENT).map((payload) => payload['reason']);
+}
+
+function notices(ledger: LedgerApi, kind: string): readonly { readonly id: string; readonly title: string; readonly detail: string | null; readonly resolvedAt: string | null }[] {
+  return ledger.listNotifications({ limit: 200 }).filter((row) => row.kind === kind);
+}
+
+/** #446's newest cursor for one default-branch workflow. */
+function mainCi(ledger: LedgerApi, verdict: 'red' | 'passed', workflow = '1'): void {
+  ledger.appendCustomEvent({
+    kind: DEFAULT_BRANCH_CI_EVENT,
+    payload: { scope: `ACME/app:${workflow}`, repo: 'ACME/App', host: 'github.com', workflow_id: workflow, workflow: 'CI', verdict, sha: TIP },
+  });
+}
+
+/** Merge one pull request in the repository, then return a second one
+ * Perkins passed, waiting behind it. */
+async function afterOneMerge(r: Rig, now?: () => number): Promise<{ readonly merger: AutoMerger; readonly second: TrackedLane }> {
+  const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+  const merger = r.merger(now !== undefined ? { now } : {});
+  await consider(merger, first, openPull(first));
+  expect(r.host.merges()).toEqual(['merge #7']);
+  const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+  return { merger, second };
+}
+
+describe('the "reviewed" setting', () => {
+  function load(text: string): MergeConfig {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-reviewed-config-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(configPathFor(dir), text, 'utf-8');
+    return loadConfig({ GRU_COMMAND_HOME: dir }, dir).merge;
+  }
+
+  it('is written per repository, with the paths that always wait there', () => {
+    const merge = load('managed_repos = ["app", "site"]\n[merge.repos]\napp = "reviewed"\n[merge.wait]\napp = ["payments/**", "db/*.sql"]\n');
+    expect(merge.repos).toEqual({ app: 'reviewed' });
+    expect(mergeWaitFor(merge, 'app')).toEqual(['payments/**', 'db/*.sql']);
+    expect(mergeWaitFor(merge, 'site')).toEqual([]);
+    // Without [merge.wait] the setting reads exactly as before #712.
+    expect(load('managed_repos = ["app"]\n')).toEqual({ auto: 'low-risk', autoExplicit: false, repos: {} });
+  });
+
+  it('is never global, and a wait list names a managed repository and real globs', () => {
+    expect(() => load('managed_repos = ["app"]\n[merge]\nauto = "reviewed"\n')).toThrow(ConfigError);
+    expect(() => load('managed_repos = ["app"]\n[merge]\nauto = "reviewed"\n')).toThrow(/only in a repository you name under \[merge\.repos\]/u);
+    expect(() => load('managed_repos = ["app"]\n[merge.repos]\nother = "reviewed"\n')).toThrow(/not in managed_repos/u);
+    expect(() => load('managed_repos = ["app"]\n[merge.wait]\nother = ["x/**"]\n')).toThrow(/not in managed_repos/u);
+    expect(() => load('managed_repos = ["app"]\n[merge.wait]\napp = "x/**"\n')).toThrow(/must be a list/u);
+    expect(() => load('managed_repos = ["app"]\n[merge.wait]\napp = [""]\n')).toThrow(ConfigError);
+    expect(() => load('managed_repos = ["app"]\n[merge.repos]\napp = "yes"\n')).toThrow(/"low-risk", "off", "reviewed"/u);
+  });
+
+  it('the generated config says what it means before anything else, and a re-run keeps it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-reviewed-render-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const values = { instanceDir: dir, workspaceRoot: join(dir, 'code'), managedRepos: ['app'], host: '127.0.0.1', port: 7665, token: 'token-example',
+      runtime: 'claude-code' as const, model: 'provider/model-a', thinkingLevel: 'medium', roles: {}, home: dir };
+    const rendered = renderReferenceConfig(values);
+    const comment = rendered.split('\n').filter((line) => line.startsWith('#')).join(' ').replace(/#\s*/gu, '');
+    expect(comment).toContain('"reviewed" is off unless you write it');
+    expect(comment).toContain('Code that Perkins passed reaches your main branch without you reading it first. Where that main branch goes live by itself, these merges go live too.');
+    expect(comment.indexOf('Code that Perkins passed')).toBeLessThan(comment.indexOf('GC merges only when'));
+    writeFileSync(configPathFor(dir), `${rendered}`.replace('# [merge.repos]', '[merge.repos]').replace('# my-app = "reviewed"', 'app = "reviewed"')
+      .replace('# [merge.wait]', '[merge.wait]').replace('# my-app = ["payments/**"]', 'app = ["payments/**"]'), 'utf-8');
+    const preserved = loadConfig({ GRU_COMMAND_HOME: dir }, dir);
+    expect(preserved.merge.repos).toEqual({ app: 'reviewed' });
+    writeFileSync(configPathFor(dir), renderReferenceConfig(values, preserved), 'utf-8');
+    const again = loadConfig({ GRU_COMMAND_HOME: dir }, dir).merge;
+    expect(again.repos).toEqual({ app: 'reviewed' });
+    expect(mergeWaitFor(again, 'app')).toEqual(['payments/**']);
+  });
+});
+
+describe('a pull request Perkins passed in a "reviewed" repository', () => {
+  it('merges with every condition met, says what it merged, and is judged with the owner\'s wait list', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger({ config: { ...REVIEWED, wait: { app: ['payments/**'] } } }), lane, openPull(lane));
+    expect(r.host.calls).toEqual(['checks aaaa', 'reviews #7', 'merge-base', 'merge #7']);
+    expect(r.judged).toEqual([{ repoPath: REPO_PATH, base: TIP, head: H, target: TIP, rulesAt: LANE_BASE, ownerWait: ['payments/**'] }]);
+    expect(r.lowRiskJudged).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([expect.objectContaining({
+      mode: 'reviewed', repo_name: 'app', file_count: 2, files: [{ path: 'src/app.ts', status: 'M' }, { path: 'src/new.ts', status: 'A' }],
+    })]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_MERGED_EVENT)).toEqual([expect.objectContaining({ mode: 'reviewed', merge_commit_sha: MERGE_COMMIT, host: 'github.com' })]);
+    const [notice] = notices(r.ledger, 'merge.auto-merged');
+    expect(notice?.title).toBe('GC merged acme/app PR #7 by itself (code Perkins passed)');
+    expect(notice?.detail).toContain('- src/app.ts: changed');
+    expect(notice?.detail).toContain('Undo opens a pull request that reverts this one');
+  });
+
+  it('needs no card and no first day: writing the line is the answer, and it is announced once in the feed', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger({ config: { auto: 'low-risk', autoExplicit: false, repos: { app: 'reviewed' } } });
+    await consider(merger, lane, openPull(lane));
+    expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)).toBeNull();
+    expect(r.host.merges()).toEqual(['merge #7']);
+    merger.beginPass();
+    r.merger().beginPass();
+    const announced = notices(r.ledger, 'merge.reviewed-on');
+    expect(announced).toHaveLength(1);
+    expect(announced[0]?.detail?.startsWith('Code that Perkins passed reaches your main branch without you reading it first. Where that main branch goes live by itself, these merges go live too.')).toBe(true);
+  });
+
+  it('a repository written "low-risk" or "off" is never widened to code', async () => {
+    for (const mode of ['low-risk', 'off'] as const) {
+      const r = rig();
+      const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+      await consider(r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: mode } } }), lane, openPull(lane));
+      expect(r.judged).toEqual([]);
+      expect(r.host.merges()).toEqual([]);
+      expect(leftReasons(r.ledger, 'job-1')).toEqual([mode === 'off' ? 'auto_off' : 'not_low_risk']);
+    }
+  });
+
+  it('a change that always waits for the owner is left with the reason, in the feed and on its FOR YOU row', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger({ judgement: { mergeable: false, reason: 'dependencies', path: 'package.json' } }), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({
+      reason: 'kept_for_owner', refusal: 'dependencies', path: 'package.json', mode: 'reviewed',
+      why: 'it changes the project\'s dependencies, which bring in code Perkins does not see',
+    })]);
+    expect(notices(r.ledger, 'merge.auto-left')[0]?.detail).toContain('The file: package.json');
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toBe('GC left this one to you: it changes the project\'s dependencies, which bring in code Perkins does not see.');
+  });
+});
+
+describe('a branch behind the main branch waits to be updated', () => {
+  it('when the main branch moved on since the review, and the board and feed say what it waits for', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.targetTip = NEW_TIP;
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(r.judged).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['behind_base']);
+    const [notice] = notices(r.ledger, 'merge.auto-left');
+    expect(notice?.title).toBe('acme/app PR #7 waits for its branch to be updated');
+    expect(notice?.detail).toContain('GC merges it by itself once its branch is updated and Perkins and CI pass the new head.');
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toMatch(/^Waits for its branch to be updated: .*once Perkins and CI pass the updated branch/u);
+  });
+
+  it('when Perkins read it against another base than the one it would merge on', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7, diffBase: OLD_TIP });
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'behind_base', reviewed_base: OLD_TIP })]);
+  });
+
+  it('when GitHub itself says the branch is behind', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger(), lane, openPull(lane, { mergeableState: 'behind' }));
+    expect(r.host.calls).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['behind_base']);
+  });
+
+  it('the updated head, passed again, merges', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.targetTip = NEW_TIP;
+    const merger = r.merger();
+    await consider(merger, lane, openPull(lane));
+    r.host.mergeBaseSha = NEW_TIP;
+    passPerkins(r.ledger, 'job-1', H2, NEW_TIP);
+    await consider(merger, lane, openPull(lane, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+  });
+});
+
+describe('a red main branch pauses every automatic merge, and green lifts the pause', () => {
+  it('in a "reviewed" repository and a low-risk one alike, whoever turned it red', async () => {
+    for (const config of [REVIEWED, { auto: 'low-risk', autoExplicit: true, repos: {} } satisfies MergeConfig]) {
+      const r = rig();
+      const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+      mainCi(r.ledger, 'passed', '1');
+      mainCi(r.ledger, 'red', '2');
+      const merger = new AutoMerger({
+        ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
+        repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
+        classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], manifestBlob: null }),
+      });
+      await consider(merger, lane, openPull(lane));
+      expect(r.host.calls).toEqual([]);
+      expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+      // No stop: a red main branch GC did not cause asks the owner nothing.
+      expect(currentStop(r.ledger, REPO)).toBeNull();
+      mainCi(r.ledger, 'passed', '2');
+      await consider(merger, lane, openPull(lane));
+      expect(r.host.merges()).toEqual(['merge #7']);
+    }
+  });
+
+  it('a red that lands while GitHub is read holds the merge', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.mergeBase = () => mainCi(r.ledger, 'red');
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+  });
+
+  it('a pause that outlasts the hour leaves the head to the owner, saying why', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    mainCi(r.ledger, 'red');
+    await consider(r.merger({ now: () => Date.now() + AUTO_MERGE_WAIT_LIMIT_MS }), lane, openPull(lane));
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'still_waiting', waiting_on: 'the main branch is red', mode: 'reviewed' })]);
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toContain('it still waited (the main branch is red)');
+  });
+});
+
+describe('one at a time: the next merge waits for the checks on GC\'s last one', () => {
+  it('waits while they run, then merges once they pass, reading them once', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const { merger, second } = await afterOneMerge(r);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(leftReasons(r.ledger, 'job-2')).toEqual([]);
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'passed', merge_commit_sha: MERGE_COMMIT })]);
+    expect(r.host.calls.filter((call) => call === 'checks eeee')).toHaveLength(2);
+  });
+
+  it('where nothing runs on the main branch, the merge counts as passed ten minutes after it', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [], checkRunTotal: 0, statuses: [], statusTotal: 0 });
+    let offset = 0;
+    const { merger, second } = await afterOneMerge(r, () => Date.now() + offset);
+    offset = NOTHING_RAN_AFTER_MS - 5_000;
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    offset = NOTHING_RAN_AFTER_MS + 1_000;
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'nothing_ran', checks: 'none' })]);
+  });
+
+  it('only skipped checks count as nothing ran', () => {
+    expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS)).toBe('nothing_ran');
+    expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS - 1)).toBeNull();
+    expect(mainChecksOutcome('green', 0)).toBe('passed');
+    expect(mainChecksOutcome('failed', 0)).toBe('failed');
+    expect(mainChecksOutcome('pending', MAIN_CHECKS_LIMIT_MS - 1)).toBeNull();
+    expect(mainChecksOutcome('pending', MAIN_CHECKS_LIMIT_MS)).toBe('undecided');
+    expect(mainChecksOutcome('unreadable', MAIN_CHECKS_LIMIT_MS)).toBe('undecided');
+  });
+
+  it('failed checks on GC\'s merge stop the repository and ask the owner; the waiting pull request is left to them', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const { merger, second } = await afterOneMerge(r);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(leftReasons(r.ledger, 'job-2')).toEqual(['auto_stopped']);
+    const stop = currentStop(r.ledger, REPO);
+    expect(stop?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
+    const card = r.ledger.getNotification(stopCardId(stop!.seq));
+    expect(card).toMatchObject({ routing: 'needs-owner', kind: 'merge.auto-stopped', title: 'GC stopped merging by itself in app' });
+    expect(card?.decision?.options.map((option) => option.id)).toEqual([AUTO_MERGE_START_AGAIN]);
+  });
+
+  it('checks still undecided an hour after GC\'s merge stop the repository', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    let offset = 0;
+    const { merger, second } = await afterOneMerge(r, () => Date.now() + offset);
+    offset = MAIN_CHECKS_LIMIT_MS + 1_000;
+    passPerkins(r.ledger, 'job-2', H2, TIP);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'main_checks_undecided' });
+    expect(r.host.merges()).toEqual(['merge #7']);
+  });
+
+  it('is settled even when no pull request waits: the next pass of any lane there reads the checks', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const { merger, second } = await afterOneMerge(r);
+    // The second lane's pull request is a draft: nothing to merge, but the
+    // watch still runs.
+    await consider(merger, second, openPull(second, { headSha: H2, draft: true }));
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge' });
+  });
+
+  it('a merge from before the repository was set to "reviewed" does not hold the next one', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const lowRisk: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: {} };
+    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(new AutoMerger({
+      ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => lowRisk, managedRepos: () => ['app'],
+      repoNameFor: () => 'app', laneRemote: ORIGINS,
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], manifestBlob: null }),
+    }), first, openPull(first));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(r.merger(), second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+  });
+
+  it('waits while GitHub has not answered GC\'s last merge request there', async () => {
+    const r = rig();
+    seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger();
+    merger.beginPass();
+    r.ledger.appendCustomEvent({ kind: AUTO_MERGE_REQUESTED_EVENT, jobId: 'job-1', payload: { head: H, pr: 7, repo: 'acme/app', mode: 'reviewed' } });
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual([]);
+  });
+});
+
+describe('a stop holds until the owner starts GC again', () => {
+  it('a stop that lands while GitHub is read holds the merge', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.mergeBase = () => {
+      recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'reverted', detail: { pull_request: prUrl(1) } });
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['auto_stopped']);
+  });
+
+  it('"Start again" lifts it; doing nothing keeps it; a second stop keeps the first card', async () => {
+    const r = rig();
+    const merger = r.merger();
+    merger.beginPass();
+    const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'reverted', detail: { pull_request: prUrl(2) } });
+    expect(r.ledger.listNotifications({ limit: 50 }).filter((row) => row.kind === 'merge.auto-stopped')).toHaveLength(1);
+    merger.beginPass();
+    expect(currentStop(r.ledger, REPO)?.seq).toBe(stop.seq);
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    merger.beginPass();
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(r.ledger.getNotification(stopCardId(stop.seq))?.resolvedAt).not.toBeNull();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge #7']);
+  });
+
+  it('a new setting for the repository lifts it and closes its question', () => {
+    const r = rig();
+    r.merger().beginPass();
+    const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'low-risk' } } }).beginPass();
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(r.ledger.getNotification(stopCardId(stop.seq))).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+    expect(allEvents(r.ledger, AUTO_MERGE_SETTING_EVENT).map((payload) => payload['mode'])).toEqual(['reviewed', 'low-risk']);
+  });
+
+  it('the board labels the repository', () => {
+    const r = rig();
+    const merger = r.merger();
+    const row = { key: 'app', host: 'github.com', fullName: 'acme/app' };
+    expect(merger.repositoryLabel(row)).toMatchObject({ state: 'reviewed', label: 'Merges code Perkins passed by itself' });
+    recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    expect(merger.repositoryLabel(row)).toMatchObject({ state: 'stopped', label: 'Automatic merges stopped' });
+    expect(r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: {} } }).repositoryLabel({ key: 'site', host: 'github.com', fullName: 'acme/site' })).toBeNull();
+    expect(r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'off' } } }).repositoryLabel(row)).toBeNull();
+  });
+});
+
+describe('a revert of a pull request GC merged stops the repository', () => {
+  const merged = (pr: number, commit: string | null, head = H): RecordedAutoMerge => ({ seq: pr, at: 0, jobId: null, pr, head, mergeCommit: commit, url: prUrl(pr) });
+
+  it('found by git\'s revert message, GitHub\'s revert branch, or GitHub\'s revert text', () => {
+    const merges = [merged(7, MERGE_COMMIT)];
+    expect(revertedMerge([{ sha: NEW_TIP, message: `Revert "x"\n\nThis reverts commit ${MERGE_COMMIT}.` }], merges, REPO)?.merge.pr).toBe(7);
+    expect(revertedMerge([{ sha: NEW_TIP, message: `Revert "x"\n\nThis reverts commit ${H.slice(0, 12)}.` }], merges, REPO)?.merge.pr).toBe(7);
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Merge pull request #12 from acme/revert-7-gru/job-1\n\nRevert "x"' }], merges, REPO)?.commit).toBe(NEW_TIP);
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Revert "x" (#12)\n\nReverts acme/app#7' }], merges, REPO)?.merge.pr).toBe(7);
+    // Another repository's pull request 7, another number, or a commit
+    // that is no GC merge: not a revert of GC's work.
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Reverts acme/site#7' }], merges, REPO)).toBeNull();
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Merge pull request #12 from acme/revert-17-x' }], merges, REPO)).toBeNull();
+    expect(revertedMerge([{ sha: NEW_TIP, message: `This reverts commit ${'9'.repeat(40)}.` }], merges, REPO)).toBeNull();
+  });
+
+  it('is looked for right before the next merge, from GC\'s first merge on, and the mark moves on', async () => {
+    const r = rig();
+    r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+    const { merger, second } = await afterOneMerge(r);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.calls).toContain(`commits since ${MERGE_COMMIT.slice(0, 4)} on main`);
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: OLD_TIP });
+    r.host.branchCommits = [{ sha: NEW_TIP, message: 'Revert "x"\n\nReverts acme/app#7' }];
+    const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    expect(r.host.calls).toContain(`commits since ${OLD_TIP.slice(0, 4)} on main`);
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'reverted', revert_commit: NEW_TIP });
+  });
+
+  it('without a merge waiting it is looked for every few minutes, not every pass', async () => {
+    const r = rig();
+    let offset = 0;
+    const { merger, second } = await afterOneMerge(r, () => Date.now() + offset);
+    const draft = openPull(second, { headSha: H2, draft: true });
+    const scans = (): number => r.host.calls.filter((call) => call.startsWith('commits since')).length;
+    await consider(merger, second, draft);
+    await consider(merger, second, draft);
+    expect(scans()).toBe(1);
+    offset = REVERT_SCAN_EVERY_MS;
+    await consider(merger, second, draft);
+    expect(scans()).toBe(2);
+  });
+
+  it('a gap too long to read stops the repository, and the next look starts from GC\'s next merge', async () => {
+    const r = rig();
+    r.host.gap = REVERT_SCAN_MAX_COMMITS + 1;
+    const { merger, second } = await afterOneMerge(r);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'reverts_unreadable', commits_since_last_look: REVERT_SCAN_MAX_COMMITS + 1 });
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: null });
+  });
+
+  it('a revert scan GitHub does not answer holds the merge, and it is tried again', async () => {
+    const r = rig();
+    const { merger, second } = await afterOneMerge(r);
+    const failing: GhReviewedPort = { commitsSince: async () => { throw new GhApiError('down'); }, revertPull: async () => { throw new GhApiError('down'); } };
+    const blind = new AutoMerger({
+      ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: failing, config: () => REVIEWED, managedRepos: () => ['app'],
+      repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
+    });
+    void merger;
+    await consider(blind, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(leftReasons(r.ledger, 'job-2')).toEqual([]);
+  });
+});
+
+describe('Undo', () => {
+  async function merged(r: Rig): Promise<{ readonly merger: AutoMerger; readonly id: string }> {
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger();
+    await consider(merger, lane, openPull(lane));
+    return { merger, id: notices(r.ledger, 'merge.auto-merged')[0]!.id };
+  }
+
+  it('has GitHub open the revert pull request for the owner to merge, stops the repository first, and answers again with the same revert', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    let stoppedBeforeGitHub = false;
+    r.host.during.revert = () => {
+      stoppedBeforeGitHub = currentStop(r.ledger, REPO) !== null;
+    };
+    expect(await merger.undo(id)).toEqual({ revertNumber: 99, revertUrl: prUrl(99), already: false });
+    expect(stoppedBeforeGitHub).toBe(true);
+    expect(r.host.calls.filter((call) => call.startsWith('revert'))).toEqual(['revert #7']);
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'undo' });
+    expect(allEvents(r.ledger, AUTO_MERGE_UNDO_OPENED_EVENT)).toEqual([expect.objectContaining({ revert_pr: 99, pr: 7 })]);
+    expect(notices(r.ledger, 'merge.auto-undo')[0]?.title).toBe('GC opened PR #99, which reverts acme/app PR #7: merge it to undo the change');
+    expect(r.ledger.getNotification(id)?.resolvedAt).not.toBeNull();
+    expect(await merger.undo(id)).toEqual({ revertNumber: 99, revertUrl: prUrl(99), already: true });
+    expect(r.host.calls.filter((call) => call.startsWith('revert'))).toHaveLength(1);
+    // GC never merges the revert: nothing but #7 was ever merged.
+    expect(r.host.merges()).toEqual(['merge #7']);
+  });
+
+  it('a GitHub failure is recorded and the repository stays stopped', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    r.host.revertAnswer = new GhApiError('revert: refused');
+    await expect(merger.undo(id)).rejects.toThrow('revert: refused');
+    expect(allEvents(r.ledger, AUTO_MERGE_UNDO_FAILED_EVENT)).toEqual([expect.objectContaining({ pr: 7, message: 'revert: refused' })]);
+    expect(currentStop(r.ledger, REPO)).not.toBeNull();
+    expect(r.ledger.getNotification(id)?.resolvedAt).toBeNull();
+  });
+
+  it('only a notice of a merge GC made can be undone', async () => {
+    const r = rig();
+    const { merger } = await merged(r);
+    await expect(merger.undo('merge.reviewed-on:app:1')).rejects.toBeInstanceOf(AutoMergeUndoRefusal);
+    await expect(merger.undo('nothing')).rejects.toMatchObject({ code: 'not_found' });
+    expect(allEvents(r.ledger, AUTO_MERGE_STOPPED_EVENT)).toEqual([]);
+  });
+});
+
+describe('GitHub, for the default branch and the revert', () => {
+  function runner(answers: readonly unknown[]): { readonly run: GhCommandRunner; readonly seen: (readonly string[])[] } {
+    const seen: (readonly string[])[] = [];
+    const queue = [...answers];
+    return {
+      seen,
+      run: async (args) => {
+        seen.push(args);
+        return { status: 0, stdout: JSON.stringify(queue.shift()), stderr: '' };
+      },
+    };
+  }
+
+  it('reads the commits since a mark page by page, and fails loud past its limit', async () => {
+    const page = (from: number, count: number): unknown[] => Array.from({ length: count }, (_, index) => ({ sha: (from + index).toString(16).padStart(40, '0'), commit: { message: `m${from + index}` } }));
+    const two = runner([{ total_commits: 150, commits: page(1, 100) }, { total_commits: 150, commits: page(101, 50) }]);
+    const read = await new GhReviewedApi(two.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' });
+    expect(read.commits).toHaveLength(150);
+    expect(read.tip).toBe((150).toString(16).padStart(40, '0'));
+    expect(two.seen[1]).toContain(`repos/acme/app/compare/${OLD_TIP}...main?per_page=100&page=2`);
+    const none = runner([{ total_commits: 0, commits: [] }]);
+    expect(await new GhReviewedApi(none.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).toEqual({ commits: [], tip: OLD_TIP });
+    const far = runner([{ total_commits: REVERT_SCAN_MAX_COMMITS + 1, commits: page(1, 100) }]);
+    await expect(new GhReviewedApi(far.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).rejects.toBeInstanceOf(RevertScanGapError);
+    const broken = runner([{ total_commits: 1, commits: [{ sha: 'nope' }] }]);
+    await expect(new GhReviewedApi(broken.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).rejects.toBeInstanceOf(GhApiError);
+  });
+
+  it('asks GitHub for its revert pull request of a merged one, and refuses one not merged', async () => {
+    const ok = runner([{ data: { repository: { pullRequest: { id: 'PR_1', merged: true } } } }, { data: { revertPullRequest: { revertPullRequest: { number: 12, url: prUrl(12) } } } }]);
+    expect(await new GhReviewedApi(ok.run).revertPull({ repo: REPO, number: 7 })).toEqual({ number: 12, url: prUrl(12) });
+    expect(ok.seen[0]).toEqual(expect.arrayContaining(['graphql', 'owner=acme', 'name=app']));
+    expect(ok.seen[1]).toEqual(expect.arrayContaining(['graphql', 'id=PR_1']));
+    const open = runner([{ data: { repository: { pullRequest: { id: 'PR_1', merged: false } } } }]);
+    await expect(new GhReviewedApi(open.run).revertPull({ repo: REPO, number: 7 })).rejects.toThrow(/not merged/u);
+    expect(open.seen).toHaveLength(1);
+  });
+});
+
+describe('the ledger reads #712 adds', () => {
+  it('the newest event per group, matching a value without letter case', () => {
+    const ledger = makeLedger();
+    mainCi(ledger, 'red', '1');
+    mainCi(ledger, 'red', '2');
+    mainCi(ledger, 'passed', '1');
+    ledger.appendCustomEvent({ kind: DEFAULT_BRANCH_CI_EVENT, payload: { scope: 'acme/site:1', repo: 'acme/site', verdict: 'red' } });
+    const latest = ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', 'acme/app', 'scope');
+    expect(latest.map((event) => (event.payload as Record<string, unknown>)['verdict'])).toEqual(['red', 'passed']);
+    expect(ledger.listEventsByPayloadFieldNoCase(DEFAULT_BRANCH_CI_EVENT, 'repo', 'ACME/APP', 2)).toHaveLength(2);
+    expect(() => ledger.listEventsByPayloadFieldNoCase(DEFAULT_BRANCH_CI_EVENT, 'repo; drop', 'x', 1)).toThrow(/snake_case/u);
+  });
+});
+
+describe('Gru\'s view', () => {
+  it('reads a stop, a code merge, and a branch that waits to be updated', async () => {
+    const bus = new EventBus();
+    const r = rig(bus);
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-reviewed-awareness-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const awareness = new GruAwareness({ dir, ledger: r.ledger, bus, wakeMode: 'never', wakeMinIntervalMs: 0 });
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.targetTip = NEW_TIP;
+    const merger = r.merger();
+    await consider(merger, lane, openPull(lane));
+    r.host.targetTip = TIP;
+    passPerkins(r.ledger, 'job-1', H2, TIP);
+    await consider(merger, lane, openPull(lane, { headSha: H2 }));
+    recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'reverted', detail: { pull_request: prUrl(7) } });
+    r.ledger.appendCustomEvent({ kind: AUTO_MERGE_STARTED_EVENT, payload: { repo_key: 'github.com/acme/app', repo: 'acme/app' } });
+    const digest = awareness.prepare()?.text ?? '';
+    expect(digest).toContain('its branch is behind the main branch; once the branch is updated and Perkins and CI pass it again, GC merges it');
+    expect(digest).toContain('GC merged the pull request Perkins passed (code) by itself');
+    expect(digest).toContain('GC stopped merging by itself in app — a pull request GC merged was reverted; only the owner starts it again, on FOR YOU');
+    expect(digest).toContain('GC merges by itself again in acme/app');
+  });
+});

@@ -133,11 +133,14 @@ describe('prune-stale-dist', () => {
     // (dist/plans/blueprint-doc.js). Then what the machine was doing around
     // an event-loop stall (dist/supervision/stall-context.js, #705).
     // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
-    // and its classifier dist/dispatch/low-risk.js, #702).
+    // and its classifier dist/dispatch/low-risk.js, #702). Then merging code
+    // Perkins passed in a "reviewed" repository: its classifier
+    // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
+    // watch (dist/dispatch/reviewed-merge.js, #712).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5338);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5340);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('dcb55932b138f2490e62fa420f402815a9181a4794b4a4ae71b2d79f6e0671a3');
+      .toBe('953fc367cbb23b3c3c054f863e9844d1fa1d66d4280a6b23ce4eaef7a82ea94e');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
