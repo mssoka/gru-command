@@ -260,8 +260,9 @@ describe('plan notes: the tray', () => {
     finish();
     await settle();
     expect(focused()).toBe('note:N3');
-    // Send: no one note to land on, so the tray's title.
+    // Send: pressed twice, it sends once; no one note to land on, so the tray's title.
     button(tray.root, 'Send notes to Margo').click();
+    tray.root.querySelector<HTMLButtonElement>('.plan-notes__sendbtn')!.click();
     finish();
     await settle();
     expect([document.activeElement?.id, calls]).toEqual(['plan-notes-title', ['withdraw N1', 'change N2', 'reopen N3', 'send']]);
