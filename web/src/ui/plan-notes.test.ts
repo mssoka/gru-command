@@ -277,7 +277,7 @@ describe('plan notes: the tray', () => {
   });
 
   it('leads a note from the Challenge with the reader who found it, and gives it Take back but no Change: its words are the reader\'s', () => {
-    const tray = new NotesTray(actions(), () => true, () => undefined);
+    const tray = new NotesTray(actions(), () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([
       note('N1', { from: 'challenge', finding: { run: 'H1', id: 'F2', reader: 'newcomer' }, text: 'Nothing says what to add first.' }),

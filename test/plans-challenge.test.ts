@@ -256,6 +256,20 @@ describe('challenge: the owner sorts each finding', () => {
     expect(f.ledger.getPlanView(f.id).notes).toEqual([]);
   });
 
+  it('holds Margo to the one rule for closing when she closes a note from the Challenge: an assumption in words the version already had, under another key, is not new', () => {
+    const f = fixture();
+    f.write();
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'who'), 'Who pays?')] }, at(2));
+    f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
+    f.ledger.sendPlanNotes(f.id, {});
+    f.write({}, { assumptions: [{ key: 'single-store', says: 'You shop at  one store.' }] });
+    const old = refusal(() => f.ledger.resolvePlanNote(f.id, 'N1', { how: 'assumption', key: 'single-store', reply: 'Assumed.' }));
+    expect([old.code, old.message]).toEqual(['note_unchanged', 'the words of the assumption "single-store" were in version 1 already, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way']);
+    f.write({}, { assumptions: [{ key: 'single-store', says: 'You shop at one store.' }, { key: 'payer', says: 'One of you pays for both.' }] });
+    expect(f.ledger.resolvePlanNote(f.id, 'N1', { how: 'assumption', key: 'payer', reply: 'I assumed who pays.' })).toMatchObject({ from: 'challenge', status: 'done', closing: { how: 'assumption', key: 'payer' } });
+  });
+
   it('refuses a finding whose part the latest version no longer has, one not found, a body it does not know, and a full tray', () => {
     const f = fixture();
     f.write();
