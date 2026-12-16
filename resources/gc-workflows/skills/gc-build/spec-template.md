@@ -62,7 +62,10 @@ what would settle it. A carried row is marked
 verdict and disposition.
 
 Record each review pass by kind: the readiness checks before the first round
-(commands, exit codes, head); each full round (head, lenses, receipts); each
+(commands, exit codes, head, and any standing check that failed on the merge
+base too, with both runs); each full round (head, lenses, receipts); each
 fix-check (the fix commit, the head it stands on, the lenses that checked it,
 the lenses that did not, and every file named outside the reviewed change with
-its reason); and why any full round after the first was earned.
+its reason); and why any full round after the first was earned. This log, not
+the commit, ties a fix to its findings: a fix commit's message names no
+finding, claim or reason, since the blind lens reads history.

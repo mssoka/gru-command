@@ -140,6 +140,6 @@ review. Begin the report with one line per listed finding id —
 at the anchor on the new head whether or not the delta touches it; then report
 new gaps and falsified claims as above.
 When the block says it is a focused check of one commit, it may list files the
-commit changes outside the change the last full round reviewed, each with the
-commissioner's reason why it changes no behaviour: judge each reason, and
-report a file that does change behaviour as a finding.
+commit changes outside the change the last full round reviewed: say for each
+whether it changes behaviour, and report one that does as a finding. Your brief
+gives no reason why such a file was changed; judge it from the file.

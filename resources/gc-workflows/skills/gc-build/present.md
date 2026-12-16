@@ -33,10 +33,14 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    one carry spanning from the reviewed head to the final head: carries do not
    chain, and the service refuses to start one from a head no review job of this
    job delivered on. Or it is fix-checked, as review.md describes: a full round
-   counted at the head the final fix commit sits on (directly, or through one
-   carry) and a counted fix-check of that commit by every lens whose findings it
-   answers. Fix-checked is not a full round: the lenses that raised nothing have
-   not seen the fix commit. A carry is never used for the first round, never replaces a
+   counted at the head the fix commit sits on (directly, or through one carry);
+   a counted fix-check of that commit by at least one claims lens and by every
+   lens whose findings it answers; and a final head that is the fix commit or is
+   reached from it by one carry. A commit no reviewer raised a finding for (a
+   Perkins blocker's fix, a CI repair) is checked as review.md describes, never
+   left unseen. Fix-checked is not a full round: the lenses that raised nothing
+   have not seen the fix commit, and a fix commit no claims lens checked is not
+   covered at all. A carry is never used for the first round, never replaces a
    lens that failed or has no counted coverage, and never replaces verification
    of the new head (CI, or the local full run where the repository uses one) or
    the final native Perkins review, which still judge the exact final head.
@@ -57,6 +61,9 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    (rejected, owner ruling, owner decision pending, pre-existing or unsettled, or
    a fix-check's low found and left, with its reason) and every corrected spec
    detail with its evidence, and for fix-checked coverage the fix commit, the
-   lenses that checked it and the lenses that did not. Do not create a
+   lenses that checked it, the lenses that did not, and each file it changes
+   outside the reviewed change with the reason it changes no behaviour. Name a
+   standing check that failed on the base too, so the first round started on a
+   red head, as pre-existing with both runs. Do not create a
    documentation-only or run-all-tests completion issue, and do not hide missing
    required work behind a success summary.

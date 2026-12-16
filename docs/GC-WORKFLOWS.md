@@ -132,8 +132,12 @@ this is routing compatibility, not an external BMAD dependency.
   whose findings it answers. A full round again is earned only by a `medium` or
   `high` finding in that check, a fix that changes behaviour outside what was
   reviewed, or fixes that cannot land as one commit; low findings alone never
-  earn one. `present.md` counts fix-checked coverage towards the final head and
-  names the lenses that did not see the fix commit (contract in
+  earn one. A commit no lens raised a finding for (a Perkins blocker's fix, a
+  CI repair) gets the same check from the verification and blind lenses, and a
+  head red the way its base is starts its round with the failure recorded as
+  pre-existing. `present.md` counts fix-checked coverage towards the final head
+  only when a claims lens checked the fix commit, and names the lenses that did
+  not see it (contract in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#12-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since

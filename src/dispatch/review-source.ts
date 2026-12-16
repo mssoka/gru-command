@@ -405,14 +405,15 @@ export interface ReviewPriorFinding {
 export const REVIEW_DELTA_KINDS = ['round', 'fix-check'] as const;
 export type ReviewDeltaKind = (typeof REVIEW_DELTA_KINDS)[number];
 
-/** #703: bounds on a fix-check's `outside_reviewed`, which is rendered into
- * the brief. */
+/** #703: bounds on a fix-check's `outside_reviewed`, whose paths are
+ * rendered into the brief and whose reasons stay on the record. */
 export const REVIEW_OUTSIDE_REVIEWED_MAX = 64;
 export const REVIEW_OUTSIDE_REASON_MAX_LENGTH = 500;
 
 /** #703: a file a fix commit changes outside the change the round reviewed,
  * named with the commissioner's reason why it changes no behaviour (a
- * regression test, say). The lens judges the reason. */
+ * regression test, say). Every lens sees the path and judges the file for
+ * itself; the reason stays on the record for the handoff, never in a brief. */
 export interface ReviewOutsideReviewed {
   /** Repo-relative path, exactly as git lists it. */
   readonly path: string;
@@ -1679,7 +1680,7 @@ export function carryReviewCoverage(
 // the service reads itself: the head it starts from was reviewed by a full
 // round (or carries such a round's coverage, #644), the fix is one ordinary
 // commit, and every file it changes outside the reviewed change is named
-// with a reason the lens judges. Every doubt is a refusal that says a full
+// with a reason kept on the record. Every doubt is a refusal that says a full
 // round is earned.
 // ------------------------------------------------------------------
 

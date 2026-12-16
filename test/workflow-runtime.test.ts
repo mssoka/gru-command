@@ -253,10 +253,10 @@ describe('GC-owned workflow resources', () => {
       }
     }
     // #634: an evidence-only group closes without a round only when its fix leaves the reviewed head unchanged; anything else gets every lens.
-    expect(flat).toContain('A group whose members are all `evidence` needs no new lens round only when its fix leaves the reviewed head unchanged — the PR body, the spec or this triage log, never a commit — and no member was changed to `evidence` from `behaviour` or `process` in this same triage (such a change is logged with its reason, and its group is re-reviewed this round).');
+    expect(flat).toContain('A group whose members are all `evidence` needs no new lens round only when its fix leaves the reviewed head unchanged — the PR body, the spec or this triage log, never a commit — and no member was changed to `evidence` from `behaviour` or `process` in this same triage (such a change is logged with its reason, and its group lands in the round\'s one fix commit and is checked with it).');
     expect(flat).toContain('It is closed by the deterministic evidence check (#635) passing, citing its output, once that check covers the record, or else by comparing the corrected record against the code at the reviewed head; the closure\'s row names the record and exactly what it was compared with.');
     expect(flat).toContain("Any other fixed group — one with a `behaviour` or `process` member, or any fix that commits (a docs commit moves the head) — lands in the round's one fix commit, which gets the focused check below.");
-    expect(flat).toContain('Re-engage independent reviewers on a changed head only as the focused check and an earned full round above say, each lens incrementally from the last head it reviewed with counted coverage;');
+    expect(flat).toContain('Re-engage independent reviewers on a changed head only as the focused check, an earned full round and a commit that answers no finding above say, each lens incrementally from the last head it reviewed with counted coverage;');
     expect(flat).toContain('confirm exact final-head coverage before concluding review.');
     expect(flat).not.toMatch(/covered by those closures|unless every fixed group closed/u);
     // #636: rounds after the first are incremental by construction; the first round reviews the whole change.
@@ -413,7 +413,7 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain('Always ask from the last head a lens actually reviewed, never from a head that was itself only carried, so carries do not chain; the service refuses a head no review job of this job delivered on.');
     expect(review).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces verification of the new head (CI, or the local full run where the repository uses one) or the final native Perkins review, which still judge the exact final head.');
     // #634's closure rule stands: only an all-evidence group may close across a carried commit.
-    expect(review).toContain('Do not ask, and check the fix as below, when the new commits fix a `behaviour` or `process` finding: a carry never shows that a fix works. A fix commit made on a head the carry reached from a head a full round reviewed is checked the same way, from the carried head.');
+    expect(review).toContain('Do not ask, and check the fix as below, when the new commits fix a `behaviour` or `process` finding: a carry never shows that a fix works. A fix commit made on a head the carry reached from a head a full round reviewed is checked the same way, from the carried head; a fix on a head carried from a fix-checked head earns a full round.');
     expect(review).toContain("Only a group whose members are all `evidence`, none changed to `evidence` from `behaviour` or `process` in this same triage, may be closed across a carried commit: compare the corrected text against the code at the new head, and name the receipt in the closure's row.");
     expect(review).toContain("lands in the round's one fix commit, which gets the focused check below. The one other way coverage holds at the new head is for a group whose members are all `evidence` (none reclassified in this triage) whose commits the coverage carry above answers carried for: the carried receipt stands for that coverage at the new head, for the lenses counted at the head it was asked from, and no check is run for them.");
     expect(review).not.toContain('still hold. The one exception');
@@ -440,39 +440,69 @@ describe('GC-owned workflow resources', () => {
     // Before the first round: the minion's own checks, then every lens together on one head.
     expect(review).toContain("## Before the first round Run the repository's own checks on the exact candidate head first: lint, typecheck, build and the affected tests, and the declared full scope where `.gru-command/worktree.toml` sets `[gate] full = \"local\"`.");
     expect(review).toContain('Then commission every lens the route requires together, on that one head.');
-    expect(review).toContain("The service refuses a first round on a head where the newest clean run of one of the repository's standing scopes failed (`409 review_head_failing`, naming the scope and run): fix the head, or run the scope again on it; a passing run clears it. A job's own registered scopes never block it.");
+    expect(review).toContain("The service refuses a first round on a head where the newest clean run of one of the repository's standing scopes failed (`409 review_head_failing`, naming the scope, the run and the lane's merge base `merge_base_sha`): fix the head, or run the scope again on it; a passing run clears it. A job's own registered scopes never block it.");
     // Fixes land as one commit.
     expect(review).toContain('in one commit on the reviewed head, with their regressions, and run them. That one commit answers every finding of the round: never one commit per finding.');
     // The focused check goes only to the lenses whose findings it answers.
     expect(review).toContain('## After the fixes: the focused check Send the fix commit only to the lenses that raised a finding it answers, as a fix-check:');
     expect(review).toContain('- Each claims lens gets exactly the findings it raised that the commit answers, answers each by id, and reads the whole commit in full.');
-    expect(review).toContain('- The blind lens, when it raised findings, gets the commit and nothing else: `review_role` `blind`, an `input_package` from the reviewed head to the fix commit, no `prior_findings` and no reasons. Its findings are re-checked by id by the verification lens, which joins the check for them alone where the route has one.');
+    expect(review).toContain('- The blind lens, when it raised findings, gets the commit and nothing else: `review_role` `blind`, an `input_package` from the reviewed head to the fix commit, and no `prior_findings`. Its findings are re-checked by id by the verification lens, which joins the check for them alone, even on a route that does not otherwise use it.');
     expect(review).toContain('- A lens whose findings the commit does not answer is not commissioned.');
-    expect(review).toContain('Name every file the commit changes outside the change the round reviewed in `outside_reviewed`, with why it changes no behaviour (a regression test, say). The lens judges the reason. A file outside it that does change behaviour earns a full round.');
-    expect(review).toContain('It never starts from a head only a fix-check reviewed, so the final head is at most one fix commit, plus carries, from a full round.');
+    // M1, M2 (#703 review): outside_reviewed goes into every fix-check; no lens reads the reasons.
+    expect(review).toContain('- Every fix-check, the blind lens\'s included, carries `outside_reviewed`: every file the commit changes outside the change the round reviewed, each with why it changes no behaviour (a regression test, say). No lens reads the reasons: the service shows every lens the paths only, and each lens judges for itself whether a file changes behaviour. The reasons stay on the record and go into the handoff, where the owner and Perkins read them. A file outside it that does change behaviour earns a full round.');
+    expect(review).not.toMatch(/The lens judges the reason/u);
+    expect(review).toContain('It never starts from a head only a fix-check reviewed, or one carried from such a head, so the final head is at most one fix commit, plus carries, from a full round. A full round needs as many lenses as the round before it: one lone round review never makes a head a full round\'s.');
     // A full round again only when it is earned; lows alone never earn one.
     expect(review).toContain("- Nothing at `medium` or above: review ends. The check's `low` findings get no commit: list each in the handoff as found and left, with its reason.");
     expect(review).toContain("- A `medium` or `high` finding, a fix that changes behaviour outside what the round reviewed, or fixes that cannot land as one commit on the reviewed head: a full round is earned. Fix it, with the check's lows, in one commit and run a full round on that head");
     expect(review).toContain("- Low findings alone never earn a full round. A round's lows are fixed in its one fix commit or rejected with their reason, and listed in the handoff.");
     // What a fix-check is not, and the coverage it gives at the final head.
-    expect(review).toContain('What a fix-check is not: the lenses that raised nothing have not seen the fix commit. Its coverage reads `coverage_kind: "fix-check"` in the request\'s readback, never a round\'s, and the handoff names the fix commit, the lenses that checked it and the lenses that did not.');
-    expect(review).toContain('Or it is fix-checked: a full round counted at the head the final fix commit sits on (directly, or through one carry), and a counted fix-check of that commit by every lens whose findings it answers.');
+    expect(review).toContain('What a fix-check is not: the lenses that raised nothing have not seen the fix commit. Its coverage reads `coverage_kind: "fix-check"` in the request\'s readback, never a round\'s, and the handoff names the fix commit, the lenses that checked it and the lenses that did not. A fix commit no claims lens checked is not covered at all: "checked by: none" never reads as covered.');
+    expect(review).toContain('Or it is fix-checked: a full round counted at the head the fix commit sits on (directly, or through one carry); a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers; and a final head that is the fix commit or is reached from it by one carry.');
     expect(review).not.toMatch(/is re-reviewed on the new head by every lens its route requires/u);
     // The kept rules stand.
     expect(review).toContain('A row marked fixed or corrected is never carried');
     expect(review).toMatch(/Reject a `low` finding when users or developers are unlikely to meet the defect in everyday use/u);
 
     const handoff = flat('present.md');
-    expect(handoff).toContain('Fix-checked is not a full round: the lenses that raised nothing have not seen the fix commit.');
-    expect(handoff).toContain("a fix-check's low found and left, with its reason) and every corrected spec detail with its evidence, and for fix-checked coverage the fix commit, the lenses that checked it and the lenses that did not.");
-    expect(flat('small-change.md')).toContain('Apply reasoned fixes in one commit and check it as review.md describes: a focused check by the lenses whose findings it answers, and a full round only when one is earned.');
+    expect(handoff).toContain('Fix-checked is not a full round: the lenses that raised nothing have not seen the fix commit, and a fix commit no claims lens checked is not covered at all.');
+    expect(handoff).toContain('a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers; and a final head that is the fix commit or is reached from it by one carry.');
+    expect(handoff).toContain("a fix-check's low found and left, with its reason) and every corrected spec detail with its evidence, and for fix-checked coverage the fix commit, the lenses that checked it, the lenses that did not, and each file it changes outside the reviewed change with the reason it changes no behaviour.");
+    expect(flat('small-change.md')).toContain('Apply reasoned fixes in one commit and check it as review.md describes: a focused check by the lenses whose findings it answers (the verification lens joins it for the adversarial reviewer\'s findings), and a full round only when one is earned.');
     expect(flat('spec-template.md')).toContain('each fix-check (the fix commit, the head it stands on, the lenses that checked it, the lenses that did not, and every file named outside the reviewed change with its reason); and why any full round after the first was earned.');
-    // Each lens prompt knows the focused check; the blind lens never hears a reason.
+    // Each lens prompt knows the focused check; no lens hears a reason (M2).
     expect(flat('review-prompts/adversarial.md')).toContain('it may list files the commit changes outside the change the last full round reviewed: say for each whether it changes behaviour, and report one that does as a finding.');
     expect(flat('review-prompts/adversarial.md')).not.toMatch(/reason/u);
     for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {
-      expect(flat(`review-prompts/${lens}.md`), lens).toContain("each with the commissioner's reason why it changes no behaviour: judge each reason, and report a file that does change behaviour as a finding.");
+      const prompt = flat(`review-prompts/${lens}.md`);
+      expect(prompt, lens).toContain('it may list files the commit changes outside the change the last full round reviewed: say for each whether it changes behaviour, and report one that does as a finding. Your brief gives no reason why such a file was changed; judge it from the file.');
+      expect(prompt, lens).not.toMatch(/judge each reason|commissioner's reason/u);
     }
+  });
+
+  it('routes every commit review must see, shows a red base and keeps findings out of the fix commit (#703 review round 1)', () => {
+    const invocation = renderWorkflow(runtime(), fixture(), 'normal');
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    const review = flat('review.md');
+    // H1: a commit no lens raised a finding for is checked, or earns a full round.
+    expect(review).toContain('## A commit that answers no reviewer\'s finding A fix for a native Perkins blocker, a repair for a failed check (CI, or the local full run), or any other commit no lens raised a finding for is reviewed like a fix, never left unseen:');
+    expect(review).toContain('- On a head a full round reviewed (directly, or through one carry): a fix-check by two lenses, both required. The verification lens takes the blocker or the failed check as its finding, by id and with its evidence');
+    expect(review).toContain('and the blind lens reads the commit.');
+    expect(review).toContain('- On a head only a fix-check reviewed (or one carried from it), or for a commit that resolves a merge conflict: a full round. Fix-checks never chain, and a merge is never fix-checked.');
+    expect(review).toContain('Re-engage independent reviewers on a changed head only as the focused check, an earned full round and a commit that answers no finding above say');
+    // M3: the base merge's carry is asked while it is the lane head; the check starts from the carried head.
+    expect(review).toContain("So when the base branch is merged into the lane after a round and before its fixes are committed, ask for that merge's carry while the merge is the lane's head, before committing the fix; the fix is then checked from the carried head (below).");
+    expect(review).toContain('`last_reviewed_sha` the head the round reviewed (or the head a carry from it reached), `target_base` that same head (or omit it), `target_sha` the fix commit');
+    expect(review).toContain('The one exception is a fix-checked head: ask from the fix commit, and a carry from it keeps the new head fix-checked for every lens. The round, the check and the carry together are the coverage, and the lenses that did not check the fix commit are still named as not having seen it.');
+    // M4: a head red the way its base is.
+    expect(review).toContain('When the change did not cause the failure, show that: with nothing uncommitted, switch the lane to the merge base the answer names (`git switch --detach <merge_base_sha>`), run the same scope there, switch back to the lane\'s branch and ask again. If it failed there too, the round starts and the service records the failure as pre-existing: log it as pre-existing with both runs and name it in the handoff.');
+    expect(review).toContain('If the answer names no merge base, or the failure is neither this change\'s nor shown on the base, report blocked with the failing run rather than review a red head.');
+    expect(flat('present.md')).toContain('Name a standing check that failed on the base too, so the first round started on a red head, as pre-existing with both runs.');
+    // M5: the fix commit's message carries nothing the blind lens may not read.
+    expect(review).toContain('Its message names no finding, claim or reason (say `review fixes`): the blind lens reads history, and that commit is its whole input.');
+    expect(flat('spec-template.md')).toContain('This log, not the commit, ties a fix to its findings: a fix commit\'s message names no finding, claim or reason, since the blind lens reads history.');
+    // L1: no sentence still sends a group to a re-review round.
+    expect(review).not.toMatch(/re-reviewed this round/u);
   });
 
   it('a lane bound to the shipped @1 package keeps its retained copy after @2 replaces the package in place, while a new lane binds @2', () => {
