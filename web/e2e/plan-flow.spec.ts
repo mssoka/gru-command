@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  * the end at 1440 without scrolling; the deck's end screen opens the large
  * view; a dashed step goes to its card and is drawn solid once it is
  * answered; Change my answer opens the deck at the card with no turn, and
- * "You changed your answer since" shows until Margo redraws; a branch's
+ * "Your answer is newer" shows until Margo redraws; a branch's
  * words on the road take a tap; Play walks to a decision and goes the way
  * picked; on a phone the large view fills the screen and swipes sideways.
  * One page with the Blueprint: an earlier version draws its own flow to
@@ -192,7 +192,7 @@ test('a dashed step goes to its card in the deck, and is drawn solid once the ca
   await expect(panel(page)).not.toContainText("Margo isn't sure");
 });
 
-test('Change my answer opens the deck at the card, and "You changed your answer since" shows until she redraws', async ({ page }) => {
+test('Change my answer opens the deck at the card, and "Your answer is newer" shows until she redraws', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithFlow(page);
   // Answer "How do you two sign in?" and write to her: she draws it in.
@@ -208,7 +208,7 @@ test('Change my answer opens the deck at the card, and "You changed your answer 
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await openLarge(page);
   await expect(panel(page)).toContainText('✓ You chose: Sign in with a link sent by email · kept');
-  await expect(panel(page)).not.toContainText('You changed your answer since');
+  await expect(panel(page)).not.toContainText('Your answer is newer');
 
   // Change my answer: the deck opens at that card, to change it; no turn starts.
   const messages = await page.locator('#plan-log .plan-msg').count();
@@ -227,9 +227,9 @@ test('Change my answer opens the deck at the card, and "You changed your answer 
   await expect(page.locator('#plan-log .plan-msg')).toHaveCount(messages);
 
   await expect(node(page, 'add')).toHaveClass(/is-changed/u);
-  await expect(step(page, 'add')).toHaveAttribute('aria-label', /You changed your answer since Margo drew this\.$/u);
+  await expect(step(page, 'add')).toHaveAttribute('aria-label', /Your answer is newer than this version\.$/u);
   await openLarge(page);
-  await expect(panel(page)).toContainText('You changed your answer since Margo drew this; she redraws it when you next write to her.');
+  await expect(panel(page)).toContainText('Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so Margo redraws it when you next write to her.');
   await expect(panel(page)).toContainText('✓ You chose: Change to: A four-digit code');
 });
 

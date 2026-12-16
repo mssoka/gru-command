@@ -79,7 +79,7 @@ export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson
 /** A card as the plan's view gives it. */
 export interface PlanViewQuestionJson extends PlanQuestionJson {
   /** Its answer is not the one the current revision was drawn from: a step
-   * the card decides may be out of date ("You changed your answer since"). GC
+   * the card decides may be out of date ("Your answer is newer"). GC
    * decides it; the page only reads it. */
   readonly changedSinceBlueprint: boolean;
 }

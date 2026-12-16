@@ -21,10 +21,11 @@
  *   an answer starts no turn. **Change this step** and **Ask Margo about
  *   this step** write to her about the step (`about: {kind: 'step'}`),
  *   which does.
- * - **You changed your answer since.** A step whose `decidedBy` card was
- *   answered differently since the revision was drawn says so (GC decides
- *   it: `changedSinceBlueprint`), with "she redraws it when you next write
- *   to her" while the plan is open. A change that only behind-the-scenes steps rest
+ * - **Your answer is newer.** A step whose `decidedBy` card has an answer
+ *   newer than the revision (GC decides it: `changedSinceBlueprint`) says
+ *   so in the build plan's one sentence: "Your answer to “…” is newer than
+ *   this version. “…” was drawn without it, so Margo redraws it when you
+ *   next write to her." (the last clause only while the plan is open). A change that only behind-the-scenes steps rest
  *   on marks the switch while those steps are hidden.
  * - **Play** walks the usual way; at a decision it waits for the owner to
  *   pick the way on.
@@ -46,6 +47,7 @@
 
 import '../styles/plan-flow.css';
 import type { BlueprintDocument, FlowStep, FlowStepIcon } from '../../../src/plans/blueprint-doc.js';
+import { joinNames } from '../../../src/plans/build-plan.js';
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS, describeAnswer } from '../lib/plan-deck.js';
 import {
   BEHIND_STEP_SIZE,
@@ -1312,7 +1314,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const what = step.kind === 'start' ? 'The start, ' : step.kind === 'end' ? (ends > 1 ? 'One of the ends, ' : 'The end, ') : '';
     const sentences = [`${place}. ${what}${laneName(this.doc!, step)}: ${step.title}${state.sub === null || state.dashed ? '' : `, ${state.sub}`}`];
     if (state.dashed) sentences.push(`${PLANNER_NAME} isn't sure yet`);
-    if (state.changed) sentences.push(`You changed your answer since ${PLANNER_NAME} drew this`);
+    if (state.changed) sentences.push('Your answer is newer than this version');
     const play = this.play;
     if (play.at === step.id) sentences.push(play.asking === step.id ? 'Play waits here for your pick' : 'Play is here');
     else if (play.passed.includes(step.id)) sentences.push('Play walked past it');
@@ -1342,7 +1344,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const count = this.version() === null ? changesBehind(doc, questions) : 0;
     const show = count > 0 && !this.behind;
     this.behindNote.hidden = !show;
-    this.behindNote.textContent = show ? `You changed ${plural(count, 'answer', 'answers')} behind the scenes` : '';
+    this.behindNote.textContent = show ? `${plural(count, 'newer answer', 'newer answers')} behind the scenes` : '';
     if (show) this.behindInput.setAttribute('aria-describedby', this.behindNote.id);
     else this.behindInput.removeAttribute('aria-describedby');
   }
@@ -1357,7 +1359,7 @@ class FlowDiagram implements BlueprintPartHandle {
       swatch('plan-flow__sw--here', 'Play is here'),
       swatch('plan-flow__sw--walked', 'walked'),
       ...(waiting ? [swatch('plan-flow__sw--ask', `${PLANNER_NAME} isn't sure yet`)] : []),
-      ...(changed ? [swatch('plan-flow__sw--changed', `you changed your answer since ${PLANNER_NAME} drew it`)] : []),
+      ...(changed ? [swatch('plan-flow__sw--changed', 'your answer is newer than this version')] : []),
       ...(behind ? [swatch('plan-flow__sw--behind', 'behind the scenes')] : []),
     );
   }
@@ -1461,7 +1463,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const kids: HTMLElement[] = [];
     const chips = el('div', 'plan-flow__p-chips');
     if (facts.waiting !== null) chips.append(el('span', 'pp-chip pp-chip--alert', `${PLANNER_NAME} isn't sure yet`));
-    if (facts.changed) chips.append(el('span', 'pp-chip pp-chip--rev', 'You changed your answer since'));
+    if (facts.changed) chips.append(el('span', 'pp-chip pp-chip--rev', 'Your answer is newer'));
     if (facts.behind) chips.append(el('span', 'pp-chip pp-chip--park', 'Behind the scenes'));
     if (chips.childElementCount > 0) kids.push(chips);
     const title = el('h4', 'plan-flow__p-title', facts.title);
@@ -1470,9 +1472,12 @@ class FlowDiagram implements BlueprintPartHandle {
     if (facts.sub !== null && facts.chosen === null) kids.push(el('p', 'plan-flow__p-sub', facts.sub));
     if (facts.what !== null) kids.push(el('p', 'plan-flow__p-what', facts.what));
     if (facts.changed) {
+      // The build plan's one sentence for an answer newer than the drawing.
+      const newer = facts.decided.flatMap((reason) => (reason.kind === 'answer' && reason.changed ? [`“${reason.question}”`] : []));
+      const yours = newer.length === 1 ? `Your answer to ${newer[0]!} is` : `Your answers to ${joinNames(newer)} are`;
       kids.push(el('p', 'plan-flow__p-note plan-flow__p-note--changed', facts.archived
-        ? `You changed your answer since ${PLANNER_NAME} drew this.`
-        : `You changed your answer since ${PLANNER_NAME} drew this; she redraws it when you next write to her.`));
+        ? `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}.`
+        : `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}, so ${PLANNER_NAME} redraws it when you next write to her.`));
     }
     if (facts.behind) kids.push(el('p', 'plan-flow__p-note', 'Behind the scenes: you only see this step when you ask to.'));
     if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts));

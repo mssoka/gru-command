@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blueprintShownText, type BlueprintCard, type BlueprintDocument, type BlueprintRevision } from '../../../src/plans/blueprint-doc.js';
-import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { exampleDocument, PANTRY_AGREED, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
 import { wordDiffAligns } from './lesson-review.js';
 import {
   BLUEPRINT_BLOCK_ORDER,
@@ -50,7 +50,7 @@ function sides(segments: readonly ({ kind: 'same'; text: string } | { kind: 'cha
 
 describe('the Blueprint page: order, marks and the Assumed counter', () => {
   it('shows the blocks in the fixed order, leaving out a section left out, an empty list and Decisions until a card is answered', () => {
-    expect(BLUEPRINT_BLOCK_ORDER).toEqual(['what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked']);
+    expect(BLUEPRINT_BLOCK_ORDER).toEqual(['build', 'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked']);
     expect(blueprintBlocks(pantry, [])).toEqual(['what', 'who', 'done', 'scope', 'requirements', 'how', 'assumed', 'parked']);
     expect(blueprintBlocks(pantry, [{ status: 'answered', answer: { kind: 'your-call' } }, { status: 'open', answer: null }]))
       .toEqual(['what', 'who', 'done', 'scope', 'requirements', 'how', 'decisions', 'assumed', 'parked']);
@@ -58,6 +58,15 @@ describe('the Blueprint page: order, marks and the Assumed counter', () => {
     expect(blueprintBlocks(pantry, [{ status: 'withdrawn', answer: { kind: 'your-call' } }])).not.toContain('decisions');
     const bare: BlueprintDocument = { ...pantry, sections: { ...pantry.sections, today: 'An old spreadsheet.', how: null }, requirements: [], assumptions: [], ideas: [] };
     expect(blueprintBlocks(bare, [])).toEqual(['what', 'who', 'done', 'scope', 'today']);
+  });
+
+  it('shows the build plan first, titled "Build plan", only when the document has one', () => {
+    const agreed = exampleDocument(PANTRY_AGREED);
+    expect(BLUEPRINT_BLOCK_TITLES.build).toBe('Build plan');
+    // The build plan is read first, right under How it works.
+    expect(blueprintBlocks(agreed, [])[0]).toBe('build');
+    expect(blueprintBlocks({ ...agreed, ideas: [], assumptions: [] }, [])).toEqual(['build', 'what', 'who', 'done', 'scope', 'requirements', 'how']);
+    expect(blueprintBlocks({ ...agreed, build: null }, [])).not.toContain('build');
   });
 
   it('counts what Margo assumed and what the owner kept as it reads now: a keep on older words and a star count for nothing', () => {
@@ -292,6 +301,23 @@ describe('the Blueprint page: Compare', () => {
     expect(sides(comparison.sections[7]!.diff.segments).after).toContain('Your partner\'s phone stays silent.');
     expect(sides(comparison.sections[8]!.diff.segments).after.endsWith('\nScan a receipt.')).toBe(true);
     expect([comparison.sections[6]!.title, sides(comparison.sections[6]!.diff.segments).after]).toEqual(['Decisions', 'Card data-storage? A shared account We both shop.']);
+  });
+
+  it('compares the build plan by its order in words and each heist: a new one is added, a changed reason is a change', () => {
+    const agreed = exampleDocument(PANTRY_AGREED);
+    const added = compareBlueprints(doc(1, { ...agreed, build: null }), doc(2, agreed), []);
+    const build = added.sections.find((section) => section.key === 'build');
+    expect([build?.title, build?.change]).toEqual(['Build plan', 'added']);
+    // Compare reads in the page's order: the build plan before the sections.
+    const keys = added.sections.map((section) => section.key);
+    expect(keys.indexOf('build')).toBeLessThan(keys.indexOf('what'));
+    expect(sides(build!.diff.segments).after).toContain('First: Shared list and Barcode scanning, at the same time.');
+    const heists = agreed.build!.heists.map((heist) => (heist.key === 'quick-add' ? { ...heist, because: 'it needs both of them' } : heist));
+    const changed = compareBlueprints(doc(1, agreed), doc(2, { ...agreed, build: { heists } }), []).sections.find((section) => section.key === 'build')!;
+    expect(changed.change).toBe('changed');
+    expect(changed.diff.segments.filter((segment) => segment.kind === 'change').map((segment) => segment.kind === 'change' && segment.added)).toEqual(['needs both of them']);
+    const gone = compareBlueprints(doc(1, agreed), doc(2, { ...agreed, build: null }), []).sections.find((section) => section.key === 'build');
+    expect(gone?.change).toBe('removed');
   });
 
   it('counts a requirement changed only when the words the page shows changed, and diffs those words', () => {
