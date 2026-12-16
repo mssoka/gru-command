@@ -21,7 +21,8 @@ with her own conversation per plan.
 
 This page describes what is built: the storage, the routes, the planner and
 the Plan room page below. The hand-off to intake is a later step of #693
-and is not built yet.
+and is not built yet. [Notes](#notes) are built on the server and in the
+planner's turn; the page does not show them yet.
 
 ## The Plan room page
 
@@ -458,6 +459,64 @@ File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a
 one-line field (a requirement, a step's title) refuses line breaks too.
 
+## Notes
+
+The owner's notes on the Blueprint, so a change they want is never lost
+and never made silently. On the latest version the owner selects words in
+one part (a section, a requirement, one of Margo's assumptions or an idea
+for later), or picks a part as a whole, and writes a line. The note waits
+in a **tray**, where the owner may still change it or take it back. **Send
+notes to Margo** sends the whole tray as one owner message, so a turn
+follows. Every one of her turns lists the notes she has not closed, with
+their words, so a new session loses none.
+
+A note, as the plan's view gives it (`src/plans/notes.ts`):
+
+| Field | |
+|---|---|
+| `id` | `N1`, `N2`, … within the plan, never reused: a note taken back keeps its number |
+| `from` | `owner` |
+| `text` | the owner's words, at most 1 000 characters |
+| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption` or `idea`, `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
+| `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
+| `sent` | `{at, messageId, revision}`: the latest send, with the version the Blueprint was at then; null in the tray |
+| `closing` | `{how, key, revision, reply, at}`: how Margo closed it; null until she does |
+| `earlier` | her earlier closings, each one the owner reopened |
+
+The words are found in the part as the page shows it: a section's Markdown
+and a requirement's line with their marks taken out, as for an
+assumption's quote; an assumption's or an idea's words as they are. They
+are one line of at most 200 characters, with no space before or after, and
+`occurrence` counts every time they show, overlapping ones too. A note goes
+only on the latest version, only on a document (not phase 1's Markdown),
+and never on an archived plan.
+
+Margo closes each note with `POST …/notes/:note/resolve {how, key?,
+reply}`. `reply` is her line, which the owner reads on the note (at most
+500 characters, one line). What GC checks:
+
+| `how` | GC checks | The note reads |
+|---|---|---|
+| `version` | a version written after the note was sent changes its part: the latest version is newer than `sent.revision`, and the part differs between them | done |
+| `card` | `key` is a card of the plan that was not taken back | done |
+| `assumption` | `key` is an assumption in the latest version | done |
+| `idea` | `key` is an idea for later in the latest version | done |
+| `reply` | nothing more: she changed nothing, and says why | replied |
+
+A note closed with only a reply reads as replied, never as done. The owner
+can reopen any closed note: it goes back into the tray, her line kept in
+`earlier`, to be changed and sent again.
+
+While a note she was sent is open, an agreed Blueprint is refused
+(`document.shape`), as it is while a card waits. Notes in the tray are the
+owner's: her read (`?for=planner`) leaves them out, and closing one is
+`note_not_found`.
+
+The tray holds 20 notes and a plan 40 open ones (tray and sent together):
+one more is `notes_full`. Notes are `plan.note.*` events
+([LEDGER.md](./LEDGER.md)) that GC folds into the plan's view; no table
+holds them.
+
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
@@ -540,7 +599,7 @@ objects of at most 1 MiB.
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -555,11 +614,17 @@ objects of at most 1 MiB.
 | `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
+| `POST /api/plans/:id/notes` | page | `{text, on}` | `201 {note}`, in the tray; `blueprint_changed` when `on.revision` is not the latest version; `notes_full` |
+| `POST /api/plans/:id/notes/send` | page | `{text?}` | `202 {message, notes, turn}`; the planner's turn follows; `no_notes` when the tray is empty |
+| `POST /api/plans/:id/notes/:note/change` | page | `{text}` | `{note}`; `note_sent` or `note_closed` once it has left the tray |
+| `POST /api/plans/:id/notes/:note/withdraw` | page | | `{withdrawn}`; `note_sent` or `note_closed` once it has left the tray |
+| `POST /api/plans/:id/notes/:note/reopen` | page | | `{note}`, back in the tray; `note_not_closed` unless she closed it; `notes_full` |
+| `POST /api/plans/:id/notes/:note/resolve` | planner | `{how, key?, reply}` | `{note}`; `note_unchanged` when no later version changed the part; `note_closed`; `note_not_found` for one in the tray |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 
 "Who" says which side each route is for. Both hold the same instance
-token. The planner's four writes (`blueprint`, `questions`, `withdraw`,
-`settle`) are taken only while a turn of that plan is running, and refused
+token. The planner's five writes (`blueprint`, `questions`, `withdraw`,
+`settle`, `resolve`) are taken only while a turn of that plan is running, and refused
 with `not_your_turn` otherwise; the page's routes are open to any holder of
 the token.
 
@@ -593,7 +658,8 @@ a turn could not start or stopped). `questionKey` is the card a message is
 about. `about` is the part of the Blueprint an owner message is about:
 `{kind: "step" | "assumption", key, intent: "change" | "ask", revision}`,
 checked against that revision; a message has `questionKey` or `about`,
-never both.
+never both. The message that sends the tray has `about: {kind: "notes",
+notes, revision}`, and only GC writes that one.
 `deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
 with what the planner has said so far in a running turn.
 
@@ -642,7 +708,8 @@ Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
-subscriber see a change only after it is committed.
+subscriber see a change only after it is committed. Notes have no table: their
+`plan.note.*` events are the record, and the view folds them.
 
 ## What was kept from BMAD
 
