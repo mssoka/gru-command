@@ -1059,7 +1059,9 @@ export class AutoMerger implements AutoMergeStep {
       // The stop first (review L1): a gap mark without its stop would let
       // later looks start past commits nobody read.
       this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
-      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: null, gap: error.total } });
+      // The next look starts at the tip the gap was found at (review L3), so
+      // nothing after it goes unread; without a tip, at GC's next merge.
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: error.tip, gap: error.total } });
       return true;
     }
     // A merge the owner undid with Undo already stopped GC: its revert

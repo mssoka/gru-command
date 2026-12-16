@@ -91,7 +91,9 @@ export const AUTO_MERGE_STOP_TEXT: Readonly<Record<AutoMergeStopReason, string>>
 /** The default branch moved on by more commits than one revert scan reads:
  * GC cannot tell whether one of its merges was reverted. */
 export class RevertScanGapError extends GhApiError {
-  constructor(message: string, readonly total: number) {
+  /** `tip`: the branch's tip when the gap was found, where the next look
+   * starts (review L3); null when GitHub did not say. */
+  constructor(message: string, readonly total: number, readonly tip: string | null = null) {
     super(message);
     this.name = 'RevertScanGapError';
   }
@@ -522,7 +524,13 @@ export class GhReviewedApi implements GhReviewedPort {
       const total = parsed?.['total_commits'];
       const list = parsed?.['commits'];
       if (parsed === null || typeof total !== 'number' || !Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no commits list or total_commits`);
-      if (total > REVERT_SCAN_MAX_COMMITS) throw new RevertScanGapError(`${label}: ${total} commits since the last read, more than ${REVERT_SCAN_MAX_COMMITS}`, total);
+      if (total > REVERT_SCAN_MAX_COMMITS) {
+        const ref = record(await ghApiJson(this.run, this.binary, `${label} tip`, input.repo.host,
+          `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
+        const sha = record(ref?.['object'])?.['sha'];
+        const tip = typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
+        throw new RevertScanGapError(`${label}: ${total} commits since the last read, more than ${REVERT_SCAN_MAX_COMMITS}`, total, tip);
+      }
       for (const entry of list) {
         const raw = record(entry);
         const sha = typeof raw?.['sha'] === 'string' ? raw['sha'].toLowerCase() : null;
