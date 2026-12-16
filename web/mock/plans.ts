@@ -17,15 +17,22 @@
  * against the latest version with src/plans/notes.ts. Her later turns close
  * each note sent to her: as changed in her new version when it is on What
  * this is (the section those turns rewrite), else as a reply that changed
- * nothing.
+ * nothing. Challenge answers as GC's (as many readers as the stakes card
+ * says, one Challenge at a time, Stop, sorting a finding into the tray or
+ * away): its readers start reading after a moment and end with the same
+ * findings on Pantry Pal every run (`MOCK_FINDINGS`), those whose words the
+ * version no longer has on their part as a whole.
  *
  * Test controls (token-authed, on the mock's own server): POST
  * /__plan-turn-hold parks the next turn after its last words until POST
  * /__plan-turn-release (a release that arrives before the turn reaches its
  * last words is kept: the turn goes straight on); POST /__plan-turn-fail
  * makes the next turn fail the way a real one does (a notice, the message
- * left owed) before she writes anything. /__reset clears it all through
- * `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets the wait between her words.
+ * left owed) before she writes anything. POST /__plan-challenge-hold keeps
+ * Challenge's readers reading until POST /__plan-challenge-release; POST
+ * /__plan-challenge-limit has the next Challenge's readers stop at a usage limit.
+ * /__reset clears it all through `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets
+ * the wait between her words, GRU_MOCK_CHALLENGE_MS how long readers read.
  * ───────────────────────────────────────────────────────────────────────────
  */
 
@@ -45,11 +52,13 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
+import { challengeReaders, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type PlanHelperRun } from '../../src/plans/challenge.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
+const CHALLENGE_MS = Number(process.env.GRU_MOCK_CHALLENGE_MS ?? 900);
 const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
 /** The mock manages no repository: a plan starts without one. */
 const MANAGED_REPOS: readonly string[] = [];
@@ -66,6 +75,10 @@ interface MockPlan {
   /** Notes an event GC cannot read left out: only an example sets it. */
   unreadableNotes?: number;
   notesAdded: number;
+  /** Challenge runs, oldest first. */
+  helpers: PlanHelperRun[];
+  /** Helper runs an event GC cannot read left out: only an example sets it. */
+  unreadableHelpers?: number;
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
@@ -87,6 +100,10 @@ let planSeq = 0;
  * promise is already settled, so the turn does not wait at all. */
 let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 let failNext = false;
+/** While set, Challenge's readers keep reading until it is released. */
+let challengeHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+/** The next Challenge's readers stop at a usage limit. */
+let limitNext = false;
 /** In-process tests only: the next turn waits here, at its read or at its
  * write, until released. */
 let pause: { readonly at: 'read' | 'write'; readonly reached: () => void; readonly promise: Promise<void> } | null = null;
@@ -475,6 +492,136 @@ function closeNotes(entry: MockPlan): void {
   });
 }
 
+/** What each reader finds in Pantry Pal's Blueprint, the same every run. */
+const MOCK_FINDINGS: Readonly<Record<ChallengeReader, readonly FindingDraft[]>> = {
+  skeptic: [
+    { weight: 'sink', says: 'Two phones tick the same thing off with no signal, and nothing says whose tick wins when they catch up.', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } },
+    { weight: 'look', says: 'Nobody counts what they did not buy, so a month with no doubles is hard to tell.', on: { part: 'section', key: 'done', quote: 'Nobody buys a double for a month.', occurrence: 1 } },
+    { weight: 'look', says: 'It never says how the second person joins the list.', on: { part: 'section', key: 'who', quote: null, occurrence: null } },
+  ],
+  newcomer: [
+    { weight: 'look', says: 'A first look shows an empty list: nothing says what to add first.', on: { part: 'requirement', key: 'R3', quote: 'a few typed letters', occurrence: 1 } },
+  ],
+  audience: [
+    { weight: 'sink', says: 'Oat milk from the market stall has no barcode, so one scan will not find it.', on: { part: 'requirement', key: 'R3', quote: 'one scan', occurrence: 1 } },
+  ],
+};
+
+/** A reader of a run moves on: from waiting to reading, or to its end. */
+function setReader(entry: MockPlan, runId: string, reader: ChallengeReader, from: readonly string[], next: Omit<PlanHelperRun['readers'][number], 'reader'>, found: readonly FindingDraft[] = []): void {
+  entry.helpers = entry.helpers.map((run) => {
+    const was = run.readers.find((candidate) => candidate.reader === reader);
+    if (run.id !== runId || was === undefined || !from.includes(was.state)) return run;
+    const readers = run.readers.map((candidate) => (candidate.reader === reader ? { reader, ...next } : candidate));
+    let given = entry.helpers.reduce((total, candidate) => total + candidate.findings.length, 0);
+    const findings = found.map((finding) => ({ id: `F${(given += 1)}`, reader, ...finding, sorted: null }));
+    return { ...run, readers, findings: [...run.findings, ...findings], running: readers.some((candidate) => candidate.endedAt === null) };
+  });
+}
+
+/** A reader's findings on the version it read: words that version no
+ * longer has there go on their part as a whole. */
+function foundIn(entry: MockPlan, reader: ChallengeReader): readonly FindingDraft[] {
+  const doc = currentDocument(entry);
+  return MOCK_FINDINGS[reader].flatMap((finding) => {
+    const shown = doc === null ? undefined : notePartText(doc, finding.on.part, finding.on.key);
+    if (shown === undefined || shown === null) return [];
+    const quote = finding.on.quote;
+    return [quote === null || quoteStarts(shown, quote).length > 0 ? finding : { ...finding, on: { ...finding.on, quote: null, occurrence: null } }];
+  });
+}
+
+/** The readers of a run read, then end: with their findings, or at a usage limit. */
+async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], limit: boolean): Promise<void> {
+  const mine = generation;
+  await wait(DELTA_MS * 3);
+  if (mine !== generation) return;
+  for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'reading', detail: null, endedAt: null });
+  emit(entry, { type: 'plan' });
+  const held = challengeHold;
+  await (held === null ? wait(CHALLENGE_MS) : held.promise);
+  if (mine !== generation) return;
+  for (const reader of readers) {
+    if (limit) setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'limit', detail: 'the limit resets in about two hours', endedAt: now() });
+    else setReader(entry, runId, reader, ['waiting', 'reading'], { state: 'done', detail: null, endedAt: now() }, foundIn(entry, reader));
+  }
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** Challenge's routes, as GC's: start, stop, and sort a finding. */
+function challenge(entry: MockPlan, res: ServerResponse, part: string, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
+  planning(entry);
+  if (part === 'challenge' && key === undefined) {
+    const latest = entry.blueprint;
+    if (latest === null || latest.format !== 2) throw new Refusal(400, 'plan_invalid', 'this plan has no Blueprint yet: Challenge reads one');
+    const busy = entry.helpers.find((run) => run.running);
+    if (busy !== undefined) throw new Refusal(409, 'helper_busy', `Challenge ${busy.id} is still reading version ${busy.revision}: stop it, or wait for its findings`);
+    const stakes = entry.questions.find((question) => question.key === PLAN_STAKES_KEY);
+    const readers = challengeReaders(stakes?.status === 'answered' && stakes.answer?.kind === 'option' ? stakes.answer.optionId : null);
+    const run: PlanHelperRun = {
+      id: `H${entry.helpers.length + 1}`, kind: 'challenge', revision: latest.revision, startedAt: now(),
+      readers: readers.map((reader) => ({ reader, state: 'waiting', detail: null, endedAt: null })), findings: [], running: true,
+    };
+    entry.helpers = [...entry.helpers, run];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 202, { run });
+    void readRun(entry, run.id, readers, limitNext);
+    limitNext = false;
+    return;
+  }
+  if (part === 'helpers' && key !== undefined && action === 'stop') {
+    const run = entry.helpers.find((candidate) => candidate.id === key);
+    if (run === undefined) throw new Refusal(404, 'helper_not_found', `this plan has no helper run "${key}"`);
+    if (!run.running) throw new Refusal(409, 'helper_ended', `Challenge ${run.id} has ended: what its readers found is kept`);
+    for (const reader of run.readers) setReader(entry, run.id, reader.reader, ['waiting', 'reading'], { state: 'stopped', detail: null, endedAt: now() });
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { run: entry.helpers.find((candidate) => candidate.id === key) });
+    return;
+  }
+  if (part === 'findings' && key !== undefined && action === 'sort') {
+    const how = body['how'];
+    if (how !== 'note' && how !== 'dropped') throw new Refusal(400, 'plan_invalid', 'how must be "note" or "dropped"');
+    const run = entry.helpers.find((candidate) => candidate.findings.some((finding) => finding.id === key));
+    const finding = run?.findings.find((candidate) => candidate.id === key);
+    if (run === undefined || finding === undefined) throw new Refusal(404, 'finding_not_found', `this plan has no finding "${key}"`);
+    if (finding.sorted !== null) throw new Refusal(409, 'finding_sorted', `finding ${finding.id} is sorted already`);
+    let note: PlanNote | null = null;
+    if (how === 'note') {
+      const latest = entry.blueprint;
+      const where = notePartName(finding.on.part, finding.on.key);
+      const shown = latest?.format === 2 ? notePartText(latest.document, finding.on.part, finding.on.key) : undefined;
+      if (latest === null || shown === undefined || shown === null) {
+        throw new Refusal(409, 'finding_part_gone', `version ${latest?.revision ?? 0} of the Blueprint no longer has ${where}: say it in the conversation, or call it not a problem`);
+      }
+      if (entry.notes.filter((candidate) => candidate.status === 'draft').length >= PLAN_NOTES_TRAY_MAX) {
+        throw new Refusal(409, 'notes_full', `the tray holds ${PLAN_NOTES_TRAY_MAX} notes; send them first`);
+      }
+      const times = finding.on.quote === null ? 0 : quoteStarts(shown, finding.on.quote).length;
+      entry.notesAdded += 1;
+      note = {
+        id: `N${entry.notesAdded}`, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, text: finding.says,
+        on: times === 0
+          ? { part: finding.on.part, key: finding.on.key, quote: null, occurrence: null, revision: latest.revision }
+          : { ...finding.on, occurrence: Math.min(finding.on.occurrence ?? 1, times), revision: latest.revision },
+        status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
+      };
+      entry.notes = [...entry.notes, note];
+    }
+    const sorted = { how, note: note?.id ?? null, at: now() } as const;
+    entry.helpers = entry.helpers.map((candidate) => (candidate === run
+      ? { ...candidate, findings: candidate.findings.map((one) => (one.id === finding.id ? { ...one, sorted } : one)) }
+      : candidate));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { run: entry.helpers.find((candidate) => candidate.id === run.id), note });
+    return;
+  }
+  throw new Refusal(404, 'not_found', `no Challenge route "${part}"`);
+}
+
 /** The owner's note routes, as GC's: the tray holds what is not sent yet. */
 function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
   planning(entry);
@@ -533,6 +680,9 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
     next = null;
   } else if (action === 'change' || action === 'withdraw') {
     if (note.status !== 'draft') throw new Refusal(409, 'note_sent', `note ${key} went to the planner already`);
+    if (action === 'change' && note.finding !== null) {
+      throw new Refusal(409, 'note_from_challenge', `note ${key} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+    }
     next = action === 'change' ? { ...note, text: text(body['text'], 'note text', 1000) } : null;
   } else if (action === 'reopen') {
     if (note.closing === null) throw new Refusal(409, 'note_not_closed', `note ${key} is not closed`);
@@ -569,14 +719,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0 });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0,
+      helpers: entry.helpers, unreadableHelpers: entry.unreadableHelpers ?? 0 });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -639,6 +790,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'notes') {
     notes(entry, res, key, action, body);
+    return;
+  }
+  if (part === 'challenge' || part === 'helpers' || part === 'findings') {
+    challenge(entry, res, part, key, action, body);
     return;
   }
   if (part === 'ideas' && key !== undefined && action === 'star') {
@@ -735,7 +890,8 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
   return true;
 }
 
-/** The test controls: hold, release and fail the planner's next turn. */
+/** The test controls: hold, release and fail the planner's next turn;
+ * hold and release Challenge's readers, or stop the next ones at a limit. */
 export function planControl(path: string): boolean {
   if (path === '/__plan-turn-hold') {
     let release: () => void = () => undefined;
@@ -754,6 +910,23 @@ export function planControl(path: string): boolean {
     failNext = true;
     return true;
   }
+  if (path === '/__plan-challenge-hold') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    challengeHold = { promise, release };
+    return true;
+  }
+  if (path === '/__plan-challenge-release') {
+    challengeHold?.release();
+    challengeHold = null;
+    return true;
+  }
+  if (path === '/__plan-challenge-limit') {
+    limitNext = true;
+    return true;
+  }
   return false;
 }
 
@@ -766,6 +939,9 @@ export function resetPlans(): void {
   messageSeq = 0;
   planSeq = 0;
   failNext = false;
+  challengeHold?.release();
+  challengeHold = null;
+  limitNext = false;
   hold?.release();
   hold = null;
   pause = null;

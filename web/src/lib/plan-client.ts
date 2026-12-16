@@ -120,6 +120,8 @@ export interface PlanViewJson {
   readonly helpers: readonly PlanHelperRunJson[];
   /** Notes left out because this version of GC cannot read an event of theirs. */
   readonly unreadableNotes: number;
+  /** Challenge runs left out the same way. */
+  readonly unreadableHelpers: number;
 }
 
 export interface PlanMessageJson {
