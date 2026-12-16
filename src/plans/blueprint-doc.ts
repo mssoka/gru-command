@@ -216,7 +216,14 @@ export interface BlueprintDocument {
   /** The build plan; null until the planner writes one. A revision stored
    * before the build plan existed reads as null (src/ledger/plans.ts). */
   readonly build: BuildPlan | null;
+  /** Pictures shown under a section's words, by section, each list pinned
+   * (`home@2`, src/plans/pictures.ts). Left out when there are none, so a
+   * document written before pictures reads the same. */
+  readonly pictures?: BlueprintPictures;
 }
+
+/** A section's pictures: one, or a flip-through of two to six. */
+export type BlueprintPictures = Readonly<Partial<Record<BlueprintSectionKey, readonly string[]>>>;
 
 interface BlueprintRevisionBase {
   readonly planId: string;
@@ -292,6 +299,10 @@ export interface BlueprintParseContext {
   /** The notes the owner sent that the planner has not closed, by id
    * (src/plans/notes.ts): while one waits, the Blueprint is not agreed. */
   readonly openNotes?: readonly string[];
+  /** Pins one section's pictures against the plan's (`pinFigure`, in
+   * src/plans/pictures.ts), or says what is wrong. Without it a document
+   * naming pictures is refused. */
+  readonly pinPictures?: (value: unknown) => { readonly ok: readonly string[] } | { readonly no: string };
 }
 
 export interface BlueprintProblem {
@@ -702,6 +713,32 @@ export function blueprintShownBlock(doc: BlueprintDocument, on: string): string 
   const block = blueprintBlockText(doc, on);
   if (block === null || block === undefined) return block;
   return (BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on) ? blueprintShownText(block) : shownInline(block);
+}
+
+/** `pictures`: by section key, a list of picture keys, each section one the
+ * document writes; pinned by the context. Absent, null or empty: none. */
+function parsePictures(p: Problems, value: unknown, sections: BlueprintSections | undefined, context: BlueprintParseContext): BlueprintPictures | null {
+  if (value === undefined || value === null) return null;
+  const raw = object(p, value, 'document.pictures', BLUEPRINT_SECTION_KEYS);
+  if (raw === undefined) return null;
+  const pictures: Partial<Record<BlueprintSectionKey, readonly string[]>> = {};
+  for (const key of BLUEPRINT_SECTION_KEYS) {
+    const listed = raw[key];
+    if (listed === undefined || listed === null || (Array.isArray(listed) && listed.length === 0)) continue;
+    const path = `document.pictures.${key}`;
+    if (sections !== undefined && sections[key] === null) {
+      p.add(path, `names pictures for “${BLUEPRINT_SECTION_TITLES[key]}”, which this document leaves out: write the section, or show them in another`);
+      continue;
+    }
+    if (context.pinPictures === undefined) {
+      p.add(path, 'names pictures, which this plan cannot show');
+      continue;
+    }
+    const pinned = context.pinPictures(listed);
+    if ('no' in pinned) p.add(path, pinned.no);
+    else pictures[key] = pinned.ok;
+  }
+  return Object.keys(pictures).length === 0 ? null : pictures;
 }
 
 function checkReferences(p: Problems, doc: BlueprintDocument, context: BlueprintParseContext): void {
@@ -1164,7 +1201,7 @@ export function blueprintShownText(markdown: string): string {
  */
 export function parseBlueprintDocument(value: unknown, context: BlueprintParseContext): BlueprintDocument {
   const p = new Problems();
-  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build']);
+  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build', 'pictures']);
   if (raw === undefined) p.throwIfAny();
   const shape = absent(raw!['shape']) ? 'drafting' : raw!['shape'];
   if (typeof shape !== 'string' || !(BLUEPRINT_SHAPES as readonly string[]).includes(shape)) {
@@ -1176,9 +1213,11 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   const ideas = parseIdeas(p, raw!['ideas']);
   const flow = parseFlow(p, raw!['flow']);
   const build = parseBuild(p, raw!['build']);
+  const pictures = parsePictures(p, raw!['pictures'], sections, context);
   p.throwIfAny();
   const doc: BlueprintDocument = {
     shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!, build: build!,
+    ...(pictures === null ? {} : { pictures }),
   };
   const chars = documentChars(doc);
   if (chars > BLUEPRINT_DOCUMENT_MAX_CHARS) {

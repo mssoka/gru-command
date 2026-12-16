@@ -34,6 +34,14 @@ import {
   type PlanNoteEvent,
   type PlanNotePart,
 } from '../plans/notes.js';
+import {
+  PICTURE_REF,
+  PICTURES_PER_FIGURE_MAX,
+  PLAN_PICTURE_EVENT_KINDS,
+  type PlanPicture,
+  type PlanPictureEvent,
+} from '../plans/pictures.js';
+import { PICTURE_DESCRIPTION_MAX_CHARS, PICTURE_TITLE_MAX_CHARS } from '../plans/drawing.js';
 
 export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
 export type { PlanNote } from '../plans/notes.js';
@@ -121,7 +129,13 @@ export type PlanErrorCode =
   | 'note_not_closed'
   | 'note_unchanged'
   | 'notes_full'
-  | 'no_notes';
+  | 'no_notes'
+  | 'picture_invalid'
+  | 'picture_not_found'
+  | 'pictures_full'
+  | 'picture_too_large'
+  | 'picture_unsupported'
+  | 'picture_gone';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -145,6 +159,12 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   note_unchanged: 409,
   notes_full: 409,
   no_notes: 409,
+  picture_invalid: 400,
+  picture_not_found: 404,
+  pictures_full: 409,
+  picture_too_large: 413,
+  picture_unsupported: 415,
+  picture_gone: 410,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -192,6 +212,9 @@ export interface PlanCardOption {
   readonly label: string;
   /** What choosing it means for the owner. */
   readonly consequence: string;
+  /** Pictures that show it, pinned (`home@2`): one, or two to six as a
+   * flip-through (src/plans/pictures.ts). Left out when there are none. */
+  readonly pictures?: readonly string[];
 }
 
 export interface PlanCard {
@@ -208,6 +231,8 @@ export interface PlanCard {
   readonly recommendation: string | null;
   /** `keep` cards only: the thing the planner assumed. */
   readonly keep: string | null;
+  /** Pictures for the whole card, pinned; left out when there are none. */
+  readonly pictures?: readonly string[];
 }
 
 export type PlanAnswer =
@@ -303,6 +328,8 @@ export interface PlanView {
   /** Notes an event this version of GC cannot read left out (one a later
    * version wrote, say): the page says so in the tray; the log names each. */
   readonly unreadableNotes: number;
+  /** Every version of every picture, oldest first (src/plans/pictures.ts). */
+  readonly pictures: readonly PlanPicture[];
 }
 
 export interface PlanMessage {
@@ -320,6 +347,9 @@ export interface PlanMessage {
   /** Owner messages only: when a planner turn that read it replied. */
   readonly deliveredAt: string | null;
   readonly body: string;
+  /** A planner reply's pictures, pinned, shown under it; left out when it
+   * shows none. */
+  readonly pictures?: readonly string[];
 }
 
 type Row = Record<string, unknown>;
@@ -415,19 +445,32 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
   const seen = new Set<string>();
   return value.map((entry: unknown, index) => {
     const raw = record(entry, `${what} option ${index + 1}`);
-    onlyKeys(raw, ['id', 'label', 'consequence'], `${what} option ${index + 1}`);
+    onlyKeys(raw, ['id', 'label', 'consequence', 'pictures'], `${what} option ${index + 1}`);
     const id = raw['id'];
     if (typeof id !== 'string' || !SLUG.test(id)) {
       refuse(`${what} option ${index + 1} id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
     }
     if (seen.has(id)) refuse(`${what} option id "${id}" is used twice`);
     seen.add(id);
+    const pictures = pictureRefs(raw['pictures'], `${what} option "${id}" pictures`);
     return {
       id,
       label: plannerText(raw['label'], `${what} option "${id}" label`, 120),
       consequence: plannerText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+      ...(pictures === null ? {} : { pictures }),
     };
   });
+}
+
+/** A figure's references as written: a list of 1 to 6 picture keys, each
+ * `key` or `key@version`. The ledger pins them against the plan's pictures
+ * (`pinFigure`). Absent, null or empty: none. */
+function pictureRefs(value: unknown, what: string): readonly string[] | null {
+  if (absent(value)) return null;
+  if (!Array.isArray(value) || value.length > PICTURES_PER_FIGURE_MAX || value.some((ref) => typeof ref !== 'string' || !PICTURE_REF.test(ref))) {
+    refuse(`${what} must list 1 to ${PICTURES_PER_FIGURE_MAX} picture keys ("home", or "home@2" for one version)`);
+  }
+  return value as string[];
 }
 
 export interface PlanQuestionInput {
@@ -439,7 +482,7 @@ export interface PlanQuestionInput {
  * loud planner bug, never something the owner is shown. */
 export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   const raw = record(value, 'question');
-  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep'], 'question');
+  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep', 'pictures'], 'question');
   const key = typeof raw['key'] === 'string' ? raw['key'] : '';
   if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
@@ -451,6 +494,8 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
     tag: optionalPlannerText(raw['tag'], `${what} tag`, 40),
     recommendation: optionalPlannerText(raw['recommendation'], `${what} recommendation`, 300),
   };
+  const pictures = pictureRefs(raw['pictures'], `${what} pictures`);
+  const shown = pictures === null ? {} : { pictures };
   if (kind !== 'keep' && !absent(raw['keep'])) refuse(`${what}: only a keep card carries "keep"`);
   if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
     refuse(`${what}: only an options card carries "options" and "recommendedOption"`);
@@ -462,12 +507,12 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
       refuse(`${what} recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap`);
     }
     if (base.recommendation === null) refuse(`${what} recommendation must say why you pick "${recommendedOption}"`);
-    return { key, card: { kind, ...base, options, recommendedOption, keep: null } };
+    return { key, card: { kind, ...base, options, recommendedOption, keep: null, ...shown } };
   }
   if (kind === 'keep') {
-    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200) } };
+    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200), ...shown } };
   }
-  return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null } };
+  return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null, ...shown } };
 }
 
 /** Strict parse of one batch of cards: a non-empty list with distinct keys. */
@@ -713,6 +758,33 @@ export function parseNoteResolve(value: unknown): PlanNoteClosingInput {
 }
 
 /** Whether `id` reads as a note id; an id that does not is not found. */
+/** A picture or clip Margo posts from a file: `{title, description,
+ * content_base64}`. The bytes are checked by their magic number, not here. */
+export interface PictureFileInput {
+  readonly title: string;
+  readonly description: string;
+  readonly contentBase64: string;
+}
+
+export function parsePictureFileBody(value: unknown): PictureFileInput {
+  const raw = record(value, 'the body');
+  onlyKeys(raw, ['title', 'description', 'content_base64'], 'the body');
+  const content = raw['content_base64'];
+  if (typeof content !== 'string' || content.trim() === '') refuse('content_base64 must be the file, base64');
+  return {
+    title: plannerText(raw['title'], 'title', PICTURE_TITLE_MAX_CHARS),
+    description: plannerText(raw['description'], 'description', PICTURE_DESCRIPTION_MAX_CHARS),
+    contentBase64: content,
+  };
+}
+
+/** What Margo's reply shows: `{pictures: [...]}`, checked here for shape. */
+export function parseShowBody(value: unknown): unknown {
+  const raw = record(value, 'the body');
+  onlyKeys(raw, ['pictures'], 'the body');
+  return raw['pictures'];
+}
+
 export function isPlanNoteId(id: string): boolean {
   return PLAN_NOTE_ID.test(id);
 }
@@ -1039,6 +1111,15 @@ export function selectNoteEvents(db: DatabaseSync, planId: string): readonly Pla
   return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
     .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
     .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** A plan's `plan.picture.*` events, oldest first: src/plans/pictures.ts
+ * folds them. */
+export function selectPictureEvents(db: DatabaseSync, planId: string): readonly PlanPictureEvent[] {
+  const kinds = PLAN_PICTURE_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload, ts FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_PICTURE_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')), ts: text(row['ts'], 'events.ts') }));
 }
 
 /** An event's payload, or null when it is not JSON: the fold then names

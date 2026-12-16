@@ -4,6 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import { readPictureBody, servePicture, storePicture } from './picture-store.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -38,6 +39,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/notes/:note/withdraw     the owner takes a note back out of the tray
  *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
  *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
+ *   POST /api/plans/:id/pictures/:key            the planner draws (image/svg+xml) or posts a picture or clip (JSON)
+ *   POST /api/plans/:id/pictures/show            the planner names pictures to show under her reply {pictures}
+ *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  */
 
@@ -64,10 +68,13 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanNote'
   | 'resolvePlanNote'
   | 'reopenPlanNote'
+  | 'addPlanPicture'
+  | 'getPlanPicture'
+  | 'showPlanPictures'
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
+  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos' | 'dataDir'>;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
@@ -225,6 +232,16 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     // The body listener is attached before anything else runs: the service
     // has already resumed the request, so a later listener would miss it.
+    // A picture's body is the drawing or the file, larger than a JSON one.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] !== 'show') {
+      const raw = await readPictureBody(req);
+      const planId = segments[0] ?? '';
+      duringItsTurn(planId);
+      const stored = storePicture(options.config.dataDir, ledger, planId, segments[2] ?? '', req.headers['content-type'], raw);
+      log('info', 'plan picture added', { plan_id: planId, key: stored.picture.key, version: stored.picture.version, kind: stored.picture.kind, bytes: stored.picture.bytes });
+      json(res, 201, stored);
+      return;
+    }
     const body = method === 'POST' ? await readBody(req) : {};
 
     if (segments.length === 0) {
@@ -278,8 +295,18 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
       return;
     }
+    if (segments.length === 4 && segments[1] === 'pictures' && method === 'GET') {
+      const theme = new URL(req.url ?? '/', 'http://localhost').searchParams.get('theme');
+      servePicture(options.config.dataDir, ledger, res, planId, segments[2] ?? '', segments[3] ?? '', theme, (message, fields) => log('warn', message, fields));
+      return;
+    }
     if (method !== 'POST') {
       json(res, 404, { error: 'not_found', path });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show') {
+      duringItsTurn(planId);
+      json(res, 200, { pictures: ledger.showPlanPictures(planId, body) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages') {
