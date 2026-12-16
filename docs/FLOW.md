@@ -421,7 +421,9 @@ modify implementation code; every gate decision is the host's. The fallback
 never records a Perkins verdict and never moves merge authority: only
 required final CI plus an exact-head Perkins READY can authorize a final
 PR merge, and the owner performs every final PR merge, everywhere — this
-repository included. A failed pre-flight is never a silent downgrade — the failed
+repository included — except a low-risk pull request (documentation or
+tests only) that GC's service merges by itself, in code
+([CONFIG.md](./CONFIG.md), "Automatic merging"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
 legs, their remediations, and both recovery options (restore the exact retained
 owned package/context or repair a new GC install / restore Perkins) are escalated
 and recorded on the job as
@@ -936,7 +938,8 @@ resolution, verification, the authorized ordinary non-draft PR); Silas
 gives goal/boundaries/acceptance, coordinates capacity and expensive
 verification through the existing scheduler, and arms native Perkins on
 the exact final settled PR head. NEEDS CHANGES returns to the same
-implementing worker; the owner performs every final PR merge.
+implementing worker; the owner performs every final PR merge (GC's
+service merges a low-risk one by itself, never an agent).
 
 **Policy vs implemented.** These obligations ship in the installed
 playbook, and the deliverable kind is implemented: reviewer, artifact and
@@ -1132,6 +1135,19 @@ the judgment; the dispatch surface is the mechanical hand.
   opens no second turn for it; a hold recorded through
   `POST /api/decisions` (issue #218) with a matching basis defers the
   wake to the hold's recheck instead.
+  **Automatic merging (#702).** After a lane's signals, the same pass
+  considers its open pull request once Perkins is READY on the exact head:
+  a pull request that only changes documentation or tests, on
+  every condition [CONFIG.md](./CONFIG.md) ("Automatic merging") names, is
+  merged by the service with a merge commit naming that head
+  (`PUT …/pulls/{n}/merge`, `sha` = the head), at most one per repository
+  per pass, inside the same call budget. Each head is decided once and
+  recorded: `merge.auto-requested` before the call, then
+  `merge.auto-merged` or `merge.auto-left` (with its reason). A request
+  without an outcome (a timeout, or a restart in between) is never asked
+  again: the next observation of the pull request settles it — merged at
+  that head is GC's merge, anything else is the owner's. The merge itself
+  then reaches the ledger through the ordinary `PR merged` mapping.
 - **The GitLab signal poll (#568)** rides that same timer and needs no
   model turn: every tracked lane whose recorded link is a supported
   GitLab merge request is read once per tick
@@ -1318,7 +1334,8 @@ the judgment; the dispatch surface is the mechanical hand.
   in jobs, so one retired pair reads `examined: 2 … retired: 1` by design.
 - **Authority boundaries are unchanged** (`roles/silas.md`): dispatch,
   track, close; never product code; never merge a PR (the owner performs
-  every final PR merge); preserve before remove; escalate with pointers. Silas acts only through the authenticated ops
+  every final PR merge; GC's service, never an agent, merges a low-risk
+  one by itself); preserve before remove; escalate with pointers. Silas acts only through the authenticated ops
   surface — the pairing token is read from the instance config at call
   time, never echoed.
 - **Skills** — `ops-dispatch` and `ledger-closeout` ship in-repo under
@@ -1424,8 +1441,8 @@ IDs remain pending for rate-limited retry.
 on in-turn: Gru diagnoses the incident and takes one substantive step per
 incident (a fix lane, a re-arm, a disposition) within budget, staging the
 rest; novel failures and judgment calls stay with Gru. Every final PR merge is
-the owner's, in this repository and everywhere else; no agent merges a
-PR. The owner
+the owner's, in this repository and everywhere else, except a low-risk
+pull request GC's service merges by itself; no agent merges a PR. The owner
 is reached only through `needs-owner` — and sparingly; an empty FOR YOU
 band is the healthy state.
 

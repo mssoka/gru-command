@@ -135,11 +135,13 @@ describe('prune-stale-dist', () => {
     // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
     // and the build plan's waves, words and holds (dist/plans/build-plan.js,
     // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
-    // #693).
+    // #693), and automatic merging of low-risk pull requests
+    // (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5339);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5341);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('404619eb35c96d8501720231a7f5b2789d97d35222ce2579d47dc3798b29332d');
+      .toBe('03fb0f3aac58260792e52f485f0ba93f2fcd0a8d5c70e38a401ac261c8810555');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

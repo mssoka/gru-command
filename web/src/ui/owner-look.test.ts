@@ -413,7 +413,7 @@ describe('owner look — the ready row and the FOR YOU pill', () => {
   it('a decision that arrives already answered never taps the shoulder; an open one does', () => {
     const view = new BoardView(() => {});
     const toasted: string[] = [];
-    view.setToastHandler((item) => toasted.push(item.id));
+    view.setToastHandler((item) => { toasted.push(item.id); });
     // History present at the first render never toasts.
     view.render(snapshot([]));
     // Two new arrivals: one the owner answered on another device while this

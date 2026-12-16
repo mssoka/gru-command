@@ -31,9 +31,12 @@ export class ToastStack {
   }
 
   /** Idempotent per id: a re-render of the same notification never
-   * double-toasts (and never double-receipts). */
-  show(input: ToastInput): void {
-    if (this.toasts.has(input.id)) return;
+   * double-toasts (and never double-receipts). Returns whether the toast is
+   * still on screen, asked later: a toast that timed out or was dismissed
+   * is not. */
+  show(input: ToastInput): () => boolean {
+    const onScreen = (): boolean => this.toasts.has(input.id);
+    if (this.toasts.has(input.id)) return onScreen;
     while (this.toasts.size >= MAX_TOASTS) {
       const oldest = this.mount.firstElementChild;
       if (oldest === null) break;
@@ -61,6 +64,7 @@ export class ToastStack {
     this.toasts.set(input.id, toast);
     input.onShown();
     setTimeout(() => this.dismiss(toast), TOAST_MS);
+    return onScreen;
   }
 
   private dismiss(toast: HTMLElement): void {
