@@ -79,6 +79,7 @@ function bootSupervisor(
   logs: LogLine[] = [],
   wallStartsAtMs?: number,
   stallContext?: StallContextSource,
+  suspendEvidence: () => Promise<boolean> = async () => false,
 ): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'gc-loop-stall-'));
   cleanupDirs.push(dir);
@@ -99,7 +100,7 @@ function bootSupervisor(
     // stall the test does not sit out.
     wallNow,
     monotonicNow: () => performance.now() + skewMs,
-    suspendEvidence: async () => false,
+    suspendEvidence,
     log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
     tickMs: 5,
     ...(stallEvidence !== undefined ? { stallEvidence } : {}),
@@ -406,9 +407,18 @@ describe('event-loop stall attribution', () => {
       serviceClass: () => serviceClass,
     };
     const fyi = (h: Harness): string => h.api.listNotifications({ limit: 10 }).find((note) => note.kind === 'supervision.loop-stall')?.detail ?? '';
-    const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context);
+    let asleep = true;
+    const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context, async () => asleep);
     try {
+      // A sleep reads neither the watchdog nor the power.
       h.tick();
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.api.listEvents({ limit: 100 }).some((event) => event.kind === 'supervision.wake')).toBe(true), { timeout: 5_000 });
+      expect(calls).toEqual([]);
+      expect(h.stallPayloads()).toHaveLength(0);
+
+      asleep = false;
       h.jumpTwoMinutes();
       h.tick();
       await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(1), { timeout: 5_000 });
