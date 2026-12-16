@@ -377,7 +377,8 @@ describe('docs and wiring pins (#444)', () => {
     // The boot notice must not be able to keep the service from starting,
     // and it must post after the chat bell is bound (surfaceInChat).
     expect(main).toMatch(/try \{\n\s+reportVerdictPublicationIdentity\(\{/u);
-    expect(main.indexOf('reportVerdictPublicationIdentity({')).toBeGreaterThan(main.indexOf('surfaceInChat = (notification) => {'));
+    expect(main).toContain('surfaceInChat = (notification) => surfaceNotificationInChat(');
+    expect(main.indexOf('reportVerdictPublicationIdentity({')).toBeGreaterThan(main.indexOf('surfaceInChat = (notification) => surfaceNotificationInChat('));
   });
 
   it('the four-leg route is decided before the advisory is reported (a fallback never claims "the round continues")', () => {
