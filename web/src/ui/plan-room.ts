@@ -24,9 +24,10 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
-import { mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -45,7 +46,8 @@ export type PlanRoomClient = Pick<
  * empty.
  */
 export const BLUEPRINT_PARTS: PlanBlueprintParts = {
-  // sections: the Blueprint page (#693 phase 2, step 2).
+  // The Blueprint page (#693 phase 2, step 2).
+  sections: blueprintSections,
 
   // flow: the flow diagram (#693 phase 2, step 3).
   flow: flowPart,
@@ -95,6 +97,10 @@ export interface PlanRoomOptions {
   readonly reconnectDelaysMs?: readonly number[];
   /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
   readonly blueprintParts?: PlanBlueprintParts;
+  /** The address asked for the deck (`?deck=1`, the board's "Open the
+   * deck"): it opens after the first read of the plan the address names,
+   * when a card of it waits. */
+  readonly deckAsked?: boolean;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -168,8 +174,14 @@ export class PlanRoomView {
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
   private readonly blueprint: PlanBlueprintHost;
+  /** The earlier revision the Blueprint page shows; null for the latest. */
+  private shownRevision: number | null = null;
   private readonly waitCount: HTMLElement;
   private readonly sidePane: HTMLElement;
+  /** "Where this stands": Shape, Decide, Build plan. */
+  private readonly stageStrip: PlanStageStrip;
+  /** The plan whose deck the address asked for, until its first read. */
+  private deckFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
   private readonly deckStatus: HTMLElement;
@@ -232,6 +244,7 @@ export class PlanRoomView {
     this.mountDeck = options.mountDeck;
     this.onUnauthorized = options.onUnauthorized;
     this.reconnectDelays = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+    this.deckFor = options.deckAsked === true ? this.router.current() : null;
 
     // ── Top bar: the picker and "New plan".
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
@@ -359,6 +372,11 @@ export class PlanRoomView {
     this.docBody.id = 'plan-doc-body';
     doc.append(docHead, this.docBody);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
+    // The pane's heading names an earlier revision while the page shows one.
+    this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
+      this.shownRevision = (event as CustomEvent<number | null>).detail;
+      this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
+    });
 
     // ── Waiting on you.
     const side = el('section', 'plan-pane plan-side');
@@ -384,7 +402,8 @@ export class PlanRoomView {
     this.decidedHead.hidden = true;
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
-    side.append(sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
+    this.stageStrip = mountPlanStageStrip();
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
@@ -493,6 +512,8 @@ export class PlanRoomView {
 
   async show(planId: string): Promise<void> {
     const generation = ++this.generation;
+    // The deck the address asked for is that plan's only.
+    if (planId !== this.deckFor) this.deckFor = null;
     this.endStream();
     this.stopReread();
     this.closeDeck();
@@ -561,6 +582,10 @@ export class PlanRoomView {
     this.panes.hidden = false;
     this.renderAll();
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
+    if (this.deckFor === planId) {
+      this.deckFor = null;
+      if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+    }
   }
 
   /** "Not here": pick another plan if there is one, else start one. */
@@ -1141,7 +1166,7 @@ export class PlanRoomView {
   private renderBlueprint(): void {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
-    this.docTitle.textContent = blueprint === null ? 'Blueprint' : `Blueprint · revision ${blueprint.revision}`;
+    this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
     else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
   }
@@ -1182,6 +1207,7 @@ export class PlanRoomView {
     this.waitCount.textContent = waiting.length === 0 ? 'nothing' : planning ? `${waiting.length} for you` : `${waiting.length} left open`;
     this.waitCount.dataset['count'] = String(waiting.length);
     this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
+    this.stageStrip.update(view);
     this.waitList.replaceChildren(
       ...(waiting.length === 0
         ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]

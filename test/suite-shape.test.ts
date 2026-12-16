@@ -217,7 +217,7 @@ const PINS: Record<string, number> = {
   'workflow-runtime-packaged.test.ts': 2,
   'workflow-session.test.ts': 21,
   'worker-verification-policy.test.ts': 57,
-  'board-engine-v4.test.ts': 9,
+  'board-engine-v4.test.ts': 13,
   'board-engine.test.ts': 59,
   'board-frames.test.ts': 5,
   'board-pipeline-view.test.ts': 2,

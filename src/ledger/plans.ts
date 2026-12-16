@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
 import {
   BLUEPRINT_DOCUMENT_MAX_CHARS,
   BLUEPRINT_FORMAT_DOCUMENT,
@@ -344,6 +344,9 @@ export function parsePlanCreate(value: unknown, isManagedRepo: (name: string) =>
   const raw = record(value, 'plan');
   onlyKeys(raw, ['name', 'repo'], 'plan');
   const name = plainText(raw['name'], 'plan name', PLAN_NAME_MAX_CHARS);
+  // As a heist's display name: a name of only zero-width, format or
+  // combining characters would show the owner nothing.
+  if (!hasVisibleCharacters(name)) refuse('plan name must carry a visible character; give the plan a name the owner can read');
   const repo = raw['repo'];
   if (repo === undefined || repo === null) return { name, repo: null };
   if (typeof repo !== 'string' || !isManagedRepo(repo)) {
@@ -619,9 +622,12 @@ function shapeFromRow(value: unknown): BlueprintShape | null {
   return value as BlueprintShape;
 }
 
-/** Every plan, newest change first. The shape is read only from a document
- * revision: phase 1's Markdown is not JSON. */
-export function selectPlanSummaries(db: DatabaseSync): readonly PlanSummary[] {
+/** Every plan (`all`), or only those still in planning (`in-planning`, the
+ * board's read: archived plans are left out in SQL), newest change first.
+ * The shape is read only from a document revision: phase 1's Markdown is
+ * not JSON. */
+export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-planning'): readonly PlanSummary[] {
+  const where = scope === 'in-planning' ? "WHERE p.status <> 'archived'" : '';
   const rows = db.prepare(`
     SELECT p.*,
       CASE WHEN p.status = 'archived' THEN 0 ELSE
@@ -630,7 +636,7 @@ export function selectPlanSummaries(db: DatabaseSync): readonly PlanSummary[] {
         (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS oldest_waiting_at,
       (SELECT CASE WHEN b.format = 2 THEN json_extract(b.body, '$.shape') END
         FROM plan_blueprints b WHERE b.plan_id = p.id AND b.revision = p.blueprint_revision) AS shape
-    FROM plans p ORDER BY p.updated_at DESC, p.id`).all() as Row[];
+    FROM plans p ${where} ORDER BY p.updated_at DESC, p.id`).all() as Row[];
   return rows.map((row) => ({
     ...planFromRow(row),
     openQuestions: Number(row['open_questions']),

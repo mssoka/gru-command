@@ -2820,6 +2820,292 @@ body {
   }
 }
 
+/* ── A plan's waiting cards on FOR YOU (#693 phase 2) ─────────────────
+ * One card per plan, never one per question, in look A: a coral strip (a
+ * question only the owner can answer) with how many wait, then what
+ * waiting means and "Open the deck". The body wraps, so the button drops
+ * under the words on a narrow surface. */
+.board-owner__row--plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: none;
+  gap: 0;
+  margin: 6px 0;
+  padding: 0;
+  overflow: hidden;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.board-owner__row--plan:last-child {
+  border-bottom: var(--outline-thin);
+}
+
+.board-owner__plan-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 10px 14px;
+  background: var(--alert);
+  color: var(--on-state);
+}
+
+/* Neutral chip on the strip, as on every look-A strip. */
+.board-owner__plan-strip .board-owner__plan-kind {
+  flex: 0 1 auto;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.board-owner__plan-headline {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: 0;
+  color: var(--on-state);
+  overflow-wrap: anywhere;
+}
+
+.board-owner__plan-when {
+  flex: 0 1 auto;
+  color: var(--on-state);
+}
+
+.board-owner__plan-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+}
+
+.board-owner__plan-consequence {
+  flex: 1 1 260px;
+  max-width: 68ch;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.board-owner__plan-open {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 8px 16px;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.board-owner__plan-open:focus-visible {
+  outline: 3px solid var(--work);
+  outline-offset: 2px;
+}
+
+/* ── PLANS (#693 phase 2): the band after FOR YOU. One calm row per plan —
+ * its name (the whole row opens it in the Plan room) and its three stages:
+ * those passed ticked green, its own coloured (Shape and Build plan yellow,
+ * Decide coral with the cards that wait), the rest dashed. ───────────── */
+.board-band--plans {
+  --band-accent: var(--rev);
+}
+
+.board-plans__rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1.5px solid var(--line);
+}
+
+.board-plan {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 10px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 22%, transparent);
+}
+
+.board-plan:last-child {
+  border-bottom: 0;
+}
+
+.board-plan:hover {
+  background: var(--soft);
+}
+
+.board-plan__name {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+/* The name's link covers its row, so the row opens the plan; the focus
+   ring goes round the whole row. */
+.board-plan__name::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.board-plan__name:focus-visible {
+  outline: none;
+}
+
+.board-plan:has(.board-plan__name:focus-visible) {
+  outline: 3px solid var(--work);
+  outline-offset: -3px;
+  border-radius: var(--radius-sm);
+}
+
+.board-plan__stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A wide board column lines each stage up under the same stage of the
+   other plans; a narrow one wraps the stages under the name. */
+@container board-main (min-width: 560px) {
+  .board-plans__rows {
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+    column-gap: 6px;
+  }
+
+  .board-plan {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .board-plan__name {
+    padding-right: 8px;
+  }
+
+  .board-plan__stages {
+    display: grid;
+    grid-column: 2 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .board-plan__stage {
+    justify-content: center;
+  }
+}
+
+/* The chip's tone is the strip's (planStepTable): green passed, yellow in
+   motion, coral a question for the owner, dashed nothing yet. */
+.board-plan__stage[data-tone='done'] {
+  background: var(--done);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='work'] {
+  background: var(--work);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='alert'] {
+  background: var(--alert);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='quiet'] {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.board-plan__stage[data-tone='dash'] {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* A name stored with nothing visible is drawn as words, set apart. */
+.board-plan__name--unnamed {
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* Words for a screen reader only: "drafting", "4 for you". */
+.board-plan__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.board-plans__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-top: 10px;
+}
+
+.board-plans__all {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.board-plans__all:hover {
+  background: var(--soft);
+}
+
+.board-plans__all:focus-visible {
+  outline: 3px solid var(--work);
+  outline-offset: 2px;
+}
+
+.board-plans__more {
+  color: var(--muted);
+}
+
+/* The plans could not be read: dashed, never a calm "no plans". */
+.board-plans__unreadable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
 /* ── Book of Lessons proposal (owner redesign 2026-11-26) ──────────────
  * The FOR YOU card wears look A: a coral strip (a question only the owner
  * can answer), the story, counts and "Things to check" on the left, the

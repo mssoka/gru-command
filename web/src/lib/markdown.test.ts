@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { renderMarkdown, safeHref } from './markdown.js';
+import { renderMarkdown, renderMarkdownInline, safeHref } from './markdown.js';
 
 /**
  * Renderer suite for the GFM-subset markdown module (issue #10).
@@ -177,6 +177,19 @@ describe('renderMarkdown inline', () => {
     const text = textNodes(root).join('');
     expect(text).toContain('*not italic*');
     expect(text).toContain('| pipe');
+  });
+});
+
+describe('renderMarkdownInline', () => {
+  it('draws one line by the inline rules only: a leading #, >, 1. or ``` is text, the marks still drawn', () => {
+    const root = document.createElement('span');
+    root.append('old');
+    for (const line of ['# not a heading', '> not a quote', '1. not a list', '``` not a fence']) {
+      expect(renderMarkdownInline(line, root).textContent).toBe(line);
+      expect(root.children).toHaveLength(0);
+    }
+    renderMarkdownInline('a **bold** and `code` line', root);
+    expect([root.textContent, root.querySelector('strong.md-strong')?.textContent, root.querySelector('code.md-code-inline')?.textContent]).toEqual(['a bold and code line', 'bold', 'code']);
   });
 });
 

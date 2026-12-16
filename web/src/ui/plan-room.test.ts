@@ -280,7 +280,7 @@ describe('the Plan room page', () => {
     expect(h.text('#plan-scope')).toBe(`This is ${PLANNER_NAME}'s conversation about Pantry Pal only. Factory alerts and the Gru chat stay in BUILD.`);
     expect(h.text('#plan-turn')).toBe('ready');
     // The Blueprint, formatted, with its revision.
-    expect(h.text('#plan-doc-title')).toBe('Blueprint · revision 3');
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 3');
     expect(h.$('#plan-doc-body').querySelector('.md-h1')?.textContent).toBe('Pantry Pal');
     expect(h.$('#plan-doc-body').querySelector('li')?.textContent).toBe('R1 Both phones agree.');
     // Waiting on you: open cards with her pick or assumption, parked last;
@@ -1393,6 +1393,33 @@ describe('the deck on the Plan room page', () => {
     slow.open(h.views.get(OTHER)!);
     await showing;
     expect(h.view.shownPlanId).toBe(OTHER);
+  });
+
+  it('names the earlier revision the Blueprint page shows in the pane\'s heading, and the latest again for another plan', async () => {
+    const h = harness();
+    await h.view.start();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 3');
+    const select = h.$<HTMLSelectElement>('#plan-bp-revision');
+    select.value = '1';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await h.settle();
+    expect(h.client.blueprint).toHaveBeenCalledWith(PLAN, 1);
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 1 of 3');
+    // A read of the plan keeps naming it.
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 1 of 3');
+    h.$('.plan-bp__back').click();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 3');
+    select.value = '1';
+    h.$<HTMLSelectElement>('#plan-bp-revision').value = '1';
+    h.$('#plan-bp-revision').dispatchEvent(new Event('change', { bubbles: true }));
+    await h.settle();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 1 of 3');
+    // Another plan opens at its latest.
+    h.views.set(OTHER, { ...h.views.get(OTHER)!, plan: { ...summary(OTHER, 'Invoice export'), blueprintRevision: 2 }, blueprint: { planId: OTHER, revision: 2, createdAt: 't', format: 1, body: '# Invoice export' } });
+    await h.view.show(OTHER);
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 2');
   });
 
   it('closes the deck when another plan is shown', async () => {

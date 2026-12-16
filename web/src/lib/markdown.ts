@@ -48,6 +48,15 @@ export function renderMarkdown(
   return body;
 }
 
+/** Render `source` as one line of inline markdown (code spans, bold,
+ *  italic, strike, links) into `root`, replacing its children: block
+ *  markers (`#`, `>`, `-`, fences, table pipes) stay text. Returns `root`. */
+export function renderMarkdownInline(source: string, root: HTMLElement): HTMLElement {
+  root.replaceChildren();
+  renderInline(source, root);
+  return root;
+}
+
 // ---------------------------------------------------------------------------
 // Block-level parsing
 // ---------------------------------------------------------------------------

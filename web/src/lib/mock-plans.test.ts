@@ -231,4 +231,20 @@ describe('the mock planner (#693)', () => {
       return [conversation.turn.state, conversation.messages.map((message) => message.author)];
     }, { timeout: 5_000 }).toEqual(['idle', ['owner', 'planner']]);
   });
+
+  it('refuses a plan name with nothing visible, as GC does', async () => {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+      const response = await fetch(`${base}/api/plans`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      expect(response.status, JSON.stringify(name)).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'plan_invalid',
+        detail: 'plan name must carry a visible character; give the plan a name the owner can read',
+      });
+    }
+    expect(listPlanSummaries()).toEqual([]);
+  });
 });
