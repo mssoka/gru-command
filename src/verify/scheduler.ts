@@ -162,6 +162,13 @@ export interface VerificationOutcome {
    * it says nothing about the head. Present (true) only then.
    */
   readonly endedByShutdown?: true;
+  /**
+   * #703: the lane's HEAD or tracked state when the run ended differs from
+   * what was read at its start (`sha`, `trackedDirty`): the lane walked away
+   * while it ran, so the run binds to no one commit. False for a run that
+   * never spawned.
+   */
+  readonly laneMoved: boolean;
 }
 
 export type VerificationProgress =
@@ -2760,6 +2767,7 @@ export class VerificationScheduler {
         error:
           `head_changed: lane moved from ${lease.head} to ${git.sha ?? 'unknown'} before the run started — ` +
           'a changed head is a new verification, never a replay',
+        laneMoved: false,
       };
       this.safeRecord({
         kind: 'verification.completed',
@@ -3086,6 +3094,10 @@ export class VerificationScheduler {
     }
     const durationMs = clockStarted ? this.now() - startedAt : 0;
     const ok = !halted && !timedOut && runError === null;
+    // #703: read the lane again, the same way as at the start: a lane switched
+    // away (and back, or not) while the run went on ran over other bytes.
+    const after = readGitState(lease.cwd);
+    const laneMoved = after.sha !== git.sha || after.trackedDirty !== git.trackedDirty;
     const outcome: VerificationOutcome = {
       runId: lease.runId,
       jobId: lease.jobId,
@@ -3110,6 +3122,7 @@ export class VerificationScheduler {
       // (dispose signals every running group): pass or fail, its exit says
       // nothing about the head.
       ...(this.disposed ? { endedByShutdown: true as const } : {}),
+      laneMoved,
     };
     if (cancellation !== null) {
       // The record's cessation proof IS the stop verdict's: wait (bounded) for
@@ -3298,6 +3311,8 @@ function outcomeFromPersisted(attempt: PersistedAttempt): VerificationOutcome | 
     outputTail: text('outputTail') ?? '',
     error: text('error'),
     ...checksFromPayload(payload['checks']),
+    ...(payload['endedByShutdown'] === true ? { endedByShutdown: true as const } : {}),
+    laneMoved: flag('laneMoved', false),
   };
 }
 
@@ -3355,6 +3370,7 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
     error: outcome.error,
     ...(outcome.checks === undefined ? {} : { checks: outcome.checks }),
     ...(outcome.endedByShutdown === true ? { ended_by_shutdown: true } : {}),
+    lane_moved: outcome.laneMoved,
   };
 }
 

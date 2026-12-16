@@ -846,7 +846,10 @@ export class DispatchService {
     }
     // #636: a round whose new head is its last reviewed head (or earlier)
     // has nothing new; named before the preflight reports an empty range.
-    if (reviewDelta !== null && targetSha !== undefined) refuseEmptyReviewDelta(input.jobId, input.repoPath, reviewDelta, targetSha);
+    if (reviewDelta !== null && targetSha !== undefined) {
+      refuseEmptyReviewDelta(input.jobId, input.repoPath, reviewDelta, targetSha,
+        input.parentJobId === undefined ? undefined : { ledger: this.opts.ledger, jobId: input.parentJobId });
+    }
     const reviewSource: ReviewSourceBinding | null =
       input.deliverable === 'review' && targetSha !== undefined && this.opts.reviewSource !== undefined
         ? this.opts.reviewSource({

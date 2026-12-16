@@ -1861,8 +1861,13 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // operations read: the instance token only).
     const reviewRoundsMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/.exec(path);
     if (req.method === 'GET' && reviewRoundsMatch !== null) {
-      if (!authed(req, res)) return true;
+      const who = caller(req, res, path);
+      if (who === null) return true;
       const jobId = decodeURIComponent(reviewRoundsMatch[1] ?? '');
+      // #703: a lane reads its own job's rounds to confirm final-head coverage.
+      if (who.kind === 'job' && jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token reads its own job's review rounds only: the path names "${jobId}"`);
+      }
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
         return true;

@@ -213,7 +213,7 @@ const PINS: Record<string, number> = {
   'gc-bootstrap-retirement.test.ts': 6,
   'bmad-runtime-packaged.test.ts': 1,
   'bmad-runtime.test.ts': 15,
-  'workflow-runtime.test.ts': 25,
+  'workflow-runtime.test.ts': 26,
   'workflow-runtime-packaged.test.ts': 2,
   'workflow-session.test.ts': 21,
   'worker-verification-policy.test.ts': 57,
@@ -390,9 +390,9 @@ const PINS: Record<string, number> = {
   'review-runtime-swap.test.ts': 22,
   'review-source-preflight.test.ts': 17,
   'review-request.test.ts': 14,
-  'review-delta.test.ts': 24,
+  'review-delta.test.ts': 25,
   'review-coverage-carry.test.ts': 38,
-  'review-ready-gate.test.ts': 4,
+  'review-ready-gate.test.ts': 7,
   'review-diff-git-settings.test.ts': 26,
   'review-hidden-text.test.ts': 20,
   'review-supersession.test.ts': 72,
@@ -446,7 +446,7 @@ const PINS: Record<string, number> = {
   'verdict-publication-identity.test.ts': 18,
   'verification-build-reuse.test.ts': 32,
   'verification-evidence.test.ts': 14,
-  'verification-scheduler.test.ts': 102,
+  'verification-scheduler.test.ts': 103,
   'verification-server.test.ts': 67,
   'verification-retention-store.test.ts': 7,
   'verification-retention.test.ts': 7,
@@ -485,7 +485,7 @@ const PINS: Record<string, number> = {
   'thread-capture.test.ts': 3,
   'thread-capture-real.test.ts': 1,
   'tool-call-policy.test.ts': 12,
-  'verification-capture.test.ts': 53,
+  'verification-capture.test.ts': 54,
 
 };
 

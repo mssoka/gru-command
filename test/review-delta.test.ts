@@ -867,6 +867,15 @@ describe('fix-checks (#703, service)', () => {
         await refusedWith(r, r.service.dispatch(fixCheck('rev-misspelled', w, withAccent, w.round, { outsideReviewed: [{ path: misspelled, reason: 'regression test for R1-E1' }] })),
           'rev-misspelled', `which the fix commit does not change; the files it changes outside the reviewed change still unnamed, exactly as git spells them, are "${accented}"`);
       }
+      // Only what is still unnamed is listed: a file named rightly is not.
+      const both = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n', [accented]: 'regression\n', [REGRESSION.path]: 'regression\n' }, 'fix and two tests');
+      await refusedWith(r, r.service.dispatch(fixCheck('rev-misspelled-one', w, both, w.round, {
+        outsideReviewed: [REGRESSION, { path: 'test/Régression.test.ts', reason: 'regression test for R1-E1' }],
+      })), 'rev-misspelled-one', `exactly as git spells them, are "${accented}"`);
+      const message = ((await rejection(r.service.dispatch(fixCheck('rev-misspelled-one', w, both, w.round, {
+        outsideReviewed: [REGRESSION, { path: 'test/Régression.test.ts', reason: 'regression test for R1-E1' }],
+      })))) as Error).message;
+      expect(message).not.toContain(`"${REGRESSION.path}"`);
       await refusedWith(r, r.service.dispatch(fixCheck('rev-in', w, inside, w.round, { outsideReviewed: [{ path: 'src/feature.ts', reason: 'only a rename' }] })), 'rev-in',
         'review_delta.outside_reviewed names "src/feature.ts", which is inside the change the round reviewed: name only files outside it');
       // A file the base holds but the change never touched is outside it too.
@@ -874,6 +883,57 @@ describe('fix-checks (#703, service)', () => {
       await refusedWith(r, r.service.dispatch(fixCheck('rev-app', w, baseFile, w.round)), 'rev-app', '("src/app.ts")');
       const named = await r.service.dispatch(fixCheck('rev-named', w, withTest, w.round, { outsideReviewed: [REGRESSION] }));
       expect((await named.settled).ok).toBe(true);
+    } finally {
+      r.close();
+    }
+  });
+
+  it('an earned round on the fix commit itself reaches every lens: the one that fix-checked it starts from its last full-round head', async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r);
+      const round = (jobId: string, from: string) => r.service.dispatch(review(jobId, w.repo.path, fix, {
+        parentJobId: PARENT, reviewDelta: { round: 3, lastReviewedSha: from, priorFindings: [], kind: 'round' },
+      }));
+      const deliver = (jobId: string): void => { r.ledger.setJobStatus(jobId, 'delivered'); };
+      const standing = () => r.service.reviewRounds(PARENT).heads.find((head) => head.sha === fix);
+      const fix = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n', [REGRESSION.path]: 'regression\n' }, 'review fixes');
+      // Lens A checks the fix; the file outside changes behaviour, as intended: the full round runs on the fix itself.
+      // A fix-check that has not delivered names nothing.
+      r.ledger.addJob({ id: 'rev-pending-check', repo: 'fix-app', title: 'pending', briefing: 'review', deliverable: 'review', parentJobId: PARENT, targetSha: fix });
+      r.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: 'rev-pending-check', payload: {
+        round: 2, last_reviewed_sha: w.round, target_sha: fix, range_commits: 1, delta_paths: [], prior_findings: [],
+        kind: 'fix-check', round_head: w.round, carry_receipt: null, outside_reviewed: [],
+      } });
+      r.ledger.setJobStatus('rev-pending-check', 'working');
+      expect(((await rejection(round('rev-a-early', fix))) as Error).message).not.toContain('A fix-check was delivered');
+      const check = await r.service.dispatch(fixCheck('rev-a-check', w, fix, w.round, { outsideReviewed: [REGRESSION] }));
+      expect((await check.settled).ok).toBe(true);
+      deliver('rev-a-check');
+      // A fix-check asked with nothing new is not pointed at a round.
+      const again = await rejection(r.service.dispatch(fixCheck('rev-a-again', w, fix, fix, { outsideReviewed: [REGRESSION] })));
+      expect((again as Error).message).toContain('nothing new since the last reviewed head');
+      expect((again as Error).message).not.toContain('A fix-check was delivered');
+      // Lens B: from its last counted head, the round head.
+      const b = await round('rev-b-round', w.round);
+      expect((await b.settled).ok).toBe(true);
+      deliver('rev-b-round');
+      expect(standing()).toMatchObject({ counted_rounds: 1, rounds_needed: 2, round_head: false });
+      // Lens A from its last counted head (the fix it checked): refused, naming the route.
+      await refusedWith(r, round('rev-a-empty', fix), 'rev-a-empty',
+        `A fix-check was delivered on ${fix}: if this lens's review of it was that fix-check and a full round is earned on it, ` +
+        `commission the lens's round from its last full-round head instead (the check stood on ${w.round}): set review_delta.last_reviewed_sha and target_base to it`);
+      // From its last full-round head: admitted, and the fix commit is a round head.
+      const a = await round('rev-a-round', w.round);
+      expect((await a.settled).ok).toBe(true);
+      deliver('rev-a-round');
+      expect(standing()).toMatchObject({ counted_rounds: 2, rounds_needed: 2, round_head: true });
+      // A head no fix-check was delivered on gets the plain refusal.
+      const plain = await rejection(r.service.dispatch(review('rev-plain', w.repo.path, w.round, {
+        parentJobId: PARENT, reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' },
+      })));
+      expect((plain as Error).message).toContain('nothing new since the last reviewed head');
+      expect((plain as Error).message).not.toContain('A fix-check was delivered');
     } finally {
       r.close();
     }
@@ -977,6 +1037,16 @@ describe('the ready gate before a first round (#703)', () => {
       })));
       expect(disguised).toBeInstanceOf(ReviewHeadFailingError);
       expect(r.ledger.getJob('rev-disguised')).toBeNull();
+      // A review there that has not delivered, or never will, answers nothing either.
+      r.ledger.addJob({ id: 'rev-at-base', repo: 'fix-app', title: 'rev-at-base', briefing: 'review', deliverable: 'review', parentJobId: PARENT, targetSha: w.base });
+      r.ledger.setJobStatus('rev-at-base', 'working');
+      const fromWorking = () => r.service.dispatch(review('rev-from-undelivered', w.repo.path, head, {
+        parentJobId: PARENT, reviewDelta: { round: 2, lastReviewedSha: w.base, priorFindings: [] },
+      }));
+      await expect(fromWorking()).rejects.toBeInstanceOf(ReviewHeadFailingError);
+      r.ledger.setJobStatus('rev-at-base', 'blocked');
+      r.ledger.setJobStatus('rev-at-base', 'binned');
+      await expect(fromWorking()).rejects.toBeInstanceOf(ReviewHeadFailingError);
       // A fix-check from a head carried from a full round answers a review: not gated.
       const docs = commitOn(w.repo, w.round, { 'docs/guide.md': 'guide, corrected\n' }, 'docs');
       w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs]);

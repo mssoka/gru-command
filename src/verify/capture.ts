@@ -360,6 +360,9 @@ export interface CaptureReceipt {
   readonly head: string | null;
   readonly expected_head: string | null;
   readonly tracked_dirty: boolean | null;
+  /** #703: the lane's HEAD or tracked state changed while the run went on
+   * (the run binds to no one commit); null when the outcome does not say. */
+  readonly lane_moved: boolean | null;
   readonly ok: boolean | null;
   readonly exit_code: number | null;
   readonly signal: string | null;
@@ -719,6 +722,7 @@ export interface CapturedOutcomeFields {
   readonly runId: string;
   readonly head: string | null;
   readonly trackedDirty: boolean;
+  readonly laneMoved: boolean | null;
   readonly ok: boolean;
   readonly exitCode: number | null;
   readonly signal: string | null;
@@ -735,6 +739,7 @@ export function capturedOutcomeFields(outcome: Record<string, unknown>): Capture
     runId: str('runId') ?? '',
     head: str('sha'),
     trackedDirty: outcome['trackedDirty'] === true,
+    laneMoved: typeof outcome['laneMoved'] === 'boolean' ? outcome['laneMoved'] : null,
     ok: outcome['ok'] === true,
     exitCode: num('exitCode'),
     signal: str('signal'),

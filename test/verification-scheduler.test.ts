@@ -2282,6 +2282,22 @@ describe('verification scheduler — global budget', () => {
     await scheduler.dispose();
   });
 
+  it('keeps across a restart whether the lane moved and whether the shutdown ended a run (#703)', async () => {
+    const storageDir = join(tempDir(), 'verify');
+    const cwd = tempDir();
+    seedPersistedAttempt(storageDir, completedAttempt('req-moved', cwd, { laneMoved: true, endedByShutdown: true }));
+    const moved = loadedScheduler(storageDir);
+    expect(moved.attemptStatus({ requestId: 'req-moved' }).outcome).toMatchObject({ laneMoved: true, endedByShutdown: true });
+    await moved.dispose();
+    const older = join(tempDir(), 'verify');
+    seedPersistedAttempt(older, completedAttempt('req-older', cwd, {}));
+    const before = loadedScheduler(older);
+    const outcome = before.attemptStatus({ requestId: 'req-older' }).outcome;
+    expect(outcome?.laneMoved).toBe(false);
+    expect(outcome).not.toHaveProperty('endedByShutdown');
+    await before.dispose();
+  });
+
   it('drops a checks list with one malformed entry, keeping the outcome', async () => {
     const storageDir = join(tempDir(), 'verify');
     const cwd = tempDir();

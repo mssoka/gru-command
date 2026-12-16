@@ -20,7 +20,12 @@ clean run of one of the repository's standing scopes failed
 clears it. A job's own registered scopes never block it. When the change did
 not cause the failure, show that: with nothing uncommitted, switch the lane to
 the merge base the answer names (`git switch --detach <merge_base_sha>`), run
-the same scope there, switch back to the lane's branch and ask again. If it
+the same scope there, wait for the run's finished receipt (when the wait ends
+first, ask its status until it has finished), then switch back to the lane's
+branch and ask again. A receipt with `lane_moved: true` is no evidence: the
+lane changed while the run went on, so run the base again. When the scope does
+not build for itself, build on the base before judging it: build output the
+head left behind makes the base fail the way the head does. If it
 failed there too, the round starts and the service records the failure as
 pre-existing: log it as pre-existing with both runs and name it in the handoff.
 If it passed there, the failure is this change's to fix. If the answer names no
@@ -35,7 +40,7 @@ terminal agents. Authenticate every service call in this step with this job's ow
 token, which GC puts in the lane's environment: `Authorization: Bearer $GRU_JOB_TOKEN`.
 Never read the instance `[auth]` token and never print the job token. It covers this
 job's reviews only (their dispatch, readback, blind coverage, release and disposition,
-this job's contract and its coverage carry); anything else is refused `403` with a
+this job's contract, its coverage carry and its review rounds); anything else is refused `403` with a
 named `job_token_*` error, and `401 job_token_invalid` after a GC restart means the
 next turn carries the current token. Use `POST /api/dispatch` with `deliverable: "review"`,
 `parent_job_id: "{{context.jobId}}"`, `target_ref` naming this job's ordinary PR and
@@ -413,8 +418,11 @@ Triage the check's findings as above. Then:
   round reviewed, or fixes that cannot land as one commit on the reviewed head:
   a full round is earned. Fix it, with the check's lows, in one commit and run
   a full round on that head: every lens the route requires, incremental from
-  its last counted head (`"kind": "round"`). Its findings are fixed in one
-  commit and checked the same way.
+  its last counted head (`"kind": "round"`). When nothing needs fixing (the
+  change outside was intended), the full round runs on the fix commit itself,
+  and a lens whose last counted head is that commit (it fix-checked it) starts
+  from its last full-round head instead: a check of a commit is not a round of
+  it. Its findings are fixed in one commit and checked the same way.
 - Low findings alone never earn a full round. A round's lows are fixed in its
   one fix commit or rejected with their reason, and listed in the handoff.
 
@@ -448,11 +456,14 @@ earned full round and a commit that answers no finding above say, each lens
 incrementally from the last head it reviewed with counted coverage; preserve
 previous receipts and record what changed. Re-run affected verification and
 confirm exact final-head coverage before concluding review. Exact final-head
-coverage is met by a counted review at the final head, or by a counted review at
-an earlier head plus a carried receipt from that head to the final one. Or it is
+coverage is met by a full round at the final head, or at an earlier head plus a
+carried receipt from that head to the final one: read the head in
+`GET /api/dispatch/jobs/{{context.jobId}}/review-rounds`, and it counts only
+with `"round_head": true`. Or it is
 fix-checked: a full round counted at the head the fix commit sits on (directly,
 or through one carry); a counted fix-check of that commit by at least one claims
-lens and by every lens whose findings it answers; and a final head that is the
-fix commit or is reached from it by one carry.
+lens and by every lens whose findings it answers, none of which earned a full
+round; and a final head that is the fix commit or is reached from it by one
+carry. A fix-check never stands in for a full round it earned.
 
 Continue to [[gc-resource:skills/gc-build/present.md]].

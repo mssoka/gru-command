@@ -1035,7 +1035,9 @@ Refusals come before any job row, worktree or reviewer exists:
 - `400 review_delta_invalid` (`retry_authorized: false`): a malformed delta; a
   non-review job; nothing new since the last reviewed head (the target is that
   head or an earlier one — checked before the review-source preflight, so it is
-  never reported as a package repair); a `target_base` that is not
+  never reported as a package repair; when a fix-check of the job was delivered
+  on that head, the answer also names the full-round head that check stood on,
+  from which a full round earned on the head starts, #703); a `target_base` that is not
   `last_reviewed_sha`; a new head that does not descend from it (a rebase has no
   delta: review it as a first round); a delta that changes more than 500 files
   (review it as a first round); or a blind `input_package` whose `base_sha` is
@@ -1416,6 +1418,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged, and the event also records `job_token_of`, the token's job, so the audit tells a lane's release from Gru's |
 | `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
+| `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request
@@ -1518,10 +1521,14 @@ on `target_sha`, of one of the repository's standing scopes failed or timed
 out. A review is a first round unless it answers one: a fix-check, or a
 `review_delta` whose `last_reviewed_sha` is a head one of this job's reviews
 was delivered on. Calling a first round round 2 does not pass the gate. A run
-that never started because the lane moved (`error` starting `head_changed:`)
-or that the shutdown ended (`ended_by_shutdown: true` on its record) is no
-evidence, on the head and on the merge base alike: the run before it
-decides. The answer names the head and, per scope, `scope`,
+that never started because the lane moved (`error` starting `head_changed:`),
+that the shutdown ended (`ended_by_shutdown: true` on its record), or whose
+lane changed while it ran (`lane_moved: true`) is no evidence, on the head and
+on the merge base alike: the run before it decides. Every completed run
+records `lane_moved`: the scheduler reads the lane's HEAD and tracked state
+again when the run ends, the same way as at its start, and the field is
+`true` when either differs. The minion's capture receipt shows it too; no
+other reader of a run changes. The answer names the head and, per scope, `scope`,
 `run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
 passing run of the same scope on that head clears it. A dirty-tree run is no
 evidence either way. A job's own registered scopes (§2, #665) never block a
@@ -1540,10 +1547,14 @@ the scope and switching back. A scope that passed there, or has no clean run
 there, still blocks, and only such scopes are named. When the merge base
 cannot be read (no lane, no recorded lane base, the base branch missing, no
 single merge base), `merge_base_sha` is `null` and the detail says to report
-blocked.
+blocked. GC compares scopes, not causes: a scope that failed on the base
+admits a head that fails the same scope, even with another exit code or for
+another reason. The record keeps both runs and their exit codes, for Perkins
+and the owner to judge.
 
 **Reading the effect.** `GET /api/dispatch/jobs/<job>/review-rounds` (the
-instance token) reads the job's review jobs from the ledger:
+instance token, or the job's own token, §11) reads the job's review jobs from
+the ledger:
 
 ```json
 { "job_id": "…", "reviewer_jobs": 4, "rounds": 2, "fix_checks": 1,

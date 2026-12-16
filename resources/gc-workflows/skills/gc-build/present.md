@@ -28,15 +28,17 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    For independent review only, before commissioning a later round because the
    head changed, ask the service whether coverage carries, as
    [[gc-resource:skills/gc-build/review.md]] describes. Exact final-head coverage
-   is met by a counted review at the final head, or by a counted review at an
-   earlier head plus a carried receipt from that head to the final one. That is
+   is met by a full round at the final head, or at an earlier head plus a
+   carried receipt from that head to the final one; a head counts only when
+   `review-rounds` reads it `"round_head": true`. That is
    one carry spanning from the reviewed head to the final head: carries do not
    chain, and the service refuses to start one from a head no review job of this
    job delivered on. Or it is fix-checked, as review.md describes: a full round
    counted at the head the fix commit sits on (directly, or through one carry);
    a counted fix-check of that commit by at least one claims lens and by every
-   lens whose findings it answers; and a final head that is the fix commit or is
-   reached from it by one carry. A commit no reviewer raised a finding for (a
+   lens whose findings it answers, none of which earned a full round; and a
+   final head that is the fix commit or is reached from it by one carry. A
+   fix-check never stands in for a full round it earned. A commit no reviewer raised a finding for (a
    Perkins blocker's fix, a CI repair) is checked as review.md describes, never
    left unseen. Fix-checked is not a full round: the lenses that raised nothing
    have not seen the fix commit, and a fix commit no claims lens checked is not

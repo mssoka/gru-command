@@ -168,6 +168,29 @@ async function endedByShutdown(passes: boolean): Promise<void> {
   }
 }
 
+/** Fails while `src/feature.ts` exists: the change itself breaks the scope. */
+const BROKEN_BY_CHANGE = `node -e "process.exit(require('node:fs').existsSync('src/feature.ts') ? 1 : 0)"`;
+
+/** A run of {@link BROKEN_BY_CHANGE} started on `from` (the lane's HEAD now)
+ * that the lane walks away from: `move` runs while it waits (by default a
+ * `git switch` to `to`), then it is judged on what the lane holds at its end. */
+async function walkedAway(w: World, from: string, to: readonly string[], move: () => void = () => { w.repo.git(['switch', '--quiet', ...to]); }) {
+  const dir = temp('gru-703-walk-');
+  const ready = join(dir, 'ready');
+  const go = join(dir, 'go');
+  const command = `exec node -e "const fs = require('node:fs'); fs.writeFileSync(process.argv[1], ''); ` +
+    `const t = setInterval(() => { if (fs.existsSync(process.argv[2])) { clearInterval(t); process.exit(fs.existsSync('src/feature.ts') ? 1 : 0); } }, 20)" ` +
+    `${JSON.stringify(ready)} ${JSON.stringify(go)}`;
+  const running = run(w, command, from);
+  for (let waited = 0; !existsSync(ready); waited += 20) {
+    expect(waited, 'the run starts').toBeLessThan(10_000);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  move();
+  writeFileSync(go, '');
+  return running;
+}
+
 describe('the ready gate over the real scheduler (#703 review)', () => {
   it('a head red the way its base is starts its round once the scope has run at the merge base, end to end', async () => {
     const w = await world();
@@ -218,6 +241,62 @@ describe('the ready gate over the real scheduler (#703 review)', () => {
       expect(runs(w).filter((payload) => payload['sha'] === h2)).toHaveLength(3);
       const red = await refusal(firstRound(w, 'rev-red', h2));
       expect(red.failures).toEqual([{ scope: 'full', runId: failed.runId, exitCode: 1, timedOut: false }]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('a base run the lane walked away from is no evidence: the change\'s own failure stays this change\'s', async () => {
+    const w = await world();
+    try {
+      const h1 = commitFiles(w.repo, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, which breaks the scope');
+      expect((await run(w, BROKEN_BY_CHANGE, h1)).exitCode).toBe(1);
+      const red = await refusal(firstRound(w, 'rev-red', h1));
+      // The honest base run passes: the failure is this change's.
+      w.repo.git(['switch', '--quiet', '--detach', red.mergeBaseSha!]);
+      expect(await run(w, BROKEN_BY_CHANGE, w.base)).toMatchObject({ ok: true, sha: w.base, laneMoved: false });
+      await refusal(firstRound(w, 'rev-red-after-base', h1));
+      // A base run the lane leaves before it ends runs over the head's bytes:
+      // recorded at the base, failing, and marked.
+      const left = await walkedAway(w, w.base, ['-']);
+      expect(w.repo.head()).toBe(h1);
+      expect(left).toMatchObject({ ok: false, exitCode: 1, sha: w.base, trackedDirty: false, laneMoved: true });
+      expect(runs(w).find((payload) => payload['run_id'] === left.runId)).toMatchObject({ lane_moved: true });
+      const still = await refusal(firstRound(w, 'rev-walked', h1));
+      expect(still.failures.map((failure) => failure.scope)).toEqual(['full']);
+      expect(w.ledger.getJob('rev-walked')).toBeNull();
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('a head run the lane walked away from is no evidence either, even when it passed', async () => {
+    const w = await world();
+    try {
+      const h1 = commitFiles(w.repo, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, which breaks the scope');
+      const failed = await run(w, BROKEN_BY_CHANGE, h1);
+      expect(failed.exitCode).toBe(1);
+      // Started on the head, finished on the base: it passes over bytes the head does not hold.
+      const left = await walkedAway(w, h1, ['--detach', w.base]);
+      expect(left).toMatchObject({ ok: true, exitCode: 0, sha: h1, laneMoved: true });
+      w.repo.git(['switch', '--quiet', '--detach', h1]);
+      const red = await refusal(firstRound(w, 'rev-red', h1));
+      expect(red.failures.map((failure) => failure.runId)).toEqual([failed.runId]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it('a run during which a tracked file changed is marked as one the lane walked away from', async () => {
+    const w = await world();
+    try {
+      const h1 = commitFiles(w.repo, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, which breaks the scope');
+      const failed = await run(w, BROKEN_BY_CHANGE, h1);
+      // The head stays, but the tracked file the scope reads is moved aside while it runs.
+      const left = await walkedAway(w, h1, [], () => { w.repo.git(['mv', 'src/feature.ts', 'src/feature.moved.ts']); });
+      expect(left).toMatchObject({ ok: true, sha: h1, trackedDirty: false, laneMoved: true });
+      w.repo.git(['mv', 'src/feature.moved.ts', 'src/feature.ts']);
+      expect((await refusal(firstRound(w, 'rev-red', h1))).failures.map((failure) => failure.runId)).toEqual([failed.runId]);
     } finally {
       await w.close();
     }

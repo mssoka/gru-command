@@ -1989,8 +1989,9 @@ export class LedgerApi {
    * test fails before a fix) whose newest completed run on `sha`, on a clean
    * tracked tree, failed or timed out. A later passing run of the same scope
    * on that head clears it. A dirty-tree run is no evidence either way, nor
-   * is a run that never started because the lane moved (`head_changed`) or
-   * one the service's shutdown ended: the run before it decides. */
+   * is a run that never started because the lane moved (`head_changed`),
+   * one the service's shutdown ended, or one whose lane moved while it ran
+   * (`lane_moved`): the run before it decides. */
   failingStandingScopes(jobId: string, sha: string): readonly StandingScopeFailure[] {
     const field = (name: string): string => `json_extract(payload, '$.${name}')`;
     const newest = this.db
@@ -1999,6 +2000,7 @@ export class LedgerApi {
                   AND typeof(${field('scope')}) = 'text'
                   AND COALESCE(${field('error')}, '') NOT LIKE 'head_changed:%'
                   AND ${field('ended_by_shutdown')} IS NOT 1
+                  AND ${field('lane_moved')} IS NOT 1
                   AND ${field('scope')} NOT IN (SELECT scope FROM job_verify_scopes WHERE job_id = ?)
                 GROUP BY ${field('scope')} ORDER BY ${field('scope')}`)
       .all(jobId, VERIFICATION_KIND, sha, jobId) as Row[];

@@ -673,8 +673,17 @@ export function parseReviewDelta(raw: unknown): ReviewDelta {
 /** Refuse, before the preflight runs, a round whose new head is its last
  * reviewed head or an earlier one: there is nothing new to review, and the
  * preflight would only report an empty range (or attempt a package repair).
- * Heads the repository cannot resolve are left to the preflight's report. */
-export function refuseEmptyReviewDelta(jobId: string, repoPath: string, delta: ReviewDelta, targetSha: string): void {
+ * Heads the repository cannot resolve are left to the preflight's report.
+ * #703: when the head is one a fix-check of `parent`'s was delivered on, a
+ * full round earned on it is what the lens wants: the refusal names the
+ * route, from the full-round head that check stood on. */
+export function refuseEmptyReviewDelta(
+  jobId: string,
+  repoPath: string,
+  delta: ReviewDelta,
+  targetSha: string,
+  parent?: { readonly ledger: LedgerApi; readonly jobId: string },
+): void {
   const last = delta.lastReviewedSha.toLowerCase();
   const target = targetSha.trim().toLowerCase();
   if (!HEX_OBJECT_ID.test(target)) return;
@@ -682,11 +691,30 @@ export function refuseEmptyReviewDelta(jobId: string, repoPath: string, delta: R
   const lastCommit = spelledSame || !existsSync(repoPath) ? null : resolveCommit(repoPath, last);
   const targetCommit = lastCommit === null ? null : resolveCommit(repoPath, target);
   if (spelledSame || (lastCommit !== null && targetCommit !== null && isAncestorCommit(repoPath, targetCommit, lastCommit))) {
+    const roundHead = (delta.kind ?? 'round') === 'round' && parent !== undefined && existsSync(repoPath)
+      ? fixCheckedFrom(parent.ledger, parent.jobId, targetCommit ?? resolveCommit(repoPath, target))
+      : null;
     throw new ReviewDeltaError(
       `job "${jobId}": nothing new since the last reviewed head — target_sha ${targetSha.trim()} is review_delta.last_reviewed_sha ` +
-        `${delta.lastReviewedSha} or an earlier head, so the delta is empty; commission this lens again once the head moves past it`,
+        `${delta.lastReviewedSha} or an earlier head, so the delta is empty; commission this lens again once the head moves past it` +
+        (roundHead === null ? '' :
+          `. A fix-check was delivered on ${targetSha.trim()}: if this lens's review of it was that fix-check and a full round is earned on it, ` +
+          `commission the lens's round from its last full-round head instead (the check stood on ${roundHead}): set review_delta.last_reviewed_sha and target_base to it`),
     );
   }
+}
+
+/** The full-round head a delivered fix-check of exactly `commit` stood on,
+ * or null when no fix-check of `jobId`'s was delivered there. */
+function fixCheckedFrom(ledger: LedgerApi, jobId: string, commit: string | null): string | null {
+  if (commit === null) return null;
+  const sha = commit.toLowerCase();
+  for (const review of ledger.listChildJobs(jobId)) {
+    if (review.deliverable !== 'review' || (review.targetSha ?? '').trim().toLowerCase() !== sha || !deliveryCounts(ledger, review)) continue;
+    const roundHead = recordedReviewDelta(ledger, review.id)?.fixCheck?.roundHead;
+    if (roundHead !== undefined) return roundHead;
+  }
+  return null;
 }
 
 /** Bind a review delta to the verified source: its last reviewed head must

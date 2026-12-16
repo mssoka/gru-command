@@ -212,6 +212,8 @@ describe('job tokens (#678)', () => {
     expect(await call(h.port, token, 'GET', '/api/dispatch/jobs/rv-own/blind-coverage')).toMatchObject({ status: 200, json: { jobId: 'rv-own', state: 'not-blind' } });
     const carry = await call(h.port, token, 'POST', '/api/dispatch/jobs/parent/coverage-carry', { last_reviewed_sha: TARGET, target_sha: 'e'.repeat(40) });
     expect(carry).toMatchObject({ status: 200, json: { carried: false, reason: 'last_reviewed_unknown' } });
+    // #703: and the job's review rounds, to confirm final-head coverage.
+    expect(await call(h.port, token, 'GET', '/api/dispatch/jobs/parent/review-rounds')).toMatchObject({ status: 200, json: { job_id: 'parent' } });
     const release = await call(h.port, token, 'POST', '/api/dispatch/jobs/rv-own/blind-coverage/release', { reason: 'not a blind report', by: 'gru' });
     expect(release).toMatchObject({ status: 409, json: { error: 'blind_coverage_not_blind' } });
 
@@ -270,6 +272,7 @@ describe('job tokens (#678)', () => {
     refused(await call(h.port, token, 'GET', '/api/dispatch/jobs/other/contract'), 'reads its own job\'s contract only');
     refused(await call(h.port, token, 'GET', '/api/dispatch/jobs/rv-other/blind-coverage'), 'is not a review job "parent" commissioned');
     refused(await call(h.port, token, 'POST', '/api/dispatch/jobs/other/coverage-carry', { last_reviewed_sha: TARGET, target_sha: 'e'.repeat(40) }), 'its own job\'s coverage only');
+    refused(await call(h.port, token, 'GET', '/api/dispatch/jobs/other/review-rounds'), 'reads its own job\'s review rounds only');
     refused(await call(h.port, token, 'POST', '/api/dispatch/jobs/rv-other/blind-coverage/release', { reason: 'not mine', by: 'gru' }), 'is not a report job "parent" commissioned');
 
     expect(h.ledger.latestEventSeq()).toBe(seqBefore);
@@ -301,14 +304,13 @@ describe('job tokens (#678)', () => {
       ['GET', '/'],
       ['PUT', '/api/dispatch'],
       ['POST', '/api/dispatch/jobs/parent/review-request'],
-      ['GET', '/api/dispatch/jobs/parent/review-rounds'],
+      ['POST', '/api/dispatch/jobs/parent/review-rounds'],
     ] as const) {
       const answer = await call(h.port, token, method, path, method === 'GET' ? undefined : {});
       expect({ method, path, status: answer.status, json: answer.json }).toMatchObject({ status: 403, json: offRoute });
     }
     // The dispatch routes refuse it by name too when no gate runs before them.
     expect(await call(h.bare, token, 'GET', '/api/dispatch/jobs/parent/worktrees')).toMatchObject({ status: 403, json: offRoute });
-    expect(await call(h.bare, token, 'GET', '/api/dispatch/jobs/parent/review-rounds')).toMatchObject({ status: 403, json: offRoute });
     expect(await call(h.bare, token, 'GET', '/api/silas/digest')).toMatchObject({ status: 403, json: offRoute });
     // A forged or stale one is not current; one that is not a job token at all is unauthorized.
     const forged = `${token.slice(0, -4)}AAAA`;
@@ -326,6 +328,7 @@ describe('job tokens (#678)', () => {
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/rv-a/blind-coverage/release')).toEqual({ kind: 'blind-coverage-release', jobId: 'rv-a' });
     expect(jobTokenRoute('GET', '/api/dispatch/jobs/lane/contract')).toEqual({ kind: 'contract', jobId: 'lane' });
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/lane/coverage-carry')).toEqual({ kind: 'coverage-carry', jobId: 'lane' });
+    expect(jobTokenRoute('GET', '/api/dispatch/jobs/lane/review-rounds')).toEqual({ kind: 'review-rounds', jobId: 'lane' });
     expect(jobTokenRoute('GET', '/api/jobs/rv-a/disposition')).toBeNull();
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/lane/contract')).toBeNull();
     expect(jobTokenRoute('POST', '/api/jobs/a/b/disposition')).toBeNull();
@@ -418,6 +421,7 @@ describe('job tokens (#678)', () => {
     expect(await call(h.port, token, 'POST', '/api/dispatch', review(h, 'rv-after', 'parent'))).toMatchObject(expired);
     expect(await call(h.port, token, 'POST', '/api/jobs/rv-late/disposition', { outcome: 'acted', directive_job_id: 'parent' })).toMatchObject(expired);
     expect(await call(h.port, token, 'GET', '/api/dispatch/jobs/parent/contract')).toMatchObject(expired);
+    expect(await call(h.port, token, 'GET', '/api/dispatch/jobs/parent/review-rounds')).toMatchObject(expired);
     expect(String((await call(h.port, token, 'GET', '/api/dispatch/jobs/rv-late/review-request')).json['detail'])).toContain('is merged');
     expect(h.ledger.getJob('rv-after')).toBeNull();
     expect(h.ledger.getJob('rv-late')?.status).toBe('delivered');

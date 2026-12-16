@@ -417,7 +417,7 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain("Only a group whose members are all `evidence`, none changed to `evidence` from `behaviour` or `process` in this same triage, may be closed across a carried commit: compare the corrected text against the code at the new head, and name the receipt in the closure's row.");
     expect(review).toContain("lands in the round's one fix commit, which gets the focused check below. The one other way coverage holds at the new head is for a group whose members are all `evidence` (none reclassified in this triage) whose commits the coverage carry above answers carried for: the carried receipt stands for that coverage at the new head, for the lenses counted at the head it was asked from, and no check is run for them.");
     expect(review).not.toContain('still hold. The one exception');
-    expect(review).toContain('confirm exact final-head coverage before concluding review. Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one.');
+    expect(review).toContain('confirm exact final-head coverage before concluding review. Exact final-head coverage is met by a full round at the final head, or at an earlier head plus a carried receipt from that head to the final one:');
     // Asked before a round is commissioned, so it is read before how to commission one.
     expect(review.indexOf('## When the head moves: coverage carry')).toBeGreaterThan(-1);
     expect(review.indexOf('## When the head moves: coverage carry')).toBeLessThan(review.indexOf('## Rounds after the first'));
@@ -425,7 +425,7 @@ describe('GC-owned workflow resources', () => {
     const handoff = flat('present.md');
     expect(handoff).toContain('For independent review only, before commissioning a later round because the head changed, ask the service whether coverage carries, as ');
     expect(handoff).toContain(`${join(invocation.snapshotDir, 'skills/gc-build/review.md')}`);
-    expect(handoff).toContain('Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one. That is one carry spanning from the reviewed head to the final head: carries do not chain, and the service refuses to start one from a head no review job of this job delivered on.');
+    expect(handoff).toContain('Exact final-head coverage is met by a full round at the final head, or at an earlier head plus a carried receipt from that head to the final one; a head counts only when `review-rounds` reads it `"round_head": true`. That is one carry spanning from the reviewed head to the final head: carries do not chain, and the service refuses to start one from a head no review job of this job delivered on.');
     expect(handoff).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces verification of the new head (CI, or the local full run where the repository uses one) or the final native Perkins review, which still judge the exact final head.');
     expect(handoff).toContain('exact reviewed/tested head (for a lens counted at an earlier head, the one carry that spans from that reviewed head to the final head: its receipt, class and both heads; for fix-checked coverage, the fix commit, the lenses that checked it and the lenses that did not), the number of full rounds and fix-checks, review receipts/dispositions');
     expect(handoff).not.toContain('each carry receipt');
@@ -458,7 +458,7 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain("- Low findings alone never earn a full round. A round's lows are fixed in its one fix commit or rejected with their reason, and listed in the handoff.");
     // What a fix-check is not, and the coverage it gives at the final head.
     expect(review).toContain('What a fix-check is not: the lenses that raised nothing have not seen the fix commit. Its coverage reads `coverage_kind: "fix-check"` in the request\'s readback, never a round\'s, and the handoff names the fix commit, the lenses that checked it and the lenses that did not. A fix commit no claims lens checked is not covered at all: "checked by: none" never reads as covered.');
-    expect(review).toContain('Or it is fix-checked: a full round counted at the head the fix commit sits on (directly, or through one carry); a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers; and a final head that is the fix commit or is reached from it by one carry.');
+    expect(review).toContain('Or it is fix-checked: a full round counted at the head the fix commit sits on (directly, or through one carry); a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers, none of which earned a full round; and a final head that is the fix commit or is reached from it by one carry.');
     expect(review).not.toMatch(/is re-reviewed on the new head by every lens its route requires/u);
     // The kept rules stand.
     expect(review).toContain('A row marked fixed or corrected is never carried');
@@ -466,7 +466,7 @@ describe('GC-owned workflow resources', () => {
 
     const handoff = flat('present.md');
     expect(handoff).toContain('Fix-checked is not a full round: the lenses that raised nothing have not seen the fix commit, and a fix commit no claims lens checked is not covered at all.');
-    expect(handoff).toContain('a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers; and a final head that is the fix commit or is reached from it by one carry.');
+    expect(handoff).toContain('a counted fix-check of that commit by at least one claims lens and by every lens whose findings it answers, none of which earned a full round; and a final head that is the fix commit or is reached from it by one carry.');
     expect(handoff).toContain("a fix-check's low found and left, with its reason) and every corrected spec detail with its evidence, and for fix-checked coverage the fix commit, the lenses that checked it, the lenses that did not, and each file it changes outside the reviewed change with the reason it changes no behaviour.");
     expect(flat('small-change.md')).toContain('Apply reasoned fixes in one commit and check it as review.md describes: a focused check by the lenses whose findings it answers (the verification lens joins it for the adversarial reviewer\'s findings), and a full round only when one is earned.');
     expect(flat('spec-template.md')).toContain('each fix-check (the fix commit, the head it stands on, the lenses that checked it, the lenses that did not, and every file named outside the reviewed change with its reason); and why any full round after the first was earned.');
@@ -478,6 +478,22 @@ describe('GC-owned workflow resources', () => {
       expect(prompt, lens).toContain('it may list files the commit changes outside the change the last full round reviewed: say for each whether it changes behaviour, and report one that does as a finding. Your brief gives no reason why such a file was changed; judge it from the file.');
       expect(prompt, lens).not.toMatch(/judge each reason|commissioner's reason/u);
     }
+  });
+
+  it('waits for a base run that the lane stays on, takes every lens into an earned round and reads the final head in review-rounds (#703 review round 2)', () => {
+    const context = fixture();
+    const invocation = renderWorkflow(runtime(), context, 'normal');
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    const review = flat('review.md');
+    // 1: a base run the lane left is no evidence; build output from the head is not the base's.
+    expect(review).toContain('A receipt with `lane_moved: true` is no evidence: the lane changed while the run went on, so run the base again.');
+    expect(review).toContain('When the scope does not build for itself, build on the base before judging it: build output the head left behind makes the base fail the way the head does.');
+    // 2: the earned round reaches the lens that fix-checked the commit it runs on.
+    expect(review).toContain('When nothing needs fixing (the change outside was intended), the full round runs on the fix commit itself, and a lens whose last counted head is that commit (it fix-checked it) starts from its last full-round head instead: a check of a commit is not a round of it.');
+    expect(review).toContain(`read the head in \`GET /api/dispatch/jobs/${context.jobId}/review-rounds\`, and it counts only with \`"round_head": true\`.`);
+    expect(review).toContain('A fix-check never stands in for a full round it earned.');
+    expect(review).toContain("this job's contract, its coverage carry and its review rounds); anything else is refused `403`");
+    expect(flat('present.md')).toContain('A fix-check never stands in for a full round it earned.');
   });
 
   it('routes every commit review must see, shows a red base and keeps findings out of the fix commit (#703 review round 1)', () => {
@@ -495,7 +511,8 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain('`last_reviewed_sha` the head the round reviewed (or the head a carry from it reached), `target_base` that same head (or omit it), `target_sha` the fix commit');
     expect(review).toContain('The one exception is a fix-checked head: ask from the fix commit, and a carry from it keeps the new head fix-checked for every lens. The round, the check and the carry together are the coverage, and the lenses that did not check the fix commit are still named as not having seen it.');
     // M4: a head red the way its base is.
-    expect(review).toContain('When the change did not cause the failure, show that: with nothing uncommitted, switch the lane to the merge base the answer names (`git switch --detach <merge_base_sha>`), run the same scope there, switch back to the lane\'s branch and ask again. If it failed there too, the round starts and the service records the failure as pre-existing: log it as pre-existing with both runs and name it in the handoff.');
+    expect(review).toContain('When the change did not cause the failure, show that: with nothing uncommitted, switch the lane to the merge base the answer names (`git switch --detach <merge_base_sha>`), run the same scope there, wait for the run\'s finished receipt (when the wait ends first, ask its status until it has finished), then switch back to the lane\'s branch and ask again.');
+    expect(review).toContain('If it failed there too, the round starts and the service records the failure as pre-existing: log it as pre-existing with both runs and name it in the handoff.');
     expect(review).toContain('If the answer names no merge base, or the failure is neither this change\'s nor shown on the base, report blocked with the failing run rather than review a red head.');
     expect(flat('present.md')).toContain('Name a standing check that failed on the base too, so the first round started on a red head, as pre-existing with both runs.');
     // M5: the fix commit's message carries nothing the blind lens may not read.
