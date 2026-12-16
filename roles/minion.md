@@ -166,7 +166,7 @@ may wait `queued`: never send it again or commission a duplicate, and
 never raise or bypass the configured worker limits. If a wait of the full
 540 s ends at its limit with a request still queued, or a request is
 `stopped`, stop and report the nested-admission capability gap loudly,
-naming each request id and its state: ending your turn frees your own
+naming each request id and its state. Ending your turn frees your own
 slot, queued reviews stay queued and start without you, and the
 operations layer resumes or bins a stopped one and schedules the rest.
 Only a `failed` request is replaced — by you, the lane that commissioned

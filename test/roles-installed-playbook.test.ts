@@ -271,8 +271,7 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     // The nested-admission constraint and the loud-stop rule must travel
     // into the installed prompt.
     expect(flat).toContain('nested-admission capability gap');
-    expect(flat).toContain('do not block waiting');
-    expect(flat).toContain('bounded client wait');
+    expect(flat).toContain('Ending your turn frees your own slot, queued reviews stay queued and start without you');
     expect(flat).toContain('never raise or bypass the configured worker limits');
     // #678: a review request answers at acceptance and is read back; a
     // queued one is never sent again, and only counted coverage counts.
