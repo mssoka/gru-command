@@ -21,10 +21,10 @@ import {
   readersFor,
   readerTrouble,
   sortedWords,
+  unreadableRunWords,
   workingWords,
 } from '../lib/plan-challenge.js';
 import {
-  PlanClientError,
   type PlanBlueprintJson,
   type PlanFindingJson,
   type PlanHelperRunJson,
@@ -32,7 +32,8 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
-import { el } from './dom.js';
+import { noteRefusal } from '../lib/plan-notes.js';
+import { el, holdButton } from './dom.js';
 
 /** What the owner can do. Each resolves once the write is in and the plan
  * was read again, and rejects with the route's refusal. */
@@ -47,6 +48,8 @@ export interface ChallengeView {
   readonly blueprint: PlanBlueprintJson | null;
   readonly questions: readonly PlanViewQuestionJson[];
   readonly helpers: readonly PlanHelperRunJson[];
+  /** Runs an event this version of GC cannot read left out. */
+  readonly unreadableHelpers: number;
   readonly actions: ChallengeActions;
 }
 
@@ -58,14 +61,11 @@ function reducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-function failure(error: unknown): string {
-  if (error instanceof PlanClientError) return error.code === 'plan_unreachable' ? 'GC did not answer. Check the connection and try again.' : error.message;
-  return error instanceof Error ? error.message : String(error);
-}
-
-function button(className: string, label: string): HTMLButtonElement {
+/** A button, and where the focus finds it again once the panel is drawn anew. */
+function button(className: string, label: string, focus: string): HTMLButtonElement {
   const made = el('button', className, label);
   made.type = 'button';
+  made.dataset['focus'] = focus;
   return made;
 }
 
@@ -166,10 +166,22 @@ export class ChallengePanel {
     }
     const running = view.helpers.find((run) => run.running) ?? null;
     const open = view.plan.status === 'planning' && latest !== null;
+    // A control with the focus is drawn anew: the focus goes to the new one.
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focused = active !== null && (this.head.contains(active) || this.stage.contains(active)) ? active.dataset['focus'] ?? null : null;
     this.head.replaceChildren(...this.drawHead(view, running, open));
-    if (this.leaving !== null) return;
-    const focusedCard = this.stage.contains(document.activeElement) && document.activeElement?.closest('.plan-challenge__card') !== null;
+    if (this.leaving !== null) {
+      if (focused !== null) this.focusOn(focused);
+      return;
+    }
+    const focusedCard = this.stage.contains(active) && active?.closest('.plan-challenge__card') !== null;
     const nodes: HTMLElement[] = [];
+    const lost = unreadableRunWords(view.unreadableHelpers);
+    if (lost !== null) {
+      const line = el('p', 'plan-challenge__unreadable', lost);
+      line.setAttribute('role', 'status');
+      nodes.push(line);
+    }
     if (this.asking && open && running === null) nodes.push(this.drawAsk(view, latest.revision));
     const last = view.helpers.at(-1);
     if (last !== undefined && !last.running && !this.putAway.has(last.id)) {
@@ -183,6 +195,14 @@ export class ChallengePanel {
     this.stage.replaceChildren(...nodes);
     this.stage.hidden = nodes.length === 0;
     if (focusedCard) this.stage.querySelector<HTMLElement>('.plan-challenge__card')?.focus({ preventScroll: true });
+    else if (focused !== null) this.focusOn(focused);
+  }
+
+  /** Put the focus on the control drawn for `focus`; false when none is. */
+  private focusOn(focus: string): boolean {
+    const target = [this.head, this.stage].map((root) => root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focus)}"]`)).find((found) => found !== null) ?? null;
+    target?.focus({ preventScroll: true });
+    return target !== null;
   }
 
   private drawHead(view: ChallengeView, running: PlanHelperRunJson | null, open: boolean): HTMLElement[] {
@@ -190,20 +210,22 @@ export class ChallengePanel {
       const chip = el('span', 'pp-chip pp-chip--work plan-challenge__chip', workingWords(running));
       chip.id = 'plan-challenge-working';
       chip.setAttribute('role', 'status');
-      const stop = button('pp-btn pp-btn--secondary plan-challenge__stop', 'Stop');
+      const stop = button('pp-btn pp-btn--secondary plan-challenge__stop', 'Stop', 'stop');
       stop.id = 'plan-challenge-stop';
       stop.setAttribute('aria-label', 'Stop the Challenge');
-      stop.disabled = this.busy !== null || view.plan.status !== 'planning';
-      stop.addEventListener('click', () => { void this.write('stop', () => view.actions.stop(running.id)); });
+      holdButton(stop, this.busy !== null);
+      // Stopped, the focus goes to Challenge it, which takes its place.
+      stop.addEventListener('click', () => { void this.write('stop', () => view.actions.stop(running.id), 'go'); });
       return [chip, stop];
     }
     if (!open) return [];
-    const go = button('pp-btn pp-btn--secondary plan-challenge__go', 'Challenge it');
+    const go = button('pp-btn pp-btn--secondary plan-challenge__go', 'Challenge it', 'go');
     go.id = 'plan-challenge-go';
     go.setAttribute('aria-expanded', String(this.asking));
     go.setAttribute('aria-controls', 'plan-challenge');
-    go.disabled = this.busy !== null;
+    holdButton(go, this.busy !== null);
     go.addEventListener('click', () => {
+      if (this.busy !== null) return;
       this.asking = !this.asking;
       this.status = '';
       this.draw();
@@ -222,17 +244,20 @@ export class ChallengePanel {
       el('p', 'plan-challenge__fine', `They read the Blueprint, your decisions and the repository, never your conversation or your notes. ${ask.cost}`),
     );
     const acts = el('div', 'plan-challenge__acts');
-    const start = button('pp-btn plan-challenge__start', 'Start');
-    start.disabled = this.busy !== null;
+    const start = button('pp-btn plan-challenge__start', 'Start', 'start');
+    holdButton(start, this.busy !== null);
+    // Started, the focus goes to Stop, beside the readers at work.
     start.addEventListener('click', () => {
       void this.write('start', async () => {
         await view.actions.start();
         this.asking = false;
         this.ended = null;
-      });
+      }, 'stop');
     });
-    const not = button('pp-btn pp-btn--secondary plan-challenge__not', 'Not now');
+    const not = button('pp-btn pp-btn--secondary plan-challenge__not', 'Not now', 'not');
+    holdButton(not, this.busy !== null);
     not.addEventListener('click', () => {
+      if (this.busy !== null) return;
       this.asking = false;
       this.draw();
       this.head.querySelector<HTMLElement>('.plan-challenge__go')?.focus();
@@ -251,13 +276,21 @@ export class ChallengePanel {
     box.setAttribute('role', 'status');
     if (nothing) box.append(el('p', '', `Challenge found nothing that matters enough in version ${run.revision}.`));
     for (const line of lines) box.append(el('p', '', line));
-    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away');
+    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
     away.addEventListener('click', () => {
       this.putAway.add(run.id);
       this.draw();
+      this.focusAfterAway();
     });
     box.append(away);
     return box;
+  }
+
+  /** A line put away: the focus goes to the next card, or Challenge it. */
+  private focusAfterAway(): void {
+    const card = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
+    if (card !== null) card.focus({ preventScroll: true });
+    else this.focusOn('go');
   }
 
   private drawCard(view: ChallengeView, finding: PlanFindingJson): HTMLElement {
@@ -287,11 +320,11 @@ export class ChallengePanel {
       card.append(shown);
     }
     const acts = el('div', 'plan-challenge__acts');
-    const send = button('pp-btn plan-challenge__send', `Send to ${PLANNER_NAME}`);
+    const send = button('pp-btn plan-challenge__send', `Send to ${PLANNER_NAME}`, 'send');
     send.setAttribute('aria-keyshortcuts', '1');
-    const drop = button('pp-btn pp-btn--secondary plan-challenge__drop', 'Not a problem');
+    const drop = button('pp-btn pp-btn--secondary plan-challenge__drop', 'Not a problem', 'drop');
     drop.setAttribute('aria-keyshortcuts', '2');
-    for (const one of [send, drop]) one.disabled = this.busy !== null;
+    for (const one of [send, drop]) holdButton(one, this.busy !== null);
     send.addEventListener('click', () => this.sort(view, run, finding, 'note', card));
     drop.addEventListener('click', () => this.sort(view, run, finding, 'dropped', card));
     acts.append(send, drop, el('span', 'plan-challenge__keys', 'Keys: 1 sends, 2 drops'));
@@ -313,10 +346,11 @@ export class ChallengePanel {
     const box = el('div', 'plan-challenge__end');
     box.setAttribute('role', 'status');
     box.append(el('b', '', 'Challenge: all sorted'), el('span', '', sortedWords(counts.kept, counts.dropped)));
-    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away');
+    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
     away.addEventListener('click', () => {
       this.ended = null;
       this.draw();
+      this.focusAfterAway();
     });
     box.append(away);
     return box;
@@ -328,19 +362,25 @@ export class ChallengePanel {
     return line;
   }
 
-  private async write(what: string, run: () => Promise<void>): Promise<void> {
+  /** One write at a time: its buttons are held, a second press does
+   * nothing, and once it is in the focus goes to `then`'s control. Refused,
+   * the focus stays where it was and the refusal is said in the page's words. */
+  private async write(what: string, run: () => Promise<void>, then: string): Promise<void> {
     if (this.busy !== null) return;
     this.busy = what;
     this.status = '';
     this.draw();
+    let done = false;
     try {
       await run();
+      done = true;
     } catch (error) {
-      this.status = failure(error);
+      this.status = noteRefusal(error);
     } finally {
       this.busy = null;
       this.draw();
     }
+    if (done && !this.focusOn(then)) this.focusOn('go');
   }
 
   private sort(view: ChallengeView, run: PlanHelperRunJson, finding: PlanFindingJson, how: 'note' | 'dropped', card: HTMLElement): void {
@@ -348,7 +388,7 @@ export class ChallengePanel {
     this.busy = finding.id;
     this.status = '';
     const hadFocus = card.contains(document.activeElement);
-    for (const control of card.querySelectorAll<HTMLButtonElement>('button')) control.disabled = true;
+    for (const control of card.querySelectorAll<HTMLButtonElement>('button')) holdButton(control, true);
     // While the write is out, the card stays as it is: a read of the plan
     // meanwhile does not draw the next one over it.
     this.leaving = card;
@@ -360,7 +400,7 @@ export class ChallengePanel {
     }, (error: unknown) => {
       this.busy = null;
       this.leaving = null;
-      this.status = failure(error);
+      this.status = noteRefusal(error);
       this.draw();
       this.stage.querySelector<HTMLElement>('.plan-challenge__card')?.focus({ preventScroll: true });
     });
@@ -381,7 +421,7 @@ export class ChallengePanel {
       done();
       return;
     }
-    const stamp = el('div', `plan-deck__stamp plan-challenge__stamp plan-challenge__stamp--${how}`, how === 'note' ? 'To Margo' : 'Dropped');
+    const stamp = el('div', `plan-deck__stamp plan-challenge__stamp plan-challenge__stamp--${how}`, how === 'note' ? `To ${PLANNER_NAME}` : 'Not a problem');
     stamp.setAttribute('aria-hidden', 'true');
     card.setAttribute('inert', '');
     card.append(stamp);

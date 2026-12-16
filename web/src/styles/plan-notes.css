@@ -134,6 +134,9 @@
 .plan-note-form__input[aria-invalid="true"] { border-color: var(--alert); }
 
 /* A button held while a write runs keeps the focus: it only looks held. */
+/* A note from the Challenge: whose words they are. */
+.plan-note__from { font-weight: 800; }
+
 .plan-note-form__add[aria-disabled="true"],
 .plan-note__btn[aria-disabled="true"],
 .plan-notes__sendbtn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }

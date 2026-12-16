@@ -1198,7 +1198,7 @@ export class PlanRoomView {
     if (view === null) this.blueprint.showEmpty();
     else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id) });
     this.challenge.update(view === null ? null : {
-      plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, actions: this.challengeActions(view.plan.id),
+      plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, actions: this.challengeActions(view.plan.id),
     });
   }
 

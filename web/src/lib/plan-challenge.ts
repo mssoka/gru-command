@@ -17,9 +17,10 @@ import {
   type PlanFinding,
   type PlanHelperRun,
 } from '../../../src/plans/challenge.js';
-import { notePartName, notePartText, quoteStarts } from '../../../src/plans/notes.js';
+import { notePartText, quoteStarts } from '../../../src/plans/notes.js';
 import type { PlanViewQuestionJson } from './plan-client.js';
 import { PLANNER_NAME } from './plan-deck.js';
+import { formPlace, notePlace } from './plan-notes.js';
 
 export { CHALLENGE_READER_NAMES, FINDING_WEIGHT_WORDS, findingsToSort };
 export type { ChallengeReader };
@@ -58,9 +59,9 @@ export function workingWords(run: PlanHelperRun): string {
 }
 
 /** The line a finding is about, from the latest version: the words before,
- * the quoted words, the words after, on their own line of the part, cut to
- * a readable length. Null when it is on a part as a whole, or the latest
- * version no longer has its words there. */
+ * the quoted words, the words after, on their own line of the part, cut at
+ * a word to a readable length. Null when it is on a part as a whole, or the
+ * latest version no longer has its words there. */
 export interface FindingLine {
   readonly before: string;
   readonly words: string;
@@ -83,20 +84,41 @@ export function findingLine(doc: BlueprintDocument | null, finding: PlanFinding)
   const from = at - lineStart;
   const before = line.slice(0, from);
   const after = line.slice(from + quote.length);
-  return {
-    before: before.length > AROUND ? `…${before.slice(before.length - AROUND).trimStart()}` : before,
-    words: quote,
-    after: after.length > AROUND ? `${after.slice(0, AROUND).trimEnd()}…` : after,
-  };
+  return { before: wordsBefore(before), words: quote, after: wordsAfter(after) };
 }
 
-/** Where a finding is, when no line of the latest version shows it. */
+/** At most `AROUND` characters of what comes before, from a word's start. */
+function wordsBefore(text: string): string {
+  if (text.length <= AROUND) return text;
+  const cut = text.slice(text.length - AROUND);
+  const space = cut.indexOf(' ');
+  return `…${space === -1 ? cut : cut.slice(space + 1)}`;
+}
+
+/** At most `AROUND` characters of what comes after, to a word's end. */
+function wordsAfter(text: string): string {
+  if (text.length <= AROUND) return text;
+  const cut = text.slice(0, AROUND);
+  const space = cut.lastIndexOf(' ');
+  return `${space <= 0 ? cut : cut.slice(0, space)}…`;
+}
+
+/** Where a finding is, in the page's words, when no line of the latest
+ * version shows it. */
 export function findingPlace(doc: BlueprintDocument | null, finding: PlanFinding): string {
-  const where = notePartName(finding.on.part, finding.on.key);
-  const there = doc === null ? undefined : notePartText(doc, finding.on.part, finding.on.key);
-  if (there === undefined || there === null) return `About ${where}, which the latest version no longer has.`;
-  if (finding.on.quote === null) return `About ${where} as a whole.`;
-  return `About “${finding.on.quote}” in ${where}, words the latest version no longer has there.`;
+  const { part, key, quote } = finding.on;
+  const there = doc === null ? undefined : notePartText(doc, part, key);
+  if (doc === null || there === undefined || there === null) {
+    switch (part) {
+      case 'assumption': return 'About an assumption the latest version no longer has.';
+      case 'idea': return 'About an idea for later the latest version no longer has.';
+      case 'heist': return 'About a heist the latest version no longer has.';
+      default: return `About ${notePlace(part, key)}, which the latest version no longer has.`;
+    }
+  }
+  const where = formPlace(doc, part, key);
+  if (quote === null) return `About ${where} as a whole.`;
+  return `About “${quote}” in ${where}, words the latest version no longer has there.`;
 }
 
 /** What each reader that did not finish says, for the owner: nothing for
@@ -115,6 +137,18 @@ export function readerTrouble(run: PlanHelperRun): readonly string[] {
         return [];
     }
   });
+}
+
+/** A reader's name from a note's finding, which names it as text. */
+export function readerName(reader: string): string {
+  return (CHALLENGE_READER_NAMES as Readonly<Record<string, string>>)[reader] ?? 'A Challenge reader';
+}
+
+/** Challenge runs an event this version of GC cannot read left out, said
+ * once over the Blueprint; null when none was. */
+export function unreadableRunWords(count: number): string | null {
+  if (count === 0) return null;
+  return count === 1 ? 'One Challenge can\'t be read by this version of Gru Command.' : `${count} Challenges can't be read by this version of Gru Command.`;
 }
 
 /** "Challenge · 3 to sort", for Waiting on you. */

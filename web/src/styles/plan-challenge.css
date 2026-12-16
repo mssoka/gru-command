@@ -100,6 +100,13 @@
 
 .plan-challenge__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
 
+/* Runs this version cannot read: said once, quietly. */
+.plan-challenge__unreadable { margin: 0; font-size: 13px; color: var(--muted); }
+
+/* A write under way: its buttons keep the focus, held. */
+.plan-challenge__head [aria-disabled='true'],
+.plan-challenge [aria-disabled='true'] { opacity: 0.6; cursor: progress; }
+
 @keyframes plan-challenge-in {
   from { transform: translateY(-6px); }
   to { transform: none; }
