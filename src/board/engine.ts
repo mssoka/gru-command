@@ -1,4 +1,4 @@
-import { autoMergeHasHead } from '../dispatch/auto-merge.js';
+import { autoMergeHasHead, autoMergeNote } from '../dispatch/auto-merge.js';
 import { GruMailbox } from '../gru-mailbox/service.js';
 import type { MailboxSnapshot } from '../ledger/mailbox.js';
 import type { Role } from '../config.js';
@@ -1137,10 +1137,15 @@ export class BoardEngine {
         // merged it, the owner is not offered the same merge. A head GC left
         // to the owner is never covered, so its row shows as before.
         if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
+        if (row === null) return null;
+        // #712: where GC merges code by itself, the row says why it did not
+        // merge this one, such as a branch that waits to be updated.
+        const note = autoMergeNote(this.ledger, job.id, row.sha);
+        const noted = note === null ? row : { ...row, autoMergeNote: note };
         const prMedia = this.prMedia?.();
-        if (row === null || prMedia === undefined) return row;
-        const media = ownerPrMediaView(this.ledger, row, prMedia, this.prMediaPublishing());
-        return media === null ? row : { ...row, media };
+        if (prMedia === undefined) return noted;
+        const media = ownerPrMediaView(this.ledger, noted, prMedia, this.prMediaPublishing());
+        return media === null ? noted : { ...noted, media };
       })
       .filter((row): row is OwnerPrView => row !== null)
       .sort((left, right) => left.jobId.localeCompare(right.jobId));

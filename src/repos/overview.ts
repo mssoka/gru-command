@@ -157,6 +157,16 @@ export interface RepoOverviewRowView {
   readonly lastAttemptAt: string | null;
   /** Last failed attempt detail (root validation or provider text, bounded); null when clean. */
   readonly error: string | null;
+  /** Whether GC merges code by itself here (#712); absent or null when it
+   * does not, or merges only low-risk pull requests. */
+  readonly merge?: RepoMergeView | null;
+}
+
+/** A repository's automatic merging, as its row shows it (#712). */
+export interface RepoMergeView {
+  readonly state: 'reviewed' | 'stopped';
+  readonly label: string;
+  readonly detail: string;
 }
 
 export interface RepoOverviewView {

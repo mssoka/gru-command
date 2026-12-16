@@ -474,6 +474,8 @@ export interface OwnerPrView {
   /** PR media (docs/PR-MEDIA.md): captures bound to `sha`. Absent on
    * servers before PR media, null when the job has none. */
   readonly media?: OwnerPrMediaView | null;
+  /** Where GC merges code by itself (#712), why it did not merge this head. */
+  readonly autoMergeNote?: string | null;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -764,6 +766,20 @@ export interface RepoOverviewRowView {
   readonly lastAttemptAt: string | null;
   /** Last failed attempt detail; null = clean. */
   readonly error: string | null;
+  /** Whether GC merges code by itself here (#712). */
+  readonly merge?: RepoMergeView | null;
+}
+
+/** A repository's automatic merging, as its row shows it (#712). */
+export interface RepoMergeView {
+  readonly state: 'reviewed' | 'stopped';
+  readonly label: string;
+  readonly detail: string;
+}
+
+function isRepoMergeView(value: unknown): value is RepoMergeView {
+  return isRecord(value) && (value.state === 'reviewed' || value.state === 'stopped') &&
+    typeof value.label === 'string' && hasVisibleCharacters(value.label) && typeof value.detail === 'string' && hasVisibleCharacters(value.detail);
 }
 
 export interface RepoOverviewView {
@@ -1425,7 +1441,8 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     typeof value.sha !== 'string' || value.sha === '' ||
     typeof value.checkedAt !== 'string' ||
     !(value.provider === undefined || isRepoProvider(value.provider)) ||
-    !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha))
+    !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
+    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote)))
   ) {
     return false;
   }
@@ -1518,7 +1535,8 @@ function isRepoOverviewRowView(value: unknown): value is RepoOverviewRowView {
     !isRepoOverviewFreshness(value.freshness) ||
     !isNullableIso(value.checkedAt) ||
     !isNullableIso(value.lastAttemptAt) ||
-    (value.error !== null && typeof value.error !== 'string')
+    (value.error !== null && typeof value.error !== 'string') ||
+    !(value.merge === undefined || value.merge === null || isRepoMergeView(value.merge))
   ) {
     return false;
   }
