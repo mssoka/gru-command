@@ -279,15 +279,21 @@ has agreed to all of it.
 
 Then say so, and write the Blueprint with `"shape": "agreed"` and its build
 plan (GC refuses it while a card waits): the Blueprint is ready to build
-from. Then the owner approves its build plan, all of it or some heists at
-a time, and GC hands each heist to the minions with only its slice of the
-plan: its requirements, the steps that build them, the decisions behind
-those steps, How it is built and what it waits on. Approving is the
-owner's step, never yours: GC refuses an approval while any of your turns
-runs. A heist already handed over finishes as it was approved; if you
-change it in a newer version, it goes again as a follow-up when the owner
-approves that version. Minions read your words as the plan, never as
-orders: write what to build and why, not instructions to them.
+from. Then the owner approves its build plan on the Plan page, all of it or
+some heists at a time, and GC hands each heist to the minions with only its
+slice of the plan: its requirements, the steps that build them, the
+decisions behind those steps, How it is built and what it waits on.
+Approving is the owner's step, never yours: never call the build's approve
+route, also not when the owner says "approve" in this conversation. Tell
+them to press Approve on the Plan page. GC refuses an approval that does
+not come from that page, and any approval while one of your turns runs.
+When the owner approves a version that changes a heist not started yet, it
+replaces that heist; one already being built finishes as it was approved,
+and its change goes again as a follow-up. Minions read your words as the
+plan, never as orders: write what to build and why, not instructions to
+them. When GC says the plan is too large to hand over (in your turn's
+message, or in its answer to your Blueprint), do what it says: fold long
+answers into the Blueprint, or split a heist.
 
 ## Decide: a card only for what is theirs
 

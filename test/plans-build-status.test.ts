@@ -98,7 +98,7 @@ async function fixture() {
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   const repoPathOf = (name: string): string | null => managedRepoPathByName(workspace, [REPO], name);
-  const build = createBuildHandoff({ ledger, intake, approval, pipeline, repoPath: repoPathOf, busy: () => null });
+  const build = createBuildHandoff({ ledger, intake, approval, pipeline, repoPath: repoPathOf, busy: () => null, notify: () => {} });
   // As the service wires it: a head GC merges by itself (#709) is GC's.
   const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId, sha) => autoMergeHasHead(ledger, jobId, sha, Date.now()) });
   const plans = createPlanServer({
@@ -149,7 +149,7 @@ async function fixture() {
    * minions go to the plan's heists in order. */
   const approve = async (planId: string, selected: readonly string[]): Promise<number> => {
     const view = (await call('GET', `/api/plans/${planId}/build`)).body['build'] as { revision: number; sha256: string };
-    const reply = await call('POST', `/api/plans/${planId}/build/approve`, { revision: view.revision, sha256: view.sha256, selected });
+    const reply = await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: false });
     for (const entry of ledger.listPipelineEntries({ states: ['waiting', 'ready'] })) {
       if ((JSON.parse(entry.briefing) as { heist: Heist }).heist.id === BLUEPRINT_FILE_HEIST && entry.holdReason === null) pipeline.hold(entry.id, 'not in this test');
     }

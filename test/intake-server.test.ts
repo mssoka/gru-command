@@ -70,6 +70,17 @@ async function boot(hosted = true, slicing = false) {
 const query = (repo: string) => `repoPath=${encodeURIComponent(repo)}`;
 
 describe('intake slicing HTTP routes (#429)', () => {
+  it('refuses every intake route an intake id that names a plan: its build is the owner\'s, on the Plan page (#693)', async () => {
+    const h = await boot();
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => true);
+    for (const path of ['/api/intake/preview', '/api/intake/revision', '/api/intake/review', '/api/intake/reject', '/api/intake/approve', '/api/intake/slice', '/api/intake/slice/result']) {
+      expect(await h.api('POST', path, { ...h.request, intakeId: plan.id })).toMatchObject({ status: 409, body: { error: 'intake_plan_source' } });
+    }
+    // Another intake id still goes through.
+    expect((await h.api('POST', '/api/intake/preview', h.request)).status).toBe(200);
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+  });
+
   it('previews a v7 epic folder over HTTP with zero jobs, lanes or pipeline entries', async () => {
     const h = await boot();
     for (const [path, text] of [['epic-cart/epic-cart.md', EPIC], ['epic-cart/tickets.toml', TICKETS], ['architecture-checkout/architecture-checkout.md', ARCHITECTURE]] as const) {

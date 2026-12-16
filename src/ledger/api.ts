@@ -14844,11 +14844,18 @@ export class LedgerApi {
       if (recorded !== undefined) return recorded;
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
-        selected: [...input.selected], blueprintFile: input.blueprintFile, repo: input.repo,
+        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo,
       };
       const event = this.appendEvent({ kind: 'plan.build-approved', payload });
       return planBuildApprovalOf(payload, event.ts);
     });
+  }
+
+  /** Whether an id names a plan, archived or not: intake's own routes
+   * refuse such an intake id, since a plan's build is the owner's to
+   * approve on the Plan page (#693 phase 3). */
+  planExists(id: string): boolean {
+    return selectPlan(this.db, id) !== null;
   }
 
   /** Every build approval of a plan, oldest first. */

@@ -812,6 +812,12 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             const message = error instanceof Error ? error.message : String(error);
             throw new IntakeError('intake_invalid_request', message, message.includes('exceeds 512 KiB') ? 413 : 400);
           }
+          // A plan's build lives under the plan's id as its intake id, and it
+          // is the owner's to approve on the Plan page (#693 phase 3): no
+          // intake route makes, refines, decides or slices a request there.
+          if (typeof body['intakeId'] === 'string' && options.ledger.planExists(body['intakeId'])) {
+            throw new IntakeError('intake_plan_source', 'This intake id names a plan: its build is the owner\'s to approve on the Plan page, never through intake\'s routes', 409);
+          }
           if (path === '/api/intake/preview' || path === '/api/intake/revision') {
             json(res, 200, await (path.endsWith('/preview') ? intake.preview(body) : intake.revise(body)) as unknown as Record<string, unknown>);
           } else if (path === '/api/intake/slice' || path === '/api/intake/slice/result') {
