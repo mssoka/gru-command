@@ -144,7 +144,8 @@ check: GC takes her writes only during the turn of the plan they name.
   owner's marks made or taken off since (kept assumptions, starred ideas,
   stars taken off). It lists, on every turn until she writes the Blueprint
   again, each answer the current revision was not drawn from, with the
-  steps that rest on it. It names the card when the owner's message was
+  steps that rest on it, and each answered card a dashed step still waits
+  on. It names the card when the owner's message was
   sent from one, and the step or assumption, with its revision, when a
   message was sent from the Blueprint.
 - **She writes the Blueprint from a file.** She writes the document to a
@@ -229,8 +230,12 @@ Blueprint's shape") shows her a whole example.
   eye, check, signal, sync, phone, clock, listcheck, home, done, bell,
   basket, sheet, oven, map, van, message, calendar, question); left out, the
   diagram draws the question mark. `unsure` (a plain step only) names a card
-  of this plan that is not withdrawn: the step waits on the owner's answer
-  and is drawn dashed until it is answered. `decidedBy` names the answered
+  of this plan that waits (open or parked): the step waits on the owner's
+  answer and is drawn dashed until it is answered. A card that is answered
+  is refused there ("it is answered: draw the step as decided"), so an
+  unchanged resend of a revision whose dashed step's card was answered
+  since is refused too, and an `agreed` Blueprint never has a dashed step.
+  `decidedBy` names the answered
   cards and the assumptions that decided the step; a card still waiting
   belongs in `unsure` and is refused here. `requirements` names requirement
   ids.
@@ -265,8 +270,11 @@ view carries `marks: [{kind, key, text, markedAt}]`.
 began (`LedgerApi.beginPlannerTurn`): every answered card's answer and
 note, the kept assumptions and the starred ideas. Her own read of the plan
 during the turn (`GET /api/plans/:id?for=planner`, which only she sends)
-replaces it with what that read showed her, since that is what she draws
-from; outside her turn the same call only reads. Answers she records
+replaces its answers with the ones that read showed her, since those are
+what she draws from; outside her turn the same call only reads. The keeps
+and stars stay as the turn began: her turn's message is where she is told
+of them, so a mark made or taken off after it is news on her next turn,
+even one her read happened to show. Answers she records
 herself during the turn (`settle`) are added to it. A turn that ends well
 makes that read the one she has dealt with, and the next turn's message
 lists what differs from it: each card whose answer or note is not the one
@@ -279,12 +287,15 @@ turn delivered count as dealt with. Clocks play no part otherwise.
 
 **A step drawn from an older answer.** While any card has
 `changedSinceBlueprint` (below), every turn's message names it, its answer
-now, and the steps whose `decidedBy` names it (and any dashed step still
-waiting on it): "these steps were drawn from an older answer: redraw them,
-or send the Blueprint again unchanged if they still hold". That includes an
-answer she recorded herself after she drew. Either write records the
-answers she read as the ones the revision is drawn from, and the list
-empties.
+now, and the steps whose `decidedBy` names it: "these steps were drawn from
+an older answer: redraw them, or send the Blueprint again unchanged if they
+still hold". That includes an answer she recorded herself after she drew.
+Either write records the answers she read as the ones the revision is
+drawn from, and the list empties. Every turn's message also names each
+dashed step whose card is answered, whether or not the revision knew the
+answer (she may have settled it after she wrote): "draw them as decided".
+Since `unsure` names only a card that waits, the next write must draw it
+as decided, so that list empties only with a write that does.
 
 **Changing an answer never starts a turn.** A dashed step whose card is
 answered draws solid at once, from the card. Whether an answer is newer
@@ -299,7 +310,9 @@ it differs (event `plan.blueprint.read`) and makes no revision. The view gives e
 differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
 only reads it: a step any of whose `decidedBy` cards has it says "You
-changed this since; Margo redraws it when you next write."
+changed this since; Margo redraws it when you next write." On an archived
+plan, where no one writes again, the view still gives the true flag and the
+step says only "You changed this since", with no promise of a redraw.
 
 **Compare** across formats reads both sides as Markdown: a phase-1
 revision as it was written, a document through `blueprintMarkdown`.

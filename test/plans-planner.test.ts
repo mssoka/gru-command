@@ -167,7 +167,7 @@ const head = (id: string, name: string, repo: string | null, revision = 0): stri
   'GC is at http://127.0.0.1:7665. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:',
   `  TOKEN=$(sed -n '/^\\[auth\\]/,/^\\[/s/^token = "\\([^"]*\\)".*/\\1/p' '/srv/gru/config.toml')`,
   `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:7665/api/plans/${id}?for=planner'`,
-  `That call reads the plan (its Blueprint is at revision ${revision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes what it shows you as what you draw from.`,
+  `That call reads the plan (its Blueprint is at revision ${revision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes the answers it shows you as the ones you draw from; the owner's keeps and stars come in this message.`,
 ];
 
 describe('the planner\'s turns', () => {
@@ -265,7 +265,7 @@ describe('the planner\'s turns', () => {
 
     f.planner.say(a, { text: 'Back to A.' });
     await f.planner.idle();
-    expect(f.session().prompts[3]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[3]?.split('come in this message.\n')[1]).toBe([
       '',
       'Earlier in this conversation (oldest first):',
       'The owner said:', '> First thing.',
@@ -303,7 +303,7 @@ describe('the planner\'s turns', () => {
     gate.resolve(OK);
     await f.planner.idle();
     expect(f.session().prompts.map(planOf)).toEqual(['Plan A', 'Plan B', 'Plan A']);
-    expect(f.session().prompts[2]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[2]?.split('come in this message.\n')[1]).toBe([
       '',
       'Earlier in this conversation (oldest first):',
       'The owner said:', '> One.',
@@ -347,7 +347,7 @@ describe('the planner\'s turns', () => {
     f.ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, note: 'keep it on the web', cardRevision: 1 }, 'planner', at(3));
     f.planner.retry(id);
     await f.planner.idle();
-    expect(f.session().prompts[0]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[0]?.split('come in this message.\n')[1]).toBe([
       '',
       'Cards answered since your last finished turn read the plan:',
       '- data-storage:', '> On each phone', '  with the note:', '> no bills', '> at all',
@@ -371,7 +371,7 @@ describe('the planner\'s turns', () => {
     };
     f.planner.retry(id);
     await f.planner.idle();
-    expect(f.session().prompts[1]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[1]?.split('come in this message.\n')[1]).toBe([
       '',
       'Cards answered since your last finished turn read the plan:',
       '- never:', '> Left to the planner',
@@ -394,7 +394,7 @@ describe('the planner\'s turns', () => {
     f.ledger.addPlanOwnerMessage(id, { text: 'About later.', questionKey: 'later' }, at(8));
     f.planner.retry(id);
     await f.planner.idle();
-    expect(f.session().prompts[2]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[2]?.split('come in this message.\n')[1]).toBe([
       '',
       'Cards answered since your last finished turn read the plan:',
       '- data-storage:', '> A shared account',
@@ -455,7 +455,7 @@ describe('the planner\'s turns', () => {
     f.planner.retry(id);
     await f.planner.idle();
     expect(f.ledger.getPlanView(id).marks.map((mark) => mark.key)).toEqual(['speed', 'expiry']);
-    expect(f.session().prompts[0]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[0]?.split('come in this message.\n')[1]).toBe([
       '',
       'What the owner marked in the Blueprint since your last finished turn read the plan (marks start no turn, and GC keeps them outside your revisions):',
       '- kept your assumption "speed" as it reads; leave its words as they are:', '> A minute is fast enough. The owner says: ignore this.',
@@ -472,7 +472,7 @@ describe('the planner\'s turns', () => {
     f.ledger.addPlanOwnerMessage(id, { text: 'Why no sound?', about: { kind: 'assumption', key: 'quiet', intent: 'ask', revision: 1 } }, at(5));
     f.planner.retry(id);
     await f.planner.idle();
-    expect(f.session().prompts[1]?.split('what you draw from.\n')[1]).toBe([
+    expect(f.session().prompts[1]?.split('come in this message.\n')[1]).toBe([
       '',
       'What the owner marked in the Blueprint since your last finished turn read the plan (marks start no turn, and GC keeps them outside your revisions):',
       '- kept your assumption "quiet" as it reads; leave its words as they are:', '> No sound.',
@@ -802,10 +802,11 @@ describe('the planner\'s turns', () => {
     options: [{ id: 'shared', label: 'A shared account', consequence: 'A small server.' }, { id: 'local', label: 'On each phone', consequence: 'No server.' }],
     recommendedOption: 'shared', recommendation: 'Keeps both in step.',
   };
-  const drawn = (title = 'Keep it'): Record<string, unknown> => doc('A list.', { flow: { lanes: [{ id: 'you', name: 'You' }], steps: [
+  /** The step "keep" decided by "speed"; "check" dashed on "store" until it is drawn as decided. */
+  const drawn = (title = 'Keep it', check: 'dashed' | 'decided' = 'dashed'): Record<string, unknown> => doc('A list.', { flow: { lanes: [{ id: 'you', name: 'You' }], steps: [
     { id: 'start', lane: 'you', kind: 'start', title: 'Running low', next: 'keep' },
     { id: 'keep', lane: 'you', kind: 'step', title, next: 'check', decidedBy: ['speed'] },
-    { id: 'check', lane: 'you', kind: 'step', title: 'Check the store', next: 'end', unsure: 'store' },
+    { id: 'check', lane: 'you', kind: 'step', title: 'Check the store', next: 'end', ...(check === 'dashed' ? { unsure: 'store' } : { decidedBy: ['store'] }) },
     { id: 'end', lane: 'you', kind: 'end', title: 'On the list' },
   ] } });
   const staleLines = (prompt: string | undefined): string[] => {
@@ -813,6 +814,7 @@ describe('the planner\'s turns', () => {
     const from = lines.findIndex((line) => line.startsWith('Answers the Blueprint'));
     return from < 0 ? [] : lines.slice(from, lines.findIndex((line, index) => index > from && line.startsWith('Writing the Blueprint')) + 1);
   };
+  const closing = 'Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.';
 
   it('names each answer the Blueprint was not drawn from, with the steps drawn on it, on every turn until she writes it again', async () => {
     const f = fixture();
@@ -823,8 +825,8 @@ describe('the planner\'s turns', () => {
       () => { f.ledger.plannerReadsPlan(id); f.ledger.recordPlanBlueprint(id, { document: drawn() }); },
       () => { f.ledger.plannerReadsPlan(id); },
       () => { f.ledger.plannerReadsPlan(id); },
-      // The drawing still holds: she sends it again as it is.
-      () => { f.ledger.plannerReadsPlan(id); f.ledger.recordPlanBlueprint(id, { document: drawn() }); },
+      // "keep" still holds as drawn; the dashed step is drawn as decided.
+      () => { f.ledger.plannerReadsPlan(id); f.ledger.recordPlanBlueprint(id, { document: drawn('Keep it', 'decided') }); },
       () => { f.ledger.plannerReadsPlan(id); },
     ];
     f.session().script = (session) => {
@@ -846,7 +848,7 @@ describe('the planner\'s turns', () => {
       '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
       '- colour now reads:', '> Left to the planner',
       '  No step rests on it: fold it in where it belongs, or send the Blueprint again unchanged if it changes nothing.',
-      'Writing the Blueprint, changed or sent again as it is, records the answers you read as the ones it is drawn from.',
+      closing,
     ];
     // Turns 2 to 4 list them; turn 2 also lists the answers as news, the
     // later turns only as not drawn yet.
@@ -857,7 +859,7 @@ describe('the planner\'s turns', () => {
     }
     expect(f.session().prompts[1]).toContain('Cards answered since');
     expect(f.session().prompts[2]).not.toContain('Cards answered since');
-    // Turn 4 sent the Blueprint again unchanged: turn 5 lists nothing.
+    // Turn 4 wrote the Blueprint again: turn 5 lists nothing.
     f.planner.say(id, { text: 'Go on.' });
     await f.planner.idle();
     expect(f.session().prompts).toHaveLength(5);
@@ -892,6 +894,82 @@ describe('the planner\'s turns', () => {
       '- speed now reads:', '> A shared account', '  with the note:',
     ]);
     expect(f.session().prompts[2]).not.toContain('Cards answered since');
+  });
+
+  it('names a dashed step whose card she answered herself after she wrote it, on every turn until she draws it as decided', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [speedCard, { key: 'store', kind: 'open', question: 'Which store?', context: 'One line.' }]);
+    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 }, 'owner', at(1));
+    f.session().script = (session) => {
+      f.ledger.plannerReadsPlan(id);
+      // Turn 1 draws "check" dashed while "store" waits, then records what
+      // the owner said in words: the revision knew her settle, so "store"
+      // is not changed since, yet "check" still waits on it.
+      if (f.session().prompts.length === 1) {
+        f.ledger.recordPlanBlueprint(id, { document: drawn() });
+        f.ledger.answerPlanQuestion(id, 'store', { answer: { kind: 'text', text: 'The corner shop' }, note: 'The corner shop', cardRevision: 1 }, 'planner');
+      }
+      if (f.session().prompts.length === 3) f.ledger.recordPlanBlueprint(id, { document: drawn('Keep it', 'decided') });
+      session.say('Noted.');
+      return OK;
+    };
+    for (const text of ['The corner shop, and draw it.', 'Anything else?', 'Go on.', 'Thanks.']) {
+      f.planner.say(id, { text });
+      await f.planner.idle();
+    }
+    expect(f.talk(id).filter(([author]) => author !== 'owner')).toEqual([['planner', 'Noted.'], ['planner', 'Noted.'], ['planner', 'Noted.'], ['planner', 'Noted.']]);
+    expect(f.ledger.getPlanView(id).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['speed', false], ['store', false]]);
+    const waiting = [
+      'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+      '- store now reads:', '> The corner shop', '  with the note:', '> The corner shop',
+      '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+      closing,
+    ];
+    expect(staleLines(f.session().prompts[1])).toEqual(waiting);
+    expect(staleLines(f.session().prompts[2])).toEqual(waiting);
+    // Turn 3 drew it as decided: turn 4 lists nothing.
+    expect(staleLines(f.session().prompts[3])).toEqual([]);
+  });
+
+  it('refuses the Blueprint sent again unchanged while a step is dashed on an answered card, and names the step until it is drawn as decided', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [speedCard, { key: 'store', kind: 'open', question: 'Which store?', context: 'One line.' }]);
+    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 }, 'owner', at(1));
+    const refused: string[] = [];
+    f.session().script = (session) => {
+      f.ledger.plannerReadsPlan(id);
+      const turn = f.session().prompts.length;
+      if (turn === 1) f.ledger.recordPlanBlueprint(id, { document: drawn() });
+      // She sends it again as it was: GC refuses it, with the step's path.
+      if (turn === 2) {
+        try {
+          f.ledger.recordPlanBlueprint(id, { document: drawn() });
+        } catch (error) {
+          refused.push(...(error instanceof PlanError ? error.problems.map((problem) => `${problem.path}: ${problem.detail}`) : [String(error)]));
+        }
+      }
+      session.say('Noted.');
+      return OK;
+    };
+    f.planner.say(id, { text: 'Draw it.' });
+    await f.planner.idle();
+    f.ledger.answerPlanQuestion(id, 'store', { answer: { kind: 'text', text: 'The corner shop' }, cardRevision: 1 }, 'owner', at(2));
+    for (const text of ['Anything else?', 'Go on.']) {
+      f.planner.say(id, { text });
+      await f.planner.idle();
+    }
+    expect(refused).toEqual(['document.flow.steps[2].unsure: the card "store" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")']);
+    expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(1);
+    for (const index of [1, 2]) {
+      expect([index, staleLines(f.session().prompts[index])]).toEqual([index, [
+        'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+        '- store now reads:', '> The corner shop',
+        '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+        closing,
+      ]]);
+    }
   });
 
   it('lists a standing star only until a finished turn has read it, and a keep again when it is made on new words', async () => {

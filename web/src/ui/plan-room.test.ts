@@ -1345,8 +1345,13 @@ describe('the deck on the Plan room page', () => {
     await h.settle();
     expect(deck.update.mock.calls.at(-1)?.[1]).toBe(true);
     expect(h.$('#plan-flow').hidden).toBe(false);
+    const scrolled = vi.fn();
+    h.$('#plan-flow').scrollIntoView = scrolled;
     deck.mounts[0]!.options.onShowFlow();
     expect([deck.destroy.mock.calls.length, h.$('#plan-deck-layer').hidden]).toEqual([1, true]);
+    // A browser focuses a plain element only with a tabindex, and the focus
+    // does not scroll, so the diagram is brought into view first.
+    expect([h.$('#plan-flow').getAttribute('tabindex'), scrolled.mock.calls]).toEqual(['-1', [[{ block: 'start' }]]]);
     expect(document.activeElement).toBe(h.$('#plan-flow'));
     // Opened again, it knows the flow is drawn.
     h.$<HTMLButtonElement>('#plan-deck-open').click();

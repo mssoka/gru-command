@@ -171,7 +171,7 @@ describe('the mock planner (#693)', () => {
     expect((await call<View>('GET', `/api/plans/${planId}`)).marks).toEqual([]);
   });
 
-  it('draws from what she read: an answer given before her read is drawn in, one given after it reads as changed since, as GC decides', async () => {
+  it('draws from what she read: an answer given before her read is drawn in, one given after it is drawn as decided and reads as changed since, as GC decides', async () => {
     type View = { questions: readonly { key: string; changedSinceBlueprint: boolean }[]; blueprint: { revision: number; document: BlueprintDocument } };
     const read = async (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
     const step = async (id: string) => (await read()).blueprint.document.flow?.steps.find((entry) => entry.id === id);
@@ -196,14 +196,15 @@ describe('the mock planner (#693)', () => {
     await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
     expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', true]]);
 
-    // Answered after her read, before her write: she did not see it.
+    // Answered after her read, before her write: a dashed step names only a
+    // card that waits, so it is drawn as decided, from an answer she did not read.
     const afterRead = pausePlanTurn('write');
     await call('POST', `/api/plans/${planId}/messages`, { text: 'And the list?' });
     await afterRead.reached;
     await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
     afterRead.release();
     await idle(3);
-    expect(await step('save')).toMatchObject({ unsure: 'data-storage', decidedBy: [] });
+    expect(await step('save')).toMatchObject({ unsure: null, decidedBy: ['data-storage'] });
     expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
   });
 

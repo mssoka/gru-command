@@ -840,6 +840,27 @@ describe('plans: the Blueprint document', () => {
   ];
   const withFlow = (flowSteps: Record<string, unknown>[], more: Record<string, unknown> = {}) => doc('A list.', { flow: { lanes, steps: flowSteps }, ...more });
 
+  it('refuses a part that is not an object, a list left out, and a name that is not a key, with the path of each', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const step = (more: Record<string, unknown>) => steps().map((entry) => (entry['id'] === 'add' ? { ...entry, ...more } : entry));
+    const rows: [string, unknown, readonly BlueprintProblem[]][] = [
+      ['a document', 'a Blueprint', [{ path: 'document', detail: 'must be an object' }]],
+      ['its sections', { ...doc(), sections: 'x' }, [{ path: 'document.sections', detail: 'must be an object' }]],
+      ['the flow', doc('A list.', { flow: 7 }), [{ path: 'document.flow', detail: 'must be an object' }]],
+      ['a step', doc('A list.', { flow: { lanes, steps: [...steps(), 'oops'] } }), [{ path: 'document.flow.steps[3]', detail: 'must be an object' }]],
+      ['an idea', doc('A list.', { ideas: [3] }), [{ path: 'document.ideas[0]', detail: 'must be an object' }]],
+      ['the lanes', doc('A list.', { flow: { steps: steps() } }), [{ path: 'document.flow.lanes', detail: 'must be a list of at least 1' }]],
+      ['the steps', doc('A list.', { flow: { lanes } }), [{ path: 'document.flow.steps', detail: 'must be a list of at least 2' }]],
+      ['a decidedBy entry', withFlow(step({ decidedBy: [7] })), [{ path: 'document.flow.steps[1].decidedBy[0]', detail: 'must be a key or an id' }]],
+      ['a requirement entry', withFlow(step({ requirements: [''] })), [{ path: 'document.flow.steps[1].requirements[0]', detail: 'must be a key or an id' }]],
+    ];
+    for (const [what, document, expected] of rows) {
+      expect([what, problems(() => ledger.recordPlanBlueprint(id, { document }))]).toEqual([what, expected]);
+    }
+    expect(ledger.getPlanView(id).plan.blueprintRevision).toBe(0);
+  });
+
   it('takes the demo\'s three plans, fills in what was left out, and gives them back as stored', () => {
     const { ledger, start } = fixture();
     expect(PLAN_EXAMPLES.map((example) => example.name)).toEqual(['Pantry Pal', 'Saturday bread', 'Physio reminders']);
@@ -1019,7 +1040,7 @@ describe('plans: the Blueprint document', () => {
     expect(ledger.getPlanView(id).plan.blueprintRevision).toBe(1);
   });
 
-  it('draws a dashed step only for a card the plan has, names what decided a step, and is agreed only with no card waiting', () => {
+  it('draws a dashed step only for a card of the plan that waits, names what decided a step, and is agreed only with no card waiting and no step dashed', () => {
     const { ledger, start } = fixture();
     const id = start();
     ledger.askPlanQuestions(id, [openCard('buzz'), openCard('gone'), openCard('sync')]);
@@ -1051,8 +1072,14 @@ describe('plans: the Blueprint document', () => {
     ]);
     ledger.answerPlanQuestion(id, 'buzz', { answer: { kind: 'text', text: 'A quiet buzz.' }, cardRevision: 1 });
     ledger.answerPlanQuestion(id, 'sync', { answer: { kind: 'your-call' }, cardRevision: 1 });
-    const agreed = ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, { shape: 'agreed' }) });
-    expect(agreed.format === 2 && agreed.document.shape).toBe('agreed');
+    // A dashed step names only a card that waits: answered, the step is drawn
+    // as decided, so an agreed Blueprint never has one. Sent again as it
+    // was, the dashed step is refused too.
+    const answered = { path: 'document.flow.steps[1].unsure', detail: 'the card "buzz" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")' };
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, { shape: 'agreed' }) }))).toEqual([answered]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz', decidedBy: ['quiet'], requirements: ['R1'] }) }))).toEqual([answered]);
+    const agreed = ledger.recordPlanBlueprint(id, { document: flowWith({ decidedBy: ['buzz'] }, { shape: 'agreed' }) });
+    expect(agreed.format === 2 && [agreed.document.shape, agreed.document.flow?.steps.filter((step) => step.unsure !== null)]).toEqual(['agreed', []]);
   });
 
   it('reads a phase-1 Markdown revision as format 1, writes the next one as a document, and refuses a format it does not know', () => {
@@ -1183,9 +1210,10 @@ describe('plans: the Blueprint document', () => {
     const { ledger, start } = fixture();
     const pantry = PLAN_EXAMPLES[0]!;
     const id = planFor(ledger, start, pantry.cards, pantry.name);
+    // Drawn while its two cards wait; the owner answers them after.
+    const written = ledger.recordPlanBlueprint(id, { document: pantry.sent });
     ledger.answerPlanQuestion(id, 'data-storage', { answer: { kind: 'text', text: 'A shared account.' }, note: 'only if it stays cheap', cardRevision: 1 });
     ledger.answerPlanQuestion(id, 'sign-in', { answer: { kind: 'your-call' }, cardRevision: 1 });
-    const written = ledger.recordPlanBlueprint(id, { document: pantry.sent });
     const view = ledger.getPlanView(id);
     ledger.starPlanIdea(id, 'recipes', { starred: true });
     ledger.keepPlanAssumption(id, 'household', { revision: 1 });
@@ -1573,20 +1601,86 @@ describe('plans: what the Blueprint was drawn from', () => {
     expect([changed(f, id), f.ledger.getPlanView(id).plan.blueprintRevision]).toEqual([false, 2]);
   });
 
-  it('a plan phase 1 served counts the cards answered by the owner\'s newest delivered message as dealt with, so her first turn lists only the later ones', () => {
+  it('her read takes the answers only: a mark the owner makes or takes off after her turn began is news on her next turn', () => {
     const f = fixture();
     const id = f.start('Pantry Pal', at(0));
-    f.ledger.askPlanQuestions(id, [optionsCard('speed'), optionsCard('store')], at(0));
-    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'on-phone' }, cardRevision: 1 }, 'owner', at(1));
-    const served = f.ledger.addPlanOwnerMessage(id, { text: 'Go on.' }, at(2));
-    // Phase 1's turn: the message delivered and a reply, and no read of the plan recorded.
-    f.ledger.recordPlannerReply(id, { text: 'Noted.', throughMessageId: served.id }, at(3));
+    f.ledger.recordPlanBlueprint(id, { document: doc('A list.', { assumptions: [{ key: 'quiet', says: 'Quietly.' }], ideas: [{ key: 'reminders', text: 'Remind before food goes off.' }] }) }, at(0));
+    f.ledger.starPlanIdea(id, 'reminders', { starred: true }, at(1));
+    f.ledger.addPlanOwnerMessage(id, { text: 'Keep the reminders.' }, at(1));
+    f.ledger.beginPlannerTurn(id);
+    f.ledger.recordPlannerReply(id, { text: 'Noted.', throughMessageId: owedThrough(f, id) }, at(2));
+    // Her next turn's message is on its way when the owner takes the star off
+    // and keeps the assumption; she then reads the plan, which shows neither
+    // mark as a change.
+    f.ledger.addPlanOwnerMessage(id, { text: 'Next.' }, at(3));
+    f.ledger.beginPlannerTurn(id);
+    f.ledger.starPlanIdea(id, 'reminders', { starred: false }, at(4));
+    f.ledger.keepPlanAssumption(id, 'quiet', { revision: 1 }, at(4));
+    f.ledger.plannerReadsPlan(id);
+    expect(readRow(f, id)).toMatchObject({ planner_read: expect.stringContaining('"starred":{"reminders":"Remind before food goes off."}') });
+    f.ledger.recordPlannerReply(id, { text: 'Noted.', throughMessageId: owedThrough(f, id) }, at(5));
+    f.ledger.addPlanOwnerMessage(id, { text: 'And now?' }, at(6));
+    const next = f.ledger.beginPlannerTurn(id);
+    expect(changedSinceRead(next.view, next.dealt).marks).toEqual([
+      { kind: 'kept', key: 'quiet', text: 'Quietly.' },
+      { kind: 'unstarred', key: 'reminders', text: 'Remind before food goes off.' },
+    ]);
+  });
+
+  it('a dashed step names only a card that waits: answered before her read or after it, the step is refused dashed and drawn as decided', () => {
+    const answered = { path: 'document.flow.steps[1].unsure', detail: 'the card "speed" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")' };
+    const dashed = drawn({ decidedBy: [], unsure: 'speed' });
+    // Answered after her turn began, before her read: she read it.
+    const before = fixture();
+    const read = speedPlan(before);
+    before.ledger.beginPlannerTurn(read);
+    choose(before, read, 'on-phone', 1);
+    before.ledger.plannerReadsPlan(read);
+    expect(problems(() => before.ledger.recordPlanBlueprint(read, { document: dashed }, at(2)))).toEqual([answered]);
+    expect(problems(() => before.ledger.recordPlanBlueprint(read, { document: { ...dashed, shape: 'agreed' } }, at(2)))).toEqual([answered]);
+    before.ledger.recordPlanBlueprint(read, { document: drawn() }, at(2));
+    expect(changed(before, read)).toBe(false);
+    // Answered after her read, before her write: drawn as decided, from an
+    // answer she did not read, so the step reads as changed since.
+    const after = fixture();
+    const unread = speedPlan(after);
+    after.ledger.beginPlannerTurn(unread);
+    after.ledger.plannerReadsPlan(unread);
+    choose(after, unread, 'on-phone', 1);
+    expect(problems(() => after.ledger.recordPlanBlueprint(unread, { document: dashed }, at(2)))).toEqual([answered]);
+    after.ledger.recordPlanBlueprint(unread, { document: drawn() }, at(2));
+    expect(changed(after, unread)).toBe(true);
+  });
+
+  it('a read stored without saying whether its turn runs is refused by name', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    f.db.handle.prepare('UPDATE plans SET planner_read = ? WHERE id = ?').run(JSON.stringify({ turn: 1, answers: {}, kept: {}, starred: {} }), id);
+    expect(() => f.ledger.beginPlannerTurn(id)).toThrow(`plans.planner_read of "${id}" does not say whether its turn runs`);
+  });
+
+  it('a plan phase 1 served counts the cards answered by the owner\'s newest delivered message, in its millisecond too, as dealt with, so her first turn lists only the later ones', () => {
+    const f = fixture();
+    const id = f.start('Pantry Pal', at(0));
+    f.ledger.askPlanQuestions(id, [optionsCard('speed'), optionsCard('store'), optionsCard('colour'), optionsCard('later')], at(0));
+    const option = (key: string, optionId: string, minute: number) =>
+      f.ledger.answerPlanQuestion(id, key, { answer: { kind: 'option', optionId }, cardRevision: 1 }, 'owner', at(minute));
+    // Phase 1's two turns: each message delivered and replied to, and no read of the plan recorded.
+    option('speed', 'on-phone', 1);
+    const first = f.ledger.addPlanOwnerMessage(id, { text: 'Go on.' }, at(2));
+    f.ledger.recordPlannerReply(id, { text: 'Noted.', throughMessageId: first.id }, at(3));
+    option('store', 'shared-account', 4);
+    // Answered in the same millisecond as the newest delivered message: phase 1 listed only later ones.
+    option('colour', 'on-phone', 5);
+    const second = f.ledger.addPlanOwnerMessage(id, { text: 'And the store?' }, at(5));
+    f.ledger.recordPlannerReply(id, { text: 'Noted.', throughMessageId: second.id }, at(6));
     f.db.handle.prepare('UPDATE plans SET planner_read = NULL, planner_dealt = NULL WHERE id = ?').run(id);
-    f.ledger.answerPlanQuestion(id, 'store', { answer: { kind: 'option', optionId: 'shared-account' }, cardRevision: 1 }, 'owner', at(4));
-    f.ledger.addPlanOwnerMessage(id, { text: 'And the store?' }, at(5));
+    option('later', 'shared-account', 7);
+    f.ledger.addPlanOwnerMessage(id, { text: 'And later?' }, at(8));
     const turn = f.ledger.beginPlannerTurn(id);
-    expect(turn.dealt).toEqual({ turn: 0, answers: { speed: { answer: { kind: 'option', optionId: 'on-phone' }, note: null } }, kept: {}, starred: {} });
-    expect(changedSinceRead(turn.view, turn.dealt).answered.map((question) => question.key)).toEqual(['store']);
+    const chosen = (optionId: string) => ({ answer: { kind: 'option', optionId }, note: null });
+    expect(turn.dealt).toEqual({ turn: 0, answers: { speed: chosen('on-phone'), store: chosen('shared-account'), colour: chosen('on-phone') }, kept: {}, starred: {} });
+    expect(changedSinceRead(turn.view, turn.dealt).answered.map((question) => question.key)).toEqual(['later']);
     // A plan no turn served has dealt with nothing yet.
     const fresh = speedPlan(f);
     choose(f, fresh, 'on-phone', 6);

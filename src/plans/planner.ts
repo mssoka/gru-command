@@ -150,30 +150,40 @@ export interface PlannerPromptInput {
   /** What the owner marked or unmarked in the Blueprint since that same
    * read. Marks start no turn. */
   readonly marks?: readonly PlanMarkNews[];
-  /** The answers the current revision was not drawn from: listed on every
-   * turn until she writes the Blueprint again. */
+  /** The answers the current revision was not drawn from, and the answered
+   * cards its dashed steps still wait on: listed on every turn until she
+   * writes the Blueprint again. */
   readonly stale?: readonly PlanStaleAnswer[];
 }
 
-/** A card whose answer the current revision was not drawn from, and the
- * steps drawn on it. */
+/** An answered card the current revision is not drawn from: its answer
+ * changed since, or a dashed step still waits on it. */
 export interface PlanStaleAnswer {
   readonly question: PlanViewQuestion;
-  /** The steps whose `decidedBy` names the card. */
+  /** The steps whose `decidedBy` names the card (none when the revision
+   * knew its answer: the card waited when it was drawn, so only a dashed
+   * step can name it). */
   readonly steps: readonly string[];
   /** The dashed steps whose `unsure` names it. */
   readonly waiting: readonly string[];
 }
 
-/** Every card of the view whose answer the current revision was not drawn
- * from (`changedSinceBlueprint`), with the steps that rest or wait on it. */
+/**
+ * Every answered card of the view the current revision is not drawn from:
+ * one whose answer changed since (`changedSinceBlueprint`), with the steps
+ * that rest on it, and one a dashed step still waits on, whether or not the
+ * revision knew its answer. A dashed step names a card that waits, so one
+ * whose card is answered is out of date however the answer came: the owner
+ * answered after she wrote, or she recorded it herself after.
+ */
 export function staleAnswers(view: PlanView): readonly PlanStaleAnswer[] {
   const steps = view.blueprint?.format === 2 ? view.blueprint.document.flow?.steps ?? [] : [];
-  return view.questions.filter((question) => question.changedSinceBlueprint).map((question) => ({
-    question,
-    steps: steps.filter((step) => step.decidedBy.includes(question.key)).map((step) => step.id),
-    waiting: steps.filter((step) => step.unsure === question.key).map((step) => step.id),
-  }));
+  return view.questions.flatMap((question) => {
+    if (question.status !== 'answered') return [];
+    const waiting = steps.filter((step) => step.unsure === question.key).map((step) => step.id);
+    if (!question.changedSinceBlueprint && waiting.length === 0) return [];
+    return [{ question, steps: steps.filter((step) => step.decidedBy.includes(question.key)).map((step) => step.id), waiting }];
+  });
 }
 
 function stepNames(ids: readonly string[]): string {
@@ -232,7 +242,7 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
     `  TOKEN=$(sed -n '/^\\[auth\\]/,/^\\[/s/^token = "\\([^"]*\\)".*/\\1/p' ${config})`,
     `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" '${url}?for=planner'`,
-    `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes what it shows you as what you draw from.`,
+    `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes the answers it shows you as the ones you draw from; the owner's keeps and stars come in this message.`,
   ];
   if (input.recap.length > 0) {
     lines.push('', 'Earlier in this conversation (oldest first):');
@@ -263,7 +273,7 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       if (waiting.length > 0) lines.push(`  The dashed steps ${stepNames(waiting)} wait on it, and it is answered now: draw them as decided.`);
       if (steps.length === 0 && waiting.length === 0) lines.push('  No step rests on it: fold it in where it belongs, or send the Blueprint again unchanged if it changes nothing.');
     }
-    lines.push('Writing the Blueprint, changed or sent again as it is, records the answers you read as the ones it is drawn from.');
+    lines.push('Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.');
   }
   const marks = input.marks ?? [];
   if (marks.length > 0) {

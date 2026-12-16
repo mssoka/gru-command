@@ -330,16 +330,18 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     const reworded = new Map(heard
       .filter((message) => message.about?.kind === 'assumption' && message.about.intent === 'change')
       .map((message) => [message.about!.key, message.body.split('\n')[0]!.slice(0, 300)]));
-    // A dashed step whose card she has read an answer to is drawn as
-    // decided by it.
-    const read = entry.turnRead ?? {};
+    // A dashed step names only a card that waits, as GC holds her to: one
+    // whose card is answered by now is drawn as decided by it. An answer
+    // given after her read is not one she drew from, so its step still
+    // reads "You changed this since".
+    const answered = answersOf(entry);
     writeBlueprint(entry, {
       ...current,
       sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: current.flow === null ? null : {
         ...current.flow,
-        steps: current.flow.steps.map((step) => (step.unsure !== null && step.unsure in read
+        steps: current.flow.steps.map((step) => (step.unsure !== null && step.unsure in answered
           ? { ...step, unsure: null, decidedBy: [...step.decidedBy, step.unsure] }
           : step)),
       },

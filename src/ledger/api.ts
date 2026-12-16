@@ -14651,15 +14651,17 @@ export class LedgerApi {
 
   /**
    * The planner reads the plan during her turn (`GET /api/plans/:id?for=planner`):
-   * the view she is given replaces the turn's read, since it is what she
-   * draws from, and the answers she records after it are added to it.
+   * the answers she is shown replace the turn's, since they are what she
+   * draws from, and the answers she records after it are added to them.
+   * The owner's marks stay as the turn began: her turn's message is where
+   * she is told of them, so a mark made after it is news on her next turn.
    * Outside a running turn it only reads.
    */
   plannerReadsPlan(id: string): PlanView {
     return this.transaction(() => {
       const view = this.getPlanView(id);
       const { read } = selectPlannerReads(this.db, id);
-      if (read?.running === true) updatePlannerRead(this.db, id, { ...read, ...this.plannerReadOf(view) });
+      if (read?.running === true) updatePlannerRead(this.db, id, { ...read, answers: knownAnswers(view.questions) });
       return view;
     });
   }

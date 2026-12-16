@@ -706,6 +706,9 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
       const status = cards.get(step.unsure);
       if (status === undefined) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
       else if (status === 'withdrawn') p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
+      else if (status === 'answered') {
+        p.add(`${path}.unsure`, `the card "${step.unsure}" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")`);
+      }
       if (step.kind !== 'step') p.add(`${path}.unsure`, `${named} is ${step.kind === 'end' ? 'an' : 'a'} ${step.kind}; only a plain step waits on a card`);
       else if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
     }

@@ -1502,8 +1502,9 @@ Migration 47 (`plan-blueprint-documents`) is additive
 - `plans.planner_read`: JSON, what the plan's newest planner turn read of
   it (`{turn, answers, kept, starred, running}`: every answered card's
   answer and note by key, the kept assumptions' and starred ideas' words),
-  taken when the turn began and again at each of her own reads
-  (`?for=planner`), with the answers she recorded herself after it added.
+  taken when the turn began; each of her own reads (`?for=planner`)
+  replaces its answers (the keeps and stars stay as the turn began), and the
+  answers she records herself after it are added.
   `running` is true until GC sees the turn end, well or not.
   `plans.planner_dealt` is the same, without `running`, for the newest turn
   that ended well, copied when its reply is recorded; the next turn's
