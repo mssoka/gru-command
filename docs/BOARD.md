@@ -103,9 +103,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   board column at every width (the shortcut strip and band heads pin under
   it) — carries the logo badge and the title, the PLAN and BUILD tabs
   (#693; a full-width row of their own below 720px), the RADAR and
-  ROUND pills (below 1024px ROUND steps aside, and below 880px RADAR too
-  unless the board socket is lost), the **health pill** (its own row below
-  1720px; deploy, Silas, verify, disk and cure,
+  ROUND pills (only where row 1 has room for them whole: ROUND steps aside
+  first, then RADAR, except that a lost board socket always shows RADAR),
+  the **health pill** (on row 1 where it reads in full there, on one line
+  or two, else on a row of its own; deploy, Silas, verify, disk and cure,
   the ones that need a look first, then the Jev decisions and Gru wake
   chips), the owner-chime speaker, the notification bell, theme and
   settings — no lens toggle: chat is always docked on desktop and the FAB

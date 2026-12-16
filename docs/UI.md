@@ -259,9 +259,10 @@ owns the numbers; CSS mirrors them):
   a dimmed board (scrim).
 - **< 900px — single column:** board-first (SPEC ruling 11) with the
   rail stacked below; the FAB opens the bottom-sheet chat. The command bar
-  wraps: the health pill sits on its own row. Below 1024px ROUND steps
-  aside, and below 880px RADAR does too unless the board socket is lost
-  (stale, reconnecting or offline, until it reopens) — then it returns
+  wraps: the health pill sits on its own row (on two lines where one would
+  cut its checks off). RADAR and ROUND show only where row 1 has room for
+  them whole, and below 880px RADAR steps aside unless the board socket is
+  lost (stale, reconnecting or offline, until it reopens) — then it returns
   under the tabs, on a row of its own, in its warning or alert colour.
   Below 720px the PLAN and BUILD tabs take a full-width row of their own,
   half each; the compact buttons always share the brand's row, so the bar
@@ -280,14 +281,29 @@ board socket only; the chat socket's state is the chat pane's ONLINE
 badge. No Chat/Board lens toggle (v6.1): chat is always docked on desktop
 and the FAB owns mobile chat. The bar wraps by fit rather than at a fixed
 width (so page zoom and a narrow pane wrap it too, never overflow it), and
-its measured height feeds the sticky offsets whenever it changes. Where
-row 1 runs out, the rest gives way in this order and the tabs last: below
-1720px the health pill takes its own row (on row 1 it needs about 680px
-to stay on one line); below 1024px, where the brand, the tabs, both pills
-and the buttons cannot share a row, ROUND steps aside (the REVIEWS card
-names the top round); below 880px RADAR does too, as on a phone; below
-720px the tabs take a row of their own. From 1720px the bar is one row,
-63px (the tabs' 44px, 6px taller than the 38px pieces it had before).
+its measured height feeds the sticky offsets whenever it changes. On a
+desktop it is one row wherever the health pill reads in full on it (#693,
+owner 2026-12-16: a row of board on a laptop is worth more than the two
+pills). RADAR and ROUND take only the room left once the brand, the tabs,
+the health pill and the buttons have theirs, each only while it fits
+whole, so ROUND steps aside first (the REVIEWS card names the top round),
+then RADAR. The health pill sits on row 1 on one line where that line
+fits; where it would not, on two (the summary, its controls and the chips,
+then the checks in full under them, 48px tall, so the row is 67px); and
+only where even two lines would not fit does it take a row of its own,
+under the brand, the tabs, the pills and the buttons. On row 1 the pill
+comes right after RADAR and ROUND, as wide as what it shows, and the free
+room sits before the buttons, so a check growing (`deploy 9 behind` to
+`deploy 10 behind`) moves nothing before it. Media queries cannot see the
+pill's content, so `web/src/ui/health-row.ts` measures the pieces and
+decides where the pill goes and which of RADAR and ROUND show, on every
+resize, every change to the pill or the board socket, and once the fonts
+load. With the mock's board (two checks need a look) the bar is one row
+down to 1325px, the pill on two lines (on one from 1740px); with a
+healthy pill (one short line, 63px) down to 1255px. A lost board socket always shows
+RADAR, at every width, even at the cost of a row: on row 1 from 880px,
+the health pill giving way to it if it must, and below 880px on a row of
+its own under the tabs. Below 720px the tabs take a row of their own.
 RADAR and ROUND hold one width whatever they read, so a reconnect or a
 round going live never reflows the bar.
 
@@ -572,7 +588,7 @@ Two section-truth rules keep the bands honest (2026-09-29):
 
 Planning never happens in the Gru chat. The top bar of both pages names
 the two rooms with two big tabs of their own, **🗺️ PLAN** and
-**🔨 BUILD**, right after the brand (which is only the logo and the
+**🛠️ BUILD**, right after the brand (which is only the logo and the
 title, centred on the logo), in a `nav` named Rooms. They are the main
 choice on the page: 44px tall, 16px heavy text with an icon each, an ink
 outline on a card fill. The current one (`aria-current="page"`) is filled
@@ -585,8 +601,8 @@ light and dark, hovered too. The tabs sit in the same place at the same
 size on both pages at every width, so nothing moves when the owner
 switches rooms: only the brand comes before them, they hold to the top of
 row 1, and they never shrink — the rest of the bar gives way first (on
-BUILD the health pill, then the pills; on PLAN the plan picker, which
-takes its own row below 1024px). Below 720px they take a full-width row
+BUILD ROUND, then RADAR, then the health pill takes its own row; on PLAN
+the plan picker, which takes its own row below 1024px). Below 720px they take a full-width row
 of their own under the brand and the buttons, half each. Both pages
 measure the bar into `--chrome-h` (`web/src/ui/chrome-height.ts`), so
 what sticks or scrolls under it follows its height.
@@ -743,9 +759,15 @@ and on a phone the deck takes the whole screen.
   each below 720px), their look and states in light and dark (44px, 16px
   heavy, the yellow pressed-in current tab, hover and press, the ink
   ring, 4.5:1, none of it moving under reduced motion), and the PLAN
-  bar's rows with a short and an 80-character plan name;
-  `ui/room-tabs.test.ts` pins both pages' markup and
-  `ui/chrome-height.test.ts` the bar's measure.
+  bar's rows with a short and an 80-character plan name. The `cockpit`
+  project walks BUILD's bar from 1920 to 641px with three checks that need
+  a look, a busier wake chip, a healthy pill and a lost board socket (one
+  row wherever the pill reads in full there, ROUND aside before RADAR, a
+  lost RADAR at every width, no check cut off), and reads the mock's board
+  at 1440px as one row with the pill on two lines;
+  `ui/room-tabs.test.ts` pins both pages' markup,
+  `ui/chrome-height.test.ts` the bar's measure and
+  `ui/health-row.test.ts` where BUILD's health pill sits.
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,

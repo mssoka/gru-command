@@ -26,7 +26,7 @@ and is not built yet.
 ## The Plan room page
 
 The owner plans on a page of its own, not in the Gru chat. The top bar of
-both rooms carries two big tabs, **🗺️ PLAN** and **🔨 BUILD**, right after
+both rooms carries two big tabs, **🗺️ PLAN** and **🛠️ BUILD**, right after
 the brand and in the same place on both, the current one filled yellow and
 pressed in: BUILD is the cockpit at `/`;
 PLAN is the Plan room at `/plan`, and one plan's page is `/plan/<planId>`,

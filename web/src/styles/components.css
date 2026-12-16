@@ -272,12 +272,26 @@ body {
   .room-tabs__tab:not([aria-current='page']):active { transform: none; }
 }
 
-/* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot. */
+/* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot.
+   They take what row 1 leaves once the brand, the tabs, the health pill
+   and the buttons have their room (#693), each only while it fits whole:
+   ROUND steps aside first, then RADAR. The bar's fit decision says which
+   show (ui/health-row.ts, data-ticker); while the board socket is lost
+   RADAR always shows and ROUND never does. */
 .command-bar__ticker {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.command-bar[data-ticker='radar'] #command-round,
+.command-bar__ticker[data-board-lost='true'] #command-round {
+  display: none;
+}
+
+.command-bar[data-ticker='none'] .command-bar__ticker:not([data-board-lost='true']) {
+  display: none;
 }
 
 .command-pill {
@@ -330,15 +344,16 @@ body {
 .command-pill--round-live { background: var(--perkins); color: var(--on-state); }
 .command-pill--round-pending { background: var(--soft); color: var(--ink); }
 
-/* The health pill: the system checks in one line, problems first. The
-   parts ellipsize inside the pill; the title keeps every check whole. */
-/* Line breaking sees only the pill's floor (260px), so the bar stays one
-   row while the pill fits and wraps it — never overflows — when it does
-   not (a narrow pane or page zoom, which media queries cannot see); the
-   pill then grows up to its content and its checks ellipsize. */
+/* The health pill: the system checks, problems first. Where it sits is
+   decided by fit (ui/health-row.ts, #693): on row 1 when it reads there
+   in full — on one line, or on two with the checks under the summary —
+   else on a row of its own. On row 1 it is as wide as what it shows and
+   comes right after RADAR and ROUND, so a check growing ("deploy 9 → 10
+   behind") moves nothing before it; the free room is before the buttons.
+   A bar narrower than the decision expected (page zoom between two
+   measures) shrinks it to its floor, then wraps it, never overflows. */
 .command-health {
-  margin-left: auto;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: min(100%, 260px);
   max-width: max-content;
   display: flex;
@@ -368,10 +383,16 @@ body {
   flex: none;
 }
 
-/* Before the first snapshot the pill is hidden: the buttons still sit at
-   the bar's right edge. */
-.command-health[hidden] + .board-sound {
+/* The buttons sit at the bar's right edge whatever is beside them: before
+   the first snapshot, and while a lost RADAR sizes the ticker to itself. */
+.command-bar > .board-sound {
   margin-left: auto;
+}
+
+.command-bar[data-health-row='own'] > .command-health {
+  order: 3;
+  flex: 1 1 100%;
+  max-width: none;
 }
 
 .command-health__dot {
@@ -412,9 +433,10 @@ body {
   font-size: 10px;
 }
 
-/* The checks fill the room left on the pill's first line and ellipsize;
-   their small floor keeps line breaking from pushing them to a line of
-   their own. A pill too narrow for its chips wraps them under it. */
+/* The checks fill the room left on the pill's line and ellipsize only
+   where nothing else can give (a pill on a row of its own narrower than
+   them); their small floor keeps line breaking from pushing them to a
+   line of their own. A pill too narrow for its chips wraps them under it. */
 .command-health__parts {
   flex: 1 1 0;
   min-width: 48px;
@@ -424,6 +446,46 @@ body {
   font-size: 12px;
   font-weight: 700;
   color: var(--muted);
+}
+
+/* Two lines, where one would cut the checks off (decided by fit, #693):
+   the summary, its controls and the chips on the first line, the checks
+   in full on a line of their own under them. The lines tighten so the
+   pill is 48px tall, 4px over the tabs; on row 1 the pill is as wide as
+   its longer line. A phone keeps its own wrapping pill (below). */
+@media (min-width: 641px) {
+  .command-bar[data-health-lines='2'] .command-health {
+    row-gap: 2px;
+    padding-block: 2px;
+  }
+
+  .command-bar[data-health-row='shared'][data-health-lines='2'] .command-health {
+    flex-basis: var(--health-two-lines, auto);
+  }
+
+  /* On a row of its own narrower than the checks' line, they wrap. */
+  .command-bar[data-health-lines='2'] .command-health__parts {
+    order: 1;
+    flex: 1 1 100%;
+    line-height: 14px;
+    white-space: normal;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health__flag {
+    padding-block: 0;
+    line-height: 10px;
+    vertical-align: middle;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health__update {
+    padding-block: 0;
+    line-height: 1.1;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health .board-decisions,
+  .command-bar[data-health-lines='2'] .command-health .board-wakes {
+    padding-block: 0;
+  }
 }
 
 /* One calm line (owner pick 2026-11-20): readings that need no look fold
@@ -549,20 +611,10 @@ body {
   color: var(--ink);
 }
 
-/* Where row 1 runs out, the rest of the bar gives way in this order and
-   the PLAN and BUILD tabs last (#693): the health pill takes a row of its
-   own, then ROUND steps aside, then RADAR, and only then do the tabs take
-   a row of their own. Each width is where the row before it stops fitting
-   (the mock's board, paired, bell shown): the brand 169px, the tabs 260,
-   RADAR 140, ROUND 147, the buttons 224, the gaps and the padding. */
-
-/* Below 1720px the health pill cannot sit on row 1 on one line (it needs
-   about 680px there), so it takes its own full-width row under the brand,
-   the tabs, the pills and the buttons. From 1720px the bar is one row. */
-@media (max-width: 1719px) {
-  .command-bar > .board-sound { margin-left: auto; }
-  .command-health { order: 3; margin-left: 0; flex: 1 1 100%; max-width: none; }
-}
+/* Where row 1 runs out, the rest of the bar gives way before the PLAN
+   and BUILD tabs do (#693): ROUND steps aside, then RADAR, then the
+   health pill takes a row of its own (ui/health-row.ts), and only then do
+   the tabs take theirs. */
 
 /* Tighter gaps keep the brand, the tabs, the pills and the buttons on one
    row down to tablet width. */
@@ -570,28 +622,24 @@ body {
   .command-bar { column-gap: 8px; }
 }
 
-/* Below 1024px ROUND steps aside — the REVIEWS card names the top round
-   in its aside — and the brand, the tabs, RADAR and the buttons share
-   row 1. */
-@media (max-width: 1023px) {
-  .command-bar__ticker #command-round { display: none; }
-}
-
-/* Below 880px RADAR steps aside too, unless the board socket is lost:
-   then it returns on a row of its own under the tabs, in its warning or
-   alert colour (nothing else on a small screen says so). A full row
+/* Below 880px a lost RADAR cannot share row 1 with the brand, the tabs and
+   the buttons: it returns on a row of its own under them, in its warning
+   or alert colour (nothing else on a small screen says so). A full row
    whatever the width: on a wide phone RADAR would otherwise fit after the
-   gear and drag the buttons off the edge. */
+   gear and drag the buttons off the edge. While the board is live it
+   steps aside here. */
 @media (max-width: 879px) {
-  .command-bar__ticker { order: 2; flex: 1 1 100%; }
+  .command-bar__ticker,
+  .command-bar__ticker[data-board-lost='true'] { order: 2; flex: 1 1 100%; }
   .command-bar__ticker:not([data-board-lost='true']) { display: none; }
 }
 
 /* Below 720px the brand, the tabs and the buttons cannot share a row: the
    tabs take a full-width row of their own under the brand and the buttons,
-   half each. */
+   half each, and the health pill always has its own row. */
 @media (max-width: 719px) {
   .room-tabs { order: 1; flex: 1 1 100%; }
+  .command-health { order: 3; flex: 1 1 100%; max-width: none; }
 }
 
 /* Phone (the approved mock's rule): the bar stays one sticky row of brand

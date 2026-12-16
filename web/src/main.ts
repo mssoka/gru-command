@@ -26,6 +26,7 @@ import { ToastStack } from './ui/toast.js';
 import { TranscriptView } from './ui/transcript.js';
 import { mustGet } from './ui/dom.js';
 import { watchChromeHeight } from './ui/chrome-height.js';
+import { watchHealthRow } from './ui/health-row.js';
 import { initPairing, showPairingError } from './ui/pairing.js';
 import { initSettings, THEME_EVENT } from './ui/settings.js';
 import { DecisionStatusCard } from './ui/decisions-status.js';
@@ -138,6 +139,8 @@ renderChatOnline('idle');
 // Feed the sticky offsets their real height (CSS carries a 100px fallback
 // for the pre-measure first paint).
 const measureChrome = watchChromeHeight(mustGet('command-bar'), document.documentElement);
+// The health pill joins row 1 where it reads there in full (#693).
+watchHealthRow(mustGet('command-bar'), mustGet('command-health'), window);
 
 const splitterController = new SplitterController({
   root: mustGet('console'),

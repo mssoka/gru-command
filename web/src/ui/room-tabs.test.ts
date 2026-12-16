@@ -45,11 +45,11 @@ describe('the PLAN and BUILD tabs in the top bar (#693)', () => {
     }));
     expect(read('index.html')).toEqual([
       { href: '/plan', room: 'plan', icon: '🗺️', name: 'PLAN', current: null },
-      { href: '/', room: 'build', icon: '🔨', name: 'BUILD', current: 'page' },
+      { href: '/', room: 'build', icon: '🛠️', name: 'BUILD', current: 'page' },
     ]);
     expect(read('plan.html')).toEqual([
       { href: '/plan', room: 'plan', icon: '🗺️', name: 'PLAN', current: 'page' },
-      { href: '/', room: 'build', icon: '🔨', name: 'BUILD', current: null },
+      { href: '/', room: 'build', icon: '🛠️', name: 'BUILD', current: null },
     ]);
     const withoutCurrent = (page: 'index.html' | 'plan.html'): string => {
       const copy = tabs(page).cloneNode(true) as HTMLElement;

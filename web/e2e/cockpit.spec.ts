@@ -1,7 +1,7 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
 import { isValidSnapshot, type BoardSnapshot } from '../src/lib/board-protocol.js';
 import { settleTransitions } from './settle-transitions.js';
-import { barFootprint } from './bar-footprint.js';
+import { barFootprint, pillCutOff, resizeBar } from './bar-footprint.js';
 
 /**
  * Cockpit — synthetic geometry + truth suite (owner-approved rework
@@ -1498,7 +1498,10 @@ test('RADAR follows the board socket only: the chat socket dropping leaves its d
 });
 
 test('the RADAR and ROUND pills keep one width through every word, every round state and round 9→10', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // At 1280px the health pill has a row of its own, so RADAR and ROUND
+  // both show on row 1 (#693: where the pill shares row 1 they step aside
+  // for it).
+  await page.setViewportSize({ width: 1280, height: 900 });
   await harness(page, makeSnapshot(familyA(1)));
   const widths = await page.evaluate(() => {
     const radar = document.getElementById('command-radar')!;
@@ -1545,7 +1548,60 @@ async function expectRows(page: Page, label: string, rows: ReadonlyArray<readonl
   return bar.height;
 }
 
-test('where the bar runs out of row the rest gives way, the PLAN and BUILD tabs last: the health pill takes a row below 1720px, ROUND steps aside below 1024px, RADAR below 880px, the tabs take a row below 720px, buttons at the edge before the first snapshot (#693)', async ({ page }) => {
+/**
+ * BUILD's bar at one width, held to what holds wherever the fonts put the
+ * fit points (#693; CI draws with other fonts than a Mac): the brand, the
+ * tabs (from 720px) and the buttons keep row 1; ROUND never shows without
+ * RADAR, since it steps aside first; the health pill is on row 1, which is
+ * then the only row and at most 68px tall, or on a row of its own right
+ * under it; nothing of the pill is cut off; nothing spills sideways; the
+ * tabs keep the top of the bar. Returns whether the pill shares row 1.
+ */
+async function expectBuildBar(page: Page, width: number): Promise<boolean> {
+  const label = `${width}px`;
+  const bar = await barFootprint(page);
+  expect(bar.tagline, `${label}: no tagline`).toBe(false);
+  const [first = [], ...rest] = bar.rows;
+  expect(first.slice(0, 2), `${label}: row 1 starts with the brand`).toEqual(width >= 720 ? ['brand', 'tabs'] : ['brand', 'buttons']);
+  expect(first.at(-1), `${label}: the buttons end row 1`).toBe('buttons');
+  const all = bar.rows.flat();
+  if (all.includes('round')) expect(all, `${label}: ROUND steps aside before RADAR`).toContain('radar');
+  const shared = first.includes('health');
+  if (shared) {
+    expect(bar.rows.length, `${label}: the pill on row 1 makes it the only row`).toBe(1);
+    expect(bar.height, `${label}: one row`).toBeLessThanOrEqual(68);
+  } else if (width >= 720) {
+    expect(rest.at(-1), `${label}: the pill's own row is the last`).toEqual(['health']);
+  }
+  expect(await pillCutOff(page), `${label}: the pill reads in full`).toEqual([]);
+  const place = await page.evaluate(() => ({
+    tabsTop: document.querySelector('#command-bar > .room-tabs')!.getBoundingClientRect().top,
+    overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  }));
+  expect(place.overflow, `${label}: nothing spills sideways`).toBe(false);
+  if (width >= 720) expect(place.tabsTop, `${label}: the tabs keep the top of the bar`).toBe(8);
+  return shared;
+}
+
+/** Walks BUILD's bar from wide to narrow: once the pill leaves row 1 it
+ * does not come back at a narrower width. Returns the widths it shared. */
+async function walkBuildBar(page: Page, widths: readonly number[]): Promise<readonly number[]> {
+  const sharedAt: number[] = [];
+  let left = false;
+  for (const width of [...widths].sort((a, b) => b - a)) {
+    await resizeBar(page, width, 900);
+    await settleTransitions(page);
+    const shared = await expectBuildBar(page, width);
+    if (left) expect(shared, `${width}px: the pill stays off row 1 below where it left`).toBe(false);
+    if (shared) sharedAt.push(width);
+    else left = true;
+  }
+  return sharedAt;
+}
+
+const DESKTOP_WIDTHS = [1920, 1800, 1720, 1600, 1512, 1440, 1400, 1375, 1366, 1340, 1280, 1200, 1100, 1024, 1023, 1000, 880, 879, 800, 720, 719, 641];
+
+test('BUILD\'s bar is one row on a desktop wherever the health pill reads in full on it: ROUND steps aside first, then RADAR, the pill takes two lines before it takes a row of its own, never cuts a check off, and the tabs take a row below 720px; buttons at the edge before the first snapshot (#693)', async ({ page }) => {
   // Before pairing the health pill is hidden: the buttons still sit at the
   // bar's right edge.
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1558,47 +1614,40 @@ test('where the bar runs out of row the rest gives way, the PLAN and BUILD tabs 
     return bar.getBoundingClientRect().right - pad - document.getElementById('settings-toggle')!.getBoundingClientRect().right;
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
-  // One row: the tabs' 44px with the bar's padding and edge, at most 6px
-  // taller than the 38px row the bar had before them.
   expect(await expectRows(page, '1440px before the first snapshot', [['brand', 'tabs', 'radar', 'round', 'buttons']])).toBeLessThanOrEqual(64);
+  // Three checks need a look, each with its flag, and the Jev and wake
+  // chips: the pill's one line is wider than any laptop's row 1.
   const send = await harness(page, makeSnapshot(familyA(9)));
-  const ladder: ReadonlyArray<readonly [number, ReadonlyArray<readonly string[]>]> = [
-    [1920, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]],
-    [1720, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]],
-    [1719, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
-    [1512, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
-    [1280, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
+  const sharedAt = await walkBuildBar(page, DESKTOP_WIDTHS);
+  // On a wide screen the pill shares row 1 (on one line or two, as the
+  // fonts allow, and RADAR and ROUND take what it leaves); on a small
+  // laptop and below it takes a row of its own, and the tabs take theirs
+  // below 720px.
+  expect(sharedAt, 'the pill shares row 1 at 1920px, not at 1280px').toContain(1920);
+  expect(sharedAt.filter((width) => width <= 1280)).toEqual([]);
+  for (const [width, rows] of [
     [1024, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
-    [1023, [['brand', 'tabs', 'radar', 'buttons'], ['health']]],
-    [880, [['brand', 'tabs', 'radar', 'buttons'], ['health']]],
     [879, [['brand', 'tabs', 'buttons'], ['health']]],
-    [720, [['brand', 'tabs', 'buttons'], ['health']]],
     [719, [['brand', 'buttons'], ['tabs'], ['health']]],
-    [641, [['brand', 'buttons'], ['tabs'], ['health']]],
-  ];
-  for (const [width, rows] of ladder) {
-    await page.setViewportSize({ width, height: 900 });
+  ] as const) {
+    await resizeBar(page, width, 900);
     await settleTransitions(page);
-    const height = await expectRows(page, `${width}px`, rows);
-    if (rows.length === 1) expect(height, `${width}px: one row`).toBeLessThanOrEqual(64);
+    if (width === 1024) {
+      // RADAR fits beside the brand, the tabs and the buttons here wherever
+      // the fonts put it; ROUND only where they are narrow.
+      const rowOne = (await barFootprint(page)).rows[0] ?? [];
+      expect(rowOne.filter((piece) => piece !== 'round'), '1024px').toEqual(['brand', 'tabs', 'radar', 'buttons']);
+    } else {
+      await expectRows(page, `${width}px`, rows);
+    }
   }
-  // A busier wake chip (1284 wakes, the last 3h ago, 37 deferred) leaves
-  // the health pill less room than any fixed width allows for: on row 1 it
-  // wraps its chips, the tabs keep the top of the bar, and nothing spills.
+  // A busier wake chip (1284 wakes, the last 3h ago, 37 deferred) widens
+  // the pill: the same holds, the pill reads in full wherever it sits.
   await send(makeSnapshot({ ...familyA(9), wakes: 1284, gruWakeAgeMs: 3 * 3_600_000, deferredCount: 37 }));
   await expect(page.locator('.board-wakes__deferred')).toHaveText('37');
-  for (const width of [1720, 1760, 1920]) {
-    await page.setViewportSize({ width, height: 900 });
-    await settleTransitions(page);
-    await expectRows(page, `${width}px, busy wake chip`, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]);
-    const place = await page.evaluate(() => ({
-      tabsTop: document.querySelector('#command-bar > .room-tabs')!.getBoundingClientRect().top,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-    }));
-    expect(place, `${width}px, busy wake chip`).toEqual({ tabsTop: 8, overflow: false });
-  }
-  // A small tablet in every round state: ROUND and RADAR step aside, the
-  // brand, the tabs and the buttons keep row 1, and the health pill its own.
+  await walkBuildBar(page, [1920, 1760, 1720, 1600, 1440, 1366, 1280, 1024, 880, 720]);
+  // A small tablet in every round state: the brand, the tabs and the
+  // buttons keep row 1 and the health pill has its own.
   const roundsAs = (status: 'pending' | null): BoardSnapshot => {
     const value = makeSnapshot(familyA(9));
     return {
@@ -1613,16 +1662,79 @@ test('where the bar runs out of row the rest gives way, the PLAN and BUILD tabs 
     await send(snapshot);
     await expect(page.locator('#command-round-label')).toHaveText(state === 'none' ? 'NO ROUND' : state === 'live' ? /LIVE$/u : /PENDING$/u);
     for (const width of [720, 744, 768, 800, 879]) {
-      await page.setViewportSize({ width, height: 900 });
+      await resizeBar(page, width, 900);
       await settleTransitions(page);
       await expectRows(page, `${width}px, round ${state}`, [['brand', 'tabs', 'buttons'], ['health']]);
     }
     for (const width of [880, 1000, 1023]) {
-      await page.setViewportSize({ width, height: 900 });
+      await resizeBar(page, width, 900);
       await settleTransitions(page);
-      await expectRows(page, `${width}px, round ${state}`, [['brand', 'tabs', 'radar', 'buttons'], ['health']]);
+      expect(await expectBuildBar(page, width), `${width}px, round ${state}`).toBe(false);
     }
   }
+});
+
+test('BUILD\'s bar at 1440px with the mock\'s board (two checks need a look) is one row and reads every check in full, on two lines (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  await expect(page.locator('#command-health-summary')).toHaveText('2 need a look');
+  await expect(page.locator('#command-radar-label')).toHaveText('RADAR LIVE');
+  await settleTransitions(page);
+  // RADAR and ROUND step aside for the pill: there is no room left for them.
+  await expectRows(page, '1440px', [['brand', 'tabs', 'health', 'buttons']]);
+  await expect(page.locator('#command-bar')).toHaveAttribute('data-health-lines', '2');
+  expect(await pillCutOff(page)).toEqual([]);
+  // Two lines in a pill no taller than the row: the bar is 4px taller than
+  // the tabs alone make it.
+  expect((await barFootprint(page)).height).toBeLessThanOrEqual(68);
+  await expect(page.locator('#command-health-parts')).toHaveText(/^deploy 3 behind/u);
+});
+
+test('a healthy pill keeps BUILD\'s bar one row wherever its short line fits beside the brand, the tabs and the buttons (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await harness(page, makeSnapshot(familyA(0)));
+  await expect(page.locator('#command-health-summary')).toHaveText('All healthy');
+  const sharedAt = await walkBuildBar(page, DESKTOP_WIDTHS);
+  // One line: the calm readings fold behind "details".
+  await expect(page.locator('#command-bar')).toHaveAttribute('data-health-lines', '1');
+  expect(sharedAt, 'one row from a 1366px laptop up').toEqual(expect.arrayContaining([1920, 1720, 1512, 1440, 1366]));
+  expect(sharedAt.filter((width) => width < 1100)).toEqual([]);
+  await resizeBar(page, 1440, 900);
+  await settleTransitions(page);
+  const rowOne = (await barFootprint(page)).rows[0] ?? [];
+  // The room the short pill leaves goes to RADAR (and to ROUND where it
+  // fits too).
+  expect(rowOne.filter((piece) => piece !== 'round')).toEqual(['brand', 'tabs', 'radar', 'health', 'buttons']);
+});
+
+test('a lost board shows RADAR at every width, even at the cost of a row: the health pill gives way to it (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await harness(page, makeSnapshot(familyA(9)));
+  await dropBoardSocket(page);
+  await expect(page.locator('#command-radar')).toHaveClass(/command-pill--(warn|alert)/u);
+  await expect(page.locator('#command-health-summary')).toHaveText(/^last-known · /u);
+  for (const width of [...DESKTOP_WIDTHS, 640, 561, 430, 390, 360]) {
+    await resizeBar(page, width, 900);
+    await settleTransitions(page);
+    const bar = await barFootprint(page);
+    expect(bar.rows.flat(), `${width}px: RADAR shows`).toContain('radar');
+    expect(bar.rows.flat(), `${width}px: ROUND steps aside`).not.toContain('round');
+    if (width >= 880) {
+      expect(bar.rows[0]?.slice(0, 3), `${width}px: RADAR on row 1 after the tabs`).toEqual(['brand', 'tabs', 'radar']);
+    } else {
+      // Below 880px RADAR takes a row of its own, under the tabs.
+      expect(bar.rows.slice(-2), `${width}px: RADAR's own row over the pill's`).toEqual([['radar'], ['health']]);
+    }
+    if (width >= 641) await expectBuildBar(page, width);
+  }
+  // At 1920px the pill still fits beside a lost RADAR; at 1280px it gives
+  // way to it.
+  await resizeBar(page, 1920, 900);
+  await settleTransitions(page);
+  await expectRows(page, '1920px lost', [['brand', 'tabs', 'radar', 'health', 'buttons']]);
+  await resizeBar(page, 1280, 900);
+  await settleTransitions(page);
+  await expectRows(page, '1280px lost', [['brand', 'tabs', 'radar', 'buttons'], ['health']]);
 });
 
 test('the brand is the logo and the title, centred on the logo, and the PLAN and BUILD tabs stand outside it, right after it (#693)', async ({ page }) => {

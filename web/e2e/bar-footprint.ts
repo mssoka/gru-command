@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 /** A piece of the top bar: the four icon buttons count as one, `buttons`. */
 export type BarPiece = 'brand' | 'tabs' | 'radar' | 'round' | 'health' | 'picker' | 'buttons';
@@ -65,4 +65,54 @@ export async function barFootprint(page: Page): Promise<BarFootprint> {
       tagline: document.querySelector('.command-bar__tagline') !== null || (document.body.textContent ?? '').includes('ONE WINDOW'),
     };
   }) as Promise<BarFootprint>;
+}
+
+/**
+ * Resizes the window and waits for BUILD's bar to have placed its health
+ * pill for the new width (#693): the pill's row is decided by fit on the
+ * window's resize event, which can land after setViewportSize returns. The
+ * listener here runs after the bar's own (it is added later), so once it
+ * has seen the width, the bar has too. A page without the pill (PLAN) only
+ * waits for the event.
+ */
+export async function resizeBar(page: Page, width: number, height: number): Promise<void> {
+  const before = await page.evaluate(() => {
+    const seen = window as unknown as { barResizedTo?: number };
+    if (seen.barResizedTo === undefined) {
+      seen.barResizedTo = window.innerWidth;
+      window.addEventListener('resize', () => { seen.barResizedTo = window.innerWidth; });
+    }
+    return window.innerWidth;
+  });
+  await page.setViewportSize({ width, height });
+  if (before === width) return;
+  await expect.poll(
+    () => page.evaluate(() => (window as unknown as { barResizedTo?: number }).barResizedTo),
+    { message: `the bar saw the window at ${String(width)}px` },
+  ).toBe(width);
+}
+
+/**
+ * What of BUILD's health pill is cut off (#693), as drawn: a piece outside
+ * the pill, a check outside the checks' box, or checks wider than their box
+ * (ellipsized). Empty when the pill reads in full or is not drawn.
+ */
+export async function pillCutOff(page: Page): Promise<readonly string[]> {
+  return page.evaluate(() => {
+    const pill = document.getElementById('command-health');
+    if (pill === null || pill.getBoundingClientRect().width === 0) return [];
+    const inside = (piece: Element, box: DOMRect): boolean => {
+      const own = piece.getBoundingClientRect();
+      return own.width === 0 || (own.left >= box.left - 0.5 && own.right <= box.right + 0.5 && own.bottom <= box.bottom + 0.5);
+    };
+    const pillBox = pill.getBoundingClientRect();
+    const cut = [...pill.children].filter((piece) => !inside(piece, pillBox)).map((piece) => piece.className.split(' ')[0] ?? '');
+    const parts = document.getElementById('command-health-parts');
+    if (parts !== null && parts.getBoundingClientRect().width > 0) {
+      const partsBox = parts.getBoundingClientRect();
+      cut.push(...[...parts.children].filter((check) => !inside(check, partsBox)).map((check) => `check ${(check as HTMLElement).dataset.check ?? '?'}`));
+      if (parts.scrollWidth > parts.clientWidth + 1) cut.push(`checks ${String(parts.scrollWidth)}px in ${String(parts.clientWidth)}px`);
+    }
+    return cut;
+  });
 }
