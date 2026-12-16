@@ -498,7 +498,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(status.heists.map((item) => item.key)).toEqual(['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']);
-    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: its change waits until this is merged' });
     expect(heist(status, 'quick-add')).toMatchObject({ state: 'waiting', revision: 1, changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(heist(status, 'barcode-scanning').changed).toBeNull();
     // Dropped from version 2, its work goes on as approved, out of the
@@ -512,7 +512,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       'A minion is building Barcode scanning.',
       'Quick add waits on Shared list and Barcode scanning.',
       'Live updates waits on Shared list.',
-      'Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.',
+      'Shared list: being built as version 1 read it; version 2 changes it: its change waits until this is merged.',
       'Quick add: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Live updates: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Offline ticks is no longer in the plan: your next approval cancels it, and it waits on Live updates.',
@@ -560,13 +560,13 @@ describe('when the plan, the pull request or the repository moves on', () => {
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(heist(status, 'shared-list')).toMatchObject({
-      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change',
+      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: its change waits until this is merged',
     });
     expect(heist(status, 'live-updates')).toMatchObject({ state: 'merged', changed: 'Merged as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(status.summary).toMatchObject({ total: 5, merged: 1, ready: 1 });
     expect(status.lines[0]).toBe('1 of 5 heists merged; 1 ready for you to merge.');
     expect(status.lines).toContain(`Shared list is ready for you to merge: ${pr.url}.`);
-    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.');
+    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it: its change waits until this is merged.');
     const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(snapshot.ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
     expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toMatchObject({ merged: 1, ready: 1 });
@@ -734,7 +734,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
       .map((item) => (item['key'] === 'shared-list' || item['key'] === 'barcode-scanning' ? { ...item, verify: 'Both phones show the same items.' } : item));
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
-    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
+    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', changed: 'Being built as version 1 read it; version 2 changes it: its change waits until this is merged' });
     expect(heist(status, 'shared-list')).toMatchObject({ state: 'queued', changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
   });
 

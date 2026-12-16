@@ -1141,9 +1141,12 @@ job and pull request whatever a newer version says: its work goes on as
 approved. When the newest version reads it differently (its identity,
 `planEntryIdentity` of the entry's briefing, differs from
 `planVersionIdentities` of the version: the hand-off's own rule),
-`changed` says so beside it: "Being built as version 1 read it; version 2
-changes it: ticking it queues the change", "Merged as …" or "Approved as
-…" ("Being built" also for a held heist a minion had started).
+`changed` says so beside it: "Approved as version 1 read it; version 2
+changes it: ticking it queues the change", "Merged as …", or, for work a
+minion started, "Being built as version 1 read it; version 2 changes it:
+its change waits until this is merged" (the Plan page takes no tick for
+it before then; "Being built" also for a held heist a minion had
+started).
 
 **A change approved beside the work.** Ticking a changed heist hands its
 change over as a new entry, while the work as approved may still run. A
