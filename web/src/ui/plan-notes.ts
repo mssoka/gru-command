@@ -161,6 +161,16 @@ export type NoteWhere =
 /** How a form ends: its note added, or cancelled (Cancel or Escape). */
 export type NoteFormEnd = 'added' | 'cancelled';
 
+/** What a form held when the owner left it for another: drawn again as it
+ * was when it opens again. */
+export interface NoteFormKept {
+  readonly words: string;
+  /** The part chosen under Which one?, or null for none chosen. */
+  readonly choice: Pick<NoteChoice, 'part' | 'key'> | null;
+  /** What the form said about a new version of the Blueprint, or null. */
+  readonly notice: string | null;
+}
+
 const choiceValue = (choice: Pick<NoteChoice, 'part' | 'key'>): string => `${choice.part}:${choice.key}`;
 
 /**
@@ -187,7 +197,7 @@ export class NoteForm {
     private onRevision: number,
     private readonly add: (text: string, target: NoteTarget, revision: number) => Promise<void>,
     private readonly close: (end: NoteFormEnd) => void,
-    words = '',
+    kept: NoteFormKept | null = null,
   ) {
     formIds += 1;
     this.id = `plan-note-form-${formIds}`;
@@ -205,7 +215,7 @@ export class NoteForm {
     this.input.id = `${this.id}-text`;
     label.htmlFor = this.input.id;
     this.input.rows = 3;
-    this.input.value = words;
+    this.input.value = kept?.words ?? '';
     this.input.placeholder = 'What should change, or what do you want to ask?';
     this.error = el('p', 'plan-note-form__error');
     this.error.setAttribute('role', 'alert');
@@ -218,7 +228,16 @@ export class NoteForm {
     cancel.addEventListener('click', () => { this.close('cancelled'); });
     actions.append(this.addButton, cancel);
     this.root.append(this.head, this.moved, label, this.input, overLine(this.input), this.error, actions);
-    this.drawHead(true);
+    if (kept === null) this.drawHead(true);
+    else {
+      // Opened again: as it was, with nothing chosen when nothing was.
+      this.drawHead(false, kept.choice === null ? '' : choiceValue(kept.choice));
+      if (kept.notice !== null) {
+        this.moved.textContent = kept.notice;
+        this.moved.hidden = false;
+      }
+      holdButton(this.addButton, this.blocked());
+    }
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.submit();
@@ -257,6 +276,12 @@ export class NoteForm {
     return this.input.value;
   }
 
+  /** What it holds, to open it again as it is. */
+  get kept(): NoteFormKept {
+    const chosen = this.chosen;
+    return { words: this.input.value, choice: chosen === null ? null : { part: chosen.part, key: chosen.key }, notice: this.moved.hidden ? null : this.moved.textContent };
+  }
+
   /** The focus goes to Which one? when there is a choice to make, else to
    * the words. */
   focus(): void {
@@ -283,9 +308,10 @@ export class NoteForm {
   }
 
   /** `firstDraw`: a block with one part to choose has it chosen when the
-   * form opens, as the owner opened it on that block; never after a move. */
-  private drawHead(firstDraw: boolean): void {
-    const keep = this.picker?.value ?? null;
+   * form opens new, as the owner opened it on that block; never after a
+   * move, and never when it opens again (`was` is what it had chosen). */
+  private drawHead(firstDraw: boolean, was: string | null = null): void {
+    const keep = was ?? this.picker?.value ?? null;
     const hadFocus = this.picker !== null && document.activeElement === this.picker;
     const where = this.whereNow;
     const on = el('p', 'plan-note-form__on');

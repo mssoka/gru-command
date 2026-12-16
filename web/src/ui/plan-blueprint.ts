@@ -63,7 +63,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { formPlace, noteOnVersion, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
 import { isComposing } from './plan-deck.js';
 import { drawBuildPlan } from './plan-build.js';
-import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteTarget, type NoteWhere } from './plan-notes.js';
+import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 import { el } from './dom.js';
 
 /** What a part can do for the owner. Each write resolves once the write is
@@ -451,11 +451,18 @@ interface NoteDraft {
   readonly where: NoteWhere;
   readonly block: BlueprintBlockKey;
   readonly item: string | null;
-  readonly text: string;
+  /** The words, the choice and the notice, as the form had them. */
+  readonly kept: NoteFormKept;
   readonly revision: number;
 }
 
 const noteDrafts = new Map<string, Map<string, NoteDraft>>();
+
+/** Words ending a sentence: a full stop after them, unless they end in one
+ * already (inside a closing quote, too). */
+function sentence(words: string): string {
+  return /[.!?][”’"')]*$/u.test(words) ? words : `${words}.`;
+}
 
 /** Where a note is begun, as its draft is named. */
 function draftKey(where: NoteWhere, block: BlueprintBlockKey): string {
@@ -1286,7 +1293,7 @@ class SectionsPart implements BlueprintPartHandle {
     const drafts = this.planDrafts();
     drafts.delete(open.key);
     const { form, block, item } = open;
-    if (form.text.trim() !== '') drafts.set(open.key, { where: form.where, block, item, text: form.text, revision: form.revision });
+    if (form.text.trim() !== '') drafts.set(open.key, { where: form.where, block, item, kept: form.kept, revision: form.revision });
   }
 
   /** A block's own Add a note: a section takes a note on the whole of it;
@@ -1338,7 +1345,7 @@ class SectionsPart implements BlueprintPartHandle {
       draft?.revision ?? this.latest(),
       (text, target, revision) => this.addNote(text, target, revision),
       (end) => { this.closeNote(form, end); },
-      draft?.text ?? '',
+      draft?.kept ?? null,
     );
     this.noteForm = { form, block, item: draft?.item ?? item, key };
     this.follow(this.noteForm);
@@ -1373,7 +1380,7 @@ class SectionsPart implements BlueprintPartHandle {
           const choices = blockChoices(doc, open.block);
           open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
             ? `${moved} It no longer has ${was}, and nothing under ${title} can take your note. Copy your words if you want them, then Cancel.`
-            : `${moved} It no longer has ${was}. Your note can go on another one: choose which.`);
+            : `${moved} ${sentence(`It no longer has ${was}`)} Your note can go on another one: choose which.`);
           this.noteForm = { ...open, item: null };
           return;
         }
@@ -1387,7 +1394,7 @@ class SectionsPart implements BlueprintPartHandle {
     open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
       ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
       : gone
-        ? `${moved} It no longer has “${chosen.label}”. Your note can go on another one: choose which.`
+        ? `${moved} ${sentence(`It no longer has “${chosen.label}”`)} Your note can go on another one: choose which.`
         : `${moved} Your note now goes on that version.`);
   }
 
@@ -1447,7 +1454,11 @@ class SectionsPart implements BlueprintPartHandle {
     const target = this.mount.querySelector<HTMLElement>(how === 'assumption' ? `.plan-bp__abtn[data-key="${CSS.escape(key)}"]` : `.plan-bp__idea[data-key="${CSS.escape(key)}"]`);
     if (target === null) return;
     target.scrollIntoView?.({ block: 'center' });
-    target.focus({ preventScroll: true });
+    // On an archived plan an idea's star is disabled and takes no focus:
+    // its row takes it, as the assumption takes it.
+    const focusable = target instanceof HTMLButtonElement && target.disabled ? target.closest<HTMLElement>('li') ?? target : target;
+    if (focusable !== target) focusable.tabIndex = -1;
+    focusable.focus({ preventScroll: true });
     target.classList.add('plan-note__lit');
     setTimeout(() => target.classList.remove('plan-note__lit'), 1600);
   }
