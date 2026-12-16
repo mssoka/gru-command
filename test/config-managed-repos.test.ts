@@ -81,7 +81,7 @@ describe('adding a created repository to managed_repos', () => {
     addManagedRepo(at.path, 'pantry-pal', { env: at.env, home: HOME, now: NOW });
     expect(readFileSync(at.path, 'utf-8')).toBe(crlf.replace('  "alpha",\r\n', '  "alpha",\r\n  "pantry-pal",\r\n'));
     // A list in LF lines gets an LF line, whatever ends a line elsewhere.
-    const mixed = file(['managed_repos = [', '  "alpha",', ']']).replace('[auth]\n', '[auth]\r\n');
+    const mixed = file(['managed_repos = [', '  "alpha",', ']']).replace('configuration.\n', 'configuration.\r\n');
     const mixedAt = instance(mixed);
     addManagedRepo(mixedAt.path, 'pantry-pal', { env: mixedAt.env, home: HOME, now: NOW });
     expect(readFileSync(mixedAt.path, 'utf-8')).toBe(mixed.replace('  "alpha",\n', '  "alpha",\n  "pantry-pal",\n'));
