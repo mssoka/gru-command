@@ -143,9 +143,12 @@ function isRaw(value: unknown): value is Raw {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** One line a person reads: no line breaks or control characters. */
-function oneLine(text: string): boolean {
-  return !/[\u0000-\u001f\u007f]/u.test(text);
+/** Text with no control characters; line breaks only where `lines` allows them. */
+function plain(text: string, lines: boolean): boolean {
+  return [...text].every((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return (code >= 0x20 && code !== 0x7f) || (lines && code === 0x0a);
+  });
 }
 
 /**
@@ -177,7 +180,7 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
     if (typeof weight !== 'string' || !(FINDING_WEIGHTS as readonly string[]).includes(weight)) problems.push(`${at}: weight must be "sink" (could sink the plan) or "look" (worth a look)`);
     if (typeof says !== 'string' || says.trim() === '') problems.push(`${at}: says must be what you found, in plain words`);
     else if (says.trim().length > FINDING_SAYS_MAX_CHARS) problems.push(`${at}: says is ${says.trim().length} characters; keep it to ${FINDING_SAYS_MAX_CHARS}`);
-    else if (!/^[^\u0000-\u0009\u000b-\u001f\u007f]*$/u.test(says)) problems.push(`${at}: says must be plain text`);
+    else if (!plain(says, true)) problems.push(`${at}: says must be plain text`);
     if (typeof part !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(part)) {
       problems.push(`${at}: part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
       return;
@@ -195,7 +198,7 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
     let on: PlanFindingOn = { part: part as PlanNotePart, key, quote: null, occurrence: null };
     const quote = item['quote'];
     if (quote !== undefined && quote !== null) {
-      if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || !oneLine(quote) || quote.length > FINDING_QUOTE_MAX_CHARS) {
+      if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || !plain(quote, false) || quote.length > FINDING_QUOTE_MAX_CHARS) {
         problems.push(`${at}: quote must be words of one line of ${where}, exactly as given, with no space before or after them (${FINDING_QUOTE_MAX_CHARS} characters at most)`);
         return;
       }

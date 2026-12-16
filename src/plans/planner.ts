@@ -17,6 +17,7 @@ import type { LogLevel } from '../logger.js';
 import { notePartName, noteStillThere, type PlanNote } from './notes.js';
 import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
+import { CHALLENGE_READER_NAMES } from './challenge.js';
 import type { AgentHandle, RuntimeEvent } from '../runtime/types.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -189,7 +190,12 @@ function noteLines({ note, still }: OpenPlanNote, latest: number): string[] {
   const lines = note.on.quote === null
     ? [`- ${note.id}, on ${where} as a whole, as version ${note.on.revision} has it.`]
     : [`- ${note.id}, on ${where} as version ${note.on.revision} has it, where these words show the ${ordinal(note.on.occurrence ?? 1)} time:`, quoted(note.on.quote)];
-  lines.push('  The owner\'s note:', quoted(note.text));
+  if (note.finding === null) lines.push('  The owner\'s note:', quoted(note.text));
+  else {
+    // A reader's words, which the owner chose to send on: still data.
+    const reader = (CHALLENGE_READER_NAMES as Readonly<Record<string, string>>)[note.finding.reader] ?? 'A reader';
+    lines.push(`  A finding of the Challenge, which the owner sent on to you. ${reader} read the plan and said:`, quoted(note.text));
+  }
   if (still === 'part-gone') lines.push(`  Version ${latest}, the latest, no longer has ${where}.`);
   else if (still === 'words-gone') lines.push(`  Version ${latest}, the latest, no longer has these words there.`);
   else if (note.on.revision < latest) lines.push(`  Version ${latest}, the latest, still has ${note.on.quote === null ? 'it' : 'these words there'}.`);

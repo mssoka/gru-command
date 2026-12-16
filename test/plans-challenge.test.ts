@@ -17,6 +17,7 @@ import {
   type FindingDraft,
 } from '../src/plans/challenge.js';
 import { foldPlanNotes, PLAN_NOTES_TRAY_MAX, PlanNoteEventError } from '../src/plans/notes.js';
+import { buildPlannerPrompt, openNotes } from '../src/plans/planner.js';
 
 /**
  * Challenge (#693 phase 4, docs/PLAN-ROOM.md "Challenge"): readers as many
@@ -252,6 +253,29 @@ describe('challenge: the owner sorts each finding', () => {
     for (let n = 0; n < PLAN_NOTES_TRAY_MAX; n += 1) f.ledger.addPlanNote(f.id, { text: `Note ${n}.`, on: { part: 'section', key: 'done', revision: 2 } });
     expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F2', { how: 'note' })).code).toBe('notes_full');
     expect(f.helpers()[0]?.findings[1]?.sorted).toBeNull();
+  });
+});
+
+describe('challenge: what Margo is told', () => {
+  it('tells her a finding the owner sent on is a reader\'s words, not the owner\'s', () => {
+    const f = fixture();
+    f.write();
+    f.stakes('internal');
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'newcomer', { outcome: 'done', detail: null, findings: [finding(onWords('within a minute'), 'Who fixes it when sync breaks?')] }, at(2));
+    f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
+    const sent = f.ledger.sendPlanNotes(f.id, {});
+    const view = f.ledger.getPlanView(f.id);
+    const prompt = buildPlannerPrompt({
+      plan: view.plan, ops: { baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }, owed: [sent.message], recap: [], answered: [], questions: view.questions, notes: openNotes(view),
+    });
+    expect(prompt).toContain([
+      '- N1, on the section "What this is" as version 1 has it, where these words show the first time:',
+      '> within a minute',
+      '  A finding of the Challenge, which the owner sent on to you. Someone new read the plan and said:',
+      '> Who fixes it when sync breaks?',
+    ].join('\n'));
+    expect(prompt).not.toContain('The owner\'s note:');
   });
 });
 

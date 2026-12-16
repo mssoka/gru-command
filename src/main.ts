@@ -9,7 +9,7 @@ import { registerFatalExitHandlers, reportUnfinishedPredecessorShutdown, startSe
 import { Logger } from './logger.js';
 import { RuntimeRegistry, ledgerReviewOwnerCessation, serviceRegistryOptions } from './runtime/registry.js';
 import { thisProcessIdentity } from './runtime/review-host-exit.js';
-import { resolvePacingPolicy } from './runtime/pacing.js';
+import { compileRateLimitPatterns, resolvePacingPolicy } from './runtime/pacing.js';
 import { SessionStore } from './sessions/store.js';
 import { LedgerDb } from './ledger/db.js';
 import { LedgerMigrationCopyError, LedgerMigrationError } from './ledger/migration-copy.js';
@@ -77,6 +77,7 @@ import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createPlanHelpers } from './plans/helpers.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
@@ -2139,13 +2140,39 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // Challenge (#693 phase 4): readers on Perkins's read-only role, as
+  // Vector's are, through the same resident pool and pacing as every
+  // reviewer. Only the owner starts one; a restart closes any left open.
+  const closedReaders = ledger.closeUnfinishedPlanHelpers();
+  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
+  const planHelpers = createPlanHelpers({
+    ledger,
+    workspaceRoot: config.workspaceRoot,
+    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
+    spawnReader: async ({ policy, cwd, signal }) => {
+      const handle = await registry.spawn('perkins', { cwd, signal, isolatedReview: policy });
+      ledger.registerAgent({ id: handle.id, role: 'perkins', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    disposeReader: (handle) => registry.disposeHandle(handle),
+    acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const planServer = createPlanServer({
     config,
     ledger,
     planner,
+    helpers: planHelpers,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };
+  state.planRoom = {
+    dispose: () => {
+      planServer.dispose();
+      planner.dispose();
+      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));
+    },
+  };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.

@@ -137,11 +137,12 @@ describe('prune-stale-dist', () => {
     // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
     // #693), and automatic merging of low-risk pull requests
     // (dist/dispatch/auto-merge.js and its classifier
-    // dist/dispatch/low-risk.js, #702).
+    // dist/dispatch/low-risk.js, #702). Then Challenge's runs and findings
+    // (dist/plans/challenge.js) and its readers (dist/plans/helpers.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5341);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5343);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('03fb0f3aac58260792e52f485f0ba93f2fcd0a8d5c70e38a401ac261c8810555');
+      .toBe('0727694c72238b471ce48aa3e94c8e2310f28d72d6b12ff9af82a7da2b2594a4');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
