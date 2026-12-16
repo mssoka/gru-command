@@ -374,6 +374,9 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     // Held again by someone else, for another reason: the newest hold says who.
     h.pipeline.hold(h.jobOf('live-updates'), 'the owner wants to see the design first', { by: 'owner' });
     expect(heist(await h.read(planId), 'live-updates')).toMatchObject({ words: 'Held: the owner wants to see the design first', heldBy: 'owner' });
+    // Both heists it waits on failed: both are named, and "have".
+    h.pipeline.cancel(h.jobOf('barcode-scanning'), 'not needed now');
+    expect(heist(await h.read(planId), 'quick-add').words).toBe('Waiting on Shared list and Barcode scanning: Shared list and Barcode scanning have failed');
 
     const other = await fixture();
     const second = other.agreedPlan(independentDocument());
@@ -420,7 +423,11 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       return [status.requirements.find((item) => item.id === 'R3')!.state, status.steps.find((item) => item.id === 'add')!.state];
     };
     expect(await part()).toEqual(['working', 'working']);
-    h.pass(scanning, h.openPr(scanning));
+    // With Perkins ranks below building: the part is still being built.
+    const round = h.openPr(scanning);
+    expect(heist(await h.read(planId), 'barcode-scanning').state).toBe('with-perkins');
+    expect(await part()).toEqual(['working', 'working']);
+    h.pass(scanning, round);
     expect(await part()).toEqual(['ready-to-merge', 'ready-to-merge']);
     h.ledger.setJobStatus(quick, 'blocked');
     expect(await part()).toEqual(['held', 'held']);
