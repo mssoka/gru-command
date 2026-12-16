@@ -310,9 +310,9 @@ describe('board engine — v4 snapshot blocks', () => {
 
     const snapshot = engine.snapshot();
     expect(snapshot.plans).toEqual([
-      { id: agreed, name: 'Invoice export', blueprintRevision: 1, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8) },
-      { id: deciding, name: 'Pantry Pal', blueprintRevision: 1, shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6) },
-      { id: fresh1, name: 'Fresh idea', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1) },
+      { id: agreed, name: 'Invoice export', blueprintRevision: 1, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8), build: null },
+      { id: deciding, name: 'Pantry Pal', blueprintRevision: 1, shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6), build: null },
+      { id: fresh1, name: 'Fresh idea', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1), build: null },
     ]);
     // What the server sends is what the board takes.
     expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
