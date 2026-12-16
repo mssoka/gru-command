@@ -46,10 +46,9 @@ there, with or without a managed repository):
   the sections (`#plan-sections`). Each is drawn by a part, made once for
   the plan shown and kept from one read to the next (`update` on every
   read, `dispose` when the owner moves to another plan or leaves), so what
-  the owner typed in it and the focus survive a read. Until the sections
-  have their own part, a document revision shows as the Markdown
-  `blueprintMarkdown` writes, without the flow; a phase-1 revision shows as
-  it was written. A part acts through the page: keep, star, write about a
+  the owner typed in it and the focus survive a read. The sections are the
+  Blueprint page (below, "The Blueprint page"); a phase-1 revision shows
+  as it was written. A part acts through the page: keep, star, write about a
   step or assumption (each followed by a read of the plan, refused or
   not), the revision list and one revision, and the deck opened at a
   step's card.
@@ -376,8 +375,84 @@ changed this since; Margo redraws it when you next write." On an archived
 plan, where no one writes again, the view still gives the true flag and the
 step says only "You changed this since", with no promise of a redraw.
 
-**Compare** across formats reads both sides as Markdown: a phase-1
-revision as it was written, a document through `blueprintMarkdown`.
+**The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
+what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
+document in its fixed order: what it is, who it is for, what done looks
+like, in and out, what is there today, the requirements, how it is built,
+the decisions (the answered cards), "What Margo assumed" and "Ideas for
+later". The page says "version" where GC says revision, and Margo does too
+(`roles/margo.md`). Each requirement has its id beside it, quietly, and is
+drawn by the inline rules, as GC reads it (a line that starts with `#` or
+`>` is still a requirement); a dropped one is struck through in its place,
+never renumbered.
+
+- **What Margo assumed** is yellow where its `quote` is (found in the
+  words the page shows, by the rule GC checked it with). Its name for a
+  screen reader is those words; "Margo assumed: …" (", kept by you" when
+  kept) is its description, held outside the text so no quote is found in
+  it. Each is listed under What Margo assumed,
+  headed "N made by Margo · M kept by you" (a keep counts while the words
+  are the ones kept). Tapping one opens its panel where it was
+  tapped: what she assumed, the line its words are in with the words
+  marked, **Keep it**, and a box with **Change it** and **Ask Margo**.
+  Keep writes the mark and starts no turn; a kept one has the owner's
+  green under its yellow until she rewords it and the keep lapses. Change
+  it and Ask Margo send the box's words as a message with `about: {kind:
+  "assumption", key, intent, revision}`, which starts her turn; without
+  words nothing is sent. One write per assumption is out at a time, Keep
+  or a message: while one is out the others are off, on every panel drawn
+  for it, and the part holds "Sending…" until the message is in, so a
+  panel closed and opened again shows it, then the result. The focus
+  stays in the panel, and words typed while it sends stay in the box.
+  Escape closes the panel wherever the focus is on the page, but not when
+  it ends an input method's composition. When a new version takes the
+  words out, the panel moves to the assumption's row; when it takes the
+  assumption out, "Margo took this out: …" shows by the count line and
+  the focus goes there, if it was in the panel or on the words that
+  opened it. A write about it that was out then says how it went in that
+  line (shown again if the owner moved on), a message not sent with its
+  words to copy, and nothing it said is kept for a version that brings
+  the assumption back. A section's title is
+  quoted mid-sentence: Where it shows, in “Who it is for”.
+- **Ideas for later** are chips with a star, each named "Star: …": a
+  starred idea stays. Starring and taking a star off start no turn.
+- **Versions.** From the second version a picker lists every one, the
+  latest first (1 to N, as GC numbers them, none missing). An earlier one
+  is shown to read, with "You're reading version 1 of 3 … It can't be
+  changed." and **Back to the latest**, and the pane's heading says
+  "Blueprint · version 1 of 3". Nothing on an earlier version, on an
+  archived plan or in Compare can be kept, starred or written about. A
+  version that fails to open says so only while the owner still looks at
+  it.
+- **What changed?** (Compare) sets the version shown against the one
+  before it, or any earlier one the owner picks. A version Margo writes
+  while it is up does not swap what is read: a line says "Margo has
+  written version 4 since.", and Done goes to the latest. The version that
+  was the latest is kept as read. Between two documents each block is
+  compared from the document itself: the sections through
+  `blueprintShownText`, How it works as its Markdown, the decisions as
+  each question and its answer, what Margo assumed and the ideas for later
+  from their own lists, and the requirements by id (new, changed,
+  restored or dropped; changed only when the words the page shows
+  changed). A `##` line inside a section stays in that section. When a
+  side is a phase-1 version both are read as Markdown instead (the
+  document through `blueprintMarkdown`), split at their `##` headings and
+  paired by heading; an opening that is only the plan's `#` title is left
+  out when the other side has no opening (two openings compare). There
+  are no ids then, so the requirements are compared as text.
+  Each block is diffed with the Book of Lessons review's `wordDiff` (new
+  words green and underlined, removed ones red and struck); one too long
+  for that is diffed paragraph by paragraph, a run of changed paragraphs
+  line by line when both sides have as many, and what is still too long
+  is shown whole, marked "Too long to compare word by word". A block
+  or requirement mostly rewritten (`changeSize`) is shown before and
+  after, side by side, marked "Rewritten". The blocks that did not change
+  are named in one line.
+- The panel moves in when it opens (not when it is drawn again), transform
+  only, and nothing moves under reduced motion. On a phone or a touch
+  screen every control, the rows under What Margo assumed included, is at
+  least 44px tall. Rings on yellow are in ink,
+  which shows in both themes.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a
