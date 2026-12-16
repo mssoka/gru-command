@@ -101,10 +101,13 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
 - **Cockpit (rework, owner-approved 2026-10-17):** the estate is
   full-width. The sticky **command bar** — the only sticky chrome above the
   board column at every width (the shortcut strip and band heads pin under
-  it) — carries the logo badge, the title with the PLAN | BUILD switch
-  under it (#693), the RADAR and
-  ROUND pills (below 800px ROUND steps aside, and on a phone RADAR too
-  unless the board socket is lost), the **health pill** (deploy, Silas, verify, disk and cure,
+  it) — carries the logo badge and the title, the PLAN and BUILD tabs
+  (#693; a full-width row of their own below 720px), the RADAR and
+  ROUND pills (only where row 1 has room for them whole: ROUND steps aside
+  first, then RADAR, except that a lost board socket always shows RADAR),
+  the **health pill** (on row 1 where it reads in full there, on one line
+  or two, else on a row of its own, a shape it keeps while a count
+  changes; deploy, Silas, verify, disk and cure,
   the ones that need a look first, then the Jev decisions and Gru wake
   chips), the owner-chime speaker, the notification bell, theme and
   settings — no lens toggle: chat is always docked on desktop and the FAB
