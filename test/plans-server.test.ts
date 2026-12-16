@@ -10,6 +10,7 @@ import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js'
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PLAN_BLUEPRINT_MAX_CHARS } from '../src/ledger/plans.js';
+import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
 import { createPlanner } from '../src/plans/planner.js';
 import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
 import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
@@ -221,6 +222,11 @@ const dataCard = {
   recommendation: 'A shared account keeps both phones in step.',
 };
 const openCard = (key: string) => ({ key, kind: 'open', question: 'Anything this must never do?', context: 'One line is enough.' });
+/** The smallest Blueprint document: the four sections every one has. */
+const doc = (what: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({
+  sections: { what, who: 'Two people.', done: 'No doubles.', scope: 'The list.' },
+  ...more,
+});
 
 describe('plan routes', () => {
   it('carries a plan from its start to an answered question', async () => {
@@ -228,8 +234,9 @@ describe('plan routes', () => {
     const id = await newPlan();
     expect(id).toMatch(/^plan-[0-9a-f]{12}$/);
 
-    const blueprint = await call('POST', `/api/plans/${id}/blueprint`, { body: '# Pantry Pal\r\n\r\nTwo people, one list.' });
-    expect([blueprint.status, blueprint.body['blueprint']]).toEqual([200, expect.objectContaining({ revision: 1, body: '# Pantry Pal\n\nTwo people, one list.' })]);
+    const blueprint = await call('POST', `/api/plans/${id}/blueprint`, { document: doc('Two people,\r\none list.') });
+    expect([blueprint.status, blueprint.body['blueprint']]).toEqual([200, expect.objectContaining({ revision: 1, format: 2 })]);
+    expect((blueprint.body['blueprint'] as { document: { sections: { what: string } } }).document.sections.what).toBe('Two people,\none list.');
 
     const asked = await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('never')] });
     expect(asked.status).toBe(201);
@@ -258,6 +265,82 @@ describe('plan routes', () => {
     expect([archived.status, (archived.body['plan'] as { status: string }).status]).toEqual([200, 'archived']);
   });
 
+  it('serves the Blueprint\'s revisions, takes the owner\'s keeps, stars and messages about a part at any time, and answers a stale one with blueprint_changed', async () => {
+    const { call, newPlan, planner, session } = await fixture({ fenced: true });
+    const id = await newPlan();
+    const first = doc('A list.', { assumptions: [{ key: 'speed', says: 'A minute.' }], ideas: [{ key: 'expiry', text: 'Remind me.' }] });
+    session.script = async (stub) => {
+      const written = await call('POST', `/api/plans/${id}/blueprint`, { document: first });
+      const broken = await call('POST', `/api/plans/${id}/blueprint`, { document: { ...first, requirements: [{ id: 'R1', text: 'x' }, { id: 'R1', text: 'y' }], ideas: [{ key: 'Bad Key', text: 'x' }] } });
+      stub.say(`${written.status} ${broken.status} ${broken.body['error']} ${JSON.stringify(broken.body['problems'])}`);
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${id}/messages`, { text: 'Draft it.' });
+    await planner.idle();
+    const messages = (await call('GET', `/api/plans/${id}/messages`)).body['messages'] as { body: string }[];
+    expect(messages.at(-1)?.body).toBe(`200 400 plan_invalid ${JSON.stringify([
+      { path: 'document.requirements[1].id', detail: 'R1 is used twice; every requirement has its own id' },
+      { path: 'document.ideas[0].key', detail: 'must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters' },
+    ])}`);
+
+    // The owner's marks are never fenced to a turn, and start none.
+    const turns = session.prompts.length;
+    const kept = await call('POST', `/api/plans/${id}/assumptions/speed/keep`, { revision: 1 });
+    expect([kept.status, kept.body['mark']]).toEqual([200, expect.objectContaining({ kind: 'kept', key: 'speed', text: 'A minute.' })]);
+    const starred = await call('POST', `/api/plans/${id}/ideas/expiry/star`, { starred: true });
+    expect([starred.status, starred.body['mark']]).toEqual([200, expect.objectContaining({ kind: 'starred', key: 'expiry' })]);
+    expect(((await call('GET', `/api/plans/${id}`)).body['marks'] as { key: string }[]).map((mark) => mark.key)).toEqual(['speed', 'expiry']);
+    expect(await call('POST', `/api/plans/${id}/ideas/expiry/star`, { starred: false })).toEqual({ status: 200, body: { mark: null } });
+    await planner.idle();
+    expect(session.prompts).toHaveLength(turns);
+
+    session.script = async (stub) => {
+      await call('POST', `/api/plans/${id}/blueprint`, { document: doc('A list.', { assumptions: [{ key: 'speed', says: 'Ten seconds.' }] }) });
+      stub.say('Reworded.');
+      return { ok: true, error: null };
+    };
+    const about = { kind: 'assumption', key: 'speed', intent: 'ask', revision: 1 };
+    const asked = await call('POST', `/api/plans/${id}/messages`, { text: 'Why a minute?', about });
+    expect([asked.status, (asked.body['message'] as { about: unknown }).about]).toEqual([202, about]);
+    await planner.idle();
+    expect(session.prompts.at(-1)).toContain('The owner asks about your assumption "speed", as revision 1 of the Blueprint has it:\n> Why a minute?');
+    expect((await call('GET', `/api/plans/${id}/blueprint/revisions`)).body).toEqual({ revisions: [
+      { revision: 1, createdAt: expect.any(String), format: 2 },
+      { revision: 2, createdAt: expect.any(String), format: 2 },
+    ] });
+    const old = await call('GET', `/api/plans/${id}/blueprint/1`);
+    expect((old.body['blueprint'] as { document: { assumptions: { says: string }[] } }).document.assumptions[0]?.says).toBe('A minute.');
+    expect((await call('GET', `/api/plans/${id}`)).body['marks']).toEqual([]);
+    const stale = await call('POST', `/api/plans/${id}/assumptions/speed/keep`, { revision: 1 });
+    expect([stale.status, stale.body['error'], stale.body['detail']]).toEqual([409, 'blueprint_changed',
+      'the planner reworded the assumption "speed" after revision 1: read the Blueprint again and keep it as it reads now']);
+    const cases: [string, string, unknown, number, string][] = [
+      ['POST', `/api/plans/${id}/assumptions/missing/keep`, { revision: 2 }, 400, 'plan_invalid'],
+      ['POST', `/api/plans/${id}/assumptions/speed/keep`, {}, 400, 'plan_invalid'],
+      ['POST', `/api/plans/${id}/ideas/expiry/star`, { starred: true }, 409, 'blueprint_changed'],
+      ['POST', `/api/plans/${id}/ideas/expiry/star`, {}, 400, 'plan_invalid'],
+      ['POST', `/api/plans/${id}/messages`, { text: 'Hi.', about: { ...about, revision: 3 } }, 400, 'plan_invalid'],
+      ['POST', '/api/plans/nope/assumptions/speed/keep', { revision: 1 }, 404, 'plan_not_found'],
+      ['POST', `/api/plans/${id}/assumptions/speed`, { revision: 1 }, 404, 'not_found'],
+      ['POST', `/api/plans/${id}/ideas/expiry/star/now`, { starred: true }, 404, 'not_found'],
+      // As on every plan route, GET and POST swapped name no route.
+      ['GET', `/api/plans/${id}/assumptions/speed/keep`, undefined, 404, 'not_found'],
+      ['POST', `/api/plans/${id}/blueprint/revisions`, undefined, 404, 'not_found'],
+      ['DELETE', `/api/plans/${id}/ideas/expiry/star`, undefined, 405, 'method_not_allowed'],
+    ];
+    for (const [method, path, body, status, error] of cases) {
+      const reply = await call(method, path, body);
+      expect([method, path, reply.status, reply.body['error']]).toEqual([method, path, status, error]);
+    }
+    const guarded: [string, string, unknown][] = [
+      ['POST', `/api/plans/${id}/assumptions/speed/keep`, { revision: 2 }],
+      ['POST', `/api/plans/${id}/ideas/expiry/star`, { starred: true }],
+      ['GET', `/api/plans/${id}/blueprint/revisions`, undefined],
+      ['GET', `/api/plans/${id}/blueprint/1`, undefined],
+    ];
+    for (const [method, path, body] of guarded) expect((await call(method, path, body, 'wrong-token')).status).toBe(401);
+  });
+
   it('refuses a request without the instance token before it reads the body or the method', async () => {
     const { call, newPlan } = await fixture();
     const id = await newPlan();
@@ -280,7 +363,7 @@ describe('plan routes', () => {
   it('answers each broken rule with its own code and says what to do instead', async () => {
     const { call, newPlan, contentTypes } = await fixture();
     const id = await newPlan();
-    await call('POST', `/api/plans/${id}/blueprint`, { body: 'one' });
+    await call('POST', `/api/plans/${id}/blueprint`, { document: doc('one') });
     await call('POST', `/api/plans/${id}/questions`, { questions: [dataCard, openCard('gone'), openCard('later')] });
     await call('POST', `/api/plans/${id}/questions/data/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
     await call('POST', `/api/plans/${id}/questions/gone/withdraw`);
@@ -300,8 +383,15 @@ describe('plan routes', () => {
       ['POST', '/api/plans/plan-000000000000/questions', { questions: [openCard('a')] }, 404, 'plan_not_found', 'not found'],
       ['POST', '/api/plans/nope/questions', { questions: [] }, 404, 'plan_not_found', 'plan "nope" not found'],
       ['POST', '/api/plans/nope/blueprint', {}, 404, 'plan_not_found', 'plan "nope" not found'],
-      ['POST', `/api/plans/${id}/blueprint`, { body: 'two', expectedRevision: 1 }, 400, 'plan_invalid', 'unknown field "expectedRevision"'],
-      ['POST', `/api/plans/${id}/blueprint`, {}, 400, 'plan_invalid', 'blueprint body must be a string'],
+      ['POST', `/api/plans/${id}/blueprint`, { document: doc('two'), expectedRevision: 1 }, 400, 'plan_invalid', 'unknown field "expectedRevision"'],
+      ['POST', `/api/plans/${id}/blueprint`, {}, 400, 'plan_invalid', 'blueprint document is missing'],
+      ['POST', `/api/plans/${id}/blueprint`, { body: '# Two' }, 400, 'plan_invalid', 'roles/margo.md'],
+      ['POST', `/api/plans/${id}/blueprint`, { document: doc('two', { shape: 'done' }) }, 400, 'plan_invalid', 'document.shape: must be one of drafting, agreed'],
+      ['GET', `/api/plans/${id}/blueprint/0`, undefined, 400, 'plan_invalid', 'a whole number from 1'],
+      ['GET', `/api/plans/${id}/blueprint/one`, undefined, 400, 'plan_invalid', 'a whole number from 1'],
+      ['GET', `/api/plans/${id}/blueprint/2`, undefined, 404, 'blueprint_not_found', 'its revisions are 1 to 1'],
+      ['GET', '/api/plans/nope/blueprint/1', undefined, 404, 'plan_not_found', 'plan "nope" not found'],
+      ['GET', `/api/plans/${id}/blueprint/1/2`, undefined, 404, 'not_found', ''],
       ['POST', `/api/plans/${id}/questions`, { questions: [{ ...dataCard, question: 'Asked another way?' }] }, 409, 'question_answered', 'already answered: A shared account'],
       ['POST', `/api/plans/${id}/questions`, { questions: [] }, 400, 'plan_invalid', 'non-empty list of cards'],
       ['POST', `/api/plans/${id}/questions`, {}, 400, 'plan_invalid', 'non-empty list of cards'],
@@ -339,25 +429,32 @@ describe('plan routes', () => {
     expect((await call('POST', `/api/plans/${id}/questions`, { questions: nine.slice(0, 7) })).status).toBe(201);
 
     await call('POST', `/api/plans/${id}/archive`);
-    expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'late' })).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    expect(await call('POST', `/api/plans/${id}/blueprint`, { document: doc('late') })).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
     const view = await call('GET', `/api/plans/${id}`);
-    expect([(view.body['blueprint'] as { body: string }).body, (view.body['plan'] as { status: string }).status]).toEqual(['one', 'archived']);
+    expect([(view.body['blueprint'] as { document: { sections: { what: string } } }).document.sections.what, (view.body['plan'] as { status: string }).status])
+      .toEqual(['one', 'archived']);
     expect([...contentTypes]).toEqual(['application/json; charset=utf-8']);
   });
 
   it('fits a full-size Blueprint with every character escaped, and answers a larger body with 413', async () => {
     const { call, newPlan, logs } = await fixture();
     const id = await newPlan();
-    expect([PLAN_MAX_BODY_BYTES, PLAN_BLUEPRINT_MAX_CHARS]).toEqual([1_048_576, 100_000]);
-    const escaped = `{"body":"${'\\u00e9'.repeat(PLAN_BLUEPRINT_MAX_CHARS)}"}`;
+    expect([PLAN_MAX_BODY_BYTES, PLAN_BLUEPRINT_MAX_CHARS, BLUEPRINT_SECTION_MAX_CHARS]).toEqual([1_048_576, 100_000, 20_000]);
+    // Five full sections are the whole 100 000 characters a Blueprint holds.
+    const full = `"${'\\u00e9'.repeat(BLUEPRINT_SECTION_MAX_CHARS)}"`;
+    const escaped = `{"document":{"sections":{"what":${full},"who":${full},"done":${full},"scope":${full},"today":${full}}}}`;
     expect(Buffer.byteLength(escaped)).toBeGreaterThan(600_000);
     const stored = await call('POST', `/api/plans/${id}/blueprint`, escaped);
-    expect([stored.status, (stored.body['blueprint'] as { revision: number; body: string }).revision]).toEqual([200, 1]);
-    expect((stored.body['blueprint'] as { body: string }).body).toBe('é'.repeat(100_000));
+    expect([stored.status, (stored.body['blueprint'] as { revision: number }).revision]).toEqual([200, 1]);
+    expect((stored.body['blueprint'] as { document: { sections: { today: string } } }).document.sections.today).toBe('é'.repeat(20_000));
 
-    const exact = `{"body":"${'x'.repeat(PLAN_MAX_BODY_BYTES - 11)}"}`;
+    const [head, tail] = ['{"document":{"sections":{"what":"', '"}}}'];
+    const length = PLAN_MAX_BODY_BYTES - head.length - tail.length;
+    const exact = `${head}${'x'.repeat(length)}${tail}`;
     expect(Buffer.byteLength(exact)).toBe(1_048_576);
-    expect(await call('POST', `/api/plans/${id}/blueprint`, exact)).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'blueprint body must be at most 100000 characters' } });
+    const tooLong = await call('POST', `/api/plans/${id}/blueprint`, exact);
+    expect([tooLong.status, tooLong.body['error']]).toEqual([400, 'plan_invalid']);
+    expect(tooLong.body['problems']).toContainEqual({ path: 'document.sections.what', detail: `must be at most 20000 characters (it has ${length})` });
     expect(await call('POST', `/api/plans/${id}/blueprint`, `${exact} `)).toMatchObject({ status: 413, body: { error: 'body_too_large', detail: 'request body exceeds 1048576 bytes' } });
     expect(logs.at(-1)).toEqual({
       level: 'info', msg: 'plan api request refused',
@@ -456,7 +553,7 @@ describe('plan routes', () => {
     ledger.askPlanQuestions(a, [openCard('old')]);
     ledger.askPlanQuestions(b, [openCard('other')]);
     const hers = (id: string): [string, string, unknown][] => [
-      ['blueprint', `/api/plans/${id}/blueprint`, { body: 'Draft.' }],
+      ['blueprint', `/api/plans/${id}/blueprint`, { document: doc('Draft.') }],
       ['questions', `/api/plans/${id}/questions`, { questions: [openCard('new')] }],
       ['withdraw', `/api/plans/${id}/questions/${id === a ? 'old' : 'other'}/withdraw`, undefined],
       ['settle', `/api/plans/${id}/questions/${id === a ? 'old' : 'other'}/settle`, { answer: { kind: 'text', text: 'x' }, note: 'x', cardRevision: 1 }],
@@ -488,12 +585,12 @@ describe('plan routes', () => {
       ['withdraw another plan', 409, 'not_your_turn'],
       ['settle another plan', 409, 'not_your_turn'],
     ]);
-    expect((await call('POST', `/api/plans/${a}/blueprint`, { body: 'After the turn.' })).body['error']).toBe('not_your_turn');
+    expect((await call('POST', `/api/plans/${a}/blueprint`, { document: doc('After the turn.') })).body['error']).toBe('not_your_turn');
     // The owner's routes are never fenced, and an unknown or archived plan answers as itself.
     expect((await call('POST', `/api/plans/${b}/questions/other/park`)).status).toBe(200);
-    expect((await call('POST', '/api/plans/nope/blueprint', { body: 'x' })).body['error']).toBe('plan_not_found');
+    expect((await call('POST', '/api/plans/nope/blueprint', { document: doc('x') })).body['error']).toBe('plan_not_found');
     await call('POST', `/api/plans/${b}/archive`);
-    expect((await call('POST', `/api/plans/${b}/blueprint`, { body: 'x' })).body['error']).toBe('plan_archived');
+    expect((await call('POST', `/api/plans/${b}/blueprint`, { document: doc('x') })).body['error']).toBe('plan_archived');
   });
 
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
@@ -502,7 +599,7 @@ describe('plan routes', () => {
     const b = await newPlan();
     ledger.askPlanQuestions(b, [openCard('other')]);
     const toB: [string, string, unknown][] = [
-      ['blueprint', `/api/plans/${b}/blueprint`, { body: 'Draft.' }],
+      ['blueprint', `/api/plans/${b}/blueprint`, { document: doc('Draft.') }],
       ['questions', `/api/plans/${b}/questions`, { questions: [openCard('new')] }],
       ['withdraw', `/api/plans/${b}/questions/other/withdraw`, undefined],
       ['settle', `/api/plans/${b}/questions/other/settle`, { answer: { kind: 'text', text: 'For B.' }, note: 'For B.', cardRevision: 1 }],
@@ -695,6 +792,10 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     getPlanView: (id) => ledger.getPlanView(id),
     archivePlan: (id) => ledger.archivePlan(id),
     recordPlanBlueprint: (id, value) => ledger.recordPlanBlueprint(id, value),
+    listPlanBlueprints: (id) => ledger.listPlanBlueprints(id),
+    getPlanBlueprint: (id, revision) => ledger.getPlanBlueprint(id, revision),
+    keepPlanAssumption: (id, key, value) => ledger.keepPlanAssumption(id, key, value),
+    starPlanIdea: (id, key, value) => ledger.starPlanIdea(id, key, value),
     askPlanQuestions: (id, value) => ledger.askPlanQuestions(id, value),
     answerPlanQuestion: (id, key, value, by) => ledger.answerPlanQuestion(id, key, value, by),
     parkPlanQuestion: (id, key) => ledger.parkPlanQuestion(id, key),

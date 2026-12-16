@@ -1,0 +1,821 @@
+import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+
+/**
+ * The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md "The
+ * Blueprint"). Pure, with no Node import, so the page imports it as it is:
+ * the backend parses a write with it, and the page draws and compares what
+ * it parsed.
+ *
+ * A revision is one of two formats. Format 1 is phase 1's Markdown, which
+ * stays readable but is no longer written. Format 2 is a JSON document with
+ * fixed sections, requirement ids, the planner's assumptions, parked ideas
+ * and the flow ("How it works"), which GC draws. Decisions are not in the
+ * document: they are the plan's answered cards, and `blueprintMarkdown`
+ * reads them from there, so the planner never retypes an answer.
+ *
+ * What the owner marks (an assumption kept, an idea starred) lives outside
+ * revisions (`PlanMark`), so a new revision cannot erase it.
+ */
+
+/** Phase 1's Markdown: still read, never written again. */
+export const BLUEPRINT_FORMAT_MARKDOWN = 1;
+/** The JSON document below. */
+export const BLUEPRINT_FORMAT_DOCUMENT = 2;
+export const BLUEPRINT_FORMATS = [BLUEPRINT_FORMAT_MARKDOWN, BLUEPRINT_FORMAT_DOCUMENT] as const;
+export type BlueprintFormat = (typeof BLUEPRINT_FORMATS)[number];
+
+export const BLUEPRINT_SHAPES = ['drafting', 'agreed'] as const;
+/** `agreed`: the owner agreed to the requirements and to how it is built,
+ * and no card waits (roles/margo.md, "When it is settled"). */
+export type BlueprintShape = (typeof BLUEPRINT_SHAPES)[number];
+
+export const BLUEPRINT_SECTION_KEYS = ['what', 'who', 'done', 'scope', 'today', 'how'] as const;
+export type BlueprintSectionKey = (typeof BLUEPRINT_SECTION_KEYS)[number];
+/** Every document has these four; `today` and `how` may be null. */
+export const BLUEPRINT_REQUIRED_SECTIONS: readonly BlueprintSectionKey[] = ['what', 'who', 'done', 'scope'];
+export const BLUEPRINT_SECTION_TITLES: Readonly<Record<BlueprintSectionKey, string>> = {
+  what: 'What this is',
+  who: 'Who it is for',
+  done: 'What done looks like',
+  scope: 'In and out',
+  today: 'What is there today',
+  how: 'How it is built',
+};
+
+export const FLOW_STEP_KINDS = ['start', 'step', 'decision', 'end'] as const;
+export type FlowStepKind = (typeof FLOW_STEP_KINDS)[number];
+
+/** The limits a document is held to. The whole document's text stays within
+ * `BLUEPRINT_DOCUMENT_MAX_CHARS`, which with JSON's six-byte escape for a
+ * non-ASCII character still fits the routes' 1 MiB body. */
+export const BLUEPRINT_DOCUMENT_MAX_CHARS = 100_000;
+export const BLUEPRINT_SECTION_MAX_CHARS = 20_000;
+export const BLUEPRINT_REQUIREMENT_MAX_CHARS = 500;
+export const BLUEPRINT_MAX_REQUIREMENTS = 200;
+export const BLUEPRINT_ASSUMPTION_MAX_CHARS = 300;
+export const BLUEPRINT_QUOTE_MAX_CHARS = 200;
+export const BLUEPRINT_MAX_ASSUMPTIONS = 100;
+export const BLUEPRINT_IDEA_MAX_CHARS = 300;
+export const BLUEPRINT_MAX_IDEAS = 100;
+export const FLOW_MAX_LANES = 6;
+export const FLOW_MAX_STEPS = 40;
+export const FLOW_LANE_NAME_MAX_CHARS = 40;
+export const FLOW_STEP_TITLE_MAX_CHARS = 60;
+export const FLOW_STEP_SUB_MAX_CHARS = 60;
+export const FLOW_STEP_WHAT_MAX_CHARS = 600;
+export const FLOW_BRANCH_LABEL_MAX_CHARS = 30;
+/** A decision shows two or three ways on. */
+export const FLOW_MIN_BRANCHES = 2;
+export const FLOW_MAX_BRANCHES = 3;
+/** Names in one step's `decidedBy` or `requirements`. */
+export const FLOW_MAX_REFS = 12;
+/** A refusal lists at most this many problems, then counts the rest. */
+export const BLUEPRINT_MAX_PROBLEMS = 20;
+
+export interface BlueprintSections {
+  readonly what: string;
+  readonly who: string;
+  readonly done: string;
+  readonly scope: string;
+  /** For a plan tied to a repository: what is there that the plan builds on. */
+  readonly today: string | null;
+  readonly how: string | null;
+}
+
+export interface BlueprintRequirement {
+  /** `R1`, `R2`, …: never changed, never reused, never removed. */
+  readonly id: string;
+  readonly text: string;
+  /** A dropped requirement keeps its id and says so. */
+  readonly dropped: boolean;
+}
+
+export interface BlueprintAssumption {
+  readonly key: string;
+  /** What the planner decided without asking, in one line. */
+  readonly says: string;
+  /** Where it shows in the text: a section key or a requirement id, with
+   * `quote` the exact words there. Both are null for one that shows only in
+   * the Assumed list. */
+  readonly on: string | null;
+  readonly quote: string | null;
+}
+
+export interface BlueprintIdea {
+  readonly key: string;
+  readonly text: string;
+}
+
+export interface FlowLane {
+  readonly id: string;
+  /** One of the plan's own people ("Your partner"), or the app itself. */
+  readonly name: string;
+  readonly app: boolean;
+}
+
+export interface FlowBranch {
+  readonly label: string;
+  readonly to: string;
+  /** A side trip; the other branch is the usual way. */
+  readonly side: boolean;
+}
+
+export interface FlowStep {
+  readonly id: string;
+  /** Null exactly when `behind` is true. */
+  readonly lane: string | null;
+  readonly kind: FlowStepKind;
+  readonly title: string;
+  readonly sub: string | null;
+  /** What happens, for the step's panel. */
+  readonly what: string | null;
+  /** Start and step kinds only. */
+  readonly next: string | null;
+  /** Decisions only: 2 or 3. */
+  readonly branches: readonly FlowBranch[];
+  /** Behind the scenes: drawn only when the owner asks to see it. */
+  readonly behind: boolean;
+  /** A dashed step: the key of the card that decides it. Drawn solid as
+   * soon as that card is answered. */
+  readonly unsure: string | null;
+  /** The cards (by key) and assumptions (by key) this step comes from. A
+   * card answered after the revision was written means the step may be out
+   * of date: the card's `answeredAt` is later than the revision's
+   * `createdAt`. */
+  readonly decidedBy: readonly string[];
+  readonly requirements: readonly string[];
+}
+
+export interface BlueprintFlow {
+  readonly lanes: readonly FlowLane[];
+  readonly steps: readonly FlowStep[];
+}
+
+/** Format 2: what the planner writes, as GC stores it (every field present). */
+export interface BlueprintDocument {
+  readonly shape: BlueprintShape;
+  readonly sections: BlueprintSections;
+  readonly requirements: readonly BlueprintRequirement[];
+  readonly assumptions: readonly BlueprintAssumption[];
+  readonly ideas: readonly BlueprintIdea[];
+  /** "How it works"; null until the planner draws it. */
+  readonly flow: BlueprintFlow | null;
+}
+
+interface BlueprintRevisionBase {
+  readonly planId: string;
+  readonly revision: number;
+  readonly createdAt: string;
+}
+
+/** One revision of a plan's Blueprint, as the routes send it. */
+export type BlueprintRevision =
+  | (BlueprintRevisionBase & { readonly format: 1; readonly body: string })
+  | (BlueprintRevisionBase & { readonly format: 2; readonly document: BlueprintDocument });
+
+/** A revision without its content, for the revision list. */
+export interface BlueprintRevisionInfo {
+  readonly revision: number;
+  readonly createdAt: string;
+  readonly format: BlueprintFormat;
+}
+
+export const PLAN_MARK_KINDS = ['kept', 'starred'] as const;
+/** `kept`: the owner keeps an assumption as it is. `starred`: a parked idea
+ * stays in the plan. */
+export type PlanMarkKind = (typeof PLAN_MARK_KINDS)[number];
+
+/** Something the owner marked, outside the revisions. */
+export interface PlanMark {
+  readonly kind: PlanMarkKind;
+  readonly key: string;
+  /** What was marked, as it read then: the assumption's `says` or the
+   * idea's text. A keep lapses when the assumption's `says` changes. */
+  readonly text: string;
+  readonly markedAt: string;
+}
+
+export const PLAN_ABOUT_KINDS = ['step', 'assumption'] as const;
+export const PLAN_ABOUT_INTENTS = ['change', 'ask'] as const;
+
+/** What an owner message is about, when it was sent from a step or an
+ * assumption of the Blueprint rather than from a card. */
+export interface PlanMessageAbout {
+  readonly kind: (typeof PLAN_ABOUT_KINDS)[number];
+  /** The step's id or the assumption's key. */
+  readonly key: string;
+  /** `change`: the owner wants it different. `ask`: a question about it. */
+  readonly intent: (typeof PLAN_ABOUT_INTENTS)[number];
+  /** The revision the owner was looking at. */
+  readonly revision: number;
+}
+
+/** What a parse needs to know about the plan's cards. */
+export interface BlueprintCardRef {
+  readonly key: string;
+  readonly status: 'open' | 'answered' | 'withdrawn';
+}
+
+export interface BlueprintParseContext {
+  /** The plan's current document, when its current revision is one: every
+   * requirement id in it must still be there. */
+  readonly previous: BlueprintDocument | null;
+  readonly cards: readonly BlueprintCardRef[];
+}
+
+export interface BlueprintProblem {
+  /** Where, from the request body: `document.flow.steps[3].next`. */
+  readonly path: string;
+  readonly detail: string;
+}
+
+/** A document refused, with every problem found (up to
+ * `BLUEPRINT_MAX_PROBLEMS`), so the planner can fix them all at once. */
+export class BlueprintDocumentError extends Error {
+  constructor(readonly problems: readonly BlueprintProblem[], readonly more: number) {
+    const count = problems.length + more;
+    super([
+      `the Blueprint document has ${count === 1 ? 'a problem' : `${count} problems`}; fix ${count === 1 ? 'it' : 'them all'} and send the whole document again:`,
+      ...problems.map((problem) => `- ${problem.path}: ${problem.detail}`),
+      ...(more > 0 ? [`- and ${more} more`] : []),
+    ].join('\n'));
+    this.name = 'BlueprintDocumentError';
+  }
+}
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const REQUIREMENT_ID = /^R[1-9][0-9]{0,3}$/;
+const SLUG_RULE = 'a lowercase slug (a-z, 0-9, hyphen), at most 64 characters';
+
+type Raw = Record<string, unknown>;
+
+/** The problems found so far. A parse records a problem and goes on, so one
+ * refusal names everything wrong. */
+class Problems {
+  readonly list: BlueprintProblem[] = [];
+  more = 0;
+  add(path: string, detail: string): void {
+    if (this.list.length < BLUEPRINT_MAX_PROBLEMS) this.list.push({ path, detail });
+    else this.more += 1;
+  }
+  get any(): boolean {
+    return this.list.length > 0;
+  }
+  throwIfAny(): void {
+    if (this.any) throw new BlueprintDocumentError(this.list, this.more);
+  }
+}
+
+function absent(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function object(p: Problems, value: unknown, path: string, allowed: readonly string[]): Raw | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    p.add(path, 'must be an object');
+    return undefined;
+  }
+  const raw = value as Raw;
+  for (const key of Object.keys(raw)) {
+    if (!allowed.includes(key)) p.add(`${path}.${key}`, `is not a field here (allowed: ${allowed.join(', ')})`);
+  }
+  return raw;
+}
+
+function list(p: Problems, value: unknown, path: string, max: number, min = 0): readonly unknown[] | undefined {
+  if (absent(value)) {
+    if (min > 0) p.add(path, `must be a list of at least ${min}`);
+    return min > 0 ? undefined : [];
+  }
+  if (!Array.isArray(value)) {
+    p.add(path, 'must be a list');
+    return undefined;
+  }
+  if (value.length < min) p.add(path, `has ${value.length}; it needs at least ${min}`);
+  if (value.length > max) p.add(path, `has ${value.length}; at most ${max} are allowed`);
+  return value;
+}
+
+interface TextRule {
+  readonly max: number;
+  readonly multiline?: boolean;
+}
+
+/** Owner-readable text: a string, CRLF read as LF, no control, line-separator
+ * or text-direction characters, trimmed, non-blank and bounded. The same
+ * rule as every other plan text (src/ledger/plans.ts). */
+function text(p: Problems, value: unknown, path: string, rule: TextRule): string | undefined {
+  if (typeof value !== 'string') {
+    p.add(path, 'must be a string');
+    return undefined;
+  }
+  const normal = value.replaceAll('\r\n', '\n');
+  if (hasRefusedReasonChars(normal)) {
+    p.add(path, 'must not contain control or text-direction characters');
+    return undefined;
+  }
+  if (rule.multiline !== true && normal.includes('\n')) {
+    p.add(path, 'must be a single line');
+    return undefined;
+  }
+  const trimmed = normal.trim();
+  if (trimmed === '') {
+    p.add(path, 'must not be blank');
+    return undefined;
+  }
+  if (trimmed.length > rule.max) {
+    p.add(path, `must be at most ${rule.max} characters (it has ${trimmed.length})`);
+    return undefined;
+  }
+  return trimmed;
+}
+
+/** Null when left out or null. */
+function optionalText(p: Problems, value: unknown, path: string, rule: TextRule): string | null | undefined {
+  return absent(value) ? null : text(p, value, path, rule);
+}
+
+function flag(p: Problems, value: unknown, path: string): boolean | undefined {
+  if (absent(value)) return false;
+  if (typeof value !== 'boolean') {
+    p.add(path, 'must be true or false');
+    return undefined;
+  }
+  return value;
+}
+
+function slug(p: Problems, value: unknown, path: string): string | undefined {
+  if (typeof value !== 'string' || !SLUG.test(value)) {
+    p.add(path, `must be ${SLUG_RULE}`);
+    return undefined;
+  }
+  return value;
+}
+
+function names(p: Problems, value: unknown, path: string): readonly string[] | undefined {
+  const entries = list(p, value, path, FLOW_MAX_REFS);
+  if (entries === undefined) return undefined;
+  const out: string[] = [];
+  entries.forEach((entry, index) => {
+    if (typeof entry !== 'string' || entry === '') p.add(`${path}[${index}]`, 'must be a key or an id');
+    else if (out.includes(entry)) p.add(`${path}[${index}]`, `"${entry}" is named twice`);
+    else out.push(entry);
+  });
+  return out;
+}
+
+function parseSections(p: Problems, value: unknown): BlueprintSections | undefined {
+  const raw = object(p, value, 'document.sections', BLUEPRINT_SECTION_KEYS);
+  if (raw === undefined) return undefined;
+  const rule = { max: BLUEPRINT_SECTION_MAX_CHARS, multiline: true };
+  const required = (key: BlueprintSectionKey): string | undefined => text(p, raw[key], `document.sections.${key}`, rule);
+  const sections = {
+    what: required('what'),
+    who: required('who'),
+    done: required('done'),
+    scope: required('scope'),
+    today: optionalText(p, raw['today'], 'document.sections.today', rule),
+    how: optionalText(p, raw['how'], 'document.sections.how', rule),
+  };
+  const { what, who, done, scope, today, how } = sections;
+  if (what === undefined || who === undefined || done === undefined || scope === undefined || today === undefined || how === undefined) return undefined;
+  return { what, who, done, scope, today, how };
+}
+
+function parseRequirements(p: Problems, value: unknown): readonly BlueprintRequirement[] | undefined {
+  const entries = list(p, value, 'document.requirements', BLUEPRINT_MAX_REQUIREMENTS);
+  if (entries === undefined) return undefined;
+  const seen = new Set<string>();
+  const out = entries.map((entry, index): BlueprintRequirement | undefined => {
+    const path = `document.requirements[${index}]`;
+    const raw = object(p, entry, path, ['id', 'text', 'dropped']);
+    if (raw === undefined) return undefined;
+    const id = raw['id'];
+    if (typeof id !== 'string' || !REQUIREMENT_ID.test(id)) {
+      p.add(`${path}.id`, 'must be R and a number from 1 (R1, R2, …)');
+      return undefined;
+    }
+    if (seen.has(id)) p.add(`${path}.id`, `${id} is used twice; every requirement has its own id`);
+    seen.add(id);
+    const body = text(p, raw['text'], `${path}.text`, { max: BLUEPRINT_REQUIREMENT_MAX_CHARS });
+    const dropped = flag(p, raw['dropped'], `${path}.dropped`);
+    if (body === undefined || dropped === undefined) return undefined;
+    return { id, text: body, dropped };
+  });
+  return out.every((entry) => entry !== undefined) ? (out as BlueprintRequirement[]) : undefined;
+}
+
+function parseAssumptions(p: Problems, value: unknown): readonly BlueprintAssumption[] | undefined {
+  const entries = list(p, value, 'document.assumptions', BLUEPRINT_MAX_ASSUMPTIONS);
+  if (entries === undefined) return undefined;
+  const seen = new Set<string>();
+  const out = entries.map((entry, index): BlueprintAssumption | undefined => {
+    const path = `document.assumptions[${index}]`;
+    const raw = object(p, entry, path, ['key', 'says', 'on', 'quote']);
+    if (raw === undefined) return undefined;
+    const key = slug(p, raw['key'], `${path}.key`);
+    if (key !== undefined && seen.has(key)) p.add(`${path}.key`, `"${key}" is used twice`);
+    if (key !== undefined) seen.add(key);
+    const says = text(p, raw['says'], `${path}.says`, { max: BLUEPRINT_ASSUMPTION_MAX_CHARS });
+    const on = absent(raw['on']) ? null : typeof raw['on'] === 'string' ? raw['on'] : undefined;
+    if (on === undefined) p.add(`${path}.on`, 'must be a section key or a requirement id');
+    const quote = optionalText(p, raw['quote'], `${path}.quote`, { max: BLUEPRINT_QUOTE_MAX_CHARS });
+    if (on !== undefined && quote !== undefined && (on === null) !== (quote === null)) {
+      p.add(`${path}.${on === null ? 'on' : 'quote'}`, '"on" and "quote" go together: name where the assumption shows and the exact words there, or leave both out');
+    }
+    if (key === undefined || says === undefined || on === undefined || quote === undefined) return undefined;
+    return { key, says, on, quote };
+  });
+  return out.every((entry) => entry !== undefined) ? (out as BlueprintAssumption[]) : undefined;
+}
+
+function parseIdeas(p: Problems, value: unknown): readonly BlueprintIdea[] | undefined {
+  const entries = list(p, value, 'document.ideas', BLUEPRINT_MAX_IDEAS);
+  if (entries === undefined) return undefined;
+  const seen = new Set<string>();
+  const out = entries.map((entry, index): BlueprintIdea | undefined => {
+    const path = `document.ideas[${index}]`;
+    const raw = object(p, entry, path, ['key', 'text']);
+    if (raw === undefined) return undefined;
+    const key = slug(p, raw['key'], `${path}.key`);
+    if (key !== undefined && seen.has(key)) p.add(`${path}.key`, `"${key}" is used twice`);
+    if (key !== undefined) seen.add(key);
+    const body = text(p, raw['text'], `${path}.text`, { max: BLUEPRINT_IDEA_MAX_CHARS });
+    if (key === undefined || body === undefined) return undefined;
+    return { key, text: body };
+  });
+  return out.every((entry) => entry !== undefined) ? (out as BlueprintIdea[]) : undefined;
+}
+
+const STEP_FIELDS = ['id', 'lane', 'kind', 'title', 'sub', 'what', 'next', 'branches', 'behind', 'unsure', 'decidedBy', 'requirements'] as const;
+
+function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefined {
+  const raw = object(p, value, path, STEP_FIELDS);
+  if (raw === undefined) return undefined;
+  const id = slug(p, raw['id'], `${path}.id`);
+  const kind = raw['kind'];
+  if (typeof kind !== 'string' || !(FLOW_STEP_KINDS as readonly string[]).includes(kind)) {
+    p.add(`${path}.kind`, `must be one of ${FLOW_STEP_KINDS.join(', ')}`);
+  }
+  const lane = absent(raw['lane']) ? null : slug(p, raw['lane'], `${path}.lane`);
+  const title = text(p, raw['title'], `${path}.title`, { max: FLOW_STEP_TITLE_MAX_CHARS });
+  const sub = optionalText(p, raw['sub'], `${path}.sub`, { max: FLOW_STEP_SUB_MAX_CHARS });
+  const what = optionalText(p, raw['what'], `${path}.what`, { max: FLOW_STEP_WHAT_MAX_CHARS, multiline: true });
+  const next = absent(raw['next']) ? null : slug(p, raw['next'], `${path}.next`);
+  const behind = flag(p, raw['behind'], `${path}.behind`);
+  const unsure = absent(raw['unsure']) ? null : slug(p, raw['unsure'], `${path}.unsure`);
+  const decidedBy = names(p, raw['decidedBy'], `${path}.decidedBy`);
+  const requirements = names(p, raw['requirements'], `${path}.requirements`);
+  const branchList = list(p, raw['branches'], `${path}.branches`, FLOW_MAX_BRANCHES);
+  const branches = branchList?.map((entry, index): FlowBranch | undefined => {
+    const at = `${path}.branches[${index}]`;
+    const branch = object(p, entry, at, ['label', 'to', 'side']);
+    if (branch === undefined) return undefined;
+    const label = text(p, branch['label'], `${at}.label`, { max: FLOW_BRANCH_LABEL_MAX_CHARS });
+    const to = slug(p, branch['to'], `${at}.to`);
+    const side = flag(p, branch['side'], `${at}.side`);
+    if (label === undefined || to === undefined || side === undefined) return undefined;
+    return { label, to, side };
+  });
+  if (id === undefined || lane === undefined || title === undefined || sub === undefined || what === undefined || next === undefined ||
+      behind === undefined || unsure === undefined || decidedBy === undefined || requirements === undefined ||
+      branches === undefined || branches.some((branch) => branch === undefined) || !(FLOW_STEP_KINDS as readonly unknown[]).includes(kind)) {
+    return undefined;
+  }
+  return {
+    id, lane, kind: kind as FlowStepKind, title, sub, what, next, branches: branches as FlowBranch[], behind, unsure, decidedBy, requirements,
+  };
+}
+
+function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefined {
+  if (absent(value)) return null;
+  const raw = object(p, value, 'document.flow', ['lanes', 'steps']);
+  if (raw === undefined) return undefined;
+  const laneList = list(p, raw['lanes'], 'document.flow.lanes', FLOW_MAX_LANES, 1);
+  const seenLanes = new Set<string>();
+  const lanes = laneList?.map((entry, index): FlowLane | undefined => {
+    const path = `document.flow.lanes[${index}]`;
+    const lane = object(p, entry, path, ['id', 'name', 'app']);
+    if (lane === undefined) return undefined;
+    const id = slug(p, lane['id'], `${path}.id`);
+    if (id !== undefined && seenLanes.has(id)) p.add(`${path}.id`, `"${id}" is used twice`);
+    if (id !== undefined) seenLanes.add(id);
+    const name = text(p, lane['name'], `${path}.name`, { max: FLOW_LANE_NAME_MAX_CHARS });
+    const app = flag(p, lane['app'], `${path}.app`);
+    if (id === undefined || name === undefined || app === undefined) return undefined;
+    return { id, name, app };
+  });
+  const stepList = list(p, raw['steps'], 'document.flow.steps', FLOW_MAX_STEPS, 2);
+  const seenSteps = new Set<string>();
+  const steps = stepList?.map((entry, index): FlowStep | undefined => {
+    const step = parseStep(p, entry, `document.flow.steps[${index}]`);
+    if (step !== undefined && seenSteps.has(step.id)) p.add(`document.flow.steps[${index}].id`, `"${step.id}" is used twice`);
+    if (step !== undefined) seenSteps.add(step.id);
+    return step;
+  });
+  if (lanes === undefined || steps === undefined || lanes.some((lane) => lane === undefined) || steps.some((step) => step === undefined)) return undefined;
+  return { lanes: lanes as FlowLane[], steps: steps as FlowStep[] };
+}
+
+function documentChars(doc: BlueprintDocument): number {
+  let total = 0;
+  const add = (value: string | null): void => { total += value?.length ?? 0; };
+  for (const key of BLUEPRINT_SECTION_KEYS) add(doc.sections[key]);
+  for (const requirement of doc.requirements) add(requirement.text);
+  for (const assumption of doc.assumptions) { add(assumption.says); add(assumption.quote); }
+  for (const idea of doc.ideas) add(idea.text);
+  for (const lane of doc.flow?.lanes ?? []) add(lane.name);
+  for (const step of doc.flow?.steps ?? []) {
+    add(step.title); add(step.sub); add(step.what);
+    for (const branch of step.branches) add(branch.label);
+  }
+  return total;
+}
+
+/** The text an assumption's `on` names, or undefined when it names nothing. */
+export function blueprintBlockText(doc: BlueprintDocument, on: string): string | null | undefined {
+  if ((BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on)) return doc.sections[on as BlueprintSectionKey];
+  return doc.requirements.find((requirement) => requirement.id === on)?.text;
+}
+
+function checkReferences(p: Problems, doc: BlueprintDocument, context: BlueprintParseContext): void {
+  const ids = new Set(doc.requirements.map((requirement) => requirement.id));
+  for (const earlier of context.previous?.requirements ?? []) {
+    if (!ids.has(earlier.id)) {
+      p.add('document.requirements', `${earlier.id} is missing: an id is never removed or reused; keep it with "dropped": true`);
+    }
+  }
+  doc.assumptions.forEach((assumption, index) => {
+    if (assumption.on === null || assumption.quote === null) return;
+    const block = blueprintBlockText(doc, assumption.on);
+    if (block === undefined) {
+      p.add(`document.assumptions[${index}].on`, `"${assumption.on}" is not a section (${BLUEPRINT_SECTION_KEYS.join(', ')}) or a requirement id`);
+    } else if (block === null) {
+      p.add(`document.assumptions[${index}].on`, `the section "${assumption.on}" is empty in this document`);
+    } else if (!block.includes(assumption.quote)) {
+      p.add(`document.assumptions[${index}].quote`, `"${assumption.quote}" is not in ${assumption.on}: quote its exact words, so the page can mark them`);
+    }
+  });
+  if (doc.shape === 'agreed') {
+    const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
+    if (open.length > 0) {
+      p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    }
+  }
+}
+
+function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, context: BlueprintParseContext): void {
+  const laneIds = flow.lanes.map((lane) => lane.id);
+  const stepIds = flow.steps.map((step) => step.id);
+  const requirementIds = new Set(doc.requirements.map((requirement) => requirement.id));
+  const assumptionKeys = new Set(doc.assumptions.map((assumption) => assumption.key));
+  const cards = new Map(context.cards.map((card) => [card.key, card.status]));
+  const live = (key: string): boolean => cards.has(key) && cards.get(key) !== 'withdrawn';
+  const stepNames = (): string => stepIds.join(', ');
+  const edges = new Map<string, string[]>();
+
+  flow.steps.forEach((step, index) => {
+    const path = `document.flow.steps[${index}]`;
+    const named = `step "${step.id}"`;
+    if (step.behind) {
+      if (step.lane !== null) p.add(`${path}.lane`, `${named} is behind the scenes, which has no lane: leave "lane" out`);
+      if (step.kind !== 'step') p.add(`${path}.behind`, `${named} is a ${step.kind}; only a plain step can be behind the scenes`);
+    } else if (step.lane === null) {
+      p.add(`${path}.lane`, `${named} needs a lane (one of: ${laneIds.join(', ')}), or "behind": true`);
+    } else if (!laneIds.includes(step.lane)) {
+      p.add(`${path}.lane`, `"${step.lane}" is not a lane (lanes: ${laneIds.join(', ')})`);
+    }
+
+    const targets: string[] = [];
+    if (step.kind === 'end') {
+      if (step.next !== null) p.add(`${path}.next`, `${named} is an end and leads nowhere: leave "next" out`);
+      if (step.branches.length > 0) p.add(`${path}.branches`, `${named} is an end and leads nowhere: leave "branches" out`);
+    } else if (step.kind === 'decision') {
+      if (step.next !== null) p.add(`${path}.next`, `${named} is a decision and goes on through its branches: leave "next" out`);
+      if (step.branches.length < FLOW_MIN_BRANCHES) {
+        p.add(`${path}.branches`, `${named} is a decision and needs ${FLOW_MIN_BRANCHES} or ${FLOW_MAX_BRANCHES} labelled branches, not ${step.branches.length}`);
+      }
+      const labels = new Set<string>();
+      step.branches.forEach((branch, at) => {
+        if (labels.has(branch.label)) p.add(`${path}.branches[${at}].label`, `"${branch.label}" is used twice in ${named}`);
+        labels.add(branch.label);
+        if (targets.includes(branch.to)) p.add(`${path}.branches[${at}].to`, `two branches of ${named} go to "${branch.to}"`);
+        targets.push(branch.to);
+      });
+    } else {
+      if (step.next === null) p.add(`${path}.next`, `${named} is a ${step.kind} and needs "next"`);
+      else targets.push(step.next);
+      if (step.branches.length > 0) p.add(`${path}.branches`, `${named} is a ${step.kind}; only a decision has branches`);
+    }
+    const valid: string[] = [];
+    targets.forEach((target) => {
+      const where = step.kind === 'decision' ? `${path}.branches[${step.branches.findIndex((branch) => branch.to === target)}].to` : `${path}.next`;
+      if (target === step.id) p.add(where, `${named} cannot lead to itself`);
+      else if (!stepIds.includes(target)) p.add(where, `"${target}" is not a step (steps: ${stepNames()})`);
+      else valid.push(target);
+    });
+    edges.set(step.id, valid);
+
+    if (step.unsure !== null) {
+      if (!cards.has(step.unsure)) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
+      else if (!live(step.unsure)) p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
+      if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
+    }
+    step.decidedBy.forEach((name, at) => {
+      if (!live(name) && !assumptionKeys.has(name)) {
+        p.add(`${path}.decidedBy[${at}]`, `"${name}" is neither a card of this plan (withdrawn ones aside) nor an assumption in this document`);
+      }
+    });
+    step.requirements.forEach((id, at) => {
+      if (!requirementIds.has(id)) p.add(`${path}.requirements[${at}]`, `${id} is not a requirement in this document`);
+    });
+  });
+
+  const starts = flow.steps.filter((step) => step.kind === 'start');
+  const ends = flow.steps.filter((step) => step.kind === 'end');
+  if (starts.length !== 1) {
+    p.add('document.flow.steps', starts.length === 0
+      ? 'has no start: one step has "kind": "start"'
+      : `has ${starts.length} starts (${starts.map((step) => step.id).join(', ')}); a flow has exactly one`);
+  }
+  if (ends.length === 0) p.add('document.flow.steps', 'has no end: at least one step has "kind": "end"');
+  if (starts.length !== 1 || ends.length === 0) return;
+
+  // Loops are fine; a step the start never reaches, or one that never
+  // reaches an end, is not.
+  const reached = new Set<string>([starts[0]!.id]);
+  const forward = [starts[0]!.id];
+  for (let id = forward.pop(); id !== undefined; id = forward.pop()) {
+    for (const to of edges.get(id) ?? []) if (!reached.has(to)) { reached.add(to); forward.push(to); }
+  }
+  const finishes = new Set<string>(ends.map((step) => step.id));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [id, targets] of edges) {
+      if (!finishes.has(id) && targets.some((to) => finishes.has(to))) { finishes.add(id); grew = true; }
+    }
+  }
+  flow.steps.forEach((step, index) => {
+    if (!reached.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" cannot be reached from the start "${starts[0]!.id}"`);
+    else if (!finishes.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" never reaches an end`);
+  });
+}
+
+/**
+ * Strict parse of a format-2 document at the write boundary, against the
+ * plan it is for. Returns the document as GC stores it: every optional field
+ * filled in (`null`, `false` or an empty list). Throws a
+ * `BlueprintDocumentError` naming every problem by its path.
+ */
+export function parseBlueprintDocument(value: unknown, context: BlueprintParseContext): BlueprintDocument {
+  const p = new Problems();
+  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow']);
+  if (raw === undefined) p.throwIfAny();
+  const shape = absent(raw!['shape']) ? 'drafting' : raw!['shape'];
+  if (typeof shape !== 'string' || !(BLUEPRINT_SHAPES as readonly string[]).includes(shape)) {
+    p.add('document.shape', `must be one of ${BLUEPRINT_SHAPES.join(', ')}`);
+  }
+  const sections = parseSections(p, raw!['sections']);
+  const requirements = parseRequirements(p, raw!['requirements']);
+  const assumptions = parseAssumptions(p, raw!['assumptions']);
+  const ideas = parseIdeas(p, raw!['ideas']);
+  const flow = parseFlow(p, raw!['flow']);
+  p.throwIfAny();
+  const doc: BlueprintDocument = {
+    shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!,
+  };
+  const chars = documentChars(doc);
+  if (chars > BLUEPRINT_DOCUMENT_MAX_CHARS) {
+    p.add('document', `holds ${chars} characters of text; a Blueprint holds at most ${BLUEPRINT_DOCUMENT_MAX_CHARS}`);
+  }
+  checkReferences(p, doc, context);
+  if (doc.flow !== null) checkFlow(p, doc, doc.flow, context);
+  p.throwIfAny();
+  return doc;
+}
+
+// ---------------------------------------------------------------------
+// The document as Markdown: the page until it draws the document itself,
+// Compare across formats, and later the repository's copy.
+// ---------------------------------------------------------------------
+
+export type BlueprintCardAnswer =
+  | { readonly kind: 'option'; readonly optionId: string }
+  | { readonly kind: 'your-call' }
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'change'; readonly text: string }
+  | { readonly kind: 'text'; readonly text: string };
+
+/** The face of a card, as far as saying its answer needs it. */
+export interface BlueprintCardFace {
+  readonly question: string;
+  readonly options: readonly { readonly id: string; readonly label: string }[];
+  readonly recommendedOption: string | null;
+  readonly keep: string | null;
+}
+
+/** A card as `blueprintMarkdown` reads it: the plan's `PlanQuestion` (or the
+ * page's `PlanQuestionJson`) fits as it is. */
+export interface BlueprintCard extends BlueprintCardRef {
+  readonly card: BlueprintCardFace;
+  readonly answer: BlueprintCardAnswer | null;
+  readonly note: string | null;
+}
+
+/** The words an answer stands for: an option's label, the kept assumption,
+ * or the owner's own text. */
+export function describeCardAnswer(card: BlueprintCardFace, answer: BlueprintCardAnswer): string {
+  switch (answer.kind) {
+    case 'option':
+      return card.options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId;
+    case 'your-call': {
+      const pick = card.options.find((option) => option.id === card.recommendedOption)?.label ?? card.keep;
+      return pick === null ? 'Left to the planner' : `${pick} (the planner's call)`;
+    }
+    case 'keep':
+      return `${card.keep ?? ''} (kept)`;
+    case 'change':
+      return `Change to: ${answer.text}`;
+    case 'text':
+      return answer.text;
+  }
+}
+
+export interface BlueprintMarkdownOptions {
+  /** A first-level heading: the plan's name. */
+  readonly title?: string | null;
+  /** "How it works" as a list of steps; true unless said otherwise. A page
+   * that draws the flow leaves it out. */
+  readonly flow?: boolean;
+  /** The owner's marks: kept assumptions and starred ideas say so. */
+  readonly marks?: readonly Pick<PlanMark, 'kind' | 'key' | 'text'>[];
+}
+
+/** Ends a phrase with a full stop unless it already ends a sentence. */
+function sentence(text: string): string {
+  return /[.!?…]$/u.test(text) ? text : `${text}.`;
+}
+
+function stepLine(step: FlowStep, flow: BlueprintFlow, cards: readonly BlueprintCard[]): string {
+  const titleOf = (id: string): string => flow.steps.find((candidate) => candidate.id === id)?.title ?? id;
+  const where = step.behind ? 'behind the scenes' : flow.lanes.find((lane) => lane.id === step.lane)?.name ?? step.lane ?? '';
+  const kind = step.kind === 'step' ? '' : `, ${step.kind}`;
+  const parts = [`**${step.title}**${step.sub === null ? '' : `, ${step.sub}`} (${where}${kind}).`];
+  if (step.unsure !== null) {
+    const card = cards.find((candidate) => candidate.key === step.unsure);
+    if (card?.answer !== null && card?.answer !== undefined && card.status === 'answered') parts.push(sentence(`You chose: ${describeCardAnswer(card.card, card.answer)}`));
+    else parts.push(card === undefined ? 'Waiting on your answer.' : sentence(`Waiting on your answer: ${card.card.question}`));
+  }
+  if (step.what !== null) parts.push(sentence(step.what.replaceAll('\n', ' ')));
+  if (step.kind === 'decision') parts.push(step.branches.map((branch) => sentence(`${branch.label}: ${titleOf(branch.to)}`)).join(' '));
+  else if (step.next !== null) parts.push(sentence(`Then: ${titleOf(step.next)}`));
+  if (step.requirements.length > 0) parts.push(`(${step.requirements.join(', ')})`);
+  return parts.join(' ');
+}
+
+/**
+ * A format-2 document as Markdown, in the Blueprint's order: How it works,
+ * the sections, the requirements, the decisions (the plan's answered cards,
+ * in asking order), the assumptions and the parked ideas.
+ */
+export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly BlueprintCard[], options: BlueprintMarkdownOptions = {}): string {
+  const out: string[] = [];
+  const section = (heading: string, body: string): void => { out.push(`## ${heading}`, '', body, ''); };
+  if (options.title !== undefined && options.title !== null) out.push(`# ${options.title}`, '');
+  if (doc.flow !== null && options.flow !== false) {
+    const people = doc.flow.lanes.map((lane) => (lane.app ? `${lane.name} (the app)` : lane.name)).join(', ');
+    section('How it works', [`Who takes part: ${people}.`, '', ...doc.flow.steps.map((step, index) => `${index + 1}. ${stepLine(step, doc.flow!, cards)}`)].join('\n'));
+  }
+  for (const key of ['what', 'who', 'done', 'scope', 'today'] as const) {
+    const body = doc.sections[key];
+    if (body !== null) section(BLUEPRINT_SECTION_TITLES[key], body);
+  }
+  if (doc.requirements.length > 0) {
+    section('Requirements', doc.requirements.map((requirement) => (requirement.dropped
+      ? `- ~~**${requirement.id}** ${requirement.text}~~ (dropped)`
+      : `- **${requirement.id}** ${requirement.text}`)).join('\n'));
+  }
+  if (doc.sections.how !== null) section(BLUEPRINT_SECTION_TITLES.how, doc.sections.how);
+  const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
+  if (decided.length > 0) {
+    section('Decisions', decided.map((card) => {
+      const note = card.note === null ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
+      return `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, card.answer!))}${note}`;
+    }).join('\n'));
+  }
+  const marked = (kind: PlanMarkKind, key: string, said: string): boolean =>
+    (options.marks ?? []).some((mark) => mark.kind === kind && mark.key === key && (kind === 'starred' || mark.text === said));
+  if (doc.assumptions.length > 0) {
+    section('Assumed', doc.assumptions.map((assumption) => `- ${assumption.says}${marked('kept', assumption.key, assumption.says) ? ' (kept by you)' : ''}`).join('\n'));
+  }
+  if (doc.ideas.length > 0) {
+    section('Parked', doc.ideas.map((idea) => `- ${idea.text}${marked('starred', idea.key, idea.text) ? ' ★ (starred: it stays)' : ''}`).join('\n'));
+  }
+  return out.join('\n').trimEnd();
+}
+
+/** Any revision as Markdown: format 1 as it was written, format 2 through
+ * `blueprintMarkdown`. What Compare reads across formats. */
+export function revisionMarkdown(revision: BlueprintRevision, cards: readonly BlueprintCard[], options: BlueprintMarkdownOptions = {}): string {
+  return revision.format === BLUEPRINT_FORMAT_MARKDOWN ? revision.body : blueprintMarkdown(revision.document, cards, options);
+}

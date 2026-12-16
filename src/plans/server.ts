@@ -18,14 +18,18 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans                              start a plan {name, repo?}
  *   GET  /api/plans/:id                          plan + current Blueprint + questions
  *   POST /api/plans/:id/archive                  close a plan for good
- *   POST /api/plans/:id/blueprint                write the Blueprint {body}
+ *   POST /api/plans/:id/blueprint                write the Blueprint {document}
+ *   GET  /api/plans/:id/blueprint/revisions      every revision, without content
+ *   GET  /api/plans/:id/blueprint/:n             one revision, in its format
+ *   POST /api/plans/:id/assumptions/:key/keep    the owner keeps an assumption {revision}
+ *   POST /api/plans/:id/ideas/:key/star          the owner stars a parked idea, or not {starred}
  *   POST /api/plans/:id/questions                put cards in the deck {questions: [...]}
  *   POST /api/plans/:id/questions/:key/answer    the owner answers {answer, note?, cardRevision}
  *   POST /api/plans/:id/questions/:key/park      the owner puts a card to the back
  *   POST /api/plans/:id/questions/:key/withdraw  the planner takes a card back
  *   POST /api/plans/:id/questions/:key/settle    the planner records what the owner said
  *   GET  /api/plans/:id/messages?after=<id>      the conversation, and the turn's state
- *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?}
+ *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?, about?}
  *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  */
@@ -37,6 +41,10 @@ export type PlanServerLedger = Pick<
   | 'getPlanView'
   | 'archivePlan'
   | 'recordPlanBlueprint'
+  | 'listPlanBlueprints'
+  | 'getPlanBlueprint'
+  | 'keepPlanAssumption'
+  | 'starPlanIdea'
   | 'askPlanQuestions'
   | 'answerPlanQuestion'
   | 'parkPlanQuestion'
@@ -62,8 +70,10 @@ export interface PlanServer {
 }
 
 /** 1 MiB. A full Blueprint fits even with every character escaped: 100 000
- * characters (PLAN_BLUEPRINT_MAX_CHARS) at the six bytes of a `\uXXXX`
- * escape each are 600 000 bytes. */
+ * characters of text (PLAN_BLUEPRINT_MAX_CHARS) at the six bytes of a
+ * `\uXXXX` escape each are 600 000 bytes, and a document's own field names
+ * and punctuation at its largest (40 steps, 200 requirements, 100
+ * assumptions and ideas) stay well under the rest. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
 
 /** How often an open stream is sent a comment line, so nothing between the
@@ -235,6 +245,16 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       stream(res, planId);
       return;
     }
+    if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
+      if (segments[2] === 'revisions') {
+        json(res, 200, { revisions: ledger.listPlanBlueprints(planId) });
+        return;
+      }
+      const revision = segments[2] ?? '';
+      if (!/^[1-9][0-9]{0,8}$/.test(revision)) throw new PlanError('plan_invalid', 'a Blueprint revision is a whole number from 1');
+      json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
+      return;
+    }
     if (method !== 'POST') {
       json(res, 404, { error: 'not_found', path });
       return;
@@ -262,6 +282,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       if (unknown !== undefined) throw new PlanError('plan_invalid', `the body has an unknown field "${unknown}" (allowed: questions)`);
       duringItsTurn(planId);
       json(res, 201, { questions: ledger.askPlanQuestions(planId, body['questions']) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'assumptions' && segments[3] === 'keep') {
+      json(res, 200, { mark: ledger.keepPlanAssumption(planId, segments[2] ?? '', body) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'ideas' && segments[3] === 'star') {
+      json(res, 200, { mark: ledger.starPlanIdea(planId, segments[2] ?? '', body) });
       return;
     }
     if (segments.length === 4 && segments[1] === 'questions') {
@@ -298,7 +326,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
           // The refusal's words go to the caller only: one of them quotes the
           // owner's stored answer and note, which do not belong in the log.
           log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: code });
-          if (!res.headersSent) json(res, error.status, { error: code, detail: message });
+          // A refused Blueprint document also names each problem by its path.
+          const problems = error instanceof PlanError && error.problems.length > 0 ? { problems: error.problems } : {};
+          if (!res.headersSent) json(res, error.status, { error: code, detail: message, ...problems });
           return;
         }
         log('error', 'plan api request failed', { method: req.method, path, status: 500, error: message });

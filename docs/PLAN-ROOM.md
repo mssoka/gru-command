@@ -40,7 +40,12 @@ there, with or without a managed repository):
   she thinks (read from the stream), and **Ask her again** when messages
   are owed and no turn is running. A line says the conversation is about
   this plan only; factory alerts and the Gru chat stay in BUILD.
-- **The Blueprint**: the current revision, as a formatted page.
+- **The Blueprint**: the current revision, as a formatted page. The pane
+  holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
+  (`#plan-flow`, the flow diagram, empty and hidden until it is drawn) and
+  the sections (`#plan-sections`). Until the sections are drawn as their
+  own part, a document revision shows as the Markdown `blueprintMarkdown`
+  writes, without the flow; a phase-1 revision shows as it was written.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
   **Answer the deck**, and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
@@ -128,7 +133,14 @@ check: GC takes her writes only during the turn of the plan they name.
   None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists the cards answered
   since the message she last read was written, with any note, and names the
-  card when the owner's message was sent from one.
+  card when the owner's message was sent from one. It lists the owner's
+  marks made since then the same way (kept assumptions, starred ideas), and
+  names the step or assumption, with its revision, when a message was sent
+  from the Blueprint.
+- **She writes the Blueprint from a file.** She writes the document to a
+  file in a fresh temporary directory and posts it with `curl
+  --data-binary @file`, so a long document never passes through the
+  command line.
 - **Her words are stored as she said them**, without the refused characters,
   and cut at 20 000 characters.
 
@@ -145,16 +157,87 @@ A plan has a name, a status and an optional repository.
 - Ids are assigned by GC (`plan-` and twelve hex characters).
 - `GET /api/plans` lists every plan, the most recently changed first. A
   change is a new Blueprint revision, a card asked, reworded, answered,
-  parked or withdrawn, or the archive.
+  parked or withdrawn, a mark made or taken off, or the archive.
 
 ## The Blueprint
 
-One document per plan, in Markdown, kept as numbered revisions. Earlier
-revisions are kept. Writing it again with the same text changes nothing. The
-body is at most 100 000 characters.
+One document per plan, kept as numbered revisions. Earlier revisions are
+kept. Writing it again with the same document changes nothing. Its text
+fields hold at most 100 000 characters together.
+
+Since phase 2 the planner writes a **document** (format 2), JSON that GC
+checks field by field; revisions written before it are Markdown (format 1)
+and stay readable as they were. A revision is `{planId, revision,
+createdAt, format: 1, body}` or `{planId, revision, createdAt, format: 2,
+document}`. The shape, its limits and its checks are in
+`src/plans/blueprint-doc.ts`, which has no server imports, so the page
+uses the same types and the same `blueprintMarkdown`; roles/margo.md ("The
+Blueprint's shape") shows her a whole example.
+
+```json
+{
+  "shape": "drafting",
+  "sections": { "what": "…", "who": "…", "done": "…", "scope": "…", "today": "…", "how": "…" },
+  "requirements": [{ "id": "R1", "text": "…", "dropped": false }],
+  "assumptions": [{ "key": "sync-speed", "says": "…", "on": "R2", "quote": "within a minute" }],
+  "ideas": [{ "key": "expiry-reminders", "text": "…" }],
+  "flow": {
+    "lanes": [{ "id": "you", "name": "You", "app": false }],
+    "steps": [{ "id": "start", "lane": "you", "kind": "start", "title": "…", "sub": "…", "what": "…",
+                "next": "add", "branches": [], "behind": false, "unsure": null, "decidedBy": [], "requirements": [] }]
+  }
+}
+```
+
+- **Sections.** `what`, `who`, `done` and `scope` are required; `today` (what
+  is there now) and `how` (how it is built) may be left out. At most
+  20 000 characters each, Markdown inside.
+- **Requirements** have ids `R1`, `R2`, …, unique. An id is never removed
+  or reused: every id of the plan's previous document must be there again,
+  `"dropped": true` when it no longer applies.
+- **Assumptions** are what the planner assumed without a card. `on` and
+  `quote` go together: `on` names a section or a requirement id, and
+  `quote` must be words found in it exactly, so the page can mark them.
+- **Ideas** are parked ideas, kept out of the plan for now.
+- **The flow** has at most 6 lanes and 40 steps, exactly one `start` and
+  at least one `end`; every step is reached from the start and reaches an
+  end, and loops are fine. A `step` has `next`; a `decision` has 2 or 3
+  labelled `branches` (`side: true` draws a branch as the side way); an
+  `end` has neither. `next` and branch targets name steps, never the step
+  itself. `behind: true` (behind the scenes) is for a plain step and takes
+  no lane. `unsure` names a card of this plan that is not withdrawn: the
+  step waits on the owner's answer and is drawn dashed until it is
+  answered. `decidedBy` names cards or assumptions that decided the step,
+  so the page can say "You changed this since" when one of those answers
+  is newer than the revision; `requirements` names requirement ids.
+- **`shape`** is `drafting` (the default) or `agreed`; `agreed` is refused
+  while a card waits for the owner, parked ones included.
+- **A refusal** is `plan_invalid` with every problem at once (twenty at
+  most, then a count): the message lists them, and the route's answer
+  carries `problems: [{path, detail}]`, each `path` naming the field, e.g.
+  `document.flow.steps[3].next`. A request with `body` (the phase-1 form)
+  is refused with a pointer to roles/margo.md.
+
+**The owner's marks** sit outside the revisions and start no turn. Keeping
+an assumption (`kept`) records its words as the owner saw them in a named
+revision; when a later revision rewords it or takes it back, the keep
+lapses (`plan.mark` with `lapsed: true`). Starring a parked idea
+(`starred`) means it stays; a new revision cannot erase a star. The plan's
+view carries `marks: [{kind, key, text, markedAt}]`, and the next turn's
+message lists the marks made since the owner's newest message she dealt
+with.
+
+**Changing an answer never starts a turn.** A dashed step whose card is
+answered draws solid at once, from the card. A step whose `decidedBy`
+card was answered after the revision was written says "You changed this
+since; Margo redraws it when you next write."
+
+**Compare** across formats reads both sides as Markdown: a phase-1
+revision as it was written, a document through `blueprintMarkdown`.
 
 File names, identifiers and technical terms belong in the Blueprint. Only
-the characters listed under "Refused characters" below are refused.
+the characters listed under "Refused characters" below are refused, and a
+one-line field (a requirement, a step's title) refuses line breaks too.
 
 ## The question deck
 
@@ -238,16 +321,20 @@ objects of at most 1 MiB.
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}` with `openQuestions` per plan |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions}`; `blueprint` is null until one is written; `questions` in asking order |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
-| `POST /api/plans/:id/blueprint` | planner | `{body}` | `{blueprint}` |
+| `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
+| `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
+| `GET /api/plans/:id/blueprint/:n` | page | | `{blueprint}`, revision `n` as it was written |
+| `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
+| `POST /api/plans/:id/ideas/:key/star` | page | `{starred}` | `{mark}`, null once unstarred; no turn; starring an idea the current revision lacks is `blueprint_changed` |
 | `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}` |
 | `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}` |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}` |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
 | `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered |
-| `POST /api/plans/:id/messages` | page | `{text, questionKey?}` | `202 {message, turn}`; the planner's turn follows |
+| `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 
@@ -281,9 +368,13 @@ empty. Any other unknown field is refused, on the card, on an option and on
 an answer. An answer body is `{"answer": {"kind": "option", "optionId":
 "shared"}, "note": "only if it stays cheap", "cardRevision": 1}`.
 
-A message is `{id, planId, author, questionKey, createdAt, deliveredAt,
-body}`. `author` is `owner`, `planner` or `notice` (GC saying a turn could
-not start or stopped). `questionKey` is the card a message is about.
+A message is `{id, planId, author, questionKey, about, createdAt,
+deliveredAt, body}`. `author` is `owner`, `planner` or `notice` (GC saying
+a turn could not start or stopped). `questionKey` is the card a message is
+about. `about` is the part of the Blueprint an owner message is about:
+`{kind: "step" | "assumption", key, intent: "change" | "ask", revision}`,
+checked against that revision; a message has `questionKey` or `about`,
+never both.
 `deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
 with what the planner has said so far in a running turn.
 
@@ -311,9 +402,11 @@ over 1 MiB is `413 body_too_large`, whatever plan it names, and `POST
 /api/plans/:id/questions` refuses an unknown field in it next. After that a
 write looks its plan up before it reads what the body says, so an unknown or
 archived plan is the answer whatever the body holds. A refused plan request is
-`{error, detail}`, where `detail` says what to do instead: `plan_invalid` (400), `plan_not_found` and `question_not_found`
-(404), `plan_archived`, `question_answered`, `question_changed`,
-`question_withdrawn`, `deck_full`, `nothing_owed` and `not_your_turn` (409),
+`{error, detail}`, where `detail` says what to do instead (and a refused
+Blueprint document adds `problems`): `plan_invalid` (400), `plan_not_found`, `question_not_found`
+and `blueprint_not_found` (404), `plan_archived`, `question_answered`, `question_changed`,
+`question_withdrawn`, `deck_full`, `nothing_owed`, `not_your_turn` and
+`blueprint_changed` (409),
 `body_too_large` (413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
@@ -322,8 +415,10 @@ cause is in the service log.
 
 ## Storage
 
-Four tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
-`plan_questions` from migration 45, `plan_messages` from migration 46. Every write is a `LedgerApi`
+Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
+`plan_questions` from migration 45, `plan_messages` from migration 46, and
+`plan_marks` from migration 47, which also gave `plan_blueprints` its
+`format` and `plan_messages` its `about`. Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed.
 

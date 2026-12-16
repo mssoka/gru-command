@@ -1786,4 +1786,33 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE plan_questions ADD COLUMN answered_by TEXT;
     `,
   },
+  {
+    // The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md). A
+    // revision says its format: 1 is phase 1's Markdown, which every row
+    // written before this migration is and which stays readable; 2 is the
+    // JSON document (src/plans/blueprint-doc.ts) in the same body column.
+    // The row mapper refuses a format it does not know, so a later format
+    // ships with its own migration. plan_marks holds what the owner marked
+    // (an assumption kept, an idea starred) outside the revisions, so the
+    // planner's next revision cannot erase it; one row per (plan, kind,
+    // key), and a keep lapses (its row goes) when the assumption's words
+    // change. plan_messages.about is the step or assumption an owner
+    // message was sent from, as JSON.
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 47 first.
+    id: 47,
+    name: 'plan-blueprint-documents',
+    sql: `
+      ALTER TABLE plan_blueprints ADD COLUMN format INTEGER NOT NULL DEFAULT 1;
+      CREATE TABLE plan_marks (
+        plan_id   TEXT NOT NULL REFERENCES plans(id),
+        kind      TEXT NOT NULL,
+        key       TEXT NOT NULL,
+        marked_at TEXT NOT NULL,
+        text      TEXT NOT NULL,
+        PRIMARY KEY (plan_id, kind, key)
+      );
+      ALTER TABLE plan_messages ADD COLUMN about TEXT;
+    `,
+  },
 ];

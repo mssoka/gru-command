@@ -242,7 +242,9 @@ import {
   type RecoveryOwnerContract,
 } from './owner-approvals.js';
 import {
+  blueprintWriteDocument,
   countOpenQuestions,
+  deleteMark,
   describePlanAnswer,
   insertBlueprint,
   insertMessage,
@@ -251,16 +253,20 @@ import {
   markMessagesDelivered,
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
+  parseKeepBody,
   parsePlanAnswer,
-  parsePlanBlueprint,
   parsePlanCreate,
   parsePlanMessage,
   parsePlanQuestions,
+  parseStarBody,
   PlanError,
   quotesWords,
   reaskQuestion,
   rewordQuestion,
   selectBlueprint,
+  selectBlueprintRevisions,
+  selectMark,
+  selectMarks,
   selectMessages,
   selectPlan,
   selectPlanSummaries,
@@ -273,14 +279,18 @@ import {
   updateQuestionAnswer,
   updateQuestionParked,
   updateQuestionWithdrawn,
+  upsertMark,
+  type BlueprintRevisionInfo,
   type PlanAnswerer,
   type PlanBlueprint,
+  type PlanMark,
   type PlanMessage,
   type PlanQuestion,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
 } from './plans.js';
+import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 
 const VERIFICATION_KIND = 'verification.completed';
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
@@ -14588,13 +14598,15 @@ export class LedgerApi {
     return selectPlanSummaries(this.db);
   }
 
-  /** The plan, its current Blueprint and every question in asking order. */
+  /** The plan, its current Blueprint, every question in asking order and
+   * what the owner marked. */
   getPlanView(id: string): PlanView {
     const plan = this.requirePlan(id);
     return {
       plan,
       blueprint: plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision),
       questions: selectQuestions(this.db, id),
+      marks: selectMarks(this.db, id),
     };
   }
 
@@ -14610,18 +14622,115 @@ export class LedgerApi {
     });
   }
 
-  /** Write the Blueprint (`{body}`) as a new revision; earlier revisions
-   * are kept. The same text again is a no-op. */
+  /**
+   * Write the Blueprint (`{document}`) as a new revision; earlier revisions
+   * are kept. The document is parsed against the plan
+   * (src/plans/blueprint-doc.ts): every requirement id of the current
+   * document is still there, a dashed step names a card the plan has, and
+   * so on; a refusal names every problem by its path. The same document
+   * again is a no-op. A keep whose assumption this revision rewords or
+   * leaves out lapses with it.
+   */
   recordPlanBlueprint(id: string, value: unknown, now = nowIso()): PlanBlueprint {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
-      const body = parsePlanBlueprint(value);
+      const raw = blueprintWriteDocument(value);
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
-      if (current !== null && current.body === body) return current;
-      const blueprint: PlanBlueprint = { planId: id, revision: plan.blueprintRevision + 1, createdAt: now, body };
-      insertBlueprint(this.db, blueprint);
-      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision: blueprint.revision, chars: body.length } });
-      return blueprint;
+      let document: BlueprintDocument;
+      try {
+        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+      } catch (error) {
+        if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
+        throw error;
+      }
+      const stored = JSON.stringify(document);
+      if (current?.format === 2 && JSON.stringify(current.document) === stored) return current;
+      const revision = plan.blueprintRevision + 1;
+      insertBlueprint(this.db, id, revision, document, now);
+      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision, format: 2, shape: document.shape, chars: stored.length } });
+      for (const mark of selectMarks(this.db, id)) {
+        if (mark.kind !== 'kept' || document.assumptions.some((assumption) => assumption.key === mark.key && assumption.says === mark.text)) continue;
+        deleteMark(this.db, id, 'kept', mark.key);
+        this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'kept', key: mark.key, marked: false, lapsed: true } });
+      }
+      return selectBlueprint(this.db, id, revision) as PlanBlueprint;
+    });
+  }
+
+  /** Every revision of a plan's Blueprint, oldest first, without content. */
+  listPlanBlueprints(id: string): readonly BlueprintRevisionInfo[] {
+    this.requirePlan(id);
+    return selectBlueprintRevisions(this.db, id);
+  }
+
+  /** One revision of a plan's Blueprint, in whichever format it was written. */
+  getPlanBlueprint(id: string, revision: number): PlanBlueprint {
+    const plan = this.requirePlan(id);
+    const blueprint = selectBlueprint(this.db, id, revision);
+    if (blueprint === null) {
+      throw new PlanError('blueprint_not_found', plan.blueprintRevision === 0
+        ? `plan "${id}" has no Blueprint yet`
+        : `plan "${id}" has no Blueprint revision ${revision}; its revisions are 1 to ${plan.blueprintRevision}`);
+    }
+    return blueprint;
+  }
+
+  /**
+   * The owner keeps an assumption as it reads (`{revision}`: the revision
+   * they were shown). Recorded outside the revisions, with no turn; it holds
+   * until the planner rewords the assumption or leaves it out. Refused with
+   * `blueprint_changed` when that already happened after the shown revision.
+   * Keeping it again is a no-op.
+   */
+  keepPlanAssumption(id: string, key: string, value: unknown, now = nowIso()): PlanMark {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const shown = parseKeepBody(value);
+      const seen = shown > plan.blueprintRevision ? null : selectBlueprint(this.db, id, shown);
+      if (seen === null) {
+        throw new PlanError('plan_invalid', `revision ${shown} is not a revision of this plan's Blueprint (it has ${plan.blueprintRevision})`);
+      }
+      const was = seen.format === 2 ? seen.document.assumptions.find((assumption) => assumption.key === key) : undefined;
+      if (was === undefined) throw new PlanError('plan_invalid', `revision ${shown} of the Blueprint has no assumption "${key}"`);
+      const current = this.currentPlanDocument(plan);
+      const reads = current?.assumptions.find((assumption) => assumption.key === key);
+      if (reads === undefined || reads.says !== was.says) {
+        throw new PlanError('blueprint_changed',
+          `the planner ${reads === undefined ? 'took the assumption back' : 'reworded the assumption'} "${key}" after revision ${shown}: read the Blueprint again and keep it as it reads now`);
+      }
+      const existing = selectMark(this.db, id, 'kept', key);
+      if (existing !== null && existing.text === reads.says) return existing;
+      const mark: PlanMark = { kind: 'kept', key, text: reads.says, markedAt: now };
+      upsertMark(this.db, id, mark);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'kept', key, marked: true, revision: shown } });
+      return mark;
+    });
+  }
+
+  /**
+   * The owner stars a parked idea (`{starred: true}`: it stays in the plan)
+   * or takes the star off (`{starred: false}`). Recorded outside the
+   * revisions, with no turn. Starring an idea the current Blueprint does
+   * not have is `blueprint_changed`; the same mark again is a no-op.
+   */
+  starPlanIdea(id: string, key: string, value: unknown, now = nowIso()): PlanMark | null {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const starred = parseStarBody(value);
+      const existing = selectMark(this.db, id, 'starred', key);
+      if (!starred) {
+        if (existing === null) return null;
+        deleteMark(this.db, id, 'starred', key);
+      } else {
+        const idea = this.currentPlanDocument(plan)?.ideas.find((candidate) => candidate.key === key);
+        if (idea === undefined) throw new PlanError('blueprint_changed', `the Blueprint has no parked idea "${key}" now: read it again`);
+        if (existing !== null) return existing;
+        upsertMark(this.db, id, { kind: 'starred', key, text: idea.text, markedAt: now });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'starred', key, marked: starred } });
+      return selectMark(this.db, id, 'starred', key);
     });
   }
 
@@ -14770,9 +14879,19 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const input = parsePlanMessage(value);
       if (input.questionKey !== null) this.requirePlanQuestion(id, input.questionKey);
+      const about = input.about ?? null;
+      if (about !== null) {
+        // It names something the owner was shown: a step or an assumption of
+        // that revision, whatever the newest one says.
+        const seen = selectBlueprint(this.db, id, about.revision);
+        const doc = seen?.format === 2 ? seen.document : null;
+        if (doc === null) throw new PlanError('plan_invalid', `message about.revision ${about.revision} is not a Blueprint document of this plan`);
+        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key) : doc.assumptions.some((assumption) => assumption.key === about.key);
+        if (!found) throw new PlanError('plan_invalid', `revision ${about.revision} of the Blueprint has no ${about.kind} "${about.key}"`);
+      }
       const message = insertMessage(this.db, id, 'owner', input, now);
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey } });
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
       return message;
     });
   }
@@ -14829,6 +14948,12 @@ export class LedgerApi {
     const plan = selectPlan(this.db, id);
     if (plan === null) throw new PlanError('plan_not_found', `plan "${id}" not found`);
     return plan;
+  }
+
+  /** The current revision's document, or null while it is Markdown or absent. */
+  private currentPlanDocument(plan: PlanRecord): BlueprintDocument | null {
+    const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, plan.id, plan.blueprintRevision);
+    return current?.format === 2 ? current.document : null;
   }
 
   private requireOpenPlan(id: string): PlanRecord {

@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -107,6 +108,41 @@ describe('the mock planner (#693)', () => {
     // (`plan` while thinking), her reply, and `plan` for the recorded reply
     // before the turn ends.
     expect(stream.seen).toEqual(['turn:idle', 'plan', 'turn:thinking', 'delta', 'tool', 'plan', 'delta', 'plan', 'turn:idle']);
+  });
+
+  it('writes Pantry Pal as a document GC itself would take, keeps its revisions, and takes keeps and stars as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const first = await call<{ blueprint: { format: number; document: BlueprintDocument }; questions: readonly BlueprintCardRef[]; marks: readonly unknown[] }>('GET', `/api/plans/${planId}`);
+    expect([first.blueprint.format, first.marks]).toEqual([2, []]);
+    // What the mock wrote is what the real parser keeps, unchanged.
+    expect(parseBlueprintDocument(first.blueprint.document, { previous: null, cards: first.questions })).toEqual(first.blueprint.document);
+    expect(first.blueprint.document.flow?.steps.find((step) => step.unsure !== null)?.unsure).toBe('data-storage');
+    expect(first.blueprint.document.sections.what).toContain('A household app that knows what is in the pantry.');
+
+    const kept = await call<{ mark: { kind: string; text: string } }>('POST', `/api/plans/${planId}/assumptions/sync-speed/keep`, { revision: 1 });
+    expect(kept.mark).toMatchObject({ kind: 'kept', text: 'Within a minute is fast enough; it need not be instant.' });
+    await call('POST', `/api/plans/${planId}/ideas/recipes/star`, { starred: true });
+    expect((await call<{ marks: readonly { key: string }[] }>('GET', `/api/plans/${planId}`)).marks.map((mark) => mark.key)).toEqual(['sync-speed', 'recipes']);
+    expect(await call('POST', `/api/plans/${planId}/ideas/recipes/star`, { starred: false })).toEqual({ mark: null });
+
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Scan barcodes.', about: { kind: 'step', key: 'add', intent: 'change', revision: 1 } });
+    await expect.poll(async () => (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(2);
+    expect(await call('GET', `/api/plans/${planId}/blueprint/revisions`)).toEqual({ revisions: [
+      { revision: 1, createdAt: expect.any(String), format: 2 },
+      { revision: 2, createdAt: expect.any(String), format: 2 },
+    ] });
+    const messages = await call<{ messages: readonly { about: unknown }[] }>('GET', `/api/plans/${planId}/messages`);
+    expect(messages.messages.map((message) => message.about)).toContainEqual({ kind: 'step', key: 'add', intent: 'change', revision: 1 });
+    // The mock refuses what GC refuses, with GC's codes.
+    const refused = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+      const response = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      return [response.status, ((await response.json()) as { error: string }).error];
+    };
+    expect(await refused('GET', `/api/plans/${planId}/blueprint/3`)).toEqual([404, 'blueprint_not_found']);
+    expect(await refused('POST', `/api/plans/${planId}/assumptions/nothing/keep`, { revision: 2 })).toEqual([400, 'plan_invalid']);
+    expect(await refused('POST', `/api/plans/${planId}/ideas/nothing/star`, { starred: true })).toEqual([409, 'blueprint_changed']);
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {

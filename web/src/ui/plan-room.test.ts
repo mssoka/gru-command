@@ -4,6 +4,7 @@ import {
   PlanClientError,
   type PlanAnswerJson,
   type PlanConversationJson,
+  type PlanMessageAboutJson,
   type PlanMessageJson,
   type PlanQuestionJson,
   type PlanStreamEventJson,
@@ -13,6 +14,7 @@ import {
   PlanClient,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
+import { BLUEPRINT_EMPTY_TEXT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import {
   LAST_PLAN_KEY,
@@ -84,7 +86,7 @@ function card(key: string, seq: number, extra: Partial<PlanQuestionJson> = {}): 
 }
 
 function msg(id: number, author: PlanMessageJson['author'], body: string, questionKey: string | null = null): PlanMessageJson {
-  return { id, planId: PLAN, author, questionKey, createdAt: '2026-12-15T10:00:00.000Z', deliveredAt: null, body };
+  return { id, planId: PLAN, author, questionKey, about: null, createdAt: '2026-12-15T10:00:00.000Z', deliveredAt: null, body };
 }
 
 /** A promise the test settles when it chooses: a slow read or write. */
@@ -115,11 +117,11 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[] } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
-      blueprint: { planId: PLAN, revision: 3, createdAt: 't', body: '# Pantry Pal\n\n## Requirements\n\n- **R1** Both phones agree.' },
+      blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 1, body: '# Pantry Pal\n\n## Requirements\n\n- **R1** Both phones agree.' },
       questions: [
         card('data-storage', 1),
         card('sign-in', 2, { card: { kind: 'keep', question: 'How do you sign in?', context: 'c', tag: 'cheap to change', options: [], recommendedOption: null, recommendation: 'r', keep: 'Emailed link' } }),
@@ -127,8 +129,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
         card('done', 4, { status: 'answered', answer: { kind: 'option', optionId: 'local' }, note: 'keep it cheap', answeredBy: 'planner', answeredAt: 't' }),
         card('gone', 5, { status: 'withdrawn' }),
       ],
+      marks: [],
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [] }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [] }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -147,7 +150,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [] });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [] });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -171,6 +174,24 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
     park: vi.fn(async (planId: string, key: string) => record(planId, key, (question) => ({ ...question, parkedAt: '2026-12-15T12:00:00.000Z' }))),
+    // Marks record on the plan as the routes do, and start no turn.
+    keep: vi.fn(async (planId: string, key: string, _revision: number) => {
+      const mark = { kind: 'kept' as const, key, text: `Kept ${key}.`, markedAt: 't' };
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, marks: [...view.marks, mark] });
+      return mark;
+    }),
+    star: vi.fn(async (planId: string, key: string, starred: boolean) => {
+      const view = views.get(planId)!;
+      const mark = { kind: 'starred' as const, key, text: `Starred ${key}.`, markedAt: 't' };
+      views.set(planId, { ...view, marks: starred ? [...view.marks, mark] : view.marks.filter((entry) => entry.key !== key) });
+      return starred ? mark : null;
+    }),
+    sayAbout: vi.fn(async (planId: string, text: string, about: PlanMessageAboutJson) => {
+      const message = { ...msg(nextId++, 'owner', text), planId, about };
+      conversations.get(planId)!.push(message);
+      return { message, turn: { state: 'thinking' as const, partial: '' } };
+    }),
     repositories: vi.fn(async () => [{ name: 'shop', displayName: 'Shop app' }]),
     stream: vi.fn((planId: string, onEvent: (event: PlanStreamEventJson) => void, signal: AbortSignal) =>
       new Promise<void>((resolve, reject) => {
@@ -207,6 +228,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     mountDeck: options.mountDeck ?? deckDouble().mount,
     onUnauthorized,
     reconnectDelaysMs: options.reconnectDelaysMs ?? [0],
+    ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
   });
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector)!;
   const text = (selector: string): string => $(selector).textContent ?? '';
@@ -1008,7 +1030,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [] });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1135,6 +1157,47 @@ describe('the deck on the Plan room page', () => {
     expect(h.client.say).toHaveBeenCalledWith(PLAN, 'What does the server cost?', 'data-storage');
     const asked = [...h.root.querySelectorAll('#plan-log .plan-msg--owner')].at(-1)!;
     expect(asked.textContent).toBe('About: Question data-storage?What does the server cost?');
+  });
+
+  it('gives the Blueprint\'s parts the shown revision and the owner\'s actions: keep and star read the plan again with no turn, writing about a part starts one', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = vi.fn((mount: HTMLElement, view: BlueprintView) => {
+      drawn.push(view);
+      mount.append(Object.assign(document.createElement('p'), { className: 'part', textContent: `revision ${view.blueprint.revision}, ${view.marks.length} marks` }));
+    });
+    const flow = vi.fn();
+    const h = harness({ blueprintParts: { sections, flow } });
+    await h.view.start();
+    // A Markdown revision has no flow to draw: the flow mount stays empty and hidden.
+    expect([h.text('#plan-sections'), h.$('#plan-flow').hidden, flow.mock.calls.length]).toEqual(['revision 3, 0 marks', true, 0]);
+    const { actions } = drawn.at(-1)!;
+    const reads = h.client.view.mock.calls.length;
+    await actions.keep('speed', 3);
+    expect(h.client.keep).toHaveBeenCalledWith(PLAN, 'speed', 3);
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    expect(h.root.querySelectorAll('#plan-sections .part')).toHaveLength(1);
+    expect(h.text('#plan-sections')).toBe('revision 3, 1 marks');
+    await actions.star('recipes', true);
+    await actions.star('recipes', false);
+    expect(h.client.star.mock.calls).toEqual([[PLAN, 'recipes', true], [PLAN, 'recipes', false]]);
+    expect(h.client.say).not.toHaveBeenCalled();
+    expect(h.client.retry).not.toHaveBeenCalled();
+
+    const about = { kind: 'step', key: 'add', intent: 'change', revision: 3 } as const;
+    await actions.say('Scan it instead.', about);
+    expect(h.client.sayAbout).toHaveBeenCalledWith(PLAN, 'Scan it instead.', about);
+    expect(h.said().at(-1)).toContain('Scan it instead.');
+
+    // A refused keep rejects with its code after reading the plan again.
+    h.client.keep.mockRejectedValueOnce(new PlanClientError('blueprint_changed', 'the planner reworded it', 409));
+    const before = h.client.view.mock.calls.length;
+    await expect(actions.keep('speed', 3)).rejects.toMatchObject({ code: 'blueprint_changed' });
+    expect(h.client.view.mock.calls.length).toBe(before + 1);
+
+    // A plan with no Blueprint yet shows the empty one, not the last plan's.
+    await h.view.show(OTHER);
+    expect(h.text('#plan-sections')).toBe(BLUEPRINT_EMPTY_TEXT);
+    expect(h.$('#plan-flow').hidden).toBe(true);
   });
 
   it('closes the deck when another plan is shown', async () => {

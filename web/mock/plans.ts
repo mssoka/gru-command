@@ -4,9 +4,13 @@
  * in memory, the live stream, and a scripted planner whose replies are the
  * same every run. Her turns run one at a time, like the real planner's:
  * working talk, a tool call, then she writes through her routes while she
- * is still thinking (the first turn of a plan writes the Blueprint and asks
- * two questions, every later one adds to the Blueprint), each write sending
- * `plan`; then her reply word by word, recorded at the end of the turn.
+ * is still thinking (the first turn of a plan asks two questions and writes
+ * the Blueprint, Pantry Pal's document from web/mock/plan-examples.ts with
+ * the demo's flow; every later one adds to it), each write sending `plan`;
+ * then her reply word by word, recorded at the end of the turn. Every
+ * document she writes goes through the real parser
+ * (src/plans/blueprint-doc.ts), as GC's would. The owner's keep and star
+ * routes, the revision list and one revision answer as GC's do.
  *
  * Test controls (token-authed, on the mock's own server): POST
  * /__plan-turn-hold parks the next turn after its last words until POST
@@ -19,15 +23,19 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../../src/plans/blueprint-doc.js';
 import type {
   PlanAnswerJson,
   PlanBlueprintJson,
+  PlanMarkJson,
+  PlanMessageAboutJson,
   PlanMessageJson,
   PlanQuestionJson,
   PlanRecordJson,
   PlanStreamEventJson,
   PlanTurnJson,
 } from '../src/lib/plan-client.js';
+import { pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -38,6 +46,9 @@ const MANAGED_REPOS: readonly string[] = [];
 interface MockPlan {
   record: PlanRecordJson;
   blueprint: PlanBlueprintJson | null;
+  /** Every revision, oldest first. */
+  revisions: PlanBlueprintJson[];
+  marks: PlanMarkJson[];
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
@@ -128,41 +139,33 @@ function text(value: unknown, what: string, max: number): string {
   return value.trim();
 }
 
-function record(entry: MockPlan, author: PlanMessageJson['author'], body: string, questionKey: string | null): PlanMessageJson {
+function record(entry: MockPlan, author: PlanMessageJson['author'], body: string, questionKey: string | null, about: PlanMessageAboutJson | null = null): PlanMessageJson {
   messageSeq += 1;
-  const message: PlanMessageJson = { id: messageSeq, planId: entry.record.id, author, questionKey, createdAt: now(), deliveredAt: null, body };
+  const message: PlanMessageJson = { id: messageSeq, planId: entry.record.id, author, questionKey, about, createdAt: now(), deliveredAt: null, body };
   entry.messages.push(message);
   return message;
 }
 
-function writeBlueprint(entry: MockPlan, body: string): void {
-  const revision = (entry.blueprint?.revision ?? 0) + 1;
-  entry.blueprint = { planId: entry.record.id, revision, createdAt: now(), body };
-  entry.record = { ...entry.record, blueprintRevision: revision };
-  touch(entry);
+function currentDocument(entry: MockPlan): BlueprintDocument | null {
+  return entry.blueprint?.format === 2 ? entry.blueprint.document : null;
 }
 
-function firstBlueprint(name: string, said: string): string {
-  return [
-    `# ${name}`,
-    '',
-    '## Why and who',
-    '',
-    `What you told me: ${said}`,
-    '',
-    '## Done looks like',
-    '',
-    'You open it and it already knows what you need. *Assumed for now: one household, two people.*',
-    '',
-    '## Requirements',
-    '',
-    '- **R1** Both people see the same list on their own phone.',
-    '- **R2** A change made by one shows for the other within a minute.',
-    '',
-    '## How it is built',
-    '',
-    'A web app you add to the home screen, with one shared record.',
-  ].join('\n');
+/** Her write, through the real parser: a mock document that breaks a rule
+ * fails as loudly as GC would refuse it. A keep whose words changed lapses. */
+function writeBlueprint(entry: MockPlan, sent: unknown): void {
+  let document: BlueprintDocument;
+  try {
+    document = parseBlueprintDocument(sent, { previous: currentDocument(entry), cards: entry.questions });
+  } catch (error) {
+    if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
+    throw error;
+  }
+  const revision = (entry.blueprint?.revision ?? 0) + 1;
+  entry.blueprint = { planId: entry.record.id, revision, createdAt: now(), format: 2, document };
+  entry.revisions.push(entry.blueprint);
+  entry.marks = entry.marks.filter((mark) => mark.kind !== 'kept' || document.assumptions.some((assumption) => assumption.key === mark.key && assumption.says === mark.text));
+  entry.record = { ...entry.record, blueprintRevision: revision };
+  touch(entry);
 }
 
 function firstQuestions(entry: MockPlan): void {
@@ -251,12 +254,15 @@ async function runTurn(id: string, mine: number): Promise<boolean> {
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
     : `Noted. I have added that to the Blueprint (revision ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
-  // planner does: the page hears `plan` mid-turn.
+  // planner does: the page hears `plan` mid-turn. The cards first: a dashed
+  // step names the card it waits on.
+  const current = currentDocument(entry);
   if (first) {
-    writeBlueprint(entry, firstBlueprint(entry.record.name, last?.body ?? ''));
     firstQuestions(entry);
-  } else if (entry.blueprint !== null) {
-    writeBlueprint(entry, `${entry.blueprint.body}\n\n## Notes from you\n\n${heard.map((message) => `- ${message.body}`).join('\n')}`);
+    writeBlueprint(entry, pantryPalDocument(last?.body ?? null));
+  } else if (current !== null) {
+    const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
+    writeBlueprint(entry, { ...current, sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` } });
   }
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
@@ -370,14 +376,24 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, questions: [], messages: [], partial: '', streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', streams: new Set() });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: entry.questions });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: entry.questions, marks: entry.marks });
+    return;
+  }
+  if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
+    if (key === 'revisions') {
+      json(res, 200, { revisions: entry.revisions.map(({ revision, createdAt, format }) => ({ revision, createdAt, format })) });
+      return;
+    }
+    const found = entry.revisions.find((revision) => String(revision.revision) === key);
+    if (found === undefined) throw new Refusal(404, 'blueprint_not_found', `this plan has no Blueprint revision ${key}`);
+    json(res, 200, { blueprint: found });
     return;
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
@@ -393,7 +409,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   if (part === 'messages' && key === undefined) {
     planning(entry);
     const questionKey = typeof body['questionKey'] === 'string' ? body['questionKey'] : null;
-    const message = record(entry, 'owner', text(body['text'], 'message text', 20_000), questionKey);
+    const about = typeof body['about'] === 'object' && body['about'] !== null ? body['about'] as PlanMessageAboutJson : null;
+    const message = record(entry, 'owner', text(body['text'], 'message text', 20_000), questionKey, about);
     touch(entry);
     emit(entry, { type: 'plan' });
     enqueue(entry);
@@ -411,6 +428,38 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     entry.record = { ...entry.record, status: 'archived', updatedAt: now() };
     emit(entry, { type: 'plan' });
     json(res, 200, { plan: entry.record });
+    return;
+  }
+  if (part === 'assumptions' && key !== undefined && action === 'keep') {
+    planning(entry);
+    const shown = entry.revisions.find((revision) => revision.revision === body['revision']);
+    const was = shown?.format === 2 ? shown.document.assumptions.find((assumption) => assumption.key === key) : undefined;
+    if (was === undefined) throw new Refusal(400, 'plan_invalid', `that revision of the Blueprint has no assumption "${key}"`);
+    const reads = currentDocument(entry)?.assumptions.find((assumption) => assumption.key === key);
+    if (reads === undefined || reads.says !== was.says) throw new Refusal(409, 'blueprint_changed', `the planner changed the assumption "${key}" since; read the Blueprint again`);
+    const mark: PlanMarkJson = entry.marks.find((candidate) => candidate.kind === 'kept' && candidate.key === key) ?? { kind: 'kept', key, text: reads.says, markedAt: now() };
+    entry.marks = [...entry.marks.filter((candidate) => candidate !== mark), mark];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { mark });
+    return;
+  }
+  if (part === 'ideas' && key !== undefined && action === 'star') {
+    planning(entry);
+    if (typeof body['starred'] !== 'boolean') throw new Refusal(400, 'plan_invalid', 'starred must be true or false');
+    const existing = entry.marks.find((candidate) => candidate.kind === 'starred' && candidate.key === key) ?? null;
+    let mark: PlanMarkJson | null = null;
+    if (body['starred']) {
+      const idea = currentDocument(entry)?.ideas.find((candidate) => candidate.key === key);
+      if (idea === undefined) throw new Refusal(409, 'blueprint_changed', `the Blueprint has no parked idea "${key}" now; read it again`);
+      mark = existing ?? { kind: 'starred', key, text: idea.text, markedAt: now() };
+      if (existing === null) entry.marks = [...entry.marks, mark];
+    } else {
+      entry.marks = entry.marks.filter((candidate) => candidate !== existing);
+    }
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { mark });
     return;
   }
   if (part === 'questions' && key !== undefined && (action === 'answer' || action === 'park')) {

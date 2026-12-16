@@ -1,6 +1,6 @@
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { LedgerApi } from '../ledger/api.js';
-import { describePlanAnswer, PLAN_MESSAGE_MAX_CHARS, PlanError, type PlanMessage, type PlanQuestion, type PlanRecord } from '../ledger/plans.js';
+import { describePlanAnswer, PLAN_MESSAGE_MAX_CHARS, PlanError, type PlanMark, type PlanMessage, type PlanMessageAbout, type PlanQuestion, type PlanRecord } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
@@ -135,6 +135,19 @@ export interface PlannerPromptInput {
   readonly answered: readonly PlanQuestion[];
   /** The questions by key, to name the card an owner message is about. */
   readonly questions: readonly PlanQuestion[];
+  /** What the owner marked in the Blueprint (kept assumptions, starred
+   * ideas) after the owner wrote the newest message a turn of hers has
+   * already dealt with, like `answered`. Marks start no turn. */
+  readonly marks?: readonly PlanMark[];
+}
+
+/** Who said it, and about what, for an owner message sent from a step or an
+ * assumption of the Blueprint. */
+function aboutLine(about: PlanMessageAbout): string {
+  const what = about.kind === 'step' ? `the step "${about.key}"` : `your assumption "${about.key}"`;
+  return about.intent === 'change'
+    ? `The owner wants ${what} changed, as revision ${about.revision} of the Blueprint has it, and says:`
+    : `The owner asks about ${what}, as revision ${about.revision} of the Blueprint has it:`;
 }
 
 /**
@@ -173,13 +186,23 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       if (question.note !== null) lines.push('  with the note:', quoted(question.note));
     }
   }
+  const marks = input.marks ?? [];
+  if (marks.length > 0) {
+    lines.push('', 'What the owner marked in the Blueprint since then (marks start no turn, and GC keeps them outside your revisions):');
+    for (const mark of marks) {
+      lines.push(mark.kind === 'kept'
+        ? `- kept your assumption "${mark.key}" as it reads; leave its words as they are:`
+        : `- starred the parked idea "${mark.key}": it stays, under ideas or built into the plan:`, quoted(mark.text));
+    }
+  }
   const shown = input.owed.slice(-OWED_MESSAGES);
   if (shown.length < input.owed.length) {
     lines.push('', `The owner has said ${input.owed.length} things since your last reply; these are the newest ${shown.length}.`);
   }
   for (const message of shown) {
     const card = message.questionKey === null ? undefined : input.questions.find((question) => question.key === message.questionKey);
-    lines.push('', card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
+    const who = message.about !== null ? aboutLine(message.about) : card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`;
+    lines.push('', who, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
   }
   return lines.join('\n');
 }
@@ -301,6 +324,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       recap: fresh ? history.filter((message) => !owedIds.has(message.id)).slice(-RECAP_MESSAGES) : [],
       answered: view.questions.filter((question) => question.answeredAt !== null && (lastRead === null || question.answeredAt > lastRead.createdAt)),
       questions: view.questions,
+      marks: view.marks.filter((mark) => lastRead === null || mark.markedAt > lastRead.createdAt),
     });
     // One card's question gets its answer on that card.
     const about = owed.every((message) => message.questionKey === owed[0]!.questionKey) ? owed[0]!.questionKey : null;

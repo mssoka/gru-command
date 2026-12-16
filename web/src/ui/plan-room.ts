@@ -24,6 +24,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
+import { mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -33,8 +34,19 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 
 export type PlanRoomClient = Pick<
   PlanClient,
-  'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'retry' | 'repositories' | 'stream'
+  'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'retry' | 'repositories' | 'stream'
 >;
+
+/**
+ * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
+ * out, the sections are the revision as Markdown and "How it works" stays
+ * empty.
+ */
+export const BLUEPRINT_PARTS: PlanBlueprintParts = {
+  // sections: the Blueprint page (#693 phase 2, step 2).
+
+  // flow: the flow diagram (#693 phase 2, step 3).
+};
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
 export interface PlanRoomRouter {
@@ -78,6 +90,8 @@ export interface PlanRoomOptions {
   readonly onUnauthorized: (detail: string) => void;
   /** Waits before each stream reconnect; the last repeats. */
   readonly reconnectDelaysMs?: readonly number[];
+  /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
+  readonly blueprintParts?: PlanBlueprintParts;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -150,6 +164,7 @@ export class PlanRoomView {
   private readonly scope: HTMLElement;
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
+  private readonly blueprint: PlanBlueprintHost;
   private readonly waitCount: HTMLElement;
   private readonly sidePane: HTMLElement;
   private readonly waitList: HTMLElement;
@@ -340,6 +355,7 @@ export class PlanRoomView {
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     doc.append(docHead, this.docBody);
+    this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
 
     // ── Waiting on you.
     const side = el('section', 'plan-pane plan-side');
@@ -931,10 +947,11 @@ export class PlanRoomView {
     }
   }
 
-  /** A write from the deck: the plan is read again after it, and after a
-   * refusal too, so the deck shows each card as it is now (a card that
-   * moved on is `question_changed`). The refusal still reaches the deck. */
-  private async cardWrite(planId: string, write: () => Promise<PlanQuestionJson>): Promise<void> {
+  /** A write from the deck or the Blueprint: the plan is read again after
+   * it, and after a refusal too, so each card and each mark shows as it is
+   * now (a card that moved on is `question_changed`, an assumption reworded
+   * since is `blueprint_changed`). The refusal still reaches the caller. */
+  private async cardWrite(planId: string, write: () => Promise<unknown>): Promise<void> {
     try {
       await write();
     } catch (error) {
@@ -1096,14 +1113,27 @@ export class PlanRoomView {
   }
 
   private renderBlueprint(): void {
-    const blueprint = this.view?.blueprint ?? null;
-    if (blueprint === null) {
-      this.docTitle.textContent = 'Blueprint';
-      this.docBody.replaceChildren(el('p', 'plan-doc__empty', `No Blueprint yet. ${PLANNER_NAME} writes it from your conversation: why and who, what done looks like, the requirements, and how it is built.`));
-      return;
-    }
-    this.docTitle.textContent = `Blueprint · revision ${blueprint.revision}`;
-    this.docBody.replaceChildren(renderMarkdown(blueprint.body, el('div', 'plan-doc__md')));
+    const view = this.view;
+    const blueprint = view?.blueprint ?? null;
+    this.docTitle.textContent = blueprint === null ? 'Blueprint' : `Blueprint · revision ${blueprint.revision}`;
+    if (view === null) this.blueprint.showEmpty();
+    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
+  }
+
+  /** What the Blueprint's parts can do, for the plan shown. Keeping and
+   * starring start no turn; writing about a step or an assumption does. */
+  private blueprintActions(planId: string): BlueprintActions {
+    return {
+      keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
+      star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
+      say: async (text, about) => {
+        const sent = await this.client.sayAbout(planId, text, about);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      },
+    };
   }
 
   private renderWaiting(): void {
