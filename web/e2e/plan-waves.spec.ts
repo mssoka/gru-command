@@ -91,6 +91,9 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
   await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText('Waiting for a free minion');
   await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for Shared list and Barcode scanning to be merged');
+  // Said whole in the narrow column, not cut off.
+  const cut = await card(page, 'quick-add').locator('.plan-waves__row > *').evaluate((node) => node.scrollHeight > node.clientHeight + 1);
+  expect(cut).toBe(false);
   await expect(card(page, 'live-updates').getByRole('checkbox')).toBeChecked();
 
   // Ready for the owner: the card leads to the pull request, and nothing moves.

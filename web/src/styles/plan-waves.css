@@ -224,15 +224,16 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__handover { margin: 0; font-size: 12px; line-height: 1.35; font-weight: 800; color: var(--ink); }
 
 
-/* The status row is two lines tall, whatever it says: a status that
-   changes never moves a card. Longer words are cut at two lines here and
-   said whole in the card's panel. */
+/* The status row is three lines tall, whatever it says: a status that
+   changes never moves a card, and "waiting for" two heists fits a narrow
+   column whole. Longer words are cut at three lines here and said whole in
+   the card's panel. */
 .plan-waves__row {
   position: relative;
   z-index: 2;
   display: flex;
   align-items: center;
-  height: calc(2 * 1.3em + 12px);
+  height: calc(3 * 1.3em + 12px);
   box-sizing: border-box;
   margin-top: 2px;
   padding-top: 6px;
@@ -242,7 +243,7 @@ body.plan-waves-open { overflow: hidden; }
   overflow: hidden;
 }
 .plan-waves__row > * { min-width: 0; max-width: 100%; }
-.plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
 .plan-waves__tick-box { width: 18px; height: 18px; margin: 0; accent-color: var(--line); cursor: pointer; }
 .plan-waves__tick-box:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
@@ -251,7 +252,7 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__chip {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
   font-size: 12px;
   font-weight: 800;
@@ -294,9 +295,8 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
   .plan-waves__frame { overflow: visible; padding: 0; margin: 0; }
   .plan-waves__grid { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
   .plan-waves__lines { display: none; }
-  /* Every control a thumb can hit: 44px at least. The row is fixed at that,
-     so a status that changes still moves nothing. */
-  .plan-waves__row { height: 48px; }
+  /* Every control a thumb can hit: 44px at least (the row's three lines
+     are more). */
   .plan-waves__tick, .plan-waves__copy-tick { min-height: 44px; }
   .plan-waves__pr { display: inline-flex; align-items: center; min-height: 44px; }
   .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
@@ -304,6 +304,7 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
   .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
   /* Below the button here: with nothing to say it takes no room, and the
      button stays where it is when it has. */
+  .plan-waves__why-wait { min-height: 0; }
   .plan-waves__why-wait:empty { display: none; }
 }
 
