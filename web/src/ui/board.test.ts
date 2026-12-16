@@ -5287,6 +5287,8 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
       document.dispatchEvent(new Event('visibilitychange'));
       expect(client.markNotificationShown).not.toHaveBeenCalled();
       expect([...onScreen].sort()).toEqual(['resolved-unseen', 'toast-gone', 'toast-stays']);
+      // The open panel did not mark them seen: the badge still counts them.
+      expect(document.getElementById('notification-badge')!.textContent).toBe('2');
       // One toast times out while the page is hidden; then the owner comes back.
       onScreen.delete('toast-gone');
       onScreen.delete('resolved-unseen');
@@ -5297,6 +5299,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
         'toast-gone web-board', 'toast-gone web-panel',
         'toast-stays web-board', 'toast-stays web-panel', 'toast-stays web-toast',
       ]);
+      expect(document.getElementById('notification-badge')!.textContent).toBe('0');
       // Seen once is enough: hiding and showing again repeats nothing.
       visibility = 'hidden';
       document.dispatchEvent(new Event('visibilitychange'));

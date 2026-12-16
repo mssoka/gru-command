@@ -226,8 +226,10 @@ describe('documentation', () => {
     expect(hasRawHtml('# Page\n\n```\n<script>x()</script>\n```\n')).toBe(false);
     expect(hasRawHtml('<div>\n```\n<script>x()</script>\n```\n')).toBe(true);
     // A three-mark line in any other form means no fence excuses anything.
-    expect(hasRawHtml('# Page\n\n   ```\n<b>\n   ```\n')).toBe(true);
-    expect(hasRawHtml('```\n<b>\n```  \n')).toBe(true);
+    // A renderer closes the first fence at "```  " (or opens one at "  ```"); GC would not.
+    expect(hasRawHtml('```\nx\n```  \n<b>\n```\n')).toBe(true);
+    expect(hasRawHtml('  ```\n```\n<b>\n```\n')).toBe(true);
+    expect(hasRawHtml('```\nx\n```\n```\n<b>\n```\n')).toBe(false);
     expect(hasRawHtml('---\ntitle: <b>x</b>\n---\n# Page\n')).toBe(true);
   });
 
