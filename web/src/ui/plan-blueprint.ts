@@ -90,6 +90,9 @@ export interface BlueprintActions {
    * again after it, approved or refused; a refusal rejects with the route's
    * `PlanClientError`. A page that hands nothing over leaves it out. */
   approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
+  /** Read the plan and its build view again, after a read of the build view
+   * failed. */
+  readBuildAgain?(): void;
 }
 
 /** Margo's turn of the plan shown, as the page knows it. */
@@ -126,6 +129,9 @@ export interface BlueprintView {
    * each heist is now (`GET /api/plans/:id/build`); null while it is not
    * read, or could not be. */
   readonly build?: PlanBuildJson | null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * or absent when it was read. What was read before stays in `build`. */
+  readonly buildError?: string | null;
   /** Margo's turn of this plan: Approve waits while she works. */
   readonly turn?: BlueprintTurn;
   /** Set by the host for the build part when How it works is drawn: it

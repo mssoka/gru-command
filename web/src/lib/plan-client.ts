@@ -165,8 +165,9 @@ export interface PlanBuildHeistJson {
   readonly key: string;
   readonly title: string;
   readonly handover: PlanHandover;
-  /** Its current pipeline entry, or null. */
-  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null } | null;
+  /** Its current pipeline entry, or null; `version`, the Blueprint
+   * version it was handed over on, where GC says it. */
+  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null; readonly version?: number } | null;
   /** Heists whose not-started entries wait on this one's entry, near or
    * far: ticking a `changed` or `failed` heist moves them onto its new one. */
   readonly moves: readonly string[];
@@ -189,6 +190,10 @@ export interface PlanBuildDroppedJson {
   readonly title: string;
   readonly entryId: string;
   readonly started: boolean;
+  /** Heists whose not-started entries wait on its entry, near or far: any
+   * approval that cancels it moves them; absent from a GC that does not
+   * say. */
+  readonly moves?: readonly string[];
 }
 
 /** `GET /api/plans/:id/build`: the newest version's build plan as GC would
@@ -214,6 +219,10 @@ export interface PlanBuildJson {
   readonly blueprintFile: { readonly path: string; readonly current: boolean };
   /** Oldest first. */
   readonly approvals: readonly PlanBuildApprovalJson[];
+  /** Who merges each heist's pull request: the owner, or GC once Perkins
+   * passed it (the repository is set to merge by itself and GC has not
+   * stopped doing so there). Absent from a GC that does not say: the owner. */
+  readonly mergedBy?: 'owner' | 'gc';
   readonly status?: BuildStatus;
 }
 

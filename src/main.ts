@@ -1944,6 +1944,13 @@ async function main(): Promise<number> {
     repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    // GC merges by itself only where the repository's own line says
+    // "reviewed" and it has not stopped there (#712): as its board row says.
+    mergedBy: (name) => {
+      if (autoMerger === undefined) return 'owner';
+      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };
+      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';
+    },
   });
   for (const finished of buildHandoff.finishInterrupted()) {
     if (finished.error === null) logger.info('plan build approval finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId });

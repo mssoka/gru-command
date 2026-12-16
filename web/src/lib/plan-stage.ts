@@ -161,6 +161,16 @@ export function planRoomHref(planId: string, deck = false): string {
   return deck ? `${path}?${PLAN_DECK_PARAM}=1` : path;
 }
 
+/** The query a link to the BUILD page adds to open one job there
+ * (`/?job=<id>`): the Plan page links a heist that stopped to its job. */
+export const BOARD_JOB_PARAM = 'job';
+
+/** The job an address asks the BUILD page to open, or null. */
+export function jobAsked(search: string): string | null {
+  const id = new URLSearchParams(search).get(BOARD_JOB_PARAM);
+  return id === null || id === '' ? null : id;
+}
+
 /** True when an address's query asks for the deck (`?deck=1`). */
 export function deckAsked(search: string): boolean {
   return new URLSearchParams(search).get(PLAN_DECK_PARAM) === '1';

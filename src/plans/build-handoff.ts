@@ -95,6 +95,10 @@ export interface BuildHandoffOptions {
   readonly busy: () => string | null;
   /** A FEED row (routing `fyi`), posted once per id. */
   readonly notify: (row: { readonly id: string; readonly title: string }) => void;
+  /** Who merges a pull request in a managed repository, by its name: GC
+   * once Perkins passed it (`[merge.repos]` says "reviewed" and GC has not
+   * stopped merging there), else the owner. Absent: the owner. */
+  readonly mergedBy?: (repo: string) => 'owner' | 'gc';
 }
 
 /** How a heist of the newest version stands against what was handed over,
@@ -150,6 +154,9 @@ export interface BuildView {
    * copy handed over already reads as this version. */
   readonly blueprintFile: { readonly path: string; readonly current: boolean };
   readonly approvals: readonly PlanBuildApproval[];
+  /** Who merges each heist's pull request: the owner, or GC once Perkins
+   * passed it. The page says it before the owner approves. */
+  readonly mergedBy: 'owner' | 'gc';
 }
 
 /** A heist the approval handed over, with its pipeline entry. */
@@ -523,6 +530,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       repo: view.plan.repo,
       holds: doc === null ? [] : buildHolds(doc, cardsOf(view.questions)),
       approvals: ledger.listPlanBuildApprovals(planId),
+      mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);

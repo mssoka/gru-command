@@ -128,6 +128,13 @@ function failureWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Why a read of the build view failed, in the owner's words; null for a
+ * GC that has no build view (it hands nothing over, and says nothing). */
+function buildReadFailure(error: unknown): string | null {
+  if (error instanceof PlanClientError && error.code === 'not_found') return null;
+  return failureWords(error);
+}
+
 /** The cards still waiting, in deck order: the unparked ones as asked, then
  * the parked ones, the longest parked first. */
 export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
@@ -200,6 +207,9 @@ export class PlanRoomView {
   /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
    * read of it fails, so Approve and the cards do not blink away. */
   private build: PlanBuildJson | null = null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * once one is read. The page says it, with Try again. */
+  private buildError: string | null = null;
   private messages: PlanMessageJson[] = [];
   /** The newest message id a read brought: the next read asks for what came
    * after it. A message added from a write's answer never moves it, so one
@@ -528,6 +538,7 @@ export class PlanRoomView {
     this.planId = planId;
     this.view = null;
     this.build = null;
+    this.buildError = null;
     this.paintedRead = 0;
     this.messages = [];
     this.readCursor = 0;
@@ -553,11 +564,15 @@ export class PlanRoomView {
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
     let build: PlanBuildJson | null;
+    let buildFailed: string | null = null;
     try {
       [view, conversation, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId),
-        this.client.build(planId).catch((): PlanBuildJson | null => null),
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
       ]);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
@@ -584,6 +599,7 @@ export class PlanRoomView {
       this.paintedRead = read;
       this.view = view;
       if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.mergeConversation(conversation);
     }
     this.opened(planId, generation);
@@ -635,14 +651,18 @@ export class PlanRoomView {
     const read = ++this.readsStarted;
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
+    let buildFailed: string | null = null;
     try {
       const [view, conversation, plans, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId, after),
         this.client.list(),
-        // A GC that hands nothing over, or a read that fails, leaves the
-        // build view as it was: the plan itself still reads.
-        this.client.build(planId).catch((): PlanBuildJson | null => null),
+        // A read of the build view that fails leaves it as it was and says
+        // why: the plan itself still reads.
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
       ]);
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
@@ -654,6 +674,7 @@ export class PlanRoomView {
       this.view = view;
       this.plans = plans;
       if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
       this.readFailedNotice = null;
@@ -1192,7 +1213,7 @@ export class PlanRoomView {
     else {
       this.blueprint.render({
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id),
-        build: this.build?.planId === view.plan.id ? this.build : null, turn: this.turn.state,
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
       });
     }
   }
@@ -1215,6 +1236,9 @@ export class PlanRoomView {
         let approved: Awaited<ReturnType<PlanRoomClient['approveBuild']>> | null = null;
         await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
         return approved!;
+      },
+      readBuildAgain: () => {
+        if (planId === this.planId) void this.refresh();
       },
       revisions: () => this.client.revisions(planId),
       revision: (revision) => this.client.blueprint(planId, revision),

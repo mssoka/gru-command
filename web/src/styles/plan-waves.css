@@ -58,7 +58,7 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves.is-large.is-open > .plan-waves__head { grid-area: head; }
 .plan-waves.is-large.is-open > .plan-waves__approve,
 .plan-waves.is-large.is-open > .plan-waves__approved { grid-area: approve; }
-.plan-waves.is-large.is-open > .plan-waves__frame { grid-area: frame; }
+.plan-waves.is-large.is-open > .plan-waves__frame-wrap { grid-area: frame; min-width: 0; }
 .plan-waves.is-large.is-open > .plan-waves__note { grid-area: note; }
 .plan-waves.is-large.is-open > .plan-waves__panel { grid-area: panel; position: sticky; top: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
 
@@ -143,12 +143,24 @@ body.plan-waves-open { overflow: hidden; }
   font-size: 14px;
   font-weight: 700;
 }
+/* The room a box that came and went leaves, so the cards under it never
+   move while the owner points at them. */
+.plan-waves__approved-gap { flex: none; }
+/* A choice that could not hold, said beside Approve. */
+.plan-waves__regained { margin: 0; padding: 8px 12px; list-style: none; display: grid; gap: 4px; border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 13.5px; font-weight: 700; }
+.plan-waves__account { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* A read of the build that failed: said, with Try again. */
+.plan-waves__read-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border: var(--outline-thin); border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 13.5px; font-weight: 700; }
+.plan-waves__read-failed > p { margin: 0; flex: 1 1 24ch; }
 .plan-waves__approved:focus { outline: none; }
 .plan-waves__approved:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 
 /* ── The waves ── */
 
+.plan-waves__frame-wrap { display: grid; gap: 6px; min-width: 0; }
 .plan-waves__frame { overflow-x: auto; overflow-y: hidden; padding: 4px 8px 12px 4px; margin: -4px -8px -12px -4px; }
+.plan-waves__more { margin: 0; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.plan-waves__more::before { content: '→ '; }
 .plan-waves__frame:focus { outline: none; }
 .plan-waves__frame:focus-visible { outline: 3px solid var(--ink); outline-offset: -1px; border-radius: var(--radius-md); }
 .plan-waves__grid {
@@ -259,6 +271,10 @@ body.plan-waves-open { overflow: hidden; }
   overflow: hidden;
 }
 .plan-waves__row > * { min-width: 0; max-width: 100%; }
+/* The tick stands beside the status, never in its place. */
+.plan-waves__row.is-both { justify-content: space-between; gap: 8px; }
+.plan-waves__row.is-both > :first-child { flex: 1 1 auto; }
+.plan-waves__row.is-both > .plan-waves__tick { flex: none; }
 .plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
 /* The ticks are drawn from the house tokens, never the browser's own grey
@@ -313,6 +329,13 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 .plan-waves__pr > :first-child { text-decoration: underline; text-underline-offset: 2px; }
 .plan-waves__pr:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-waves__note { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* A card shows four requirements at most; the rest open the panel. */
+.plan-waves__more-reqs { justify-self: start; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.plan-waves__more-reqs:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* A heist that stopped: its job on BUILD, and its pull request. */
+.plan-waves__stopped-links { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; font-weight: 700; }
+.plan-waves__link { color: var(--ink); text-underline-offset: 2px; }
+.plan-waves__link:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 /* Heists handed over before that this version no longer has. */
 .plan-waves__dropped { display: grid; gap: 6px; padding: 10px 14px; border: var(--outline-thin); border-style: dashed; border-radius: var(--radius-md); }
 .plan-waves__dropped-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
@@ -342,6 +365,7 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
      are more). */
   .plan-waves__tick, .plan-waves__copy-tick { min-height: 44px; }
   .plan-waves__pr { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-waves__link, .plan-waves__more-reqs { display: inline-flex; align-items: center; min-height: 44px; }
   .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
   .plan-waves__p-links button { min-height: 44px; }
   .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
