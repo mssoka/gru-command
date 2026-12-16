@@ -338,7 +338,7 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     await consider(r.merger({ config: { ...REVIEWED, wait: { app: ['payments/**'] } } }), lane, openPull(lane));
     expect(r.host.calls).toEqual(['checks aaaa', 'reviews #7', 'merge-base', 'merge #7']);
-    expect(r.judged).toEqual([{ repoPath: REPO_PATH, base: TIP, head: H, target: TIP, rulesAt: LANE_BASE, ownerWait: ['payments/**'] }]);
+    expect(r.judged).toEqual([{ repoPath: REPO_PATH, base: TIP, head: H, target: TIP, ownerWait: ['payments/**'] }]);
     expect(r.lowRiskJudged).toEqual([]);
     expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([expect.objectContaining({
       mode: 'reviewed', repo_name: 'app', file_count: 2, files: [{ path: 'src/app.ts', status: 'M' }, { path: 'src/new.ts', status: 'A' }],

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  instructionImports,
   judgeReviewedChange,
   reviewedPathRefusal,
   type ReviewedJudgement,
@@ -53,9 +52,7 @@ function fixture(): { readonly repo: FixtureRepo; readonly base: string } {
   const base = commit(repo, {
     'README.md': '# App\n',
     'src/app.ts': 'export const answer = 42;\n',
-    'src/AGENTS.md': 'Follow @./conventions.md when you change code here.\n\n```\n@./not-an-include.md\n```\n',
-    'src/conventions.md': 'Use tabs.\n',
-    'src/not-an-include.md': 'Plain notes.\n',
+    'src/AGENTS.md': 'Keep functions small.\n',
     'test/app.test.ts': "test('answers', () => {});\n",
     'assets/old.bin': BLOB,
   }, 'base');
@@ -63,7 +60,7 @@ function fixture(): { readonly repo: FixtureRepo; readonly base: string } {
 }
 
 function judge(repo: FixtureRepo, base: string, head: string, ownerWait: readonly string[] = []): ReviewedJudgement {
-  return judgeReviewedChange({ repoPath: repo.path, base, head, target: null, rulesAt: base, ownerWait });
+  return judgeReviewedChange({ repoPath: repo.path, base, head, target: null, ownerWait });
 }
 
 /** The judgement of one change made on the fixture's base. */
@@ -78,7 +75,7 @@ function refusal(judgement: ReviewedJudgement): ReviewedRefusal | null {
 
 /** What one path alone is judged by name. */
 function byName(path: string): ReviewedRefusal | null {
-  return reviewedPathRefusal({ path, oldMode: '100644', newMode: '100644' }, [], new Set());
+  return reviewedPathRefusal({ path, oldMode: '100644', newMode: '100644' }, []);
 }
 
 describe('code Perkins read merges', () => {
@@ -117,31 +114,18 @@ describe('what always waits for the owner', () => {
     expect(byName('src/ci/report.ts')).toBeNull();
   });
 
-  it('agent instructions, their folders, and the files they include', () => {
+  it('agent instructions and their folders', () => {
     for (const path of ['AGENTS.md', 'src/CLAUDE.md', '.cursor/rules/style.md', '.claude/settings.json', '.cursorrules', 'docs/copilot-instructions.md', '.mcp.json']) {
       expect([path, byName(path)]).toEqual([path, 'agent_instructions']);
     }
-    // `src/AGENTS.md` includes `@./conventions.md`: an agent working in
-    // src/ reads it as an instruction.
-    expect(changed({ 'src/conventions.md': 'Use spaces.\n' })).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'src/conventions.md' });
-    // An include shown as code is no include.
-    expect(refusal(changed({ 'src/not-an-include.md': 'More notes.\n' }))).toBeNull();
-    expect(instructionImports('See @docs/a.md and `@docs/b.md`, mail me@example.invalid.\n```\n@c.md\n```\n@../up.md', 'x')).toEqual(['x/docs/a.md', 'up.md']);
-  });
-
-  it('includes are read from the rules the lane started from, never from the change', () => {
-    const { repo, base } = fixture();
-    const head = commit(repo, { 'src/AGENTS.md': 'Follow @./conventions.md and @./extra.md.\n', 'src/extra.md': 'Be brief.\n' });
-    // The new instruction file waits anyway; its new include is not trusted
-    // to widen or narrow anything.
-    expect(judge(repo, base, head)).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'src/AGENTS.md' });
+    expect(changed({ 'src/AGENTS.md': 'Keep functions short.\n' })).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'src/AGENTS.md' });
   });
 
   it('hidden paths, links and submodules, owners and hooks', () => {
     expect(byName('.env.example')).toBe('hidden_path');
     expect(byName('config/.secrets.yml')).toBe('hidden_path');
-    expect(reviewedPathRefusal({ path: 'src/link.ts', oldMode: '000000', newMode: '120000' }, [], new Set())).toBe('not_a_plain_file');
-    expect(reviewedPathRefusal({ path: 'lib/sub', oldMode: '160000', newMode: '160000' }, [], new Set())).toBe('not_a_plain_file');
+    expect(reviewedPathRefusal({ path: 'src/link.ts', oldMode: '000000', newMode: '120000' }, [])).toBe('not_a_plain_file');
+    expect(reviewedPathRefusal({ path: 'lib/sub', oldMode: '160000', newMode: '160000' }, [])).toBe('not_a_plain_file');
     expect(byName('CODEOWNERS')).toBe('code_owners_or_hooks');
     expect(byName('docs/CODEOWNERS')).toBe('code_owners_or_hooks');
     expect(byName('lefthook.yml')).toBe('code_owners_or_hooks');
@@ -216,8 +200,7 @@ describe('the change itself', () => {
     expect(refusal(judge(repo, 'f'.repeat(40), head))).toBe('base_unknown');
     expect(refusal(judge(repo, base, 'f'.repeat(40)))).toBe('head_unknown');
     expect(refusal(judge(repo, head, base))).toBe('not_ancestor');
-    expect(refusal(judgeReviewedChange({ repoPath: join(repo.path, 'missing'), base, head, target: null, rulesAt: base, ownerWait: [] }))).toBe('repository_unavailable');
-    expect(refusal(judgeReviewedChange({ repoPath: repo.path, base, head, target: null, rulesAt: 'f'.repeat(40), ownerWait: [] }))).toBe('instructions_unreadable');
+    expect(refusal(judgeReviewedChange({ repoPath: join(repo.path, 'missing'), base, head, target: null, ownerWait: [] }))).toBe('repository_unavailable');
     rmSync(join(repo.path, 'nothing'), { force: true });
   });
 

@@ -1255,8 +1255,7 @@ these or an ordinary file, it waits:
 - CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`,
   `Jenkinsfile`, `azure-pipelines.yml`, a top-level `ci/` folder, …);
 - agent instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.claude/`,
-  `.cursor/`, `.cursorrules`, `.mcp.json`, …) and every file they include
-  with `@path`, read from the rules the work started from;
+  `.cursor/`, `.cursorrules`, `.mcp.json`, …);
 - hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
   hooks;
 - dependencies: manifests and lock files in every language (`package.json`,

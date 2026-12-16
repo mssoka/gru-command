@@ -732,7 +732,7 @@ export class AutoMerger implements AutoMergeStep {
         return leave('behind_base', { merge_base: mergeBase, target: targetTip, reviewed_base: reviewedBase });
       }
       const judgement = this.judgeReviewed({
-        repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha,
+        repoPath: final.repoPath, base: mergeBase, head, target: targetTip,
         ownerWait: mergeWaitFor(this.config(), final.repoName),
       });
       if (!judgement.mergeable) {

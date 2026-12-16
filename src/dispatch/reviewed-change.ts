@@ -60,7 +60,6 @@ export type ReviewedRefusal =
   | 'owner_wait_path'
   | 'ci_configuration'
   | 'agent_instructions'
-  | 'instructions_unreadable'
   | 'hidden_path'
   | 'not_a_plain_file'
   | 'code_owners_or_hooks'
@@ -91,7 +90,6 @@ export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = 
   owner_wait_path: 'it changes a path you asked GC to always leave to you',
   ci_configuration: 'it changes how CI runs, and CI decides what counts as green',
   agent_instructions: 'it changes instructions that agents read',
-  instructions_unreadable: 'GC could not read the agent instructions to see which files they include',
   hidden_path: LOW_RISK_REFUSAL_TEXT.hidden_path,
   not_a_plain_file: 'it changes a symlink or a submodule, so Perkins saw a pointer and not the code',
   code_owners_or_hooks: 'it changes who must approve changes, or the hooks git runs',
@@ -123,9 +121,6 @@ export interface ReviewedInput {
   /** The target branch's newest commit, as GitHub reported it with the merge
    * base; null when unknown (needed only when the change holds a merge). */
   readonly target: string | null;
-  /** The commit whose agent instructions are read for their imports: the
-   * base the lane was cut from, never the change itself. */
-  readonly rulesAt: string;
   /** The owner's own paths that always wait (`[merge.wait]`), as globs. */
   readonly ownerWait: readonly string[];
   readonly deadlineMs?: number;
@@ -286,13 +281,11 @@ function isConfigPath(path: string, name: string): boolean {
 
 /**
  * Why one changed path waits for the owner, or null when Perkins's review
- * is enough. The first rule that matches names the reason; `imported` is
- * the set of files the agent instructions include.
+ * is enough. The first rule that matches names the reason.
  */
 export function reviewedPathRefusal(
   record: Pick<CoverageDiffRecord, 'path' | 'oldMode' | 'newMode'>,
   owner: readonly CaptureGlob[],
-  imported: ReadonlySet<string>,
   check: () => void = () => {},
 ): ReviewedRefusal | null {
   const { path } = record;
@@ -302,7 +295,7 @@ export function reviewedPathRefusal(
   if (isGruCommandPath(path)) return 'gru_command_changed';
   if (owner.length > 0 && isDocumentation(owner, path, check)) return 'owner_wait_path';
   if (isCiPath(path, segments, name)) return 'ci_configuration';
-  if (isAgentPath(path, segments, name) || imported.has(path)) return 'agent_instructions';
+  if (isAgentPath(path, segments, name)) return 'agent_instructions';
   if (segments.some((segment) => segment.startsWith('.'))) return 'hidden_path';
   if ([record.oldMode, record.newMode].some((mode) => mode === '120000' || mode === '160000')) return 'not_a_plain_file';
   if (OWNER_AND_HOOK_NAMES.has(name)) return 'code_owners_or_hooks';
@@ -312,131 +305,6 @@ export function reviewedPathRefusal(
   if (isConfigPath(path, name)) return 'build_or_config_file';
   if (testStanding(path) === 'test_setup_file') return 'test_setup_file';
   return null;
-}
-
-// ------------------------------------------------------------------
-// Files the agent instructions include (`@path`)
-// ------------------------------------------------------------------
-
-/** How deep includes are followed, and how many files are read. */
-const IMPORT_DEPTH = 5;
-const IMPORT_FILES_MAX = 50;
-const INSTRUCTION_READ_MAX_BYTES = 256 * 1024;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
-/** `@path` at a word start: Claude Code's include syntax in instruction
- * files. `@~/` (the home folder) is outside the repository. */
-const IMPORT_TOKEN = /(?:^|[\s(])@((?:\.{1,2}\/|[\p{L}\p{N}_-])[^\s`'"()<>[\]]*)/gu;
-
-/** The repository path `ref` names from the folder `from`, or null when it
- * leaves the repository. */
-function resolveRelative(from: string, ref: string): string | null {
-  const parts = from === '' ? [] : from.split('/');
-  for (const segment of ref.replace(/[.,;:!?]+$/u, '').split('/')) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') {
-      if (parts.length === 0) return null;
-      parts.pop();
-      continue;
-    }
-    parts.push(segment);
-  }
-  return parts.length === 0 ? null : parts.join('/');
-}
-
-/** The `@path` includes of one instruction file's text, outside code. */
-export function instructionImports(text: string, folder: string): readonly string[] {
-  const found: string[] = [];
-  let fence: string | null = null;
-  for (const line of text.split('\n')) {
-    const marker = FENCE.exec(line)?.[1] ?? null;
-    if (fence !== null) {
-      if (marker !== null && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-      continue;
-    }
-    if (marker !== null) {
-      fence = marker;
-      continue;
-    }
-    const outsideCode = line.replace(/`[^`]*`/gu, ' ');
-    for (const match of outsideCode.matchAll(IMPORT_TOKEN)) {
-      const resolved = resolveRelative(folder, match[1]!);
-      if (resolved !== null) found.push(resolved);
-    }
-  }
-  return found;
-}
-
-function readText(read: CarryRead, commit: string, path: string): string | null {
-  const size = read(['cat-file', '-s', `${commit}:${path}`]);
-  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= INSTRUCTION_READ_MAX_BYTES)) return null;
-  const blob = read(['cat-file', 'blob', `${commit}:${path}`]);
-  if (blob.status !== 0 || blob.overflow || blob.stdout.includes(0)) return null;
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
-  } catch {
-    return null;
-  }
-}
-
-/** The instruction files in one folder at `commit` (not recursive); null
- * when git cannot list it. */
-function instructionFilesIn(read: CarryRead, commit: string, folder: string): readonly string[] | null {
-  const result = read(['ls-tree', '-z', '--full-name', commit, folder === '' ? '.' : `${folder}/`]);
-  if (result.status !== 0 || result.overflow) return null;
-  const files: string[] = [];
-  for (const entry of result.stdout.toString('utf-8').split('\0')) {
-    if (entry === '') continue;
-    const parsed = /^([0-7]{6}) (\w+) [0-9a-f]+\t([\s\S]+)$/u.exec(entry);
-    if (parsed === null) return null;
-    if (parsed[2] === 'blob' && isAgentInstructionFile(parsed[3]!)) files.push(parsed[3]!);
-  }
-  return files;
-}
-
-/**
- * The files the agent instructions include by `@path`, read at `commit`:
- * the instruction files in the repository's top folder and in every folder
- * above a changed path (where an agent working on that path loads them),
- * then what those include, up to five levels and fifty files. Null when an
- * instruction file cannot be read: the change then waits.
- */
-export function importedByInstructions(read: CarryRead, commit: string, changed: readonly string[], check: () => void): ReadonlySet<string> | null {
-  const folders = new Set<string>(['']);
-  for (const path of changed) {
-    const segments = path.split('/').slice(0, -1);
-    for (let depth = 1; depth <= segments.length; depth += 1) folders.add(segments.slice(0, depth).join('/'));
-  }
-  let frontier: string[] = [];
-  for (const folder of folders) {
-    check();
-    const files = instructionFilesIn(read, commit, folder);
-    if (files === null) return null;
-    frontier.push(...files);
-  }
-  const seen = new Set<string>(frontier);
-  const imported = new Set<string>();
-  for (let level = 0; level < IMPORT_DEPTH && frontier.length > 0; level += 1) {
-    const next: string[] = [];
-    for (const file of frontier) {
-      check();
-      if (seen.size > IMPORT_FILES_MAX) return null;
-      const text = readText(read, commit, file);
-      if (text === null) {
-        // An include that names no file at this commit includes nothing.
-        if (imported.has(file)) continue;
-        return null;
-      }
-      for (const target of instructionImports(text, file.split('/').slice(0, -1).join('/'))) {
-        imported.add(target);
-        if (!seen.has(target)) {
-          seen.add(target);
-          next.push(target);
-        }
-      }
-    }
-    frontier = next;
-  }
-  return imported;
 }
 
 // ------------------------------------------------------------------
@@ -489,13 +357,9 @@ function judge(read: CarryRead, input: ReviewedInput, owner: readonly CaptureGlo
   if (delta.length > REVIEW_DELTA_MAX_PATHS) return refuse('delta_too_large');
   const long = delta.find((record) => Buffer.byteLength(record.path, 'utf-8') > COVERAGE_PATH_MAX_BYTES);
   if (long !== undefined) return refuse('path_too_long', long.path);
-  const rulesAt = carryCommit(read, input.rulesAt.trim().toLowerCase());
-  if (rulesAt === null) return refuse('instructions_unreadable');
-  const imported = importedByInstructions(read, rulesAt, delta.map((record) => record.path), deadline.check);
-  if (imported === null) return refuse('instructions_unreadable');
   for (const record of delta) {
     deadline.check();
-    const reason = reviewedPathRefusal(record, owner, imported, deadline.check);
+    const reason = reviewedPathRefusal(record, owner, deadline.check);
     if (reason !== null) return refuse(reason, record.path);
   }
   const binary = binaryPaths(read, base, head);
