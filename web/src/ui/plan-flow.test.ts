@@ -56,7 +56,7 @@ let part: BlueprintPartHandle;
 
 function view(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[], over: Partial<BlueprintView> = {}): BlueprintView {
   const blueprint: PlanBlueprintJson = { planId: plan.id, revision: 2, createdAt: 't', format: 2, document: doc };
-  return { plan, blueprint, questions, marks: [], actions, ...over };
+  return { plan, blueprint, questions, marks: [], notes: [], actions, ...over };
 }
 
 // The large view lives outside the mount: look in the whole page.
@@ -123,7 +123,7 @@ function at(element: Element): readonly [number, number] {
 beforeEach(() => {
   // Reduced motion: every redraw and every move of Play lands at once.
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  actions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(async () => undefined), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
+  actions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(async () => undefined), addNote: vi.fn(), changeNote: vi.fn(), withdrawNote: vi.fn(), sendNotes: vi.fn(), reopenNote: vi.fn(), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
   outside = document.createElement('button');
   outside.textContent = 'Answer the deck';
   host = document.createElement('section');

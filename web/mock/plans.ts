@@ -10,7 +10,12 @@
  * then her reply word by word, recorded at the end of the turn. Every
  * document she writes goes through the real parser
  * (src/plans/blueprint-doc.ts), as GC's would. The owner's keep and star
- * routes, the revision list and one revision answer as GC's do.
+ * routes, the revision list and one revision answer as GC's do; so do the
+ * owner's notes (the tray, send, change, take back, reopen), checked
+ * against the latest version with src/plans/notes.ts. Her later turns close
+ * each note sent to her: as changed in her new version when it is on What
+ * this is (the section those turns rewrite), else as a reply that changed
+ * nothing.
  *
  * Test controls (token-authed, on the mock's own server): POST
  * /__plan-turn-hold parks the next turn after its last words until POST
@@ -37,6 +42,7 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
+import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { pantryPalDocument } from './plan-examples.js';
 
@@ -52,6 +58,10 @@ interface MockPlan {
   /** Every revision, oldest first. */
   revisions: PlanBlueprintJson[];
   marks: PlanMarkJson[];
+  /** The owner's notes, oldest first (none withdrawn), and how many were
+   * ever added: the next id. */
+  notes: PlanNote[];
+  notesAdded: number;
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
@@ -348,6 +358,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       },
     });
   }
+  if (!first) closeNotes(entry);
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
   const held = hold;
@@ -437,6 +448,87 @@ function answerOf(question: PlanQuestionJson, value: unknown): PlanAnswerJson {
   throw new Refusal(400, 'plan_invalid', `that answer does not fit a ${kind} card`);
 }
 
+/** She closes every note sent to her, in the version she just wrote: one
+ * on What this is (which her later turns rewrite) as changed there, any
+ * other as a reply that changed nothing, which the page never shows as done. */
+function closeNotes(entry: MockPlan): void {
+  const revision = entry.blueprint?.revision ?? 0;
+  const at = now();
+  entry.notes = entry.notes.map((note): PlanNote => {
+    if (note.status !== 'sent') return note;
+    return note.on.part === 'section' && note.on.key === 'what'
+      ? { ...note, status: 'done', closing: { how: 'version', key: null, revision, reply: 'I put your note into What this is.', at } }
+      : { ...note, status: 'replied', closing: { how: 'reply', key: null, revision, reply: 'I read it and kept this as it is for now: my reply says why.', at } };
+  });
+}
+
+/** The owner's note routes, as GC's: the tray holds what is not sent yet. */
+function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
+  planning(entry);
+  const latest = entry.blueprint;
+  if (key === undefined) {
+    const noteText = text(body['text'], 'note text', 1000);
+    const on = typeof body['on'] === 'object' && body['on'] !== null ? body['on'] as Record<string, unknown> : {};
+    const part = on['part'] as PlanNotePart;
+    const partKey = String(on['key'] ?? '');
+    if (!PLAN_NOTE_PARTS.includes(part)) throw new Refusal(400, 'plan_invalid', `note on.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+    if (latest === null || latest.format !== 2 || on['revision'] !== latest.revision) {
+      throw new Refusal(409, 'blueprint_changed', 'that is not the latest version of the Blueprint any more; read it again');
+    }
+    const shown = notePartText(latest.document, part, partKey);
+    if (shown === undefined) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint does not have ${notePartName(part, partKey)}`);
+    if (shown === null) throw new Refusal(400, 'plan_invalid', `${notePartName(part, partKey)} is empty in version ${latest.revision} of the Blueprint`);
+    const quote = typeof on['quote'] === 'string' ? on['quote'] : null;
+    const occurrence = quote === null ? null : Number(on['occurrence']);
+    if (quote !== null && quoteStarts(shown, quote).length < (occurrence ?? 1)) {
+      throw new Refusal(400, 'plan_invalid', `the words do not show that often in ${notePartName(part, partKey)}`);
+    }
+    if (entry.notes.filter((note) => note.status === 'draft').length >= PLAN_NOTES_TRAY_MAX) {
+      throw new Refusal(409, 'notes_full', `the tray holds ${PLAN_NOTES_TRAY_MAX} notes; send them first`);
+    }
+    entry.notesAdded += 1;
+    const note: PlanNote = {
+      id: `N${entry.notesAdded}`, from: 'owner', text: noteText,
+      on: { part, key: partKey, quote, occurrence, revision: latest.revision },
+      status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
+    };
+    entry.notes = [...entry.notes, note];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 201, { note });
+    return;
+  }
+  if (key === 'send' && action === undefined) {
+    const tray = entry.notes.filter((note) => note.status === 'draft');
+    if (tray.length === 0 || latest === null) throw new Refusal(409, 'no_notes', 'the tray is empty: add a note first');
+    const message = record(entry, 'owner', tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`, null,
+      { kind: 'notes', notes: tray.map((note) => note.id), revision: latest.revision });
+    const sending = { at: message.createdAt, messageId: message.id, revision: latest.revision };
+    entry.notes = entry.notes.map((note) => (note.status === 'draft' ? { ...note, status: 'sent', sent: sending } : note));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    enqueue(entry);
+    json(res, 202, { message, notes: entry.notes.filter((note) => note.sent?.messageId === message.id), turn: turnOf(entry.record.id) });
+    return;
+  }
+  const note = entry.notes.find((candidate) => candidate.id === key);
+  if (note === undefined) throw new Refusal(404, 'note_not_found', `this plan has no note ${key}`);
+  let next: PlanNote | null;
+  if (action === 'change' || action === 'withdraw') {
+    if (note.status !== 'draft') throw new Refusal(409, 'note_sent', `note ${key} went to the planner already`);
+    next = action === 'change' ? { ...note, text: text(body['text'], 'note text', 1000) } : null;
+  } else if (action === 'reopen') {
+    if (note.closing === null) throw new Refusal(409, 'note_not_closed', `note ${key} is not closed`);
+    next = { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing] };
+  } else {
+    throw new Refusal(404, 'not_found', `no note route "${action ?? ''}"`);
+  }
+  entry.notes = next === null ? entry.notes.filter((candidate) => candidate !== note) : entry.notes.map((candidate) => (candidate === note ? next! : candidate));
+  touch(entry);
+  emit(entry, { type: 'plan' });
+  json(res, 200, next === null ? { withdrawn: key } : { note: next });
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? 'GET';
   const segments = url.pathname.slice(PREFIX.length).split('/').filter((segment) => segment !== '').map((segment) => decodeURIComponent(segment));
@@ -460,14 +552,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -526,6 +618,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 200, { mark });
+    return;
+  }
+  if (part === 'notes') {
+    notes(entry, res, key, action, body);
     return;
   }
   if (part === 'ideas' && key !== undefined && action === 'star') {

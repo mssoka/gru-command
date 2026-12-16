@@ -22,11 +22,15 @@
 .plan-bp__assume .plan-note__mark,
 .plan-note__mark .plan-bp__assume { box-shadow: inset 0 -4px 0 var(--rev); background: transparent; padding: 0; }
 
-/* ── A part's own Add a note ── */
+/* ── A part's own Add a note, beside its title ── */
+.plan-bp__block--notable { grid-template-columns: minmax(0, 1fr) auto; }
+.plan-bp__block--notable > * { grid-column: 1 / -1; }
+.plan-bp__block--notable > .plan-bp__title { grid-column: 1; align-self: center; }
+.plan-bp__block--notable > .plan-note-add { grid-column: 2; grid-row: 1; }
+
 .plan-note-add {
   font-size: 12.5px;
   padding: 5px 12px;
-  margin-left: auto;
 }
 
 /* ── The form a note is written in ── */

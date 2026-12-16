@@ -112,7 +112,7 @@ describe('plan notes: the form', () => {
 describe('plan notes: the tray', () => {
   it('shows each note\'s state and Margo\'s closing, a reply as Replied, with Change and Take back in the tray, Reopen once closed, and one Send', async () => {
     const a = actions();
-    const tray = new NotesTray(a, () => {});
+    const tray = new NotesTray(a, () => true);
     document.body.append(tray.root);
     tray.update([
       note('N1'),
@@ -142,7 +142,7 @@ describe('plan notes: the tray', () => {
   it('changes a note in place, keeping what the owner typed through a new read, and says why a write was refused', async () => {
     const a = actions();
     const failing: NoteActions = { ...a, change: async () => { throw new Error('Margo has it already: add a new note instead.'); } };
-    const tray = new NotesTray(failing, () => {});
+    const tray = new NotesTray(failing, () => true);
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     button(tray.root, 'Change').click();
@@ -158,7 +158,7 @@ describe('plan notes: the tray', () => {
   });
 
   it('on an archived plan keeps the notes to read, with no way to write', () => {
-    const tray = new NotesTray(actions(), () => {});
+    const tray = new NotesTray(actions(), () => true);
     document.body.append(tray.root);
     tray.update([note('N1'), note('N2', { status: 'replied', closing: { how: 'reply', key: null, revision: 1, reply: 'No.', at: 't' } })], false);
     expect([texts(tray.root, 'button.plan-note__btn'), (tray.root.querySelector('.plan-notes__send') as HTMLElement).hidden]).toEqual([[], true]);
@@ -166,13 +166,18 @@ describe('plan notes: the tray', () => {
     expect(tray.root.hidden).toBe(true);
   });
 
-  it('shows a note\'s words in the Blueprint from the tray', () => {
+  it('shows a note\'s words in the Blueprint from the tray, and says so when the latest version no longer has them', () => {
     const shown: string[] = [];
-    const tray = new NotesTray(actions(), (id) => { shown.push(id); });
+    let there = true;
+    const tray = new NotesTray(actions(), (id) => { shown.push(id); return there; });
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     (tray.root.querySelector('.plan-note__words') as HTMLButtonElement).click();
     expect(shown).toEqual(['N1']);
+    expect(tray.root.querySelector('[role="alert"]')).toBeNull();
+    there = false;
+    (tray.root.querySelector('.plan-note__words') as HTMLButtonElement).click();
+    expect(tray.root.querySelector('[data-note="N1"] [role="alert"]')?.textContent).toBe('These words are not in the latest version any more.');
   });
 });
 
@@ -211,5 +216,19 @@ describe('plan notes: the bar for selected words', () => {
     expect(bar.root.hidden).toBe(true);
     bar.dispose();
     expect(document.querySelector('.plan-note-bar')).toBeNull();
+  });
+
+  it('reads the selection again when the page or a pane in it scrolls, so it stays with the words, and stops once it is let go', async () => {
+    const pane = document.createElement('div');
+    document.body.append(pane);
+    const bar = new SelectionBar(() => null, () => {}, () => true);
+    const read = vi.spyOn(bar, 'read');
+    pane.dispatchEvent(new Event('scroll'));
+    await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+    expect(read).toHaveBeenCalledTimes(1);
+    bar.dispose();
+    pane.dispatchEvent(new Event('scroll'));
+    await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });

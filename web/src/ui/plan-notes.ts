@@ -257,9 +257,11 @@ export class NotesTray {
   private busy = new Set<string>();
   private errors = new Map<string, string>();
 
+  /** `showWords` brings a note's words into view in the text, and says
+   * false when the latest version no longer has them. */
   constructor(
     private readonly actions: NoteActions,
-    private readonly showWords: (id: string) => void,
+    private readonly showWords: (id: string) => boolean,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -321,13 +323,20 @@ export class NotesTray {
     const chip = NOTE_STATUS_CHIPS[note.status];
     const head = el('div', 'plan-note__head');
     head.append(el('span', CHIP_CLASS[chip.tone], chip.label), el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
-    if (note.on.quote !== null) {
+    if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
+      // A closed note's words are not marked in the text: only quoted here.
+      head.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
+    } else if (note.on.quote !== null) {
       const words = el('button', 'plan-note__words');
       words.type = 'button';
       words.dataset['focus'] = `words:${note.id}`;
       words.setAttribute('aria-label', `Show “${note.on.quote}” in the Blueprint`);
       words.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
-      words.addEventListener('click', () => { this.showWords(note.id); });
+      words.addEventListener('click', () => {
+        if (this.showWords(note.id)) return;
+        this.errors.set(note.id, 'These words are not in the latest version any more.');
+        this.draw();
+      });
       head.append(words);
     } else {
       head.append(el('span', 'plan-note__whole', 'the whole part'));
@@ -510,6 +519,8 @@ export class SelectionBar {
     });
     document.body.append(this.root);
     document.addEventListener('selectionchange', this.onChange);
+    // The Blueprint scrolls in its own pane: the bar follows the words.
+    document.addEventListener('scroll', this.onChange, { capture: true, passive: true });
   }
 
   /** Read the selection now (the page calls it after it draws again). */
@@ -555,6 +566,7 @@ export class SelectionBar {
 
   dispose(): void {
     document.removeEventListener('selectionchange', this.onChange);
+    document.removeEventListener('scroll', this.onChange, { capture: true });
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.root.remove();
   }

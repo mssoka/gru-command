@@ -64,7 +64,7 @@ function documentRevision(shape: 'drafting' | 'agreed'): PlanBlueprintJson {
 }
 
 function view(questions: readonly PlanViewQuestionJson[], blueprint: PlanBlueprintJson | null = documentRevision('drafting'), status: 'planning' | 'archived' = 'planning'): PlanViewJson {
-  return { plan: { ...record(PLAN, 'Pantry Pal', status), blueprintRevision: blueprint === null ? 0 : 1 }, blueprint, questions, marks: [] };
+  return { plan: { ...record(PLAN, 'Pantry Pal', status), blueprintRevision: blueprint === null ? 0 : 1 }, blueprint, questions, marks: [], notes: [] };
 }
 
 const rowsOf = (plan: PlanViewJson): string[] =>
@@ -107,7 +107,7 @@ describe('where this stands', () => {
 function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<string, PlanViewJson> } = {}) {
   const views = options.views ?? new Map<string, PlanViewJson>([
     [PLAN, view([card('data-storage'), card('sign-in')])],
-    [OTHER, { plan: record(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [] }],
+    [OTHER, { plan: record(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [] }],
   ]);
   const mounts: PlanDeckOptions[] = [];
   const mountDeck: PlanDeckMount = (root, deckOptions) => {

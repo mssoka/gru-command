@@ -37,6 +37,7 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 export type PlanRoomClient = Pick<
   PlanClient,
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'retry' | 'repositories' | 'stream'
 >;
 
@@ -1121,6 +1122,10 @@ export class PlanRoomView {
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
+    else if (message.about?.kind === 'notes') {
+      const count = message.about.notes.length;
+      node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
+    }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
     } else {
@@ -1168,18 +1173,30 @@ export class PlanRoomView {
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
-    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
+    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, actions: this.blueprintActions(view.plan.id) });
   }
 
-  /** What the Blueprint's parts can do, for the plan shown. Keeping and
-   * starring start no turn; writing about a step or an assumption does.
-   * Each write reads the plan again after it, refused or not. */
+  /** What the Blueprint's parts can do, for the plan shown. Keeping,
+   * starring and the notes in the tray start no turn; writing about a step
+   * or an assumption, and sending the notes, do. Each write reads the plan
+   * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
       star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
       say: (text, about) => this.cardWrite(planId, async () => {
         const sent = await this.client.sayAbout(planId, text, about);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
+      addNote: (text, on) => this.cardWrite(planId, () => this.client.addNote(planId, text, on)),
+      changeNote: (note, text) => this.cardWrite(planId, () => this.client.changeNote(planId, note, text)),
+      withdrawNote: (note) => this.cardWrite(planId, () => this.client.withdrawNote(planId, note)),
+      reopenNote: (note) => this.cardWrite(planId, () => this.client.reopenNote(planId, note)),
+      sendNotes: () => this.cardWrite(planId, async () => {
+        const sent = await this.client.sendNotes(planId);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
