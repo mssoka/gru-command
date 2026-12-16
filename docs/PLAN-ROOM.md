@@ -23,8 +23,10 @@ with her own conversation per plan.
 This page describes what is built: the storage, the routes, the planner and
 the Plan room page below, the build plan inside the Blueprint ("The build
 plan"), and the hand-off, where the owner's approval of the build plan
-puts its heists in the queue ("From the plan to the build"). The hand-off
-is a route for now: the page's approve button is a later step of #693.
+puts its heists in the queue ("From the plan to the build"), and how each
+heist of the build stands ("How the build stands"), on the routes, the
+board and to Gru. The hand-off is a route for now: the page's approve
+button is a later step of #693.
 
 ## The Plan room page
 
@@ -284,9 +286,9 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
 - **PLANS**, right after FOR YOU, lists up to five plans that are not
   archived, with the stage each is at, then **All plans** (`/plan`).
 
-The stage comes from the plan list's `shape`, `openQuestions` and
-`oldestWaitingAt` (`GET /api/plans`; the board snapshot's `plans` carries
-the same fields), in `web/src/lib/plan-stage.ts`:
+The stage comes from the plan list's `shape`, `openQuestions`,
+`oldestWaitingAt` and `build` (`GET /api/plans`; the board snapshot's
+`plans` carries the same fields), in `web/src/lib/plan-stage.ts`:
 
 | Stage | When |
 | --- | --- |
@@ -305,7 +307,7 @@ the band and the strip both draw; nothing in it claims more than GC knows:
 | --- | --- | --- |
 | Shape | `not started` until Margo draws a Blueprint; `drafting` until it is agreed, also while cards wait (she drafts on with her picks); `agreed` | dashed; yellow; green |
 | Decide | `N for you` while cards wait; `none waiting` otherwise | coral; dashed, green once agreed |
-| Build plan | `not yet` until the Blueprint is agreed, then `next up` | dashed; yellow |
+| Build plan | `not yet` until the Blueprint is agreed, then `next up`; `ready for you` once GC reads its build plan and no card waits; once heists are handed over, `2 of 8 merged`, and `all 8 merged` when every one is | dashed; yellow; green |
 
 An archived plan takes no more changes, so its strip (the band never shows
 one) holds each step where the plan was left: no step is current and
@@ -314,8 +316,19 @@ Blueprint was drawn and never agreed, or `not started` (dashed); Decide says
 `N left open` (quiet: those cards take no answer) or `none waiting`; Build
 plan says `not yet` (dashed).
 
-The band shows each step's name, a tick once passed and the count while
-cards wait; the words follow for a screen reader. A name stored before
+Once heists are handed over the Build plan step counts what is merged
+whatever the Blueprint's shape, because the work goes on while Margo drafts
+a change: it is the stage when the Blueprint is agreed and no card waits,
+and otherwise in motion beside the stage. An agreed plan with a card
+waiting has Build plan `next up` and dashed, so only one step is ever the
+stage.
+
+The band shows each step's name, a tick once passed, the count while
+cards wait, and the build's count once it started ("Build plan · 2 of 8
+merged"); the words follow for a screen reader, who hears them once. A
+plan with a heist ready for the owner to merge says so under its steps,
+in green: "1 ready for you to merge". In IN FLIGHT, a heist of a plan
+names it ("📐 Pantry Pal"), and the name opens the plan. A name stored before
 names needed a visible character is drawn as "A plan with no name", and as
 "a plan with no name" inside a sentence (FOR YOU's row, its button's title,
 the band's list of steps). The strip shows the
@@ -910,6 +923,76 @@ all approved at once; a plan in a script that takes more bytes per
 character can reach them sooner, and is then refused in those plain words.
 Intake keeps at most 4 096 decisions and 8 MiB of history per plan.
 
+### How the build stands
+
+Once heists are handed over, GC says how each stands, from the records
+their work leaves (`src/plans/build-status.ts`, pure; read by
+`src/plans/build-status-reader.ts`). The types are in
+`src/plans/build-status-types.ts`. A heist's status has its `state`, its
+`words` (the owner's words, which the page shows on its card), the
+`requirements` and How it works `steps` it builds, what it waits on, who
+holds it and why, its job, its pull request and the version it was
+approved on. Each state and the records that prove it:
+
+| State | Words | Proven by |
+| --- | --- | --- |
+| planned | `Not approved yet` | no approval of the plan handed it over |
+| waiting | `Waiting on Shared list`; `Waiting for you to merge Shared list` when that one is ready for the owner; `…: Shared list has failed` | its pipeline entry has no job, and an entry it waits on has no merged job |
+| queued | `Queued for the next free minion`; `Queued: Nefario checks its briefing first` | its entry has no job, all it waits on is merged; the entry's deferral is Nefario's |
+| working | `A minion is building it` | its job is `dispatched` or `working` |
+| with-perkins | `With Perkins` | its job is `delivered` or `in-review`, and the owner-ready gate does not pass |
+| ready-to-merge | `Ready for you to merge` | the job is in review with a pull request, Perkins passed its exact head, and the branch reads open, mergeable and green: the same gate as FOR YOU's ready card (`ownerReadyRow`) |
+| merging | `Passed: GC is merging it` | that gate passes and GC merges it by itself |
+| merged | `Merged` | its job is `merged` |
+| failed | `Failed: GC could not start a minion on it` (the entry failed), `… it was cancelled before a minion started it`, `… its work was stopped and set aside` (binned), `… its pull request was closed without being merged` or `… it ended without a pull request to merge` (done) | the entry or the job |
+| held | `Held: <the owner's reason>`, `Held: its minion is stuck and needs help`, `Held: GC paused it`, or GC cannot read it (an approval cut short, a lost job, a repository GC no longer manages) | the entry's hold, the job's `blocked` or `parked`, or a record missing |
+
+A heist the owner changed after approving it shows as planned again, its
+words saying which version it is built as ("Being built as version 1 read
+it; version 2 changes it"); the next approval hands it over again. A heist
+the newest version dropped is still told, after the plan's heists, while
+its work goes on.
+
+**Automatic merging.** A heist GC merges by itself (#709) never claims to
+wait for the owner: the reader asks `mergesItself(jobId, head)` (the same
+answer that keeps it off FOR YOU) and says `merging` instead.
+
+**One status for several heists.** A requirement, a step of How it works
+or the plan shows one state for all the heists that build it, in this
+order: failed, held, ready for you to merge, then planned, waiting, queued,
+working, with Perkins, merging, merged (`HEIST_ATTENTION_ORDER`). Ready for
+you to merge ranks above working: one step from done, it waits on nobody
+but the owner.
+
+**GC's lines.** The status ends with `lines` Gru can quote as they are:
+"3 of 8 heists merged; 1 ready for you to merge.", then one sentence for
+each heist not merged, what needs the owner first ("Saved lists is ready
+for you to merge: <link>.", "Sharing waits for you to merge Saved lists."),
+then "Not approved yet: …". The plan list carries the build in numbers
+(`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`; null for
+a plan whose newest Blueprint has no build plan and nothing handed over).
+
+**What a read costs.** A read of every plan is one query per kind of
+record, whatever the number of plans or heists: the approvals, the
+pipeline entries, the jobs, and for jobs in review their newest event. The
+approved heists of a plan are read from intake once per approval, its
+version's heists once per version, and the owner-ready gate once per job
+event (a GitLab read also when it grows old). Twenty plans, one of 30
+heists, read in about a millisecond once these are known.
+
+**Live.** A page that has the plan open hears a `plan` event on its
+stream when a heist of the plan changes state, and re-reads the build.
+Nothing polls: the reader listens to GC's events for the plan's entries
+and jobs.
+
+**Gru** reads plans and never writes to them (`roles/gru.md`, "Plans and
+their builds"): asked how far a plan is, he quotes its `lines`; a wish to
+plan or change a plan goes to the Plan room; a conflict a minion reports
+between its plan and the code goes to the owner. A wake about a job that
+builds a plan's heist names them: `plan="Pantry Pal" heist="Shared list"
+requirements="R1"`. The same on Claude Code and Pi: it is text in his
+turn's message and plain HTTP reads.
+
 ## Routes
 
 All routes take the instance token (`Authorization: Bearer …`) and check it
@@ -919,7 +1002,7 @@ objects of at most 1 MiB.
 
 | Route | Who | Body | Result |
 |---|---|---|---|
-| `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
+| `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived), `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) and `build` (its build in numbers, "How the build stands"; null without a build plan) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
@@ -937,7 +1020,7 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, and the approvals so far |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
 | `POST /api/plans/:id/build/approve` | owner | `{revision, sha256, selected}` | `{approval, handedOver}`, each heist handed over with its pipeline entry and state; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
@@ -992,7 +1075,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 | `turn` | `{type, state, partial}` | sent first, then at every change of state |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
-| `plan` | `{type}` | something recorded about the plan changed: read the plan and the conversation again |
+| `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |
 
 `type` repeats the event's name. Nothing is replayed. A page that reconnects
 reads the plan and the messages after the last id it has. A comment line

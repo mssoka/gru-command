@@ -234,8 +234,12 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   ticked green, in motion yellow (Shape while Margo drafts, also beside
   waiting cards; Build plan once agreed), Decide coral with the number
   waiting, the rest dashed; each chip's words follow for a screen reader,
-  and no chip has hover text — then **All plans** (`/plan`) and `+N more`
-  past five. The stage is Decide while a card waits (parked ones too),
+  and no chip has hover text. Once heists are handed over, Build plan
+  counts them ("Build plan · 2 of 8 merged", ticked green once all are),
+  and a plan with a heist Perkins passed that waits for the owner's merge
+  says so in green under its steps ("1 ready for you to merge"). Then
+  **All plans** (`/plan`) and `+N more` past five. In IN FLIGHT, a heist
+  of a plan names it in its row ("📐 Pantry Pal"), a link to the plan. The stage is Decide while a card waits (parked ones too),
   Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1
   plan has no shape, so it is Shape or Decide. While the band shows, the
   sticky section nav carries a **Plans** shortcut (with the number in
