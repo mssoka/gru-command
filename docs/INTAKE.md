@@ -62,8 +62,9 @@ not accepted. Each logical `intakeId` has immutable
   plan to the build"): the plan is already sliced into heists by the
   planner and the owner. Intake's own preview refuses it and points there,
   and a plan's proposal is never reviewed, rejected, approved, refined or
-  sliced through intake's routes (`intake_plan_source`). Its snapshots are
-  the version's parts as exact JSON; nothing reads the repository.
+  sliced through intake's routes: every intake route refuses an intake id
+  that names a plan (`409 intake_plan_source`). Its snapshots are the
+  version's parts as exact JSON; nothing reads the repository.
 
 Markdown story-reference recognition ignores fenced/inline code examples only
 for link detection; raw bytes and all bounded requirement traces stay unchanged.
