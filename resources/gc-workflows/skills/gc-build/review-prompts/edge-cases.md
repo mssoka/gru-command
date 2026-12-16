@@ -57,3 +57,7 @@ Begin the report with one line per listed finding id —
 `<id>: addressed yes|no; regressed yes|no` — each answer with its evidence, read
 at the anchor on the new head whether or not the delta touches it; then report
 new findings as above.
+When the block says it is a focused check of one commit, it may list files the
+commit changes outside the change the last full round reviewed, each with the
+commissioner's reason why it changes no behaviour: judge each reason, and
+report a file that does change behaviour as a finding.

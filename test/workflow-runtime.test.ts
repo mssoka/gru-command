@@ -43,7 +43,7 @@ function textAt(snapshot: string, name: string): string { return readFileSync(jo
 describe('GC-owned workflow resources', () => {
   it('has a GC identity, ordinary local integrity, license/attribution and its own build verifier', () => {
     const bundle = loadBundledWorkflowRuntime(repoRoot);
-    expect(bundle.id).toBe('gru-command-workflows@11');
+    expect(bundle.id).toBe('gru-command-workflows@12');
     expect(bundle.manifest).not.toHaveProperty('upstream');
     expect(bundle.manifest).not.toHaveProperty('customization');
     expect(bundle.files.get('LICENSE')!.toString()).toContain('MIT License');
@@ -64,9 +64,9 @@ describe('GC-owned workflow resources', () => {
     appendFileSync(join(root, WORKFLOW_RESOURCE_DIR, 'scripts/render.mjs'), '\n// GC-maintained helper change.\n');
     expect(() => loadBundledWorkflowRuntime(root)).toThrow(/does not match its sha256/u);
     const lines: string[] = [];
-    runWorkflowRuntimeCli(['manifest', root, '--version', '12'], (line) => lines.push(line));
+    runWorkflowRuntimeCli(['manifest', root, '--version', '13'], (line) => lines.push(line));
     const after = loadBundledWorkflowRuntime(root);
-    expect(after.id).toBe('gru-command-workflows@12');
+    expect(after.id).toBe('gru-command-workflows@13');
     expect(after.contentSha256).not.toBe(before.contentSha256);
     expect(lines[0]).toContain('owned local resources');
     const invocation = renderWorkflow(materializeBmadRuntime(after, temp()), fixture());
@@ -255,14 +255,14 @@ describe('GC-owned workflow resources', () => {
     // #634: an evidence-only group closes without a round only when its fix leaves the reviewed head unchanged; anything else gets every lens.
     expect(flat).toContain('A group whose members are all `evidence` needs no new lens round only when its fix leaves the reviewed head unchanged — the PR body, the spec or this triage log, never a commit — and no member was changed to `evidence` from `behaviour` or `process` in this same triage (such a change is logged with its reason, and its group is re-reviewed this round).');
     expect(flat).toContain('It is closed by the deterministic evidence check (#635) passing, citing its output, once that check covers the record, or else by comparing the corrected record against the code at the reviewed head; the closure\'s row names the record and exactly what it was compared with.');
-    expect(flat).toContain('Any other fixed group — one with a `behaviour` or `process` member, or any fix that commits (a docs commit moves the head) — is re-reviewed on the new head by every lens its route requires, as a round after the first, so final-head coverage and blind coverage of the exact head hold.');
-    expect(flat).toContain('Re-engage independent reviewers on the resulting changed head, each lens incrementally from the last head it reviewed with counted coverage;');
+    expect(flat).toContain("Any other fixed group — one with a `behaviour` or `process` member, or any fix that commits (a docs commit moves the head) — lands in the round's one fix commit, which gets the focused check below.");
+    expect(flat).toContain('Re-engage independent reviewers on a changed head only as the focused check and an earned full round above say, each lens incrementally from the last head it reviewed with counted coverage;');
     expect(flat).toContain('confirm exact final-head coverage before concluding review.');
     expect(flat).not.toMatch(/covered by those closures|unless every fixed group closed/u);
     // #636: rounds after the first are incremental by construction; the first round reviews the whole change.
-    expect(flat).toContain('## Rounds after the first The first round of each lens reviews the whole change. A later round of a lens whose earlier review counted is incremental:');
+    expect(flat).toContain('## Rounds after the first The first round of each lens reviews the whole change. After it a review is one of two kinds, named by `review_delta.kind`: the focused check of the one commit that fixes a round\'s findings (`"fix-check"`, below), or a full round (`"round"`, the default), which a fix must earn. A later round of a lens whose earlier review counted is incremental:');
     expect(flat).toContain('Review as a first round instead — the whole change, no `review_delta` — when the lens has no counted coverage yet (a replacement for a lens that never counted, a lens a raised risk adds), when more than 64 findings qualify (never drop one), when the delta changes more than 500 files, or when the head does not descend from the last reviewed head (a rebase has no delta).');
-    expect(flat).toContain("Each claims lens gets every logged finding, from every lens (the blind lens's included), that was fixed since or is still open, and answers for each by id whether it is addressed and whether the surface it touched regressed, then reads everything new in the delta in full.");
+    expect(flat).toContain("In a full round, each claims lens gets every logged finding, from every lens (the blind lens's included), that was fixed since or is still open, and answers for each by id whether it is addressed and whether the surface it touched regressed, then reads everything new in the delta in full.");
     expect(flat).toContain("A prior finding's anchor stays in scope even where the delta does not touch it, so no lens loses sight of a surface it flagged.");
     expect(flat).toContain("Callers, consumers and tests of anything the delta changes stay in scope too; only code unrelated to the delta may rely on a lens's verdict at the last reviewed head.");
     expect(flat).toContain('The blind lens gets the delta only, and is always commissioned with its `review_role` set to `blind` (a lane with no role is unclassified and would accept findings): its `review_delta` carries no `prior_findings` (with them it is refused `422 blind_input_refused`, violation `prior-findings`)');
@@ -290,7 +290,7 @@ describe('GC-owned workflow resources', () => {
     expect(review).not.toMatch(/proves it unworkable/u);
     expect(review).toContain('Do not offload known required work into new backlog.');
     expect(review).not.toMatch(/deferred-work|defer list/iu);
-    expect(textAt(invocation.snapshotDir, 'present.md')).toMatch(/the recorded\s+risk and review outcome — naming every finding not fixed in this change\s+\(rejected, owner ruling, owner decision pending, pre-existing or unsettled\) and\s+every corrected spec detail with its evidence/u);
+    expect(textAt(invocation.snapshotDir, 'present.md')).toMatch(/the recorded\s+risk and review outcome — naming every finding not fixed in this change\s+\(rejected, owner ruling, owner decision pending, pre-existing or unsettled, or\s+a fix-check's low found and left, with its reason\) and every corrected spec\s+detail with its evidence/u);
   });
 
   it('lenses carry the verification-gap and path-tracing methods, and planning carries risk and the I/O matrix audit', () => {
@@ -413,9 +413,9 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain('Always ask from the last head a lens actually reviewed, never from a head that was itself only carried, so carries do not chain; the service refuses a head no review job of this job delivered on.');
     expect(review).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces verification of the new head (CI, or the local full run where the repository uses one) or the final native Perkins review, which still judge the exact final head.');
     // #634's closure rule stands: only an all-evidence group may close across a carried commit.
-    expect(review).toContain('Do not ask, and run the round, when the new commits fix a `behaviour` or `process` finding: a carry never shows that a fix works.');
+    expect(review).toContain('Do not ask, and check the fix as below, when the new commits fix a `behaviour` or `process` finding: a carry never shows that a fix works. A fix commit made on a head the carry reached from a head a full round reviewed is checked the same way, from the carried head.');
     expect(review).toContain("Only a group whose members are all `evidence`, none changed to `evidence` from `behaviour` or `process` in this same triage, may be closed across a carried commit: compare the corrected text against the code at the new head, and name the receipt in the closure's row.");
-    expect(review).toContain('so final-head coverage and blind coverage of the exact head hold. The one other way they hold is for a group whose members are all `evidence` (none reclassified in this triage) whose commits the coverage carry above answers carried for: the carried receipt stands for that coverage at the new head, for the lenses counted at the head it was asked from, and no round is run for them.');
+    expect(review).toContain("lands in the round's one fix commit, which gets the focused check below. The one other way coverage holds at the new head is for a group whose members are all `evidence` (none reclassified in this triage) whose commits the coverage carry above answers carried for: the carried receipt stands for that coverage at the new head, for the lenses counted at the head it was asked from, and no check is run for them.");
     expect(review).not.toContain('still hold. The one exception');
     expect(review).toContain('confirm exact final-head coverage before concluding review. Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one.');
     // Asked before a round is commissioned, so it is read before how to commission one.
@@ -427,10 +427,52 @@ describe('GC-owned workflow resources', () => {
     expect(handoff).toContain(`${join(invocation.snapshotDir, 'skills/gc-build/review.md')}`);
     expect(handoff).toContain('Exact final-head coverage is met by a counted review at the final head, or by a counted review at an earlier head plus a carried receipt from that head to the final one. That is one carry spanning from the reviewed head to the final head: carries do not chain, and the service refuses to start one from a head no review job of this job delivered on.');
     expect(handoff).toContain('A carry is never used for the first round, never replaces a lens that failed or has no counted coverage, and never replaces verification of the new head (CI, or the local full run where the repository uses one) or the final native Perkins review, which still judge the exact final head.');
-    expect(handoff).toContain('exact reviewed/tested head (for a lens counted at an earlier head, the one carry that spans from that reviewed head to the final head: its receipt, class and both heads), review receipts/dispositions');
+    expect(handoff).toContain('exact reviewed/tested head (for a lens counted at an earlier head, the one carry that spans from that reviewed head to the final head: its receipt, class and both heads; for fix-checked coverage, the fix commit, the lenses that checked it and the lenses that did not), the number of full rounds and fix-checks, review receipts/dispositions');
     expect(handoff).not.toContain('each carry receipt');
     // CI is not carried: the old-head rule stands as it was.
     expect(handoff).toContain("A red CI result, or a missing one for this head, is never evidence of a pass, and an old head's CI never covers a new head.");
+  });
+
+  it('runs one full round, then checks only the fixes, and says what fix-checked coverage is not (#703)', () => {
+    const invocation = renderWorkflow(runtime(), fixture(), 'normal');
+    const flat = (name: string): string => textAt(invocation.snapshotDir, name).replace(/\s+/gu, ' ');
+    const review = flat('review.md');
+    // Before the first round: the minion's own checks, then every lens together on one head.
+    expect(review).toContain("## Before the first round Run the repository's own checks on the exact candidate head first: lint, typecheck, build and the affected tests, and the declared full scope where `.gru-command/worktree.toml` sets `[gate] full = \"local\"`.");
+    expect(review).toContain('Then commission every lens the route requires together, on that one head.');
+    expect(review).toContain("The service refuses a first round on a head where the newest clean run of one of the repository's standing scopes failed (`409 review_head_failing`, naming the scope and run): fix the head, or run the scope again on it; a passing run clears it. A job's own registered scopes never block it.");
+    // Fixes land as one commit.
+    expect(review).toContain('in one commit on the reviewed head, with their regressions, and run them. That one commit answers every finding of the round: never one commit per finding.');
+    // The focused check goes only to the lenses whose findings it answers.
+    expect(review).toContain('## After the fixes: the focused check Send the fix commit only to the lenses that raised a finding it answers, as a fix-check:');
+    expect(review).toContain('- Each claims lens gets exactly the findings it raised that the commit answers, answers each by id, and reads the whole commit in full.');
+    expect(review).toContain('- The blind lens, when it raised findings, gets the commit and nothing else: `review_role` `blind`, an `input_package` from the reviewed head to the fix commit, no `prior_findings` and no reasons. Its findings are re-checked by id by the verification lens, which joins the check for them alone where the route has one.');
+    expect(review).toContain('- A lens whose findings the commit does not answer is not commissioned.');
+    expect(review).toContain('Name every file the commit changes outside the change the round reviewed in `outside_reviewed`, with why it changes no behaviour (a regression test, say). The lens judges the reason. A file outside it that does change behaviour earns a full round.');
+    expect(review).toContain('It never starts from a head only a fix-check reviewed, so the final head is at most one fix commit, plus carries, from a full round.');
+    // A full round again only when it is earned; lows alone never earn one.
+    expect(review).toContain("- Nothing at `medium` or above: review ends. The check's `low` findings get no commit: list each in the handoff as found and left, with its reason.");
+    expect(review).toContain("- A `medium` or `high` finding, a fix that changes behaviour outside what the round reviewed, or fixes that cannot land as one commit on the reviewed head: a full round is earned. Fix it, with the check's lows, in one commit and run a full round on that head");
+    expect(review).toContain("- Low findings alone never earn a full round. A round's lows are fixed in its one fix commit or rejected with their reason, and listed in the handoff.");
+    // What a fix-check is not, and the coverage it gives at the final head.
+    expect(review).toContain('What a fix-check is not: the lenses that raised nothing have not seen the fix commit. Its coverage reads `coverage_kind: "fix-check"` in the request\'s readback, never a round\'s, and the handoff names the fix commit, the lenses that checked it and the lenses that did not.');
+    expect(review).toContain('Or it is fix-checked: a full round counted at the head the final fix commit sits on (directly, or through one carry), and a counted fix-check of that commit by every lens whose findings it answers.');
+    expect(review).not.toMatch(/is re-reviewed on the new head by every lens its route requires/u);
+    // The kept rules stand.
+    expect(review).toContain('A row marked fixed or corrected is never carried');
+    expect(review).toMatch(/Reject a `low` finding when users or developers are unlikely to meet the defect in everyday use/u);
+
+    const handoff = flat('present.md');
+    expect(handoff).toContain('Fix-checked is not a full round: the lenses that raised nothing have not seen the fix commit.');
+    expect(handoff).toContain("a fix-check's low found and left, with its reason) and every corrected spec detail with its evidence, and for fix-checked coverage the fix commit, the lenses that checked it and the lenses that did not.");
+    expect(flat('small-change.md')).toContain('Apply reasoned fixes in one commit and check it as review.md describes: a focused check by the lenses whose findings it answers, and a full round only when one is earned.');
+    expect(flat('spec-template.md')).toContain('each fix-check (the fix commit, the head it stands on, the lenses that checked it, the lenses that did not, and every file named outside the reviewed change with its reason); and why any full round after the first was earned.');
+    // Each lens prompt knows the focused check; the blind lens never hears a reason.
+    expect(flat('review-prompts/adversarial.md')).toContain('it may list files the commit changes outside the change the last full round reviewed: say for each whether it changes behaviour, and report one that does as a finding.');
+    expect(flat('review-prompts/adversarial.md')).not.toMatch(/reason/u);
+    for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {
+      expect(flat(`review-prompts/${lens}.md`), lens).toContain("each with the commissioner's reason why it changes no behaviour: judge each reason, and report a file that does change behaviour as a finding.");
+    }
   });
 
   it('a lane bound to the shipped @1 package keeps its retained copy after @2 replaces the package in place, while a new lane binds @2', () => {
@@ -455,7 +497,7 @@ describe('GC-owned workflow resources', () => {
     cpSync(join(repoRoot, WORKFLOW_RESOURCE_DIR), join(installed, WORKFLOW_RESOURCE_DIR), { recursive: true });
     const current = createWorkflowRuntimeBinder(store, installed);
     expect(current(old)).toEqual(a);
-    expect(current(fresh).runtimeId).toBe('gru-command-workflows@11');
+    expect(current(fresh).runtimeId).toBe('gru-command-workflows@12');
     const rendered = renderWorkflow({ id: a.runtimeId, dir: a.root, contentSha256: a.contentSha256, skillsDir: a.skillsDir, skills: a.skills },
       { ...context, worktreeRoot: old, knowledgeRoot: join(old, 'gru-output') }, 'review');
     const review = readFileSync(rendered.entrypoint, 'utf-8');
@@ -543,13 +585,13 @@ describe('GC-owned workflow resources', () => {
     git(context.projectRoot, ['worktree', 'add', '-qb', 'two', two]);
     const store = temp();
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 12);
+    writeWorkflowManifest(rootB, 13);
     const bindA = createWorkflowRuntimeBinder(store, repoRoot);
     const bindB = createWorkflowRuntimeBinder(store, rootB);
     const a = bindA(one);
     expect(bindB(one)).toEqual(a);
-    expect(bindB(two).runtimeId).toBe('gru-command-workflows@12');
-    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@11', laneBound: true });
+    expect(bindB(two).runtimeId).toBe('gru-command-workflows@13');
+    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@12', laneBound: true });
     const originalRecord = readFileSync(join(git(one, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json'), 'utf-8');
     rmSync(a.root, { recursive: true });
     expect(() => bindB(one)).toThrow(/never switches runtimes/u);
@@ -576,7 +618,7 @@ describe('GC-owned workflow resources', () => {
     const store = temp();
     const a = loadBundledWorkflowRuntime(repoRoot);
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 12);
+    writeWorkflowManifest(rootB, 13);
     const b = loadBundledWorkflowRuntime(rootB);
     const result = bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => b,
       beforePublish: () => { bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => a }); } });
@@ -623,12 +665,12 @@ describe('GC-owned workflow resources', () => {
       expect(existsSync(valid.artifactRoot)).toBe(false);
     }
     const packageB = packageCopy();
-    writeWorkflowManifest(packageB, 12);
+    writeWorkflowManifest(packageB, 13);
     writeFileSync(file, JSON.stringify(valid));
     const output: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageB], (line) => output.push(line));
-    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@12' });
-    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@12' });
+    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@13' });
+    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@13' });
   });
 
   it('CLI invocation validates a bound lane under retained A, not the installed B validator', () => {
@@ -646,18 +688,18 @@ describe('GC-owned workflow resources', () => {
       runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageRoot], (line) => output.push(line));
       return JSON.parse(output[0]!) as { runtimeId: string };
     };
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11');
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@12');
     const bindingFile = join(git(lane, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json');
     const original = readFileSync(bindingFile, 'utf-8');
     rmSync((JSON.parse(original) as { runtime_dir: string }).runtime_dir, { recursive: true });
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11'); // identical-byte restoration after validation
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@12'); // identical-byte restoration after validation
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const packageB = packageCopy();
     const validator = join(packageB, WORKFLOW_RESOURCE_DIR, 'scripts/context.mjs');
     writeFileSync(validator, readFileSync(validator, 'utf-8').replace('export function validateContext(raw, protectedRoots = []) {',
       'export function validateContext(raw, protectedRoots = []) {\n  if (raw?.projectId === "legacy") throw new Error("B rejects legacy");'));
-    writeWorkflowManifest(packageB, 12);
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11');
+    writeWorkflowManifest(packageB, 13);
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@12');
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const next = { ...valid, worktreeRoot: fresh, knowledgeRoot: join(fresh, 'gru-output'), artifactRoot: join(temp(), 'new-job') };
     writeFileSync(file, JSON.stringify(next));
@@ -666,7 +708,7 @@ describe('GC-owned workflow resources', () => {
     expect(existsSync(next.artifactRoot)).toBe(false);
     rmSync(join(packageB, WORKFLOW_RESOURCE_DIR), { recursive: true });
     writeFileSync(file, JSON.stringify(valid));
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11'); // no current bundle available
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@12'); // no current bundle available
   });
 
   it('the explicit render CLI records the bound workflow and rejects incomplete/unknown arguments', () => {
@@ -675,7 +717,7 @@ describe('GC-owned workflow resources', () => {
     writeFileSync(file, JSON.stringify(context));
     const lines: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', temp(), '--package-root', repoRoot, '--route', 'small-change'], (line) => lines.push(line));
-    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@11' });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@12' });
     for (const args of [[], ['verify', '--bogus'], ['manifest', repoRoot, '--version', '0'], ['render', '--context', file], ['render', '--unknown', 'x']]) {
       expect(() => runWorkflowRuntimeCli(args, () => {})).toThrow(/usage:/u);
     }

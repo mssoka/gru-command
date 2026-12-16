@@ -124,6 +124,17 @@ this is routing compatibility, not an external BMAD dependency.
   (`Authorization: Bearer $GRU_JOB_TOKEN`) and never reads the instance
   `[auth]` token (#678; routes and limits in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#11-job-tokens-issue-678)).
+- Since `gru-command-workflows@12`, review runs one full round, then a check of
+  only the fixes (#703). The minion's own checks pass first and every lens
+  starts together on one head; the service refuses a first round on a head
+  where a standing scope last failed. A round's fixes land as one commit, which
+  goes as a focused check (`review_delta.kind: "fix-check"`) only to the lenses
+  whose findings it answers. A full round again is earned only by a `medium` or
+  `high` finding in that check, a fix that changes behaviour outside what was
+  reviewed, or fixes that cannot land as one commit; low findings alone never
+  earn one. `present.md` counts fix-checked coverage towards the final head and
+  names the lenses that did not see the fix commit (contract in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#12-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

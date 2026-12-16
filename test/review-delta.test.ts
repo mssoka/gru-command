@@ -473,6 +473,14 @@ describe('incremental review rounds (service)', () => {
       ['src/limit.ts:12-14', 'behaviour'], ['record:pr-body', 'evidence'],
     ]);
     expect(parseReviewDelta({ round: 2, last_reviewed_sha: sha, prior_findings: [] }).priorFindings).toEqual([]);
+    expect(parsed.kind).toBe('round');
+    // #703: the fix-check example is one the boundary accepts too.
+    const examples = [...playbook.matchAll(/```json\n("review_delta": \{[\s\S]*?\n\})\n```/gu)].map((match) => match[1]!);
+    expect(examples).toHaveLength(2);
+    const fixCheck = parseReviewDelta((JSON.parse(`{${examples[1]!.replace('"<head the round reviewed>"', JSON.stringify(sha))}}`) as Record<string, unknown>)['review_delta']);
+    expect(fixCheck).toMatchObject({ kind: 'fix-check', lastReviewedSha: sha, round: 2 });
+    expect(fixCheck.priorFindings.map((finding) => finding.id)).toEqual(['R1-E1']);
+    expect(fixCheck.outsideReviewed).toEqual([{ path: 'test/limit.test.ts', reason: 'regression test for R1-E1' }]);
   });
 });
 

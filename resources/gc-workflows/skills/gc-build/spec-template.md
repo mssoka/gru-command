@@ -52,10 +52,17 @@ Append one row per reviewer finding on every review pass, carried rows included:
 reviewed head, row id (a later round's `review_delta` names it), reviewer,
 location, class (`behaviour`, `evidence` or `process`), claim, verdict (`high`,
 `medium`, `low`, `false` or `maybe-false`), evidence and disposition — fixed with
-its commit (an `evidence` group closed without a new lens round also names the
-check or comparison that closed it),
+its commit, the round's one fix commit (an `evidence` group closed without a new
+lens round also names the check or comparison that closed it), found and left (a
+fix-check's `low`, with its reason),
 corrected (a spec detail, with its evidence), rejected with its reason, owner
 ruling with the ruling, owner decision pending, pre-existing, or unsettled with
 what would settle it. A carried row is marked
 `carried`, records the head range it was compared over and keeps its original
 verdict and disposition.
+
+Record each review pass by kind: the readiness checks before the first round
+(commands, exit codes, head); each full round (head, lenses, receipts); each
+fix-check (the fix commit, the head it stands on, the lenses that checked it,
+the lenses that did not, and every file named outside the reviewed change with
+its reason); and why any full round after the first was earned.

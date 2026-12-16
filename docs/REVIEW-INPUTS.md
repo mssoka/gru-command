@@ -1007,6 +1007,8 @@ round of a lens whose earlier review counted is incremental: the commissioner's
 }
 ```
 
+- `kind` is `round` (the default: a full round) or `fix-check` (a focused
+  check of one fix commit, which alone may carry `outside_reviewed`; §12).
 - `round` is an integer from 2 to 1000; `last_reviewed_sha` an exact commit id.
   `target_base` must name the same commit, or be omitted (the service then uses
   `last_reviewed_sha`), so the REVIEW SOURCE range is the delta.
@@ -1426,3 +1428,83 @@ as a lane acting on another job's reviews. It does not guard against a hostile
 worker. The prompts pass the token to `curl` in a header argument, as they
 did the instance token, so another account on the same machine could see it
 with `ps` while the call runs.
+
+## 12. One full review, then a check of only the fixes (issue #703)
+
+A minion's review runs one full round, then checks only the fixes. A review
+after the first is one of two kinds, named by `review_delta.kind`:
+
+- `"round"` (the default, and how a delta recorded before kinds existed reads):
+  a full round, incremental from the last head the lens covered (§8).
+- `"fix-check"`: a focused check of the one commit that fixes a round's
+  findings, sent only to the lenses whose findings it answers. A claims lens
+  names those findings in `prior_findings`; a blind lens gets the commit and
+  nothing else.
+
+A fix-check may name the files its commit changes outside the change the round
+reviewed, each with why it changes no behaviour:
+
+```json
+"outside_reviewed": [{ "path": "test/limit.test.ts", "reason": "regression test for R1-E1" }]
+```
+
+At most 64 entries; each `path` is repo-relative, named once, at most 512
+characters; each `reason` is one line of at most 500 characters. A round names
+none. A claims lens's brief lists each file with its reason, to be judged; a
+blind lens's brief lists the files only, never the reasons. The record and the
+readback keep both.
+
+**What the service admits.** Before any job row, a fix-check must:
+
+1. name a `parent_job_id`, the job whose change it checks;
+2. start from a head a full round of that job reviewed with coverage that
+   still counts (a first round or a `round`; a released or invalidated blind
+   report does not count), or from a head a carried receipt (§9) brings such a
+   round's coverage to, under the lane base recorded now. A head only a
+   fix-check reviewed is refused, so a final head is at most one fix commit,
+   plus carries, from a full round. A replacement on the same head starts from
+   the same round head and is admitted;
+3. check exactly one commit with one parent;
+4. for a claims lens, name at least one finding;
+5. name in `outside_reviewed` every file the commit changes outside the change
+   the round reviewed, and nothing else. That change is what the round head
+   changes since its single merge base with `origin/<lane base branch>`. A
+   name for a file the commit does not change, or for one inside that change,
+   is refused too, and so is a fix-check whose lane has no recorded base or
+   whose base branch is not in the repository.
+
+Each refusal is `400 review_delta_invalid` and says a full round is earned.
+The service never refuses a full round: it cannot grade findings. The
+`job.review-delta-bound` record gains `kind` and, for a fix-check,
+`round_head` (the head the full round reviewed), `carry_receipt` (the carried
+receipt it stands on, or `null`) and `outside_reviewed`.
+
+**What a fix-check is not.** It covers its one commit for the findings it
+answers. The lenses not commissioned for it have not seen that commit. The
+review-request readback (§10) says which kind a delivery gives:
+`coverage_kind` is `"round"` or `"fix-check"`, `outside_reviewed` lists the
+named files, and a delivered fix-check's `coverage_reason` says what it covers.
+
+**Ready before the first round.** A first-round review (no `review_delta`)
+commissioned by a job is refused `409 review_head_failing` when the newest
+clean-tree completed run, on `target_sha`, of one of the repository's standing
+scopes failed or timed out. The answer names the head and, per scope, `scope`,
+`run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
+passing run of the same scope on that head clears it. A dirty-tree run is no
+evidence either way. A job's own registered scopes (§2, #665) never block a
+review: a job may register one that fails on purpose. With no run recorded the
+review is admitted, since the service cannot see runs outside its scheduler.
+
+**Reading the effect.** `GET /api/dispatch/jobs/<job>/review-rounds` (the
+instance token) reads the job's review jobs from the ledger:
+
+```json
+{ "job_id": "…", "reviewer_jobs": 4, "rounds": 2, "fix_checks": 1,
+  "heads": [{ "sha": "…", "kind": "round", "jobs": ["…", "…"] }, …] }
+```
+
+Each reviewed head appears once, in the order its first review was
+commissioned. Its kind is `round` when any review on it was a first or full
+round, else `fix-check`. `rounds` and `fix_checks` count those heads, and
+`reviewer_jobs` counts every review job. A job reviewed before kinds existed
+reads as rounds only, so heists before and after compare directly.
