@@ -130,6 +130,10 @@ export interface PipelineEntryRecord {
   readonly updatedAt: string;
 }
 
+/** What a status projection reads of an entry, many at a time: its state
+ * and why it waits, never its briefing (src/plans/build-status.ts). */
+export type PipelineEntryStatus = Pick<PipelineEntryRecord, 'id' | 'state' | 'holdReason' | 'failureReason' | 'deferReason' | 'prerequisites' | 'jobId'>;
+
 /** The board projection of one active entry (no briefing — list
  * projections never leak private briefings). */
 export interface PipelineEntryBoardView {

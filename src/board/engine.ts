@@ -16,7 +16,7 @@ import type { VectorBoardView } from '../vector/board.js';
 import { briefingReviewBoardView, type BriefingReviewBoardView } from '../briefing-review/board.js';
 import type { BriefingReviewStage } from '../briefing-review/types.js';
 import type { PipelineBoardView } from '../ledger/pipeline.js';
-import { ownerReadyPr, readOwnerEvidence, type OwnerPrView } from './owner-actions.js';
+import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -1102,35 +1102,7 @@ export class BoardEngine {
       .flatMap((repo) => repo.jobs)
       .filter((job) => job.status === 'in-review' && job.prUrl !== null)
       .map((job) => {
-        // Stage-5 convergence: a delta round that posted READY still owes
-        // the final whole-change pass. Until that whole-scope round closes
-        // at this target, the delta approval is NOT owner-ready (the flag
-        // survives a crash between the two rounds).
-        const newest = job.rounds.at(-1);
-        if (newest !== undefined) {
-          // The pre-commit marker is the durable obligation (written before
-          // the verdict commit), so an approved delta round can never be
-          // owner-ready without it; the review-event field is a second,
-          // post-commit disclosure.
-          if (this.ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return null;
-          const review = this.ledger.latestRoundEvent(newest.id, 'round.perkins-review');
-          const payload = review === null || typeof review.payload !== 'object' || review.payload === null
-            ? null : review.payload as { readonly finalPassRequired?: unknown };
-          if (payload?.finalPassRequired === true) return null;
-        }
-        // READY is bound to the REVIEWED requirements too (owner rules
-        // 2026-10-08): an approved material correction pending delivery, or
-        // one the approved round never froze, withholds the merge offer.
-        const revision = this.ledger.workRevisionState(job.id);
-        if (revision.required > revision.delivered) return null;
-        if (revision.required > 0 && newest !== undefined) {
-          const frozen = this.ledger.latestRoundEvent(newest.id, 'round.review-inputs-frozen');
-          const acceptance = typeof frozen?.payload === 'object' && frozen.payload !== null
-            ? (frozen.payload as { readonly acceptance?: { readonly version?: unknown } | null }).acceptance : undefined;
-          const version = acceptance?.version;
-          if (typeof version !== 'number' || version < revision.required) return null;
-        }
-        const row = ownerReadyPr(job, readOwnerEvidence(this.ledger, job, this.now()));
+        const row = ownerReadyRow(this.ledger, job, this.now());
         const prMedia = this.prMedia?.();
         if (row === null || prMedia === undefined) return row;
         const media = ownerPrMediaView(this.ledger, row, prMedia, this.prMediaPublishing());

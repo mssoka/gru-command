@@ -178,6 +178,7 @@ import {
   type PipelineBoardView,
   type PipelineEntryBoardView,
   type PipelineEntryRecord,
+  type PipelineEntryStatus,
   type PipelineCorrectionVersion,
   type PipelineEvaluationContext,
   type PipelinePrerequisite,
@@ -350,12 +351,22 @@ export type {
   PipelineBoardView,
   PipelineEntryBoardView,
   PipelineEntryRecord,
+  PipelineEntryStatus,
   PipelineMilestone,
   PipelinePrerequisite,
   PipelineState,
 } from './pipeline.js';
 
 type Row = Record<string, unknown>;
+
+/** Ids in groups of at most 500, each group one statement's `IN (…)` list:
+ * well under SQLite's bound on parameters, whatever its build. Each id once. */
+function idChunks(ids: readonly string[]): readonly (readonly string[])[] {
+  const unique = [...new Set(ids)];
+  const chunks: string[][] = [];
+  for (let at = 0; at < unique.length; at += 500) chunks.push(unique.slice(at, at + 500));
+  return chunks;
+}
 
 /** The verification runs of one admitted directive request that the in-turn
  * tool fence does not count as blockers (#542); see `ownVerificationRuns`. */
@@ -14832,6 +14843,72 @@ export class LedgerApi {
       "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
     ).all(id) as Row[];
     return rows.map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+  }
+
+  /** The build approvals of the plans named, each plan's oldest first, in
+   * one read for all of them (the build status of the PLANS band and of
+   * `GET /api/plans`). A plan with none is absent. */
+  listPlanBuildApprovalsOf(ids: readonly string[]): ReadonlyMap<string, readonly PlanBuildApproval[]> {
+    const wanted = new Set(ids);
+    const byPlan = new Map<string, PlanBuildApproval[]>();
+    if (wanted.size === 0) return byPlan;
+    const rows = this.db.prepare("SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' ORDER BY seq").all() as Row[];
+    for (const row of rows) {
+      const approval = planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+      if (!wanted.has(approval.planId)) continue;
+      const list = byPlan.get(approval.planId);
+      if (list === undefined) byPlan.set(approval.planId, [approval]);
+      else list.push(approval);
+    }
+    return byPlan;
+  }
+
+  /** Pipeline entries by id, without their briefings: a status read of many
+   * entries in one statement per 500 ids. An unknown id is absent. */
+  pipelineEntryStatuses(ids: readonly string[]): ReadonlyMap<string, PipelineEntryStatus> {
+    const byId = new Map<string, PipelineEntryStatus>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(
+        `SELECT id, state, hold_reason, failure_reason, defer_reason, prerequisites, job_id FROM pipeline_entries WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+      ).all(...chunk) as Row[];
+      for (const row of rows) {
+        const state = str(row.state);
+        if (!isPipelineState(state)) throw new Error(`pipeline_entries row "${str(row.id)}" has unknown state "${state}"`);
+        byId.set(str(row.id), {
+          id: str(row.id), state, holdReason: nstr(row.hold_reason), failureReason: nstr(row.failure_reason),
+          deferReason: nstr(row.defer_reason), prerequisites: parsePipelinePrerequisites(str(row.prerequisites)), jobId: nstr(row.job_id),
+        });
+      }
+    }
+    return byId;
+  }
+
+  /** Jobs by id, without their briefings, one statement per 500 ids. An
+   * unknown id is absent. */
+  jobsByIds(ids: readonly string[]): ReadonlyMap<string, JobSummary> {
+    const byId = new Map<string, JobSummary>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE id IN (${chunk.map(() => '?').join(', ')})`).all(...chunk) as Row[];
+      for (const row of rows) {
+        const job = this.jobSummaryFromRow(row);
+        byId.set(job.id, job);
+      }
+    }
+    return byId;
+  }
+
+  /** Each job's newest event seq, by job id, through the job index: what a
+   * cache of a job's derived state checks before it reads the job again. A
+   * job with no event is absent. */
+  latestJobEventSeqs(ids: readonly string[]): ReadonlyMap<string, number> {
+    const bySeq = new Map<string, number>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(
+        `SELECT job_id, MAX(seq) AS seq FROM events WHERE job_id IN (${chunk.map(() => '?').join(', ')}) GROUP BY job_id`,
+      ).all(...chunk) as Row[];
+      for (const row of rows) bySeq.set(str(row.job_id), Number(row.seq));
+    }
+    return bySeq;
   }
 
   /** Every revision of a plan's Blueprint, oldest first, without content. */

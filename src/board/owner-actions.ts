@@ -60,6 +60,7 @@ import {
   readGitLabMrObservation,
   type ChangeMergeability,
 } from '../review-inputs/ci-evidence.js';
+import type { LedgerApi } from '../ledger/api.js';
 
 /** How old a GitLab observation may be and still certify readiness: a record
  * older than this can no longer speak for a merge, close or re-run that
@@ -368,4 +369,52 @@ export function ownerReadyPr(job: OwnerPrJob, evidence: OwnerEvidence | null): O
     checkedAt: evidence.observedAt,
     provider: evidence.provider,
   };
+}
+
+/** The reads the whole owner-ready gate makes: the evidence, the newest
+ * round's events and the job's work revision. */
+export type OwnerReadyLedger = BranchEvidenceLedger & Pick<LedgerApi, 'latestRoundEvent' | 'workRevisionState'>;
+
+/** A job as the whole gate reads it: its rounds carry their ids. */
+export interface OwnerReadyJob extends OwnerPrJob {
+  readonly rounds: readonly (OwnerPrJob['rounds'][number] & { readonly id: string })[];
+}
+
+/**
+ * The whole "ready for the owner to merge" gate, the ONE rule FOR YOU's
+ * ready-PR rows and a plan heist's `ready-to-merge` status share
+ * (src/board/engine.ts, src/plans/build-status.ts): `ownerReadyPr` on the
+ * job's evidence, after two review conditions on its newest round.
+ */
+export function ownerReadyRow(ledger: OwnerReadyLedger, job: OwnerReadyJob, now: number): OwnerPrView | null {
+  if (job.status !== 'in-review' || job.prUrl === null) return null;
+  // Stage-5 convergence: a delta round that posted READY still owes
+  // the final whole-change pass. Until that whole-scope round closes
+  // at this target, the delta approval is NOT owner-ready (the flag
+  // survives a crash between the two rounds).
+  const newest = job.rounds.at(-1);
+  if (newest !== undefined) {
+    // The pre-commit marker is the durable obligation (written before
+    // the verdict commit), so an approved delta round can never be
+    // owner-ready without it; the review-event field is a second,
+    // post-commit disclosure.
+    if (ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return null;
+    const review = ledger.latestRoundEvent(newest.id, 'round.perkins-review');
+    const payload = review === null || typeof review.payload !== 'object' || review.payload === null
+      ? null : review.payload as { readonly finalPassRequired?: unknown };
+    if (payload?.finalPassRequired === true) return null;
+  }
+  // READY is bound to the REVIEWED requirements too (owner rules
+  // 2026-10-08): an approved material correction pending delivery, or
+  // one the approved round never froze, withholds the merge offer.
+  const revision = ledger.workRevisionState(job.id);
+  if (revision.required > revision.delivered) return null;
+  if (revision.required > 0 && newest !== undefined) {
+    const frozen = ledger.latestRoundEvent(newest.id, 'round.review-inputs-frozen');
+    const acceptance = typeof frozen?.payload === 'object' && frozen.payload !== null
+      ? (frozen.payload as { readonly acceptance?: { readonly version?: unknown } | null }).acceptance : undefined;
+    const version = acceptance?.version;
+    if (typeof version !== 'number' || version < revision.required) return null;
+  }
+  return ownerReadyPr(job, readOwnerEvidence(ledger, job, now));
 }
