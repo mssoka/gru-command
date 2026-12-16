@@ -1148,6 +1148,28 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(r.host.merges()).toEqual(['merge #7', 'merge #8', 'merge #9']);
   });
 
+  it('a mark from before the repository\'s setting is not used: the look starts at the first merge since', async () => {
+    const r = rig();
+    const NINTH = '5'.repeat(40);
+    r.host.mergeCommits = [MERGE_COMMIT, MERGE_COMMIT_2, NINTH];
+    r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+    const { merger, second } = await afterOneMerge(r);
+    // A look before #8 leaves a mark at OLD_TIP.
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: OLD_TIP });
+    // The repository is set again ("low-risk", then "reviewed").
+    r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'low-risk' } } }).beginPass();
+    r.merger().beginPass();
+    const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    const fourth = seedReady(r.ledger, { jobId: 'job-4', number: 10, head: '6'.repeat(40) });
+    r.host.checks.set(NINTH, { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const before = r.host.calls.length;
+    await consider(merger, fourth, openPull(fourth, { headSha: '6'.repeat(40) }));
+    expect(r.host.calls.slice(before).filter((call) => call.startsWith('commits since'))).toEqual([`commits since ${NINTH.slice(0, 4)} on main`]);
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8', 'merge #9', 'merge #10']);
+  });
+
   it('a revert scan GitHub does not answer holds the merge, and it is tried again', async () => {
     const r = rig();
     const { merger, second } = await afterOneMerge(r);
@@ -1368,6 +1390,18 @@ describe('GitHub, for the default branch and the revert', () => {
     expect(asked.seen.map((args) => args.at(-1))).toEqual([
       `repos/acme/app/actions/runs?head_sha=${MERGE_COMMIT}&per_page=100`, 'repos/acme/app/actions/workflows/1/runs?branch=main&status=completed&per_page=100',
     ]);
+  });
+
+  it('finds a revert that is open or merged, never one that was closed unmerged', async () => {
+    const pull = (number: number, ref: string, state: string, merged: boolean): Readonly<Record<string, unknown>> =>
+      ({ number, html_url: prUrl(number), head: { ref }, state, merged_at: merged ? '2026-01-01T00:00:00Z' : null });
+    const find = async (pulls: readonly Readonly<Record<string, unknown>>[]): Promise<unknown> =>
+      new GhReviewedApi(runner([pulls]).run).findRevertPull({ repo: REPO, number: 7 });
+    expect(await find([pull(30, 'revert-7-feature', 'closed', false)])).toBeNull();
+    expect(await find([pull(30, 'revert-7-feature', 'closed', false), pull(29, 'revert-7-feature-1', 'open', false)])).toEqual({ number: 29, url: prUrl(29) });
+    expect(await find([pull(28, 'revert-7-feature', 'closed', true)])).toEqual({ number: 28, url: prUrl(28) });
+    // Another pull request's revert, or a branch that only starts alike, is not it.
+    expect(await find([pull(27, 'revert-70-feature', 'open', false), pull(26, 'my-revert-7-x', 'open', false)])).toBeNull();
   });
 
   it('reads the commits since a mark page by page, and fails loud past its limit', async () => {
