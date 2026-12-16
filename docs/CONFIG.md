@@ -1247,14 +1247,20 @@ holds except its two classes, and also:
   Actions workflow on it passed, as the board's CI alert reads it (every
   five minutes). While one is red, no automatic merge in that repository
   happens, low-risk ones included; green lifts the pause. A red main branch
-  stops nothing for good, whoever turned it red.
+  stops nothing for good, whoever turned it red. Only a run a push started
+  counts: a failed manual or scheduled run holds nothing. A red workflow
+  that has not run again for 7 days holds nothing more, and the feed says
+  so once, naming it.
 - **One at a time.** GC merges the next pull request only once the checks
   on the merge commit of its previous one there passed. A merge commit on
   which nothing ran (no check run and no commit status, or only skipped and
   neutral ones) counts as passed ten minutes after the merge, so a
   repository whose workflows do not run on the main branch, or only for
-  some paths, is never held for ever. Merges from before the repository was
-  set to `"reviewed"` do not count.
+  some paths, is never held for ever; GC still reads that commit until an
+  hour after the merge, and a failure that shows up late stops it like any
+  other. A cancelled run decides nothing: the checks of a later commit on
+  the main branch decide instead. Merges from before the repository was set
+  to `"reviewed"` do not count.
 - **GC is not stopped** there (below).
 
 All of these are checked again, with nothing in between, right before the
@@ -1311,7 +1317,9 @@ commit, and that it merges nothing more there until the checks on it pass.
 happens; the second has GitHub open its revert pull request, and the board
 shows its link. You merge the revert; GC never does, in any repository.
 Undo also stops GC merging by itself there. Merging that revert stops
-nothing again. If GitHub does not open the revert, a FEED row says that no
+nothing again. If a revert of that pull request is already open or merged
+(the Revert button pressed by hand, or GitHub opened it just before GC was
+cut off), Undo names it instead of opening a second one. If GitHub does not open the revert, a FEED row says that no
 revert exists and how to revert by hand (open the pull request on GitHub and
 press Revert); it stays until you mark it seen, Undo works, or a revert of
 that merge appears on the main branch. The board's pairing token is what
@@ -1323,12 +1331,17 @@ asks, or give the repository a new setting:
 - you pressed Undo;
 - a pull request GC merged was reverted on the main branch (git's "This
   reverts commit …" naming its merge commit or head, GitHub's
-  `revert-<number>-…` branch, or "Reverts owner/repo#<number>"); GC looks
-  every five minutes, and always right before a merge;
+  `revert-<number>-…` branch, "Reverts owner/repo#<number>", or a squash
+  merge titled `Revert "<its title>"`); GC looks every five minutes, and
+  always right before a merge; the revert that Undo opened is not counted
+  again;
+- the main branch was rewritten (a force-push), and a merge GC made is no
+  longer on it;
 - the checks on a merge GC made failed, or had not finished an hour after
   it;
 - GC could not read far enough back on the main branch to see whether a
-  merge it made was reverted (more than 1000 commits since it last looked).
+  merge it made was reverted (more than 1000 commits since it last looked);
+  it looks on from the branch's newest commit next time.
 
 While stopped, GC merges nothing there by itself, low-risk pull requests
 included: they wait, their FOR YOU rows say why, and you can merge them
