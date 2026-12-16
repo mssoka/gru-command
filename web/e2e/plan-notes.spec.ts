@@ -363,7 +363,6 @@ test.describe('on a touch phone', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
     const sections = page.locator('#plan-sections');
-    const bar = page.locator('.plan-note-bar');
     const select = (selector: string, words: string, block: 'center' | 'end'): Promise<void> => sections.locator(selector).evaluate((element, [wanted, where]) => {
       element.scrollIntoView({ block: where as ScrollLogicalPosition });
       const text = element.firstChild as Text;
