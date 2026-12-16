@@ -16,10 +16,13 @@ They did not stop. #705 looked at what the process was waiting for in the
 freezes that remained: see *#705: what the process waits for*, at the end.
 Since the Mac's power log was kept, 22 of the 23 freezes of 30 s or more that
 were not a sleep came with the battery at 10% or below, and the service ran in
-a class macOS throttles. Since #705 the service's launchd unit runs as
-`Interactive`, which removes that throttle and is likely, not proven, to end
-these freezes, and each stall record names the power the machine ran on and
-how the process waited.
+a class macOS throttles. Near an empty battery every program on the Mac slows
+down, but programs in the normal class kept working in seconds while the
+service stopped for minutes. Since #705 the service's launchd unit runs as
+`Interactive`, which removes that throttle. It is likely to shorten these
+freezes to the slowness every other program has then, not to remove it:
+plugging in the charger is the only sure remedy. Each stall record now names
+the power the machine ran on and how the process waited.
 
 Where each kind of number comes from:
 
@@ -600,28 +603,76 @@ then.
 
 ### Proven: the long freezes came with a nearly empty battery
 
-The Mac's power log (`pmset -g log`) is kept for about a week; it covered
-2026-12-09 13:17 onward (168 hours).
+The Mac's power log (`pmset -g log`) is kept for about a week. When this was
+first read it covered 2026-12-09 13:17 to 2026-12-16 13:17 (168 hours). Its
+battery warnings mark when the battery reached 10% (`Warning level: 2 …
+cap: 10`), nearly empty (`Warning level: 3`), and when the warning ended
+because the charger went in (`Warning level: 1`, with the charge then):
 
 ```sh
-pmset -g log | grep -oE '^[0-9-]+ [0-9:]+ \+0000 .*Using (AC|Batt)\(Charge: ?[0-9]+\)'
+pmset -g log | grep -E 'BatteryHealth.*Warning level'
+#  level 2 at 10%                  level 1 (charger in)        freezes
+#  2026-12-10 03:50:16             04:58:47, at 1%            yes (the Mac hibernated at 04:38)
+#  2026-12-10 16:33:12             16:41:11, at 4%            yes
+#  2026-12-12 12:33:53             12:41:14, at 4%            yes
+#  2026-12-13 13:26:56             13:34:24, at 5%            none
+#  2026-12-15 00:19:32             00:44:48, at 6%            none
+#  2026-12-15 19:52:14             none: level 3 at 20:10:09 (2%), then the Mac went to sleep   yes
+pmset -g log | grep -E 'Using (AC|Batt) ?\(Charge: ?[0-9]+'   # the charge, every few minutes
 ```
 
 In those 168 hours, 23 silences of 30 s or more were not next to a sleep.
 22 of them came while the battery was at or below 10%; those stretches add
-up to about 2.4 hours, 1.4% of the time. The 23rd came one minute after the
-charger went in at 1%. Of the six times the battery fell to 10%, the four
-that went on to 1–5% had freezes and the two that ended at 5–6% had none. In
-one of them the service was idle (only its five-minute ticks ran) and the
-system log kept writing every few seconds, so the Mac was not asleep.
+up to about 2.4 hours, 1.4% of the time. The 23rd began 2 min 14 s after the
+charger went in at 1% and woke the Mac. Of the six times the battery fell to
+10%, the four that went on to 1–4% had freezes and the two that ended at
+5–6% had none. In one of them the service was idle (only its five-minute
+ticks ran) and the system log kept writing every few seconds, so the Mac was
+not asleep.
+
+### 16 December: what other programs did while the service froze
+
+The battery reached 10% at 14:26:30 and 2% at 14:44:03; the charger went in
+at 14:44:15. The service's main thread was silent from 14:30:52 to 14:35:11
+and from 14:39:15 to 14:45:17, inside ledger reads (the board snapshot, the
+job list, the mailbox). Each stack request was served 18–115 s late, and the
+process used 3.4–3.8 s of CPU in each silence. Two silences of about 13 s
+followed, the last ending at 14:46:30. From 11:40, when the Mac woke from a
+sleep, to 14:30 there was no silence, although our test suites loaded the
+Mac from 13:41 to 14:25 on battery.
+
+Programs in the normal class, the agents' sessions started from terminals,
+kept working through both silences: their transcripts grew by dozens of
+entries in each. They were slowed too. The short shell commands they ran
+(`cat`, `grep`, `git log` and the like, one process each), from the time
+between the command and its result in their transcripts:
+
+| When | Commands | Median | 90th percentile | Longest |
+| --- | --- | --- | --- | --- |
+| 10:00–14:20, battery above 10% | 217 | 0.04 s | 0.46 s | 4.6 s |
+| 14:26:30–14:44:15, battery at 10% or below | 21 | 2.9 s | 8.2 s | 27 s |
+| 14:44:15–15:30, charger in | 39 | 0.05 s | 0.91 s | 3.1 s |
+
+`pmset -g batt` from a terminal took 0.5–2.3 s at 3%, against 14 ms at 84%.
+
+The load average was near 280 in that window, most of it our own test
+suites. That is a confounder: the load before 14:26 is not recorded, so its
+share in the slowdown is not ruled out. What the numbers do show: near an
+empty battery every program slowed, by about seventy times for a short
+command, but programs in the normal class finished in seconds while the
+service's main thread stopped for minutes.
 
 ### Likely, not proven
 
-That macOS slows a throttled job much harder when the battery is nearly
-empty, so a service in the utility class waits where an app would not. The
-record does not show the scheduler's decisions. A low-battery test was left
-out on purpose: it would mean draining the owner's battery under load. The
-stall record below gives the same answer from real freezes.
+That macOS slows a job in the utility class much harder than the normal
+class when the battery is nearly empty, so the service stops where an app
+only slows. 16 December fits that, and it narrows the claim for
+`Interactive`: the unit change is likely to shorten these freezes to the
+slowness every program has then, not to remove it. Plugging in the charger
+is the only sure remedy. The record does not show the scheduler's
+decisions. A low-battery test was left out on purpose: it would mean
+draining the owner's battery under load. The stall record below gives the
+same answer from real freezes.
 
 ### Open
 
@@ -645,9 +696,10 @@ jq -c 'select([(.stacks // [])[].frames[]] | any(test("^(spawnSync|execFileSync|
 | `githubPrHead` ← `resolveFreshPrHead` (Perkins round set-up) | 1 | 71.5 s | |
 | `git` ← `expiredRefs` ← `proposeExpiredWork` | 1 | 70.2 s | |
 
-One silence can name more than one site. These calls are bounded (the
-fetch inside `resolveBase` by the lane remote timeout), but a bounded wait
-on the main thread is still a freeze. #705 made the Perkins head probe
+One silence can name more than one site. Most of these calls are bounded
+(the fetch inside `resolveBase` by the lane remote timeout), but a bounded
+wait on the main thread is still a freeze, and the `git` in `expiredRefs`
+(`src/maintenance/expiry.ts`) has no timeout at all. #705 made the Perkins head probe
 asynchronous; the lane cleanup sites need their timeout handling reworked
 and are left to their own issue.
 
@@ -655,22 +707,34 @@ and are left to their own issue.
 
 * **The unit runs as `Interactive`**
   (`install/launchd/com.gru-command.service.plist.template`). It removes a
-  throttle macOS puts on the service. That it ends these freezes is likely,
-  not proven. What it costs: builds and tests that minions run now compete
-  with the owner's apps as equals, as they would when started from a
-  terminal. An existing install gets the new unit from `gru update` run in a
-  terminal, which rewrites and reloads the unit; the board's Update Now and
-  `gru roll` cannot rewrite it and refuse such an update with that note.
+  throttle macOS puts on the service. It is likely to shorten these freezes
+  to the slowness every program has near an empty battery, not to remove
+  it; plugging in is the only sure remedy. What it costs: builds and tests
+  that minions run now compete with the owner's apps as equals, as they
+  would when started from a terminal. An existing install gets the new unit
+  from `gru update` run in a terminal, which rewrites and reloads the unit.
+  The board's Update Now, `gru roll`, and a `gru update` run inside the
+  service (by a minion, say) cannot load it, and refuse such an update
+  before pulling it, with that note.
 * **Every silence** (`main thread went silent`) and stall now carries what the
   kernel counted across it, from the same one `getrusage` call per heartbeat
   that measured CPU before: `major_page_faults`, `voluntary_context_switches`,
-  `involuntary_context_switches`, `block_reads`, and `load_1m`.
-* **Every stall record** carries `power` (`source`, `percent`, `charging`) and
-  `service_class`. The power is read once, after the stall ended, bounded to
-  2 s (`pmset -g batt` on macOS, `/sys/class/power_supply` on Linux), and only
-  for a stall long enough to be recorded: never during a silence, never for a
-  sleep. It records no machine name, battery id or path. When it cannot be
-  read, `power` is null and `power_note` says why.
+  `involuntary_context_switches`, `block_reads`, and `load_1m`. On macOS the
+  two switch counts and `block_reads` are null: its kernel does not split
+  switches the way Linux does (a blocking wait of about a second, with 4 ms
+  of CPU, counted no voluntary switch and 59 involuntary ones), and reading
+  1.6 GB of files counted no block read.
+* **Every stall record** carries `power` (`source`, `percent`, `charging`),
+  `power_read_ms` and `service_class`. The power is read once, after the
+  stall ended, off the event loop, and only for a stall long enough to be
+  recorded: never during a silence, never for a sleep. `pmset -g batt` on
+  macOS is given 30 s (it took up to 2.3 s near an empty battery) and is
+  ended with SIGKILL a second later if it ignores SIGTERM. On Linux the
+  reader takes `/sys/class/power_supply`, skipping a peripheral's battery
+  (`scope` `Device`); a battery that reports no `capacity` has no percent.
+  If no reading comes within 32 s the stall is recorded and its notice sent
+  without one. It records no machine name, battery id or path. When it
+  cannot be read, `power` is null and `power_note` says why.
 * **At boot** the service logs `service process class` once, with
   `process_type`, `launchd_spawn_type`, `throttled_by_macos` and
   `installed_by_gru` (a warning while it is not `interactive`).
@@ -686,14 +750,14 @@ and are left to their own issue.
 
 ```sh
 grep "event-loop stall detected" ~/.gru-command/logs/launchd.err.log | tail -1 \
-  | jq '{ts, gap_ms, main_thread, cpu_ms, power, service_class, load_1m,
+  | jq '{ts, gap_ms, main_thread, cpu_ms, power, power_read_ms, service_class, load_1m,
          major_page_faults, voluntary_context_switches, involuntary_context_switches, block_reads}'
 grep "service process class" ~/.gru-command/logs/launchd.err.log | tail -1
 ```
 
-How to read it: battery power at 10% or below is the pattern above. Many
-involuntary switches with little CPU means the OS kept taking the CPU away
-while the process wanted it. Many voluntary switches with block reads means
-it waited on the disk; major page faults mean memory was read back from
-disk. None of these, on mains power, in the `interactive` class, is a new
-cause.
+How to read it: battery power at 10% or below is the pattern above. A
+`power_read_ms` of seconds says the whole Mac was slow when the stall ended.
+Major page faults mean memory was read back from disk. On Linux, many
+voluntary switches with block reads mean the process waited on the disk,
+and many involuntary switches with little CPU mean the OS kept taking the
+CPU away while it wanted it; on macOS those three are null and say nothing.

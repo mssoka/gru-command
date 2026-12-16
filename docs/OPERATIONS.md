@@ -126,7 +126,8 @@ deploy clone, a failed build) shows its reason there, and the old build
 keeps serving. A self-roll cannot rewrite the service unit, so an update
 whose commits change `install/launchd` or `install/systemd` is refused
 before anything is pulled, with a note to run `gru update` in a terminal.
-That refusal applies to `gru roll` and `POST /api/roll` too.
+That refusal applies to `gru roll`, `POST /api/roll` and a `gru update` run
+inside the service (by a minion, say) too.
 
 Every update path ends by starting the new build, and that start is when
 new shipped defaults reach an existing `config.toml`: only settings you
@@ -165,8 +166,11 @@ is throttled by macOS. What it costs: builds and tests that minions run now
 compete with your apps as equals, as they would when started from a
 terminal. The boot log line `service process class` names the class the
 running service has; an install made before #705 gets the new unit from
-`gru update` run in a terminal once (the board's Update Now refuses an
-update that changes the unit). See
+`gru update` run in a terminal once (the board's Update Now, `gru roll` and
+a `gru update` run inside the service refuse an update that changes the
+unit). Near an empty battery every program on the Mac slows down, and the
+service can still freeze for a while: plugging in the charger is the only
+sure remedy. See
 [EVENT-LOOP-STALLS.md](./EVENT-LOOP-STALLS.md#705-what-the-process-waits-for).
 
 Linux (systemd user unit):
