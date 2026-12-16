@@ -74,6 +74,35 @@ rules below. Retain each reviewer
 job identity and its recorded findings handback/disposition using the shipped
 minion playbook.
 
+Wait for your reviewers with one call, never a loop of sleeps and readbacks of
+your own: `POST /api/dispatch/jobs/{{context.jobId}}/wait` with
+`{ "reviews": ["<review job id>", …], "wait_s": 540 }`, under the same job token,
+naming every review you are waiting for: a review the call does not name is not
+covered by its answer. Give the command a timeout longer than `wait_s` (on Claude
+Code, the Bash tool's `timeout` of 600000 ms; Pi's bash has none by default). Each
+review's row in the answer gives its `state`, `counts_as_coverage`, `resume` and,
+once delivered, `report`: the reviewer's session transcript, whose last message is
+its report. Then act on the answer's `outcome`:
+- `settled`: every named review has delivered. A row with
+  `counts_as_coverage: false` is not coverage until it is replaced under the blind
+  rules below.
+- `limit`: nothing settled within `wait_s` (at most 540, default 100): call it
+  again with the same body. A `stopped` row with `resume` set was stopped by its
+  provider's usage limit, and GC resumes it by itself: keep waiting for it. A
+  request still `queued` after a full 540 s wait is the nested-admission gap the
+  minion playbook says to report.
+- `review_failed`: the failed review's part is not covered. Replace it with a new
+  request and a new job id, then wait again naming the new job id in its place and
+  every other review that has not delivered.
+- `review_stopped`: a review stopped and GC does not resume it by itself, so its
+  part is not covered and you may not replace it. Report it, naming its request id
+  and state, and end your turn: operations resumes or bins it. Never name it in
+  another wait: that wait answers at once. A stop GC was to resume answers the
+  same way once GC has checked it 30 minutes or more after it was due and still
+  not resumed it, its row's `resume.overdue` true: treat it as stopped.
+- `service_stopping`: GC is restarting, and your turn resumes after it: then call
+  it again with the same body.
+
 Independent terminal sessions are permitted only for explicit owner-directed
 external development outside a GC job, with durable session/pane receipts; a GC
 minion must not use this exception. The normal route uses all four lenses in

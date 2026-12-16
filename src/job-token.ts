@@ -25,6 +25,7 @@ import type { LaneProvenance } from './worktrees/lane-provenance.js';
  *   report the token's job commissioned;
  * - `GET /api/dispatch/jobs/<its job>/contract`,
  *   `POST /api/dispatch/jobs/<its job>/coverage-carry` and
+ *   `POST /api/dispatch/jobs/<its job>/wait` (#704) and
  *   `GET /api/dispatch/jobs/<its job>/review-rounds` for the token's own job.
  *
  * Anywhere else it is refused with a named 403 and never falls through to
@@ -147,7 +148,8 @@ export function jobTokenForLane(
 /** The routes a job token may call, and whose job each one names. Its job
  * binding is checked by the route itself (see `src/dispatch/server.ts`). */
 export type JobTokenRouteKind =
-  | 'review-readback' | 'blind-coverage' | 'review-disposition' | 'blind-coverage-release' | 'contract' | 'coverage-carry' | 'review-rounds';
+  | 'review-readback' | 'blind-coverage' | 'review-disposition' | 'blind-coverage-release' | 'contract' | 'coverage-carry'
+  | 'review-wait' | 'review-rounds';
 export type JobTokenRoute =
   | { readonly kind: 'review-dispatch' }
   | { readonly kind: JobTokenRouteKind; readonly jobId: string };
@@ -159,6 +161,7 @@ const JOB_ROUTES: readonly { readonly method: string; readonly pattern: RegExp; 
   { method: 'POST', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/blind-coverage\/release$/u, kind: 'blind-coverage-release' },
   { method: 'GET', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/contract$/u, kind: 'contract' },
   { method: 'POST', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/coverage-carry$/u, kind: 'coverage-carry' },
+  { method: 'POST', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/wait$/u, kind: 'review-wait' },
   { method: 'GET', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/u, kind: 'review-rounds' },
 ];
 
@@ -182,7 +185,7 @@ export const JOB_TOKEN_ROUTE_REFUSED = {
   detail: 'A job token authorizes only its own job\'s reviews: POST /api/dispatch (deliverable "review", parent_job_id its job); ' +
     'GET /api/dispatch/jobs/<review job>/review-request and /blind-coverage; POST /api/jobs/<review job>/disposition and ' +
     '/api/dispatch/jobs/<review job>/blind-coverage/release; GET /api/dispatch/jobs/<its job>/contract, POST ' +
-    '/api/dispatch/jobs/<its job>/coverage-carry and GET /api/dispatch/jobs/<its job>/review-rounds. ' +
+    '/api/dispatch/jobs/<its job>/coverage-carry and /wait, and GET /api/dispatch/jobs/<its job>/review-rounds. ' +
     'Every other route takes the instance [auth] token.',
 } as const;
 

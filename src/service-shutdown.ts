@@ -48,6 +48,10 @@ export interface ServiceShutdownState {
   chat?: ChatServer;
   /** The Plan room (#693): its open streams end and the planner's queue stops. */
   planRoom?: { dispose(): void };
+  /** #704: lanes' open waits for their reviews and CI. They answer
+   * `service_stopping` just before the runtime stops the sessions that made
+   * them, and every later wait is answered so at once. */
+  reviewWaits?: { stop(): void };
   awareness?: GruAwareness;
   board?: Awaited<ReturnType<typeof createBoardServer>>;
   ledgerDb?: LedgerDb;
@@ -831,6 +835,15 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
       recordStage('runtime');
       clearTimeout(forceExit);
       forceExit = armForceExit();
+      // #704: a lane's open wait gets its named answer while the session that
+      // made it is still alive to read it; the turn it is in resumes at boot.
+      if (state.reviewWaits !== undefined) {
+        try {
+          state.reviewWaits.stop();
+        } catch (error) {
+          logger.error('review waits stop failed', { error: String(error) });
+        }
+      }
       try {
         await disposeDirectiveResources(state.directiveProgress, state.registry);
       } catch (error) {

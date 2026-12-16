@@ -1012,7 +1012,7 @@ round of a lens whose earlier review counted is incremental: the commissioner's
 ```
 
 - `kind` is `round` (the default: a full round) or `fix-check` (a focused
-  check of one fix commit, which alone may carry `outside_reviewed`; §12).
+  check of one fix commit, which alone may carry `outside_reviewed`; §13).
 - `round` is an integer from 2 to 1000; `last_reviewed_sha` an exact commit id.
   `target_base` must name the same commit, or be omitted (the service then uses
   `last_reviewed_sha`), so the REVIEW SOURCE range is the delta.
@@ -1070,7 +1070,7 @@ The blind lens is commissioned with `review_role: "blind"` and never receives
 `prior_findings`: blind isolation forbids handing it a prior assessment. The
 surfaces it flagged in earlier rounds are re-checked instead by the claims
 lenses. In a full round their `prior_findings` carry every open or fixed
-finding from every lens, the blind lens's included. In a fix-check (§12) each
+finding from every lens, the blind lens's included. In a fix-check (§13) each
 claims lens carries only the findings it raised that the fix answers, and the
 blind lens's findings go to the verification lens. That is the accepted design:
 the blind lens reviews the delta fresh, and the claims lenses keep its earlier
@@ -1122,7 +1122,7 @@ It answers `200` with `{ "carried": true, "class", "receipt", "source_kind" }` o
 review round. `receipt` is the carried record's event sequence number.
 `source_kind` (#703), recorded on the receipt too, is the kind of review
 `last_reviewed_sha` had when the receipt was written: `round` (a round head,
-§12), `fix-check` (a fix-check was delivered there) or `partial-round` (only a
+§13), `fix-check` (a fix-check was delivered there) or `partial-round` (only a
 round thinner than the one before it); a receipt written before #703 answers
 `unknown`. Other
 statuses: `400 invalid_request` (each id must be an exact commit id of 7-64 hex
@@ -1418,6 +1418,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged, and the event also records `job_token_of`, the token's job, so the audit tells a lane's release from Gru's |
 | `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
+| `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
 | `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
@@ -1443,7 +1444,151 @@ worker. The prompts pass the token to `curl` in a header argument, as they
 did the instance token, so another account on the same machine could see it
 with `ps` while the call runs.
 
-## 12. One full review, then a check of only the fixes (issue #703)
+## 12. Waiting for reviews and CI (issue #704)
+
+A lane that has commissioned its reviewers, or published a head for CI, waits
+with one call instead of sleeping and reading back in a loop of its own:
+
+```
+POST /api/dispatch/jobs/<its job>/wait
+{ "reviews": ["<review job id>", …], "ci_sha": "<full head sha>", "ci_after_seq": 1234, "wait_s": 540 }
+```
+
+At least one of `reviews` (at most 16 review jobs, each one the lane
+commissioned with a `request_id`, §10) and `ci_sha` (a full 40- or
+64-character commit id); `ci_after_seq` (optional, only with `ci_sha`, the
+`observed_seq` of an earlier answer) waits for a re-run on the same head (below);
+`wait_s` is a whole number of seconds from 1 to 540, default 100. Any other field, or a malformed one, is `400 invalid_request` with
+a correction. The call takes the lane's own job token only (§11): the instance
+token is refused `403 review_wait_job_token_only`, another job's token or a
+review another job commissioned `403 job_token_scope_refused`, and a review
+dispatched without a request id `404 review_request_not_found`. A record the
+wait cannot read (a named review that can no longer be read back, a malformed
+readback) answers at once `500 review_wait_failed`, naming it, and ends the
+wait; nothing is left waiting.
+
+**When it answers.** At once when what it names has already settled, and
+otherwise as soon as it does:
+
+| `outcome` | When | What the lane does next |
+| --- | --- | --- |
+| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules |
+| `review_failed` | a named review is `failed` | its part is uncovered: it replaces it with a new request and a new job id, then waits naming the new id in its place and every other review not yet delivered |
+| `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has checked it 30 minutes or more after it was due and not resumed it (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
+| `ci_failed` | the CI on `ci_sha` failed | it fixes it and waits on the new head, or after a re-run on the same head waits with `ci_after_seq` set to the answer's `ci.observed_seq` |
+| `limit` | `wait_s` seconds passed first | it calls again with the same body |
+| `service_stopping` | the service is stopping (below) | it calls again with the same body once its turn resumes |
+
+A wait covers only the reviews it names. **A stop GC resumes by itself keeps
+the wait open.** A reviewer stopped by its provider's usage limit is `blocked`,
+and the provider-recovery sensor later resumes the same review job
+(`src/provider-recovery/resume.ts`). The wait goes on for such a review, by the rules that
+resumption uses: the job is blocked by its reviewer's own failing turn, no
+directive recovery hold stands, and an open provider wait names the job. Its
+row then carries `resume`: `{ "by": "provider-limit", "state": "waiting" |
+"resuming", "retry_at", "overdue" }`, `retry_at` being when GC next checks
+whether the limit lifted (the later of the route's next check and its
+suspension), and a `limit` answer says so. A stop is `overdue: true`, and
+answers `review_stopped`, once the provider-recovery sensor has itself checked
+30 minutes or more after `retry_at` (or, once `resuming`, after the limit
+lifted) and it is still not resumed, so a lane never waits on a provider wait
+the sensor holds without moving it. The sensor says when its last pass
+started, and after a restart or a sleep it has made none until its first, so a
+stop it is about to resume keeps waiting however late the clock says it is. The dispatch can record the block a
+moment before the sensor records its wait; while the reviewer's last
+supervision stop is a provider usage limit (`quota_wall`) and provider recovery
+is on, the row's `resume` is `"deciding"` for at most 60 s after that stop
+(`decide_by`), and the wait reads it again then. A provider wait the sensor
+cancels, any other block, and a parked job are final: `review_stopped` at once.
+
+The answer (`200`) carries `outcome`, a plain `detail`, `waited_ms`, `wait_s`,
+one row per named review — `state`, `counts_as_coverage`, `coverage_reason`,
+`reason`, `queue` as the readback gives them (§10), and, once delivered,
+`report`: the reviewer's `agent_id` and `session_file`, the transcript whose
+last message is its report, and `resume` (above) — and `ci`: the head asked
+about, its `state` (`green`, `pending`, `failed`, or `not-observed` while the
+watch has recorded no CI on that head newer than `ci_after_seq`), the head the
+watch last recorded (`observed_sha`), the event that recorded it and when
+(`observed_seq`, `observed_at`), the `after_seq` asked for, `unseen` when the
+watch knows why it shows no CI (`no-pull-request`: the GitHub watch found no
+pull request for the lane's branch, and it reads CI only on one;
+`read-failed`: its last read of the merge request failed; `no-newer-result`:
+with `after_seq`, what it has on the head is the result recorded there), and
+the checks and failures it recorded. A `limit` answer with `unseen` set ends
+its `detail` with what the lane does once a full 540 s wait still says so:
+publish the head on its pull request, or run the full checks itself if it is
+published (`no-pull-request`); run the full checks itself and say why in its
+hand-off (`read-failed`: the watch shows nothing until a read succeeds, which
+an expired token or a deleted merge request never does without a person); read
+the run on the code host itself (`no-newer-result`). A `delivered` review whose blind coverage does
+not qualify is settled with `counts_as_coverage: false`.
+
+**CI comes from the pull-request watch.** The wait reads no code host. It
+takes CI from what Silas's poll records: `github.branch-state` for a GitHub
+pull request, and the head pipeline in `gitlab.mr-observed` for a GitLab merge
+request, so it answers within one poll interval (`[silas] poll_interval_ms`,
+default 60 s) of CI finishing. The newest of these events decides: a newer
+`gitlab.mr-read-failed` withholds the result read before it, as owner
+readiness withholds it, until the next successful read. A wait for CI is
+refused at once `409 ci_not_watched`, naming why, when the watch does not see
+the lane: Silas is off or its poll interval is 0, or the lane has neither a
+GitHub pull request (its link, or its branch on a GitHub origin) nor a GitLab
+merge request link on the job's record that names the lane's origin remote (the
+GitLab poll's own rule, `originMismatch`). The shipped workflow then runs the
+repository's full checks as for a head without CI. A GitHub lane without a pull
+request is not refused: it is the usual state just after the lane publishes its
+head and before the watch's next tick, and the wait then sees the pull request
+and its CI. If the watch still finds none, the answer says so (`unseen:
+"no-pull-request"`).
+
+**A re-run on the same head.** Both watches record an observation whenever
+anything they track changes, not only CI (a pull request's mergeability, its
+merge commit, which moves with main, a merge request's mergeability), so an
+event newer than `ci_after_seq` can carry the old result. With `ci_after_seq`,
+an observation counts only when it is newer than that event and either another
+result than the one recorded there (another state or failing set, new links
+of its failing checks, or, for a pass, new links of any check) or one after a
+run was seen pending on the head since. Other checks finishing after an early
+failure leave it the same result. A re-run gets new run links, so one that
+ends the way the run before it did is still another result: the GitHub watch
+records a failure whose failing checks' links changed, or a pass whose run
+links changed, even between two polls, and applies no new signal for it (its failure and green
+signals compare the state and the failing set); on GitLab a new pipeline has
+a new id, and a retried one is seen while it runs unless it ends within one
+poll interval. What the watch could still miss answers `unseen:
+"no-newer-result"`. A `ci_after_seq` that is not one of the lane's own CI
+observations is `400 invalid_request`.
+
+**How it waits.** One read of the record when the call arrives; after that the
+ledger's event bus drives it: a review is read again only when an event names
+its job, and CI only changes with the lane's own observation events. At the
+limit it reads every named review and the CI once more, so the answer is
+current where a change wrote no event (a request reaching the worker-slot
+queue); the only other timed read is a provider stop's `decide_by`. An open wait holds an HTTP connection and one timer, and no
+worker slot. On both runtimes the lane's command is an open tool call, which
+the runtimes report as activity, so supervision never counts the lane as
+silent while it waits (SUPERVISION.md). A caller that leaves (its command
+was killed at its timeout, or stopped) ends its wait. On Claude Code with
+background tasks on (an ordinary turn), a command still running at its timeout
+moves to the background instead of being killed: the wait goes on, and its
+answer arrives with the background task's notification in the lane's next
+turn. The shipped workflow asks for a timeout above `wait_s`, so that happens
+only to a call made without one.
+
+**Limits on each runtime.** The default of 100 s fits Claude Code's default
+command timeout of two minutes; 540 s fits its longest, 600 s, which the
+shipped workflow asks for with the Bash tool's `timeout`. Pi's bash tool has no
+default timeout.
+
+**Shutdown and restart.** When the service stops, every open wait answers
+`service_stopping` just before the runtime stops the sessions that made them,
+and a wait that arrives after that is answered the same way at once. A roll's
+drain (FLOW.md) does not end open waits: a lane waiting in its turn is work in
+flight, as any lane in the middle of a turn is. The lane's interrupted turn
+resumes after the restart with a new job token in its environment, and waits
+again; a call with the old token is `401 job_token_invalid` (§11).
+
+## 13. One full review, then a check of only the fixes (issue #703)
 
 A minion's review runs one full round, then checks only the fixes. A review
 after the first is one of two kinds, named by `review_delta.kind`:
