@@ -416,6 +416,15 @@ describe('a build plan approved before', () => {
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: [], blueprintFile: true });
     expect(r.text('.plan-waves__approved')).toEqual(['Approved. GC cancelled Sync. Each card says how its heist goes.']);
+    // An entry replaced by a new one is handed over, not cancelled, in the owner's words.
+    r.actions.approveBuild.mockResolvedValueOnce({
+      approval: approval(['live-updates']),
+      handedOver: [{ key: 'live-updates', title: 'Live updates', entryId: 'e1', state: 'queued' }, { key: 'offline-ticks', title: 'Offline ticks', entryId: 'e2', state: 'queued' }],
+      cancelled: [{ key: 'offline-ticks', title: 'Offline ticks', entryId: 'e0' }, { key: 'sync', title: 'Sync', entryId: 'e9' }], again: false, words: '',
+    });
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.text('.plan-waves__approved')).toEqual(['Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.']);
   });
 
   it('says an approval sent again finished what was cut off and handed nothing over twice', async () => {
@@ -474,6 +483,8 @@ describe('a heist\'s panel', () => {
     r.$<HTMLButtonElement>('.plan-waves__card[data-key="live-updates"] .plan-waves__open').click();
     const panel = r.$('#plan-waves-panel');
     expect(r.$('.plan-waves__card[data-key="live-updates"] .plan-waves__open').getAttribute('aria-expanded')).toBe('true');
+    // Shown open: on a phone it is a sheet from the bottom, as a step's is.
+    expect(panel.dataset['open']).toBe('true');
     expect(document.activeElement).toBe(panel.querySelector('.plan-waves__p-title'));
     expect(r.text('#plan-waves-panel .plan-waves__p-label')).toEqual(['What it delivers', 'Done when', 'Requirements', 'Its steps in How it works', 'It waits for', 'Waiting for it']);
     expect(r.text('#plan-waves-panel .plan-waves__p-md')).toEqual([

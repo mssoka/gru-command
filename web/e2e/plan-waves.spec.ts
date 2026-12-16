@@ -1,0 +1,231 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * The waves view (#693 phase 3) against the mock's plan routes and
+ * scripted planner (web/mock/plans.ts): FOR YOU says the build plan is
+ * ready and leads to it; Approve says what GC does, ticks hold heists back
+ * and say what goes with them; approving hands them over and each card
+ * says what its heist is now, nothing moving when it changes; each refusal
+ * of the route in its own words beside Approve, with the next step; why
+ * Approve waits; a heist that stopped tried again and a dropped one
+ * cancelled; and on a phone one column, nothing sideways, every control
+ * 44px tall.
+ */
+
+const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
+const MOCK_BASE = 'http://localhost:8788';
+const COPY = '.gru-command/plans/pantry-pal-00000000.md';
+
+async function control(page: Page, route: string): Promise<void> {
+  const response = await page.request.post(`${MOCK_BASE}${route}`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(response.status(), route).toBe(200);
+}
+
+async function say(page: Page, text: string, version: number): Promise<void> {
+  await page.locator('#plan-input').fill(text);
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText(`Blueprint · version ${version}`);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+}
+
+/** Pantry Pal agreed with Margo, its build plan ready: version 3. */
+async function agreedPlan(page: Page): Promise<string> {
+  await page.goto('/');
+  await page.locator('#pair-token').fill(MOCK_TOKEN);
+  await page.locator('#pair-submit').click();
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await page.goto('/plan');
+  await page.locator('#plan-new-name').fill('Pantry Pal');
+  await page.locator('#plan-new-start').click();
+  await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+  await say(page, 'A household app that knows what is in the pantry.', 1);
+  await say(page, 'Go on: slice it into pieces.', 2);
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
+  await expect(layer).toBeHidden();
+  await say(page, 'Yes, I agree with all of it.', 3);
+  return new URL(page.url()).pathname;
+}
+
+const card = (page: Page, key: string) => page.locator(`#plan-build .plan-waves__card[data-key="${key}"]`);
+
+test.beforeEach(async ({ page }) => {
+  await control(page, '/__reset');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+});
+
+test.afterAll(async ({ request }) => {
+  await request.post(`${MOCK_BASE}/__reset`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+});
+
+test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hold heists back, and each card then says what its heist is now without moving', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  const path = await agreedPlan(page);
+
+  // FOR YOU, in yellow, leads to it.
+  await page.goto('/');
+  const row = page.locator('#board-owner .board-owner__row--plan-build');
+  await expect(row.locator('.board-owner__plan-headline')).toHaveText('The build plan for Pantry Pal is ready');
+  await row.getByRole('link', { name: 'Open the build plan' }).click();
+  await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));
+
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await expect(approve).toHaveClass(/is-ready/u);
+  await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the build plan');
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText(`GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal, at ${COPY}.`);
+  await expect(approve.locator('.plan-waves__copy-box')).toBeChecked();
+
+  // Leaving one out leaves out what waits on it, said before the owner presses.
+  await card(page, 'live-updates').getByRole('checkbox').uncheck();
+  await expect(card(page, 'offline-ticks').getByRole('checkbox')).not.toBeChecked();
+  await expect(approve.locator('.plan-waves__left li')).toHaveText(['Live updates waits for a later approval, and so does Offline ticks: it waits for it.']);
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Approve 3 of 5');
+  await approve.locator('.plan-waves__go').click();
+  await expect(approve.locator('.plan-waves__approved')).toHaveText('Approved: Shared list, Barcode scanning and Quick add are with the minions now. Each card says how its heist goes.');
+  await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
+  await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText('Waiting for a free minion');
+  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for Shared list and Barcode scanning to be merged');
+  await expect(card(page, 'live-updates').getByRole('checkbox')).toBeChecked();
+
+  // Ready for the owner: the card leads to the pull request, and nothing moves.
+  const before = await card(page, 'offline-ticks').boundingBox();
+  await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
+  const pr = card(page, 'shared-list').getByRole('link', { name: 'Ready for you to merge: open the pull request for Shared list' });
+  await expect(pr).toHaveAttribute('href', 'https://example.com/pantry-pal/pull/1');
+  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list');
+  await expect(card(page, 'shared-list')).toHaveAttribute('data-tone', 'you');
+  expect(await card(page, 'offline-ticks').boundingBox()).toEqual(before);
+
+  // Started: FOR YOU has nothing left to approve.
+  await page.goto('/');
+  await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
+  await expect(page.locator('#board-owner .board-owner__row--plan-build')).toHaveCount(0);
+});
+
+test('every refusal is shown in its own words beside Approve, with the next step', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const refusals: readonly (readonly [string, string, string | null])[] = [
+    ['build_owner_only', 'Only the owner approves a build plan, on the Plan page. Tell them it is ready.', null],
+    ['planner_working', 'Margo is working on Pantry Pal right now. Approve once she has finished, so the plan you approve is the one you read.', null],
+    ['build_no_repository', "Pantry Pal has no repository yet, so its build can't start.", null],
+    ['build_not_ready', 'Version 3 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.', null],
+    ['build_stale', 'Margo wrote version 4 after version 3, the one you read: she changed Live updates. Read version 4, then approve it.', 'The build plan below is the newest version now: read it, then approve it.'],
+    ['build_changed', 'This is not the build plan of version 3 as GC keeps it: read it again, then approve what you see.', 'The build plan below is the newest version now: read it, then approve it.'],
+    ['build_selection', 'Quick add waits on Barcode scanning: tick Barcode scanning too, or approve it first.', null],
+    ['build_held', '“How do you two sign in?” waits for your answer, and it holds Barcode scanning.', 'Answer it'],
+    ['build_started', 'Quick add is already being built: read the plan again, then approve.', 'The build plan below says how each heist stands now: read it, then approve what is left.'],
+    ['build_overtaken', 'Another approval of Pantry Pal went through a moment ago: read the plan again, then approve what is left.', 'The build plan below says how each heist stands now: read it, then approve what is left.'],
+    ['build_too_large', 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.', null],
+    ['build_history_full', "GC can't record more approvals of Pantry Pal: its record of them is full. Ask Margo to start a new plan from this Blueprint.", null],
+  ];
+  for (const [code, words, next] of refusals) {
+    await control(page, `/__plan-build-refuse?code=${code}`);
+    await approve.locator('.plan-waves__go').click();
+    const box = approve.locator('.plan-waves__refusal');
+    await expect(box, code).toHaveAttribute('data-code', code);
+    await expect(box).toHaveAttribute('role', 'alert');
+    await expect(box.locator('.plan-waves__refusal-words')).toHaveText(words);
+    if (next === null) await expect(box.locator('.plan-waves__refusal-next, button')).toHaveCount(0);
+    else await expect(box.locator('.plan-waves__refusal-next, button')).toHaveText(next);
+  }
+  // Cut off while handing over: Approve again finishes it.
+  await control(page, '/__plan-build-refuse?code=build_interrupted');
+  await approve.locator('.plan-waves__go').click();
+  await expect(approve.locator('.plan-waves__refusal-words')).toHaveText('GC was interrupted while handing the heists over. It finishes them at its next start, or now if you approve again with the same ticks. Nothing is handed over twice.');
+  await approve.getByRole('button', { name: 'Approve again' }).click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: 5 heists are with the minions now. Each card says how its heist goes.');
+  await expect(page.locator('#plan-build .plan-waves__refusal')).toHaveCount(0);
+});
+
+test('Approve says why it waits: no repository, then while Margo works', async ({ page }) => {
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  const go = approve.locator('.plan-waves__go');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText("Pantry Pal has no repository yet, so its build can't start.");
+  await expect(go).toHaveAttribute('aria-disabled', 'true');
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await expect(approve.locator('.plan-waves__sentence')).toContainText('GC starts 2 heists now');
+  await expect(go).not.toHaveAttribute('aria-disabled', 'true');
+
+  await control(page, '/__plan-turn-hold');
+  await page.locator('#plan-input').fill('One more thing about the list.');
+  await page.locator('#plan-send').click();
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('Margo is working on the plan. Approve once she has finished, so what you approve is what you read.');
+  await expect(go).toHaveAttribute('aria-disabled', 'true');
+  await go.click({ force: true });
+  await expect(approve.locator('.plan-waves__approved, .plan-waves__refusal')).toHaveCount(0);
+  await control(page, '/__plan-turn-release');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(go).not.toHaveAttribute('aria-disabled', 'true');
+});
+
+test('a heist that stopped is tried again with what waits on it, and one this version dropped is cancelled with the approval', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await approve.locator('.plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await expect(approve).toHaveCount(0);
+
+  await control(page, '/__plan-build-state?key=live-updates&state=failed');
+  await control(page, '/__plan-build-drop?key=sync&title=Sync');
+  await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve what changed');
+  await expect(card(page, 'live-updates')).toHaveAttribute('data-tone', 'stopped');
+  await expect(card(page, 'live-updates').locator('.plan-waves__handover')).toHaveText('The checks failed three times; GC stopped it so you can look.');
+  const retry = card(page, 'live-updates').getByRole('checkbox', { name: 'Hand Live updates over again' });
+  await expect(retry).not.toBeChecked();
+  await expect(page.locator('#plan-build .plan-waves__dropped-item')).toHaveText(['Sync — Approved before, not started. The next approval cancels it.']);
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC cancels Sync, which this version no longer has.');
+  await retry.check();
+  await expect(approve.locator('.plan-waves__left li')).toHaveText(['GC hands Offline ticks over again too: it waits on Live updates.']);
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC starts it as it becomes free to start, in pantry-pal. GC also cancels Sync, which this version no longer has.');
+  await approve.locator('.plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.');
+  await expect(page.locator('#plan-build .plan-waves__dropped')).toHaveCount(0);
+  await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText('Waiting for Shared list to be merged');
+});
+
+test('on a phone the waves are one column read top to bottom, nothing scrolls sideways, every control is 44px tall, and a card opens as a sheet', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__card')).toHaveCount(5);
+  const lefts = await build.locator('.plan-waves__card').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().left)));
+  expect(new Set(lefts).size).toBe(1);
+  const tops = await build.locator('.plan-waves__card').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+  expect([...tops].sort((a, b) => a - b)).toEqual(tops);
+  const sideways = async (): Promise<boolean> => page.evaluate(() => [document.documentElement, ...document.querySelectorAll<HTMLElement>('#plan-build, #plan-build *')].some((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== 'hidden' && node.clientWidth > 0));
+  expect(await sideways()).toBe(false);
+  await expect(build.locator('.plan-waves__lines')).toBeHidden();
+  await expect(build.locator('.plan-waves__large')).toBeHidden();
+  const heights = async (selector: string): Promise<readonly number[]> => {
+    const boxes = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+    expect(boxes.length, selector).toBeGreaterThan(0);
+    return boxes;
+  };
+  for (const selector of ['#plan-build .plan-waves__tick', '#plan-build .plan-waves__copy-tick', '#plan-build .plan-waves__go', '#plan-build .plan-waves__card']) {
+    expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
+  }
+  await card(page, 'quick-add').locator('.plan-waves__open').click();
+  const panel = page.locator('#plan-waves-panel');
+  await expect(panel.locator('.plan-waves__p-title')).toHaveText('Quick add');
+  await expect(panel.locator('.plan-waves__p-title')).toBeInViewport();
+  for (const selector of ['#plan-waves-panel .plan-flow__btn', '#plan-waves-panel .plan-waves__p-links button']) {
+    expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
+  }
+  expect(await sideways()).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(card(page, 'quick-add').locator('.plan-waves__open')).toBeFocused();
+  await build.locator('.plan-waves__go').click();
+  await expect(build.locator('.plan-waves__approved')).toHaveText('Approved: 5 heists are with the minions now. Each card says how its heist goes.');
+  await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText('Waiting for a free minion');
+});

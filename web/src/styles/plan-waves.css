@@ -294,6 +294,14 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
   .plan-waves__frame { overflow: visible; padding: 0; margin: 0; }
   .plan-waves__grid { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
   .plan-waves__lines { display: none; }
+  /* Every control a thumb can hit: 44px at least. The row is fixed at that,
+     so a status that changes still moves nothing. */
+  .plan-waves__row { height: 48px; }
+  .plan-waves__tick, .plan-waves__copy-tick { min-height: 44px; }
+  .plan-waves__pr { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
+  .plan-waves__p-links button { min-height: 44px; }
+  .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

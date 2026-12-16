@@ -642,7 +642,9 @@ class WavesView implements BlueprintPartHandle {
     this.draw();
     try {
       const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });
-      this.approved = approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.map((entry) => entry.title), result.again);
+      // An entry replaced by a new one is not gone: only what goes is said cancelled.
+      const again = new Set(result.handedOver.map((entry) => entry.key));
+      this.approved = approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.filter((entry) => !again.has(entry.key)).map((entry) => entry.title), result.again);
       this.ticks = null;
       this.copyChoice = null;
     } catch (error) {
@@ -771,6 +773,8 @@ class WavesView implements BlueprintPartHandle {
     const heist = doc.build.heists.find((entry) => entry.key === key)!;
     const panel = el('section', 'plan-flow__panel plan-waves__panel');
     panel.id = PANEL_ID;
+    // On a phone it is a sheet from the bottom, as a step's is: shown open.
+    panel.dataset['open'] = 'true';
     panel.setAttribute('aria-labelledby', `${PANEL_ID}-title`);
     panel.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
