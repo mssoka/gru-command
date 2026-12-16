@@ -843,7 +843,9 @@ sends the same body. Gru's and Margo's roles forbid them to call the route,
 also when the owner says "approve" in a conversation: they send the owner
 to the button. So that an approval nobody pressed is seen, every approval
 is a FEED row and a line in the plan's own conversation: "The build plan
-for Pantry Pal was approved on the Plan page: GC started 2 heists, 3 wait."
+for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait
+for others." The counts are the pipeline's once it has looked at the new
+entries, as are the states in the answer's `handedOver`.
 `test/plans-handoff.test.ts` checks each refusal over HTTP with the real
 intake and queue.
 

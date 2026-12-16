@@ -13,6 +13,7 @@ import {
   type PipelineEntryRecord,
   type PipelineEvaluationContext,
   type PipelinePrerequisite,
+  type PipelineState,
 } from '../ledger/pipeline.js';
 import type { AgentEventEnvelope } from '../runtime/registry.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
@@ -258,6 +259,22 @@ export class PipelineService {
 
   entry(id: string): PipelineEntryRecord | null {
     return this.opts.ledger.getPipelineEntry(id);
+  }
+
+  /** What a reconsider pass makes of each entry now, without writing:
+   * `ready` (nothing it waits on is left; it starts once a minion is
+   * free), `waiting` (on another entry, a hold or a gate), or its own state
+   * once it is past those. An unknown id is left out. */
+  assess(ids: readonly string[]): ReadonlyMap<string, PipelineState> {
+    const entries = this.opts.ledger.listPipelineEntries();
+    const ctx = this.evalContext(entries);
+    const byId = new Map(entries.map((entry) => [entry.id, entry] as const));
+    return new Map(ids.flatMap((id): [string, PipelineState][] => {
+      const entry = byId.get(id);
+      if (entry === undefined) return [];
+      if (entry.state !== 'waiting' && entry.state !== 'ready') return [[id, entry.state]];
+      return [[id, evaluatePipelineEntry(entry, ctx).state === 'waiting' ? 'waiting' : 'ready']];
+    }));
   }
 
   /** Server-computed board projection (admitted/cancelled excluded;

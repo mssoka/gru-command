@@ -87,7 +87,7 @@ export interface BuildHandoffOptions {
     | 'listApprovedIntakeReviews' | 'getIntakeReview' | 'getJob'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'read'>;
   readonly approval: Pick<IntakeApprovalService, 'review' | 'approve'>;
-  readonly pipeline: Pick<PipelineService, 'entry' | 'cancel'>;
+  readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess'>;
   /** The path of a managed repository, by its name; null when the name is
    * not one now. */
   readonly repoPath: (name: string) => string | null;
@@ -157,8 +157,9 @@ export interface HandedOver {
   readonly key: string;
   readonly title: string;
   readonly entryId: string;
-  /** The pipeline entry's state; null while intake holds it but the
-   * pipeline does not yet (an interrupted approval). */
+  /** The pipeline entry's state once the pipeline has looked at it
+   * (`ready`: it can start now; `waiting`: on others); null while intake
+   * holds it but the pipeline does not yet (an interrupted approval). */
   readonly state: string | null;
 }
 
@@ -567,8 +568,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** The heists intake holds for an approval, with the pipeline's state. */
   function handedOver(readback: IntakeReadback, titles: ReadonlyMap<string, string>, fallback: ReadonlyMap<string, string>): readonly HandedOver[] {
     const title = (key: string): string => (key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(key) ?? fallback.get(key) ?? key);
+    // The states as the pipeline sees them, not as intake queued them.
+    const seen = options.pipeline.assess(readback.accepted.map(({ entryId }) => entryId));
     return [
-      ...readback.accepted.map(({ heistId, entryId, state }) => ({ key: heistId, title: title(heistId), entryId, state })),
+      ...readback.accepted.map(({ heistId, entryId, state }) => ({ key: heistId, title: title(heistId), entryId, state: seen.get(entryId) ?? state })),
       ...readback.remaining.map(({ heistId, entryId }) => ({ key: heistId, title: title(heistId), entryId, state: null })),
     ];
   }
@@ -587,15 +590,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** The approval's words: the FEED row and the line in the plan's
    * conversation, so an approval the owner did not make is seen. */
   function approvalWords(planName: string, handed: readonly HandedOver[], cancelled: readonly { readonly key: string; readonly title: string }[], failedAgain: readonly string[], finished: boolean): string {
-    const heists = handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
-    const waits = heists.filter((item) => item.state === 'waiting' || item.state === null).length;
-    const started = heists.length - waits;
-    const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-    const parts = [
-      ...(started > 0 ? [`GC started ${count(started, 'heist', 'heists')}`] : []),
-      ...(waits > 0 ? [started > 0 ? count(waits, 'waits', 'wait') : count(waits, 'heist waits', 'heists wait')] : []),
-    ];
-    const lines = [`The build plan for ${planName} was approved on the Plan page: ${parts.length === 0 ? 'GC handed no heist over' : parts.join(', ')}.`];
+    const lines = [`The build plan for ${planName} was approved.`];
+    const queued = queuedWords(handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST));
+    if (queued !== null) lines.push(queued);
     if (handed.some((item) => item.key === BLUEPRINT_FILE_HEIST)) lines.push('A copy of the plan goes into the repository.');
     if (failedAgain.length > 0) lines.push(`${joinNames(failedAgain)} ${failedAgain.length === 1 ? 'goes' : 'go'} again: the earlier hand-over failed or was cancelled.`);
     const going = new Set(handed.map((item) => item.key));
@@ -887,9 +884,26 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   return { view, limits, approve, finishInterrupted };
 }
 
+/** What the pipeline made of the heists an approval queued, counted as
+ * they are: "GC queued 5 heists: 2 can start now, 3 wait for others." Null
+ * when it queued none. */
+function queuedWords(heists: readonly HandedOver[]): string | null {
+  if (heists.length === 0) return null;
+  const started = heists.filter((item) => item.state === 'admitting' || item.state === 'admitted').length;
+  const ready = heists.filter((item) => item.state === 'ready').length;
+  const waiting = heists.length - started - ready;
+  const one = heists.length === 1;
+  const parts = [
+    ...(started > 0 ? [one ? 'it has started' : `${started} ${started === 1 ? 'has' : 'have'} started`] : []),
+    ...(ready > 0 ? [one ? 'it can start now' : `${ready} can start now`] : []),
+    ...(waiting > 0 ? [one ? 'it waits for others' : `${waiting} ${waiting === 1 ? 'waits' : 'wait'} for others`] : []),
+  ];
+  return `GC queued ${heists.length} ${one ? 'heist' : 'heists'}: ${parts.join(', ')}.`;
+}
+
 /** The words of an approval an interruption cut off. */
 function interruptedWords(planName: string): string {
-  return `The build plan for ${planName} was approved on the Plan page, and GC was interrupted while handing it over: it finishes at its next start.`;
+  return `The build plan for ${planName} was approved, and GC was interrupted while handing it over: it finishes at its next start.`;
 }
 
 /** An intake refusal in the owner's words where it has some (a full

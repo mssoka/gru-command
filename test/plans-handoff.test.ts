@@ -170,7 +170,13 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(handed.map((item) => item.key).sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect(handed.find((item) => item.key === BLUEPRINT_FILE_HEIST)?.title).toBe('Put the Blueprint in the repository');
     // No minion is free: the queue holds them all, and none has started.
-    expect(handed.every((item) => item.state === 'ready' || item.state === 'waiting')).toBe(true);
+    // The states are the pipeline's once it has looked: what waits on
+    // nothing can start now, the rest waits for others, and the words say
+    // just that.
+    expect(Object.fromEntries(handed.map((item) => [item.key, item.state]))).toEqual({
+      'shared-list': 'ready', 'barcode-scanning': 'ready', [BLUEPRINT_FILE_HEIST]: 'ready', 'quick-add': 'waiting', 'live-updates': 'waiting', 'offline-ticks': 'waiting',
+    });
+    expect(reply.body['words']).toBe('The build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait for others. A copy of the plan goes into the repository.');
     expect(h.dispatch).not.toHaveBeenCalled();
     const entries = entriesByHeist(h);
     const id = (key: string): string => entries.get(key)!.id;
@@ -359,7 +365,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     // over as it reads in this version.
     const next = await h.approve(planId, ['quick-add']);
     expect([next.status, next.body['approval']]).toMatchObject([200, { revision: 2, selected: ['quick-add'], moved: [], cancelled: ['quick-add', BLUEPRINT_FILE_HEIST], blueprintFile: true }]);
-    expect(next.body['words']).toBe('The build plan for Pantry Pal was approved on the Plan page: 1 heist waits. A copy of the plan goes into the repository. Quick add replaces the one handed over before, which had not started.');
+    expect(next.body['words']).toBe('The build plan for Pantry Pal was approved. GC queued 1 heist: it waits for others. A copy of the plan goes into the repository. Quick add replaces the one handed over before, which had not started.');
     expect(next.body['cancelled']).toEqual([
       { key: 'quick-add', title: 'Quick add', entryId: first.get('quick-add')!.id },
       { key: BLUEPRINT_FILE_HEIST, title: 'Put the Blueprint in the repository', entryId: first.get(BLUEPRINT_FILE_HEIST)!.id },
@@ -685,7 +691,7 @@ describe('who approved, and that everyone sees it', () => {
     }
     expect([h.ledger.listPipelineEntries(), h.feed]).toEqual([[], []]);
     const reply = await h.approve(planId, ['shared-list', 'barcode-scanning', 'quick-add']);
-    const words = 'The build plan for Pantry Pal was approved on the Plan page: GC started 1 heist, 2 wait. A copy of the plan goes into the repository.';
+    const words = 'The build plan for Pantry Pal was approved. GC queued 3 heists: 2 can start now, 1 waits for others. A copy of the plan goes into the repository.';
     expect([reply.status, reply.body['words']]).toEqual([200, words]);
     expect(h.feed).toEqual([{ id: `plan-build-approved-${planId}-${(reply.body['approval'] as { approvalId: string }).approvalId}`, title: words }]);
     expect(h.ledger.listPlanMessages(planId).filter((message) => message.author === 'notice').map((message) => message.body)).toEqual([words]);
@@ -846,7 +852,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     // The same ticks again: Shared list goes again, Live updates moves onto it.
     const again = await h.approve(planId, ['shared-list', 'live-updates']);
     expect([again.status, again.body['again'], again.body['words']]).toEqual([200, false,
-      'The build plan for Pantry Pal was approved on the Plan page: 2 heists wait. Shared list goes again: the earlier hand-over failed or was cancelled. Live updates replaces the one handed over before, which had not started.']);
+      'The build plan for Pantry Pal was approved. GC queued 2 heists: 1 can start now, 1 waits for others. Shared list goes again: the earlier hand-over failed or was cancelled. Live updates replaces the one handed over before, which had not started.']);
     expect(again.body['approval']).toMatchObject({ selected: ['shared-list'], moved: ['live-updates'], cancelled: ['live-updates'] });
     const live = liveEntries(h);
     expect(live.get('live-updates')!.prerequisites.map((item) => item.id)).toEqual([live.get('shared-list')!.id]);
@@ -866,7 +872,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false }]);
     const reply = await h.approve(planId, ['offline']);
     expect([reply.status, reply.body['words']]).toEqual([200,
-      'The build plan for Pantry Pal was approved on the Plan page: 1 heist waits. A copy of the plan goes into the repository. Offline ticks is no longer in the plan and was cancelled before it started.']);
+      'The build plan for Pantry Pal was approved. GC queued 1 heist: it waits for others. A copy of the plan goes into the repository. Offline ticks is no longer in the plan and was cancelled before it started.']);
     expect(h.pipeline.entry(first.get('offline-ticks')!.id)?.state).toBe('cancelled');
     // Quick add, changed and not ticked, keeps its place.
     expect(h.pipeline.entry(first.get('quick-add')!.id)?.state).toBe('waiting');
