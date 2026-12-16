@@ -3291,8 +3291,9 @@ export class WorktreeManager {
         }
         // The row is done and this release removed nothing of the lane's. A
         // resource of the lane's own that stands at the start is refused by the
-        // check above, before anything is touched. One that turns up only now,
-        // after the branch step (the fresh head above reaches the network), is
+        // check above, before anything is touched, and one that turns up while
+        // the branch is judged by the recheck before its step. One that turns
+        // up only now, after the branch step, is
         // not a refusal any more: the branch may be gone, and no release has
         // anything left to finish. The row stays swept, the answer is the
         // swept one, and the warning names what stands. Nothing is recorded.
