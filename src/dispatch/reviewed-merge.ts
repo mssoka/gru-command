@@ -499,6 +499,9 @@ export interface GhReviewedPort {
   revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }>;
   /** The newest commit on `branch`; null when GitHub did not say. */
   branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null>;
+  /** An open or merged pull request from a `revert-<number>-` branch (the
+   * Revert button's), among the repository's newest; null when none. */
+  findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null>;
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -555,6 +558,24 @@ export class GhReviewedApi implements GhReviewedPort {
       `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
     const sha = record(ref?.['object'])?.['sha'];
     return typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
+  }
+
+  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
+    const label = `reverts of ${repoFullName(input.repo)}#${input.number}`;
+    const list = await ghApiJson(this.run, this.binary, label, input.repo.host,
+      `repos/${input.repo.owner}/${input.repo.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`);
+    if (!Array.isArray(list)) throw new GhApiError(`${label}: the answer is not a list of pull requests`);
+    for (const entry of list) {
+      const raw = record(entry);
+      const ref = record(raw?.['head'])?.['ref'];
+      const number = raw?.['number'];
+      const url = raw?.['html_url'];
+      if (typeof ref !== 'string' || !ref.startsWith(`revert-${input.number}-`)) continue;
+      if (typeof number !== 'number' || typeof url !== 'string' || !url.startsWith('https://')) continue;
+      const merged = raw?.['merged_at'] !== null && raw?.['merged_at'] !== undefined;
+      if (raw?.['state'] === 'open' || merged) return { number, url };
+    }
+    return null;
   }
 
   async revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }> {

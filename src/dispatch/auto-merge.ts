@@ -1183,8 +1183,13 @@ export class AutoMerger implements AutoMergeStep {
       this.stop(repo, repoName, 'undo', { pull_request: url! });
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_REQUESTED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head } });
       let revert: { readonly number: number; readonly url: string };
+      let found = false;
       try {
-        revert = await host.revertPull({ repo, number: parsed.number });
+        // A revert already there (opened before a crash cut off its record,
+        // or with the Revert button by hand) is used, never a second one.
+        const existing = await host.findRevertPull({ repo, number: parsed.number });
+        found = existing !== null;
+        revert = existing ?? await host.revertPull({ repo, number: parsed.number });
       } catch (error) {
         const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
         this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_FAILED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, message } });
@@ -1206,14 +1211,19 @@ export class AutoMerger implements AutoMergeStep {
       }
       this.ledger.appendCustomEvent({
         kind: AUTO_MERGE_UNDO_OPENED_EVENT, jobId,
-        payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head, revert_pr: revert.number, revert_url: revert.url },
+        payload: {
+          notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head, revert_pr: revert.number, revert_url: revert.url,
+          ...(found ? { found: true } : {}),
+        },
       });
       this.notifications.post({
         id: `${AUTO_MERGE_UNDO_NOTICE}:${jobId}:${head}`,
         kind: AUTO_MERGE_UNDO_NOTICE,
         routing: 'fyi',
         severity: 'info',
-        title: `GC opened PR #${revert.number}, which reverts ${repoFullName(repo)} PR #${parsed.number}: merge it to undo the change`,
+        title: found
+          ? `PR #${revert.number} already reverts ${repoFullName(repo)} PR #${parsed.number}: if it is still open, merge it to undo the change`
+          : `GC opened PR #${revert.number}, which reverts ${repoFullName(repo)} PR #${parsed.number}: merge it to undo the change`,
         detail: [
           revert.url,
           `It reverts ${url!}. GC never merges it: merge it yourself on GitHub, or close it to keep the change.`,
