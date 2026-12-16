@@ -136,6 +136,15 @@ describe('a plan without a repository starts by setting one up', () => {
     const copy = intake.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!;
     expect(copy.dependencies.map((dependency) => [dependency.id, dependency.milestone])).toEqual([['set-up', 'merged']]);
 
+    // A set-up heist that builds a requirement too gets GC's scope, and its
+    // acceptance stays the plan's, with what it builds.
+    const covering = ledger.planBuildSource(plan(ledger, oneFirstDocument()), 1);
+    const first = planBuildIntakePlan(covering, planBuildCapture(covering)).heists.find((heist) => heist.id === 'shared-list')!;
+    expect(first.scope.map((statement) => statement.text)[0]).toBe(SET_UP_SCOPE);
+    expect(first.acceptance.map((statement) => [statement.text, statement.requirementIds])).toEqual([
+      ['Two people, signed in on two phones, add to the list and both see the same items.', ['R1']],
+    ]);
+
     // In a repository GC did not create, nothing of it.
     const other = ledger.planBuildSource(plan(ledger, pantryPalAgreedDocument(), 'pantry'), 1);
     expect(other.setUp).toBe(false);
@@ -507,7 +516,16 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
     return { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile, ...(repository === null ? {} : { repository }) };
   };
   const approve = (selected: readonly string[], repository?: Record<string, unknown> | null, blueprintFile?: boolean) => build!.approve(planId, bodyOf(selected, repository, blueprintFile));
-  return { box, registry, ledger, pipeline, intake, build, planId, steps, atStep, call, bodyOf, approve };
+  return { box, registry, db, ledger, pipeline, intake, build, planId, steps, atStep, call, bodyOf, approve };
+}
+
+/** Pantry Pal's agreed build plan with Shared list its one first heist:
+ * Barcode scanning waits on it. */
+function oneFirstDocument(): Record<string, unknown> {
+  const document = structuredClone(pantryPalAgreedDocument());
+  const heists = (document['build'] as { heists: Record<string, unknown>[] }).heists;
+  heists[1] = { ...heists[1], after: ['shared-list'], because: 'it adds what you scan to the shared list' };
+  return document;
 }
 
 async function handoffRefusal(run: Promise<unknown>): Promise<BuildHandoffError> {
@@ -563,6 +581,62 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(held.code).toBe('build_held');
     expect(posts(f.box)).toBe(0);
     expect(readdirSync(f.box.workspace)).toEqual([]);
+
+    // The copy alone waits on the set-up.
+    const g = await approvalFixture();
+    const copyAlone = await handoffRefusal(g.approve([]));
+    expect([copyAlone.code, copyAlone.message, copyAlone.details]).toEqual([
+      'build_selection', 'The copy of the Blueprint waits on Set up the repository: tick Set up the repository too, or leave the copy out for now.', { heists: ['set-up'] },
+    ]);
+    expect(posts(g.box)).toBe(0);
+  });
+
+  it('the set-up rule ends with the set-up: merged, the plan is an ordinary plan; failed or dropped, it stands and says so', async () => {
+    const f = await approvalFixture();
+    await f.approve(['set-up']);
+    const entry = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+    const at = '2026-12-16T12:00:00.000Z';
+    const job = (status: string | null, state = 'admitted'): void => {
+      f.db.handle.prepare('DELETE FROM jobs WHERE id = ?').run('job-set-up');
+      if (status !== null) f.db.handle.prepare('INSERT INTO jobs (id, repo, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run('job-set-up', 'pantry-pal', 'Set up the repository', status, at, at);
+      f.db.handle.prepare('UPDATE pipeline_entries SET state = ?, job_id = ? WHERE id = ?').run(state, status === null ? null : 'job-set-up', entry.id);
+    };
+    // A second version with two first heists, written while it runs.
+    f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalAgreedDocument() });
+    const words = (): readonly string[] => f.build.view(f.planId).limits.filter((limit) => limit.kind === 'setup').map((limit) => limit.words);
+    const tail = 'so one heist sets it up first (how it is tested, a first test and CI) and every other heist waits on it: now Shared list and Barcode scanning wait on nothing.';
+    job('working');
+    expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: true, before: null });
+    expect(words()).toEqual([`Pantry Pal's repository is new, ${tail}`]);
+    job(null, 'failed');
+    expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: true, before: 'failed' });
+    expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up failed before it was merged, ${tail}`]);
+    job(null, 'cancelled');
+    expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: true, before: 'dropped' });
+    expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up was dropped before it was merged, ${tail}`]);
+    job('binned');
+    expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up was dropped before it was merged, ${tail}`]);
+    // Still set up first: a version whose first heist builds nothing is the set-up.
+    expect(() => f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalNewRepoDocument() })).not.toThrow();
+
+    for (const status of ['merged', 'done']) {
+      job(status);
+      expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: false, before: null });
+      expect(f.build.view(f.planId).limits).toEqual([]);
+    }
+    // Merged: no hold for two first heists, a heist that builds nothing is
+    // refused, and the one first heist gets no set-up briefing.
+    f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalAgreedDocument() });
+    expect(f.build.view(f.planId).limits).toEqual([]);
+    const refused = (() => { try { f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalNewRepoDocument() }); } catch (error) { return error; } return null; })();
+    expect((refused as PlanError).problems).toEqual([{ path: 'document.build.heists[0].covers', detail: 'names no requirement: every heist builds at least one (R1, R2, …)' }]);
+    const latest = f.ledger.recordPlanBlueprint(f.planId, { document: oneFirstDocument() }).revision;
+    const source = f.ledger.planBuildSource(f.planId, latest);
+    expect([source.setUp, source.setUpBefore]).toEqual([false, undefined]);
+    const intake = planBuildIntakePlan(source, planBuildCapture(source));
+    expect(intake.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(SET_UP_SCOPE);
+    expect(intake.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!.dependencies).toEqual([]);
+    assertNoRealHost(f.box.host);
   });
 
   it('a failure is one line for the page, recorded, nothing queued; Try again or another name finishes it', async () => {

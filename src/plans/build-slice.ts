@@ -58,10 +58,24 @@ export interface PlanBuildSource {
    * with its card's face: the plan's decisions. */
   readonly decisions: readonly BlueprintCard[];
   /** True when the plan's repository is one GC creates for it, when the
-   * owner approves (it has none yet), or created: its first heist sets the
-   * repository up, and every other heist waits on it (docs/PLAN-ROOM.md, "A
-   * plan without a repository"). */
+   * owner approves (it has none yet), or created and not set up yet (no
+   * heist that set it up is merged): its first heist sets the repository
+   * up, and every other heist waits on it (docs/PLAN-ROOM.md, "A plan
+   * without a repository"). */
   readonly setUp: boolean;
+  /** While `setUp`: what became of the last set-up heist handed over, when
+   * one was and it can't set the repository up now. */
+  readonly setUpBefore?: PlanSetUpBefore;
+}
+
+/** A set-up heist handed over that won't set the repository up: it failed,
+ * or it was dropped (cancelled before it started, or its job discarded). */
+export type PlanSetUpBefore = 'failed' | 'dropped';
+
+/** Whether a plan's next version starts by setting its repository up. */
+export interface PlanSetUp {
+  readonly needed: boolean;
+  readonly before: PlanSetUpBefore | null;
 }
 
 /** A plan is handed over in one piece: every snapshot of its capture is a

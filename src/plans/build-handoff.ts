@@ -355,10 +355,15 @@ function setUpLimit(source: PlanBuildSource): BuildLimit | null {
   const heists = source.document.build?.heists ?? [];
   if (!source.setUp || heists.length === 0 || setUpHeistKey(source) !== null) return null;
   const first = heists.filter((heist) => heist.after.length === 0).map((heist) => heist.title);
+  const why = source.setUpBefore === 'failed'
+    ? `${source.planName}'s repository isn't set up yet: the heist that set it up failed before it was merged`
+    : source.setUpBefore === 'dropped'
+      ? `${source.planName}'s repository isn't set up yet: the heist that set it up was dropped before it was merged`
+      : `${source.planName}'s repository is new`;
   return {
     kind: 'setup',
     heists: heists.map((heist) => heist.key),
-    words: `${source.planName}'s repository is new, so one heist sets it up first (how it is tested, a first test and CI) and every other heist waits on it: now ${joinNames(first)} wait on nothing.`,
+    words: `${why}, so one heist sets it up first (how it is tested, a first test and CI) and every other heist waits on it: now ${joinNames(first)} wait on nothing.`,
   };
 }
 

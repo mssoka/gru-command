@@ -308,7 +308,7 @@ import {
   planRepoCreatedOf,
   planRepoFailedOf,
 } from './plans.js';
-import type { PlanBuildSource } from '../plans/build-slice.js';
+import { setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 
 const VERIFICATION_KIND = 'verification.completed';
@@ -14814,7 +14814,7 @@ export class LedgerApi {
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id), setUpFirst: plan.repo === null || this.planRepoCreation(id) !== null });
+        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id), setUpFirst: this.planSetUp(id).needed });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
@@ -14857,7 +14857,43 @@ export class LedgerApi {
       const known = knew.answers[question.key];
       return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
     });
-    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, setUp: plan.repo === null || this.planRepoCreation(id) !== null };
+    const setUp = this.planSetUp(id);
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, setUp: setUp.needed, ...(setUp.before === null ? {} : { setUpBefore: setUp.before }) };
+  }
+
+  /**
+   * Whether the plan's next version starts by setting its repository up
+   * (#693 phase 3, docs/PLAN-ROOM.md, "A plan without a repository"): while
+   * it has none, and while the one GC made for it has no merged set-up
+   * heist. Each approved hand-over's set-up heist is the one first heist of
+   * the version it handed over; once one is merged the plan is an ordinary
+   * plan. Otherwise `before` says what became of the last one handed over,
+   * when it can't set the repository up any more.
+   */
+  planSetUp(id: string): PlanSetUp {
+    const plan = this.requirePlan(id);
+    if (plan.repo === null) return { needed: true, before: null };
+    if (this.planRepoCreation(id) === null) return { needed: false, before: null };
+    let before: PlanSetUpBefore | null = null;
+    // Oldest first: the last set-up handed over says why it still stands.
+    const rows = this.db.prepare("SELECT repo_path, token FROM intake_reviews WHERE intake_id = ? AND status = 'approved' ORDER BY rowid").all(id) as { repo_path: string; token: string }[];
+    for (const { repo_path: path, token } of rows) {
+      const review = this.getIntakeReview(path, id, token);
+      if (review === null) continue;
+      const revision = Number(/^v([1-9][0-9]*)-/u.exec(review.requestId)?.[1]);
+      const blueprint = Number.isInteger(revision) ? this.getPlanBlueprint(id, revision) : null;
+      if (blueprint?.format !== 2) continue;
+      const key = setUpHeistKey({ setUp: true, document: blueprint.document });
+      const at = key === null ? -1 : review.selected.indexOf(key);
+      const entry = at < 0 ? undefined : review.entries[at];
+      if (entry === undefined) continue;
+      const row = this.getPipelineEntry(entry.id);
+      if (row === null) continue;
+      const job = row.jobId === null ? null : this.getJob(row.jobId);
+      if (job?.status === 'merged' || job?.status === 'done') return { needed: false, before: null };
+      before = row.state === 'failed' ? 'failed' : row.state === 'cancelled' || job?.status === 'binned' ? 'dropped' : null;
+    }
+    return { needed: true, before };
   }
 
   /**
