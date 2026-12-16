@@ -1104,7 +1104,7 @@ project, and GC creates the repository when the owner approves its build
 same route and `surface` as any approval; Margo, Gru and the minions can't.
 
 **The build plan starts with its set-up.** A plan without a repository
-(or whose repository GC created, until the set-up is merged) must start
+(or whose repository GC created, until a set-up heist is merged) must start
 with exactly one heist that waits on nothing and builds no requirement:
 it sets the new repository up. Every other heist waits on it, directly or
 through another. GC checks this shape when Margo writes the Blueprint and
@@ -1112,7 +1112,13 @@ before the press; a plan that doesn't hold to it has every heist held by
 the `setup` limit: "Pantry Pal's repository is new, so one heist sets it
 up first (how it is tested, a first test and CI) and every other heist
 waits on it: now Shared list and Barcode scanning wait on nothing." Margo
-reads it and redraws the build plan. Its title is GC's, "Set up the
+reads it and redraws the build plan. When a set-up heist was handed over
+and failed, or was dropped (cancelled, or its job discarded), before it
+was merged, the rule stands and says so: "Pantry Pal's repository isn't
+set up yet: the heist that set it up failed before it was merged, so one
+heist sets it up first …". Once one is merged the plan is an ordinary
+plan: no `setup` hold, every heist builds a requirement, and no heist gets
+the set-up briefing. Its title is GC's, "Set up the
 repository", whatever the owner names the repository; Margo's write is
 refused with any other. The owner sees an ordinary first card, which says
 what it does. Its briefing is GC's
@@ -1124,8 +1130,12 @@ chooses. Its acceptance is GC's too, so intake takes it although it maps
 no requirement, and its verification asks for CI green on its own pull
 request. The copy of the Blueprint waits on it like every other heist.
 Onboarding's automatic scan leaves a repository GC created for a plan
-alone: its first heist sets it up; onboarding the owner asks for still
-runs.
+alone: its first heist sets it up. Onboarding the owner asks for is
+refused while that heist is not merged ("pantry-pal is the repository GC
+created for the plan Pantry Pal, and its heist "Set up the repository"
+isn't merged yet: GC starts no second set-up beside it."), and runs after.
+Onboarding, like every part of the running service, reads the names GC
+manages now, one it created while it runs included.
 
 **Before the press.** Approve shows the name GC suggests from the plan's
 (lowercase letters, digits and dashes, at most 64), which the owner can
@@ -1139,14 +1149,21 @@ owner picks one; each is named with its account. Approve waits, and says
 where to look ("Waiting for a name GC can use: see under the name."),
 while the name can't be used, with GC's reason under the name:
 
-- not a valid name;
+- not a valid name, or one the host keeps for itself: GitLab's reserved
+  project names (`new`, `edit`, `tree`, `raw`, `files`, …, per its
+  reserved-names page; GitHub documents none) are refused before the
+  press, and never suggested (a plan called "New" gets `new-project`);
 - taken in the workspace, a folder of that name (in any letter case)
   under `workspace_root`: "pantry-pal is taken in your workspace: a folder
   by that name is there already. Choose another name.";
 - one of GC's repositories already;
 - taken on the host under the account ("taken on GitHub
   (mona/pantry-pal)"), unless it is the repository GC itself created for
-  this plan;
+  this plan; GC's own, shown as public, says what the press would ("GC
+  made pantry-pal on GitHub, but GitHub shows it as public, … then check
+  again.");
+- made already, for this plan, on another host or under another account
+  (below, "One host and one account");
 - GC can't add the name to `managed_repos`: the list can't be edited
   safely, or GC may not write config.toml or its folder (the words say
   how the owner adds it themselves; CONFIG.md, "Settings GC writes");
@@ -1176,13 +1193,18 @@ second; a page opened meanwhile shows the step too, and Approve waits):
 
 1. *Checking the name is still free*: the check again, after the press.
 2. *Making its folder*: `.gc-new-<name>-<the plan id's last 12 characters>`
-   under `workspace_root`, `git init -b main`, and a marker in its `.git`
-   naming the plan and the name (`gru-command-new-repo.json`).
+   under `workspace_root`, `git init -b main` with no template (the
+   owner's could name an origin or bring hooks), and a marker in its
+   `.git` naming the plan, the name, the host and the account
+   (`gru-command-new-repo.json`).
 3. *Writing its first page*: one commit, `README.md` = "# Pantry Pal" and
-   "Planned in Gru Command.", as GC (`Gru Command
+   "Planned in Gru Command.", added with `-f` (an ignore rule of the
+   owner's never hides it), as GC (`Gru Command
    <gru-command@localhost>`), no hooks, no signing. Then the folder is
-   renamed to the name.
-4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, created through
+   renamed to the name, and an `origin` it has already must be this
+   repository on this host: read before the host is asked.
+4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, the marker
+   records that the host was asked, then it is created through
    `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
    `visibility=private`), its description "Pantry Pal (Gru Command plan
    <id>)", nothing else of the plan.
@@ -1203,11 +1225,25 @@ second; a page opened meanwhile shows the step too, and Approve waits):
 Each step can run again: a crash between any two, or a closed page, is
 finished by the next press, once, from where it stopped (a closed page
 does not stop the press). GC never uses a folder or a repository it can't
-prove its own and never deletes one: a folder without GC's marker for this
-plan, a half-made folder with files GC did not write, commits GC did not
-make, a repository on the host whose description is not this plan's, one
-with branches other than GC's `main`, or an `origin` pointing elsewhere
-is refused with "choose another name".
+prove its own and never deletes one. The marker alone proves nothing: GC
+goes on only where every file and commit is its own, and never writes
+over a file it did not write. A folder without GC's marker for this plan,
+one named in another letter case or that is a link, a half-made folder
+with files GC did not write or whose `.git` is a link, a commit other
+than GC's one (a second file, a second commit, other words in
+`README.md`), a repository on the host whose description is not this
+plan's, one with branches other than GC's `main`, or an `origin`
+pointing elsewhere is refused with "choose another name".
+
+**One host and one account.** Once GC asked a host for the repository,
+it is that host's, under that account: the check offers only that host,
+and another host or account is refused by name before anything is made
+there: "GC already made pantry-pal on GitHub as mona for this plan: choose
+GitHub to finish it, or use another name.", or, signed in as someone
+else, "…: sign gh in as mona again (`gh auth switch --hostname github.com
+--user mona`), then try again, or use another name." Before the host was
+asked, or when it said no (no right to create, signed out, a name it
+won't take), another host or account is free.
 
 After the last step GC reads, without stopping for it, whether the host
 lets CI run there: GitHub's Actions switch and allowed actions, GitLab's
@@ -1221,7 +1257,14 @@ read claims nothing; the set-up's own review is what proves CI runs.
 **A failure** is one plain line that says what the owner can do, or whom
 to ask: a command to run, a setting on the host, another name, or, when GC
 can't name a way, "Try again; if it fails the same way, ask Gru about it
-in the chat." A plan can't switch to a repository GC already manages, so
+in the chat." No line carries git's command line or a path on the
+computer GC runs on. A git step that ran past its time says so ("git took
+too long to push to the new repository on GitHub: the connection may be
+slow, or the computer GC runs on was asleep. Try again."); a lock a
+stopped git left in GC's folder asks for Gru; git signed in as another
+account than the CLI says how to make it the same (`gh auth setup-git`,
+or the ssh key on that account); a name the host won't take says to
+choose another. A plan can't switch to a repository GC already manages, so
 no failure offers that. It is recorded as `plan.repo-failed` with the
 step, and nothing is handed over or queued (`409 build_repository`, with
 `step`, `name` and `host`). The page shows it in coral under the name,
@@ -1232,9 +1275,14 @@ Approve is Approve again. FOR YOU shows it too, "GC couldn't create
 pantry-pal for Pantry Pal", with the same line, a command said as "the
 line on the Plan page", and "Nothing was handed over.", and opens the
 build plan.
-The row goes once a later press creates it. After **Use another name**,
-what the first name left (a folder, a repository on the host) stays as it
-is: GC deletes nothing, and the next press under that name finishes it.
+The row goes once a later press creates it. When the failure came after
+the host had the repository, the box says so before **Use another name**:
+"pantry-pal is on GitHub now, private and empty: Try again finishes it.
+With another name it stays there as it is, since GC never deletes a
+repository; you can delete it on GitHub, in its Settings, under Danger
+Zone." (`stays` in `plan.repo-failed`.) After **Use another name**, what
+the first name left (a folder, a repository on the host) stays as it is:
+GC deletes nothing, and the next press under that name finishes it.
 
 ## Routes
 
