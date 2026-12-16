@@ -21,8 +21,8 @@ with her own conversation per plan.
 
 This page describes what is built: the storage, the routes, the planner and
 the Plan room page below. The hand-off to intake is a later step of #693
-and is not built yet. [Notes](#notes) are built on the server and in the
-planner's turn; the page does not show them yet.
+and is not built yet. [Notes](#notes) are built on the server, in the
+planner's turn and on the Blueprint page.
 
 ## The Plan room page
 
@@ -53,9 +53,9 @@ there, with or without a managed repository):
   as it was written. The two are one page: How it works shows the version
   the sections show, and steps aside for What changed? ("One page with
   the Blueprint", under How it works). A part acts through the page: keep, star, write about a
-  step or assumption (each followed by a read of the plan, refused or
-  not), the revision list and one revision, and the deck opened at a
-  step's card.
+  step or assumption, add, change, take back, send and reopen a note
+  (each followed by a read of the plan, refused or not), the revision
+  list and one revision, and the deck opened at a step's card.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
   **Answer the deck**, and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
@@ -569,6 +569,10 @@ never renumbered.
   quoted mid-sentence: Where it shows, in “Who it is for”.
 - **Ideas for later** are chips with a star, each named "Star: …": a
   starred idea stays. Starring and taking a star off start no turn.
+- **Notes** ([Notes](#notes), "On the page"): each block but the decisions
+  has its own **Add a note**, and words selected in a section or a
+  requirement offer one; the open notes' words are blue, and the tray
+  under the Blueprint holds them, with **Send notes to Margo**.
 - **Versions.** From the second version a picker lists every one, the
   latest first (1 to N, as GC numbers them, none missing). An earlier one
   is shown to read, with "You're reading version 1 of 3 … It can't be
@@ -670,6 +674,51 @@ The tray holds 20 notes and a plan 40 open ones (tray and sent together):
 one more is `notes_full`. Notes are `plan.note.*` events
 ([LEDGER.md](./LEDGER.md)) that GC folds into the plan's view; no table
 holds them.
+
+**On the page** (`web/src/ui/plan-notes.ts`, placed by the Blueprint
+page's sections part; what they read off the page in
+`web/src/lib/plan-notes.ts`). Only the latest version of a plan still
+being planned takes notes; an earlier version, What changed? and an
+archived plan show none, and the tray shows only under the latest.
+
+- **Add a note** beside each block's title, the decisions' aside: a
+  section's takes a note on the whole of it; the requirements', What
+  Margo assumed's and the ideas for later's ask which one first. It works
+  from the keyboard, and pressed again it closes the form.
+- **Selected words.** Words selected in a section or a requirement offer
+  **Add a note** in a small bar: under the words with a mouse, and at the
+  bottom of the screen on a touch screen, clear of the system's own
+  selection menu. Words on more than one line, or longer than a quote
+  may be, say so in the bar instead. The page finds the words, and which
+  time they show, in the text as it draws it, as GC reads the part. A
+  click that ends a selection opens nothing (not even Margo's yellow
+  words' panel).
+- **The form** says what the note is on, takes the owner's words, and adds
+  them with **Add to your notes** or Ctrl or Cmd+Enter; Escape cancels.
+  The focus then goes back to the block's Add a note. One form is open at
+  a time, and it keeps what was typed and the focus through a read of the
+  plan. A note is added on the version it was begun on: one begun before
+  Margo wrote another is refused, and the form says she wrote a new
+  version, with the words kept.
+- **Blue words.** The open notes' words (in the tray, or with Margo) are
+  blue at the time each names, or the last time they show when the text
+  has them fewer times now; words that are gone are not marked, and the
+  tray still holds the note. A note's words in Margo's yellow sit inside
+  her mark. The first piece of each is a button described by the note
+  ("Your note, to send: …"): it leads to the note in the tray.
+- **The tray**, "Your notes", under the blocks: each note with its chip
+  (To send, With Margo, Done, Replied), its part and words, and how Margo
+  closed it with her line ("Changed in version 3", "Margo replied and
+  changed nothing"). A note in the tray has **Change** and **Take back**;
+  a closed one **Reopen**; **Send notes to Margo** sends them all, which
+  starts her turn, and the message says it carries them ("With your 2
+  notes on version 3 of the Blueprint"). An open note's words lead back to
+  them in the text, lit for a moment, or say they are no longer in the
+  latest version.
+
+On a phone or a touch screen every note control is at least 44px tall;
+the form and the bar move in by transform only, and not under reduced
+motion.
 
 ## The question deck
 
