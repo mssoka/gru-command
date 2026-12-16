@@ -281,6 +281,12 @@ body {
     color: HighlightText;
     border-color: Highlight;
   }
+
+  /* Its own colours are kept, so its focus ring is set here too: ink on
+     a high-contrast black would not show. */
+  .room-tabs__tab[aria-current='page']:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 /* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot.
@@ -526,6 +532,24 @@ body {
 
 .command-health__more:hover {
   color: var(--ink);
+}
+
+/* One width open or closed: the label and a hidden copy of the longer one
+   share one cell, so opening or closing details never moves Update Now
+   beside it (#714). */
+.command-health__more {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.command-health__more > .command-health__more-label,
+.command-health__more::after {
+  grid-area: 1 / 1;
+}
+
+.command-health__more::after {
+  content: 'hide details';
+  visibility: hidden;
 }
 
 .command-health__more:focus-visible {

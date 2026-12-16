@@ -28,6 +28,8 @@
  * answer), so writing the answer never changes the next reading: no loop.
  */
 
+import { layoutBox, overlaps, type LayoutBox } from './steady-press.js';
+
 /** The widths that decide, in CSS px. */
 export interface HealthRowMeasure {
   /** The bar's width inside its padding. */
@@ -191,6 +193,42 @@ export function choosePlace(measure: HealthRowMeasure, previous: HealthRowShape 
   return { place: at(now), shrinkTo: at(smaller) };
 }
 
+/**
+ * The shapes a press on "details" may leave the bar in, best first (#714):
+ * the shape it has, while that still fits; then taller ones beside the
+ * same RADAR and ROUND, so the pill's left edge stays where it is; else the
+ * pill on a row of its own, which leaves row 1 where the press was. Never
+ * RADAR or ROUND stepping aside: that slides the pill along under the
+ * pointer. The last always fits.
+ */
+export function detailsChoices(measure: HealthRowMeasure, previous: HealthRowShape): readonly HealthRowPlace[] {
+  const { order, fits, twoLines } = shapesFor(measure);
+  const keeps = (shape: HealthRowShape): boolean =>
+    shape.row === previous.row && shape.ticker === previous.ticker && shape.lines >= previous.lines;
+  const shapes = [
+    ...order.filter((shape) => keeps(shape) && fits(shape, SPARE)),
+    ...order.filter((shape) => shape.row === 'own' && !keeps(shape) && fits(shape, SPARE)),
+  ];
+  return shapes.map((shape) => ({ ...shape, twoLines }));
+}
+
+/**
+ * The pill as the fit reads it: its elements and their attributes, and its
+ * text with every number at its reserved width. Titles and accessible
+ * names, which say the same in words and take no room, are left out. Two
+ * equal signatures fit the same, so a tick that changes only digits inside
+ * their reserved slots (the wake age, every second) costs no fit.
+ */
+export function pillSignature(node: Node): string {
+  if (node.nodeType === node.TEXT_NODE) return reserveDigits(node.nodeValue ?? '');
+  if (!(node instanceof Element)) return '';
+  const attributes = [...node.attributes]
+    .filter((attribute) => attribute.name !== 'title' && !attribute.name.startsWith('aria-'))
+    .map((attribute) => `${attribute.name}="${attribute.value}"`)
+    .join(' ');
+  return `<${node.tagName} ${attributes}>${[...node.childNodes].map(pillSignature).join('')}</>`;
+}
+
 function drawn(element: Element): boolean {
   return element.getBoundingClientRect().width > 0;
 }
@@ -278,7 +316,12 @@ export function watchHealthRow(
   measure: (bar: HTMLElement, pill: HTMLElement) => HealthRowMeasure = measureHealthRow,
 ): () => void {
   const ticker = bar.querySelector(':scope > .command-bar__ticker');
+  const updateNow = (): HTMLElement | null => pill.querySelector<HTMLElement>('.command-health__update');
   let shape: HealthRowShape | null = null;
+  // The pill as last fitted, and where "details" was then: where a press on
+  // it lands.
+  let fitted: string | null = null;
+  let detailsWas: LayoutBox | null = null;
   // The smaller shape the bar waits to take, and the wait. A different
   // smaller shape starts the wait again: it must have fitted throughout.
   let shrink: { readonly to: HealthRowShape; readonly timer: number } | null = null;
@@ -286,24 +329,49 @@ export function watchHealthRow(
     if (shrink !== null) win.clearTimeout(shrink.timer);
     shrink = null;
   };
-  const place = (cause: PlaceCause): void => {
+  const apply = (where: HealthRowPlace): void => {
+    bar.dataset.ticker = where.ticker;
+    bar.dataset.healthRow = where.row;
+    bar.dataset.healthLines = String(where.lines);
+    bar.style.setProperty('--health-two-lines', `${String(where.twoLines)}px`);
+  };
+  /** A press on "details" never leaves Update Now where the press was: the
+   * first of its choices in which Update Now covers no part of where
+   * "details" was. */
+  const afterDetails = (measured: HealthRowMeasure, held: HealthRowShape): HealthRowShape => {
+    const choices = detailsChoices(measured, held);
+    const last = choices[choices.length - 1];
+    if (last === undefined) throw new Error('health row: no shape for the pill after "details"');
+    const was = detailsWas;
+    for (const choice of choices) {
+      apply(choice);
+      const update = layoutBox(updateNow(), bar);
+      if (was === null || update === null || !overlaps(update, was)) return choice;
+    }
+    return last;
+  };
+  const place = (cause: PlaceCause | 'details'): void => {
     delete bar.dataset.healthLines;
     delete bar.dataset.ticker;
-    // Hidden (before the first snapshot): no shape to keep; the first
-    // snapshot takes the best one.
-    const choice = choosePlace(measure(bar, pill), pill.hidden ? null : shape, pill.hidden ? 'resize' : cause);
-    const where = choice.place;
-    bar.dataset.ticker = where.ticker;
+    const measured = measure(bar, pill);
     if (pill.hidden) {
+      // Before the first snapshot: no shape to keep; the first snapshot
+      // takes the best one.
+      bar.dataset.ticker = placeHealth(measured).ticker;
       shape = null;
+      fitted = null;
+      detailsWas = null;
       stopShrink();
       delete bar.dataset.healthRow;
       return;
     }
+    const held = cause === 'details' && shape !== null ? afterDetails(measured, shape) : shape;
+    const choice = choosePlace(measured, held, cause === 'details' ? 'content' : cause);
+    const where = choice.place;
+    apply(where);
     shape = where;
-    bar.dataset.healthRow = where.row;
-    bar.dataset.healthLines = String(where.lines);
-    bar.style.setProperty('--health-two-lines', `${String(where.twoLines)}px`);
+    fitted = pillSignature(pill);
+    detailsWas = layoutBox(pill.querySelector<HTMLElement>('.command-health__more'), bar);
     const to = choice.shrinkTo;
     if (to === null) stopShrink();
     else if (shrink === null || !same(shrink.to, to)) {
@@ -332,9 +400,20 @@ export function watchHealthRow(
     }).observe(bar);
   }
   // The pill's content, and a button of row 1 shown or hidden: the shape
-  // holds while it fits.
-  const content = new win.MutationObserver(() => place('content'));
-  content.observe(pill, { subtree: true, childList: true, characterData: true, attributes: true });
+  // holds while it fits. A press on "details" has its own rule; a change of
+  // digits inside their reserved slots alone needs no fit.
+  const content = new win.MutationObserver((records) => {
+    const details = records.some(
+      (record) => record.target === pill && record.attributeName === 'data-details' && record.oldValue !== pill.getAttribute('data-details'),
+    );
+    if (details) {
+      place('details');
+      return;
+    }
+    if (fitted !== null && records.every((record) => pill.contains(record.target)) && pillSignature(pill) === fitted) return;
+    place('content');
+  });
+  content.observe(pill, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
   for (const button of bar.querySelectorAll(':scope > .pp-btn')) content.observe(button, { attributes: true, attributeFilter: ['hidden'] });
   // The board socket lost or back: the best shape at once, so a lost RADAR
   // shows at once.

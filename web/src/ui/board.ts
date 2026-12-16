@@ -2014,7 +2014,7 @@ export class BoardView {
     this.healthMount.dataset.state = pill.state;
     this.healthMount.dataset.lastKnown = String(pill.lastKnown);
     this.healthMount.title = pill.title;
-    this.healthSummary.textContent = pill.summary;
+    this.healthSummary.replaceChildren(...withNumberSlots(pill.summary));
     // One calm line (owner pick 2026-11-20): the readings that need no look
     // fold behind "details"; a reading that needs a look always shows, by
     // name. The choice is the operator's and is remembered on this browser.
@@ -2189,7 +2189,10 @@ export class BoardView {
     this.healthMount.dataset.details = this.healthDetailsOpen ? 'open' : 'closed';
     if (toggle === null) return;
     const calm = Number(toggle.dataset.calm ?? '0');
-    toggle.textContent = this.healthDetailsOpen ? 'hide details' : 'details';
+    // The label in a span: the toggle keeps the longer label's width either
+    // way (components.css), so opening or closing details never moves
+    // Update Now beside it (#714).
+    toggle.replaceChildren(el('span', 'command-health__more-label', this.healthDetailsOpen ? 'hide details' : 'details'));
     toggle.setAttribute('aria-expanded', String(this.healthDetailsOpen));
     // The name starts with the visible text (a voice user says "details").
     toggle.setAttribute(

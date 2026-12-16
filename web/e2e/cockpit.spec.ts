@@ -1844,6 +1844,87 @@ test('a double-click on "details" never presses Update Now: a pointer press on i
   await expect(page.locator('.command-health__update-status')).toHaveText('update failed: refused in this test');
 });
 
+/** Clicks "details" where it is, then the same point twice more, 700ms
+ * apart: the press guard's 600ms has passed each time, so only the fit
+ * keeps Update Now from under the press (#714). */
+async function clickDetailsThrice(page: Page): Promise<void> {
+  const toggle = page.locator('.command-health__more');
+  const box = (await toggle.boundingBox())!;
+  const before = await toggle.getAttribute('aria-expanded');
+  for (let press = 0; press < 3; press += 1) {
+    if (press > 0) await page.waitForTimeout(700);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    if (press === 0) await expect(toggle, 'the first press opened or closed details').not.toHaveAttribute('aria-expanded', before ?? '');
+  }
+  await page.waitForTimeout(300);
+}
+
+for (const width of [1650, 1878]) {
+  for (const start of ['closed', 'open'] as const) {
+    test(`a calm second click on "details" never presses Update Now at ${width}px, details ${start} on a fresh load (#714, the review's widths)`, async ({ page }) => {
+      await page.addInitScript((value) => localStorage.setItem('gru-command.health-details', value), start);
+      await page.setViewportSize({ width, height: 900 });
+      const updates = await countUpdates(page, 'refused in this test');
+      await harness(page, makeSnapshot(familyA(9)));
+      await expect(page.locator('.command-health__more')).toHaveText(start === 'open' ? 'hide details' : 'details');
+      await expect(page.locator('.command-health__update')).toBeVisible();
+      await settleTransitions(page);
+      await clickDetailsThrice(page);
+      expect(updates(), `${width}px from details ${start}`).toBe(0);
+    });
+  }
+}
+
+test('a calm second click on "details" never presses Update Now just around every width where the bar changes shape, from details closed and from details open (#714)', async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const updates = await countUpdates(page, 'refused in this test');
+  await harness(page, makeSnapshot(familyA(9)));
+  const toggle = page.locator('.command-health__more');
+  // Opened or closed by a keyboard-like press, which moves nothing under
+  // a pointer.
+  const setDetails = async (state: 'closed' | 'open'): Promise<void> => {
+    if ((await toggle.getAttribute('aria-expanded')) !== String(state === 'open')) await toggle.evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(toggle).toHaveAttribute('aria-expanded', String(state === 'open'));
+  };
+  const widths = [1920, 1800, 1720, 1600, 1512, 1440, 1366, 1280, 1200, 1100, 1024, 880, 720];
+  for (const start of ['closed', 'open'] as const) {
+    await setDetails(start);
+    const breaks = await shapeBreaks(page, widths);
+    for (const width of breaks.flatMap((at) => [at, at - 1])) {
+      await setDetails(start);
+      // The shape a fresh load would take at this width.
+      await resizeBar(page, width + 40, 900);
+      await resizeBar(page, width, 900);
+      await settleTransitions(page);
+      await clickDetailsThrice(page);
+      expect(updates(), `${width}px from details ${start}`).toBe(0);
+    }
+  }
+});
+
+test('a tick that changes only digits inside their slots costs no fit: ten seconds of the wake age clone the health pill not once (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await harness(page, makeSnapshot({ ...familyA(9), gruWakeAgeMs: 5_000 }));
+  const wakes = page.locator('#board-wakes');
+  await expect(wakes).toContainText(/\b5s ago/u);
+  await settleTransitions(page);
+  await page.evaluate(() => {
+    const count = window as unknown as { pillCopies: number };
+    count.pillCopies = 0;
+    const clone = Node.prototype.cloneNode;
+    Node.prototype.cloneNode = function (this: Node, deep?: boolean): Node {
+      if (this instanceof HTMLElement && this.id === 'command-health') count.pillCopies += 1;
+      return clone.call(this, deep);
+    };
+  });
+  for (let second = 1; second <= 10; second += 1) {
+    await page.clock.setFixedTime(new Date(FROZEN_NOW + second * 1_000));
+    await expect(wakes).toContainText(new RegExp(`\\b${String(5 + second)}s ago`, 'u'));
+  }
+  expect(await page.evaluate(() => (window as unknown as { pillCopies: number }).pillCopies), 'fits over ten ticks').toBe(0);
+});
+
 test('Update Now ignores a pointer press right after it moved, and Enter on it presses at once (#714)', async ({ page }) => {
   await page.setViewportSize({ width: 1650, height: 900 });
   const updates = await countUpdates(page, 'refused in this test');
@@ -2010,6 +2091,19 @@ test('in forced colours the current tab is still marked: the system\'s selected 
   const other = await look('plan');
   expect(current.background, 'the current tab is filled apart').not.toBe(other.background);
   expect(current.color, 'and its text apart').not.toBe(other.color);
+  // Its focus ring is the system's too, not the page's ink.
+  await page.locator('.room-tabs__tab[data-room="plan"]').focus();
+  await page.keyboard.press('Tab');
+  const ring = await page.locator('.room-tabs__tab[data-room="build"]').evaluate((tab) => {
+    const probe = document.createElement('span');
+    probe.style.cssText = 'forced-color-adjust: none; color: Highlight';
+    document.body.append(probe);
+    const highlight = getComputedStyle(probe).color;
+    probe.remove();
+    return { focused: tab.matches(':focus-visible'), outline: getComputedStyle(tab).outlineColor, highlight };
+  });
+  expect(ring.focused, 'the current tab has the keyboard focus').toBe(true);
+  expect(ring.outline, 'its ring is Highlight').toBe(ring.highlight);
 });
 
 test('the brand is the logo and the title, centred on the logo, and the PLAN and BUILD tabs stand outside it, right after it (#693)', async ({ page }) => {

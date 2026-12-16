@@ -23,18 +23,35 @@ export interface SteadyPress {
   check(): void;
 }
 
-/** Where the control is laid out inside `area`, or null when it is not
- * drawn. Layout offsets, not the drawn box: a button's hover lift and
- * press are transforms, and they are not moves. */
-function placeOf(control: HTMLElement | null, area: HTMLElement): string | null {
-  if (control === null || !control.isConnected || control.offsetParent === null) return null;
+/** A box in an area's own layout: offsets, not the drawn box, since a
+ * button's hover lift and press are transforms, and they are not moves. */
+export interface LayoutBox {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Where `element` is laid out inside `area`, or null when it is not drawn. */
+export function layoutBox(element: HTMLElement | null, area: HTMLElement): LayoutBox | null {
+  if (element === null || !element.isConnected || element.offsetParent === null) return null;
   let left = 0;
   let top = 0;
-  for (let node: Element | null = control; node instanceof HTMLElement && node !== area; node = node.offsetParent) {
+  for (let node: Element | null = element; node instanceof HTMLElement && node !== area; node = node.offsetParent) {
     left += node.offsetLeft;
     top += node.offsetTop;
   }
-  return `${String(left)},${String(top)},${String(control.offsetWidth)},${String(control.offsetHeight)}`;
+  return { left, top, width: element.offsetWidth, height: element.offsetHeight };
+}
+
+/** Whether two boxes share any part. */
+export function overlaps(a: LayoutBox, b: LayoutBox): boolean {
+  return a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
+}
+
+function placeOf(control: HTMLElement | null, area: HTMLElement): string | null {
+  const box = layoutBox(control, area);
+  return box === null ? null : `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
 }
 
 /**

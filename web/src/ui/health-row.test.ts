@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SHRINK_AFTER_MS,
   choosePlace,
+  detailsChoices,
   measureHealthRow,
+  pillSignature,
   placeHealth,
   reserveDigits,
   watchHealthRow,
@@ -157,6 +159,47 @@ describe('the bar keeps its height while a count changes (#714)', () => {
   });
 });
 
+describe('after a press on "details" (#714)', () => {
+  const names = (measure: HealthRowMeasure, previous: HealthRowShape): string[] => detailsChoices(measure, previous).map(named);
+
+  it('keeps the shape while it fits, then grows taller beside the same RADAR and ROUND, then takes a row of its own; never steps RADAR or ROUND aside', () => {
+    // The shape still fits: it comes first.
+    expect(names(MOCK_1440, shape('shared', 2, 'none'))[0]).toBe('shared/2/none');
+    // One line beside both no longer fits; two lines beside both do.
+    expect(names({ ...MOCK_1440, inner: 2002, checks: 417 }, shape('shared', 1, 'both')).slice(0, 2)).toEqual(['shared/2/both', 'own/1/both']);
+    // Two lines beside both no longer fit at 1598px: where "content" steps
+    // ROUND aside (and slides the pill along under the pointer), "details"
+    // takes a row of its own.
+    const grown = { ...MOCK_1440, inner: 1598, checks: 566 };
+    expect(named(choosePlace(grown, shape('shared', 2, 'both'), 'content').place)).toBe('shared/2/radar');
+    const choices = names(grown, shape('shared', 2, 'both'));
+    expect(choices[0]).toBe('own/1/both');
+    expect(choices.every((choice) => choice.startsWith('own/'))).toBe(true);
+    // The last choice always fits: its own row, on two lines.
+    expect(choices.at(-1)).toBe('own/2/none');
+  });
+});
+
+describe('pillSignature: what the fit reads (#714)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('reads 9 and 10 alike, titles and names not at all, and every other attribute and word', () => {
+    const { pill, summary, deploy } = buildBar('9');
+    const before = pillSignature(pill);
+    summary.textContent = '10 need a look';
+    deploy.title = 'deploy: 10 commits behind';
+    deploy.setAttribute('aria-label', 'deploy 10 behind');
+    expect(pillSignature(pill)).toBe(before);
+    deploy.textContent = 'deploy 100 behind';
+    expect(pillSignature(pill)).not.toBe(before);
+    deploy.textContent = 'deploy 10 behind';
+    pill.dataset.details = 'open';
+    expect(pillSignature(pill)).not.toBe(before);
+  });
+});
+
 /** A bar whose pieces are drawn 8px a character (or `data-w` px), the
  * hidden ones 0: enough layout for the measure. */
 function stubLayout(): void {
@@ -220,11 +263,13 @@ describe('measuring the pill (#714)', () => {
 describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
   let measure: HealthRowMeasure = ROOMY;
   let resized: (() => void) | null = null;
+  let fits = 0;
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     measure = ROOMY;
     resized = null;
+    fits = 0;
   });
 
   afterEach(() => {
@@ -244,7 +289,10 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
       clearTimeout: (id: number) => clearTimeout(id),
       document: { fonts: { ready: new Promise<never>(() => undefined) } },
     } as unknown as Window & typeof globalThis;
-    watchHealthRow(bar, pill, win, () => measure);
+    watchHealthRow(bar, pill, win, () => {
+      fits += 1;
+      return measure;
+    });
     return {
       bar,
       ticker,
@@ -263,9 +311,9 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
   it('grows at once, and goes back only once a smaller shape has fitted with room to spare for 10s', async () => {
     const { bar, change } = watch();
     expect(shapeOf(bar)).toBe('shared/2/none');
-    await change(TOO_WIDE, '10 need a look');
+    await change(TOO_WIDE, 'too wide');
     expect(shapeOf(bar)).toBe('own/1/both');
-    await change(ROOMY, '9 need a look');
+    await change(ROOMY, 'roomy');
     expect(shapeOf(bar)).toBe('own/1/both');
     vi.advanceTimersByTime(SHRINK_AFTER_MS - 1);
     expect(shapeOf(bar)).toBe('own/1/both');
@@ -275,24 +323,35 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
 
   it('waits again from the start when the room to spare goes and comes back', async () => {
     const { bar, change } = watch();
-    await change(TOO_WIDE, '10 need a look');
-    await change(ROOMY, '9 need a look');
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
     vi.advanceTimersByTime(SHRINK_AFTER_MS / 2);
     // Two lines fit again, but with 20px to spare.
-    await change(TIGHT, '11 need a look');
+    await change(TIGHT, 'tight');
     vi.advanceTimersByTime(SHRINK_AFTER_MS);
     expect(shapeOf(bar)).toBe('own/1/both');
-    await change(ROOMY, '9 need a look');
+    await change(ROOMY, 'roomy');
     vi.advanceTimersByTime(SHRINK_AFTER_MS - 1);
     expect(shapeOf(bar)).toBe('own/1/both');
     vi.advanceTimersByTime(1);
     expect(shapeOf(bar)).toBe('shared/2/none');
   });
 
+  it('fits nothing again where only digits changed inside their reserved slots, and fits again where anything else did', async () => {
+    const { change } = watch();
+    expect(fits).toBe(1);
+    for (const count of [10, 11, 99, 9]) await change(ROOMY, `${String(count)} need a look`);
+    expect(fits).toBe(1);
+    await change(ROOMY, '100 need a look');
+    expect(fits).toBe(2);
+    await change(ROOMY, 'all healthy');
+    expect(fits).toBe(3);
+  });
+
   it('takes the best shape at once on a resize', async () => {
     const { bar, change } = watch();
-    await change(TOO_WIDE, '10 need a look');
-    await change(ROOMY, '9 need a look');
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
     expect(shapeOf(bar)).toBe('own/1/both');
     if (resized === null) throw new Error('no resize listener');
     resized();

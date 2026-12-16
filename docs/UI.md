@@ -306,8 +306,14 @@ does; it goes back to a smaller shape only on a resize, or once that shape
 has fitted with 48px to spare for 10 seconds. It grows in lines first,
 beside the same RADAR and ROUND, so opening "details" keeps the pill's
 left edge where it is wherever the width allows; and every number in the
-checks sits in a reserved two-digit slot, so a pill on a row of its own
-wraps the same at 9 and at 10. With the mock's board (two
+summary and the checks sits in a reserved two-digit slot, so a pill on a
+row of its own wraps the same at 9 and at 10. A press on "details" never
+leaves Update Now where the press was: "details" keeps one width open or
+closed, and where no taller shape fits beside the same RADAR and ROUND
+the pill takes a row of its own rather than slide along row 1 (a shape in
+which Update Now covers any part of where "details" was is never taken).
+A change of digits inside their slots alone (the wake age, every second)
+costs no fit. With the mock's board (two
 checks need a look) the bar is one row down to 1335px, the pill on two
 lines (on one from 1755px); with a healthy pill (one short line, 63px)
 down to 1255px. A lost board socket always shows
@@ -608,7 +614,8 @@ shadow, lifts 1px under the pointer and pushes in 2px on a press, and the
 keyboard's focus gets the page's ink ring. The movement is a transform
 alone and none under reduced motion. Their text keeps at least 4.5:1 in
 light and dark, hovered too. In forced colours (Windows High Contrast)
-the current tab takes the system's selected colours (`Highlight`). The tabs sit in the same place at the same
+the current tab takes the system's selected colours (`Highlight`), its
+focus ring too. The tabs sit in the same place at the same
 size on both pages at every width, so nothing moves when the owner
 switches rooms: only the brand comes before them, they hold to the top of
 row 1, and they never shrink — the rest of the bar gives way first (on
