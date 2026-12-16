@@ -235,6 +235,13 @@ function wordsStillThere(doc: BlueprintDocument, part: PlanNotePart, words: stri
   });
 }
 
+/** Whether `text` reads, as the owner reads it, as the words of one of
+ * `doc`'s parts of this kind, under any key: an assumption or an idea for
+ * later that was there in other words or under another key is not new. */
+export function partWordsIn(doc: BlueprintDocument, part: PlanNotePart, text: string): boolean {
+  return wordsStillThere(doc, part, asRead(text));
+}
+
 /**
  * Whether `after` changed a part from what `before` showed, as the owner
  * reads it (`notePartSeen`). A part that is gone counts only when its words

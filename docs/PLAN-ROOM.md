@@ -792,9 +792,13 @@ checks:
 |---|---|---|
 | `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
 | `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
-| `assumption` | `key` is an assumption in the latest version, new or reworded since `sent.revision` | done |
-| `idea` | `key` is an idea for later in the latest version, new or reworded since `sent.revision` | done |
+| `assumption` | `key` is an assumption in the latest version whose words, as the owner reads them, no assumption of `sent.revision` had, under any key: one renamed or respaced is the one the owner had | done |
+| `idea` | `key` is an idea for later in the latest version whose words, as the owner reads them, no idea of `sent.revision` had, under any key | done |
 | `reply` | nothing more: she changed nothing, and says why | replied |
+
+Whether a card, an assumption or an idea fits the note GC cannot tell, so
+the owner sees which: the note names it (the card's question, the
+assumption's or the idea's words) and leads to it.
 
 "As the owner reads it" (`notePartChanged`) is the part's words as the
 page shows them, with what the page shows beside them: whether a
@@ -814,7 +818,9 @@ room for it.
 The owner can also take back a note that is with Margo (`…/withdraw`, as
 for one in the tray), except while her turn runs (`note_sent`): nothing
 she leaves open can then keep the plan full or from agreed. Her next turn
-no longer lists it.
+neither lists it nor names it with the message that sent it; when none
+of a send's notes still waits for her, the turn tells her there is
+nothing of them to close.
 
 While a note she was sent is open, an agreed Blueprint is refused
 (`document.shape`), as it is while a card waits. Notes in the tray are the
@@ -858,11 +864,16 @@ archived plan show none, and the tray shows only under the latest.
   there is no room above. It never covers a button, a link, a field or
   Margo's yellow words: it slides along the row past one, or goes a row
   further off. It stays beside the words, within the column of the part
-  they are in. On a touch screen it sits at the bottom of the screen,
-  clear of the system's own selection menu; when the words, or a control
-  such as a note's buttons, are under it there, it goes to the top half,
-  across the part's column, just under the controls that stand at the top
-  (on a phone, the app's own header) or under the words. Wherever words
+  they are in. On a touch screen it never covers the selected words,
+  and then no control. It sits at the bottom of the screen, clear of the
+  system's own selection menu; when the words, or a control such as a
+  note's buttons, are under it there, it goes across the part's column
+  just under the controls that stand at the top (on a phone, the app's
+  own header) or under the words: in the top half first, then lower down.
+  When nothing is clear of both, it goes over a control rather than the
+  words; when nothing is clear of the words (a short screen, the keyboard
+  open, the words filling it), it does not show, and the block's own Add
+  a note does it. Wherever words
   take no note, the bar says why in one sentence and what to do instead:
   words on more than one line, or longer than a quote may be; words in two
   parts; GC's own words, such as a heist's "Builds R1"; an assumption or
@@ -876,7 +887,9 @@ archived plan show none, and the tray shows only under the latest.
   your notes** or Ctrl or Cmd+Enter; Escape cancels. The focus then goes
   back to the block's Add a note. A note over 1 000 characters, typed or
   pasted, is kept whole and shown as over ("Your note is 1,116
-  characters; a note holds 1,000. Shorten it to add it."), never cut.
+  characters; a note holds 1,000. Shorten it to add it."), never cut;
+  Add then says nothing more and puts the focus back on the words, which
+  read with that line.
   It keeps what was typed and the focus through a read of the plan.
 - **Drafts.** One form is open at a time. Opening another, or another
   plan, keeps the first as a draft for that plan and part while the page
@@ -888,7 +901,12 @@ archived plan show none, and the tray shows only under the latest.
   note now goes on that version."), and Add adds it there. When the
   selected words are no longer in the part, the note goes on the whole of
   it, and the form says so; when the part is gone, the owner chooses
-  another one of the block ("Which one?"). An add that races her new
+  another one of the block ("Which one?"). A form never points at a part
+  the owner did not choose: one they chose stays chosen while the new
+  version has it; taken out, nothing is chosen, not even the only one
+  left, and the form names it ("It no longer has “Suggest a recipe
+  from what is in the pantry.”. Your note can go on another one: choose
+  which."). An add that races her new
   version is refused with the words kept: pressing Add again adds it on
   the new one. No form is ever drawn on an earlier version.
 - **Blue words.** The open notes' words (in the tray, or with Margo) are
@@ -898,14 +916,21 @@ archived plan show none, and the tray shows only under the latest.
   her mark, as one control whose name says both ("… : what Margo
   assumed, with your note on it"). The first piece of each is a button
   described by the note ("Your note, to send: …"): it leads to the note
-  in the tray.
+  in the tray. A note around her yellow words is in pieces: her yellow
+  keeps its own button, and the note's first piece is its one control,
+  named for all its words, never for one piece ("The").
 - **The tray**, "Your notes", under the blocks: each note with its chip
   (To send, With Margo, Done, Replied; Not sent on an archived plan), its
   part and words (a note on one
   assumption or idea shows its words in the latest version, or says it is
   no longer there), and how Margo
   closed it with her line ("Changed in version 3", "Margo replied and
-  changed nothing"). A note in the tray has **Change** and **Take back**;
+  changed nothing"). A note closed with a card, an assumption or an idea
+  names it ("The card: Where does the list live?", "The assumption: …"):
+  the card's question opens the deck at it (only named on an archived
+  plan), and the words bring the assumption or the idea into view in the
+  latest version, focused and lit for a moment; one taken back or no
+  longer there is said to be ("The card was taken back."). A note in the tray has **Change** and **Take back**;
   one with Margo **Take back**, refused in the page's own words while her
   turn runs; a closed one **Reopen**; **Send notes to Margo** ("Send your
   note to Margo" for one) sends them all, which starts her turn, and the
@@ -914,7 +939,8 @@ archived plan show none, and the tray shows only under the latest.
   a moment, or say they are no longer in the latest version. A button
   whose write is under way is held (`aria-disabled`, so the focus stays on
   it) and a second press does nothing; after the write the focus goes to
-  the note, or to the tray's title when the note has left it. A refusal
+  the note, or to the tray's title when the note has left it, ringed as
+  the page rings the focus, around its words. A refusal
   reads in the page's words ("GC did not answer. Check the connection and
   try again."), never a plan id or the browser's own error. When a note
   cannot be read by this version of GC, the tray says "One note can't be

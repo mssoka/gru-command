@@ -741,6 +741,9 @@ class SectionsPart implements BlueprintPartHandle {
         case 'idea': return latest.document.ideas.find((idea) => idea.key === key)?.text;
         case 'heist': return latest.document.build?.heists.find((heist) => heist.key === key)?.title;
       }
+    }, {
+      cardQuestion: (key) => this.view?.questions.find((question) => question.key === key && question.status !== 'withdrawn')?.card.question,
+      show: (how, key) => this.showClosedBy(how, key),
     });
     this.bar = new SelectionBar(
       (node) => this.notablePart(node),
@@ -1376,10 +1379,16 @@ class SectionsPart implements BlueprintPartHandle {
         }
       }
     }
+    // The one the owner chose stays chosen while the new version has it;
+    // gone, nothing is chosen for them, and the form says so.
+    const chosen = open.form.chosen;
     const choices = blockChoices(doc, open.block);
+    const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
     open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
       ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
-      : `${moved} Your note now goes on that version.`);
+      : gone
+        ? `${moved} It no longer has “${chosen.label}”. Your note can go on another one: choose which.`
+        : `${moved} Your note now goes on that version.`);
   }
 
   /** The form closes (added, or cancelled): its words go with it, and the
@@ -1423,6 +1432,24 @@ class SectionsPart implements BlueprintPartHandle {
     for (const piece of pieces) piece.classList.add('plan-note__mark--lit');
     setTimeout(() => { for (const piece of pieces) piece.classList.remove('plan-note__mark--lit'); }, 1600);
     return true;
+  }
+
+  /** What closed a note: the deck at its card, or the assumption or the
+   * idea in the latest version, brought into view, focused and lit. */
+  private showClosedBy(how: 'card' | 'assumption' | 'idea', key: string): void {
+    const view = this.view;
+    if (view === null) return;
+    if (how === 'card') {
+      view.actions.openDeckAt(key);
+      return;
+    }
+    this.showLatest();
+    const target = this.mount.querySelector<HTMLElement>(how === 'assumption' ? `.plan-bp__abtn[data-key="${CSS.escape(key)}"]` : `.plan-bp__idea[data-key="${CSS.escape(key)}"]`);
+    if (target === null) return;
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+    target.classList.add('plan-note__lit');
+    setTimeout(() => target.classList.remove('plan-note__lit'), 1600);
   }
 
   // ── Drawing ──
@@ -1576,6 +1603,10 @@ class SectionsPart implements BlueprintPartHandle {
       mark.setAttribute('role', 'button');
       mark.tabIndex = 0;
       mark.dataset['focus'] = `mark:${id}`;
+      // Her yellow words inside split the note in pieces: this one, the
+      // note's one control, is named for all its words, never for "The".
+      const quote = note.on.quote ?? '';
+      if ((mark.textContent ?? '').trim() !== quote.trim()) mark.setAttribute('aria-label', quote);
       mark.setAttribute('aria-describedby', noteDescribedId(id));
     };
     const markNotes = (root: HTMLElement, part: PlanNotePart, key: string): void => {

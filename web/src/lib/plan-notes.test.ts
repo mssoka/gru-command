@@ -181,7 +181,15 @@ describe('plan notes: on a touch screen', () => {
   it('only across the part\'s column, never over the words at the top either, and at the bottom as before when the top half has no room', () => {
     expect(touchBarSpot({ left: 280, top: 800, width: 100, height: 20 }, 52, 844, { ...column, left: 260, width: 130 }, [header[1]!])).toEqual({ edge: 'top', top: 8 });
     expect(touchBarSpot({ left: 20, top: 160, width: 100, height: 20 }, 52, 844, column, [...header, { left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'top', top: 188 });
-    expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 800 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'bottom' });
+  });
+
+  it('keeps the words clear before the controls: lower down when the top half has no room, over a control when nothing else is clear of the words, and no bar when nothing is', () => {
+    // A short screen (the keyboard open): the header fills the top half.
+    const tall = [{ left: 12, top: 54, width: 366, height: 44 }, { left: 12, top: 110, width: 366, height: 97 }];
+    expect(touchBarSpot({ left: 20, top: 400, width: 100, height: 20 }, 52, 450, column, tall)).toEqual({ edge: 'top', top: 215 });
+    // Controls from the top down to the words: over a control, not the words.
+    expect(touchBarSpot({ left: 20, top: 380, width: 100, height: 20 }, 52, 450, column, [{ left: 0, top: 0, width: 390, height: 370 }])).toEqual({ edge: 'top', top: 8 });
+    expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 800 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'none' });
   });
 });
 
@@ -228,8 +236,8 @@ describe('plan notes: in words', () => {
   });
 
   it('says a note over the limit is over, by how much, and nothing at the limit', () => {
-    expect([noteTextOver('x'.repeat(1000)), noteTextOver(` ${'x'.repeat(1000)} `), noteTextOver('x'.repeat(1116))]).toEqual([
-      null, null, 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.',
+    expect([noteTextOver('x'.repeat(1000)), noteTextOver(` ${'x'.repeat(1000)} `), noteTextOver('x'.repeat(1001)), noteTextOver('x'.repeat(1116))]).toEqual([
+      null, null, 'Your note is 1,001 characters; a note holds 1,000. Shorten it to add it.', 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.',
     ]);
   });
 

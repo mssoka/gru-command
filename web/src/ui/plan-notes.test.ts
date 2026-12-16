@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PlanNote } from '../../../src/plans/notes.js';
 import { renderMarkdown } from '../lib/markdown.js';
-import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NoteActions, type NoteTarget } from './plan-notes.js';
+import { markNoteWords, NoteForm, NotesTray, SelectionBar, type ClosedBy, type NoteActions, type NoteTarget } from './plan-notes.js';
 
 /**
  * The owner's notes drawn (#693 phase 4): the blue words, the form a note
@@ -19,6 +19,12 @@ const note = (id: string, more: Partial<PlanNote> = {}): PlanNote => ({
   id, from: 'owner', finding: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   on: { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 }, ...more,
 });
+
+/** A tray whose notes no card, assumption or idea closed. */
+const NO_CLOSED_BY: ClosedBy = {
+  cardQuestion: () => { throw new Error('no note here was closed with a card'); },
+  show: () => { throw new Error('no note here was closed with a card, an assumption or an idea'); },
+};
 
 function actions(): NoteActions & { readonly calls: string[] } {
   const calls: string[] = [];
@@ -159,7 +165,9 @@ describe('plan notes: the form', () => {
     ]);
     button(form.root, 'Add to your notes').click();
     await settle();
-    expect([added, form.root.querySelector('[role="alert"]')?.textContent, input.value.length]).toEqual([[], 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.', 1116]);
+    // Said once, under the words, and read with them as the focus goes back.
+    const said = [...form.root.querySelectorAll<HTMLElement>('p')].filter((line) => !line.hidden && line.textContent === over.textContent);
+    expect([added, said, document.activeElement, input.getAttribute('aria-describedby'), input.value.length]).toEqual([[], [over], input, over.id, 1116]);
     input.value = 'x'.repeat(1000);
     input.dispatchEvent(new Event('input'));
     button(form.root, 'Add to your notes').click();
@@ -188,7 +196,7 @@ describe('plan notes: the form', () => {
 describe('plan notes: the tray', () => {
   it('shows each note\'s state and Margo\'s closing, a reply as Replied, with Change and Take back in the tray, Reopen once closed, and one Send', async () => {
     const a = actions();
-    const tray = new NotesTray(a, () => true, () => undefined);
+    const tray = new NotesTray(a, () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([
       note('N1'),
@@ -233,7 +241,7 @@ describe('plan notes: the tray', () => {
       withdraw: (id) => write(`withdraw ${id}`, () => shown.filter((one) => one.id !== id)),
       send: () => write('send', () => shown.map((one) => (one.status === 'draft' ? { ...one, status: 'sent' } : one))),
       reopen: (id) => write(`reopen ${id}`, () => shown.map((one) => (one.id === id ? { ...one, status: 'draft', closing: null } : one))),
-    }, () => true, () => undefined);
+    }, () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update(shown, true);
     const pressed = (label: string, id: string): HTMLButtonElement => [...tray.root.querySelectorAll<HTMLButtonElement>(`[data-note="${id}"] button`)].find((one) => one.textContent === label)!;
@@ -283,7 +291,7 @@ describe('plan notes: the tray', () => {
   });
 
   it('says the words that are true: one note is "it", an archived plan\'s unsent note is Not sent, and notes it cannot read are counted', () => {
-    const tray = new NotesTray(actions(), () => true, () => undefined);
+    const tray = new NotesTray(actions(), () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([note('N1'), note('N2')], true, 1);
     expect([tray.root.querySelector('.plan-notes__status')?.textContent, tray.root.querySelector('.plan-notes__unreadable')?.textContent]).toEqual([
@@ -302,7 +310,7 @@ describe('plan notes: the tray', () => {
   it('changes a note in place, keeping what the owner typed through a new read, and says why a write was refused', async () => {
     const a = actions();
     const failing: NoteActions = { ...a, change: async () => { throw new Error('Margo has it already: add a new note instead.'); } };
-    const tray = new NotesTray(failing, () => true, () => undefined);
+    const tray = new NotesTray(failing, () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     button(tray.root, 'Change').click();
@@ -318,7 +326,7 @@ describe('plan notes: the tray', () => {
   });
 
   it('on an archived plan keeps the notes to read, with no way to write', () => {
-    const tray = new NotesTray(actions(), () => true, () => undefined);
+    const tray = new NotesTray(actions(), () => true, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([note('N1'), note('N2', { status: 'replied', closing: { how: 'reply', key: null, revision: 1, reply: 'No.', at: 't' } })], false);
     expect([texts(tray.root, 'button.plan-note__btn'), (tray.root.querySelector('.plan-notes__send') as HTMLElement).hidden]).toEqual([[], true]);
@@ -329,7 +337,7 @@ describe('plan notes: the tray', () => {
   it('shows a note\'s words in the Blueprint from the tray, and says so when the latest version no longer has them', () => {
     const shown: string[] = [];
     let there = true;
-    const tray = new NotesTray(actions(), (id) => { shown.push(id); return there; }, () => undefined);
+    const tray = new NotesTray(actions(), (id) => { shown.push(id); return there; }, () => undefined, NO_CLOSED_BY);
     document.body.append(tray.root);
     tray.update([note('N1')], true);
     (tray.root.querySelector('.plan-note__words') as HTMLButtonElement).click();
@@ -340,7 +348,7 @@ describe('plan notes: the tray', () => {
     expect(tray.root.querySelector('[data-note="N1"] [role="alert"]')?.textContent).toBe('These words are not in the latest version any more.');
   });
   it('names the assumption or idea a note is on by its words in the latest version, or says it is gone', () => {
-    const tray = new NotesTray(actions(), () => true, (part, key) => (part === 'idea' && key === 'recipes' ? 'Suggest a recipe.' : undefined));
+    const tray = new NotesTray(actions(), () => true, (part, key) => (part === 'idea' && key === 'recipes' ? 'Suggest a recipe.' : undefined), NO_CLOSED_BY);
     document.body.append(tray.root);
     const whole = { quote: null, occurrence: null, revision: 1 };
     tray.update([
@@ -350,6 +358,40 @@ describe('plan notes: the tray', () => {
     expect([...tray.root.querySelectorAll('.plan-note__head')].map((head) => [...head.children].slice(1).map((child) => `${child.tagName}:${child.textContent}`))).toEqual([
       ['SPAN:Ideas for later', 'Q:Suggest a recipe.'],
       ['SPAN:What Margo assumed', 'SPAN:no longer in the latest version'],
+    ]);
+  });
+  it('names what Margo closed a note with, a card by its question and an assumption or an idea by its words, and leads to it; says when it is gone; no card link on an archived plan', () => {
+    const shown: string[] = [];
+    const closedBy: ClosedBy = {
+      cardQuestion: (key) => (key === 'kids' ? 'Do the kids add things?' : undefined),
+      show: (how, key) => { shown.push(`${how} ${key}`); },
+    };
+    const tray = new NotesTray(actions(), () => true, (part, key) => ({ 'assumption two-stores': 'Now and then a second store.', 'idea recipes': 'Recipes, once the list works.' } as Record<string, string>)[`${part} ${key}`], closedBy);
+    document.body.append(tray.root);
+    const closed = (id: string, how: 'version' | 'card' | 'assumption' | 'idea' | 'reply', key: string | null): PlanNote =>
+      note(id, { status: how === 'reply' ? 'replied' : 'done', closing: { how, key, revision: 2, reply: 'Seen to.', at: 't' } });
+    const notes = [
+      closed('N1', 'card', 'kids'), closed('N2', 'assumption', 'two-stores'), closed('N3', 'idea', 'recipes'),
+      closed('N4', 'card', 'gone'), closed('N5', 'assumption', 'old'), closed('N6', 'idea', 'old'), closed('N7', 'version', null), closed('N8', 'reply', null),
+    ];
+    tray.update(notes, true);
+    const lines = () => [...tray.root.querySelectorAll('.plan-note')].map((item) => item.querySelector('.plan-note__by')?.textContent ?? null);
+    expect(lines()).toEqual([
+      'The card: Do the kids add things?', 'The assumption: Now and then a second store.', 'The idea: Recipes, once the list works.',
+      'The card was taken back.', 'The assumption is no longer in the latest version.', 'The idea is no longer in the latest version.', null, null,
+    ]);
+    const links = [...tray.root.querySelectorAll<HTMLButtonElement>('.plan-note__by-link')];
+    expect(links.map((link) => [link.type, link.getAttribute('aria-label')])).toEqual([
+      ['button', 'Open the card “Do the kids add things?”'],
+      ['button', 'Show the assumption “Now and then a second store.” in the Blueprint'],
+      ['button', 'Show the idea “Recipes, once the list works.” in the Blueprint'],
+    ]);
+    for (const link of links) link.click();
+    expect(shown).toEqual(['card kids', 'assumption two-stores', 'idea recipes']);
+    // Archived, the deck does not open: the card's question is only named.
+    tray.update(notes, false);
+    expect([lines()[0], [...tray.root.querySelectorAll('.plan-note__by-link')].map((link) => link.textContent)]).toEqual([
+      'The card: Do the kids add things?', ['Now and then a second store.', 'Recipes, once the list works.'],
     ]);
   });
 });
@@ -427,7 +469,7 @@ describe('plan notes: the bar for selected words', () => {
     bar.dispose();
   });
 
-  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it', () => {
+  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it, and not at all when they fill the screen', () => {
     const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
     document.body.append(part);
     const bar = new SelectionBar(() => ({ root: part, part: 'section', key: 'what' }), () => {}, () => true, () => null);
@@ -447,6 +489,14 @@ describe('plan notes: the bar for selected words', () => {
     words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 800, width: 100, height: 20 }));
     bar.read();
     expect([bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([true, '8px']);
+    // Words that fill the screen: no bar at all, never one over them.
+    words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 0, width: 100, height: 844 }));
+    bar.read();
+    expect(bar.root.hidden).toBe(true);
+    // Room again: it shows.
+    words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 300, width: 100, height: 20 }));
+    bar.read();
+    expect([bar.root.hidden, bar.root.classList.contains('plan-note-bar--top')]).toEqual([false, false]);
     touch.mockRestore();
     bar.dispose();
     vi.restoreAllMocks();

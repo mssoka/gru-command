@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 
 /**
@@ -232,6 +233,7 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   const form = sections.locator('[data-block="who"] .plan-note-form');
+  await expect(form.locator('[role="status"]')).toBeVisible();
   await expect(form.locator('[role="status"]')).toHaveText('Margo wrote version 2 while you were writing. Your note now goes on that version.');
   await expect(form.locator('textarea')).toHaveValue('Our lodger too.');
   await form.scrollIntoViewIfNeeded();
@@ -379,5 +381,59 @@ test.describe('on a touch phone', () => {
     await select('.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'typed letters', 'end');
     await expect.poll(() => touchBarPlace(page)).toEqual({ edge: true, top: true, overWords: false, covers: [] });
     await shot(page, testInfo, 'touch-bar-at-the-top');
+  });
+
+  test('the bar never covers the selected words, on a phone, with the keyboard open or on a small phone, on the first, middle or last line: with no room it does not show', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await planWithBlueprint(page);
+    const parts = [
+      ['R3', '.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'one scan'],
+      ['who', '[data-block="who"] .plan-bp__md p', 'kitchen'],
+      ['what', '[data-block="what"] .plan-bp__md p:last-child', 'double'],
+    ] as const;
+    const seen: string[] = [];
+    // 390x450 is the phone with its keyboard open, as a browser that resizes shows it.
+    for (const [width, height] of [[390, 844], [390, 450], [320, 568]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const [name, selector, words] of parts) {
+        for (const line of ['first', 'middle', 'last'] as const) {
+          await page.evaluate(() => document.getSelection()!.removeAllRanges());
+          await page.locator('#plan-sections').locator(selector).first().evaluate((element, [wanted, where]) => {
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            let node = walker.nextNode() as Text | null;
+            while (node !== null && !node.data.includes(wanted!)) node = walker.nextNode() as Text | null;
+            const at = node!.data.indexOf(wanted!);
+            const range = document.createRange();
+            range.setStart(node!, at);
+            range.setEnd(node!, at + wanted!.length);
+            let scroller = element.parentElement;
+            while (scroller !== null && !(scroller.scrollHeight > scroller.clientHeight && /(auto|scroll)/u.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+            const header = document.querySelector('#command-bar')!.getBoundingClientRect().bottom;
+            const box = range.getBoundingClientRect();
+            const goal = where === 'first' ? header + 4 : where === 'middle' ? (innerHeight - box.height) / 2 : innerHeight - box.height - 4;
+            (scroller ?? document.scrollingElement!).scrollBy(0, box.top - goal);
+            document.getSelection()!.addRange(range);
+          }, [words, line]);
+          // Two frames for the bar to read the selection, then its move in.
+          await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+          const place = await page.evaluate(async () => {
+            const bar = document.querySelector<HTMLElement>('.plan-note-bar');
+            if (bar === null || bar.hidden) return { shown: false, overWords: false, onScreen: true };
+            await Promise.all(bar.getAnimations().map((animation) => animation.finished));
+            const own = bar.getBoundingClientRect();
+            const words = document.getSelection()!.getRangeAt(0).getBoundingClientRect();
+            return {
+              shown: true,
+              overWords: own.top < words.bottom && own.bottom > words.top,
+              onScreen: own.top >= 0 && own.bottom <= innerHeight,
+            };
+          });
+          seen.push(`${width}x${height} ${name} ${line}: ${place.shown ? 'bar' : 'no bar'}`);
+          expect([`${width}x${height} ${name} ${line}`, place.overWords, place.onScreen]).toEqual([`${width}x${height} ${name} ${line}`, false, true]);
+          if (line === 'last') await shot(page, testInfo, `touch-${width}x${height}-${name}-last`);
+        }
+      }
+    }
+    writeFileSync(testInfo.outputPath('notes-captures', 'where-the-bar-was.txt'), `${seen.join('\n')}\n`);
   });
 });

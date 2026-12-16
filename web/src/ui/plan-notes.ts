@@ -17,6 +17,7 @@ import { readerName } from '../lib/plan-challenge.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
   barSpot,
+  closedByWords,
   closingWords,
   noteChip,
   notePlace,
@@ -42,6 +43,15 @@ export interface NoteTarget {
   /** The selected words, or null for the part as a whole. */
   readonly quote: string | null;
   readonly occurrence: number | null;
+}
+
+/** What the tray needs of the page to name and show what closed a note. */
+export interface ClosedBy {
+  /** The card's question; undefined for a card taken back, or none of the plan's. */
+  readonly cardQuestion: (key: string) => string | undefined;
+  /** Bring it up: the deck at the card, or the assumption or the idea in
+   * the latest version, lit for a moment. */
+  readonly show: (how: 'card' | 'assumption' | 'idea', key: string) => void;
 }
 
 /** One of the parts a block's own Add a note can be about. */
@@ -73,7 +83,10 @@ const CHIP_CLASS: Readonly<Record<NoteTone, string>> = {
  * nothing: a paste over the limit is shown as over, never cut. */
 function overLine(input: HTMLTextAreaElement): HTMLElement {
   const line = el('p', 'plan-note-form__over');
+  line.id = `${input.id}-over`;
   line.setAttribute('aria-live', 'polite');
+  // Read with the words when the focus goes back to them.
+  input.setAttribute('aria-describedby', line.id);
   const read = (): void => {
     const over = noteTextOver(input.value);
     line.textContent = over ?? '';
@@ -199,7 +212,7 @@ export class NoteForm {
     cancel.addEventListener('click', () => { this.close('cancelled'); });
     actions.append(this.addButton, cancel);
     this.root.append(this.head, this.moved, label, this.input, overLine(this.input), this.error, actions);
-    this.drawHead();
+    this.drawHead(true);
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.submit();
@@ -225,6 +238,14 @@ export class NoteForm {
     return this.onRevision;
   }
 
+  /** The part the owner chose under Which one?; null before they choose,
+   * or when the note is on selected words or one part. */
+  get chosen(): NoteChoice | null {
+    if ('target' in this.whereNow) return null;
+    const value = this.picker?.value ?? '';
+    return this.whereNow.choices.find((choice) => choiceValue(choice) === value) ?? null;
+  }
+
   /** What the owner has written so far. */
   get text(): string {
     return this.input.value;
@@ -238,11 +259,13 @@ export class NoteForm {
   }
 
   /** Margo wrote `revision`: the note goes on it now, at `where`, and
-   * `notice` says what that changed. The words and the focus stay. */
+   * `notice` says what that changed. The words and the focus stay, and so
+   * does the owner's choice while `where` still offers it; nothing is
+   * chosen for them, not even the only one left. */
   moveTo(revision: number, where: NoteWhere, notice: string): void {
     this.onRevision = revision;
     this.whereNow = where;
-    this.drawHead();
+    this.drawHead(false);
     this.moved.textContent = notice;
     this.moved.hidden = false;
     holdButton(this.addButton, this.busy || this.blocked());
@@ -253,7 +276,9 @@ export class NoteForm {
     return 'choices' in this.whereNow && this.whereNow.choices.length === 0;
   }
 
-  private drawHead(): void {
+  /** `firstDraw`: a block with one part to choose has it chosen when the
+   * form opens, as the owner opened it on that block; never after a move. */
+  private drawHead(firstDraw: boolean): void {
     const keep = this.picker?.value ?? null;
     const hadFocus = this.picker !== null && document.activeElement === this.picker;
     const where = this.whereNow;
@@ -279,7 +304,7 @@ export class NoteForm {
       option.value = choiceValue(choice);
       picker.append(option);
     }
-    const only = where.choices.length === 1 ? choiceValue(where.choices[0]!) : '';
+    const only = firstDraw && where.choices.length === 1 ? choiceValue(where.choices[0]!) : '';
     picker.value = keep !== null && where.choices.some((choice) => choiceValue(choice) === keep) ? keep : only;
     const label = el('label', 'plan-note-form__label', 'Which one?');
     label.htmlFor = picker.id;
@@ -299,9 +324,14 @@ export class NoteForm {
     if (this.busy || this.blocked()) return;
     const text = this.input.value.trim();
     const target = this.target();
-    const problem = text === '' ? 'Write what you want changed or asked first.' : noteTextOver(text);
-    if (problem !== null) {
-      this.show(problem);
+    if (text === '') {
+      this.show('Write what you want changed or asked first.');
+      this.input.focus();
+      return;
+    }
+    // Over the limit, the line under the words says so already: once.
+    if (noteTextOver(text) !== null) {
+      this.show(null);
       this.input.focus();
       return;
     }
@@ -369,11 +399,13 @@ export class NotesTray {
    * false when the latest version no longer has them. `itemWords` gives
    * an assumption's or an idea's words, or a heist's title, in the latest
    * version (undefined once it is gone), so a note on one of them says
-   * which. */
+   * which, and so does a note Margo closed with one. `closedBy` names the
+   * card one was closed with, and leads to what closed it. */
   constructor(
     private readonly actions: NoteActions,
     private readonly showWords: (id: string) => boolean,
     private readonly itemWords: (part: NoteItemPart, key: string) => string | undefined,
+    private readonly closedBy: ClosedBy,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -493,6 +525,8 @@ export class NotesTray {
       line.append(el('b', '', `${words}: `), el('q', '', note.closing.reply));
       item.append(line);
     }
+    const by = this.closedByLine(note);
+    if (by !== null) item.append(by);
     const before = note.earlier.at(-1);
     if (note.status !== 'done' && note.status !== 'replied' && before !== undefined) {
       const line = el('p', 'plan-note__earlier');
@@ -504,6 +538,35 @@ export class NotesTray {
     const error = this.errors.get(note.id);
     if (error !== undefined) item.append(this.errorLine(error));
     return item;
+  }
+
+  /** What Margo closed a note with, when it was a card, an assumption or
+   * an idea: GC cannot tell whether it fits the note, so the owner sees
+   * which, and goes to it. A card opens in the deck (not on an archived
+   * plan); an assumption or an idea shows in the Blueprint. */
+  private closedByLine(note: PlanNoteJson): HTMLElement | null {
+    const closing = note.closing;
+    if (closing === null || closing.key === null || (closing.how !== 'card' && closing.how !== 'assumption' && closing.how !== 'idea')) return null;
+    const { how, key } = { how: closing.how, key: closing.key };
+    const words = how === 'card' ? this.closedBy.cardQuestion(key) : this.itemWords(how, key);
+    const { label, gone } = closedByWords(how);
+    const line = el('p', 'plan-note__by');
+    if (words === undefined) {
+      line.textContent = gone;
+      return line;
+    }
+    line.append(`${label}: `);
+    if (how === 'card' && !this.writable) {
+      line.append(el('q', 'plan-note__by-words', words));
+      return line;
+    }
+    const link = el('button', 'plan-note__by-link', words);
+    link.type = 'button';
+    link.dataset['focus'] = `by:${note.id}`;
+    link.setAttribute('aria-label', how === 'card' ? `Open the card “${words}”` : `Show the ${how} “${words}” in the Blueprint`);
+    link.addEventListener('click', () => this.closedBy.show(how, key));
+    line.append(link);
+    return line;
   }
 
   private acts(note: PlanNoteJson): HTMLElement | null {
@@ -747,8 +810,9 @@ export class SelectionBar {
 
   /** With a mouse, above the words and clear of every control, in the
    * column of the part they are in (`barSpot`); on a touch screen at the
-   * bottom of the screen, or at the top of the part's column when the words
-   * or a control are under it (`touchBarSpot`). */
+   * bottom of the screen, or placed from the top of the part's column when
+   * the words or a control are under it, and not at all when no spot is
+   * clear of the words (`touchBarSpot`). */
   private place(range: Range, part: HTMLElement): void {
     const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
     if (rect === null) return;
@@ -759,6 +823,11 @@ export class SelectionBar {
     const column = part.getBoundingClientRect();
     if (window.matchMedia?.('(pointer: coarse)').matches === true) {
       const spot = touchBarSpot(rect, this.root.offsetHeight, window.innerHeight, column, controls);
+      // Never over the words: with no room, the block's own Add a note does it.
+      if (spot.edge === 'none') {
+        this.root.hidden = true;
+        return;
+      }
       this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
       if (spot.edge === 'top') {
         this.root.style.setProperty('--bar-top', `${spot.top}px`);

@@ -1472,6 +1472,17 @@ describe('the Blueprint page: notes', () => {
     expect([r.$$('mark[data-note]'), r.$$('.plan-notes')]).toEqual([[], []]);
   });
 
+  it('makes a note around her yellow words one control, named for all its words: her yellow keeps its own button, and no button is named for one piece', () => {
+    const r = rig();
+    r.part.update(r.view({ notes: [note('N1', { on: { part: 'section', key: 'who', quote: 'The two people who', occurrence: 1, revision: 2 } })] }));
+    const pieces = r.$$('mark[data-note="N1"]');
+    expect(pieces.map((piece) => [piece.textContent, piece.getAttribute('role'), piece.getAttribute('aria-label')])).toEqual([
+      ['The ', 'button', 'The two people who'], ['two people', null, null], [' who', null, null],
+    ]);
+    const yellow = r.$('[data-block="who"] mark[data-assume]');
+    expect([yellow.getAttribute('role'), yellow.getAttribute('aria-label'), yellow.textContent]).toEqual(['button', null, 'two people']);
+  });
+
   it('brings the first note to send into view with the focus for Waiting on you, at the latest version, from an earlier one or What changed?; none to send, nothing', async () => {
     const r = rig({ 1: revision(1) });
     const notes = [note('N1', { status: 'sent' }), note('N2'), note('N3')];
@@ -1491,6 +1502,28 @@ describe('the Blueprint page: notes', () => {
     const away = document.body.appendChild(document.createElement('button'));
     away.focus();
     expect([r.part.showNotes!(), document.activeElement]).toEqual([false, away]);
+  });
+
+  it('leads from what Margo closed a note with to it: the deck at the card, the assumption or the idea in the latest version, focused and lit; a card taken back is only named as gone', () => {
+    const r = rig();
+    const assumption = pantry.assumptions[0]!;
+    const idea = pantry.ideas[0]!;
+    const done = (id: string, how: 'card' | 'assumption' | 'idea', key: string): PlanNoteJson =>
+      note(id, { status: 'done', sent: { at: 't', messageId: 1, revision: 2 }, closing: { how, key, revision: 2, reply: 'Seen to.', at: 't' } });
+    const withdrawn: PlanViewQuestionJson = { ...answered, key: 'gone', status: 'withdrawn' };
+    r.part.update(r.view({ questions: [answered, withdrawn], notes: [done('N1', 'card', answered.key), done('N2', 'assumption', assumption.key), done('N3', 'idea', idea.key), done('N4', 'card', 'gone')] }));
+    const by = (id: string): HTMLElement => r.$(`.plan-notes [data-note="${id}"] .plan-note__by`);
+    expect(['N1', 'N2', 'N3', 'N4'].map((id) => by(id).textContent)).toEqual([
+      'The card: Where does the list live?', `The assumption: ${assumption.says}`, `The idea: ${idea.text}`, 'The card was taken back.',
+    ]);
+    by('N1').querySelector('button')!.click();
+    expect(r.actions.openDeckAt.mock.calls).toEqual([[answered.key]]);
+    by('N2').querySelector('button')!.click();
+    const row = r.$(`.plan-bp__abtn[data-key="${assumption.key}"]`);
+    expect([document.activeElement, row.classList.contains('plan-note__lit')]).toEqual([row, true]);
+    by('N3').querySelector('button')!.click();
+    const chip = r.$(`.plan-bp__idea[data-key="${idea.key}"]`);
+    expect([document.activeElement, chip.classList.contains('plan-note__lit')]).toEqual([chip, true]);
   });
 
   it('offers Add a note for words selected in a section or a requirement, adds it on them at the time they show, and a click that ends a selection opens nothing', async () => {
@@ -1616,7 +1649,8 @@ describe('the Blueprint page: notes', () => {
   it('moves a note being written to Margo\'s new version: as it was, on the whole part once its words are gone, or to another part once its part is gone; pressing again adds it', async () => {
     const r = rig();
     r.part.update(r.view());
-    const moved = (): string | null | undefined => r.$('.plan-note-form [role="status"]').textContent;
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
     // A whole section: still there.
     r.$<HTMLButtonElement>('[data-block="what"] .plan-note-add').click();
     const input = r.$<HTMLTextAreaElement>('.plan-note-form textarea');
@@ -1662,6 +1696,34 @@ describe('the Blueprint page: notes', () => {
     submit(r.$('.plan-note-form'));
     await settle();
     expect(r.$('.plan-note-form [role="alert"]').textContent).toBe('Choose which one your note is on first.');
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('never chooses for the owner after a new version: the idea they chose, taken out, leaves nothing chosen even with one left, and the form names it', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
+    const pick = (): HTMLSelectElement => r.$<HTMLSelectElement>('[data-block="parked"] .plan-note-form select');
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Not yet.';
+    // Nothing chosen: one left is still not chosen for them.
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value]).toEqual(['Margo wrote version 3 while you were writing. Your note now goes on that version.', '']);
+    // Chosen and kept: it stays chosen.
+    r.part.update(r.view({ blueprint: revision(4) }));
+    pick().value = `idea:${second.key}`;
+    r.part.update(r.view({ blueprint: revision(5, { ...pantry, ideas: [{ ...second, text: `${second.text} Or two.` }, first] }) }));
+    expect(pick().value).toBe(`idea:${second.key}`);
+    // Chosen and taken out, one left: nothing chosen, and the form names it.
+    r.part.update(r.view({ blueprint: revision(6, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value, r.$<HTMLTextAreaElement>('.plan-note-form textarea').value]).toEqual([
+      `Margo wrote version 6 while you were writing. It no longer has “${second.text} Or two.”. Your note can go on another one: choose which.`, '', 'Not yet.',
+    ]);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect([r.actions.addNote.mock.calls, r.$('.plan-note-form [role="alert"]').textContent]).toEqual([[], 'Choose which one your note is on first.']);
     r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
   });
 

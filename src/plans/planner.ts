@@ -264,10 +264,19 @@ export function changedSinceRead(view: PlanView, dealt: PlannerRead | null): { r
 }
 
 /** Who said it, and about what, for an owner message sent from a step or an
- * assumption of the Blueprint. */
-function aboutLine(about: PlanMessageAbout): string {
+ * assumption of the Blueprint, or with notes: only the notes that still
+ * wait for her (`open`) are named, never one the owner took back or she
+ * closed. */
+function aboutLine(about: PlanMessageAbout, open: ReadonlySet<string>): string {
   if (about.kind === 'notes') {
-    const which = about.notes.length === 1 ? `the note ${about.notes[0]}` : `the notes ${about.notes.join(', ')}`;
+    const waiting = about.notes.filter((note) => open.has(note));
+    if (waiting.length === 0) {
+      const [sent, gone, them] = about.notes.length === 1
+        ? ['a note', 'it no longer waits for you (the owner took it back, or you closed it already)', 'it']
+        : [`${about.notes.length} notes`, 'none of them waits for you now (the owner took them back, or you closed them already)', 'them'];
+      return `The owner sent you ${sent} on version ${about.revision} of the Blueprint; ${gone}, so there is nothing to close. With ${them} the owner said:`;
+    }
+    const which = waiting.length === 1 ? `the note ${waiting[0]}` : `the notes ${waiting.join(', ')}`;
     return `The owner sent you ${which} on version ${about.revision} of the Blueprint (the notes you have not closed are listed above), and says:`;
   }
   const what = about.kind === 'step' ? `the step "${about.key}"` : `your assumption "${about.key}"`;
@@ -345,13 +354,14 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     for (const note of notes) lines.push(...noteLines(note, plan.blueprintRevision));
     lines.push(`Close each note once you have dealt with it: POST ${url}/notes/<note>/resolve, as roles/margo.md says under "Notes from the owner". What you write in "reply" is what the owner reads on the note.`);
   }
+  const open = new Set(notes.map(({ note }) => note.id));
   const shown = input.owed.slice(-OWED_MESSAGES);
   if (shown.length < input.owed.length) {
     lines.push('', `The owner has said ${input.owed.length} things since your last reply; these are the newest ${shown.length}.`);
   }
   for (const message of shown) {
     const card = message.questionKey === null ? undefined : input.questions.find((question) => question.key === message.questionKey);
-    const who = message.about !== null ? aboutLine(message.about) : card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`;
+    const who = message.about !== null ? aboutLine(message.about, open) : card === undefined ? 'The owner says:' : `The owner says, about the card "${card.key}":`;
     lines.push('', who, quoted(clipped(message.body, OWED_MESSAGE_CHARS)));
   }
   return lines.join('\n');
