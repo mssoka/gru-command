@@ -128,6 +128,22 @@ describe('branch state-change mapping', () => {
     expect(diffBranchState(CTX, dirty, dirty)).toEqual([]);
   });
 
+  it('#704: a finished CI state whose run links changed is recorded (a re-run that ended the same way) and signals nothing new', () => {
+    const run = (url: string, conclusion: string | null = 'failure', status = 'completed') => ({ name: 'test', status, conclusion, url });
+    const failed = (url: string) => state({ ci: summarizeCheckRuns('sha-1', [run(url)]) });
+    expect(sameBranchState(failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/2'))).toBe(false);
+    expect(diffBranchState(CTX, failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/2'))).toEqual([]);
+    expect(sameBranchState(failed('https://ci.example.invalid/run/1'), failed('https://ci.example.invalid/run/1'))).toBe(true);
+    // A run in progress whose finished checks grow is one pending state.
+    const pending = (urls: readonly string[]) => state({
+      ci: summarizeCheckRuns('sha-1', [...urls.map((url, i) => ({ name: `lint-${String(i)}`, status: 'completed', conclusion: 'success', url })), run('', null, 'in_progress')]),
+    });
+    expect(sameBranchState(pending(['https://ci.example.invalid/a']), pending(['https://ci.example.invalid/a', 'https://ci.example.invalid/b']))).toBe(true);
+    // A record written before links were kept reads as unchanged.
+    const legacy = state({ ci: { sha: 'sha-1', status: 'failed', signature: 'test', failures: [{ name: 'test', conclusion: 'failure', url: null }], checks: ['test'] } });
+    expect(sameBranchState(legacy, failed('https://ci.example.invalid/run/2'))).toBe(true);
+  });
+
   it('an unknown mergeable_state never counts as a change (GitHub computes it asynchronously)', () => {
     const prev = state({ mergeableState: 'dirty' });
     const next = nextBranchState(prev, { pull: pull({ mergeableState: 'unknown' }), ci: null });

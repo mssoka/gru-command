@@ -71,7 +71,9 @@ its report. Then act on the answer's `outcome`:
 - `review_stopped`: a review stopped and GC does not resume it by itself, so its
   part is not covered and you may not replace it. Report it, naming its request id
   and state, and end your turn: operations resumes or bins it. Never name it in
-  another wait: that wait answers at once.
+  another wait: that wait answers at once. A stop GC was to resume but has not
+  resumed 30 minutes after it was due answers the same way, its row's
+  `resume.overdue` true: treat it as stopped.
 - `service_stopping`: GC is restarting, and your turn resumes after it: then call
   it again with the same body.
 

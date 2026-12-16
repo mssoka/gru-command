@@ -11,7 +11,7 @@ import {
 } from '../review-inputs/ci-evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
 import { originMismatch } from './perkins-review/gitlab-mr-read.js';
-import { isGitHubRemote, parseGitLabMrLink, type RepoRemote } from './review-path.js';
+import { isGitHubRemote, parseGitLabMrLink, repoRemote, type RepoRemote } from './review-path.js';
 import type { ReviewRequestReadback, ReviewRequestState } from './review-request.js';
 
 /**
@@ -215,11 +215,47 @@ export function ciObservationOf(event: { readonly kind: string; readonly payload
   return null;
 }
 
+/** What the watch recorded since the event a lane named in `ci_after_seq`:
+ * the result at that event, and every head it saw a run going on after it. */
+export interface CiProgress {
+  readonly baseline: CiObservation;
+  readonly pendingShas: ReadonlySet<string>;
+}
+
+const CI_EVENT_KINDS = [CI_BRANCH_STATE_EVENT, GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT] as const;
+
+/** The CI the watch recorded for a lane since event `afterSeq`, or null when
+ * that event is not one of the lane's CI observations. Bounded to the
+ * lane's newest 200 CI events. */
+export function ciProgressSince(ledger: Pick<LedgerApi, 'getEvent' | 'listJobEventsByKinds'>, jobId: string, afterSeq: number): CiProgress | null {
+  const event = ledger.getEvent(afterSeq);
+  const baseline = event === null || event.jobId !== jobId ? null : ciObservationOf(event);
+  if (baseline === null) return null;
+  const pendingShas = new Set<string>();
+  for (const later of ledger.listJobEventsByKinds(jobId, CI_EVENT_KINDS, { limit: 200 })) {
+    if (later.seq <= afterSeq) break;
+    const observed = ciObservationOf(later);
+    if (observed?.state === 'pending' && observed.sha !== null) pendingShas.add(observed.sha);
+  }
+  return { baseline, pendingShas };
+}
+
+const linkKey = (entries: readonly { readonly name: string; readonly url: string | null; readonly conclusion?: string }[]): string =>
+  entries.map((entry) => `${entry.name}\u0000${entry.conclusion ?? ''}\u0000${entry.url ?? ''}`).sort().join('\n');
+
+/** Whether an observation is another result than the one a lane already
+ * has: another head or state, another failing set, or other run links (a
+ * re-run gets new ones). */
+function differsFrom(baseline: CiObservation, observation: CiObservation): boolean {
+  return baseline.sha !== observation.sha || baseline.state !== observation.state
+    || linkKey(baseline.failures) !== linkKey(observation.failures) || linkKey(baseline.checks) !== linkKey(observation.checks);
+}
+
 /** The newest CI observation the watch recorded for a lane, of either host:
  * the newest event decides, so a newer failed GitLab read withholds an older
  * success rather than falling back to it (as owner readiness does). */
 export function latestCiObservation(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string): CiObservation | null {
-  const newest = [CI_BRANCH_STATE_EVENT, GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT]
+  const newest = CI_EVENT_KINDS
     .map((kind) => ledger.latestJobEvent(jobId, kind))
     .reduce<ReturnType<typeof ledger.latestJobEvent>>((best, event) => event !== null && (best === null || event.seq > best.seq) ? event : best, null);
   return newest === null ? null : ciObservationOf(newest);
@@ -289,6 +325,11 @@ export function reviewReportLocation(ledger: Pick<LedgerApi, 'latestJobEvent' | 
  * written (the settle races it), and the sensor decides within moments. */
 export const PROVIDER_DECIDE_GRACE_MS = 60_000;
 
+/** How long past its due time a provider-limit stop may stay unresumed
+ * before the wait treats it as stopped: GC was due to check the limit again
+ * (or began resuming it) and has not resumed it since. */
+export const PROVIDER_OVERDUE_MS = 30 * 60_000;
+
 /** A stopped review that GC resumes by itself: its reviewer was stopped by
  * its provider's usage limit, and the provider-recovery sensor holds a wait
  * for it (`waiting`, or `resuming` once the limit lifted), or is still
@@ -301,6 +342,10 @@ export interface ReviewResume {
   /** `deciding` only: if no provider wait is recorded by then, the stop is
    * final for the wait. */
   readonly decide_by: string | null;
+  /** GC has not resumed it more than 30 minutes after it was due to check
+   * the limit again (or after the limit lifted): the wait treats it as
+   * stopped. */
+  readonly overdue: boolean;
 }
 
 /** Whether GC resumes a stopped review by itself, by the rules provider
@@ -320,11 +365,14 @@ export function providerResumeOf(
   const wait = ledger.openProviderWaitForJob(jobId);
   if (wait !== null) {
     if (wait.waiterKind !== 'job-minion' || !blockedByOwnWallSettle(ledger, { jobId, agentId: wait.agentId })) return null;
-    if (wait.status === 'recovered-pending') return { by: 'provider-limit', state: 'resuming', retry_at: null, decide_by: null };
+    const overdueSince = (at: string): boolean => opts.now - Date.parse(at) > PROVIDER_OVERDUE_MS;
+    if (wait.status === 'recovered-pending') {
+      return { by: 'provider-limit', state: 'resuming', retry_at: null, decide_by: null, overdue: overdueSince(wait.updatedAt) };
+    }
     const route = ledger.getProviderRoute(wait.routeKey);
     const times = [route?.nextCheckAt ?? null, route?.suspendedUntil ?? null].filter((at): at is string => at !== null && Number.isFinite(Date.parse(at)));
     const retryAt = times.length === 0 ? null : times.reduce((a, b) => Date.parse(a) >= Date.parse(b) ? a : b);
-    return { by: 'provider-limit', state: 'waiting', retry_at: retryAt, decide_by: null };
+    return { by: 'provider-limit', state: 'waiting', retry_at: retryAt, decide_by: null, overdue: overdueSince(retryAt ?? wait.updatedAt) };
   }
   if (!opts.recoveryOn) return null;
   const error = ledger.latestJobEvent(jobId, 'job.minion-error');
@@ -336,7 +384,7 @@ export function providerResumeOf(
   if (ledger.listProviderWaits().some((row) => row.jobId === jobId && row.agentId === failing && Date.parse(row.createdAt) >= Date.parse(stop.ts))) return null;
   const decideBy = Date.parse(stop.ts) + PROVIDER_DECIDE_GRACE_MS;
   if (!Number.isFinite(decideBy) || opts.now >= decideBy) return null;
-  return { by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(decideBy).toISOString() };
+  return { by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(decideBy).toISOString(), overdue: false };
 }
 
 export interface ReviewWaitRow {
@@ -367,9 +415,10 @@ export interface ReviewWaitCi {
   readonly observed_seq: number | null;
   readonly observed_at: string | null;
   /** Why the watch has no CI to show, when it knows: it found no pull
-   * request for the lane's branch, or its last read of the merge request
-   * failed. */
-  readonly unseen: 'no-pull-request' | 'read-failed' | null;
+   * request for the lane's branch, its last read of the merge request
+   * failed, or (with `after_seq`) what it has on the head is the same
+   * result as at that event, with no run seen going since. */
+  readonly unseen: 'no-pull-request' | 'read-failed' | 'no-newer-result' | null;
   /** The `ci_after_seq` the lane named: an observation at or before it does
    * not count. */
   readonly after_seq: number | null;
@@ -386,21 +435,35 @@ export interface ReviewWaitAnswer {
   readonly ci: ReviewWaitCi | null;
 }
 
+/** A stopped row the wait treats as stopped for good: GC does not resume it
+ * by itself, or it is overdue. */
+const isFinalStop = (row: ReviewWaitRow): boolean => row.state === 'stopped' && (row.resume === null || row.resume.overdue);
+
 /** A row the wait no longer waits for: delivered, failed, or stopped for
  * good. A stop GC resumes by itself is still moving. */
-const isSettledRow = (row: ReviewWaitRow): boolean =>
-  row.state === 'delivered' || row.state === 'failed' || (row.state === 'stopped' && row.resume === null);
+const isSettledRow = (row: ReviewWaitRow): boolean => row.state === 'delivered' || row.state === 'failed' || isFinalStop(row);
 
-function ciRow(sha: string, afterSeq: number | null, observation: CiObservation | null): ReviewWaitCi {
-  const fresh = observation !== null && (afterSeq === null || observation.seq > afterSeq);
+/** The lane's CI row. With `after_seq`, an observation counts only when it
+ * is newer than that event and either another result than the one recorded
+ * there or one after a run was seen going on the head: a newer event that
+ * carries the old result (the watch records other changes too) is not the
+ * re-run's. */
+function ciRow(sha: string, afterSeq: number | null, progress: CiProgress | null, observation: CiObservation | null): ReviewWaitCi {
+  const later = observation !== null && (afterSeq === null || observation.seq > afterSeq);
+  const rerun = afterSeq === null || progress === null || observation === null
+    || progress.pendingShas.has(sha) || differsFrom(progress.baseline, observation);
+  const fresh = later && rerun;
   const onHead = fresh && observation.sha === sha && observation.state !== null;
+  const sameAsBefore = afterSeq !== null && !fresh && observation !== null && observation.sha === sha && observation.state !== null;
   return {
     sha,
     state: onHead ? observation.state! : 'not-observed',
     observed_sha: observation?.sha ?? null,
     observed_seq: observation?.seq ?? null,
     observed_at: observation?.at ?? null,
-    unseen: observation?.noPullRequest === true ? 'no-pull-request' : observation?.readFailed === true ? 'read-failed' : null,
+    unseen: observation?.noPullRequest === true ? 'no-pull-request'
+      : observation?.readFailed === true ? 'read-failed'
+        : sameAsBefore ? 'no-newer-result' : null,
     after_seq: afterSeq,
     checks: onHead ? observation.checks : [],
     failures: onHead ? observation.failures : [],
@@ -424,13 +487,19 @@ export function reviewWaitOutcome(rows: readonly ReviewWaitRow[], ci: ReviewWait
         'and every other review that has not delivered.',
     };
   }
-  const stopped = rows.filter((row) => row.state === 'stopped' && row.resume === null);
+  const stopped = rows.filter(isFinalStop);
   if (stopped.length > 0) {
+    const plain = stopped.filter((row) => row.resume === null);
+    const overdue = stopped.filter((row) => row.resume !== null);
+    const why = [
+      ...(plain.length > 0 ? [`Review ${names(plain)} stopped and GC does not resume it by itself (a failure, a hold, or a restart before it started)`] : []),
+      ...(overdue.length > 0 ? [`review ${names(overdue)} is stopped by its provider's usage limit and GC has not resumed it more than 30 minutes after it was due to`] : []),
+    ].join('; ');
     return {
       outcome: 'review_stopped',
-      detail: `Review ${names(stopped)} stopped and GC does not resume it by itself (a failure, a hold, or a restart before it started), ` +
-        'so its part is not covered, and you may not replace it. Report it, naming its request id and state, and end your turn: ' +
-        'operations resumes or bins it. Do not name it in another wait: the wait answers at once.',
+      detail: `${why.charAt(0).toUpperCase()}${why.slice(1)}, so its part is not covered, and you may not replace it. ` +
+        'Report it, naming its request id and state, and end your turn: operations resumes or bins it. ' +
+        'Do not name it in another wait: the wait answers at once.',
     };
   }
   if (ci !== null && ci.state === 'failed') {
@@ -465,6 +534,14 @@ function rowProgress(row: ReviewWaitRow): string {
   return `"${row.job_id}" is stopped by its provider's usage limit: ${when}`;
 }
 
+/** What a lane does once a full 540 s wait still shows no CI for a reason
+ * the watch knows: the watch will not see more by itself. */
+const UNSEEN_NEXT: Readonly<Record<NonNullable<ReviewWaitCi['unseen']>, string>> = {
+  'no-pull-request': 'publish the head on its pull request; if it is published, run the full checks yourself and say why in your hand-off',
+  'read-failed': 'run the full checks yourself and say why in your hand-off',
+  'no-newer-result': 'read the run on the host yourself and act on what it says',
+};
+
 function limitDetail(waitS: number, rows: readonly ReviewWaitRow[], ci: ReviewWaitCi | null): string {
   const parts = rows.filter((row) => !isSettledRow(row)).map(rowProgress);
   if (ci !== null && ci.state !== 'green') {
@@ -475,11 +552,15 @@ function limitDetail(waitS: number, rows: readonly ReviewWaitRow[], ci: ReviewWa
         ? 'GC has seen no pull request for this lane\'s branch, and it reads CI only on a pull request'
         : ci.unseen === 'read-failed'
           ? 'GC\'s last read of the merge request failed, so it shows no CI until a read succeeds'
-          : ci.observed_sha !== null && ci.observed_sha !== ci.sha
-        ? `GC has not seen a CI result on ${short(ci.sha)}${newer} yet (the last head it saw is ${short(ci.observed_sha)})`
-        : `GC has not seen a CI result on ${short(ci.sha)}${newer} yet`);
+          : ci.unseen === 'no-newer-result'
+            ? `GC has seen no new CI result on ${short(ci.sha)} since event ${String(ci.after_seq)}: what it has is the same result with the same runs, and it has seen no run going since`
+            : ci.observed_sha !== null && ci.observed_sha !== ci.sha
+              ? `GC has not seen a CI result on ${short(ci.sha)}${newer} yet (the last head it saw is ${short(ci.observed_sha)})`
+              : `GC has not seen a CI result on ${short(ci.sha)}${newer} yet`);
   }
-  return `Nothing you named settled within ${String(waitS)} s (${parts.join('; ')}): call the wait again with the same body.`;
+  const unseen = ci !== null && ci.state === 'not-observed' && ci.unseen !== null
+    ? ` If a full ${String(REVIEW_WAIT_MAX_S)} s wait still says so, ${UNSEEN_NEXT[ci.unseen]}.` : '';
+  return `Nothing you named settled within ${String(waitS)} s (${parts.join('; ')}): call the wait again with the same body.${unseen}`;
 }
 
 export const SERVICE_STOPPING_DETAIL =
@@ -498,6 +579,9 @@ export interface ReviewWaitsOptions {
   readonly resumeOf: (jobId: string) => ReviewResume | null;
   /** The newest CI observation recorded for a lane: read once, when a wait starts. */
   readonly latestCi: (jobId: string) => CiObservation | null;
+  /** What the watch recorded for a lane since an event (`ciProgressSince`),
+   * or null when that event is not one of the lane's CI observations. */
+  readonly ciSince: (jobId: string, afterSeq: number) => CiProgress | null;
   /** Whether the pull-request watch sees a lane's CI. */
   readonly ciWatch: (jobId: string) => CiWatch;
   readonly now?: () => number;
@@ -540,6 +624,7 @@ export class ReviewWaits {
     const reviews = new Set(request.reviews);
     const rows = new Map<string, ReviewWaitRow>();
     let observation: CiObservation | null = null;
+    let progress: { baseline: CiObservation; pendingShas: Set<string> } | null = null;
     const dirty = new Set<string>();
     let scheduled: ReturnType<typeof setImmediate> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -572,13 +657,24 @@ export class ReviewWaits {
           resume: readback.state === 'stopped' ? this.opts.resumeOf(id) : null,
         };
       };
+      const ciNow = (): ReviewWaitCi | null => request.ciSha === null ? null : ciRow(request.ciSha, request.ciAfterSeq, progress, observation);
+      // The CI recorded since the event the lane named, read at the start
+      // and at the limit; refused when that event is not the lane's CI.
+      const readProgress = (): void => {
+        if (request.ciAfterSeq === null) return;
+        const since = this.opts.ciSince(jobId, request.ciAfterSeq);
+        if (since === null) {
+          throw new ReviewWaitRequestError(`"ci_after_seq" ${String(request.ciAfterSeq)} is not a CI result GC recorded for this lane: pass the "observed_seq" of an earlier answer`);
+        }
+        progress = { baseline: since.baseline, pendingShas: new Set(since.pendingShas) };
+      };
       const answer = (outcome: ReviewWaitOutcome, detail: string): ReviewWaitAnswer => ({
         outcome,
         detail,
         waited_ms: Math.max(0, this.now() - started),
         wait_s: waitS,
         reviews: request.reviews.map((id) => rows.get(id)!),
-        ci: request.ciSha === null ? null : ciRow(request.ciSha, request.ciAfterSeq, observation),
+        ci: ciNow(),
       });
       const finish = (outcome: ReviewWaitOutcome, detail: string): void => {
         if (done) return;
@@ -592,8 +688,7 @@ export class ReviewWaits {
         rejectWait(error instanceof Error ? error : new Error(String(error)));
       };
       const settle = (): void => {
-        const decided = reviewWaitOutcome(request.reviews.map((id) => rows.get(id)!),
-          request.ciSha === null ? null : ciRow(request.ciSha, request.ciAfterSeq, observation));
+        const decided = reviewWaitOutcome(request.reviews.map((id) => rows.get(id)!), ciNow());
         if (decided !== null) {
           finish(decided.outcome, decided.detail);
           return;
@@ -634,6 +729,7 @@ export class ReviewWaits {
           const next = ciObservationOf(event);
           if (next === null) return;
           observation = next;
+          if (next.state === 'pending' && next.sha !== null) progress?.pendingShas.add(next.sha);
         } else {
           return;
         }
@@ -657,6 +753,7 @@ export class ReviewWaits {
         if (!this.stopped) unsubscribe = this.opts.bus.subscribe(onEvent);
         for (const id of request.reviews) rows.set(id, rowOf(id));
         if (request.ciSha !== null) observation = this.opts.latestCi(jobId);
+        readProgress();
       } catch (error) {
         fail(error);
         return;
@@ -675,13 +772,14 @@ export class ReviewWaits {
         // change wrote no event (a request reaching the worker-slot queue).
         try {
           if (request.ciSha !== null) observation = this.opts.latestCi(jobId);
+          readProgress();
         } catch (error) {
           fail(error);
           return;
         }
         for (const id of request.reviews) dirty.add(id);
         evaluate();
-        if (!done) finish('limit', limitDetail(waitS, request.reviews.map((id) => rows.get(id)!), request.ciSha === null ? null : ciRow(request.ciSha, request.ciAfterSeq, observation)));
+        if (!done) finish('limit', limitDetail(waitS, request.reviews.map((id) => rows.get(id)!), ciNow()));
       }, request.limitMs);
       timer.unref?.();
     });
@@ -693,4 +791,39 @@ export class ReviewWaits {
     this.stopped = true;
     for (const entry of [...this.open]) entry.finish('service_stopping', SERVICE_STOPPING_DETAIL);
   }
+}
+
+/** What the service hands the waits it hosts. */
+export interface HostedReviewWaitsDeps {
+  readonly bus: Pick<EventBus, 'subscribe'>;
+  readonly ledger: LedgerApi;
+  /** One review's readback (the dispatcher's `reviewRequest`). */
+  readonly readReview: (jobId: string) => ReviewRequestReadback | null;
+  /** The provider-recovery sensor: whether it is on is read at every check. */
+  readonly providerRecovery: { readonly enabled: boolean };
+  /** The pull-request watch runs while Silas is on and polls. */
+  readonly silas: { readonly enabled: boolean; readonly pollIntervalMs: number };
+  readonly log?: Log;
+}
+
+/** The waits the service hosts, wired to its ledger: reports, the provider
+ * resume rule on the wall clock, the watch's CI records, and whether the
+ * watch sees a lane (the lane's origin is read when a CI wait starts, as the
+ * GitLab poll reads it on every tick). */
+export function hostReviewWaits(deps: HostedReviewWaitsDeps): ReviewWaits {
+  const { ledger } = deps;
+  return new ReviewWaits({
+    bus: deps.bus,
+    readReview: deps.readReview,
+    reportOf: (jobId) => reviewReportLocation(ledger, jobId),
+    resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: deps.providerRecovery.enabled, now: Date.now() }),
+    latestCi: (jobId) => latestCiObservation(ledger, jobId),
+    ciSince: (jobId, afterSeq) => ciProgressSince(ledger, jobId, afterSeq),
+    ciWatch: (jobId) => laneCiWatch({
+      ledger,
+      pollOn: deps.silas.enabled && deps.silas.pollIntervalMs > 0,
+      originRemote: (repoPath) => repoRemote(repoPath),
+    }, jobId),
+    ...(deps.log === undefined ? {} : { log: deps.log }),
+  });
 }

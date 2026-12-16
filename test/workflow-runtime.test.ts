@@ -198,12 +198,20 @@ describe('GC-owned workflow resources', () => {
     expect(flatReview).toContain('then wait again naming the new job id in its place and every other review that has not delivered.');
     expect(flatReview).toContain('so its part is not covered and you may not replace it. Report it, naming its request id and state, and end your turn');
     expect(flatReview).toContain('Never name it in another wait: that wait answers at once.');
+    expect(flatReview).toContain('A stop GC was to resume but has not resumed 30 minutes after it was due answers the same way, '
+      + 'its row\'s `resume.overdue` true: treat it as stopped.');
     expect(flatReview).not.toMatch(/\bsleep\b(?! and)|\bpoll/u);
     const flatPresent = textAt(invocation.snapshotDir, 'present.md').replace(/\s+/gu, ' ');
     expect(flatPresent).toContain('Wait for it with the wait call');
     expect(flatPresent).toContain('`{ "ci_sha": "<full final head>", "wait_s": 540 }`');
     expect(flatPresent).toContain('a wait refused `409 ci_not_watched`');
     expect(flatPresent).toContain('wait again adding `"ci_after_seq"` set to the answer\'s `ci.observed_seq`, so the old result is not read again.');
+    expect(flatPresent).toContain('If a full 540 s wait with `ci_after_seq` still says `ci.unseen` `no-newer-result`, GC has seen only the old result since: '
+      + 'read the run on the code host yourself and act on what it says.');
+    expect(flatPresent).toContain('A wait that ends at the full 540 s limit with `ci.state` `not-observed`, no `ci.unseen`, and `ci.observed_sha` that head '
+      + 'means the code host reports no CI for it;');
+    expect(flatPresent).toContain('A full 540 s wait whose `ci.unseen` is `read-failed` means GC cannot read the merge request: '
+      + 'run the full checks and say why in the handoff.');
     expect(flatPresent).toContain('A wait whose `ci.unseen` is `no-pull-request` means GC found no pull request for the lane\'s branch, and it reads CI only on one: '
       + 'publish the head on its pull request and call it again; if it is published and a full 540 s wait still says so, run the full checks and say why in the handoff.');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.

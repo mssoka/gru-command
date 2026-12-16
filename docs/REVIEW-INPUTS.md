@@ -1440,8 +1440,8 @@ POST /api/dispatch/jobs/<its job>/wait
 
 At least one of `reviews` (at most 16 review jobs, each one the lane
 commissioned with a `request_id`, §10) and `ci_sha` (a full 40- or
-64-character commit id); `ci_after_seq` (optional, only with `ci_sha`) takes
-only a CI result recorded after that event, for a re-run on the same head;
+64-character commit id); `ci_after_seq` (optional, only with `ci_sha`, the
+`observed_seq` of an earlier answer) waits for a re-run on the same head (below);
 `wait_s` is a whole number of seconds from 1 to 540, default 100. Any other field, or a malformed one, is `400 invalid_request` with
 a correction. The call takes the lane's own job token only (§11): the instance
 token is refused `403 review_wait_job_token_only`, another job's token or a
@@ -1458,7 +1458,7 @@ otherwise as soon as it does:
 | --- | --- | --- |
 | `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules |
 | `review_failed` | a named review is `failed` | its part is uncovered: it replaces it with a new request and a new job id, then waits naming the new id in its place and every other review not yet delivered |
-| `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
+| `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has not resumed it 30 minutes after it was due to (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
 | `ci_failed` | the CI on `ci_sha` failed | it fixes it and waits on the new head, or after a re-run on the same head waits with `ci_after_seq` set to the answer's `ci.observed_seq` |
 | `limit` | `wait_s` seconds passed first | it calls again with the same body |
 | `service_stopping` | the service is stopping (below) | it calls again with the same body once its turn resumes |
@@ -1470,8 +1470,12 @@ and the provider-recovery sensor later resumes the same review job
 resumption uses: the job is blocked by its reviewer's own failing turn, no
 directive recovery hold stands, and an open provider wait names the job. Its
 row then carries `resume`: `{ "by": "provider-limit", "state": "waiting" |
-"resuming", "retry_at" }`, `retry_at` being when GC next checks whether the
-limit lifted, and a `limit` answer says so. The dispatch can record the block a
+"resuming", "retry_at", "overdue" }`, `retry_at` being when GC next checks
+whether the limit lifted (the later of the route's next check and its
+suspension), and a `limit` answer says so. A stop GC has not resumed more than
+30 minutes after `retry_at` (or, once `resuming`, after the limit lifted) is
+`overdue: true` and answers `review_stopped`, so a lane never waits on a
+provider wait the sensor holds without moving it. The dispatch can record the block a
 moment before the sensor records its wait; while the reviewer's last
 supervision stop is a provider usage limit (`quota_wall`) and provider recovery
 is on, the row's `resume` is `"deciding"` for at most 60 s after that stop
@@ -1489,8 +1493,15 @@ watch last recorded (`observed_sha`), the event that recorded it and when
 (`observed_seq`, `observed_at`), the `after_seq` asked for, `unseen` when the
 watch knows why it shows no CI (`no-pull-request`: the GitHub watch found no
 pull request for the lane's branch, and it reads CI only on one;
-`read-failed`: its last read of the merge request failed), and the checks and
-failures it recorded. A `delivered` review whose blind coverage does
+`read-failed`: its last read of the merge request failed; `no-newer-result`:
+with `after_seq`, what it has on the head is the result recorded there), and
+the checks and failures it recorded. A `limit` answer with `unseen` set ends
+its `detail` with what the lane does once a full 540 s wait still says so:
+publish the head on its pull request, or run the full checks itself if it is
+published (`no-pull-request`); run the full checks itself and say why in its
+hand-off (`read-failed`: the watch shows nothing until a read succeeds, which
+an expired token or a deleted merge request never does without a person); read
+the run on the code host itself (`no-newer-result`). A `delivered` review whose blind coverage does
 not qualify is settled with `counts_as_coverage: false`.
 
 **CI comes from the pull-request watch.** The wait reads no code host. It
@@ -1499,20 +1510,33 @@ pull request, and the head pipeline in `gitlab.mr-observed` for a GitLab merge
 request, so it answers within one poll interval (`[silas] poll_interval_ms`,
 default 60 s) of CI finishing. The newest of these events decides: a newer
 `gitlab.mr-read-failed` withholds the result read before it, as owner
-readiness withholds it, until the next successful read. The GitHub watch
-records a branch state only when it changes, so a re-run that ends as the run
-before it may not be seen until its pending state was. A wait for CI is refused
-at once `409 ci_not_watched`, naming why, when the watch does not see the lane:
-Silas is off or its poll interval is 0, or the lane has neither a GitHub pull
-request (its link, or its branch on a GitHub origin) nor a GitLab merge request
-link on the job's record that names the lane's origin remote (the GitLab poll's
-own rule, `originMismatch`). A GitHub lane without a pull request is not
-refused: it is the usual state just after the lane publishes its head and
-before the watch's next tick, and the wait then sees the pull request and its
-CI. If the watch still finds none, the answer says so (`unseen:
-"no-pull-request"`), and the shipped workflow publishes the head and waits
-again, or runs the full checks if it is published. The shipped workflow then runs the repository's full checks
-as for a head without CI.
+readiness withholds it, until the next successful read. A wait for CI is
+refused at once `409 ci_not_watched`, naming why, when the watch does not see
+the lane: Silas is off or its poll interval is 0, or the lane has neither a
+GitHub pull request (its link, or its branch on a GitHub origin) nor a GitLab
+merge request link on the job's record that names the lane's origin remote (the
+GitLab poll's own rule, `originMismatch`). The shipped workflow then runs the
+repository's full checks as for a head without CI. A GitHub lane without a pull
+request is not refused: it is the usual state just after the lane publishes its
+head and before the watch's next tick, and the wait then sees the pull request
+and its CI. If the watch still finds none, the answer says so (`unseen:
+"no-pull-request"`).
+
+**A re-run on the same head.** Both watches record an observation whenever
+anything they track changes, not only CI (a pull request's mergeability, its
+merge commit, which moves with main, a merge request's mergeability), so an
+event newer than `ci_after_seq` can carry the old result. With `ci_after_seq`,
+an observation counts only when it is newer than that event and either another
+result than the one recorded there (another state, failing set, or run links)
+or one after a run was seen pending on the head since. A re-run gets new run
+links, so one that ends the way the run before it did is still another result:
+the GitHub watch records a finished CI state whose run links changed, even
+between two polls, and applies no new signal for it (its failure and green
+signals compare the state and the failing set); on GitLab a new pipeline has
+a new id, and a retried one is seen while it runs unless it ends within one
+poll interval. What the watch could still miss answers `unseen:
+"no-newer-result"`. A `ci_after_seq` that is not one of the lane's own CI
+observations is `400 invalid_request`.
 
 **How it waits.** One read of the record when the call arrives; after that the
 ledger's event bus drives it: a review is read again only when an event names

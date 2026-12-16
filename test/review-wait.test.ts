@@ -15,8 +15,9 @@ import { createDispatchServer } from '../src/dispatch/server.js';
 import { createJobTokenAuthority, jobTokenRoute, type JobTokenAuthority } from '../src/job-token.js';
 import type { ReviewRequestReadback } from '../src/dispatch/review-request.js';
 import {
-  ciObservationOf, laneCiWatch, latestCiObservation, parseReviewWaitRequest, PROVIDER_DECIDE_GRACE_MS, providerResumeOf, ReviewWaits,
-  reviewReportLocation, REVIEW_WAIT_MAX_S, type CiWatch, type ReviewResume, type ReviewWaitAnswer,
+  ciObservationOf, ciProgressSince, hostReviewWaits, laneCiWatch, latestCiObservation, parseReviewWaitRequest, PROVIDER_DECIDE_GRACE_MS,
+  PROVIDER_OVERDUE_MS, providerResumeOf, ReviewWaits, reviewReportLocation, REVIEW_WAIT_MAX_S, type CiWatch, type ReviewResume,
+  type ReviewWaitAnswer,
 } from '../src/dispatch/review-wait.js';
 import { GitHubSignalPoll, type GhApiPort, type GhCheckRun, type GhPull } from '../src/dispatch/github-poll.js';
 import { GitLabSignalPoll } from '../src/dispatch/gitlab-poll.js';
@@ -76,9 +77,14 @@ interface Harness {
   recoveryOn: boolean;
   /** Reviews whose readback fails, as a malformed record does. */
   readonly brokenReads: Set<string>;
+  /** What the dispatch server logged. */
+  readonly logged: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[];
 }
 
-async function boot(opts: { readonly hosted?: boolean } = {}): Promise<Harness> {
+/** `wiring: 'service'` builds the waits exactly as the service does
+ * (`hostReviewWaits`, Silas on): the harness's own seams (the CI-watch
+ * switch, broken reads, the read count) are then not in play. */
+async function boot(opts: { readonly hosted?: boolean; readonly wiring?: 'service' } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-review-wait-'));
   writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${INSTANCE}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
   mkdirSync(join(dir, 'wtroot'));
@@ -128,24 +134,33 @@ async function boot(opts: { readonly hosted?: boolean } = {}): Promise<Harness> 
     reads: () => reads,
     recoveryOn: true,
     brokenReads: new Set<string>(),
+    logged: [],
     waits: undefined as unknown as ReviewWaits,
   };
-  const waits = new ReviewWaits({
-    bus,
-    readReview: (jobId) => {
-      reads += 1;
-      if (harness.brokenReads.has(jobId)) throw new Error(`review job "${jobId}" has a spawn receipt without an agent id`);
-      return dispatch.reviewRequest(jobId);
-    },
-    reportOf: (jobId) => reviewReportLocation(ledger, jobId),
-    resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: harness.recoveryOn, now: Date.now() }),
-    latestCi: (jobId) => latestCiObservation(ledger, jobId),
-    ciWatch: () => harness.watch,
-  });
+  const waits = opts.wiring === 'service'
+    ? hostReviewWaits({
+      bus, ledger, readReview: (jobId) => dispatch.reviewRequest(jobId),
+      providerRecovery: { get enabled() { return harness.recoveryOn; } },
+      silas: { enabled: true, pollIntervalMs: 60_000 },
+    })
+    : new ReviewWaits({
+      bus,
+      readReview: (jobId) => {
+        reads += 1;
+        if (harness.brokenReads.has(jobId)) throw new Error(`review job "${jobId}" has a spawn receipt without an agent id`);
+        return dispatch.reviewRequest(jobId);
+      },
+      reportOf: (jobId) => reviewReportLocation(ledger, jobId),
+      resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: harness.recoveryOn, now: Date.now() }),
+      latestCi: (jobId) => latestCiObservation(ledger, jobId),
+      ciSince: (jobId, afterSeq) => ciProgressSince(ledger, jobId, afterSeq),
+      ciWatch: () => harness.watch,
+    });
   (harness as { waits: ReviewWaits }).waits = waits;
   const wave = new WaveRunner({ ledger, worktrees, spawner, bus });
   const server = createDispatchServer({
     pendingProducerBlockers: () => [], config: cfg, dispatch, wave, ledger, jobTokens: harness.authority,
+    log: (level, msg, fields) => { harness.logged.push({ level, msg, fields }); },
     ...(opts.hosted === false ? {} : { reviewWaits: waits }),
   });
   const http: HttpServer = createServer((req, res) => {
@@ -254,6 +269,16 @@ function providerWait(h: Harness, jobId: string, agentId: string): string {
     lineageKey: `job:${jobId}`, incidentId: `incident-${jobId}`, incidentGeneration: 1, reasonClass: 'temporary-recoverable:429',
   });
   return id;
+}
+
+/** The provider route as the sensor last recorded it. */
+function providerRoute(h: Harness, times: { readonly nextCheckAt: string; readonly suspendedUntil: string | null }): void {
+  const now = new Date().toISOString();
+  h.ledger.upsertProviderRoute({
+    routeKey: ROUTE, provider: 'fixture', model: 'model', endpoint: 'https://provider.example.invalid/v1', credentialFingerprint: 'fp',
+    incidentSeq: 1, windowStart: now, attemptsInWindow: 1, nextCheckAt: times.nextCheckAt, lastAttemptAt: now, lastResult: 'still-limited',
+    consecutiveProbeFailures: 0, falseRecoveryCount: 0, suspendedUntil: times.suspendedUntil, updatedAt: now,
+  });
 }
 
 /** The supervisor's stop of a reviewer at its provider's usage limit. */
@@ -521,7 +546,7 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(first.json).toMatchObject({ outcome: 'limit' });
     expect(rowsOf(first.json)['rv-wall']).toMatchObject({
       state: 'stopped', counts_as_coverage: false,
-      resume: { by: 'provider-limit', state: 'waiting', retry_at: NEXT_CHECK, decide_by: null },
+      resume: { by: 'provider-limit', state: 'waiting', retry_at: NEXT_CHECK, decide_by: null, overdue: false },
     });
     expect(String(first.json['detail'])).toBe(
       `Nothing you named settled within 1 s ("rv-wall" is stopped by its provider's usage limit: GC checks the limit again at ${NEXT_CHECK} ` +
@@ -567,7 +592,7 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(h.waits.openCount).toBe(1);
     const deciding = providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt });
     expect(deciding).toEqual({
-      by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(stoppedAt + PROVIDER_DECIDE_GRACE_MS).toISOString(),
+      by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(stoppedAt + PROVIDER_DECIDE_GRACE_MS).toISOString(), overdue: false,
     });
     // Once the sensor records its wait, the wait goes on for the provider.
     providerWait(h, 'rv-race', agent);
@@ -626,9 +651,20 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(answer).toMatchObject({ outcome: 'settled', ci: { state: 'green', after_seq: old.seq } });
     expect(Number((answer['ci'] as Record<string, unknown>)['observed_seq'])).toBeGreaterThan(old.seq);
 
-    const stale = await startWait(h, token, { ci_sha: HEAD, ci_after_seq: h.ledger.latestJobEvent('parent', 'github.branch-state')!.seq, wait_s: 1 });
-    expect(stale.json).toMatchObject({ outcome: 'limit', ci: { state: 'not-observed', observed_sha: HEAD } });
-    expect(String(stale.json['detail'])).toContain(`GC has not seen a CI result on ${HEAD.slice(0, 12)} newer than event`);
+    // Nothing newer than the green: the answer says the result is the same,
+    // and what to do once a full wait still says so.
+    const green = h.ledger.latestJobEvent('parent', 'github.branch-state')!.seq;
+    const stale = await startWait(h, token, { ci_sha: HEAD, ci_after_seq: green, wait_s: 1 });
+    expect(stale.json).toMatchObject({ outcome: 'limit', ci: { state: 'not-observed', observed_sha: HEAD, unseen: 'no-newer-result' } });
+    expect(String(stale.json['detail'])).toBe(
+      `Nothing you named settled within 1 s (GC has seen no new CI result on ${HEAD.slice(0, 12)} since event ${String(green)}: ` +
+      'what it has is the same result with the same runs, and it has seen no run going since): call the wait again with the same body. ' +
+      'If a full 540 s wait still says so, read the run on the host yourself and act on what it says.');
+    // An event that is not this lane's CI is refused by name.
+    const foreign = await startWait(h, token, { ci_sha: HEAD, ci_after_seq: h.ledger.latestJobEvent('parent', 'job.delivered')!.seq, wait_s: 1 });
+    expect(foreign).toMatchObject({ status: 400, json: { error: 'invalid_request' } });
+    expect(String(foreign.json['detail'])).toMatch(/^"ci_after_seq" \d+ is not a CI result GC recorded for this lane: pass the "observed_seq" of an earlier answer$/u);
+    expect(h.waits.openCount).toBe(0);
   });
 
   it('a newer failed read of the merge request withholds the green it read before', async () => {
@@ -646,6 +682,13 @@ describe('waiting for reviews and CI (#704)', () => {
     await settleTicks();
     expect(h.waits.openCount).toBe(1);
     expect(latestCiObservation(h.ledger, 'parent')).toMatchObject({ sha: null, state: null, readFailed: true });
+    // At the limit the answer says why it shows no CI, and the way out once
+    // a full wait still says so: GC cannot read the merge request.
+    const limited = await startWait(h, token, { ci_sha: HEAD, wait_s: 1 });
+    expect(limited.json).toMatchObject({ outcome: 'limit', ci: { state: 'not-observed', observed_sha: null, unseen: 'read-failed' } });
+    expect(String(limited.json['detail'])).toBe(
+      'Nothing you named settled within 1 s (GC\'s last read of the merge request failed, so it shows no CI until a read succeeds): ' +
+      'call the wait again with the same body. If a full 540 s wait still says so, run the full checks yourself and say why in your hand-off.');
     h.ledger.appendCustomEvent({
       kind: 'gitlab.mr-observed', jobId: 'parent',
       payload: { ...mr, state: 'opened', head_sha: HEAD, head_pipeline: { id: 31, sha: HEAD, status: 'success', web_url: null } },
@@ -662,6 +705,9 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(first).toMatchObject({ status: 500, json: { error: 'review_wait_failed', job_id: 'parent', retry_authorized: false } });
     expect(String(first.json['detail'])).toContain('review job "rv-broken" has a spawn receipt without an agent id');
     expect(h.waits.openCount).toBe(0);
+    expect(h.logged).toContainEqual({
+      level: 'error', msg: 'review wait failed', fields: { job: 'parent', error: 'review job "rv-broken" has a spawn receipt without an agent id' },
+    });
 
     h.brokenReads.delete('rv-broken');
     const later = startWait(h, token, { reviews: ['rv-broken'], wait_s: 60 });
@@ -698,7 +744,79 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(unseen.json).toMatchObject({ outcome: 'limit', ci: { state: 'not-observed', observed_sha: null, unseen: 'no-pull-request' } });
     expect(String(unseen.json['detail'])).toBe(
       'Nothing you named settled within 1 s (GC has seen no pull request for this lane\'s branch, and it reads CI only on a pull request): ' +
-      'call the wait again with the same body.');
+      'call the wait again with the same body. If a full 540 s wait still says so, publish the head on its pull request; ' +
+      'if it is published, run the full checks yourself and say why in your hand-off.');
+  });
+
+  it('the service\'s own wiring waits out a provider limit, decides a quota stop on the wall clock, and watches a lane by its origin', async () => {
+    const h = await boot({ wiring: 'service' });
+    const token = await dispatchLane(h, 'parent');
+    // A provider wait keeps the wait open.
+    providerWait(h, 'rv-wall', await crashReview(h, token, 'rv-wall'));
+    expect((await startWait(h, token, { reviews: ['rv-wall'], wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'limit', reviews: [{ job_id: 'rv-wall', state: 'stopped', resume: { state: 'waiting', retry_at: NEXT_CHECK } }] });
+    // A quota stop with no provider wait yet is held while GC decides, with
+    // provider recovery on, and only then.
+    quotaStop(h, await crashReview(h, token, 'rv-quota'));
+    expect((await startWait(h, token, { reviews: ['rv-quota'], wait_s: 1 })).json)
+      .toMatchObject({ outcome: 'limit', reviews: [{ job_id: 'rv-quota', resume: { state: 'deciding' } }] });
+    h.recoveryOn = false;
+    expect((await startWait(h, token, { reviews: ['rv-quota'], wait_s: 1 })).json).toMatchObject({ outcome: 'review_stopped' });
+    h.recoveryOn = true;
+    // Its time to decide is read on the wall clock: once it has passed, the stop is final.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + PROVIDER_DECIDE_GRACE_MS + 1_000 });
+    expect((await startWait(h, token, { reviews: ['rv-quota'], wait_s: 1 })).json).toMatchObject({ outcome: 'review_stopped' });
+    vi.useRealTimers();
+    // A lane with no pull request link is watched by its GitHub origin.
+    expect(h.waits.ciWatch('parent')).toMatchObject({ watched: false });
+    h.repo.git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
+    expect(h.waits.ciWatch('parent')).toEqual({ watched: true });
+  });
+
+  it('reads a provider limit as the sensor records it: the later of its two times, resuming once it lifted, overdue 30 minutes after either', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    const agent = await crashReview(h, token, 'rv-wall');
+    const waitId = providerWait(h, 'rv-wall', agent);
+    const at = Date.parse(NEXT_CHECK);
+    const read = (now: number): ReviewResume | null => providerResumeOf(h.ledger, 'rv-wall', { recoveryOn: true, now });
+    expect(read(at)).toEqual({ by: 'provider-limit', state: 'waiting', retry_at: NEXT_CHECK, decide_by: null, overdue: false });
+    // A suspension past the next check: GC checks again only then.
+    const later = new Date(at + 6 * 3_600_000).toISOString();
+    providerRoute(h, { nextCheckAt: NEXT_CHECK, suspendedUntil: later });
+    expect(read(at)).toMatchObject({ retry_at: later, overdue: false });
+    // One before it does not bring the check forward.
+    providerRoute(h, { nextCheckAt: NEXT_CHECK, suspendedUntil: new Date(at - 3_600_000).toISOString() });
+    expect(read(at)).toMatchObject({ retry_at: NEXT_CHECK });
+    expect(read(at + PROVIDER_OVERDUE_MS)).toMatchObject({ overdue: false });
+    expect(read(at + PROVIDER_OVERDUE_MS + 1)).toMatchObject({ overdue: true });
+    // Once the limit lifted, GC is resuming it, and that too is overdue after 30 minutes.
+    h.ledger.setProviderWaitStatus(waitId, 'recovered-pending');
+    const lifted = Date.parse(h.ledger.listProviderWaits().find((row) => row.id === waitId)!.updatedAt);
+    expect(read(lifted)).toEqual({ by: 'provider-limit', state: 'resuming', retry_at: null, decide_by: null, overdue: false });
+    expect(read(lifted + PROVIDER_OVERDUE_MS + 1)).toMatchObject({ state: 'resuming', overdue: true });
+    // Only the supervisor's escalation at a quota wall is a stop GC decides about.
+    const other = await crashReview(h, token, 'rv-other');
+    h.ledger.appendCustomEvent({ kind: 'supervision.breaker', agentId: other, payload: { class: 'quota_wall', restarts: 0, slot: null } });
+    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now() })).toBeNull();
+    quotaStop(h, other);
+    expect(providerResumeOf(h.ledger, 'rv-other', { recoveryOn: true, now: Date.now() })).toMatchObject({ state: 'deciding' });
+  });
+
+  it('a provider-limit stop GC has not resumed 30 minutes after it was due ends the wait as stopped', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    providerWait(h, 'rv-late', await crashReview(h, token, 'rv-late'));
+    const due = new Date(Date.now() - PROVIDER_OVERDUE_MS - 60_000).toISOString();
+    providerRoute(h, { nextCheckAt: due, suspendedUntil: null });
+    const answer = await startWait(h, token, { reviews: ['rv-late'], wait_s: 60 });
+    expect(answer.json).toMatchObject({
+      outcome: 'review_stopped', reviews: [{ job_id: 'rv-late', state: 'stopped', resume: { state: 'waiting', retry_at: due, overdue: true } }],
+    });
+    expect(String(answer.json['detail'])).toBe(
+      'Review "rv-late" is stopped by its provider\'s usage limit and GC has not resumed it more than 30 minutes after it was due to, ' +
+      'so its part is not covered, and you may not replace it. Report it, naming its request id and state, and end your turn: ' +
+      'operations resumes or bins it. Do not name it in another wait: the wait answers at once.');
   });
 
   it('a caller that leaves ends its wait', async () => {
@@ -719,10 +837,10 @@ const GL_MR = `https://${GL_HOST}/g/r/-/merge_requests/7`;
 
 /** The GitHub API as the real poll reads it: the lane's pull request on
  * `head` and the check runs on it. */
-function githubApi(state: { head: string; runs: GhCheckRun[] }): GhApiPort {
+function githubApi(state: { head: string; runs: GhCheckRun[]; mergeable?: string; mergeCommit?: string | null }): GhApiPort {
   const pull = (): GhPull => ({
-    number: 704, headRef: 'gru/parent', headSha: state.head, state: 'open', merged: false, mergeableState: 'clean', mergeCommitSha: null,
-    url: 'https://github.com/o/r/pull/704',
+    number: 704, headRef: 'gru/parent', headSha: state.head, state: 'open', merged: false, mergeableState: state.mergeable ?? 'clean',
+    mergeCommitSha: state.mergeCommit ?? null, url: 'https://github.com/o/r/pull/704',
   });
   const unused = async (): Promise<never> => { throw new Error('not read by the poll'); };
   return {
@@ -740,10 +858,14 @@ function gitlabPoll(h: Harness, body: () => Record<string, unknown>): GitLabSign
   });
 }
 
-const mergeRequest = (sha: string, pipeline: { readonly sha: string; readonly status: string } | null): Record<string, unknown> => ({
-  iid: 7, state: 'opened', sha, web_url: GL_MR, merge_commit_sha: null, detailed_merge_status: 'mergeable',
-  head_pipeline: pipeline === null ? null
-    : { id: 31, sha: pipeline.sha, status: pipeline.status, source: 'merge_request_event', web_url: `https://${GL_HOST}/g/r/-/pipelines/31` },
+const mergeRequest = (
+  sha: string, pipeline: { readonly sha: string; readonly status: string; readonly id?: number } | null, mergeStatus = 'mergeable',
+): Record<string, unknown> => ({
+  iid: 7, state: 'opened', sha, web_url: GL_MR, merge_commit_sha: null, detailed_merge_status: mergeStatus,
+  head_pipeline: pipeline === null ? null : {
+    id: pipeline.id ?? 31, sha: pipeline.sha, status: pipeline.status, source: 'merge_request_event',
+    web_url: `https://${GL_HOST}/g/r/-/pipelines/${String(pipeline.id ?? 31)}`,
+  },
 });
 
 describe('the wait settles through the real pull-request watch (#704)', () => {
@@ -806,6 +928,79 @@ describe('the wait settles through the real pull-request watch (#704)', () => {
     expect(latestCiObservation(h.ledger, 'parent')).toMatchObject({ sha: HEAD, state: 'green', checks: [{ name: 'pipeline 31' }] });
   });
 
+  it('a newer branch state carrying the old failure is not the re-run\'s, and a re-run that fails the same way between two polls is seen by its new links', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    h.ledger.setJobPr('parent', 'https://github.com/o/r/pull/704');
+    const failing = (run: number): GhCheckRun[] => [{ name: 'test', status: 'completed', conclusion: 'failure', url: `https://ci.example.invalid/run/${String(run)}` }];
+    const gh: { head: string; runs: GhCheckRun[]; mergeable?: string; mergeCommit?: string | null } = { head: HEAD, runs: failing(1) };
+    const incidents: string[] = [];
+    const poll = new GitHubSignalPoll({
+      ledger: h.ledger, notifications: { postIncident: (input) => { incidents.push(input.kind); return {}; } }, api: githubApi(gh),
+      resolveRemote: () => ({ host: 'github.com', owner: 'o', repo: 'r' }),
+    });
+    await poll.pollOnce();
+    const first = await startWait(h, token, { ci_sha: HEAD, wait_s: 60 });
+    expect(first.json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'test', url: 'https://ci.example.invalid/run/1' }] } });
+    const failedAt = Number((first.json['ci'] as Record<string, unknown>)['observed_seq']);
+    const raised = incidents.length;
+
+    const rerun = startWait(h, token, { ci_sha: HEAD, ci_after_seq: failedAt, wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    // Only the mergeability changes, then only the merge commit: each is
+    // recorded, with the old failure.
+    gh.mergeable = 'unstable';
+    await poll.pollOnce();
+    gh.mergeCommit = 'e'.repeat(40);
+    await poll.pollOnce();
+    expect(h.ledger.listJobEventsByKinds('parent', ['github.branch-state']).filter((event) => event.seq > failedAt)).toHaveLength(2);
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    // The re-run fails the same way between two polls: only its link is new.
+    gh.runs = failing(2);
+    await poll.pollOnce();
+    expect((await rerun).json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'test', url: 'https://ci.example.invalid/run/2' }] } });
+    // The same failing set raises nothing new.
+    expect(incidents).toHaveLength(raised);
+  });
+
+  it('a GitLab read with the same pipeline is not the re-run\'s; a new pipeline that fails the same way is, and so is a retry seen running', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    h.ledger.setJobPr('parent', GL_MR);
+    let body = mergeRequest(HEAD, { sha: HEAD, status: 'failed' });
+    const poll = gitlabPoll(h, () => body);
+    await poll.pollOnce();
+    const first = await startWait(h, token, { ci_sha: HEAD, wait_s: 60 });
+    expect(first.json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'pipeline 31' }] } });
+    const failedAt = Number((first.json['ci'] as Record<string, unknown>)['observed_seq']);
+
+    const rerun = startWait(h, token, { ci_sha: HEAD, ci_after_seq: failedAt, wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    // The merge request's mergeability changes: recorded, with the same pipeline.
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'failed' }, 'not_approved');
+    await poll.pollOnce();
+    expect(h.ledger.latestJobEvent('parent', 'gitlab.mr-observed')!.seq).toBeGreaterThan(failedAt);
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    // A new pipeline that fails the same way.
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'failed', id: 32 });
+    await poll.pollOnce();
+    const second = (await rerun).json;
+    expect(second).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'pipeline 32' }] } });
+
+    // The same pipeline retried: seen running, then failed the same way.
+    const retry = startWait(h, token, { ci_sha: HEAD, ci_after_seq: Number((second['ci'] as Record<string, unknown>)['observed_seq']), wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'running', id: 32 });
+    await poll.pollOnce();
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    body = mergeRequest(HEAD, { sha: HEAD, status: 'failed', id: 32 });
+    await poll.pollOnce();
+    expect((await retry).json).toMatchObject({ outcome: 'ci_failed', ci: { failures: [{ name: 'pipeline 32' }] } });
+  });
+
   it('a GitLab pipeline for an older head never settles the new one', async () => {
     const h = await boot();
     const token = await dispatchLane(h, 'parent');
@@ -837,6 +1032,7 @@ describe('the wait is settled by events (#704)', () => {
       reportOf: (jobId) => ({ agent_id: `agent-of-${jobId}`, session_file: null }),
       resumeOf: () => null,
       latestCi: () => { ciReads += 1; return null; },
+      ciSince: () => null,
       ciWatch: () => ({ watched: true }),
     });
     let answer: ReviewWaitAnswer | null = null;
@@ -922,7 +1118,7 @@ describe('the wait is settled by events (#704)', () => {
         if (broken.has(jobId)) throw new Error(`review "${jobId}" is malformed on the record`);
         return readback(jobId, states.get(jobId) ?? 'admitted');
       },
-      reportOf: () => null, resumeOf: () => null, latestCi: () => null, ciWatch: () => ({ watched: true }),
+      reportOf: () => null, resumeOf: () => null, latestCi: () => null, ciSince: () => null, ciWatch: () => ({ watched: true }),
     });
     const request = (id: string, limitMs = 60_000) => ({ reviews: [id], ciSha: null, ciAfterSeq: null, limitMs });
 
@@ -971,7 +1167,7 @@ describe('the wait is settled by events (#704)', () => {
     const states = new Map<string, ReviewRequestReadback['state']>([['rv-1', 'admitted']]);
     const waits = new ReviewWaits({
       bus, readReview: (jobId) => readback(jobId, states.get(jobId)!), reportOf: () => null, resumeOf: () => null, latestCi: () => null,
-      ciWatch: () => ({ watched: true }),
+      ciSince: () => null, ciWatch: () => ({ watched: true }),
     });
     let answer: ReviewWaitAnswer | null = null;
     void waits.wait('lane', { reviews: ['rv-1'], ciSha: HEAD, ciAfterSeq: null, limitMs: 60_000 }).then((value) => { answer = value; });
@@ -1006,12 +1202,37 @@ describe('the wait is settled by events (#704)', () => {
     expect(parseReviewWaitRequest({ reviews: ids(16) }).reviews).toHaveLength(16);
     expect(() => parseReviewWaitRequest({ reviews: ids(17) })).toThrow('"reviews" names 17 reviews; one wait takes at most 16');
     expect(() => parseReviewWaitRequest({ reviews: ['../escape'] })).toThrow('"reviews"[0] must be a safe');
+    expect(parseReviewWaitRequest({ ci_sha: HEAD, ci_after_seq: 3 }).ciAfterSeq).toBe(3);
+    expect(() => parseReviewWaitRequest({ ci_sha: HEAD, ci_after_seq: 1.5 })).toThrow('"ci_after_seq" must be the positive whole number');
+  });
+
+  it('reads the earliest decision first, and leaves no timer behind', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'] });
+    const start = Date.now();
+    const decideAt = new Map([['rv-soon', start + 10_000], ['rv-late', start + 50_000]]);
+    const waits = new ReviewWaits({
+      bus: new EventBus({}), readReview: (jobId) => readback(jobId, 'stopped'), reportOf: () => null,
+      resumeOf: (jobId) => Date.now() < decideAt.get(jobId)!
+        ? { by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(decideAt.get(jobId)!).toISOString(), overdue: false }
+        : null,
+      latestCi: () => null, ciSince: () => null, ciWatch: () => ({ watched: true }),
+    });
+    let answer: ReviewWaitAnswer | null = null;
+    void waits.wait('lane', { reviews: ['rv-late', 'rv-soon'], ciSha: null, ciAfterSeq: null, limitMs: 540_000 }).then((value) => { answer = value; });
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(answer).toMatchObject({ outcome: 'review_stopped', reviews: [{ job_id: 'rv-late', resume: { state: 'deciding' } }, { job_id: 'rv-soon', resume: null }] });
+    expect(vi.getTimerCount()).toBe(0);
+    // A wait that ends at its limit while GC still decides leaves no timer either.
+    const limited = waits.wait('lane', { reviews: ['rv-late'], ciSha: null, ciAfterSeq: null, limitMs: 1_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await limited).toMatchObject({ outcome: 'limit' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('reads a stop GC is still deciding about again once its time to decide has passed, with no event', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'] });
     const bus = new EventBus({});
-    let resume: ReviewResume | null = { by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(Date.now() + 5_000).toISOString() };
+    let resume: ReviewResume | null = { by: 'provider-limit', state: 'deciding', retry_at: null, decide_by: new Date(Date.now() + 5_000).toISOString(), overdue: false };
     const reads: string[] = [];
     const waits = new ReviewWaits({
       bus,
@@ -1019,6 +1240,7 @@ describe('the wait is settled by events (#704)', () => {
       reportOf: () => null,
       resumeOf: () => resume,
       latestCi: () => null,
+      ciSince: () => null,
       ciWatch: () => ({ watched: true }),
     });
     let answer: ReviewWaitAnswer | null = null;
@@ -1043,6 +1265,7 @@ describe('the wait is settled by events (#704)', () => {
       reportOf: () => null,
       resumeOf: () => null,
       latestCi: () => null,
+      ciSince: () => null,
       ciWatch: () => ({ watched: true }),
     });
     let answer: ReviewWaitAnswer | null = null;

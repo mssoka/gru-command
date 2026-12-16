@@ -83,7 +83,7 @@ import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
 import { createDispatchServer } from './dispatch/server.js';
-import { laneCiWatch, latestCiObservation, providerResumeOf, ReviewWaits, reviewReportLocation } from './dispatch/review-wait.js';
+import { hostReviewWaits } from './dispatch/review-wait.js';
 import { createPropertyCampaignService } from './dispatch/property-campaigns.js';
 import { PipelineService } from './dispatch/pipeline.js';
 import { IntakeService } from './intake/service.js';
@@ -1960,19 +1960,12 @@ async function main(): Promise<number> {
   if (ownerApprovals === undefined) withdrawUnhostedOwnerApprovals({ ledger, log: (level, msg, fields) => logger.log(level, msg, fields) });
   // #704: a lane waits for its reviews and CI with one call that the event
   // bus settles; the service's stop answers every open wait.
-  const reviewWaits = new ReviewWaits({
+  const reviewWaits = hostReviewWaits({
     bus,
+    ledger,
     readReview: (jobId) => dispatcher.reviewRequest(jobId),
-    reportOf: (jobId) => reviewReportLocation(ledger, jobId),
-    resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: providerRecoverySensor.enabled, now: Date.now() }),
-    latestCi: (jobId) => latestCiObservation(ledger, jobId),
-    // The origin is read when a CI wait starts, as the GitLab poll reads it
-    // on every tick.
-    ciWatch: (jobId) => laneCiWatch({
-      ledger,
-      pollOn: config.silas.enabled && config.silas.pollIntervalMs > 0,
-      originRemote: (repoPath) => repoRemote(repoPath),
-    }, jobId),
+    providerRecovery: providerRecoverySensor,
+    silas: config.silas,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.reviewWaits = reviewWaits;

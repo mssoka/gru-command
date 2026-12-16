@@ -20,19 +20,24 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
      CI passed; `limit` while it runs: call it again with the same body; and
      `ci_failed` when it failed: fix it and wait on the new head, or, after you
      re-run CI on the same head, wait again adding `"ci_after_seq"` set to the
-     answer's `ci.observed_seq`, so the old result is not read again. Record the
-     check names, their conclusions, the run link and the head SHA as the
-     evidence. Do not also require a local full-suite run.
+     answer's `ci.observed_seq`, so the old result is not read again. If a full
+     540 s wait with `ci_after_seq` still says `ci.unseen` `no-newer-result`, GC
+     has seen only the old result since: read the run on the code host yourself
+     and act on what it says. Record the check names, their conclusions, the run
+     link and the head SHA as the evidence. Do not also require a local
+     full-suite run.
    - When the code host reports no CI for the head, run the repository's full
      checks (its declared full verification scope, where it has one). A wait
-     that ends at the full 540 s limit with `ci.state` `not-observed` while
-     `ci.observed_sha` is that head means the code host reports no CI for it; so
-     does a wait refused `409 ci_not_watched` (GC cannot see this lane's CI): say
-     which in the handoff. A wait whose `ci.unseen` is `no-pull-request` means GC
-     found no pull request for the lane's branch, and it reads CI only on one:
-     publish the head on its pull request and call it again; if it is published
-     and a full 540 s wait still says so, run the full checks and say why in the
-     handoff.
+     that ends at the full 540 s limit with `ci.state` `not-observed`, no
+     `ci.unseen`, and `ci.observed_sha` that head means the code host reports no
+     CI for it; so does a wait refused `409 ci_not_watched` (GC cannot see this
+     lane's CI): say which in the handoff. A wait whose `ci.unseen` is
+     `no-pull-request` means GC found no pull request for the lane's branch, and
+     it reads CI only on one: publish the head on its pull request and call it
+     again; if it is published and a full 540 s wait still says so, run the full
+     checks and say why in the handoff. A full 540 s wait whose `ci.unseen` is
+     `read-failed` means GC cannot read the merge request: run the full checks
+     and say why in the handoff.
 
    A red CI result, or a missing one for this head, is never evidence of a pass,
    and an old head's CI never covers a new head. If the head changes, affected

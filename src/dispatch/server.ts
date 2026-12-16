@@ -1897,6 +1897,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       try {
         answer = await waits.wait(jobId, request, left.signal);
       } catch (error) {
+        if (error instanceof ReviewWaitRequestError) return invalid(error);
         // A record the wait cannot read answers the lane by name, at once.
         const detail = redactCreationTokens(error instanceof Error ? error.message : String(error));
         log('error', 'review wait failed', { job: jobId, error: detail });
