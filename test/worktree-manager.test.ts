@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
-import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, WorktreeManager, type PausedProcess, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, sweepWorkNotice, WorktreeManager, type PausedProcess, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
 import { laneLifecycleHooks } from '../src/worktrees/slimming.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
@@ -3175,13 +3175,15 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(h.ledger.getWorktree(lane.id)?.status).toBe('active');
   });
 
-  it('a removal that completed, whose closing record could not be written, is not taken for one cut off after a restart: nothing of the lane stands, and its work is told once', async () => {
+  it('a removal that completed, whose closing record could not be written, is told once across a restart: the notice its refusal posted names the work, so the reconcile does not tell it again', async () => {
     const told: SavedWork[] = [];
     const root = mkdtempSync(join(tmpdir(), 'gru-707r1-root-'));
     let recreate: string | null = null;
+    let center: NotificationCenter | null = null;
     const h = harness(false, {
       root,
-      onWorkSaved: (work) => { told.push(work); },
+      // As the service does: each telling is a notice whose id names the work.
+      onWorkSaved: (work) => { told.push(work); center?.post(sweepWorkNotice(work)); },
       log: (_level, msg) => {
         // Something stands at the lane's path again right after its removal: the residue refusal.
         if (msg === 'lane tree removed' && recreate !== null) {
@@ -3190,6 +3192,7 @@ describe('a release finishes a removal that was cut off, checks last, and says w
         }
       },
     });
+    center = new NotificationCenter({ ledger: h.ledger, bus: new EventBus({}) });
     const repo = h.make('fixture-707-closed-unrecorded');
     ledgerJob(h, 'job-closed', repo);
     const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-closed' });
@@ -3231,6 +3234,83 @@ describe('a release finishes a removal that was cut off, checks last, and says w
 
     expect(repo.git(['rev-parse', `refs/heads/${row.branch!}`])).toBe(base);
     expect(h.logs.find((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')?.fields['reason']).toBe(`the branch moved from ${tip} to ${base} after it was judged`);
+  });
+
+  it('git finished the removal and GC stopped before the flip: the next release reconciles the lane and tells the work no notice named', async () => {
+    const { h, lane, admin, record, restarted, saved } = await cutOff('fixture-707-finished-unflipped', () => `'${REAL_GIT}' "$@" >/dev/null 2>&1;`);
+    expect(existsSync(lane.path) || existsSync(admin)).toBe(false);
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('active');
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(eventsOf(h, 'worktree.reconciled')).toHaveLength(1);
+    expect(saved).toEqual([expect.objectContaining({ snapshot: expect.objectContaining({ ref: record.snapshot!.ref }), preserved: expect.objectContaining({ destination: record.preserved!.destination }) })]);
+  });
+
+  it('work done in the lane after its removal was cut off is saved again, and both are told: a changed file and a new one, beside a deletion', async () => {
+    const { h, repo, lane, record, restarted, saved } = await cutOff('fixture-707-worked-after', () => '');
+    // After the restart the minion goes on: an edit, a new file, a deletion.
+    writeFileSync(join(lane.path, 'plan.md'), 'the plan, v2\n');
+    writeFileSync(join(lane.path, 'later.txt'), 'written after the cut-off\n');
+    rmSync(join(lane.path, 'README.md'));
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(existsSync(lane.path)).toBe(false);
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toMatchObject({ snapshot: { ref: record.snapshot!.ref }, preserved: { destination: record.preserved!.destination } });
+    const again = saved[1]!;
+    expect(again.snapshot?.ref).not.toBe(record.snapshot!.ref);
+    expect(again.preserved?.destination).not.toBe(record.preserved!.destination);
+    expect(repo.git(['show', `${again.snapshot!.ref}:plan.md`])).toBe('the plan, v2');
+    expect(readFileSync(join(again.preserved!.destination, 'later.txt'), 'utf-8')).toBe('written after the cut-off\n');
+    expect(repo.git(['show', `${record.snapshot!.ref}:plan.md`])).toBe('the plan, edited in the lane');
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('swept');
+  });
+
+  it('records the sweep and tells the saved work before the branch is judged on origin again: a stop during that judgement leaves nothing unnamed, the outcome is its own record, and a restarted release tells nothing again', async () => {
+    const told: SavedWork[] = [];
+    const root = mkdtempSync(join(tmpdir(), 'gru-707r3-root-'));
+    const h = harness(false, { root, onWorkSaved: (work) => { told.push(work); } });
+    const { repo } = originBacked(h, 'fixture-707-told-first');
+    ledgerJob(h, 'job-told-first', repo);
+    const row = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-told-first' });
+    writeFileSync(join(row.path, 'work.txt'), 'lane work\n');
+    repo.git(['add', 'work.txt'], row.path);
+    repo.git([...GIT_IDENTITY, 'commit', '-m', 'lane work'], row.path);
+    // Merged on origin only: the branch is judged on origin again after the flip.
+    repo.git(['push', '--quiet', 'origin', `refs/heads/${row.branch!}:refs/heads/main`]);
+    writeFileSync(join(row.path, 'README.md'), 'an uncommitted edit\n');
+    const armed = marker('armed');
+    const held = marker('held');
+    const flip = h.ledger.setWorktreeStatus.bind(h.ledger);
+    vi.spyOn(h.ledger, 'setWorktreeStatus').mockImplementation((id, status, note) => {
+      if (status === 'swept') writeFileSync(armed, '');
+      return flip(id, status, note);
+    });
+    // The second judgement's fetch hangs: the service stops there.
+    const installed = shim(`"fetch --no-tags origin"*) if [ -e '${armed}' ]; then echo $$ > '${held}'; exec sleep 600; fi ;;`);
+    const first = h.manager.release({ worktreeId: row.id });
+    while (!existsSync(held) || readFileSync(held, 'utf-8').trim() === '') await new Promise((settle) => setTimeout(settle, 20));
+    const pid = Number(readFileSync(held, 'utf-8').trim());
+    onTestFinished(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } });
+
+    expect(h.ledger.getWorktree(row.id)?.status).toBe('swept');
+    expect(eventsOf(h, 'worktree.swept').map((event) => event.payload)).toEqual([expect.objectContaining({ branch: 'deleted', branchJudgedAgain: true })]);
+    expect(told).toHaveLength(1);
+    expect(told[0]?.snapshot?.ref).toMatch(/^refs\/gru\/preserved\//u);
+
+    // The fetch fails: nothing fresh witnesses the branch, so it is kept after all, on its own record and line.
+    process.kill(pid, 'SIGKILL');
+    expect(await first).toMatchObject({ status: 'swept', branch: 'retained' });
+    installed.restore();
+    expect(eventsOf(h, 'worktree.branch-settled').map((event) => event.payload)).toEqual([{ id: row.id, name: row.branch, branch: 'retained' }]);
+    expect(h.logs.some((log) => log.msg === 'a lane\'s branch is kept after all: judged on origin again before its delete, it was not deleted')).toBe(true);
+    const toldAfter: SavedWork[] = [];
+    const restarted = new WorktreeManager({ ledger: h.ledger, root, preserveRoot: h.preserveRoot, setupTimeoutMs: 30_000, killGraceMs: 25, enumerateProcesses: () => [], onWorkSaved: (work) => { toldAfter.push(work); }, log: () => {} });
+    expect(await restarted.release({ worktreeId: row.id })).toMatchObject({ status: 'swept' });
+    expect(toldAfter).toEqual([]);
+    expect(told).toHaveLength(1);
   });
 
   it('lists the lane\'s processes after the branch is judged: a process that started while the judgement waited pauses the release', async () => {

@@ -835,18 +835,34 @@ carries it, and so does everything that session starts
      considers swept lanes only, and the lane stays active until its removal
      is finished.
 
-     Three cases are not a removal cut off. A lane of which nothing stands
-     (its folder and its git folder both gone) has nothing left to finish: it
-     is reconciled as removed, as before #707, and its work is not told a
-     second time. A removal this service saw complete is remembered for as
-     long as the service runs, so a release that refused after it (residue
+     Work done in the lane after its removal was cut off (a job still
+     working when an owner's release ran) is saved too. Where git still works
+     in what stands (the folder, its `.git` file and its git folder) and
+     something there differs from the record's work other than by deletion
+     (a tracked file changed or added against its snapshot, an untracked
+     file new or changed against its copy), the release is an ordinary one:
+     it saves what stands as a second snapshot and copy, and tells both. A
+     file missing is the cut-off's own and changes nothing; anything that
+     cannot be told (git failing, a nested repository, a file too large to
+     compare) counts as changed. The second snapshot is of the tree as it
+     stood, so a file the cut-off removal deleted shows in it as deleted; the
+     first holds it.
+
+     Saved work is told once, whatever happened in between: a notice whose id
+     names it (the ref, or the copy) means it was told. So a lane of which
+     nothing stands (git finished, and the service stopped before the flip)
+     is reconciled as removed and the record's work told, unless a notice
+     already names it. A removal this service saw complete is remembered for
+     as long as the service runs, so a release that refused after it (residue
      at the lane's path) and could not write the record that closes it is
      answered as before #707 on its retry: a folder of someone else's at the
-     lane's path is a custody conflict, never deleted as remains. And when
-     the records cannot be read, the release refuses by name only where
-     going on without them could save the lane again (its folder and its git
-     folder both stand); elsewhere it goes on as before #707, copying what
-     stands afresh.
+     lane's path is a custody conflict, never deleted as remains. After a
+     restart that memory is gone: such a retry finishes the lane as a removal
+     cut off, deleting a git folder re-created at the lane's place instead of
+     refusing (none of the lane's work is lost). And when the records cannot
+     be read, the release refuses by name only where going on without them
+     could save the lane again (its folder and its git folder both stand);
+     elsewhere it goes on as before #707, copying what stands afresh.
 
    - **Before the removal, a release refuses; after it, it completes.** Every
      check that can refuse runs before `git worktree remove`: the custody and
@@ -1029,7 +1045,13 @@ carries it, and so does everything that session starts
    judged again, with a fresh fetch, right before it is deleted, after the
    row's flip (nothing is awaited between the removal and the flip), and
    deleted only when the same tip is witnessed again. Origin silent, the
-   judgement failing, or a stop before the delete keeps the branch. A branch
+   judgement failing, or a stop before the delete keeps the branch. The
+   sweep is recorded and the saved work told before that judgement, in the
+   stretch of the flip, so a stop during it leaves nothing unnamed:
+   `worktree.swept` names the first judgement's `deleted` with
+   `branchJudgedAgain: true`, and `worktree.branch-settled { id, name,
+   branch }` records the outcome after it; a branch kept after all is also
+   logged as such. A branch
    a local branch or tag witnesses is deleted between the removal and the
    flip. After the removal the branch is deleted with `git branch -D`, and
    only if its tip is still the one judged (one that moved is kept). Those
@@ -1074,7 +1096,10 @@ carries it, and so does everything that session starts
    either: it logs `lane tree removal started`, warns past 2 minutes, and
    past 10 tells Gru once (an action-required row naming the repository it
    holds up, since no lane of that repository is created or released
-   meanwhile), a row closed when the removal ends. From the end of the removal to the row's
+   meanwhile), a row closed when the removal ends. Each removal has its own
+   row (its id carries the removal's `worktree.removal-started` record), so a
+   later slow removal of the lane is told too, and a start-up closes the
+   rows the process before left open: their removals ended with it. From the end of the removal to the row's
    flip nothing waits: the proof of what stands, the branch delete and the
    flip run in one stretch. So no other release, slim, restore or reap (they
    take the lane's lock), no turn, continuation or verification (they take
