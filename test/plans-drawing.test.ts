@@ -1,0 +1,287 @@
+import { describe, expect, it } from 'vitest';
+import {
+  checkDrawing,
+  contrastRatio,
+  DRAWING_ATTRIBUTES,
+  DRAWING_ELEMENTS,
+  DRAWING_MAX_CHARS,
+  DRAWING_MAX_DEPTH,
+  DRAWING_MAX_ELEMENTS,
+  DRAWING_PALETTE,
+  drawingReads,
+  drawingSvg,
+  DrawingError,
+  readStoredDrawing,
+  StoredDrawingError,
+  type Drawing,
+} from '../src/plans/drawing.js';
+import { textWidth } from '../src/plans/drawing-type.js';
+
+/**
+ * Margo's drawn screens (#693 phase 5, docs/PLAN-ROOM.md "Pictures"), the
+ * first lock on its own: GC's reader takes a small part of SVG and refuses
+ * the rest with every problem listed, and GC's writer only ever writes what
+ * the reader allows, from what it understood. The second lock (shown only
+ * as an image) is tested in the browser, without this one.
+ */
+
+const HEAD = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844"><title>Pantry Pal home</title><desc>What the two of you have, and what runs low.</desc>';
+const svg = (body: string, head = HEAD): string => `${head}${body}</svg>`;
+
+function problemsOf(source: string): readonly string[] {
+  try {
+    checkDrawing(source);
+  } catch (error) {
+    if (error instanceof DrawingError) return error.problems.map((problem) => `${problem.path}: ${problem.detail}`);
+    throw error;
+  }
+  return [];
+}
+
+/** Every element and attribute name in GC's output. */
+function namesIn(output: string): { readonly elements: ReadonlySet<string>; readonly attributes: ReadonlySet<string> } {
+  const elements = new Set<string>();
+  const attributes = new Set<string>();
+  for (const tag of output.matchAll(/<([A-Za-z][\w:-]*)((?:\s+[^\s=]+="[^"]*")*)\s*\/?>/g)) {
+    elements.add(tag[1]!);
+    for (const attribute of (tag[2] ?? '').matchAll(/\s([^\s=]+)="/g)) attributes.add(attribute[1]!);
+  }
+  return { elements, attributes };
+}
+
+const WRITTEN_ELEMENTS = new Set<string>(DRAWING_ELEMENTS);
+const WRITTEN_ATTRIBUTES = new Set<string>([...DRAWING_ATTRIBUTES, 'xmlns', 'viewBox', 'textLength', 'lengthAdjust']);
+
+describe('reading a drawing', () => {
+  it('keeps the tree it understood, its words in reading order, and the title and description', () => {
+    const checked = checkDrawing(svg(`
+      <rect x="0" y="0" width="390" height="844" fill="paper"/>
+      <text x="24" y="72" font-size="28" font-weight="bold">Our pantry</text>
+      <rect x="16" y="160" width="358" height="64" rx="16" fill="yellow"/>
+      <text x="36" y="198" font-size="17" fill="on-colour">Oat   milk</text>
+      <text x="354" y="198" font-size="15" text-anchor="end" fill="on-colour">1 left</text>
+      <text x="24" y="300" font-size="15"><tspan font-weight="bold">Tip:</tspan>   scan   <tspan>to add</tspan></text>`));
+    expect(checked.drawing.title).toBe('Pantry Pal home');
+    expect(checked.drawing.description).toBe('What the two of you have, and what runs low.');
+    expect(checked.drawing.viewBox).toEqual([0, 0, 390, 844]);
+    expect(checked.reads).toEqual(['Our pantry', 'Oat milk · 1 left', 'Tip: scan to add']);
+    expect(checked.hints).toEqual([]);
+    expect(drawingReads(checked.drawing)).toEqual(checked.reads);
+  });
+
+  it('refuses each way a drawing could run, load, link or hide, with a reason', () => {
+    const hostile: readonly [string, RegExp][] = [
+      ['<script>alert(1)</script>', /<script> is not allowed: it runs code/],
+      ['<rect width="9" height="9" onload="alert(1)"/>', /onload is not allowed: event handlers run code/],
+      ['<style>@import url(https://example.test/x.css);</style>', /<style> is not allowed/],
+      ['<rect width="9" height="9" style="fill:red"/>', /style is not allowed: write each property/],
+      ['<foreignObject width="9" height="9"><div>hi</div></foreignObject>', /<foreignObject> is not allowed/],
+      ['<image href="https://example.test/beacon.png" width="9" height="9"/>', /<image> is not allowed: it loads a file/],
+      ['<use href="#a"/>', /<use> is not allowed/],
+      ['<a href="https://example.test"><text x="1" y="20">x</text></a>', /<a> is not allowed: links lead out/],
+      ['<rect width="9" height="9" fill="url(https://example.test/p.svg#x)"/>', /fill must be a colour name/],
+      ['<rect width="9" height="9" fill="url(#g)"/>', /url\(…\) and other references are not allowed/],
+      ['<rect width="9" height="9" class="x"/>', /class is not allowed/],
+      ['<rect width="9" height="9" id="x"/>', /id is not allowed/],
+      ['<rect width="9" height="9" xlink:href="#x"/>', /xlink:href is not allowed: it points outside/],
+      ['<animate attributeName="x"/>', /<animate> is not allowed: a drawing does not move/],
+      ['<linearGradient/>', /<linearGradient> is not allowed: use flat colours/],
+      ['<svg viewBox="0 0 1 1"/>', /an <svg> inside the drawing is not allowed/],
+      ['<text x="1" y="20">fish &amp chips</text>', /“&” that is not &lt;/],
+      ['<text x="1" y="20">&nbsp;</text>', /“&” that is not &lt;/],
+      ['<text x="1" y="20"><![CDATA[<b>]]></text>', /CDATA is not allowed/],
+      ['<?xml-stylesheet href="x.css"?>', /processing instructions are not allowed/],
+      ['<text x="1" y="20">a\u202eb</text>', /control or text-direction character \(U\+202E\)/],
+      ['<text x="1" y="20">a\u200bb</text>', /zero-width space \(U\+200B\)/],
+      ['<text x="1" y="20">&#x202e;</text>', /control or text-direction character/],
+      ['<rect width="9" height="9" transform="translate(1) expression(alert(1))"/>', /transform must be translate/],
+      ['<path d="M0 0 L javascript:alert(1)"/>', /d may hold only path commands/],
+      ['<rect x="0" y="0" width="9" height="9">words</rect>', /words directly inside <rect> are not drawn|<rect> holds nothing/],
+      ['<g><tspan>x</tspan></g>', /<tspan> goes inside a <text>/],
+      ['<text x="1" y="20"><rect width="1" height="1"/></text>', /<text> holds only words and <tspan>/],
+      ['<g><title>Tooltip</title></g>', /<title> goes only directly inside the <svg>/],
+      ['<text x="1 2 3" y="20">abc</text>', /x must be one number: start a <tspan> for each line/],
+      ['<rect width="9" height="9" font-family="Comic Sans"/>', /font-family must be body .* or mono/],
+      ['<!-- a -- b -->', /a comment may not hold “--”/],
+    ];
+    for (const [body, reason] of hostile) {
+      const problems = problemsOf(svg(body));
+      expect(problems.some((problem) => reason.test(problem)), `${body}\n${problems.join('\n')}`).toBe(true);
+    }
+  });
+
+  it('refuses a DOCTYPE and its entities before any can be read', () => {
+    const laughs = `<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;">]>${svg('<text x="1" y="20">&b;</text>')}`;
+    const problems = problemsOf(laughs);
+    expect(problems.some((problem) => /DOCTYPE and entity declarations are not allowed/.test(problem))).toBe(true);
+    expect(problems.some((problem) => /“&” that is not/.test(problem))).toBe(true);
+  });
+
+  it('lists every problem at once, twenty of them, and counts the rest', () => {
+    const many = Array.from({ length: 30 }, (_, index) => `<rect width="9" height="9" onclick="x${index}()"/>`).join('');
+    try {
+      checkDrawing(svg(many));
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DrawingError);
+      const refused = error as DrawingError;
+      expect(refused.problems).toHaveLength(20);
+      expect(refused.count).toBe(30);
+      expect(refused.message).toMatch(/and 10 more$/);
+      expect(refused.problems[0]?.path).toBe('line 1');
+    }
+  });
+
+  it('needs a title, a description and a view, and keeps to its limits', () => {
+    expect(problemsOf('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>').join('\n'))
+      .toMatch(/needs a <title>[\s\S]*needs a <desc>[\s\S]*needs a viewBox/);
+    expect(problemsOf(svg('', '<svg viewBox="0 0 5000 10"><title>t</title><desc>d</desc>')).join()).toMatch(/at most 4000 a side/);
+    expect(problemsOf(svg('', `<svg viewBox="0 0 9 9"><title>${'t'.repeat(121)}</title><desc>d</desc>`)).join()).toMatch(/<title>: must be 1 to 120/);
+    expect(problemsOf(`${HEAD}${' '.repeat(DRAWING_MAX_CHARS)}</svg>`).join()).toMatch(/a drawing holds at most 200000/);
+    const crowd = Array.from({ length: DRAWING_MAX_ELEMENTS }, () => '<rect x="1" y="1" width="1" height="1"/>').join('');
+    expect(problemsOf(svg(crowd)).join()).toMatch(/at most 2000 elements/);
+    const deep = `${'<g>'.repeat(DRAWING_MAX_DEPTH)}${'</g>'.repeat(DRAWING_MAX_DEPTH)}`;
+    expect(problemsOf(svg(deep)).join()).toMatch(/at most 24 elements deep/);
+    expect(problemsOf('<rect/>').join()).toMatch(/starts with <svg/);
+    expect(problemsOf(`${svg('')}<svg/>`).join()).toMatch(/nothing may follow it/);
+    expect(problemsOf(svg('<g>')).join()).toMatch(/<\/svg> does not close <g>/);
+  });
+});
+
+describe('what GC can tell of how it looks', () => {
+  it('refuses words wider than their box, and says when they are cramped', () => {
+    const wide = problemsOf(svg('<rect x="20" y="100" width="80" height="40" fill="yellow"/><text x="30" y="126" font-size="16" fill="on-colour">Add everything to the list</text>'));
+    expect(wide.join()).toMatch(/<text> “Add everything to the list”: is \d+ wide but its box \(line 1 <rect>\) is 80: shorten the words/);
+    const width = textWidth('Add', 16, 'regular', 'body');
+    const tight = checkDrawing(svg(`<rect x="20" y="100" width="${Math.ceil(width) + 12}" height="40" fill="yellow"/><text x="22" y="126" font-size="16" fill="on-colour">Add</text>`));
+    expect(tight.hints.map((hint) => hint.detail).join()).toMatch(/less than 4 units of room/);
+  });
+
+  it('refuses what lies wholly outside the view, and says what is cut off at its edge', () => {
+    expect(problemsOf(svg('<rect x="500" y="10" width="20" height="20" fill="blue"/>')).join()).toMatch(/<rect>: lies wholly outside the view/);
+    expect(problemsOf(svg('<text x="300" y="40" font-size="20">A long line of words</text>')).join()).toMatch(/runs out of the view/);
+    const cut = checkDrawing(svg('<circle cx="390" cy="40" r="30" fill="blue"/>'));
+    expect(cut.hints.map((hint) => hint.detail)).toEqual(['runs past the edge of the view and is cut off there']);
+    // A background larger than the view is no news.
+    expect(checkDrawing(svg('<rect x="-10" y="-10" width="420" height="900" fill="paper"/>')).hints).toEqual([]);
+  });
+
+  it('refuses type too small even in the large view, and hints at type that reads only there', () => {
+    expect(problemsOf(svg('<text x="10" y="40" font-size="8">Tiny</text>')).join()).toMatch(/is 8 px even at full size: make it at least 11/);
+    expect(problemsOf(svg('<text x="10" y="40" font-size="16">Wide</text>', '<svg viewBox="0 0 2560 400"><title>t</title><desc>d</desc>')).join()).toMatch(/is 8 px even at full size: make it at least 22/);
+    const desk = '<svg viewBox="0 0 1200 800"><title>Bookings</title><desc>The clinic\'s week.</desc>';
+    const hinted = checkDrawing(svg('<text x="10" y="40" font-size="14">Monday</text>', desk));
+    expect(hinted.hints.map((hint) => hint.detail).join()).toMatch(/shows at 7 px beside the plan .* reads only in the large view/);
+  });
+
+  it('refuses words that cannot be read in one of the themes', () => {
+    // Ink turns light in the dark theme: on yellow it is gone.
+    const problems = problemsOf(svg('<rect x="0" y="0" width="390" height="100" fill="yellow"/><text x="10" y="50" font-size="16">Oat milk</text>'));
+    expect(problems.join()).toMatch(/ink on #ffd54a reads 1\.\d:1 in the dark theme: use on-colour/);
+    // A product's own white card with GC's ink on it fails in the dark.
+    expect(problemsOf(svg('<rect x="0" y="0" width="390" height="100" fill="#ffffff"/><text x="10" y="50" font-size="16" fill="ink">Hi</text>')).join())
+      .toMatch(/dark theme/);
+    expect(checkDrawing(svg('<rect x="0" y="0" width="390" height="100" fill="yellow"/><text x="10" y="50" font-size="16" fill="on-colour">Oat milk</text>')).hints).toEqual([]);
+    expect(contrastRatio('#ffffff', '#000000')).toBeCloseTo(21, 5);
+    expect(Object.keys(DRAWING_PALETTE)).toContain('on-colour');
+  });
+});
+
+describe('writing a drawing', () => {
+  it('writes only what the reader allows, every value from what it understood, the words escaped', () => {
+    const checked = checkDrawing(svg(`<g transform="translate(10, 20) rotate(5)" opacity=".5">
+      <rect x="1e1" y="0.50" width="300px" height="40" fill="#ABC" stroke="line" rx="8"/>
+      <text x="12" y="30" font-size="14" font-family="mono">&lt;script&gt;alert("x")&lt;/script&gt; &amp; Co’s</text></g>`));
+    const light = drawingSvg(checked.drawing, 'light');
+    const dark = drawingSvg(checked.drawing, 'dark');
+    for (const output of [light, dark]) {
+      const names = namesIn(output);
+      expect([...names.elements].every((name) => WRITTEN_ELEMENTS.has(name)), [...names.elements].join()).toBe(true);
+      expect([...names.attributes].every((name) => WRITTEN_ATTRIBUTES.has(name)), [...names.attributes].join()).toBe(true);
+      expect(output).not.toMatch(/<script/);
+      expect(output).toContain('&lt;script&gt;alert("x")&lt;/script&gt; &amp; Co’s');
+    }
+    expect(light).toContain('transform="translate(10 20) rotate(5)"');
+    expect(light).toContain('x="10" y="0.5" width="300" height="40" fill="#aabbcc" stroke="#22304a"');
+    expect(dark).toContain('stroke="#313c58"');
+    expect(light).toMatch(/font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace"/);
+    expect(light).toMatch(/<tspan textLength="[\d.]+" lengthAdjust="spacingAndGlyphs">/);
+    expect(light.startsWith('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844" width="390" height="844"')).toBe(true);
+  });
+
+  it('gives each run of words the width GC measured, so it fits on any computer', () => {
+    const checked = checkDrawing(svg('<text x="10" y="40" font-size="20" font-weight="bold">Scan<tspan font-weight="normal"> to add</tspan></text>'));
+    const output = drawingSvg(checked.drawing, 'light');
+    const lengths = [...output.matchAll(/textLength="([\d.]+)"/g)].map((match) => Number(match[1]));
+    expect(lengths).toHaveLength(2);
+    expect(lengths[0]).toBeCloseTo(textWidth('Scan', 20, 'bold', 'body'), 3);
+    expect(lengths[1]).toBeCloseTo(textWidth(' to add', 20, 'regular', 'body'), 3);
+  });
+
+  it('writes only allowed names for any drawing the reader passes (seeded)', () => {
+    // mulberry32: small, seeded, the same every run.
+    let seed = 693;
+    const random = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let value = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+      return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+    };
+    const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const values: Readonly<Record<string, readonly string[]>> = {
+      fill: ['ink', 'yellow', '#123', 'none', 'blue', 'green', 'url(#x)', 'javascript:x', 'red'],
+      stroke: ['line', '#abcdef', 'none', 'ink', 'expression(x)'],
+      transform: ['translate(1 2)', 'scale(2)', 'rotate(45 10 10)', 'matrix(1 0 0 1 0 0)', 'url(x)'],
+      opacity: ['0.5', '1', '0.8', 'x'],
+      'stroke-width': ['2', '3'],
+      'fill-opacity': ['0.4', '1'],
+      'stroke-linecap': ['round', 'butt'],
+      onload: ['alert(1)'],
+      href: ['#x', 'https://example.test'],
+      style: ['fill:red'],
+    };
+    const elements = ['rect', 'circle', 'g', 'path', 'rect', 'circle', 'g', 'path', 'rect', 'circle', 'g', 'path', 'script', 'image', 'use', 'foreignObject'];
+    let passed = 0;
+    for (let round = 0; round < 600; round += 1) {
+      const parts: string[] = [];
+      for (let count = 0; count < 3; count += 1) {
+        const element = pick(elements);
+        const attrs = Array.from({ length: 2 }, () => pick(Object.keys(values))).filter((name, index, all) => all.indexOf(name) === index)
+          .map((name) => `${name}="${pick(values[name]!)}"`).join(' ');
+        const geometry = element === 'path' ? 'd="M10 10 L50 50"' : element === 'circle' ? 'cx="50" cy="50" r="10"' : 'x="10" y="10" width="20" height="20"';
+        parts.push(element === 'g' ? `<g ${attrs}><rect ${geometry}/></g>` : `<${element} ${geometry} ${attrs}/>`);
+      }
+      let output: string;
+      try {
+        output = drawingSvg(checkDrawing(svg(`<rect x="0" y="0" width="390" height="844" fill="paper"/>${parts.join('')}`)).drawing, round % 2 === 0 ? 'light' : 'dark');
+      } catch (error) {
+        expect(error).toBeInstanceOf(DrawingError);
+        continue;
+      }
+      passed += 1;
+      const names = namesIn(output);
+      expect([...names.elements].every((name) => WRITTEN_ELEMENTS.has(name))).toBe(true);
+      expect([...names.attributes].every((name) => WRITTEN_ATTRIBUTES.has(name))).toBe(true);
+      expect(output).not.toMatch(/url\(|javascript:|expression\(|https?:\/\/(?!www\.w3\.org\/2000\/svg")/);
+    }
+    // Some pass, so the check is not vacuous.
+    expect(passed).toBeGreaterThan(10);
+  });
+
+  it('refuses a stored drawing that is not one GC writes', () => {
+    const drawing = checkDrawing(svg('<rect x="1" y="1" width="9" height="9" fill="blue"/>')).drawing;
+    const stored = JSON.parse(JSON.stringify(drawing)) as Drawing;
+    expect(readStoredDrawing(stored)).toEqual(drawing);
+    const tamper = (change: (copy: Record<string, unknown>) => void): void => {
+      const copy = JSON.parse(JSON.stringify(drawing)) as Record<string, unknown>;
+      change(copy);
+      expect(() => readStoredDrawing(copy)).toThrow(StoredDrawingError);
+    };
+    tamper((copy) => { (copy['children'] as unknown[]).push({ name: 'script', attrs: {}, children: [] }); });
+    tamper((copy) => { ((copy['children'] as { attrs: Record<string, string> }[])[0]!.attrs)['onload'] = 'x()'; });
+    tamper((copy) => { ((copy['children'] as { attrs: Record<string, string> }[])[0]!.attrs)['fill'] = 'url(#x)'; });
+    tamper((copy) => { (copy['children'] as unknown[]).push({ text: 'loose words' }); });
+    tamper((copy) => { copy['format'] = 2; });
+    expect(() => drawingSvg({ ...drawing, children: [{ name: 'script' as 'g', attrs: {}, children: [] }] }, 'light')).toThrow(StoredDrawingError);
+  });
+});
