@@ -217,6 +217,18 @@ describe('the owner\'s choice', () => {
   });
 });
 
+describe('the owner\'s choice and what holds a heist back', () => {
+  it('drops a tick a hold now stands on, and what goes with it, without a line: the card says why', () => {
+    const doc = pantry();
+    const facts = factsOf();
+    const readings = readingsOf({ ...doc, build: build(doc) }, facts);
+    const choice = choiceOf(facts, firstTicks(facts), readings);
+    const held = factsOf({}, new Map([['shared-list', 'answer']]));
+    const kept = keptChoice(held, choice, readingsOf({ ...doc, build: build(doc) }, held));
+    expect([keys(kept.ticks), kept.lines]).toEqual([['barcode-scanning'], []]);
+  });
+});
+
 describe('what is left out', () => {
   const plan = build(pantry());
   const all = new Set(ALL);
