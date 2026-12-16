@@ -202,6 +202,27 @@ export interface ChatServer {
   dispose(): Promise<void>;
 }
 
+/**
+ * Put a FOR YOU notification in Gru's chat as a notice, as `main.ts` wires
+ * every needs-owner notification: the `gru-chat` display receipt is written
+ * once the notice is logged, whether or not anyone has the chat open. It is
+ * a record of delivery, not of being read (#702 counts only the board's).
+ */
+export function surfaceNotificationInChat(
+  chat: Pick<ChatServer, 'surfaceNotice'>,
+  notifications: { markShown(id: string, surface: string): unknown },
+  notification: { readonly id: string; readonly title: string; readonly detail: string | null },
+): void {
+  chat.surfaceNotice(
+    `🔔 For you: ${notification.title}${notification.detail !== null ? ` — ${notification.detail}` : ''}`,
+    () => {
+      // Receipt follows durable persistence/broadcast, including notices
+      // queued across a reset boundary. Rejected/failed notices stay unshown.
+      notifications.markShown(notification.id, 'gru-chat');
+    },
+  );
+}
+
 const SPAWN_BACKOFF_BASE_MS = 1_000;
 const SPAWN_BACKOFF_MAX_MS = 60_000;
 

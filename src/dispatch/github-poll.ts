@@ -8,7 +8,8 @@ import type {
   NotificationSeverity,
   WorktreeRecord,
 } from '../ledger/api.js';
-import { isGitHubRemote } from './review-path.js';
+import { githubCommitStatusPath, isGitHubRemote } from './review-path.js';
+import type { AutoMergeStep } from './auto-merge.js';
 import { isJobTerminal } from '../ledger/states.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -126,6 +127,15 @@ export interface GhPull {
   readonly mergeableState: string | null;
   readonly mergeCommitSha: string | null;
   readonly url: string | null;
+  /** Whether the pull request is a draft; absent when the read did not say
+   * (an automatic merge then refuses, #702). */
+  readonly draft?: boolean;
+  /** The branch the pull request merges into (`base.ref`); absent or null
+   * when the read did not say. */
+  readonly baseRef?: string | null;
+  /** The target repository's default branch; absent when the read did not
+   * say. */
+  readonly defaultBranch?: string | null;
 }
 
 /** One check run as the poll consumes it. */
@@ -137,6 +147,59 @@ export interface GhCheckRun {
 }
 
 /** One pull-request conversation comment (the issues comments endpoint). */
+/** One legacy commit status (the combined status endpoint's newest per
+ * context): `success`, `pending`, `failure` or `error`. */
+export interface GhCommitStatus {
+  readonly context: string;
+  readonly state: string;
+}
+
+/** Everything CI reported on one head, with GitHub's own totals so a reader
+ * can tell a complete answer from one page of it (#702). */
+export interface GhHeadChecks {
+  readonly checkRuns: readonly GhCheckRun[];
+  readonly checkRunTotal: number;
+  readonly statuses: readonly GhCommitStatus[];
+  readonly statusTotal: number;
+}
+
+/** One submitted review on a pull request. */
+export interface GhPullReview {
+  readonly id: number;
+  readonly user: string | null;
+  /** `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`, `PENDING`. */
+  readonly state: string;
+  readonly submittedAt: string | null;
+}
+
+/** What GitHub answered a merge request with. */
+export interface GhMergeResult {
+  readonly merged: boolean;
+  readonly sha: string | null;
+  readonly message: string;
+}
+
+/** The reads and the one write an automatic merge needs (#702; real
+ * implementation: {@link GhCliApi}). */
+/** A merge base and the target branch tip it was computed against. */
+export interface GhMergeBase {
+  readonly mergeBase: string;
+  readonly targetTip: string;
+}
+
+export interface GhMergePort {
+  /** Check runs and commit statuses on `sha`, with GitHub's totals. */
+  readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks>;
+  /** Every submitted review, oldest first. Fails loud past what it reads. */
+  listPullReviews(input: { readonly repo: RepoRef; readonly number: number }): Promise<readonly GhPullReview[]>;
+  /** The merge base of `head` with the tip of branch `base`, as GitHub
+   * computes it (the compare endpoint), and that tip. */
+  mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<GhMergeBase>;
+  /** Merge the pull request with a merge commit, only while its head is
+   * still `sha` (GitHub refuses it otherwise). */
+  mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult>;
+}
+
 export interface GhIssueComment {
   readonly id: number;
   readonly body: string;
@@ -695,8 +758,22 @@ export async function ghApiPostJson(
   path: string,
   fields: Readonly<Record<string, string>>,
 ): Promise<unknown> {
+  return ghApiWriteJson(run, binary, label, host, 'POST', path, fields);
+}
+
+/** One writing `gh api` request (`POST`, `PUT`) with raw string fields,
+ * under the rules of {@link ghApiPostJson}. */
+export async function ghApiWriteJson(
+  run: GhCommandRunner,
+  binary: string,
+  label: string,
+  host: string,
+  method: 'POST' | 'PUT',
+  path: string,
+  fields: Readonly<Record<string, string>>,
+): Promise<unknown> {
   const raw = Object.entries(fields).flatMap(([key, value]) => ['-f', `${key}=${value}`]);
-  return ghResultJson(await run(['api', '--hostname', host, '--method', 'POST', path, ...raw]), binary, label);
+  return ghResultJson(await run(['api', '--hostname', host, '--method', method, path, ...raw]), binary, label);
 }
 
 function ghResultJson(result: GhCommandResult, binary: string, label: string): unknown {
@@ -735,6 +812,10 @@ function mapPull(value: unknown): GhPull | null {
   const head = record(raw['head']);
   const headRef = head !== null ? strOrNull(head['ref']) : null;
   if (number === null || headRef === null) return null;
+  const base = record(raw['base']);
+  const baseRef = base !== null ? strOrNull(base['ref']) : null;
+  const baseRepo = base !== null ? record(base['repo']) : null;
+  const defaultBranch = baseRepo !== null ? strOrNull(baseRepo['default_branch']) : null;
   return {
     number,
     headRef,
@@ -744,6 +825,9 @@ function mapPull(value: unknown): GhPull | null {
     mergeableState: strOrNull(raw['mergeable_state']),
     mergeCommitSha: strOrNull(raw['merge_commit_sha']),
     url: strOrNull(raw['html_url']),
+    ...(typeof raw['draft'] === 'boolean' ? { draft: raw['draft'] } : {}),
+    ...(baseRef !== null ? { baseRef } : {}),
+    ...(defaultBranch !== null ? { defaultBranch } : {}),
   };
 }
 
@@ -765,7 +849,7 @@ function mapCheckRun(value: unknown): GhCheckRun | null {
  * same discipline as the Perkins verdict poster). Query parameters ride the
  * URL; responses are parsed as JSON with a fail-loud shape check.
  */
-export class GhCliApi implements GhApiPort {
+export class GhCliApi implements GhApiPort, GhMergePort {
   constructor(
     private readonly run: GhCommandRunner = defaultGhRunner(),
     private readonly binary = 'gh',
@@ -818,6 +902,80 @@ export class GhCliApi implements GhApiPort {
       throw new GhApiError(`check runs ${repoFullName(input.repo)}: response carries no check_runs array`);
     }
     return runs.map(mapCheckRun).filter((run): run is GhCheckRun => run !== null);
+  }
+
+  async readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks> {
+    const label = `head checks ${repoFullName(input.repo)}@${input.sha.slice(0, 12)}`;
+    const runs = record(await this.apiJson(label, input.repo,
+      `repos/${input.repo.owner}/${input.repo.repo}/commits/${input.sha}/check-runs?per_page=100&filter=latest`));
+    const runList = runs !== null ? runs['check_runs'] : null;
+    const runTotal = runs !== null ? numOrNull(runs['total_count']) : null;
+    if (!Array.isArray(runList) || runTotal === null) throw new GhApiError(`${label}: the check-run answer carries no check_runs array or total_count`);
+    // The combined status (the endpoint #635's review-gate count reads):
+    // GitHub's newest status per context.
+    const combined = record(await this.apiJson(label, input.repo, `${githubCommitStatusPath(input.repo.owner, input.repo.repo, input.sha)}?per_page=100`));
+    const statusList = combined !== null ? combined['statuses'] : null;
+    const statusTotal = combined !== null ? numOrNull(combined['total_count']) : null;
+    if (!Array.isArray(statusList) || statusTotal === null) throw new GhApiError(`${label}: the combined status carries no statuses array or total_count`);
+    const statuses = statusList.map((value) => {
+      const raw = record(value);
+      const context = raw !== null ? strOrNull(raw['context']) : null;
+      const state = raw !== null ? strOrNull(raw['state']) : null;
+      return context === null || state === null ? null : { context, state };
+    });
+    const checkRuns = runList.map(mapCheckRun);
+    // A malformed entry is never dropped: it could be the failing one.
+    if (statuses.includes(null) || checkRuns.includes(null)) throw new GhApiError(`${label}: a check run or status could not be read`);
+    return {
+      checkRuns: checkRuns as GhCheckRun[],
+      checkRunTotal: runTotal,
+      statuses: statuses as GhCommitStatus[],
+      statusTotal,
+    };
+  }
+
+  async listPullReviews(input: { readonly repo: RepoRef; readonly number: number }): Promise<readonly GhPullReview[]> {
+    const label = `list reviews ${repoFullName(input.repo)}#${input.number}`;
+    const reviews: GhPullReview[] = [];
+    for (let page = 1; page <= GITHUB_COMMENT_PAGES; page += 1) {
+      const parsed = await this.apiJson(label, input.repo,
+        `repos/${input.repo.owner}/${input.repo.repo}/pulls/${input.number}/reviews?per_page=100&page=${page}`);
+      if (!Array.isArray(parsed)) throw new GhApiError(`${label}: expected a JSON array`);
+      for (const value of parsed) {
+        const raw = record(value);
+        const id = raw !== null ? numOrNull(raw['id']) : null;
+        const state = raw !== null ? strOrNull(raw['state']) : null;
+        if (raw === null || id === null || state === null) throw new GhApiError(`${label}: a review could not be read`);
+        const user = record(raw['user']);
+        reviews.push({ id, user: user !== null ? strOrNull(user['login']) : null, state, submittedAt: strOrNull(raw['submitted_at']) });
+      }
+      if (parsed.length < 100) return reviews;
+    }
+    throw new GhApiError(`${label}: more than ${GITHUB_COMMENT_PAGES * 100} reviews; the rest were not read`);
+  }
+
+  async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<GhMergeBase> {
+    const label = `merge base ${repoFullName(input.repo)} ${input.base}...${input.head.slice(0, 12)}`;
+    const parsed = record(await this.apiJson(label, input.repo,
+      `repos/${input.repo.owner}/${input.repo.repo}/compare/${encodeURIComponent(input.base)}...${input.head}?per_page=1`));
+    const shaOf = (field: string): string | null => {
+      const commit = parsed !== null ? record(parsed[field]) : null;
+      const sha = commit !== null ? strOrNull(commit['sha']) : null;
+      return sha !== null && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sha) ? sha : null;
+    };
+    const mergeBase = shaOf('merge_base_commit');
+    if (mergeBase === null) throw new GhApiError(`${label}: the answer names no merge base commit`);
+    const targetTip = shaOf('base_commit');
+    if (targetTip === null) throw new GhApiError(`${label}: the answer names no base commit`);
+    return { mergeBase, targetTip };
+  }
+
+  async mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult> {
+    const label = `merge ${repoFullName(input.repo)}#${input.number}`;
+    const parsed = record(await ghApiWriteJson(this.run, this.binary, label, input.repo.host, 'PUT',
+      `repos/${input.repo.owner}/${input.repo.repo}/pulls/${input.number}/merge`, { sha: input.sha, merge_method: 'merge' }));
+    if (parsed === null) throw new GhApiError(`${label}: the answer is not a JSON object`);
+    return { merged: parsed['merged'] === true, sha: strOrNull(parsed['sha']), message: typeof parsed['message'] === 'string' ? parsed['message'] : '' };
   }
 
   async commentOnPull(input: { readonly repo: RepoRef; readonly number: number; readonly body: string }): Promise<GhIssueComment> {
@@ -993,6 +1151,9 @@ export interface GitHubPollOptions {
   readonly maxCallsPerTick?: number;
   /** PRs read per repo per tick; default {@link GITHUB_POLL_MAX_PULLS_PER_REPO}. */
   readonly maxPullsPerRepo?: number;
+  /** Automatic merging of low-risk pull requests (#702), considered for
+   * every observed lane after its signals; absent = never merges. */
+  readonly autoMerge?: AutoMergeStep;
   readonly log?: Log;
 }
 
@@ -1104,6 +1265,7 @@ export class GitHubSignalPoll {
   private readonly resolveRemote: LaneRemoteResolver;
   private readonly maxCallsPerTick: number;
   private readonly maxPullsPerRepo: number;
+  private readonly autoMerge: AutoMergeStep | null;
   private readonly log: Log;
 
   constructor(opts: GitHubPollOptions) {
@@ -1113,6 +1275,7 @@ export class GitHubSignalPoll {
     this.resolveRemote = opts.resolveRemote;
     this.maxCallsPerTick = opts.maxCallsPerTick ?? GITHUB_POLL_MAX_CALLS_PER_TICK;
     this.maxPullsPerRepo = opts.maxPullsPerRepo ?? GITHUB_POLL_MAX_PULLS_PER_REPO;
+    this.autoMerge = opts.autoMerge ?? null;
     this.log = opts.log ?? (() => {});
   }
 
@@ -1137,6 +1300,7 @@ export class GitHubSignalPoll {
     let observed = 0;
     let budgetExhausted = false;
     let rateLimited = false;
+    const mergePass = this.autoMerge?.beginPass() ?? null;
     try {
       for (const group of groups.values()) {
         let pulls: readonly GhPull[];
@@ -1171,6 +1335,14 @@ export class GitHubSignalPoll {
                 kind: BRANCH_STATE_EVENT,
                 jobId: lane.jobId,
                 payload: branchStatePayload(lane, next),
+              });
+            }
+            if (this.autoMerge !== null && mergePass !== null) {
+              await this.autoMerge.consider(mergePass, {
+                lane,
+                pull: observation.pull,
+                call: (label, work) => this.call(budget, label, work),
+                callsLeft: () => budget.limit - budget.used,
               });
             }
           } catch (error) {

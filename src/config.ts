@@ -372,6 +372,34 @@ export const DEFAULT_PR_MEDIA_CONFIG: PrMediaConfig = {
   publish: 'autonomous',
 };
 
+/** `[merge] auto`: what GC merges by itself (issue #702). `low-risk`: a pull
+ * request that only changes documentation or tests, on every
+ * condition docs/CONFIG.md names; `off`: the owner merges every pull request. */
+export const MERGE_AUTO_MODES = ['low-risk', 'off'] as const;
+export type MergeAutoMode = (typeof MERGE_AUTO_MODES)[number];
+
+/** `[merge]` and `[merge.repos]` (issue #702). On by default (owner ruling
+ * 2026-12-16). It lives in GC's own config, never in a repository's
+ * manifest, so a change under review cannot grant itself a merge. */
+export interface MergeConfig {
+  /** The setting for every managed repository without its own line. */
+  readonly auto: MergeAutoMode;
+  /** The file writes `[merge] auto` itself: the owner has decided, so GC
+   * asks nothing and waits for nothing before its first merge. */
+  readonly autoExplicit: boolean;
+  /** One repository's own setting, by its managed name (each one is also
+   * the owner's own decision for that repository). */
+  readonly repos: Readonly<Record<string, MergeAutoMode>>;
+}
+
+export const DEFAULT_MERGE_CONFIG: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: {} };
+
+/** A managed repository's setting and whether the owner wrote it. */
+export function mergeSettingFor(merge: MergeConfig, repoName: string): { readonly mode: MergeAutoMode; readonly explicit: boolean } {
+  const own = Object.hasOwn(merge.repos, repoName) ? merge.repos[repoName] : undefined;
+  return own !== undefined ? { mode: own, explicit: true } : { mode: merge.auto, explicit: merge.autoExplicit };
+}
+
 /** Nefario, the pre-dispatch briefing review (GH-505, docs/BRIEFING-REVIEW.md).
  * `enabled = false` is the stop state: no commission, no readiness refusal and
  * an empty card. `stage = auto` (the default) follows the tier: high and medium
@@ -865,6 +893,8 @@ export interface GruCommandConfig {
   readonly vector: VectorConfig;
   /** `[pr_media]`: screenshots and clips in PRs and on FOR YOU. */
   readonly prMedia: PrMediaConfig;
+  /** `[merge]`: low-risk pull requests GC merges by itself (#702). */
+  readonly merge: MergeConfig;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
   /** `[ledger]`: the copy taken before a migration. */
@@ -1085,6 +1115,7 @@ const TOP_LEVEL_KEYS = [
   'ledger',
   'concurrency',
   'review',
+  'merge',
   'verify',
   'pacing',
   'decisions',
@@ -1121,6 +1152,37 @@ function requireString(
     throw new ConfigError(`${field} must not be empty`, file, field);
   }
   return value;
+}
+
+/** `[merge]` (#702): `auto` and the `[merge.repos]` table, each value
+ * `"low-risk"` or `"off"`. A repository line must name a managed
+ * repository: a typo fails loud instead of silently merging another. */
+function parseMergeTable(raw: unknown, managedRepos: readonly string[], file: string): MergeConfig {
+  const table = requireTable(raw, file, 'merge');
+  const mode = (value: unknown, field: string): MergeAutoMode => {
+    if (typeof value !== 'string' || !(MERGE_AUTO_MODES as readonly string[]).includes(value)) {
+      throw new ConfigError(`${field} must be one of ${MERGE_AUTO_MODES.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`, file, field);
+    }
+    return value as MergeAutoMode;
+  };
+  for (const key of Object.keys(table)) {
+    if (key !== 'auto' && key !== 'repos') throw new ConfigError(`unknown key \`${key}\` in [merge] (valid keys: auto, repos)`, file, `merge.${key}`);
+  }
+  const repos: Record<string, MergeAutoMode> = {};
+  if (table['repos'] !== undefined) {
+    const entries = requireTable(table['repos'], file, 'merge.repos');
+    for (const [name, value] of Object.entries(entries)) {
+      if (!managedRepos.includes(name)) {
+        throw new ConfigError(`merge.repos names "${name}", which is not in managed_repos (a repository is named here exactly as in managed_repos)`, file, `merge.repos.${name}`);
+      }
+      repos[name] = mode(value, `merge.repos.${name}`);
+    }
+  }
+  return {
+    auto: table['auto'] === undefined ? DEFAULT_MERGE_CONFIG.auto : mode(table['auto'], 'merge.auto'),
+    autoExplicit: table['auto'] !== undefined,
+    repos,
+  };
 }
 
 function requireTable(
@@ -1408,6 +1470,7 @@ export function loadConfig(
   let providerRecovery: ProviderRecoveryConfig = DEFAULT_PROVIDER_RECOVERY_CONFIG;
   let vector: VectorConfig = DEFAULT_VECTOR_CONFIG;
   let prMedia: PrMediaConfig = DEFAULT_PR_MEDIA_CONFIG;
+  let merge: MergeConfig = DEFAULT_MERGE_CONFIG;
   let onboarding: OnboardingConfig = DEFAULT_ONBOARDING_CONFIG;
   let roll: RollConfig = DEFAULT_ROLL_CONFIG;
   let ledger: LedgerConfig = DEFAULT_LEDGER_CONFIG;
@@ -1947,6 +2010,7 @@ export function loadConfig(
         publish: (publish as PrMediaPublishMode | undefined) ?? prMedia.publish,
       };
     }
+    if (raw['merge'] !== undefined) merge = parseMergeTable(raw['merge'], managedRepos, file);
     if (raw['onboarding'] !== undefined) {
       const table = requireTable(raw['onboarding'], file, 'onboarding');
       for (const key of Object.keys(table)) {
@@ -2167,6 +2231,7 @@ export function loadConfig(
     providerRecovery,
     vector,
     prMedia,
+    merge,
     onboarding,
     roll,
     ledger,

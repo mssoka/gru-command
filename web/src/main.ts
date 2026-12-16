@@ -80,8 +80,8 @@ function requestBrowserNotifications(): void {
 
 /** The live notification surface (E7): toast ALWAYS (in-app floor) +
  * browser notification when permission was granted. */
-function surfaceNotification(notification: { id: string; title: string; detail: string | null; severity: string }): void {
-  toastStack.show({
+function surfaceNotification(notification: { id: string; title: string; detail: string | null; severity: string }): () => boolean {
+  const onScreen = toastStack.show({
     id: notification.id,
     title: notification.title,
     detail: notification.detail,
@@ -105,6 +105,7 @@ function surfaceNotification(notification: { id: string; title: string; detail: 
       /* some browsers restrict constructor use — the toast already landed */
     }
   }
+  return onScreen;
 }
 
 /** Post a display receipt for a surface this module owns (browser
@@ -395,8 +396,9 @@ function startBoard(token: string): void {
   // owner chime — it decides on routing (needs-owner only) and throttle.
   boardView.bindClient(boardClient);
   boardView.setToastHandler((notification) => {
-    surfaceNotification(notification);
+    const onScreen = surfaceNotification(notification);
     ownerChime.notify(notification);
+    return onScreen;
   });
   // Rebound on EVERY startBoard: a re-pair mints a fresh client, and a
   // stale view holding the old client would 401-and-bounce valid sessions.

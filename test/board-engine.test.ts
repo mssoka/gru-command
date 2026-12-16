@@ -822,6 +822,36 @@ describe('board engine — FOR YOU owner-PR projection on the snapshot', () => {
     expect(rows.map((row) => `${row.jobId}:${row.provider}`)).toEqual(['job-a:gitlab', 'job-b:github']);
   });
 
+  it('offers no merge GC is making by itself, and offers every one GC left to the owner (#702)', () => {
+    let clock = Date.now();
+    const { api, engine } = fresh(() => clock);
+    stageReadyJob(api, 'job-a');
+    stageReadyJob(api, 'job-b');
+    stageReadyJob(api, 'job-c');
+    // job-a: GC asked GitHub to merge this head and has no answer yet.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-a', payload: { head: SHA, pr: 7 } });
+    // job-b: GC merged this head; the poll has not yet seen it merged.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-b', payload: { head: SHA, pr: 7 } });
+    api.appendCustomEvent({ kind: 'merge.auto-merged', jobId: 'job-b', payload: { head: SHA, pr: 7 } });
+    // job-c: GC asked, and GitHub refused: it is the owner's again.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-c', payload: { head: SHA, pr: 7 } });
+    api.appendCustomEvent({ kind: 'merge.auto-left', jobId: 'job-c', payload: { head: SHA, pr: 7, reason: 'github_refused' } });
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-c']);
+    // A throttled request was never taken: the row shows again.
+    api.appendCustomEvent({ kind: 'merge.auto-throttled', jobId: 'job-a', payload: { head: SHA, pr: 7 } });
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-a', 'job-c']);
+    // A request with no answer hides the row for 5 minutes, then the owner is offered it again.
+    stageReadyJob(api, 'job-d');
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-d', payload: { head: SHA, pr: 7 } });
+    clock = Date.parse(api.latestJobEvent('job-d', 'merge.auto-requested')!.ts) + 5 * 60 * 1000 - 1;
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-a', 'job-c']);
+    clock += 1;
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-a', 'job-c', 'job-d']);
+    // A merge GC made stays hidden however long ago it was.
+    clock += 24 * 60 * 60 * 1000;
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).not.toContain('job-b');
+  });
+
   it('drops the GitLab row when the MR is merged after the approval', () => {
     const { api, engine } = fresh();
     stageReadyGitLabMrJob(api, 'job-gl-merged', SHA, { state: 'merged', mergeable: 'unknown' });

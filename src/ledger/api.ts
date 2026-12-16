@@ -1729,6 +1729,21 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
+  /** The first display receipt of one notification on any of `surfaces`
+   * (its `notification.shown` events, oldest first), or null when none of
+   * them has shown it. `shownAt` is the first receipt from any surface; this
+   * names which surfaces count (#702: only the board's own). */
+  firstNotificationShownOn(id: string, surfaces: readonly string[]): EventRecord | null {
+    if (surfaces.length === 0) return null;
+    const row = this.db
+      .prepare(
+        "SELECT * FROM events WHERE kind = 'notification.shown' AND json_extract(payload, '$.id') = ? " +
+          `AND json_extract(payload, '$.surface') IN (${surfaces.map(() => '?').join(', ')}) ORDER BY seq ASC LIMIT 1`,
+      )
+      .get(id, ...surfaces) as Row | undefined;
+    return row === undefined ? null : this.eventFromRow(row);
+  }
+
   /** Latest durable event for one review round/kind (restart reconciliation). */
   latestRoundEvent(roundId: string, kind: string): EventRecord | null {
     const row = this.db
