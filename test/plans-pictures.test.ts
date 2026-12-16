@@ -90,11 +90,11 @@ function refusal(run: () => unknown): PlanError {
 describe('Margo posts pictures', () => {
   it('keeps a drawing as GC read it and serves GC\'s own SVG for each theme, a new version on each redraw', async () => {
     const { draw, get, id, ledger } = await fixture();
-    const first = await draw('home', DRAWING('Pantry Pal home', '<rect x="0" y="0" width="390" height="844" fill="paper"/><!-- a note --><text x="24" y="72" font-size="28">Our   pantry</text>'));
+    const first = await draw('front', DRAWING('Pantry Pal home', '<rect x="0" y="0" width="390" height="844" fill="paper"/><!-- a note --><text x="24" y="72" font-size="28">Our   pantry</text>'));
     expect(first.status).toBe(201);
-    expect(first.body['picture']).toMatchObject({ key: 'home', version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: 'Pantry Pal home', reads: ['Our pantry'], width: 390, height: 844 });
+    expect(first.body['picture']).toMatchObject({ key: 'front', version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: 'Pantry Pal home', reads: ['Our pantry'], width: 390, height: 844 });
     expect(first.body['hints']).toEqual([]);
-    const light = await get(`/api/plans/${id}/pictures/home/1`);
+    const light = await get(`/api/plans/${id}/pictures/front/1`);
     expect(light.status).toBe(200);
     expect(light.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8');
     expect(light.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
@@ -104,13 +104,13 @@ describe('Margo posts pictures', () => {
     expect(svg).not.toContain('a note');
     expect(svg).toContain('fill="#faf6ef"');
     expect(svg).toMatch(/<tspan textLength="[\d.]+" lengthAdjust="spacingAndGlyphs">Our pantry<\/tspan>/);
-    const dark = (await get(`/api/plans/${id}/pictures/home/1?theme=dark`)).bytes.toString('utf-8');
+    const dark = (await get(`/api/plans/${id}/pictures/front/1?theme=dark`)).bytes.toString('utf-8');
     expect(dark).toContain('fill="#141a2b"');
-    expect((await get(`/api/plans/${id}/pictures/home/1?theme=sepia`)).status).toBe(400);
-    const again = await draw('home');
-    expect(again.body['picture']).toMatchObject({ key: 'home', version: 2 });
-    expect(ledger.getPlanView(id).pictures.map((picture) => [picture.key, picture.version])).toEqual([['home', 1], ['home', 2]]);
-    expect((await get(`/api/plans/${id}/pictures/home/3`)).status).toBe(404);
+    expect((await get(`/api/plans/${id}/pictures/front/1?theme=sepia`)).status).toBe(400);
+    const again = await draw('front');
+    expect(again.body['picture']).toMatchObject({ key: 'front', version: 2 });
+    expect(ledger.getPlanView(id).pictures.map((picture) => [picture.key, picture.version])).toEqual([['front', 1], ['front', 2]]);
+    expect((await get(`/api/plans/${id}/pictures/front/3`)).status).toBe(404);
   });
 
   it('refuses a drawing with every problem, and says what may be meant as hints', async () => {
@@ -151,16 +151,16 @@ describe('Margo posts pictures', () => {
   it('takes pictures only during her turn, never on an archived plan', async () => {
     const { draw, idle, ledger, id } = await fixture();
     idle();
-    expect((await draw('home')).body['error']).toBe('not_your_turn');
+    expect((await draw('front')).body['error']).toBe('not_your_turn');
     ledger.archivePlan(id);
-    expect((await draw('home')).body['error']).toBe('plan_archived');
+    expect((await draw('front')).body['error']).toBe('plan_archived');
   });
 });
 
 describe('the store', () => {
   it('keeps files under a folder named by a hash, private, each named by GC', async () => {
     const { draw, data, id } = await fixture();
-    await draw('home');
+    await draw('front');
     const folder = planPicturesDir(data, id);
     expect(folder).toBe(join(data, 'plans', planKey(id), 'pictures'));
     expect(planKey(id)).toMatch(/^[0-9a-f]{32}$/);
@@ -173,14 +173,14 @@ describe('the store', () => {
 
   it('never serves a file that changed, went missing or became a link', async () => {
     const { draw, file, get, data, id } = await fixture();
-    await draw('home');
+    await draw('front');
     await file('shelf', minimalPng());
     const folder = planPicturesDir(data, id);
     const [drawing, still] = readdirSync(folder).sort((a, b) => (a.endsWith('.json') ? -1 : b.endsWith('.json') ? 1 : 0));
     const stored = readFileSync(join(folder, drawing!));
     chmodSync(join(folder, drawing!), 0o600);
     writeFileSync(join(folder, drawing!), stored.toString('utf-8').replace('paper', 'green'));
-    const altered = await get(`/api/plans/${id}/pictures/home/1`);
+    const altered = await get(`/api/plans/${id}/pictures/front/1`);
     expect(altered.status).toBe(410);
     unlinkSync(join(folder, still!));
     symlinkSync(join(folder, drawing!), join(folder, still!));
@@ -252,16 +252,16 @@ describe('where pictures are shown', () => {
 
   it('pins a section\'s pictures, and a redraw makes the same document a new version', async () => {
     const { draw, ledger, id } = await fixture();
-    await draw('home');
-    const first = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } });
-    expect(first.format === 2 && first.document.pictures).toEqual({ how: ['home@1'] });
-    expect(ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } }).revision).toBe(1);
-    await draw('home');
-    const second = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } });
+    await draw('front');
+    const first = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['front'] } } });
+    expect(first.format === 2 && first.document.pictures).toEqual({ how: ['front@1'] });
+    expect(ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['front'] } } }).revision).toBe(1);
+    await draw('front');
+    const second = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['front'] } } });
     expect(second.revision).toBe(2);
-    expect(second.format === 2 && second.document.pictures).toEqual({ how: ['home@2'] });
-    expect(ledger.getPlanBlueprint(id, 1)).toMatchObject({ document: { pictures: { how: ['home@1'] } } });
-    const missing = refusal(() => ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { today: ['home'], how: ['ghost'] } } }));
+    expect(second.format === 2 && second.document.pictures).toEqual({ how: ['front@2'] });
+    expect(ledger.getPlanBlueprint(id, 1)).toMatchObject({ document: { pictures: { how: ['front@1'] } } });
+    const missing = refusal(() => ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { today: ['front'], how: ['ghost'] } } }));
     expect(missing.problems).toEqual([
       { path: 'document.pictures.today', detail: 'names pictures for “What is there today”, which this document leaves out: write the section, or show them in another' },
       { path: 'document.pictures.how', detail: 'names "ghost", which is no picture of this plan: post it first' },
@@ -273,16 +273,16 @@ describe('where pictures are shown', () => {
 
   it('shows the pictures she named under her reply, as they were then', async () => {
     const { draw, send, ledger, id } = await fixture();
-    await draw('home');
+    await draw('front');
     await draw('list');
     const message = ledger.addPlanOwnerMessage(id, { text: 'Show me the screens.' });
-    const shown = await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['home'] }), 'application/json');
-    expect(shown.body).toEqual({ pictures: ['home@1'] });
-    expect((await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['list', 'home'] }), 'application/json')).body).toEqual({ pictures: ['home@1', 'list@1'] });
-    await draw('home');
+    const shown = await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['front'] }), 'application/json');
+    expect(shown.body).toEqual({ pictures: ['front@1'] });
+    expect((await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['list', 'front'] }), 'application/json')).body).toEqual({ pictures: ['front@1', 'list@1'] });
+    await draw('front');
     const reply = ledger.recordPlannerReply(id, { text: 'Here are the two screens.', throughMessageId: message.id });
-    expect(reply?.pictures).toEqual(['home@1', 'list@1']);
-    expect(ledger.listPlanMessages(id).map((each) => each.pictures ?? null)).toEqual([null, ['home@1', 'list@1']]);
+    expect(reply?.pictures).toEqual(['front@1', 'list@1']);
+    expect(ledger.listPlanMessages(id).map((each) => each.pictures ?? null)).toEqual([null, ['front@1', 'list@1']]);
     // The next turn starts with nothing to show.
     ledger.beginPlannerTurn(id);
     const next = ledger.addPlanOwnerMessage(id, { text: 'Thanks.' });
