@@ -67,6 +67,10 @@
   animation: plan-note-open 0.24s var(--ease-pop) both;
 }
 
+/* A requirement is a row of columns (its id, its words, its chip): the form
+   takes the whole row under them, not the id's column. */
+.plan-bp__req > .plan-note-form { grid-column: 1 / -1; }
+
 @keyframes plan-note-open {
   from { transform: translateY(-6px); }
   to { transform: none; }

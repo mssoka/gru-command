@@ -201,6 +201,9 @@ test.describe('on a touch phone', () => {
     await bar.locator('.plan-note-bar__add').tap();
     const form = sections.locator('.plan-bp__req[data-id="R3"] .plan-note-form');
     await expect(form.locator('.plan-note-form__on')).toHaveText('On Requirement R3: one scan');
+    // The whole width of the requirement's row, never the narrow column its id stands in.
+    const row = await sections.locator('.plan-bp__req[data-id="R3"]').boundingBox();
+    expect((await form.boundingBox())!.width).toBeGreaterThan(row!.width * 0.95);
     await form.locator('textarea').fill('Scanning first, typing only as a fallback.');
     await form.locator('.plan-note-form__add').tap();
     await expect(sections.locator('mark[data-note="N1"]')).toHaveText('one scan');
