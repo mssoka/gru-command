@@ -203,13 +203,18 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
   });
   // GC's own words, traced to nothing: the Blueprint reaches the minion once,
   // in its slice, never copied into every statement's trace.
-  const path = (JSON.parse(part(PART.blueprint).raw) as { readonly path: string }).path;
+  const file = JSON.parse(part(PART.blueprint).raw) as { readonly path: string; readonly markdown: string };
+  const path = file.path;
+  // The Markdown's sha256 makes this heist new exactly when the Blueprint's
+  // text changed, so each approved change refreshes the repository's copy
+  // and an unchanged one is not written twice.
+  const written = digest(file.markdown);
   const gc = (text: string): Statement => ({ text, traces: [], clarification: true });
   const blueprint: Heist = {
     id: BLUEPRINT_FILE_HEIST,
     title: BLUEPRINT_FILE_TITLE,
     goal: gc(`Write the plan's Blueprint to ${path}, so every minion working on this plan finds the version the owner approved.`),
-    scope: [gc(`Create or replace ${path} with exactly the Markdown in plan.blueprintFile.markdown, byte for byte.`)],
+    scope: [gc(`Create or replace ${path} with exactly the Markdown in plan.blueprintFile.markdown (sha256 ${written}), byte for byte.`)],
     exclusions: [gc('Nothing else in the repository changes: no code, no other document, no configuration.')],
     acceptance: [{ ...gc(`${path} holds exactly the Blueprint given, and it is the only file the change touches.`), requirementIds: [] }],
     verification: [gc(`Show that ${path} matches the Blueprint given, byte for byte.`)],

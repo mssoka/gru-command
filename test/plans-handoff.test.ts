@@ -281,6 +281,27 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(entries.get('quick-add')!.prerequisites).toEqual([{ id: entries.get('shared-list')!.id, milestone: 'merged' }, { id: entries.get('barcode-scanning')!.id, milestone: 'merged' }]);
     expect(h.ledger.listPipelineEntries()).toHaveLength(4);
   });
+
+  it('refreshes the Blueprint in the repository with each approved change, and leaves a heist already handed over to finish as approved', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const first = entriesByHeist(h);
+    const heists = [...(PANTRY_BUILD['heists'] as Record<string, unknown>[])];
+    heists[2] = { ...heists[2], goal: 'One scan adds it to the shared list.' };
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    // The changed heist goes again as a follow-up, with a new Blueprint file;
+    // what it waits on is handed over as it reads in this version too.
+    const next = await h.approve(planId, ['quick-add']);
+    expect([next.status, next.body['approval']]).toMatchObject([200, { revision: 2, selected: ['quick-add'], blueprintFile: true }]);
+    const now = entriesByHeist(h);
+    expect(h.ledger.listPipelineEntries()).toHaveLength(ALL.length + 1 + 2);
+    expect([now.get('quick-add')!.id, now.get(BLUEPRINT_FILE_HEIST)!.id].some((id) => [...first.values()].some((entry) => entry.id === id))).toBe(false);
+    expect(now.get('quick-add')!.prerequisites).toEqual(first.get('quick-add')!.prerequisites);
+    expect(String((briefingOf(h, BLUEPRINT_FILE_HEIST).plan['blueprintFile'] as { markdown: string }).markdown)).toContain('One scan adds it to the shared list.');
+    // The first version's heists stay as they were approved.
+    expect(h.pipeline.entry(first.get('quick-add')!.id)?.state).toBe(first.get('quick-add')!.state);
+  });
 });
 
 describe('who can approve', () => {
