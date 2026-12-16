@@ -475,6 +475,15 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
     })]);
     expect(notices(r.ledger, 'merge.auto-left')[0]?.detail).toContain('The file: package.json');
     expect(autoMergeNote(r.ledger, 'job-1', H)).toBe('GC left this one to you: it changes the project\'s dependencies, which bring in code Perkins does not see.');
+    // Held by a word in its path: the reason names the word.
+    const worded = rig();
+    const panel = seedReady(worded.ledger, { jobId: 'job-1', number: 7 });
+    const judgement = { mergeable: false, reason: 'settings_or_data', path: 'src/components/ConfigPanel.tsx', word: 'config' } as const;
+    await consider(worded.merger({ judgement }), panel, openPull(panel));
+    expect(events(worded.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({
+      refusal: 'settings_or_data', word: 'config', why: 'its path names configuration, so it may change the settings the project runs with',
+    })]);
+    expect(autoMergeNote(worded.ledger, 'job-1', H)).toBe('GC left this one to you: its path names configuration, so it may change the settings the project runs with.');
   });
 });
 
@@ -1233,12 +1242,12 @@ describe('a revert of a pull request GC merged stops the repository', () => {
   it('a repository is one repository in both watches, however its name is spelled: GC\'s merge is read once a pass', async () => {
     const r = rig();
     r.host.checks.set(MERGE_COMMIT, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
-    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    // The lane spells it `Acme/App`; GitHub `ACME/app`.
+    const first = { ...seedReady(r.ledger, { jobId: 'job-1', number: 7 }), repo: { host: 'github.com', owner: 'Acme', repo: 'App' } };
     const merger = r.merger();
-    // GitHub spells it `Acme/App`; the lane's origin `acme/app`.
-    const pull = openPull(first, { url: 'https://github.com/Acme/App/pull/7' });
+    const pull = openPull(first, { url: 'https://github.com/ACME/app/pull/7' });
     await consider(merger, first, pull);
-    expect(allEvents(r.ledger, 'merge.auto-merged')).toEqual([expect.objectContaining({ url: 'https://github.com/Acme/App/pull/7' })]);
+    expect(allEvents(r.ledger, 'merge.auto-merged')).toEqual([expect.objectContaining({ url: 'https://github.com/ACME/app/pull/7' })]);
     const pass = merger.beginPass();
     await consider(merger, first, pull, pass);
     const call = async <T>(_label: string, work: () => Promise<T>): Promise<T> => work();

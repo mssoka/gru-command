@@ -6,6 +6,7 @@ import {
   judgeReviewedWith,
   reviewedKind,
   reviewedPathRefusal,
+  reviewedRefusalWhy,
   type ReviewedJudgement,
   type ReviewedRefusal,
 } from '../src/dispatch/reviewed-change.js';
@@ -249,6 +250,10 @@ describe('what always waits for the owner', () => {
     expect(inTree('stacks/web/index.ts', { stacks: ['Pulumi.yaml', 'web'] })).toBe('deploy_or_infrastructure');
     expect(inTree('mychart/templates/_helpers.tpl', { mychart: ['Chart.yaml', 'templates'] })).toBe('deploy_or_infrastructure');
     expect(inTree('mychart/README.md', { mychart: ['Chart.yaml'] })).toBeNull();
+    // CDK for Terraform and cdk8s, like CDK.
+    expect(inTree('main.ts', { '': ['cdktf.json', 'main.ts'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('k8s-app/main.ts', { 'k8s-app': ['cdk8s.yaml', 'main.ts'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('main.ts', { '': ['main.ts'] })).toBeNull();
     // Capistrano runs its tasks beside the Capfile, nothing else there.
     expect(inTree('lib/capistrano/tasks/assets.rake', { '': ['Capfile', 'lib'] })).toBe('deploy_or_infrastructure');
     expect(inTree('lib/app/models.rb', { '': ['Capfile', 'lib'] })).toBeNull();
@@ -267,6 +272,49 @@ describe('what always waits for the owner', () => {
     const versions = commit(repo, { 'svc/project/Dependencies.scala': 'object D\n' });
     expect(judge(repo, scala, versions)).toMatchObject({ mergeable: false, reason: 'build_or_config_file', path: 'svc/project/Dependencies.scala' });
     expect(judge(repo, versions, commit(repo, { 'svc/src/Main.scala': 'object Main\n' }))).toMatchObject({ mergeable: true });
+  });
+
+  it('build code in folders named build, build-logic and xtask, Mage, configure, Groovy, Leiningen, Amplify and database seeds', () => {
+    const held: Readonly<Record<string, ReviewedRefusal>> = {
+      'build-logic/convention/src/main/kotlin/AndroidApplicationConventionPlugin.kt': 'build_or_config_file',
+      'build/lib/compilation.ts': 'build_or_config_file',
+      'Tools/build/freeze_modules.py': 'build_or_config_file',
+      'xtask/src/dist.rs': 'build_or_config_file',
+      'magefile.go': 'build_or_config_file',
+      'configure': 'build_or_config_file',
+      'configure.py': 'build_or_config_file',
+      'vars/buildPlugin.groovy': 'build_or_config_file',
+      'ring-core/project.clj': 'dependencies',
+      'amplify/backend.ts': 'deploy_or_infrastructure',
+      'db/fixtures/002_groups.rb': 'database_seed',
+      'db/seeds/04_admin.rb': 'database_seed',
+      'db/seeds.rb': 'database_seed',
+    };
+    for (const [path, reason] of Object.entries(held)) expect([path, byName(path)]).toEqual([path, reason]);
+    // Only folders named exactly so, and seeds only under a database folder.
+    for (const path of ['src/builder/index.ts', 'src/rebuild.ts', 'src/configured.ts', 'src/seeds.ts', 'lib/fixtures_helper.rb', 'src/amplifyClient.ts']) {
+      expect([path, byName(path)]).toEqual([path, null]);
+    }
+    expect(changed({ 'db/seeds/04_admin.rb': 'User.create!\n' })).toMatchObject({ mergeable: false, reason: 'database_seed', path: 'db/seeds/04_admin.rb' });
+  });
+
+  it('a file held by a word in its path says which word: "its path names configuration", not "a settings or data file"', () => {
+    expect(changed({ 'src/components/ConfigPanel.tsx': 'export {}\n' })).toEqual({
+      mergeable: false, reason: 'settings_or_data', path: 'src/components/ConfigPanel.tsx', word: 'config',
+    });
+    const why = (path: string): string => {
+      const judgement = changed({ [path]: 'x\n' });
+      if (judgement.mergeable) throw new Error(`${path} merged`);
+      return reviewedRefusalWhy(judgement);
+    };
+    expect(why('src/main/java/app/SecurityConfig.java')).toBe('its path names configuration, so it may change the settings the project runs with');
+    expect(why('scripts/release-notes.ts')).toBe('its path names a release, so it may change how the project is deployed or run elsewhere, and a revert does not undo a deploy');
+    expect(why('src/deployTarget.ts')).toMatch(/^its path names a deployment, /u);
+    expect(why('ent/migrate/schema.go')).toBe('its path names a migration, so it may change a database, and a revert does not undo a migration that ran');
+    expect(why('tools/ci_shards.py')).toBe('its path names CI, so it may change how CI runs, and CI decides what counts as green');
+    // A data file no word held keeps the plain reason.
+    expect(why('data/prices.csv')).toBe('it changes a settings or data file');
+    expect(changed({ 'data/prices.csv': 'a,b\n' })).not.toHaveProperty('word');
   });
 
   it('SQL, shell, PowerShell and batch files everywhere, and minified files', () => {

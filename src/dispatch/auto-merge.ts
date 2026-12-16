@@ -29,7 +29,7 @@ import {
   type TrackedLane,
 } from './github-poll.js';
 import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
-import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
+import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, reviewedRefusalWhy, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
 import {
   AUTO_MERGE_HELD_EVENT,
   AUTO_MERGE_LOST_EVENT,
@@ -817,7 +817,9 @@ export class AutoMerger implements AutoMergeStep {
         ownerWait: mergeWaitFor(this.config(), final.repoName),
       });
       if (!judgement.mergeable) {
-        return leave('kept_for_owner', { why: REVIEWED_REFUSAL_TEXT[judgement.reason], refusal: judgement.reason, path: judgement.path, merge_base: mergeBase });
+        return leave('kept_for_owner', {
+          why: reviewedRefusalWhy(judgement), refusal: judgement.reason, path: judgement.path, ...(judgement.word !== undefined ? { word: judgement.word } : {}), merge_base: mergeBase,
+        });
       }
       files = judgement.files.map(reviewedFileView);
       record = reviewedFilesRecord(judgement.files);

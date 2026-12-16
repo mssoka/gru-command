@@ -1358,20 +1358,29 @@ every extension:
   or ci holds the file (`config/deploy.rb`, `src/deployTarget.ts`,
   `config/settings/production.py` and `test-requirements.txt` wait;
   `publisher.ts` and `released.ts` merge). Documents (`.md`, `.markdown`)
-  are exempt; `.txt` is not;
+  are exempt; `.txt` is not. The reason names the word: "its path names
+  configuration" for `src/components/ConfigPanel.tsx`;
 - **SQL, shell, PowerShell and batch files** wait everywhere: SQL can
   change a database, and scripts drive builds, CI and releases;
-- **a project file in the tree:** beside a `cdk.json`, `Pulumi.yaml` or
-  `Chart.yaml` the whole folder waits; beside a `Capfile`, what Capistrano
-  runs (`config/deploy*`, `lib/capistrano/`); `serverless.*` and
-  `sst.config.*` themselves;
-- **build code:** `buildSrc/`, sbt's `project/` beside a `build.sbt`,
-  `meson_options.txt`, and the build languages (`.kts`, `.cmake`, `.mk`,
-  `.bzl`, `.nix`, `.gradle`, `.sbt`);
+- **a project file in the tree:** beside a `cdk.json`, `cdktf.json`,
+  `cdk8s.yaml`, `Pulumi.yaml` or `Chart.yaml` the whole folder waits; beside
+  a `Capfile`, what Capistrano runs (`config/deploy*`, `lib/capistrano/`);
+  `serverless.*`, `sst.config.*` and an `amplify/` folder themselves;
+- **build code:** folders named exactly `build`, `buildSrc`, `build-logic`
+  or `xtask`; sbt's `project/` beside a `build.sbt`; `meson_options.txt`,
+  `magefile.*`, `configure` and `configure.*`; and the build languages
+  (`.kts`, `.cmake`, `.mk`, `.bzl`, `.nix`, `.gradle`, `.sbt`, `.groovy`).
+  Leiningen's `project.clj` waits as dependencies;
+- **database seeds:** `seeds` or `fixtures` under a `db/` folder
+  (`db/seeds.rb`, `db/seeds/admin.rb`): a revert does not take back data
+  already loaded;
 - **minified files** (`.min.js`, `.min.css`): nobody reads them.
 
 No list can know every project. GC holds what it recognises; `[merge.wait]`
-is where you add the rest.
+is where you add the rest: files whose job only your project knows, such as
+Laravel's `bootstrap/app.php` (middleware, routing and error handling for
+the whole app), a Next.js `middleware.ts`, or the file that sets up an
+Express app.
 
 **What waits although its kind could merge**, whatever Perkins said. Names
 are matched without letter case, across languages:
@@ -1442,8 +1451,12 @@ asks, or give the repository a new setting:
 - a merge GC made is no longer on the main branch (a force-push or a reset
   dropped it): for 7 days after GC's newest merge, each look first asks
   whether that merge is still on the branch; when it is gone, GC also checks
-  its older merges once, stops once naming the newest, and looks on from the
-  branch's newest commit. A lost merge stops GC only once;
+  its older merges once, reads the reverts since its last look as usual, and
+  stops once, naming the newest lost merge and any revert it found. A lost
+  merge stops GC only once. A merge is checked only against the branch it
+  went into: when the repository's main branch is another one now, or
+  GitHub no longer has that branch, its merges are settled without a stop,
+  and GC's log says why;
 - the checks on a merge GC made failed, or had not finished an hour after
   it;
 - GC could not read far enough back on the main branch to see whether a
