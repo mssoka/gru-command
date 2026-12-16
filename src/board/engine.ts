@@ -1,3 +1,4 @@
+import { autoMergeHasHead } from '../dispatch/auto-merge.js';
 import { GruMailbox } from '../gru-mailbox/service.js';
 import type { MailboxSnapshot } from '../ledger/mailbox.js';
 import type { Role } from '../config.js';
@@ -1111,6 +1112,11 @@ export class BoardEngine {
       .filter((job) => job.status === 'in-review' && job.prUrl !== null)
       .map((job) => {
         const row = ownerReadyRow(this.ledger, job, this.now());
+        // GC merges low-risk pull requests by itself (#702): for 5 minutes
+        // while its merge request for this head is out, or once it has
+        // merged it, the owner is not offered the same merge. A head GC left
+        // to the owner is never covered, so its row shows as before.
+        if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
         const prMedia = this.prMedia?.();
         if (row === null || prMedia === undefined) return row;
         const media = ownerPrMediaView(this.ledger, row, prMedia, this.prMediaPublishing());

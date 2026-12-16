@@ -402,9 +402,9 @@ describe('worktree lane release endpoint (r4)', () => {
   it('a release whose removal left its own resources answers 409 naming them, a custody refusal answers 400, and each logs the lane and the check that fired', async () => {
     let race: string | null = null;
     const h = await bootLane({
-      // The release's tail resolves the base once the checkout is gone: the path re-created then is residue.
+      // The release logs its removal once the checkout is gone, before its flip (#707): the path re-created then is residue.
       log: (_level, message) => {
-        if (race !== null && message.startsWith('base resolution degraded') && !existsSync(race)) {
+        if (race !== null && message === 'lane tree removed' && !existsSync(race)) {
           const path = race;
           race = null;
           mkdirSync(path, { recursive: true });
@@ -446,9 +446,9 @@ describe('worktree lane release endpoint (r4)', () => {
   it('a retry while the residue of an earlier release still stands answers the same 409 naming it, and the release finishes once it is cleared', async () => {
     let race: { readonly path: string; readonly admin: string } | null = null;
     const h = await bootLane({
-      // The release's tail resolves the base once the checkout is gone: a folder that names the checkout, back then, is residue.
+      // The release logs its removal once the checkout is gone, before its flip (#707): a folder that names the checkout, back then, is residue.
       log: (_level, message) => {
-        if (race !== null && message.startsWith('base resolution degraded') && !existsSync(race.path)) {
+        if (race !== null && message === 'lane tree removed' && !existsSync(race.path)) {
           const { path, admin } = race;
           race = null;
           mkdirSync(admin, { recursive: true });
@@ -495,8 +495,10 @@ describe('worktree lane release endpoint (r4)', () => {
     const h = await bootLane({
       log: (level, message, fields) => {
         if (level === 'warn') warnings.push({ message, fields });
-        // The fresh head is resolved after the branch step; the lane's path comes back then.
-        if (armed !== null && message.startsWith('base resolution degraded') && branchesOf(armed.repo, armed.branch) === '' && !existsSync(armed.path)) {
+      },
+      // The sweep-completion hook runs after the branch step (#707: the fresh head is resolved before it); the lane's path comes back then.
+      onSwept: () => {
+        if (armed !== null && branchesOf(armed.repo, armed.branch) === '' && !existsSync(armed.path)) {
           const { path } = armed;
           armed = null;
           mkdirSync(path, { recursive: true });

@@ -689,6 +689,7 @@ describe('owner chime — live board wiring', () => {
     view.bindClient(client);
     view.setToastHandler((notification) => {
       outcomes.push(chime.notify(notification));
+      return () => true; // as main.ts wires it: the toast is on screen
     });
 
     view.render(boardSnapshot([])); // history baseline
@@ -747,6 +748,7 @@ describe('owner chime — live board wiring', () => {
     view.bindClient(client);
     view.setToastHandler((notification) => {
       outcomes.push(chime.notify(notification));
+      return () => true; // as main.ts wires it: the toast is on screen
     });
 
     view.render(boardSnapshot([])); // history baseline
@@ -805,6 +807,7 @@ describe('owner chime — live board wiring', () => {
     view.bindClient(client);
     view.setToastHandler((notification) => {
       outcomes.push(chime.notify(notification));
+      return () => true; // as main.ts wires it: the toast is on screen
     });
 
     view.render(boardSnapshot([])); // history baseline

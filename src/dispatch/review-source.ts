@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
-import { isGitHubRemote } from './review-path.js';
+import { githubCommitStatusPath, isGitHubRemote } from './review-path.js';
 import { RecordNotFound, type LedgerApi, type StandingScopeFailure } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { isReportDeliverable } from '../ledger/obligations.js';
@@ -1026,21 +1026,23 @@ export function parseCoverageCarryRequest(body: Record<string, unknown>): Covera
   return checkCoverageCarryRequest({ lastReviewedSha, targetSha, ...(Object.hasOwn(body, 'base_sha') ? { baseSha } : {}) });
 }
 
-/** The question ran past its deadline: the answer is "not carried". */
-class CoverageDeadlineError extends Error {
+/** The question ran past its deadline: the answer is "not carried". The
+ * low-risk merge classifier (#702) reads with the same reader and the same
+ * deadline, and catches this the same way. */
+export class CoverageDeadlineError extends Error {
   constructor() { super('the coverage question ran past its deadline'); this.name = 'CoverageDeadlineError'; }
 }
 
 /** The one deadline of a question. Every git call and every loop over the
  * changed paths checks it: the whole judgement runs on the event loop. */
-interface CarryDeadline {
+export interface CarryDeadline {
   /** Milliseconds left. */
   readonly left: () => number;
   /** Throws {@link CoverageDeadlineError} once nothing is left. */
   readonly check: () => void;
 }
 
-function carryDeadline(ms: number, now: () => number): CarryDeadline {
+export function carryDeadline(ms: number, now: () => number): CarryDeadline {
   const at = now() + ms;
   const left = (): number => at - now();
   return {
@@ -1053,7 +1055,7 @@ function carryDeadline(ms: number, now: () => number): CarryDeadline {
 
 /** One git read of the question's repository. `overflow`: its output passed
  * {@link COVERAGE_GIT_OUTPUT_MAX_BYTES} and was cut off. */
-type CarryRead = (args: readonly string[]) => { readonly status: number | null; readonly stdout: Buffer; readonly overflow: boolean };
+export type CarryRead = (args: readonly string[]) => { readonly status: number | null; readonly stdout: Buffer; readonly overflow: boolean };
 
 /**
  * The carry's git reads. The commits are read as they are, never as a local
@@ -1083,14 +1085,14 @@ function carryReader(cwd: string, deadline: CarryDeadline): CarryRead {
 
 /** The lane repository's object store: its reader and canonical common git
  * directory. */
-interface CarryStore {
+export interface CarryStore {
   readonly read: CarryRead;
   readonly commonDir: string;
 }
 
 /** The lane repository's store, or why there is none. A shallow history
  * hides parents, so it proves no ancestry. */
-function carryStore(repoPath: string, deadline: CarryDeadline): CarryStore | 'repository_unavailable' | 'shallow_repository' {
+export function carryStore(repoPath: string, deadline: CarryDeadline): CarryStore | 'repository_unavailable' | 'shallow_repository' {
   if (!existsSync(repoPath)) return 'repository_unavailable';
   const identity = carryReader(repoPath, deadline)(['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (identity.status !== 0) return 'repository_unavailable';
@@ -1104,7 +1106,7 @@ function carryStore(repoPath: string, deadline: CarryDeadline): CarryStore | 're
 
 /** The commit an exact id names, or null. A ref spelled like the id never
  * stands in for it. */
-function carryCommit(read: CarryRead, id: string): string | null {
+export function carryCommit(read: CarryRead, id: string): string | null {
   const result = read(['rev-parse', '--verify', '--quiet', `${id}^{commit}`]);
   const commit = result.stdout.toString('utf-8').trim();
   return result.status === 0 && commit.startsWith(id) ? commit : null;
@@ -1118,14 +1120,14 @@ function refTip(read: CarryRead, ref: string): string | null {
 
 /** Whether `ancestor` is `commit` or one of its ancestors; null when git
  * cannot say. */
-function carryAncestor(read: CarryRead, ancestor: string, commit: string): boolean | null {
+export function carryAncestor(read: CarryRead, ancestor: string, commit: string): boolean | null {
   const { status } = read(['merge-base', '--is-ancestor', ancestor, commit]);
   return status === 0 ? true : status === 1 ? false : null;
 }
 
 /** The one merge base of two commits, or null (none, several, or git
  * cannot say). */
-function soleMergeBase(read: CarryRead, one: string, other: string): string | null {
+export function soleMergeBase(read: CarryRead, one: string, other: string): string | null {
   const result = read(['merge-base', '--all', one, other]);
   const bases = result.stdout.toString('utf-8').split('\n').filter((line) => line !== '');
   return result.status === 0 && bases.length === 1 ? bases[0]! : null;
@@ -1171,7 +1173,7 @@ export function parseCoverageDiff(raw: Buffer, check: () => void = () => {}): re
  * moved submodule. Output the read cut off is more records than
  * {@link REVIEW_DELTA_MAX_PATHS} paths of {@link COVERAGE_PATH_MAX_BYTES}
  * can fill. */
-function carryDiff(
+export function carryDiff(
   read: CarryRead, from: string, to: string, check: () => void,
 ): readonly CoverageDiffRecord[] | 'delta_unreadable' | 'delta_record_unreadable' | 'delta_too_large' {
   const result = read(['diff-tree', '-r', '-z', '--raw', '--no-commit-id', '--no-renames', '--ignore-submodules=none', from, to, '--']);
@@ -1189,7 +1191,7 @@ function carryPaths(read: CarryRead, from: string, to: string, check: () => void
 
 /** `.gru-command` or anything in it, in any letter case: a case-insensitive
  * checkout reads them all as the manifest folder. */
-function isGruCommandPath(path: string): boolean {
+export function isGruCommandPath(path: string): boolean {
   const [first] = path.split('/');
   return first!.toLowerCase() === MANIFEST_DIR;
 }
@@ -1215,7 +1217,7 @@ function entriesNamed(read: CarryRead, tree: string, name: string): readonly Tre
  * defaults when there was none, null when what stood there cannot be read as
  * the manifest. That includes the folder or file spelled in another letter
  * case (a case-insensitive checkout reads it) and a symlink. */
-function reviewRulesAt(read: CarryRead, commit: string): { readonly review: ManifestReview; readonly manifestBlob: string | null } | null {
+export function reviewRulesAt(read: CarryRead, commit: string): { readonly review: ManifestReview; readonly manifestBlob: string | null } | null {
   const none = { review: DEFAULT_MANIFEST_REVIEW, manifestBlob: null };
   const folders = entriesNamed(read, commit, MANIFEST_DIR);
   if (folders === null) return null;
@@ -1245,7 +1247,7 @@ function reviewRulesAt(read: CarryRead, commit: string): { readonly review: Mani
 /** A regular file nobody can run, on each side it exists: no symlink, no
  * submodule, no executable bit. A change of type always has one of those on a
  * side. */
-function isPlainFile(record: CoverageDiffRecord): boolean {
+export function isPlainFile(record: CoverageDiffRecord): boolean {
   return [record.oldMode, record.newMode].every((mode) => mode === '000000' || mode === '100644');
 }
 
@@ -1268,21 +1270,21 @@ const INSTRUCTION_NAMES = new Set(REVIEW_INSTRUCTION_FILE_NAMES.map(foldedName))
 
 /** Whether a path's file name is in the instruction-file family, compared
  * after folding. A file an instruction file imports by path is not. */
-function isInstructionFile(path: string): boolean {
+export function isInstructionFile(path: string): boolean {
   const name = foldedName(path.slice(path.lastIndexOf('/') + 1));
   return INSTRUCTION_NAMES.has(name) || INSTRUCTION_PREFIXES.some((prefix) => name === prefix.slice(0, -1) || name.startsWith(prefix));
 }
 
 /** A dotfile or anything under a hidden folder: configuration, never
  * documentation, whatever its extension (`.claude/`, `.github/`). */
-function isHiddenPath(path: string): boolean {
+export function isHiddenPath(path: string): boolean {
   return path.split('/').some((segment) => segment.startsWith('.'));
 }
 
 /** Whether the globs count a path as documentation: an including glob
  * matches it and no excluding one does, as `[capture] paths` reads them.
  * `check` runs before every match: the question's deadline. */
-function isDocumentation(globs: readonly CaptureGlob[], path: string, check: () => void): boolean {
+export function isDocumentation(globs: readonly CaptureGlob[], path: string, check: () => void): boolean {
   for (const glob of globs) {
     check();
     if (glob.exclude && glob.matches(path)) return false;
@@ -2280,7 +2282,7 @@ export async function readGitHubCommitStatusCount(prUrl: string, sha: string): P
   const pull = githubPull(prUrl);
   if (pull === null || !/^[0-9a-f]{40}$/iu.test(sha)) return null;
   try {
-    const { stdout } = await execFileAsync('gh', ['api', '--hostname', pull.host, `repos/${pull.owner}/${pull.repo}/commits/${sha}/status`, '--jq', '.total_count'], {
+    const { stdout } = await execFileAsync('gh', ['api', '--hostname', pull.host, githubCommitStatusPath(pull.owner, pull.repo, sha), '--jq', '.total_count'], {
       encoding: 'utf8', timeout: CODE_HOST_READ_TIMEOUT_MS, maxBuffer: 1024 * 1024,
     });
     const count = Number(stdout.trim());

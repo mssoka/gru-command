@@ -142,6 +142,17 @@ const ROUTING_LABEL: Readonly<Record<NotificationView['routing'], string>> = {
   'needs-owner': 'FOR YOU',
 };
 
+/** Whether the page is out of sight (a background tab, a minimised
+ * window): nothing drawn in it counts as seen. */
+function pageHidden(): boolean {
+  return document.visibilityState !== 'visible';
+}
+
+/** Whether a board element is in the page and not inside a hidden one. */
+function drawnInPage(node: HTMLElement): boolean {
+  return node.isConnected && !node.hidden && node.closest('[hidden]') === null;
+}
+
 /** Why the Update button's request was refused: the server's own reason,
  * or `noAnswer` when the request got none. */
 /** Text with every number in a reserved two-digit slot (`.num`): a check
@@ -378,7 +389,7 @@ export class BoardView {
   /** Reloads the page into the new board once the update is done. */
   private reloadPage: () => void = () => location.reload();
   /** Toast + browser-notification surface (E7). */
-  private onToast: ((notification: NotificationView) => void) | null = null;
+  private onToast: ((notification: NotificationView) => (() => boolean) | void) | null = null;
   private snapshot: BoardSnapshot | null = null;
   /** Actions and receipts are live only for a snapshot from the currently bound client. */
   private snapshotIsCurrent = false;
@@ -431,6 +442,11 @@ export class BoardView {
   private readonly seenOwnerIds = new Set<string>();
   /** E7: display receipts already sent (id → surfaces sent). */
   private readonly sentShown = new Map<string, Set<string>>();
+  /** Display receipts held while the page is not visible (a background
+   * tab, a minimised window), each with how to tell whether its card is
+   * still drawn when the page is seen again (#702: a receipt starts the
+   * first day of automatic merging). */
+  private readonly heldShown = new Map<string, { readonly notification: NotificationView; readonly surface: string; readonly drawn: () => boolean }>();
   /** E7: notification ids previously seen (new arrivals toast). */
   private readonly knownNotificationIds = new Set<string>();
   /** v4.1/v5: the SETTLED rolling window — now reversible (3-preview). */
@@ -459,6 +475,7 @@ export class BoardView {
   ) {
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
+    document.addEventListener('visibilitychange', () => this.releaseHeldShown());
     // The PLANS band sits right after FOR YOU; it is the board's own
     // element, hidden until a snapshot carries a plan.
     this.plansMount = el('section', 'board-band board-band--plans');
@@ -511,8 +528,10 @@ export class BoardView {
   }
 
   /** E7: wire the live toast surface (main wires toasts + browser
-   * notifications after construction). */
-  setToastHandler(handler: (notification: NotificationView) => void): void {
+   * notifications after construction). A handler that returns whether its
+   * toast is still on screen earns the `web-toast` receipt; one that
+   * returns nothing proves no display. */
+  setToastHandler(handler: (notification: NotificationView) => (() => boolean) | void): void {
     this.onToast = handler;
   }
 
@@ -1257,7 +1276,7 @@ export class BoardView {
     }
     const node = this.lessonProposalCard(row, current, focusBase);
     if (current.open) this.renderLessonSheet(item.id, current);
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(node));
     return node;
   }
 
@@ -3688,12 +3707,14 @@ export class BoardView {
   }
 
   private markNotificationPanelShown(notifications: readonly NotificationView[]): void {
-    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent) return;
+    // A panel left open in a page nobody is looking at shows nothing: its
+    // rows are marked seen, and receipted, when the page is seen again.
+    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent || pageHidden()) return;
     // An open panel can start displaying new current rows after a reconnect;
     // receipt that render just as we do an explicit open.
     for (const notification of notifications) {
       if (notification.routing === 'needs-owner') this.seenOwnerIds.add(notification.id);
-      this.sendShown(notification, 'web-panel');
+      this.sendShown(notification, 'web-panel', () => drawnInPage(this.notificationPanel));
     }
     this.updateBadge(notifications);
   }
@@ -3942,7 +3963,7 @@ export class BoardView {
       });
       card.append(seen);
     }
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(card));
     return card;
   }
 
@@ -4284,8 +4305,8 @@ export class BoardView {
       // answered it on another device): nothing is asked of them here.
       if (firstRender || notification.ackedAt !== null || notification.resolvedAt !== null) continue;
       if (isAnsweredNotification(notification)) continue;
-      this.onToast?.(notification);
-      this.sendShown(notification, 'web-toast');
+      const onScreen = this.onToast?.(notification);
+      if (typeof onScreen === 'function') this.sendShown(notification, 'web-toast', onScreen);
     }
   }
 
@@ -4294,8 +4315,14 @@ export class BoardView {
   /** One display receipt per (id, surface) — receipts never spam. The
    * server upgrades shown_at per surface, so a toast receipt never
    * suppresses a later panel receipt. */
-  private sendShown(notification: NotificationView, surface: string): void {
+  private sendShown(notification: NotificationView, surface: string, drawn: () => boolean): void {
     if (!this.snapshotIsCurrent) return;
+    const key = `${notification.id}\n${surface}`;
+    if (pageHidden()) {
+      this.heldShown.set(key, { notification, surface, drawn });
+      return;
+    }
+    this.heldShown.delete(key);
     let surfaces = this.sentShown.get(notification.id);
     if (surfaces === undefined) {
       surfaces = new Set<string>();
@@ -4306,6 +4333,19 @@ export class BoardView {
     void this.boardClient?.markNotificationShown(notification.id, surface).then((landed) => {
       if (!landed) surfaces.delete(surface); // retry on the next upgrade
     });
+  }
+
+  /** The page is seen again: send each held receipt whose card is still
+   * drawn (a toast that came and went while hidden was never seen), and
+   * mark an open panel's rows seen. */
+  private releaseHeldShown(): void {
+    if (pageHidden()) return;
+    const held = [...this.heldShown.values()];
+    this.heldShown.clear();
+    for (const receipt of held) {
+      if (receipt.drawn()) this.sendShown(receipt.notification, receipt.surface, receipt.drawn);
+    }
+    if (!this.notificationPanel.hidden) this.markNotificationPanelShown(this.snapshot?.notifications ?? []);
   }
 
   /** Badge = unacked needs-owner items not yet seen here, at ANY severity
