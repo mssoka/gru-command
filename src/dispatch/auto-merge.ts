@@ -611,7 +611,7 @@ export class AutoMerger implements AutoMergeStep {
     // A stop whose card could not be posted gets it now (review M1).
     const stop = currentStop(this.ledger, lane.repo);
     if (stop !== null) postStopCard(this.ledger, this.notifications, stop);
-    this.noteExpiredRed(lane.repo);
+    if (this.mergingOn(lane)) this.noteExpiredRed(lane.repo);
     const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
     await this.watchOncePerPass(pass, input, repoKey);
     const head = pull.headSha?.toLowerCase() ?? null;
@@ -971,6 +971,18 @@ export class AutoMerger implements AutoMergeStep {
       });
       this.log('info', 'automatic merge: a repository merges code Perkins passed by itself', { repo: name });
     }
+  }
+
+  /** Whether GC merges by itself in the lane's repository (review L-d): its
+   * setting is not off, and a setting the owner did not write waits for the
+   * card's answer. */
+  private mergingOn(lane: TrackedLane): boolean {
+    const laneRecord = this.ledger.listWorktrees({ jobId: lane.jobId }).find((record) => record.kind === 'job' && record.status !== 'swept');
+    if (laneRecord === undefined) return false;
+    const repoName = this.repoNameFor(laneRecord.repoPath);
+    if (repoName === null || !this.managedRepos().includes(repoName)) return false;
+    const setting = mergeSettingFor(this.config(), repoName);
+    return setting.mode !== 'off' && (setting.explicit || this.cardState() === 'on');
   }
 
   /** In a `"reviewed"` repository, the GitHub repository and default branch

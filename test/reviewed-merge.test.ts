@@ -572,6 +572,15 @@ describe('a red main branch pauses every automatic merge, and green lifts the pa
     await consider(merger, lane, openPull(lane));
     expect(r.host.merges()).toEqual(['merge #7']);
     expect(notices(r.ledger, 'merge.red-main-expired').map((row) => row.title)).toEqual(['GC no longer waits for the workflow "Release" in acme/app']);
+    // Where merging is off, nothing is said about it.
+    const quiet = rig();
+    quiet.ledger.appendCustomEvent({ kind: DEFAULT_BRANCH_CI_EVENT, payload: {
+      scope: 'acme/app:4', repo: 'acme/app', host: 'github.com', sha: TIP, workflow_id: 4, verdict: 'red', event: 'push', run_id: 40, created_at: daysAgo(8), workflow: 'Release',
+    } });
+    const off = seedReady(quiet.ledger, { jobId: 'job-1', number: 7 });
+    await consider(quiet.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'off' } } }), off, openPull(off));
+    expect(notices(quiet.ledger, 'merge.red-main-expired')).toEqual([]);
+    expect(quiet.host.merges()).toEqual([]);
     // Another host's repository of the same name holds nothing here.
     cursor('acme/app:6', { workflow_id: 6, verdict: 'red', event: 'push', run_id: 60, created_at: daysAgo(0), host: 'git.example.org' });
     expect(redMainWorkflow(r.ledger, REPO, Date.now()).red).toBeNull();
