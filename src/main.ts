@@ -79,6 +79,7 @@ import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
+import { createBuildStatusReader } from './plans/build-status-reader.js';
 import { planBuildCapture } from './plans/build-slice.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
@@ -676,9 +677,19 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // How each plan's build stands (#693 phase 3): the PLANS band, the job
+  // rows, the plan routes and the Plan room's stream read it. Automatic
+  // merging (#702) fills `mergesItself` once it is in this tree.
+  const buildStatus = createBuildStatusReader({
+    ledger,
+    bus,
+    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const engine = new BoardEngine({
     ledger,
     bus,
+    planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
     prMedia: () => config.prMedia,
@@ -2166,9 +2177,10 @@ async function main(): Promise<number> {
       repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
       busy: () => planner.busy(),
     }),
+    status: buildStatus,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };
+  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.

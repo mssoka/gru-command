@@ -72,6 +72,10 @@ export interface JobView {
   /** The commissioning job when this one is a megaminion; null for a
    * top-level heist. Absent on older servers (treated as top-level). */
   readonly parentJobId?: string | null;
+  /** The plan whose heist this job builds (#693 phase 3); null for a job no
+   * plan made. Absent on older servers. The name is any text a plan name
+   * reads back as (`planDisplayName` draws it). */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** Issue #161: one tracked child worker (sub-minion). */
@@ -1820,6 +1824,8 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
           (job.lastAgentActivity === null || typeof job.lastAgentActivity === 'string') &&
           (job.parentJobId === undefined || job.parentJobId === null ||
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
+          (job.plan === undefined || job.plan === null ||
+            (isRecord(job.plan) && typeof job.plan.id === 'string' && job.plan.id.trim() !== '' && typeof job.plan.name === 'string')) &&
           Array.isArray(job.rounds) &&
           job.rounds.every(
             (round) =>

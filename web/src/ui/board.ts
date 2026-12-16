@@ -121,6 +121,7 @@ import {
   planRoomHref,
   planStage,
   planStepTable,
+  buildReadyWords,
   plansBand,
   plansBandShown,
   questionCount,
@@ -1789,16 +1790,25 @@ export class BoardView {
       chip.dataset.state = step.state;
       chip.dataset.tone = step.tone;
       if (step.state === 'now') chip.setAttribute('aria-current', 'step');
-      const mark = step.state === 'done' ? ' ✓' : step.id === 'decide' && step.state === 'now' ? ` · ${plan.openQuestions}` : null;
+      const mark = step.state === 'done'
+        ? ' ✓'
+        : step.id === 'decide' && step.state === 'now'
+          ? ` · ${plan.openQuestions}`
+          : step.id === 'build' && plan.build?.started === true ? ` · ${step.word}` : null;
       if (mark !== null) {
         const seen = el('span', 'board-plan__mark', mark);
         seen.setAttribute('aria-hidden', 'true');
         chip.append(seen);
       }
-      chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
+      // The count is already on the chip; a screen reader hears it once.
+      if (mark === null || !mark.includes(step.word)) chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
     row.append(name, stages);
+    // A heist that waits for the owner's merge (#693 phase 3): said in
+    // green, the colour of a pull request ready to merge.
+    const ready = buildReadyWords(plan.build);
+    if (ready !== null) row.append(el('span', 'pp-chip board-plan__ready', ready));
     return row;
   }
 
@@ -2932,6 +2942,16 @@ export class BoardView {
 
     const meta = el('div', 'board-job__meta lbl');
     if (!child) meta.append(el('span', 'board-job__repo', `📦 ${job.repo}`));
+    // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
+    const plan = job.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-job__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      link.dataset.focusKey = `job-plan:${job.id}`;
+      link.addEventListener('click', (event) => event.stopPropagation());
+      meta.append(link);
+    }
     if (surfacedParent !== undefined) {
       // The ↳ link jumps to the heist this specialist belongs to (opening
       // the section that holds it), like the crew rail's parent link.

@@ -39,6 +39,7 @@ import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { EventRecord } from '../ledger/api.js';
 import type { BlueprintShape } from '../plans/blueprint-doc.js';
 import type { BuildSummary } from '../plans/build-status-types.js';
+import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -126,6 +127,9 @@ export interface JobView {
   /** The commissioning job when this one is a megaminion (a specialist a
    * minion dispatched); null for a top-level heist. */
   readonly parentJobId: string | null;
+  /** The plan whose heist this job builds (#693 phase 3); null for a job
+   * no plan's approval made. */
+  readonly plan: { readonly id: string; readonly name: string } | null;
 }
 
 /** Issue #171 runtime ownership: the agent ids the LIVE process owns
@@ -572,16 +576,17 @@ export interface BoardEngineOptions {
    * signal poll). False shows "off" with the reason instead of a "posting"
    * that would never happen. Absent = running. */
   readonly prMediaPublishing?: () => boolean;
-  /** #693 phase 3: each plan's build in a few numbers, by plan id, read in
-   * one pass for every plan on the band (late-bound build status). Absent =
-   * no build numbers on the band. */
-  readonly planBuilds?: (planIds: readonly string[]) => ReadonlyMap<string, BuildSummary | null>;
+  /** #693 phase 3: each plan's build in a few numbers and the jobs its
+   * heists became, read in one pass for every plan on the band
+   * (src/plans/build-status-reader.ts). Absent = no build numbers on the
+   * band and no plan named on a job row. */
+  readonly planBuilds?: (plans: readonly BuildStatusPlan[]) => PlanBuildsView;
 }
 
 export class BoardEngine {
   readonly mailbox: GruMailbox;
   private readonly prMedia: (() => PrMediaConfig) | null;
-  private readonly planBuilds: ((planIds: readonly string[]) => ReadonlyMap<string, BuildSummary | null>) | null;
+  private readonly planBuilds: ((plans: readonly BuildStatusPlan[]) => PlanBuildsView) | null;
   private readonly prMediaPublishing: () => boolean;
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
@@ -789,6 +794,7 @@ export class BoardEngine {
   // ------------------------------------------------------------------
 
   snapshot(): BoardSnapshot {
+    const planIndex = this.planIndex();
     const jobs = this.ledger.listJobs();
     const agentRows = this.ledger.listAgents();
     // Issue #161: ONE child read per snapshot serves the child views, the
@@ -913,7 +919,7 @@ export class BoardEngine {
       const jobId = agentJob.get(agentId);
       return jobId !== undefined && concludedJobs.has(jobId);
     };
-    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound, roundsByJob, lanesByJob).entries()]
+    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound, roundsByJob, lanesByJob, planIndex.jobs).entries()]
       .map(([name, group]) => ({ name, jobs: group }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const agents = agentRows
@@ -972,7 +978,7 @@ export class BoardEngine {
       activeDecisions: this.activeDecisions(),
       activeDecisionCount: this.ledger.countDecisions({ activeOnly: true }),
       ownerPrs: this.ownerPrs(repos),
-      plans: this.plansView(),
+      plans: planIndex.plans,
     };
   }
 
@@ -981,11 +987,13 @@ export class BoardEngine {
    * as `null`, never a broken snapshot and never an empty list, and logged
    * once when the read starts failing and once when it reads again, not on
    * every snapshot. */
-  private plansView(): readonly PlanBoardView[] | null {
+  private planIndex(): { readonly plans: readonly PlanBoardView[] | null; readonly jobs: PlanBuildsView['jobs'] } {
     let plans: readonly PlanBoardView[];
+    let jobs: PlanBuildsView['jobs'] = new Map();
     try {
       const listed = this.ledger.listPlansInPlanning();
-      const builds = this.planBuilds?.(listed.map((plan) => plan.id)) ?? null;
+      const builds = this.planBuilds?.(listed) ?? null;
+      jobs = builds?.jobs ?? jobs;
       plans = listed.map((plan) => ({
         id: plan.id,
         name: plan.name,
@@ -994,20 +1002,20 @@ export class BoardEngine {
         openQuestions: plan.openQuestions,
         oldestWaitingAt: plan.oldestWaitingAt,
         updatedAt: plan.updatedAt,
-        build: builds?.get(plan.id) ?? null,
+        build: builds?.summaries.get(plan.id) ?? null,
       }));
     } catch (error) {
       if (!this.plansReadFailing) {
         this.plansReadFailing = true;
         this.log('error', 'plans view read failed; the PLANS band says so until it reads again', { error: String(error) });
       }
-      return null;
+      return { plans: null, jobs: new Map() };
     }
     if (this.plansReadFailing) {
       this.plansReadFailing = false;
       this.log('info', 'plans view reads again');
     }
-    return plans;
+    return { plans, jobs };
   }
 
   /** The disk row (#427 PR 3); a failing read is logged and shows no row,
@@ -1244,10 +1252,15 @@ export class BoardEngine {
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
     roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
     lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
+    jobPlans: PlanBuildsView['jobs'],
   ): Map<string, JobView[]> {
     const byRepo = new Map<string, JobView[]>();
     for (const job of jobs) {
-      const view = this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob);
+      const plan = jobPlans.get(job.id);
+      const view = {
+        ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
+        plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
+      };
       const group = byRepo.get(job.repo) ?? [];
       group.push(view);
       byRepo.set(job.repo, group);
@@ -1261,7 +1274,7 @@ export class BoardEngine {
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
     roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
     lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
-  ): JobView {
+  ): Omit<JobView, 'plan'> {
     // Lane strip data (E8 registry): the active lane wins; a swept/paused
     // lane still renders the last known position for the record.
     const lanes = (lanesByJob.get(job.id) ?? []).filter((lane) => lane.kind === 'job');

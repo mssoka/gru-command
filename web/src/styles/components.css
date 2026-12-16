@@ -3175,6 +3175,17 @@ body {
   color: var(--muted);
 }
 
+/* "1 ready for you to merge" (#693 phase 3): green, the colour of a pull
+   request one step from the owner, on its own line under the name. */
+.board-plan__ready {
+  grid-column: 1;
+  flex-basis: 100%;
+  justify-self: start;
+  max-width: max-content;
+  background: var(--done);
+  color: var(--on-state);
+}
+
 /* A name stored with nothing visible is drawn as words, set apart. */
 .board-plan__name--unnamed {
   font-style: italic;
@@ -4221,6 +4232,20 @@ body {
   color: var(--ink);
   font-size: 11px;
   font-weight: 800;
+}
+
+/* A plan's heist names its plan right after the repository tag (#693
+   phase 3): the same small weight, a link to the Plan room, cut short
+   rather than pushing the line wider. */
+.board-job__plan {
+  min-width: 0;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
 }
 
 /* The branch is evidence, not the headline: last on the line, small and
