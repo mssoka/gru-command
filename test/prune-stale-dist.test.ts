@@ -136,9 +136,7 @@ describe('prune-stale-dist', () => {
     // and its classifier dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5338);
-    expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('
-')}
-`).digest('hex'))
+    expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
       .toBe('dcb55932b138f2490e62fa420f402815a9181a4794b4a4ae71b2d79f6e0671a3');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
