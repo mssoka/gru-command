@@ -27,11 +27,45 @@ async function pair(page: Page): Promise<void> {
   await expect(page.locator('#chat-view')).toBeVisible();
 }
 
-/** Say something to Margo in the Plan room and wait for her turn to end. */
-async function say(room: Page, words: string): Promise<void> {
+/** Say something to Margo in the Plan room and wait for the version her
+ * turn writes. */
+async function say(room: Page, request: APIRequestContext, planId: string, words: string, version: number): Promise<void> {
   await room.locator('#plan-input').fill(words);
   await room.locator('#plan-send').click();
+  await expect.poll(async () => {
+    const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { blueprint: { revision: number } | null };
+    return view.blueprint?.revision ?? 0;
+  }).toBe(version);
   await expect(room.locator('#plan-turn')).toHaveText('ready');
+}
+
+/** An agreed Pantry Pal with its build plan, made in the Plan room: two
+ * turns, both cards answered, then the owner agrees. */
+async function agreedPlan(room: Page, request: APIRequestContext): Promise<string> {
+  await room.goto('/plan');
+  await room.locator('#plan-new-name').fill('Pantry Pal');
+  await room.locator('#plan-new-start').click();
+  await expect(room).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+  const planId = new URL(room.url()).pathname.split('/').at(-1)!;
+  await say(room, request, planId, 'A household app that knows what is in the pantry.', 1);
+  await say(room, request, planId, 'Two of us share one list.', 2);
+  for (const key of ['data-storage', 'sign-in']) {
+    const answered = await request.post(`${MOCK_BASE}/api/plans/${planId}/questions/${key}/answer`, { headers: AUTH, data: { answer: { kind: 'your-call' }, cardRevision: 1 } });
+    expect(answered.status(), key).toBe(200);
+  }
+  await say(room, request, planId, 'Yes, I agree with all of it.', 3);
+  return planId;
+}
+
+/** The owner approves every heist of the build plan. */
+async function approveAll(request: APIRequestContext, planId: string): Promise<void> {
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/build`, { headers: AUTH })).json()) as { build: { revision: number; sha256: string } };
+  const approved = await request.post(`${MOCK_BASE}/api/plans/${planId}/build/approve`, {
+    headers: AUTH,
+    data: { surface: 'plan-room', revision: view.build.revision, sha256: view.build.sha256, selected: HEISTS, blueprintFile: true },
+  });
+  expect(approved.status(), await approved.text()).toBe(200);
 }
 
 test.beforeEach(async ({ request }) => {
@@ -47,22 +81,9 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
 
-  // An agreed Pantry Pal with its build plan: two turns, both cards
-  // answered, then the owner agrees.
   const room = await context.newPage();
   await room.setViewportSize({ width: 1440, height: 900 });
-  await room.goto('/plan');
-  await room.locator('#plan-new-name').fill('Pantry Pal');
-  await room.locator('#plan-new-start').click();
-  await expect(room).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
-  const planId = new URL(room.url()).pathname.split('/').at(-1)!;
-  await say(room, 'A household app that knows what is in the pantry.');
-  await say(room, 'Two of us share one list.');
-  for (const key of ['data-storage', 'sign-in']) {
-    const answered = await request.post(`${MOCK_BASE}/api/plans/${planId}/questions/${key}/answer`, { headers: AUTH, data: { answer: { kind: 'your-call' }, cardRevision: 1 } });
-    expect(answered.status(), key).toBe(200);
-  }
-  await say(room, 'Yes, I agree with all of it.');
+  const planId = await agreedPlan(room, request);
 
   await control(request, '/__pulse');
   const row = page.locator('#board-plans .board-plan');
@@ -72,14 +93,9 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   await expect(build).toHaveAttribute('aria-current', 'step');
   await expect(row.locator('.board-plan__ready')).toHaveCount(0);
 
-  // The owner approves every heist; two are merged and one waits for them.
-  await control(request, '/__plan-build-repo?name=pantry-pal');
-  const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/build`, { headers: AUTH })).json()) as { build: { revision: number; sha256: string } };
-  const approved = await request.post(`${MOCK_BASE}/api/plans/${planId}/build/approve`, {
-    headers: AUTH,
-    data: { surface: 'plan-room', revision: view.build.revision, sha256: view.build.sha256, selected: HEISTS, blueprintFile: true },
-  });
-  expect(approved.status()).toBe(200);
+  // The owner approves every heist; two are merged, one waits for the
+  // owner's merge, one is being built.
+  await approveAll(request, planId);
   await control(request, '/__plan-build-state?key=shared-list&state=merged');
   await control(request, '/__plan-build-state?key=barcode-scanning&state=merged');
   await control(request, '/__plan-build-state?key=quick-add&state=ready-to-merge');
@@ -118,24 +134,8 @@ test('a phone-width band keeps the build count and the green line whole', async 
   await page.setViewportSize({ width: 390, height: 844 });
   await pair(page);
   const room = await context.newPage();
-  await room.goto('/plan');
-  await room.locator('#plan-new-name').fill('Pantry Pal');
-  await room.locator('#plan-new-start').click();
-  await expect(room).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
-  const planId = new URL(room.url()).pathname.split('/').at(-1)!;
-  await say(room, 'A household app that knows what is in the pantry.');
-  await say(room, 'Two of us share one list.');
-  for (const key of ['data-storage', 'sign-in']) {
-    await request.post(`${MOCK_BASE}/api/plans/${planId}/questions/${key}/answer`, { headers: AUTH, data: { answer: { kind: 'your-call' }, cardRevision: 1 } });
-  }
-  await say(room, 'Yes, I agree with all of it.');
-  await control(request, '/__plan-build-repo?name=pantry-pal');
-  const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/build`, { headers: AUTH })).json()) as { build: { revision: number; sha256: string } };
-  const approved = await request.post(`${MOCK_BASE}/api/plans/${planId}/build/approve`, {
-    headers: AUTH,
-    data: { surface: 'plan-room', revision: view.build.revision, sha256: view.build.sha256, selected: HEISTS, blueprintFile: true },
-  });
-  expect(approved.status()).toBe(200);
+  const planId = await agreedPlan(room, request);
+  await approveAll(request, planId);
   await control(request, '/__plan-build-state?key=shared-list&state=merged');
   await control(request, '/__plan-build-state?key=barcode-scanning&state=ready-to-merge');
   await control(request, '/__pulse');
