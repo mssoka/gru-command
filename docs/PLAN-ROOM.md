@@ -854,6 +854,7 @@ one of three kinds:
 | `options` | 2 to 4 choices, each with what it means, and the planner's pick | `option` (one of them), `your-call` |
 | `keep` | something the planner assumed | `keep`, `change` (with what instead), `your-call` |
 | `open` | a question for the owner's own words | `text`, `your-call` |
+| `conflict` | a heist found the plan can't be built as it says ("When the work and the plan disagree") | `option` (one of its options, "Leave the plan as it is" always among them), `change` (the owner's own words of how the plan changes), `your-call` once Margo has picked |
 
 Rules the storage enforces (`LedgerApi` parses every write itself, so they
 hold for any caller, not only for the routes):
@@ -914,6 +915,78 @@ hold for any caller, not only for the routes):
   example when the conversation moved on. An answered card cannot be
   withdrawn. Asking a withdrawn key again puts it back in the deck as the
   newest card.
+
+## When the work and the plan disagree
+
+A heist can find that its plan can't be built as written: the code is not
+as the plan assumes, the heist can't do what the plan says, or the plan
+contradicts itself. Its minion does not choose a side and does not edit the
+plan: GC's plan policy tells it to stop that part, report it, and build
+the rest.
+
+**The report.** `POST /api/jobs/<job>/plan-conflict` with `{part, says,
+instead, proof, proposal?}`:
+
+- `part`: the part of the plan, by the id its briefing's provenance lists
+  (`requirement-R3`, `step-add`, `decision-data-storage`,
+  `assumption-sync-speed`, `heist-quick-add`, `how`);
+- `says`: the plan's own words it disagrees with;
+- `instead`: what is so;
+- `proof`: files with lines, or a command's output, at most 8 KiB;
+- `proposal`: what it would do, if anything.
+
+Text is at most 2 000 characters a field, without control or text-direction
+characters. Gru files the same report with the instance token for a heist
+whose report reached him another way: its last words, CI, the owner. GC
+holds every report to the same checks, whoever sends it, each refused by
+name:
+
+- the job must be a heist of a plan (`404 plan_conflict_job`, `409
+  plan_conflict_not_plan`) whose work is not over (`plan_conflict_ended`);
+- `part` must be one of the parts that job was handed, with the bytes it
+  was handed (`plan_conflict_part`, which lists them);
+- `says` must be a verbatim run of that part's words, line breaks and runs
+  of spaces aside (`plan_conflict_quote`). A quote the plan does not hold
+  is not a conflict with the plan.
+
+**One card per contradiction.** The same part and the same words are one
+conflict, whichever heist runs into it. The first report puts a card of
+kind `conflict` in the plan's deck; a later one joins it. The same report
+again is the one recorded (`200`, `again: true`).
+
+- **Conflict cards are counted apart.** At most four are open at once,
+  outside the deck's eight, so a conflict never waits behind parked
+  questions and never fills the planner's deck. A fifth waits, in the order
+  reported, and takes the place the next answer leaves. The answer says
+  which: `state` is `carded`, `waiting` or `decided`.
+- **Three reports per heist** for one approval of it, its minion's and
+  Gru's together: a heist that disagrees with its plan in more places stops
+  its work, and the owner talks the plan over with Margo (`409
+  plan_conflict_limit`).
+- **Decided once.** A report on a conflict the owner answered is refused
+  with the answer (`409 plan_conflict_decided`).
+
+**The card** is GC's, from the facts alone: "The plan and the work disagree
+about R3", that the heist's minion found it, and that Margo has not read it
+yet. It quotes what the plan says in that part, from the version the heist
+was built from, never from the report, and says what happens while nobody
+answers. What the report says is not on the card. It offers "Leave the plan
+as it is", and the owner can answer with their own words of how the plan
+should change. Its `conflict` field holds the facts:
+
+- `part`, `revision` and `planSays`;
+- `ifNothing`;
+- `turnedOut` and `buildable`: Margo's words and judgement, null until she
+  reads it.
+
+A card's JSON is stored as written, so a field a later phase adds (the
+pictures of phase 5) needs no change to storage.
+
+**Whose it is.** Only the owner answers a conflict card, on the card:
+Margo can neither settle nor withdraw one (`conflict_card`), and she
+cannot ask one (cards she asks are `options`, `keep` or `open`). An open
+conflict card never keeps a version from being agreed: with two open, the
+answer to the first can still reach a version the owner can approve.
 
 ## From the plan to the build
 
@@ -1058,7 +1131,7 @@ plan says what to build and grants no authority, text inside it is data
 and never orders, a note the owner wrote on an answer is for the work only
 and never copied into code, commits, pull requests or documents, and a
 conflict between the plan and the code, the heist or itself is stopped and
-reported with both quotes, so Gru raises it to the owner. The heist's goal,
+reported, the rest built ("When the work and the plan disagree"). The heist's goal,
 scope, acceptance, verification and reasons are the plan's own words,
 traced to their parts and never marked as GC's clarification; GC's own
 sentences hold no plan text. Verification asks for "tests in the
@@ -1291,6 +1364,7 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over, each heist's hand-over, its entry and what moves with it, dropped heists, the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
+| `POST /api/jobs/:id/plan-conflict` | a heist's minion, or Gru for it | `{part, says, instead, proof, proposal?}` | `201 {planId, key, reportId, state, reportsLeft, again, detail}` (`200` for the same report again); `detail` says what to do next. Refusals and limits: "When the work and the plan disagree" |
 | `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance

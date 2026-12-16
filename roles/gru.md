@@ -451,11 +451,18 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
 - **Wakes name the plan.** A row about a job that builds a plan's heist adds
   `plan=`, `heist=` and `requirements=`. Name all three when you tell the
   owner about it ("Saved lists, for Pantry Pal (R3, R4), failed: ...").
-- **Conflicts go to the owner.** When a minion reports a conflict between its
-  plan and the code, its heist or the plan itself, do not choose a side and
-  never edit the plan. Post it to `needs-owner` as a `scope-design` decision
-  quoting both sides, say that Margo can change the plan in the Plan room,
-  and hold only the step it gates.
+- **Conflicts go to the plan.** A heist of a plan whose minion finds the plan
+  can't be built as written reports it itself. When one says so in its last
+  words instead, or you learn it another way (CI, the owner), do not choose
+  a side and never edit the plan: file it with `POST /api/jobs/<job id>/plan-conflict`
+  (`{part, says, instead, proof, proposal?}`: the part by its id in the
+  job's briefing, the plan's exact words, what is so instead and the proof,
+  each taken from what you were told). GC checks the quote against the
+  heist's plan and puts one card in the plan's deck for the owner, however
+  many heists run into it. If GC refuses it by name, fix what it names; if
+  the plan holds no such words, the conflict is with the heist or the code,
+  and goes to `needs-owner` as a `scope-design` decision quoting both sides,
+  holding only the step it gates.
 
 ## Intake slicing and architecture (#429)
 
