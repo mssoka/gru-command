@@ -3212,6 +3212,26 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(eventsOf(h, 'worktree.reconciled')).toHaveLength(1);
   });
 
+  it('a branch only origin witnessed, moved after it was judged, is kept when it is judged on origin again, though origin holds its new tip too', async () => {
+    const h = harness();
+    const { repo } = originBacked(h, 'fixture-707-moved-origin');
+    const base = repo.head();
+    ledgerJob(h, 'job-moved-origin', repo);
+    const row = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-moved-origin' });
+    writeFileSync(join(row.path, 'work.txt'), 'lane work\n');
+    repo.git(['add', 'work.txt'], row.path);
+    repo.git([...GIT_IDENTITY, 'commit', '-m', 'lane work'], row.path);
+    const tip = repo.git(['rev-parse', 'HEAD'], row.path);
+    // Merged on origin only: origin's default is the one witness of the lane's tip.
+    repo.git(['push', '--quiet', 'origin', `refs/heads/${row.branch!}:refs/heads/main`]);
+    shim(`"worktree remove"*) '${REAL_GIT}' "$@" && '${REAL_GIT}' -C '${repo.path}' update-ref 'refs/heads/${row.branch!}' '${base}'; exit $? ;;`);
+
+    expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    expect(repo.git(['rev-parse', `refs/heads/${row.branch!}`])).toBe(base);
+    expect(h.logs.find((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')?.fields['reason']).toBe(`the branch moved from ${tip} to ${base} after it was judged`);
+  });
+
   it('lists the lane\'s processes after the branch is judged: a process that started while the judgement waited pauses the release', async () => {
     const h = harness();
     const repo = h.make('fixture-707-listing-last');
