@@ -1744,17 +1744,24 @@ export class LedgerApi {
   /** For one kind, the newest event per distinct payload `group` value, among
    * events whose payload `field` equals `value` without letter case (#712:
    * each default-branch workflow's newest #446 cursor of one repository).
-   * Ordered by seq. Meant for rare kinds. */
-  latestEventsPerPayloadGroup(kind: string, field: string, value: string, group: string): readonly EventRecord[] {
-    for (const name of [field, group]) {
+   * With `only`, events whose payload `only.field` is one of `only.values`
+   * or absent count, the rest are passed over. Ordered by seq. Meant for
+   * rare kinds. */
+  latestEventsPerPayloadGroup(
+    kind: string, field: string, value: string, group: string, only?: { readonly field: string; readonly values: readonly string[] },
+  ): readonly EventRecord[] {
+    for (const name of [field, group, ...(only !== undefined ? [only.field] : [])]) {
       if (!/^[a-z][a-z0-9_]*$/u.test(name)) throw new Error(`latestEventsPerPayloadGroup: "${name}" is not a plain snake_case payload field`);
     }
+    if (only !== undefined && only.values.length === 0) throw new Error('latestEventsPerPayloadGroup: only.values must name at least one value');
+    const filter = only === undefined ? '' : ` AND (json_extract(payload, ?) IS NULL OR json_extract(payload, ?) IN (${only.values.map(() => '?').join(', ')}))`;
+    const filterArgs = only === undefined ? [] : [`$.${only.field}`, `$.${only.field}`, ...only.values];
     const rows = this.db
       .prepare(
-        'SELECT * FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE ' +
+        `SELECT * FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE${filter} ` +
           'GROUP BY json_extract(payload, ?)) ORDER BY seq',
       )
-      .all(kind, `$.${field}`, value, `$.${group}`) as Row[];
+      .all(kind, `$.${field}`, value, ...filterArgs, `$.${group}`) as Row[];
     return rows.map((row) => this.eventFromRow(row));
   }
 

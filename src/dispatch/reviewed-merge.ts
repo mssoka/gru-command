@@ -180,10 +180,10 @@ export interface ExpiredRedWorkflow {
 
 /**
  * The repository's red default-branch workflow, from #446's newest cursor per
- * workflow (host, owner and repository compared with case folded), or null
- * when none counts. Only a run a push started counts: a manual or scheduled
- * run does not hold merges (a cursor from before #446 recorded the trigger
- * still counts). A red workflow with no newer run counts for at most
+ * workflow that a push started (host, owner and repository compared with case
+ * folded), or null when none counts. A manual or scheduled run neither holds
+ * merges nor hides or clears a push run's result (a cursor from before #446
+ * recorded the trigger counts as a push). A red workflow with no newer run counts for at most
  * {@link RED_MAIN_LIMIT_MS}; `expired` names those that count no more.
  */
 export function redMainWorkflow(
@@ -194,7 +194,9 @@ export function redMainWorkflow(
   // #446 groups by its scope, which keeps the origin URL's case: fold it
   // here, so an older cursor under another case never outlives a newer one.
   const newest = new Map<string, EventRecord>();
-  for (const cursor of ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', repoFullName(repo), 'scope')) {
+  // Each workflow's newest run a push started (review L-a): a newer manual
+  // or scheduled run neither hides nor clears it.
+  for (const cursor of ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', repoFullName(repo), 'scope', { field: 'event', values: ['push'] })) {
     const payload = payloadOf(cursor);
     if (payload === null) continue;
     if (typeof payload['host'] === 'string' && payload['host'].toLowerCase() !== repo.host.toLowerCase()) continue;
@@ -207,7 +209,6 @@ export function redMainWorkflow(
   for (const [key, cursor] of [...newest.entries()].sort(([, a], [, b]) => a.seq - b.seq)) {
     const payload = payloadOf(cursor)!;
     if (payload['verdict'] !== 'red') continue;
-    if (typeof payload['event'] === 'string' && payload['event'] !== 'push') continue;
     const workflow = typeof payload['workflow'] === 'string' ? payload['workflow'].slice(0, 120) : 'a workflow';
     const created = typeof payload['created_at'] === 'string' ? Date.parse(payload['created_at']) : Number.NaN;
     const ranAt = Number.isFinite(created) ? created : Date.parse(cursor.ts);

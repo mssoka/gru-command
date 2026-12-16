@@ -547,6 +547,12 @@ describe('a red main branch pauses every automatic merge, and green lifts the pa
     };
     // A scheduled run's failure holds nothing.
     cursor('acme/app:2', { workflow_id: 2, verdict: 'red', event: 'schedule', run_id: 20, created_at: daysAgo(0) });
+    // A push run's failure stays red under a newer scheduled pass or failure,
+    // and only a newer push run clears it.
+    cursor('acme/app:7', { workflow_id: 7, verdict: 'red', event: 'push', run_id: 70, created_at: daysAgo(1), workflow: 'Build' });
+    cursor('acme/app:7', { workflow_id: 7, verdict: 'passed', event: 'schedule', run_id: 71, created_at: daysAgo(0) });
+    expect(redMainWorkflow(r.ledger, REPO, Date.now()).red).toEqual({ workflow: 'Build', sha: TIP });
+    cursor('acme/app:7', { workflow_id: 7, verdict: 'passed', event: 'push', run_id: 72, created_at: daysAgo(0) });
     // An older red under another case is replaced by the newer pass.
     cursor('Acme/App:3', { workflow_id: 3, verdict: 'red', event: 'push', run_id: 30, created_at: daysAgo(1) });
     cursor('acme/app:3', { workflow_id: 3, verdict: 'passed', event: 'push', run_id: 31, created_at: daysAgo(0) });
@@ -1300,6 +1306,12 @@ describe('the ledger reads #712 adds', () => {
     expect(latest.map((event) => (event.payload as Record<string, unknown>)['verdict'])).toEqual(['red', 'passed']);
     expect(ledger.listEventsByPayloadFieldNoCase(DEFAULT_BRANCH_CI_EVENT, 'repo', 'ACME/APP', 2)).toHaveLength(2);
     expect(() => ledger.listEventsByPayloadFieldNoCase(DEFAULT_BRANCH_CI_EVENT, 'repo; drop', 'x', 1)).toThrow(/snake_case/u);
+    // With `only`, an event naming another value is passed over; one naming none counts.
+    ledger.appendCustomEvent({ kind: DEFAULT_BRANCH_CI_EVENT, payload: { scope: 'ACME/app:2', repo: 'acme/app', verdict: 'passed', event: 'schedule' } });
+    const pushes = ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', 'acme/app', 'scope', { field: 'event', values: ['push'] });
+    expect(pushes.map((event) => (event.payload as Record<string, unknown>)['verdict'])).toEqual(['red', 'passed']);
+    expect(() => ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', 'acme/app', 'scope', { field: 'event', values: [] })).toThrow(/at least one/u);
+    expect(() => ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', 'acme/app', 'scope', { field: 'event)', values: ['push'] })).toThrow(/snake_case/u);
   });
 });
 
