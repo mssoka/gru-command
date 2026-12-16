@@ -21,6 +21,7 @@ import {
   type PlanHelperRun,
 } from './challenge.js';
 import { notePartText, PLAN_NOTE_BUILD_KEY, PLAN_NOTE_PARTS, type PlanNotePart } from './notes.js';
+import { promptQuote } from './planner.js';
 
 /**
  * The readers of a Challenge (#693 phase 4, docs/PLAN-ROOM.md "Challenge";
@@ -103,7 +104,7 @@ export const CHALLENGE_SYSTEM_PROMPT = [
 export const CHALLENGE_CHECK_FIRST = 'Before you say that something is missing or never said, look for it in every part above, in the assumptions and in what the owner decided: when the plan answers it, it is not missing. If you think its answer is wrong, say so, and quote the answer.';
 
 function quoted(text: string): string {
-  return text.split('\n').map((line) => `> ${line}`).join('\n');
+  return promptQuote(text);
 }
 
 /** Every part of a version a finding can be on, in the page's order, with

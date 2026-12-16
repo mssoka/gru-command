@@ -1,3 +1,4 @@
+import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import type { BlueprintDocument } from './blueprint-doc.js';
 import { notePartName, notePartText, PLAN_NOTE_PARTS, quoteStarts, type PlanNotePart } from './notes.js';
 
@@ -143,12 +144,22 @@ function isRaw(value: unknown): value is Raw {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Text with no control characters; line breaks only where `lines` allows them. */
-function plain(text: string, lines: boolean): boolean {
-  return [...text].every((char) => {
-    const code = char.codePointAt(0) ?? 0;
-    return (code >= 0x20 && code !== 0x7f) || (lines && code === 0x0a);
-  });
+/**
+ * What is wrong with words a reader wrote, by the rule Margo's own text
+ * keeps (`plannerText`, src/ledger/plans.ts): no invisible or
+ * text-direction character (named), no control character or line
+ * separator, a line break only where `lines` allows one, and something the
+ * owner can see. Null when they are fine. A reader's words reach the
+ * owner's card and Margo's prompt, so they are held to her rule, not
+ * looser.
+ */
+function textProblem(text: string, lines: boolean): string | null {
+  const invisible = invisibleCharacterIn(text);
+  if (invisible !== null) return `has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`;
+  if (hasRefusedReasonChars(text)) return lines ? 'must have no control characters or line separators: break lines with a plain line break' : 'must have no control characters or line separators';
+  if (!lines && text.includes('\n')) return 'must be words of one line';
+  if (!hasVisibleCharacters(text)) return 'must have words the owner can see';
+  return null;
 }
 
 /**
@@ -178,9 +189,12 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
     const { weight, says, part, key } = item;
     const before = problems.length;
     if (typeof weight !== 'string' || !(FINDING_WEIGHTS as readonly string[]).includes(weight)) problems.push(`${at}: weight must be "sink" (could sink the plan) or "look" (worth a look)`);
-    if (typeof says !== 'string' || says.trim() === '') problems.push(`${at}: says must be what you found, in plain words`);
-    else if (says.trim().length > FINDING_SAYS_MAX_CHARS) problems.push(`${at}: says is ${says.trim().length} characters; keep it to ${FINDING_SAYS_MAX_CHARS}`);
-    else if (!plain(says, true)) problems.push(`${at}: says must be plain text`);
+    // As Margo's text: CRLF read as a line break, soft hyphens taken out.
+    const words = typeof says === 'string' ? says.replaceAll('\r\n', '\n').replaceAll(SOFT_HYPHEN, '').trim() : '';
+    const wrong = textProblem(words, true);
+    if (words === '') problems.push(`${at}: says must be what you found, in plain words`);
+    else if (words.length > FINDING_SAYS_MAX_CHARS) problems.push(`${at}: says is ${words.length} characters; keep it to ${FINDING_SAYS_MAX_CHARS}`);
+    else if (wrong !== null) problems.push(`${at}: says ${wrong}`);
     if (typeof part !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(part)) {
       problems.push(`${at}: part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
       return;
@@ -198,7 +212,7 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
     let on: PlanFindingOn = { part: part as PlanNotePart, key, quote: null, occurrence: null };
     const quote = item['quote'];
     if (quote !== undefined && quote !== null) {
-      if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || !plain(quote, false) || quote.length > FINDING_QUOTE_MAX_CHARS) {
+      if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || textProblem(quote, false) !== null || quote.length > FINDING_QUOTE_MAX_CHARS) {
         problems.push(`${at}: quote must be words of one line of ${where}, exactly as given, with no space before or after them (${FINDING_QUOTE_MAX_CHARS} characters at most)`);
         return;
       }
@@ -211,7 +225,7 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
     } else if (item['occurrence'] !== undefined && item['occurrence'] !== null) {
       problems.push(`${at}: occurrence goes with quoted words, and this finding quotes none`);
     }
-    if (problems.length === before) findings.push({ weight: weight as FindingWeight, says: (says as string).trim(), on });
+    if (problems.length === before) findings.push({ weight: weight as FindingWeight, says: words, on });
   });
   return problems.length === 0 ? { ok: true, findings } : { ok: false, problems };
 }

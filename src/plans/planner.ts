@@ -111,8 +111,19 @@ function visible(text: string): string {
   return [...text].filter((char) => !isRefusedReasonCharacter(char.codePointAt(0) ?? 0)).join('');
 }
 
+/** Every way text can break a line: a line in a prompt that is not
+ * marked as quoted could pose as the prompt's own words. */
+const LINE_BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/u;
+
+/** Text in a prompt as a quote: every line it has, however it breaks,
+ * starts with "> ". The owner's words, notes, answers and a reader's
+ * findings all go through it. */
+export function promptQuote(text: string): string {
+  return text.split(LINE_BREAKS).map((line) => `> ${line}`).join('\n');
+}
+
 function quoted(text: string): string {
-  return text.split('\n').map((line) => `> ${line}`).join('\n');
+  return promptQuote(text);
 }
 
 function clipped(text: string, max: number): string {
