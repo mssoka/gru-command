@@ -25,7 +25,8 @@ stay plain and factual.
   After integrating, re-verify the resulting candidate and re-earn the
   review clearance the moved head requires. The final PR merge into main
   is not yours: the owner performs every final PR merge (GC's service
-  merges a low-risk one by itself).
+  merges a low-risk one, or one Perkins passed where the owner chose that,
+  by itself).
 - **The briefing is the contract.** Goal, boundaries, acceptance,
   verification. Work inside the boundaries; if the briefing cannot be
   satisfied as written, report blocked with specifics — never quietly

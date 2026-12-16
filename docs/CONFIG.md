@@ -256,6 +256,8 @@ in a file that never changed it.
   (`ConfigDefaultsError`), the service starts on the unchanged file, and
   the next start tries again. A temporary file a killed start left behind
   is removed at the next one; backups are never removed.
+- **A new setting that is off** ships no upgrade: nothing changes until
+  you write it. `"reviewed"` under `[merge.repos]` is one.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
   first. The same holds for a `[ledger]` table and a build from before it
@@ -1191,6 +1193,115 @@ To see how a change would be judged, run `node tools/check-low-risk.mjs
 --repo <dir> [--target <tip>] <base> <head>` (after `npm run build`);
 `--merges-since <YYYY-MM-DD>` counts how many merged pull requests on `main`
 would have qualified.
+
+### Merging code Perkins passed
+
+Code that Perkins passed reaches your main branch without you reading it
+first. Where that main branch goes live by itself (a deploy on every push, a
+site built from it), these merges go live too.
+
+It is off unless you write it, one repository at a time, by its
+`managed_repos` name, then `gru restart`:
+
+```toml
+[merge.repos]
+my-app = "reviewed"
+
+[merge.wait]
+my-app = ["payments/**", "db/**"]   # paths here that always wait for you
+```
+
+`[merge] auto = "reviewed"` is refused when the config loads: GC merges code
+by itself only where you named the repository. A repository written
+`"low-risk"` or `"off"` is never widened. Writing the line is your answer: no
+FOR YOU card and no first day. The feed says once that the repository now
+merges code by itself, and its row on the board says "Merges code Perkins
+passed by itself" (or "Automatic merges stopped"). Going back to a build
+from before this setting: it refuses `"reviewed"` and `[merge.wait]`, so
+delete those lines first.
+
+**When.** Every condition of [low-risk merging](#automatic-merging-low-risk-pull-requests)
+holds except its two classes, and also:
+
+- **The branch is up to date** with the main branch Perkins read it against:
+  the merge base GitHub reports is the main branch's newest commit, and the
+  same commit Perkins diffed against. Otherwise the pull request waits until
+  its branch is updated and Perkins and CI pass the new head. Its FOR YOU
+  row, the feed and Gru say that this is what it waits for; you can still
+  merge it yourself.
+- **The main branch is green**: the newest finished run of every GitHub
+  Actions workflow on it passed, as the board's CI alert reads it (every
+  five minutes). While one is red, no automatic merge in that repository
+  happens, low-risk ones included; green lifts the pause. A red main branch
+  stops nothing for good, whoever turned it red.
+- **One at a time.** GC merges the next pull request only once the checks
+  on the merge commit of its previous one there passed. A merge commit on
+  which nothing ran (no check run and no commit status, or only skipped and
+  neutral ones) counts as passed ten minutes after the merge, so a
+  repository whose workflows do not run on the main branch, or only for
+  some paths, is never held for ever. Merges from before the repository was
+  set to `"reviewed"` do not count.
+- **GC is not stopped** there (below).
+
+All of these are checked again, with nothing in between, right before the
+merge request is recorded: a stop or a red main branch that lands while
+GitHub is being read holds the merge.
+
+**What always waits for you**, whatever Perkins said. Names are matched
+without letter case, across languages, and where a name could be one of
+these or an ordinary file, it waits:
+
+- paths you listed under `[merge.wait]`, and GC's own `.gru-command/` folder;
+- CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`,
+  `Jenkinsfile`, `azure-pipelines.yml`, a top-level `ci/` folder, …);
+- agent instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.claude/`,
+  `.cursor/`, `.cursorrules`, `.mcp.json`, …) and every file they include
+  with `@path`, read from the rules the work started from;
+- hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
+  hooks;
+- dependencies: manifests and lock files in every language (`package.json`,
+  any `*lock*` file that is not code or prose, `go.mod`, `go.sum`,
+  `Cargo.*`, `requirements*.txt`, `pyproject.toml`, `Gemfile*`, `pom.xml`,
+  `build.gradle*`, `gleam.toml`, `manifest.toml`, `*.csproj`, …) and
+  `vendor/` or `third_party/` folders;
+- what deploys or runs elsewhere: `Dockerfile*`, compose files, Terraform
+  (`*.tf`, `*.tfvars`), `infra/`, `deploy/`, `helm/`, `charts/`, `k8s/` and
+  similar folders, platform files (`Procfile`, `fly.toml`, `vercel.json`,
+  `netlify.toml`, `serverless.yml`, `wrangler.toml`, …) and scripts named
+  deploy, release, publish, provision or rollout (`scripts/deploy.sh`,
+  `do-release.ts`; not `publisher.ts`);
+- database migrations (`migrations/`, `alembic/`, `flyway/`, …) and schema
+  files (`schema.prisma`, `schema.rb`, …);
+- build, test and lint configuration (`tsconfig.json`, `*.config.*`,
+  `Makefile`, `turbo.json`, …) and test setup files;
+- a binary file that is not a picture;
+- more than 500 changed files, or a history GC cannot read whole.
+
+Code, tests, documentation, pictures and deleted files merge: Perkins read
+them. The feed says what GC merged, with every changed file, the merge
+commit, and that it merges nothing more there until the checks on it pass.
+
+**Undo.** Each merge GC made, low-risk ones included, has Undo in the feed. The first press says what
+happens; the second has GitHub open its revert pull request, and the board
+shows its link. You merge the revert; GC never does, in any repository.
+Undo also stops GC merging by itself there. The board's pairing token is
+what presses it, so anything holding that token can.
+
+**What stops GC**, until you answer "Start again" on the FOR YOU card it
+asks, or give the repository a new setting:
+
+- you pressed Undo;
+- a pull request GC merged was reverted on the main branch (git's "This
+  reverts commit …" naming its merge commit or head, GitHub's
+  `revert-<number>-…` branch, or "Reverts owner/repo#<number>"); GC looks
+  every five minutes, and always right before a merge;
+- the checks on a merge GC made failed, or had not finished an hour after
+  it;
+- GC could not read far enough back on the main branch to see whether a
+  merge it made was reverted (more than 1000 commits since it last looked).
+
+While stopped, every pull request there waits for you, and its FOR YOU row
+says why. Doing nothing keeps GC stopped. A stop never ends by itself.
 
 ### Vector's raids: `proposed` or `autonomous`
 

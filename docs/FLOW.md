@@ -419,8 +419,10 @@ never records a Perkins verdict and never moves merge authority: only
 required final CI plus an exact-head Perkins READY can authorize a final
 PR merge, and the owner performs every final PR merge, everywhere — this
 repository included — except a low-risk pull request (documentation or
-tests only) that GC's service merges by itself, in code
-([CONFIG.md](./CONFIG.md), "Automatic merging"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
+tests only), and in a repository the owner set to `"reviewed"` one Perkins
+passed, that GC's service merges by itself, in code
+([CONFIG.md](./CONFIG.md), "Automatic merging" and "Merging code Perkins
+passed"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
 legs, their remediations, and both recovery options (restore the exact retained
 owned package/context or repair a new GC install / restore Perkins) are escalated
 and recorded on the job as
