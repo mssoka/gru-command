@@ -283,8 +283,61 @@ function findingOf(event: PlanHelperEvent, value: unknown, reader: ChallengeRead
  * GC would not have written (a run started twice, a reader ended twice or
  * not in its run, a finding sorted twice): nothing is guessed.
  */
-export function foldPlanHelpers(events: readonly PlanHelperEvent[]): readonly PlanHelperRun[] {
+/** A helper event GC could not read: the run it names is left out. */
+export interface PlanHelperUnreadable {
+  readonly seq: number;
+  /** The run it names; null when it names none GC can read. */
+  readonly run: string | null;
+  readonly error: PlanHelperEventError;
+}
+
+export interface PlanHelpersRead {
+  readonly runs: readonly PlanHelperRun[];
+  readonly unreadable: readonly PlanHelperUnreadable[];
+}
+
+function namedRun(payload: unknown): string | null {
+  return isRaw(payload) && typeof payload['run'] === 'string' ? payload['run'] : null;
+}
+
+/**
+ * A plan's helper runs from their `plan.helper.*` events, oldest first: what
+ * the plan's view shows. An event GC would not have written (a run started
+ * twice, a reader that was not asked, a field missing, a payload that is
+ * not JSON) costs the run it names, not the plan: that run is left out, the
+ * events after it that name it too, and the event is listed in
+ * `unreadable`; nothing is guessed.
+ */
+export function readPlanHelpers(events: readonly PlanHelperEvent[]): PlanHelpersRead {
   const runs = new Map<string, PlanHelperRun>();
+  const unreadable: PlanHelperUnreadable[] = [];
+  const lost = new Set<string>();
+  for (const event of events) {
+    const name = namedRun(event.payload);
+    if (name !== null && lost.has(name)) continue;
+    try {
+      applyHelperEvent(runs, event);
+    } catch (error) {
+      if (!(error instanceof PlanHelperEventError)) throw error;
+      unreadable.push({ seq: event.seq, run: name, error });
+      if (name !== null) {
+        lost.add(name);
+        runs.delete(name);
+      }
+    }
+  }
+  return { runs: [...runs.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1))), unreadable };
+}
+
+/** `readPlanHelpers`, strictly: throws the first event's `PlanHelperEventError`. */
+export function foldPlanHelpers(events: readonly PlanHelperEvent[]): readonly PlanHelperRun[] {
+  const read = readPlanHelpers(events);
+  const first = read.unreadable[0];
+  if (first !== undefined) throw first.error;
+  return read.runs;
+}
+
+function applyHelperEvent(runs: Map<string, PlanHelperRun>, event: PlanHelperEvent): void {
   const need = (event: PlanHelperEvent, id: string): PlanHelperRun => {
     const run = runs.get(id);
     if (run === undefined) throw new PlanHelperEventError(event.seq, `names run ${id}, which is not there`);
@@ -297,7 +350,7 @@ export function foldPlanHelpers(events: readonly PlanHelperEvent[]): readonly Pl
     const readers = run.readers.map((candidate) => (candidate.reader === reader ? next : candidate));
     return { ...run, readers, running: readers.some((candidate) => candidate.endedAt === null) };
   };
-  for (const event of events) {
+  {
     if (!isRaw(event.payload)) throw new PlanHelperEventError(event.seq, 'has no payload');
     const raw = event.payload;
     const at = field(event, raw, 'at');
@@ -345,11 +398,8 @@ export function foldPlanHelpers(events: readonly PlanHelperEvent[]): readonly Pl
         runs.set(run.id, { ...run, findings: run.findings.map((candidate) => (candidate.id === id ? { ...candidate, sorted } : candidate)) });
         break;
       }
-      default:
-        throw new PlanHelperEventError(event.seq, `is of the kind "${event.kind}", which is not a helper event`);
     }
   }
-  return [...runs.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
 }
 
 /** The findings still to sort, oldest run first, in the order they came. */

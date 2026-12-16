@@ -49,7 +49,8 @@ function fixture() {
   const bus = new EventBus();
   const events: BusEvent[] = [];
   bus.subscribe((event) => { if (event.kind.startsWith('plan.helper.') || event.kind === 'plan.note.added') events.push(event); });
-  const ledger = new LedgerApi(db.handle, { bus });
+  const logged: [string, Record<string, unknown>][] = [];
+  const ledger = new LedgerApi(db.handle, { bus, log: (_level, msg, fields) => { logged.push([msg, fields]); } });
   closes.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const id = ledger.createPlan({ name: 'Pantry Pal' }, () => true).id;
   const write = (sections: Record<string, unknown> = {}, more: Record<string, unknown> = {}): number =>
@@ -67,7 +68,11 @@ function fixture() {
     if (option !== null) ledger.answerPlanQuestion(id, 'stakes', { answer: { kind: 'option', optionId: option }, cardRevision: 1 });
   };
   const helpers = () => ledger.getPlanView(id).helpers;
-  return { ledger, events, id, write, stakes, helpers };
+  /** An event as another version of GC might have written it. */
+  const insert = (kind: string, payload: string): void => {
+    db.handle.prepare('INSERT INTO events (ts, kind, payload) VALUES (?, ?, ?)').run(at(0), kind, payload);
+  };
+  return { ledger, events, logged, id, write, stakes, helpers, insert };
 }
 
 function refusal(run: () => unknown): PlanError {
@@ -235,6 +240,22 @@ describe('challenge: the owner sorts each finding', () => {
     ]);
   });
 
+  it('refuses the owner\'s Change on a note from the Challenge, whose words are the reader\'s, and takes it back', () => {
+    const f = fixture();
+    f.write();
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'who'), 'Who pays?')] }, at(2));
+    f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
+    const change = refusal(() => f.ledger.changePlanNote(f.id, 'N1', { text: 'Who pays, and how?' }));
+    expect([change.code, change.status, change.message]).toEqual([
+      'note_from_challenge', 409, 'note N1 is what a Challenge reader found, in their words: take it back, or add a note of your own',
+    ]);
+    expect(f.ledger.getPlanView(f.id).notes.map((note) => note.text)).toEqual(['Who pays?']);
+    // Take back is the owner's, as for any note in the tray.
+    f.ledger.withdrawPlanNote(f.id, 'N1', {});
+    expect(f.ledger.getPlanView(f.id).notes).toEqual([]);
+  });
+
   it('refuses a finding whose part the latest version no longer has, one not found, a body it does not know, and a full tray', () => {
     const f = fixture();
     f.write();
@@ -280,7 +301,7 @@ describe('challenge: what Margo is told', () => {
 });
 
 describe('challenge: the events GC writes', () => {
-  it('folds only what GC writes: a run started twice, a reader not asked or ended twice, a finding sorted twice, an unknown kind', () => {
+  it('folds only what GC writes: a run started twice, a reader not asked or ended twice, a finding sorted twice', () => {
     const started = { seq: 1, kind: 'plan.helper.started', payload: { planId: 'p', run: 'H1', at: at(1), kind: 'challenge', revision: 1, readers: ['skeptic'] } };
     const ended = { seq: 3, kind: 'plan.helper.ended', payload: { planId: 'p', run: 'H1', at: at(2), reader: 'skeptic', outcome: 'done', detail: null, findings: [
       { id: 'F1', weight: 'look', says: 'Hm.', on: { part: 'section', key: 'what', quote: null } },
@@ -300,8 +321,34 @@ describe('challenge: the events GC writes', () => {
     expect(fails([started, { ...ended, payload: { ...ended.payload, reader: 'audience' } }])).toBe('plan helper event 3 names the reader audience, which run H1 did not ask; the events table holds a helper run GC did not write');
     expect(fails([started, ended, { ...ended, seq: 5 }])).toBe('plan helper event 5 names the reader skeptic of run H1, which is done; the events table holds a helper run GC did not write');
     expect(fails([started, ended, sorted, { ...sorted, seq: 6 }])).toBe('plan helper event 6 sorts finding F1 again; the events table holds a helper run GC did not write');
-    expect(fails([{ ...started, kind: 'plan.helper.paused' }])).toBe('plan helper event 1 is of the kind "plan.helper.paused", which is not a helper event; the events table holds a helper run GC did not write');
     expect(fails([{ ...started, payload: { ...started.payload, readers: ['critic'] } }])).toBe('plan helper event 1 asks the reader "critic"; the events table holds a helper run GC did not write');
+  });
+
+  it('leaves out only the run an event it cannot read names, says how many in the view, names the event in the log once, and never gives that run\'s id or its findings\' ids again', () => {
+    const f = fixture();
+    f.write();
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'who'))] }, at(2));
+    f.ledger.sortPlanFinding(f.id, 'F1', { how: 'dropped' }, at(3));
+    f.ledger.startPlanChallenge(f.id, at(4));
+    f.ledger.endPlanHelperReader(f.id, 'H2', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'what')), finding(onWords(null, 'section', 'done'))] }, at(5));
+    // A later version sorts F2 a way this one does not know, and writes an
+    // event SQLite reads (JSON5) and JavaScript does not.
+    f.insert('plan.helper.sorted', JSON.stringify({ planId: f.id, run: 'H2', at: at(6), finding: 'F2', how: 'research', note: null }));
+    f.insert('plan.helper.reading', `{planId: "${f.id}", run: "H9", reader: "skeptic"}`);
+    const view = f.ledger.getPlanView(f.id);
+    expect([view.helpers.map((run) => run.id), view.unreadableHelpers]).toEqual([['H1'], 2]);
+    expect(f.logged.map(([msg, fields]) => [msg, fields['run'], fields['error']])).toEqual([
+      ['plan helper event unreadable: its run is left out', 'H2', expect.stringContaining('"research"')],
+      ['plan helper event unreadable: its run is left out', null, expect.stringContaining('has no payload')],
+    ]);
+    f.ledger.getPlanView(f.id);
+    expect(f.logged).toHaveLength(2);
+    // The next run and its findings take ids no event has given.
+    f.ledger.startPlanChallenge(f.id, at(7));
+    f.ledger.endPlanHelperReader(f.id, 'H3', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'scope'))] }, at(8));
+    expect(f.helpers().map((run) => [run.id, run.findings.map((found) => found.id)])).toEqual([['H1', ['F1']], ['H3', ['F4']]]);
+    expect(f.ledger.sortPlanFinding(f.id, 'F4', { how: 'note' }, at(9)).note?.finding).toEqual({ run: 'H3', id: 'F4', reader: 'skeptic' });
   });
 
   it('keeps a note from the Challenge with its finding, and the owner\'s own without one', () => {

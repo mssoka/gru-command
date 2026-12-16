@@ -282,6 +282,8 @@ import {
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
   selectHelperEvents,
+  countHelperRunsStarted,
+  countFindingsGiven,
   selectNoteEvents,
   selectPlan,
   selectPlansWithHelperRuns,
@@ -318,7 +320,7 @@ import {
 import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 import {
   challengeReaders,
-  foldPlanHelpers,
+  readPlanHelpers,
   PLAN_FINDING_ID,
   PLAN_HELPER_ID,
   PLAN_STAKES_KEY,
@@ -1602,6 +1604,7 @@ export class LedgerApi {
   private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
   /** Unreadable note events already named in the log, once each. */
   private readonly loggedNoteEvents = new Set<number>();
+  private readonly loggedHelperEvents = new Set<number>();
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
@@ -14763,6 +14766,7 @@ export class LedgerApi {
     const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
     const notes = this.readNotes(id);
+    const helpers = this.readHelpers(id);
     return {
       plan,
       blueprint,
@@ -14773,7 +14777,8 @@ export class LedgerApi {
       marks: selectMarks(this.db, id),
       notes: notes.notes,
       unreadableNotes: notes.unreadable,
-      helpers: this.planHelpers(id),
+      helpers: helpers.runs,
+      unreadableHelpers: helpers.unreadable,
     };
   }
 
@@ -15193,6 +15198,9 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const text = parseNoteChange(value);
       const note = inTray(this.requirePlanNote(id, noteId), 'changed');
+      if (note.finding !== null) {
+        throw new PlanError('note_from_challenge', `note ${note.id} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+      }
       if (note.text === text) return note;
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
@@ -15514,7 +15522,7 @@ export class LedgerApi {
       const stakes = selectQuestion(this.db, id, PLAN_STAKES_KEY);
       const answer = stakes?.status === 'answered' ? stakes.answer : null;
       const readers = challengeReaders(answer?.kind === 'option' ? answer.optionId : null);
-      const run = `H${runs.length + 1}`;
+      const run = `H${countHelperRunsStarted(this.db, id) + 1}`;
       this.appendEvent({ kind: 'plan.helper.started', payload: { planId: id, run, at: now, kind: 'challenge', revision: plan.blueprintRevision, readers } });
       return this.requirePlanHelper(id, run);
     });
@@ -15549,7 +15557,7 @@ export class LedgerApi {
       const run = this.requirePlanHelper(id, runId, runs);
       const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
       if (state !== 'waiting' && state !== 'reading') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'} already`);
-      let next = runs.reduce((total, candidate) => total + candidate.findings.length, 0);
+      let next = countFindingsGiven(this.db, id);
       const findings = input.findings.map((finding) => ({ id: `F${(next += 1)}`, weight: finding.weight, says: finding.says, on: finding.on }));
       this.appendEvent({ kind: 'plan.helper.ended', payload: { planId: id, run: run.id, at: now, reader, outcome: input.outcome, detail: input.detail, findings } });
       return this.requirePlanHelper(id, run.id);
@@ -15626,7 +15634,19 @@ export class LedgerApi {
 
   /** A plan's helper runs, folded from their events (src/plans/challenge.ts). */
   private planHelpers(id: string): readonly PlanHelperRun[] {
-    return foldPlanHelpers(selectHelperEvents(this.db, id));
+    return this.readHelpers(id).runs;
+  }
+
+  /** A plan's helper runs, and how many an event GC could not read cost:
+   * each such event is named in the log, once. */
+  private readHelpers(id: string): { readonly runs: readonly PlanHelperRun[]; readonly unreadable: number } {
+    const read = readPlanHelpers(selectHelperEvents(this.db, id));
+    for (const { seq, run, error } of read.unreadable) {
+      if (this.loggedHelperEvents.has(seq)) continue;
+      this.loggedHelperEvents.add(seq);
+      this.log('warn', 'plan helper event unreadable: its run is left out', { plan_id: id, seq, run, error: error.message });
+    }
+    return { runs: read.runs, unreadable: new Set(read.unreadable.map(({ seq, run }) => run ?? `#${seq}`)).size };
   }
 
   private requirePlanHelper(id: string, runId: string, runs = this.planHelpers(id)): PlanHelperRun {
