@@ -2152,12 +2152,12 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // The owner's approval of a plan's build hands its heists to intake and
+  // the pipeline (#693 phase 3), never while a planner turn runs.
   const planServer = createPlanServer({
     config,
     ledger,
     planner,
-    // The owner's approval of a plan's build hands its heists to intake and
-    // the pipeline (#693 phase 3), never while a planner turn runs.
     build: createBuildHandoff({
       ledger,
       intake,
