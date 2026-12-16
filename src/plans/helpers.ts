@@ -25,8 +25,9 @@ import { notePartText, PLAN_NOTE_BUILD_KEY, PLAN_NOTE_PARTS, type PlanNotePart }
 /**
  * The readers of a Challenge (#693 phase 4, docs/PLAN-ROOM.md "Challenge";
  * the model is src/plans/challenge.ts). Each reader is a fresh, isolated,
- * read-only session (read, grep, find, ls) on Perkins's role, as Vector's
- * are: it starts in the plan's repository (an empty folder for a plan with
+ * read-only session (read, grep, find, ls) on Margo's runtime and model,
+ * isolated as Perkins's specialists and Vector are: it starts in the plan's
+ * repository (an empty folder for a plan with
  * none), has no network, never resumes and carries no job token. It reads
  * the version the run was started on, the decisions and the repository,
  * never the conversation or the owner's notes, and its one output is one
@@ -51,7 +52,7 @@ export interface PlanHelpersOptions {
   readonly workspaceRoot: string;
   /** An empty folder readers of a plan with no repository start in. */
   readonly emptyDir: string;
-  /** A fresh isolated session for one reader (main: Perkins's role, as Vector's). */
+  /** A fresh isolated session for one reader (main: on Margo's role). */
   readonly spawnReader: (input: {
     readonly planId: string;
     readonly run: string;

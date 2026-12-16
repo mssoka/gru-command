@@ -2140,9 +2140,10 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  // Challenge (#693 phase 4): readers on Perkins's read-only role, as
-  // Vector's are, through the same resident pool and pacing as every
-  // reviewer. Only the owner starts one; a restart closes any left open.
+  // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
+  // isolated read-only session as Perkins's specialists and Vector are,
+  // on review turns from the pacing gate. Only the owner starts one; a
+  // restart closes any left open.
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
   const planHelpers = createPlanHelpers({
@@ -2150,8 +2151,8 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
     spawnReader: async ({ policy, cwd, signal }) => {
-      const handle = await registry.spawn('perkins', { cwd, signal, isolatedReview: policy });
-      ledger.registerAgent({ id: handle.id, role: 'perkins', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      const handle = await registry.spawn('margo', { cwd, signal, isolatedReview: policy });
+      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;
     },
     disposeReader: (handle) => registry.disposeHandle(handle),
