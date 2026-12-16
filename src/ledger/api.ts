@@ -14958,7 +14958,8 @@ export class LedgerApi {
           part: report.part, revision: slice.revision, says: report.says, instead: report.instead, proof: report.proof, proposal: report.proposal,
         },
       });
-      if (card === null && !reports.some((earlier) => earlier.key === key)) this.promotePlanConflicts(plan.id, now);
+      // A new conflict gets a card if there is room; one that joins changes nothing.
+      this.promotePlanConflicts(plan.id, now);
       touchPlan(this.db, plan.id, now);
       return { planId: plan.id, key, reportId, state: this.conflictState(plan.id, key), reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - mine.length - 1, again: false };
     });
