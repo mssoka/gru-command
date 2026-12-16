@@ -96,6 +96,8 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   '[ledger]',
   '[concurrency]',
   '[review]',
+  '[merge]',
+  '[merge.repos]',
   '[verify]',
   '[briefing_review]',
   '[decisions.jev]',
@@ -842,6 +844,8 @@ export function renderReferenceConfig(
     '# to 16 real runs and two attempts per lens regardless of this ceiling.',
     `max_concurrent_children = ${preserved?.review.maxConcurrentChildren ?? 2}`,
     '',
+    ...mergeSection(preserved),
+    '',
     '[verify]',
     '# Verification scheduler: lanes request their project\'s verify command',
     '# through POST /api/verify; the scheduler owns ONE global test budget',
@@ -901,6 +905,34 @@ export function renderReferenceConfig(
     decisionsConfigFor(preserved?.decisions ?? null),
   );
   return `${lines.join('\n')}\n`;
+}
+
+/** `[merge]` (#702): commented out unless the owner's own config sets it, so
+ * a generated file is no decision: the owner is asked on FOR YOU and GC
+ * waits a day before its first automatic merge. A re-run keeps every line
+ * the owner wrote (the `[env]`/`[pacing]` idiom). */
+function tomlKey(name: string): string {
+  return /^[A-Za-z0-9_-]+$/u.test(name) ? name : tomlString(name);
+}
+
+function mergeSection(preserved: GruCommandConfig | null | undefined): string[] {
+  const merge = preserved?.merge;
+  const repos = Object.entries(merge?.repos ?? {});
+  const active = merge !== undefined && (merge.autoExplicit || repos.length > 0);
+  return [
+    active ? '[merge]' : '# [merge]',
+    '# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic',
+    '# merging"): only documentation, wording or tests, on the exact head',
+    '# Perkins passed and CI finished green, with GitHub\'s own merge rules',
+    '# met. Everything else waits for you. "low-risk" (the default) or "off".',
+    '# Writing this line yourself is your answer: no FOR YOU card, no first-day',
+    '# wait. GitLab merge requests always wait for you.',
+    merge?.autoExplicit === true ? `auto = ${tomlString(merge.auto)}` : '# auto = "low-risk"',
+    '',
+    active && repos.length > 0 ? '[merge.repos]' : '# [merge.repos]',
+    '# One repository\'s own setting, by its name in managed_repos.',
+    ...(repos.length > 0 ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`) : ['# my-site = "off"']),
+  ];
 }
 
 /** `[briefing_review]` (GH-505): Nefario, the pre-dispatch briefing review.

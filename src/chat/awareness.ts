@@ -510,6 +510,14 @@ const DIGEST_RULES: Readonly<Record<string, (event: EventRecord) => string | nul
     return `job ${event.jobId ?? '?'}: minion error${error !== null ? ` — ${promptSafe(error)}` : ''}`;
   },
   'job.pr-linked': (event) => `job ${event.jobId ?? '?'}: pull request linked`,
+  // Automatic merging (#702): GC decides each Perkins-approved head once.
+  // A head GC left is the owner's to merge, exactly as before #702.
+  'merge.auto-requested': (event) => `job ${event.jobId ?? '?'}: GC asked GitHub to merge the low-risk pull request by itself`,
+  'merge.auto-merged': (event) => `job ${event.jobId ?? '?'}: GC merged the low-risk pull request by itself`,
+  'merge.auto-left': (event) => {
+    const why = textOf(payloadOf(event).why);
+    return `job ${event.jobId ?? '?'}: not merged automatically${why !== null ? ` — ${promptSafe(why)}` : ''}; the owner merges it`;
+  },
   'job.status': (event) => {
     const payload = payloadOf(event);
     return `job ${event.jobId ?? '?'}: ${textOf(payload.from) ?? '?'} → ${textOf(payload.to) ?? '?'}`;
