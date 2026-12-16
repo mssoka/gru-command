@@ -236,6 +236,32 @@ describe('what changed, heist by heist', () => {
     expect(planChanges(before, before)).toEqual([]);
   });
 
+  it('says what it no longer builds, what it now waits on and why, and which part of its work another heist builds', () => {
+    const h = fixture();
+    const planId = h.plan();
+    // Quick add builds R1 instead of R3, and waits on Live updates instead
+    // of Barcode scanning.
+    const v2 = h.write(planId, (doc) => {
+      const quick = doc.build.heists.find((heist) => heist['key'] === 'quick-add')!;
+      quick['covers'] = ['R1'];
+      quick['after'] = ['shared-list', 'live-updates'];
+      quick['because'] = 'it adds to the shared list';
+    });
+    expect(planChanges(render(h.ledger.planBuildSource(planId, 1), 'quick-add'), render(h.ledger.planBuildSource(planId, v2), 'quick-add'))).toEqual([
+      { what: 'It now also builds R1', now: 'Both people see the same list on their own phone.', before: null },
+      { what: 'It no longer builds R3', now: null, before: 'Adding something takes one scan or a few typed letters.' },
+      { what: 'A new step: “It goes on the shared list”', now: 'Pantry Pal: It goes on the shared list (one list for both). Pantry Pal puts oat milk on the one list you both share.', before: null },
+      { what: 'The step “You add oat milk” is no longer part of it', now: null, before: 'You: You add oat milk (scan it or type it). You open Pantry Pal from your home screen and add oat milk. You signed in once with an emailed link, so there is no password.' },
+      { what: 'A new answer it builds on: “Where should the list live?”', now: 'On a small server we rent', before: null },
+      { what: 'It no longer builds on the answer to “How should you sign in?”', now: null, before: 'An emailed link, no password' },
+      { what: 'It now waits on “Live updates”', now: null, before: null },
+      { what: 'It no longer waits on “Barcode scanning”', now: null, before: null },
+      { what: 'Why it waits now says', now: 'it adds to the shared list', before: 'it puts what you scan on the shared list' },
+      { what: 'It now shares part of its work with “Shared list”', now: 'R1, “It goes on the shared list”', before: null },
+      { what: 'It no longer shares work with “Barcode scanning”', now: null, before: 'R3, “You add oat milk”' },
+    ]);
+  });
+
   it('says an answer changed in its words, and only that the owner\'s note changed, never the note', () => {
     const h = fixture();
     const planId = h.plan();
