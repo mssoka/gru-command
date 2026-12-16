@@ -54,6 +54,7 @@ import {
   repoKeyOf,
   revertedMerge,
   RevertScanGapError,
+  postStopCard,
   standingStop,
   stopLiftedAt,
   type AutoMergeStopReason,
@@ -579,6 +580,9 @@ export class AutoMerger implements AutoMergeStep {
       this.settleObserved(lane, pull, pending);
       return;
     }
+    // A stop whose card could not be posted gets it now (review M1).
+    const stop = currentStop(this.ledger, lane.repo);
+    if (stop !== null) postStopCard(this.ledger, this.notifications, stop);
     const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
     await this.watchOncePerPass(pass, input, repoKey);
     const head = pull.headSha?.toLowerCase() ?? null;

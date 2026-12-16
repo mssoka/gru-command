@@ -3,6 +3,7 @@ import { NotificationDecisionRefusal } from '../ledger/api.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { notificationIsDecided } from '../ledger/notification-decision.js';
 import type { NotificationCenter } from '../notifications/center.js';
+import { assertOwnerCardLanguage } from '../notifications/owner-language.js';
 import { DEFAULT_BRANCH_CI_EVENT } from '../repos/default-branch-ci.js';
 import {
   defaultGhRunner,
@@ -324,7 +325,6 @@ export function recordStop(
 ): EventRecord {
   const standing = currentStop(ledger, input.repo);
   if (standing !== null) return standing;
-  const shown = input.repoName ?? repoFullName(input.repo);
   const event = ledger.appendCustomEvent({
     kind: AUTO_MERGE_STOPPED_EVENT,
     payload: {
@@ -332,21 +332,58 @@ export function recordStop(
       why: AUTO_MERGE_STOP_TEXT[input.reason], ...input.detail,
     },
   }) as EventRecord;
+  postStopCard(ledger, notifications, event);
+  return event;
+}
+
+const STOP_PAYLOAD_FIELDS = new Set(['repo_key', 'repo', 'repo_name', 'reason', 'why']);
+
+/**
+ * Post a standing stop's card unless it has one (review M1: a stop never
+ * stands without its card). The repository's name never decides whether the
+ * card can be posted: a name the owner-language check refuses moves out of
+ * the title and question into the detail.
+ */
+export function postStopCard(
+  ledger: Pick<LedgerApi, 'getNotification'>,
+  notifications: Pick<NotificationCenter, 'post'>,
+  stop: EventRecord,
+): void {
+  if (ledger.getNotification(stopCardId(stop.seq)) !== null) return;
+  const payload = payloadOf(stop);
+  const reason = payload?.['reason'];
+  if (payload === null || typeof reason !== 'string' || !(reason in AUTO_MERGE_STOP_TEXT)) {
+    throw new Error(`automatic merge: stop ${stop.seq} carries no reason GC knows, so its card cannot be written`);
+  }
+  const why = AUTO_MERGE_STOP_TEXT[reason as AutoMergeStopReason];
+  const named = typeof payload['repo_name'] === 'string' ? payload['repo_name'] : String(payload['repo']);
+  const card = (shown: string): { readonly title: string; readonly decision: NotificationDecision } => ({
+    title: `GC stopped merging by itself in ${shown}`,
+    decision: stopDecision(shown, reason as AutoMergeStopReason),
+  });
+  let chosen = card(named);
+  let nameLine: readonly string[] = [];
+  try {
+    assertOwnerCardLanguage(AUTO_MERGE_STOP_CARD, chosen.title, chosen.decision);
+  } catch {
+    chosen = card('this repository');
+    nameLine = [`Repository: ${named} (${String(payload['repo'])})`];
+  }
   notifications.post({
-    id: stopCardId(event.seq),
+    id: stopCardId(stop.seq),
     kind: AUTO_MERGE_STOP_CARD,
     routing: 'needs-owner',
     severity: 'error',
-    title: `GC stopped merging by itself in ${shown}`,
+    title: chosen.title,
     detail: [
-      `Why: ${AUTO_MERGE_STOP_TEXT[input.reason]}.`,
-      ...Object.entries(input.detail).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`),
+      ...nameLine,
+      `Why: ${why}.`,
+      ...Object.entries(payload).filter(([key]) => !STOP_PAYLOAD_FIELDS.has(key)).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`),
       'A new line for the repository under [merge.repos] in config.toml (then gru restart) also ends this stop: ' +
         '"off" means GC merges nothing there by itself; "low-risk" means it merges only documentation and tests there by itself.',
     ].join('\n'),
-    decision: stopDecision(shown, input.reason),
+    decision: chosen.decision,
   });
-  return event;
 }
 
 function openStopCards(ledger: Pick<LedgerApi, 'listNotifications'>): readonly NotificationRecord[] {
