@@ -60,6 +60,7 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
     workload: 'real fast-check property engine from the provisioned locked fixture (requires materialized toolchain)',
   },
   { file: 'admission-retry-service.test.ts', workload: 'real service boot resuming a durable admission retry' },
+  { file: 'review-wait-service.test.ts', workload: 'real service boot dispatching a lane and a held reviewer the lane waits for' },
   {
     file: 'attachments.test.ts',
     workload: 'spawns and reaps a real child process and streams large real files',

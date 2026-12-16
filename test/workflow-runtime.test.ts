@@ -43,7 +43,7 @@ function textAt(snapshot: string, name: string): string { return readFileSync(jo
 describe('GC-owned workflow resources', () => {
   it('has a GC identity, ordinary local integrity, license/attribution and its own build verifier', () => {
     const bundle = loadBundledWorkflowRuntime(repoRoot);
-    expect(bundle.id).toBe('gru-command-workflows@11');
+    expect(bundle.id).toBe('gru-command-workflows@12');
     expect(bundle.manifest).not.toHaveProperty('upstream');
     expect(bundle.manifest).not.toHaveProperty('customization');
     expect(bundle.files.get('LICENSE')!.toString()).toContain('MIT License');
@@ -64,9 +64,9 @@ describe('GC-owned workflow resources', () => {
     appendFileSync(join(root, WORKFLOW_RESOURCE_DIR, 'scripts/render.mjs'), '\n// GC-maintained helper change.\n');
     expect(() => loadBundledWorkflowRuntime(root)).toThrow(/does not match its sha256/u);
     const lines: string[] = [];
-    runWorkflowRuntimeCli(['manifest', root, '--version', '12'], (line) => lines.push(line));
+    runWorkflowRuntimeCli(['manifest', root, '--version', '13'], (line) => lines.push(line));
     const after = loadBundledWorkflowRuntime(root);
-    expect(after.id).toBe('gru-command-workflows@12');
+    expect(after.id).toBe('gru-command-workflows@13');
     expect(after.contentSha256).not.toBe(before.contentSha256);
     expect(lines[0]).toContain('owned local resources');
     const invocation = renderWorkflow(materializeBmadRuntime(after, temp()), fixture());
@@ -186,6 +186,34 @@ describe('GC-owned workflow resources', () => {
     // #678: the lane authenticates with its own job token, never the instance token.
     expect(flatReview).toContain('`Authorization: Bearer $GRU_JOB_TOKEN`');
     expect(flatReview).toContain('Never read the instance `[auth]` token and never print the job token.');
+    // #704: one call waits for the reviewers, and no other way is named.
+    expect(flatReview).toMatch(/Wait for your reviewers with one call, never a loop of sleeps and readbacks of your own: `POST \/api\/dispatch\/jobs\/[^/\s`]+\/wait`/u);
+    for (const outcome of ['settled', 'review_failed', 'review_stopped', 'limit', 'service_stopping']) expect(flatReview).toContain(`\`${outcome}\``);
+    expect(flatReview).toContain('`report`: the reviewer\'s session transcript, whose last message is its report');
+    expect(flatReview).toContain('Give the command a timeout longer than `wait_s`');
+    // #704 round 1: what to do next for each outcome, and which ids go into the next wait.
+    expect(flatReview).toContain('naming every review you are waiting for: a review the call does not name is not covered by its answer.');
+    expect(flatReview).toContain('`limit`: nothing settled within `wait_s` (at most 540, default 100): call it again with the same body.');
+    expect(flatReview).toContain('A `stopped` row with `resume` set was stopped by its provider\'s usage limit, and GC resumes it by itself: keep waiting for it.');
+    expect(flatReview).toContain('then wait again naming the new job id in its place and every other review that has not delivered.');
+    expect(flatReview).toContain('so its part is not covered and you may not replace it. Report it, naming its request id and state, and end your turn');
+    expect(flatReview).toContain('Never name it in another wait: that wait answers at once.');
+    expect(flatReview).toContain('A stop GC was to resume answers the same way once GC has checked it 30 minutes or more after it was due '
+      + 'and still not resumed it, its row\'s `resume.overdue` true: treat it as stopped.');
+    expect(flatReview).not.toMatch(/\bsleep\b(?! and)|\bpoll/u);
+    const flatPresent = textAt(invocation.snapshotDir, 'present.md').replace(/\s+/gu, ' ');
+    expect(flatPresent).toContain('Wait for it with the wait call');
+    expect(flatPresent).toContain('`{ "ci_sha": "<full final head>", "wait_s": 540 }`');
+    expect(flatPresent).toContain('a wait refused `409 ci_not_watched`');
+    expect(flatPresent).toContain('wait again adding `"ci_after_seq"` set to the answer\'s `ci.observed_seq`, so the old result is not read again.');
+    expect(flatPresent).toContain('If a full 540 s wait with `ci_after_seq` still says `ci.unseen` `no-newer-result`, GC has seen only the old result since: '
+      + 'read the run on the code host yourself and act on what it says.');
+    expect(flatPresent).toContain('A wait that ends at the full 540 s limit with `ci.state` `not-observed`, no `ci.unseen`, and `ci.observed_sha` that head '
+      + 'means the code host reports no CI for it;');
+    expect(flatPresent).toContain('A full 540 s wait whose `ci.unseen` is `read-failed` means GC cannot read the merge request: '
+      + 'run the full checks and say why in the handoff.');
+    expect(flatPresent).toContain('A wait whose `ci.unseen` is `no-pull-request` means GC found no pull request for the lane\'s branch, and it reads CI only on one: '
+      + 'publish the head on its pull request and call it again; if it is published and a full 540 s wait still says so, run the full checks and say why in the handoff.');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.
     expect(bullet('adversarial')).toContain('"review_role": "blind"');
     for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {
@@ -352,7 +380,9 @@ describe('GC-owned workflow resources', () => {
     // CI runs only on a published head, so publishing comes before choosing which full check applies.
     expect(handoff).toContain('For the full check, when publication is authorized, first publish the final head on its PR or MR (step 2) so the code host can run its checks.');
     expect(handoff).toContain('When the code host reports CI checks for the PR or MR head, the CI result on the exact final head is the full check.');
-    expect(handoff).toContain('Wait for it, and record the check names, their conclusions, the run link and the head SHA as the evidence. Do not also require a local full-suite run.');
+    // #704: the lane waits for that CI with the one wait call, naming the head.
+    expect(handoff).toMatch(/Wait for it with the wait call \S*review\.md describes, naming the head:/u);
+    expect(handoff).toContain('Record the check names, their conclusions, the run link and the head SHA as the evidence. Do not also require a local full-suite run.');
     // A repository without CI keeps the local full gate.
     expect(handoff).toContain("When the code host reports no CI for the head, run the repository's full checks (its declared full verification scope, where it has one).");
     expect(handoff).toContain("A red CI result, or a missing one for this head, is never evidence of a pass, and an old head's CI never covers a new head.");
@@ -455,7 +485,7 @@ describe('GC-owned workflow resources', () => {
     cpSync(join(repoRoot, WORKFLOW_RESOURCE_DIR), join(installed, WORKFLOW_RESOURCE_DIR), { recursive: true });
     const current = createWorkflowRuntimeBinder(store, installed);
     expect(current(old)).toEqual(a);
-    expect(current(fresh).runtimeId).toBe('gru-command-workflows@11');
+    expect(current(fresh).runtimeId).toBe('gru-command-workflows@12');
     const rendered = renderWorkflow({ id: a.runtimeId, dir: a.root, contentSha256: a.contentSha256, skillsDir: a.skillsDir, skills: a.skills },
       { ...context, worktreeRoot: old, knowledgeRoot: join(old, 'gru-output') }, 'review');
     const review = readFileSync(rendered.entrypoint, 'utf-8');
@@ -543,13 +573,13 @@ describe('GC-owned workflow resources', () => {
     git(context.projectRoot, ['worktree', 'add', '-qb', 'two', two]);
     const store = temp();
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 12);
+    writeWorkflowManifest(rootB, 13);
     const bindA = createWorkflowRuntimeBinder(store, repoRoot);
     const bindB = createWorkflowRuntimeBinder(store, rootB);
     const a = bindA(one);
     expect(bindB(one)).toEqual(a);
-    expect(bindB(two).runtimeId).toBe('gru-command-workflows@12');
-    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@11', laneBound: true });
+    expect(bindB(two).runtimeId).toBe('gru-command-workflows@13');
+    expect(a).toMatchObject({ source: WORKFLOW_SOURCE, runtimeId: 'gru-command-workflows@12', laneBound: true });
     const originalRecord = readFileSync(join(git(one, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json'), 'utf-8');
     rmSync(a.root, { recursive: true });
     expect(() => bindB(one)).toThrow(/never switches runtimes/u);
@@ -576,7 +606,7 @@ describe('GC-owned workflow resources', () => {
     const store = temp();
     const a = loadBundledWorkflowRuntime(repoRoot);
     const rootB = packageCopy();
-    writeWorkflowManifest(rootB, 12);
+    writeWorkflowManifest(rootB, 13);
     const b = loadBundledWorkflowRuntime(rootB);
     const result = bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => b,
       beforePublish: () => { bindWorkflowRuntime(lane, { storeRoot: store, bundled: () => a }); } });
@@ -623,12 +653,12 @@ describe('GC-owned workflow resources', () => {
       expect(existsSync(valid.artifactRoot)).toBe(false);
     }
     const packageB = packageCopy();
-    writeWorkflowManifest(packageB, 12);
+    writeWorkflowManifest(packageB, 13);
     writeFileSync(file, JSON.stringify(valid));
     const output: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageB], (line) => output.push(line));
-    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@12' });
-    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@12' });
+    expect(JSON.parse(output[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@13' });
+    expect(JSON.parse(readFileSync(bindingFile, 'utf-8'))).toMatchObject({ runtime_id: 'gru-command-workflows@13' });
   });
 
   it('CLI invocation validates a bound lane under retained A, not the installed B validator', () => {
@@ -646,18 +676,18 @@ describe('GC-owned workflow resources', () => {
       runWorkflowRuntimeCli(['render', '--context', file, '--store', store, '--package-root', packageRoot], (line) => output.push(line));
       return JSON.parse(output[0]!) as { runtimeId: string };
     };
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11');
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@12');
     const bindingFile = join(git(lane, ['rev-parse', '--path-format=absolute', '--git-dir']), 'gru-command/bmad-runtime.json');
     const original = readFileSync(bindingFile, 'utf-8');
     rmSync((JSON.parse(original) as { runtime_dir: string }).runtime_dir, { recursive: true });
-    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@11'); // identical-byte restoration after validation
+    expect(invoke(repoRoot).runtimeId).toBe('gru-command-workflows@12'); // identical-byte restoration after validation
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const packageB = packageCopy();
     const validator = join(packageB, WORKFLOW_RESOURCE_DIR, 'scripts/context.mjs');
     writeFileSync(validator, readFileSync(validator, 'utf-8').replace('export function validateContext(raw, protectedRoots = []) {',
       'export function validateContext(raw, protectedRoots = []) {\n  if (raw?.projectId === "legacy") throw new Error("B rejects legacy");'));
-    writeWorkflowManifest(packageB, 12);
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11');
+    writeWorkflowManifest(packageB, 13);
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@12');
     expect(readFileSync(bindingFile, 'utf-8')).toBe(original);
     const next = { ...valid, worktreeRoot: fresh, knowledgeRoot: join(fresh, 'gru-output'), artifactRoot: join(temp(), 'new-job') };
     writeFileSync(file, JSON.stringify(next));
@@ -666,7 +696,7 @@ describe('GC-owned workflow resources', () => {
     expect(existsSync(next.artifactRoot)).toBe(false);
     rmSync(join(packageB, WORKFLOW_RESOURCE_DIR), { recursive: true });
     writeFileSync(file, JSON.stringify(valid));
-    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@11'); // no current bundle available
+    expect(invoke(packageB).runtimeId).toBe('gru-command-workflows@12'); // no current bundle available
   });
 
   it('the explicit render CLI records the bound workflow and rejects incomplete/unknown arguments', () => {
@@ -675,7 +705,7 @@ describe('GC-owned workflow resources', () => {
     writeFileSync(file, JSON.stringify(context));
     const lines: string[] = [];
     runWorkflowRuntimeCli(['render', '--context', file, '--store', temp(), '--package-root', repoRoot, '--route', 'small-change'], (line) => lines.push(line));
-    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@11' });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ runtimeId: 'gru-command-workflows@12' });
     for (const args of [[], ['verify', '--bogus'], ['manifest', repoRoot, '--version', '0'], ['render', '--context', file], ['render', '--unknown', 'x']]) {
       expect(() => runWorkflowRuntimeCli(args, () => {})).toThrow(/usage:/u);
     }

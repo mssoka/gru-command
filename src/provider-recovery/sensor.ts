@@ -320,6 +320,7 @@ export class ProviderRecoverySensor {
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly probing = new Set<string>();
   private disposed = false;
+  private lookedAt: string | null = null;
 
   constructor(opts: ProviderRecoverySensorOptions) {
     this.enabled = opts.config.enabled || opts.config.claudeNative;
@@ -452,9 +453,18 @@ export class ProviderRecoverySensor {
     this.disposed = true;
   }
 
+  /** When the sensor last completed an observation pass: that pass's start,
+   * or null before its first since the service started. A lane's wait reads
+   * it to tell a stop the sensor has looked at and left unresumed from one
+   * it has not looked at since a restart or a sleep (#704). */
+  get lastLookedAt(): string | null {
+    return this.lookedAt;
+  }
+
   /** One deterministic observation pass over every waiting route. */
   async tick(): Promise<void> {
     if (this.disposed || !this.enabled) return;
+    const startedAt = new Date(this.now()).toISOString();
     const waiting = this.ledger.listProviderWaits({ status: 'waiting' }).filter((wait) => this.enabledFor(wait.provider));
     const byRoute = new Map<string, ProviderWaitRecord[]>();
     for (const wait of waiting) {
@@ -473,6 +483,7 @@ export class ProviderRecoverySensor {
       }
     }
     await this.settlePendingRecoveries();
+    this.lookedAt = startedAt;
   }
 
   /** Re-validate waiters, then run the shared check when due. */
