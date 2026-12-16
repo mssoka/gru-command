@@ -42,8 +42,8 @@ there, with or without a managed repository):
   this plan only; factory alerts and the Gru chat stay in BUILD.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
-  (`#plan-flow`, the flow diagram, empty and hidden until it is drawn) and
-  the sections (`#plan-sections`). Each is drawn by a part, made once for
+  (`#plan-flow`, the flow diagram, below; hidden while the revision has no
+  flow) and the sections (`#plan-sections`). Each is drawn by a part, made once for
   the plan shown and kept from one read to the next (`update` on every
   read, `dispose` when the owner moves to another plan or leaves), so what
   the owner typed in it and the focus survive a read. Until the sections
@@ -91,6 +91,12 @@ time:
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers start
   no turn: Margo works from them the next time the owner writes to her.
+  While the Blueprint has a flow, **See how <plan> works** leads the end
+  screen (Done steps back to a quiet button): the deck closes onto How it
+  works, scrolled into view with the focus on it.
+- **Opened at a card** (a step of the flow): a card that waits opens to
+  be answered; an answered one opens to be changed, filled in as it was
+  answered, and **Keep my answer** goes on to the cards that wait.
 - **A refusal leaves the card where it is**, with a line saying what
   happened, and the owner's words stay. An answer names the `cardRevision`
   the owner saw; after `question_changed` the page reads the plan again and
@@ -103,6 +109,62 @@ time:
 The page hands the deck every card of the plan, whatever its status, on
 opening and after every read: the deck decides what it shows, and reads a
 card missing from its list as taken back.
+
+### How it works
+
+The flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+`web/src/lib/plan-flow-layout.ts`, Play in `web/src/lib/plan-flow-play.ts`,
+styled by `web/src/styles/plan-flow.css`) is the top of the Blueprint and
+the one place the flow is drawn; the deck's end screen leads to it. It is
+the journey path of the 2026-12-16 ruling (look A of
+`.lavish/plan-flow.html`): a lane for each of the plan's people and one
+for the app, the steps along one road with their icons, the usual way left
+to right and side trips beside it, and a loop drawn as a road going back.
+Its three jobs are to check that Margo understood, to show what is still
+open, and to change a step.
+
+- **Tap a step** (each is a real button, in reading order, named with its
+  place, lane and title) to open its panel: what happens there, and what
+  decided it. An answer reads "✓ You chose: …" and "Your answer to …" with
+  **Change my answer**, which opens the deck at that card to change it. An
+  assumption reads "Margo's call: …" and says it is under Assumed in the
+  Blueprint, where the owner keeps it or changes it.
+- **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
+  yet", her pick, and **Answer it**, which opens the deck at that card. As
+  soon as the card is answered the step is drawn solid with "You chose: …";
+  Margo draws it into the plan when the owner next writes.
+- **Change this step** and **Ask Margo about this step** send what the
+  owner typed in the panel as a message about the step (`about: {kind:
+  'step', key, intent, revision}`), which starts her turn. Changing an
+  answer from a step starts none.
+- **You changed this since** marks a step (a pen badge, and a line in its
+  panel) while a card in its `decidedBy` reads `changedSinceBlueprint`:
+  "Margo redraws it when you next write", or on an archived plan only that
+  it changed.
+- **Show what happens behind the scenes** is off by default. Switched on,
+  the `behind` steps get a dashed lane of their own after the app's, and
+  the roads around them reroute. While it is off, a changed answer that
+  only hidden steps rest on shows beside it ("1 change behind the
+  scenes").
+- **Play** walks the usual way, one step at a time (**Next step**, or Play
+  to keep going). At a decision it waits, and the owner picks the way on
+  (a branch's words on the diagram pick it ahead of time).
+- **It keeps its place.** The part keeps its elements across reads of the
+  plan: the open panel, typed words, Play's position and the switch stay.
+  A new revision glides from the old layout to the new one: steps move and
+  grow or shrink in place by transform and the roads follow them; nothing
+  fades. Play's marker moves by transform too. With reduced motion asked
+  for, everything is simply there.
+- **Size.** The diagram is drawn full size where it fits and down to three
+  quarters, then scrolls sideways (a swipe on a phone), with an edge hint
+  where more of it is. On a phone the panel slides up from the bottom. A
+  title cut to fit the drawing (two lines at most) is whole in the panel
+  and in the step's name. The layout is the same every time for the same
+  flow.
+- **For a screen reader** the drawing is hidden and a description stands
+  for it: the lanes, where it starts and ends, each decision's ways, and
+  how many steps wait on the owner. The steps follow as buttons; the arrow
+  keys move between them and Escape closes a panel.
 
 ## The planner
 

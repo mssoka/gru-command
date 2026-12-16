@@ -626,7 +626,16 @@ whose card types the client uses too.
   **Ask her again** calls `messages/retry`. A line says the conversation
   is about this plan only.
 - **Blueprint** — the current revision, numbered, rendered with the chat's
-  markdown module.
+  markdown module. A document revision with a flow opens with **How it
+  works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+  `web/src/lib/plan-flow-layout.ts`, styled by
+  `web/src/styles/plan-flow.css`): a lane per person and one for the app,
+  the steps as buttons in reading order, a panel that says what decided a
+  step (with **Change my answer**, **Answer it** for a dashed step, and
+  **Change this step** / **Ask Margo about this step**), Play with a pick
+  at each decision, and **Show what happens behind the scenes**, off by
+  default. The deck's end screen leads to it with **See how <plan>
+  works**. See [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.

@@ -293,6 +293,10 @@
 /* ── Buttons ── */
 
 .plan-deck__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+/* With a flow drawn, the end screen leads to it ("See how … works"); Done
+   steps back to a quiet button. */
+.plan-deck[data-flow='true'] .plan-deck__done { color: var(--ink); background: var(--card); }
+.plan-deck__show-flow[hidden] { display: none; }
 
 .plan-deck__btn {
   padding: 11px 18px;

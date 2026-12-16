@@ -131,7 +131,8 @@ export interface PlanDeckState {
   /** The card being shown, pinned while the owner is on it; null once the
    * deck is empty (the end screen). */
   readonly current: string | null;
-  /** An answer of this sitting reopened with Change. */
+  /** An answer reopened with Change: one of this sitting, or the answered
+   * card the deck was opened at ("Change my answer" on a step of the flow). */
   readonly editing: string | null;
   readonly drafts: Readonly<Record<string, CardDraft>>;
   /** Cards parked in this sitting, oldest first: the very back of the deck. */
@@ -152,7 +153,8 @@ export type DeckScreen =
   | {
     readonly kind: 'card';
     readonly question: PlanQuestionJson;
-    /** `ask`: a deck card; `change`: an answer of this sitting reopened. */
+    /** `ask`: a deck card; `change`: an answer reopened (of this sitting, or
+     * the answered card the deck was opened at). */
     readonly mode: 'ask' | 'change';
     readonly gone: GoneReason | null;
     /** 1-based place in this sitting: answers given so far, plus one. */
@@ -219,7 +221,9 @@ export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
  * never drops typed words. A card Margo changed since says so. `startAt`:
  * the card the sitting opens on (the Blueprint opens the deck at a step's
  * card), in place of the first that waits; a key that is no card is a page
- * bug, refused. */
+ * bug, refused. A card that waits opens to be answered; an answered one
+ * opens to be changed, filled in as it was answered ("Keep my answer" goes
+ * on to the cards that wait). */
 export function createDeck(
   questions: readonly PlanQuestionJson[],
   drafts: Readonly<Record<string, CardDraft>> = {},
@@ -236,7 +240,16 @@ export function createDeck(
     questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: kept, busy: null,
   };
   const caughtUp: PlanDeckState = { ...empty, ...catchUp(empty, null) };
-  return { ...caughtUp, current: startAt ?? deckOrder(caughtUp)[0]?.key ?? null };
+  const first = deckOrder(caughtUp)[0]?.key ?? null;
+  const answered = startAt === null ? undefined : questions.find((question) => question.key === startAt && question.status === 'answered');
+  if (answered === undefined || answered.answer === null) return { ...caughtUp, current: startAt ?? first };
+  return {
+    ...caughtUp,
+    current: first,
+    editing: answered.key,
+    drafts: { ...caughtUp.drafts, [answered.key]: draftFromAnswer(answered, answered.answer, answered.note) },
+    notices: without(caughtUp.notices, answered.key),
+  };
 }
 
 /** Plain words for an answer, as the end screen and the announcements say it. */
@@ -261,9 +274,9 @@ export function deckScreen(state: PlanDeckState): DeckScreen {
   const order = deckOrder(state);
   const done = state.answeredHere.length;
   if (state.editing !== null) {
-    const entry = answeredHere(state, state.editing);
-    if (entry === undefined) throw new PlanDeckError(`card "${state.editing}" is being changed but was not answered in this sitting`);
-    const question = find(state, entry.key) ?? entry.question;
+    // An answer of this sitting, or the answered card the deck opened at.
+    const question = find(state, state.editing) ?? answeredHere(state, state.editing)?.question;
+    if (question === undefined) throw new PlanDeckError(`card "${state.editing}" is being changed but is not among the deck's cards`);
     return { kind: 'card', question, mode: 'change', gone: null, position: done, total: done + order.length, last: true };
   }
   if (state.current === null) return { kind: 'end', answers: state.answeredHere };

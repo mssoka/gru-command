@@ -67,14 +67,14 @@ interface Mounted {
   readonly onClose: ReturnType<typeof vi.fn<PlanDeckOptions['onClose']>>;
 }
 
-function mount(questions: readonly PlanQuestionJson[]): Mounted {
+function mount(questions: readonly PlanQuestionJson[], extra: Partial<PlanDeckOptions> = {}): Mounted {
   const root = document.createElement('div');
   document.body.append(root);
   const onAnswer = vi.fn<PlanDeckOptions['onAnswer']>(() => Promise.resolve());
   const onPark = vi.fn<PlanDeckOptions['onPark']>(() => Promise.resolve());
   const onAsk = vi.fn<PlanDeckOptions['onAsk']>(() => Promise.resolve());
   const onClose = vi.fn<PlanDeckOptions['onClose']>();
-  const deck = mountPlanDeck(root, { planName: 'Pantry Pal', questions, hasFlow: false, onShowFlow: () => undefined, onAnswer, onPark, onAsk, onClose });
+  const deck = mountPlanDeck(root, { planName: 'Pantry Pal', questions, hasFlow: false, onShowFlow: () => undefined, onAnswer, onPark, onAsk, onClose, ...extra });
   return { deck, root, onAnswer, onPark, onAsk, onClose };
 }
 
@@ -563,6 +563,46 @@ describe('the end screen', () => {
     buttonNamed('Keep my answer').click();
     expect(q('.plan-deck__card').classList.contains('plan-deck__card--end')).toBe(true);
     expect(onAnswer).toHaveBeenCalledTimes(2);
+  });
+
+  it('leads to the flow diagram while the page draws one: "See how Pantry Pal works" closes onto it', () => {
+    const onShowFlow = vi.fn();
+    const { deck, onClose } = mount([], { onShowFlow });
+    const show = q<HTMLButtonElement>('.plan-deck__show-flow');
+    expect(show.hidden).toBe(true);
+    // A first flow drawn while the deck is up.
+    deck.update([], true);
+    expect(show.hidden).toBe(false);
+    expect(show.textContent).toBe('See how Pantry Pal works →');
+    expect(show.querySelector('[aria-hidden="true"]')?.textContent).toBe('→');
+    show.click();
+    expect(onShowFlow).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    deck.update([], false);
+    expect(show.hidden).toBe(true);
+  });
+
+  it('opened at a card already answered (a step\'s Change my answer), it opens to change it; Keep my answer goes on to the cards that wait', async () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
+    const { onAnswer } = mount([answered, WEB], { startAt: 'data-storage' });
+    expect(q('.plan-deck__head .lbl').textContent).toBe('Changing your answer');
+    expect(shownQuestion()).toBe('Where does the list live?');
+    expect(selectedTile()).toBe('local');
+    expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('no server');
+    expect(document.querySelector('.plan-deck__gone')).toBeNull();
+    buttonNamed('Keep my answer').click();
+    expect(shownQuestion()).toBe('Keep it as a web app?');
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it('opened at a card already answered, Lock it in changes the answer', async () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const };
+    const { onAnswer } = mount([answered], { startAt: 'data-storage' });
+    press('1');
+    buttonNamed('Lock it in').click();
+    expect(onAnswer).toHaveBeenCalledWith(answered, { kind: 'option', optionId: 'shared' }, null);
+    await flyOff();
+    expect([...document.querySelectorAll('.plan-deck__sum-answer')].map((row) => row.textContent)).toEqual(['A shared account']);
   });
 
   it('an empty deck says nothing is waiting', () => {

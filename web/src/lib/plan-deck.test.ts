@@ -166,6 +166,23 @@ describe('deck order', () => {
   });
 });
 
+describe('opened at an answered card', () => {
+  it('opens to change it, filled in as answered, with the cards that wait after it', () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
+    const state = createDeck([answered, WEB, NEVER], {}, {}, 'data-storage');
+    expect(state.editing).toBe('data-storage');
+    expect(state.drafts['data-storage']).toMatchObject({ choice: 'local', note: 'no server' });
+    expect(deckScreen(state)).toMatchObject({ kind: 'card', mode: 'change', gone: null, question: { key: 'data-storage' } });
+    // Keep my answer: on to the first card that waits.
+    const kept = cancelChange(state);
+    expect(kept.editing).toBeNull();
+    expect(shownKey(kept)).toBe('web-app');
+    // Nothing waits: Keep my answer ends the sitting with no answers.
+    const alone = cancelChange(createDeck([answered], {}, {}, 'data-storage'));
+    expect(deckScreen(alone)).toEqual({ kind: 'end', answers: [] });
+  });
+});
+
 describe("Margo's pick is pre-selected", () => {
   it('on an options card her pick is the selection, and locking it in sends it', () => {
     const state = createDeck([DATA]);

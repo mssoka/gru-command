@@ -1,0 +1,371 @@
+/* "How it works": the flow diagram at the top of the Blueprint (#693 phase
+   2, look A, the journey path; web/src/ui/plan-flow.ts). Built from the
+   board's tokens. Motion is transform only: nothing fades or dims, so a
+   yellow never reads as mustard on the dark theme (owner ruling: no muddy
+   brown), and under reduced motion nothing moves at all. Green, coral and
+   yellow keep their meanings: walked or decided, waiting on the owner, and
+   where Play is. */
+
+.plan-flow {
+  --pf-shadow: rgba(34, 48, 74, 0.13);
+  --pf-lane-app: rgba(154, 215, 245, 0.18);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: 18px;
+  padding-bottom: 18px;
+  border-bottom: 2.5px dashed var(--line);
+}
+
+.dark .plan-flow {
+  --pf-shadow: rgba(0, 0, 0, 0.35);
+  --pf-lane-app: rgba(124, 196, 239, 0.1);
+}
+
+.plan-flow > * { min-width: 0; }
+.plan-doc__flow:focus { outline: none; }
+.plan-doc__flow:focus-visible { outline: 3px solid var(--work); outline-offset: 4px; border-radius: var(--radius-md); }
+
+/* ── Head and bar ── */
+.plan-flow__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.plan-flow__heading { margin: 0; font-size: 17px; font-weight: 800; }
+.plan-flow__head-note { display: flex; flex-wrap: wrap; gap: 5px; }
+.plan-flow__head-note .pp-chip { font-size: 10.5px; padding: 2px 9px; }
+
+.plan-flow__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 11px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+}
+.plan-flow__spacer { flex: 1 1 0; }
+
+.plan-flow__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font: inherit;
+  font-weight: 800;
+  font-size: 13px;
+  padding: 7px 13px;
+  border-radius: 12px;
+  border: var(--outline-thin);
+  background: var(--accent);
+  color: var(--accent-text);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: transform 0.12s var(--ease-pop);
+}
+.plan-flow__btn:hover { transform: translate(-1px, -1px); }
+.plan-flow__btn:active { transform: translate(2px, 2px); box-shadow: var(--shadow-btn-pressed); }
+.plan-flow__btn:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
+/* Disabled keeps a solid fill: a faded yellow reads as khaki on dark. */
+.plan-flow__btn:disabled { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
+.plan-flow__btn--2 { background: var(--card); color: var(--ink); }
+.plan-flow__btn--sm { font-size: 12px; padding: 5px 10px; border-radius: 10px; box-shadow: none; }
+.plan-flow__btn--way { background: var(--work); color: var(--on-state); }
+.plan-flow__btn svg { width: 13px; height: 13px; flex: none; }
+.plan-flow__close { width: 32px; height: 32px; padding: 0; box-shadow: none; }
+
+.plan-flow__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 800;
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+.plan-flow__switch[hidden] { display: none; }
+.plan-flow__switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.plan-flow__switch-ui {
+  width: 44px;
+  height: 25px;
+  border-radius: 999px;
+  border: var(--outline-thin);
+  background: var(--card);
+  position: relative;
+  flex: none;
+}
+.plan-flow__switch-ui::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: transform 0.25s var(--ease-pop);
+}
+.plan-flow__switch-input:checked + .plan-flow__switch-ui { background: var(--work); }
+.plan-flow__switch-input:checked + .plan-flow__switch-ui::after { transform: translateX(19px); background: var(--on-state); }
+.plan-flow__switch-input:focus-visible + .plan-flow__switch-ui { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__behind-note { font-size: 10.5px; padding: 2px 9px; }
+
+/* ── The diagram ── */
+.plan-flow__frame { position: relative; min-width: 0; }
+.plan-flow__more {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 34px;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  font-weight: 800;
+  font-size: 18px;
+}
+.plan-flow__more[hidden] { display: none; }
+.plan-flow__more--left { left: 3px; border-radius: var(--radius-md) 0 0 var(--radius-md); background: linear-gradient(to right, var(--card) 35%, transparent); }
+.plan-flow__more--right { right: 3px; border-radius: 0 var(--radius-md) var(--radius-md) 0; background: linear-gradient(to left, var(--card) 35%, transparent); }
+.plan-flow__more--left::before { content: '‹'; }
+.plan-flow__more--right::before { content: '›'; }
+.plan-flow__view {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: thin;
+  padding: 4px 0 6px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+.plan-flow__canvas { position: relative; margin: 0 auto; }
+.plan-flow__svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+.plan-flow__svg text { font-family: var(--font-body); }
+.plan-flow__alt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The steps' buttons sit over their drawings: the drawing shows the focus. */
+.plan-flow__steps { position: absolute; inset: 0; }
+.plan-flow__step {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  cursor: pointer;
+  outline: 3px solid transparent;
+}
+.plan-flow__step--round { border-radius: 50%; }
+.plan-flow__step:focus-visible { outline-color: transparent; }
+
+.plan-flow__lane-bg { fill: var(--soft); }
+.plan-flow__lane--app .plan-flow__lane-bg { fill: var(--pf-lane-app); }
+.plan-flow__lane--behind .plan-flow__lane-bg { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 6 6; }
+.plan-flow__lane-name { fill: var(--faint); font-size: 11px; font-weight: 800; letter-spacing: 0.18em; }
+
+/* Roads: a dark casing, a pale road, green where Play walked, dots down the middle. */
+.plan-flow__road { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.plan-flow__road--casing { stroke: var(--line); stroke-width: 24; }
+.plan-flow__road--base { stroke: var(--park); stroke-width: 18; }
+.plan-flow__road--prog { stroke: var(--done); stroke-width: 18; visibility: hidden; }
+.plan-flow__road--prog.is-walked { visibility: visible; }
+.plan-flow__road--dots { stroke: var(--muted); stroke-width: 2.6; stroke-dasharray: 0 11; }
+.plan-flow__road--casing.is-soft { stroke-dasharray: 9 7; }
+
+/* Steps */
+.plan-flow__in { transform-box: fill-box; transform-origin: center; }
+.plan-flow__shadow { fill: var(--pf-shadow); }
+.plan-flow__body { fill: var(--card); stroke: var(--line); stroke-width: 2.5; }
+.plan-flow__body--start { fill: var(--soft); }
+.plan-flow__body--end { fill: var(--done); }
+.plan-flow__title { fill: var(--ink); font-size: 13.5px; font-weight: 800; }
+.plan-flow__title--sm { font-size: 12.5px; }
+.plan-flow__sub { fill: var(--muted); font-size: 11.5px; font-weight: 700; }
+.plan-flow__cap { fill: var(--ink); font-size: 12px; font-weight: 800; paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.plan-flow__ic { fill: none; stroke: var(--ink); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.plan-flow__ic--on { stroke: var(--on-state); stroke-width: 2.6; }
+.plan-flow__chip { fill: var(--card); stroke: var(--line); stroke-width: 2.2; }
+.plan-flow__chip--app { fill: var(--rev); }
+.plan-flow__chip--behind { fill: var(--park); }
+.plan-flow__chip--chosen { fill: var(--done); }
+.plan-flow__chip--app + .plan-flow__ic,
+.plan-flow__chip--chosen + .plan-flow__ic { stroke: var(--on-state); }
+.plan-flow__ring { fill: none; stroke: var(--work); stroke-width: 4; visibility: hidden; }
+.plan-flow__node.is-focus .plan-flow__ring,
+.plan-flow__node.is-sel .plan-flow__ring { visibility: visible; }
+.plan-flow__node.is-behind .plan-flow__body { fill: var(--soft); stroke-dasharray: 6 5; }
+.plan-flow__node.is-dashed .plan-flow__body { stroke-dasharray: 7 5; }
+.plan-flow__unsure-edge { fill: var(--band-needs-you); stroke: var(--line); stroke-width: 2.2; }
+.plan-flow__tag rect { fill: var(--alert); stroke: var(--line); stroke-width: 2; }
+.plan-flow__tag text { fill: var(--on-state); font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; }
+
+.plan-flow__badge { visibility: hidden; }
+.plan-flow__badge circle { stroke: var(--line); stroke-width: 2.2; }
+.plan-flow__badge path { fill: none; stroke: var(--on-state); stroke-linecap: round; stroke-linejoin: round; }
+.plan-flow__badge--check circle { fill: var(--done); }
+.plan-flow__badge--check path { stroke-width: 2.4; }
+.plan-flow__badge--pen circle { fill: var(--rev); }
+.plan-flow__badge--pen path { stroke-width: 2; }
+.plan-flow__node.is-walked .plan-flow__badge--check { visibility: visible; }
+.plan-flow__node.is-changed .plan-flow__badge--pen { visibility: visible; }
+
+/* Where Play is: butter yellow, never faded. */
+.plan-flow__node.is-lit .plan-flow__body { fill: var(--work); }
+.plan-flow__node.is-lit .plan-flow__title,
+.plan-flow__node.is-lit .plan-flow__sub { fill: var(--on-state); }
+.plan-flow__node.is-lit .plan-flow__ic:not(.plan-flow__ic--chip) { stroke: var(--on-state); }
+.plan-flow__node.is-lit .plan-flow__in { animation: plan-flow-pop 0.5s var(--ease-pop); }
+@keyframes plan-flow-pop { 0% { transform: scale(0.94); } 55% { transform: scale(1.06); } 100% { transform: none; } }
+
+/* Branch words */
+.plan-flow__pill { cursor: pointer; }
+.plan-flow__pill rect { fill: var(--card); stroke: var(--line); stroke-width: 2.5; }
+.plan-flow__pill text { fill: var(--ink); font-size: 11px; font-weight: 800; }
+.plan-flow__pill.is-ask rect,
+.plan-flow__pill.is-pick rect { fill: var(--work); }
+.plan-flow__pill.is-ask text,
+.plan-flow__pill.is-pick text { fill: var(--on-state); }
+.plan-flow__pill-in { transform-box: fill-box; transform-origin: center; }
+.plan-flow__pill.is-ask .plan-flow__pill-in { animation: plan-flow-nudge 1.4s ease-in-out infinite; }
+@keyframes plan-flow-nudge { 50% { transform: scale(1.12); } }
+
+/* Play's marker */
+.plan-flow__token-dot { fill: var(--work); stroke: var(--on-state); stroke-width: 3; }
+.plan-flow__token-shine { fill: #fff6d6; }
+.plan-flow__token-halo { fill: none; stroke: var(--work); stroke-width: 3; visibility: hidden; transform-box: fill-box; transform-origin: center; }
+.plan-flow__token.is-wait .plan-flow__token-halo { visibility: visible; animation: plan-flow-ripple 1.5s ease-out infinite; }
+@keyframes plan-flow-ripple { from { transform: scale(0.6); } to { transform: scale(1.5); } }
+
+/* ── Under the diagram ── */
+.plan-flow__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 36px; }
+.plan-flow__caption { margin: 0; font-weight: 700; font-size: 13.5px; flex: 1 1 260px; min-width: 0; }
+.plan-flow__n {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  margin-right: 8px;
+  border-radius: 999px;
+  border: var(--outline-thin);
+  background: var(--work);
+  color: var(--on-state);
+  font-size: 11.5px;
+}
+.plan-flow__branch { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-flow__branch[hidden] { display: none; }
+.plan-flow__key { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); font-weight: 700; flex: 1 1 100%; }
+.plan-flow__key-item { display: inline-flex; align-items: center; gap: 5px; }
+.plan-flow__sw { display: inline-block; width: 12px; height: 12px; border-radius: 4px; border: 2px solid var(--line); }
+.plan-flow__sw--here { background: var(--work); }
+.plan-flow__sw--walked { background: var(--done); }
+.plan-flow__sw--ask { border-style: dashed; border-left: 5px solid var(--band-needs-you); background: var(--card); }
+.plan-flow__sw--changed { background: var(--rev); border-radius: 50%; }
+.plan-flow__sw--behind { border-style: dashed; background: var(--soft); }
+
+/* ── A step's panel ── */
+.plan-flow__panel {
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+}
+.plan-flow__panel[hidden] { display: none; }
+.plan-flow__panel-in { padding: 14px 16px 16px; display: grid; gap: 10px; align-content: start; }
+.plan-flow__panel-in > *,
+.plan-flow__p-facts > * { min-width: 0; }
+.plan-flow__p-facts { display: grid; gap: 10px; }
+.plan-flow__p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-flow__p-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-flow__p-title { margin: 0; font-size: 19px; line-height: 1.2; font-weight: 800; }
+.plan-flow__p-title:focus { outline: none; }
+.plan-flow__p-title:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; border-radius: 6px; }
+.plan-flow__p-sub { margin: 0; color: var(--muted); font-weight: 700; font-size: 13px; }
+.plan-flow__p-what { margin: 0; font-size: 14px; }
+.plan-flow__p-note { margin: 0; border: 2.5px dashed var(--line); border-radius: 12px; padding: 8px 10px; background: var(--soft); font-size: 13px; font-weight: 700; }
+.plan-flow__p-note--changed { border-style: solid; background: var(--rev); color: var(--on-state); }
+.plan-flow__p-hint { margin: 0; color: var(--muted); font-size: 12.5px; }
+.plan-flow__reason { display: grid; gap: 4px; justify-items: start; }
+.plan-flow__reason-chip { white-space: normal; text-align: left; font-size: 12.5px; padding: 4px 11px; max-width: 100%; display: inline-block; }
+.plan-flow__reason-why { font-size: 12.5px; color: var(--muted); }
+.plan-flow__q-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+.plan-flow__q-lead { margin: 0; font-size: 12.5px; color: var(--muted); font-weight: 700; }
+.plan-flow__q { font-size: 15px; }
+.plan-flow__says {
+  margin: 0;
+  padding: 7px 10px;
+  border: var(--outline-thin);
+  border-radius: 12px;
+  background: var(--gru-soft);
+  color: #22304a;
+  font-size: 13px;
+}
+.plan-flow__acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-flow__reqs { display: grid; gap: 4px; }
+.plan-flow__req { margin: 0; font-size: 13px; }
+.plan-flow__req b { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; margin-right: 4px; }
+.plan-flow__req--dropped { color: var(--muted); text-decoration: line-through; }
+.plan-flow__talk { display: grid; gap: 8px; border-top: 2.5px dashed var(--line); padding-top: 12px; }
+.plan-flow__talk-box {
+  font: inherit;
+  font-size: 14px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 64px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+  color: var(--ink);
+  padding: 9px 12px;
+  resize: vertical;
+}
+.plan-flow__talk-box:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__talk-status { margin: 0; font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.plan-flow__talk-status:empty { display: none; }
+.plan-flow__p-nav { display: flex; justify-content: space-between; gap: 8px; border-top: 2.5px dashed var(--line); padding-top: 12px; }
+
+/* On a phone the panel is a sheet that slides up from the bottom. */
+@media (max-width: 640px) {
+  .plan-flow__bar .plan-flow__spacer { display: none; }
+  .plan-flow__panel {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    max-height: 74vh;
+    overflow-y: auto;
+    border-radius: 22px 22px 0 0;
+    border-width: 3px 0 0;
+    box-shadow: 0 -6px 0 var(--pf-shadow);
+    transform: translateY(105%);
+    transition: transform 0.3s ease;
+  }
+  .plan-flow__panel[data-open='true'] { transform: none; }
+  .plan-flow__panel-in { padding: 16px 16px 28px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-flow *,
+  .plan-flow *::before,
+  .plan-flow *::after { animation: none !important; transition: none !important; }
+}

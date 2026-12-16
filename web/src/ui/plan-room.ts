@@ -25,6 +25,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 import { mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { flowPart } from './plan-flow.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -47,6 +48,7 @@ export const BLUEPRINT_PARTS: PlanBlueprintParts = {
   // sections: the Blueprint page (#693 phase 2, step 2).
 
   // flow: the flow diagram (#693 phase 2, step 3).
+  flow: flowPart,
 };
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
