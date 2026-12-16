@@ -735,7 +735,8 @@ wording.
 - **Add context or ask** is the one box: its words go with the answer as
   the note, or **Ask Margo first** sends them as a question and the card
   stays. On an `open` card the answer has its own field and the box only
-  asks.
+  asks. Under a note box, a quiet line: "Margo and the minions read your
+  note. It stays out of the repository."
 - Keys: 1–4 choose (2 on a `keep` card is Change it, which focuses "What
   instead?"), Enter locks it in (Ctrl or Cmd+Enter from a text box), C
   opens the box, M is Your call. A key typed in a text field is text,

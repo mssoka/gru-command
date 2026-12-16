@@ -95,6 +95,10 @@ time:
   note when the card is locked in; **Ask Margo first** sends them instead as
   a message about that card (with its `questionKey`), and the card stays
   open. On an `open` card the answer is its own field, so the box only asks.
+  Under a note box, one quiet line says who reads the note: "Margo and the
+  minions read your note. It stays out of the repository." (The minion
+  building a heist gets the note for that work only; a review sees it
+  withheld.)
 - **Keys:** 1–4 choose (on a `keep` card 1 is Keep it and 2 is Change it,
   which opens "What instead?"), Enter locks it in (Ctrl or Cmd+Enter from a
   text box), C opens the box, M answers Your call, Margo. Typing in a field
