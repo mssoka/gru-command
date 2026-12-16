@@ -197,6 +197,8 @@ class PlanDeck implements PlanDeckHandle {
    * focus with the card (a click does not focus a button everywhere). */
   private touched = false;
   private startedAt: number | null = null;
+  /** Whether the page draws the flow diagram: the end screen offers it. */
+  private hasFlow: boolean;
   private cleared: { readonly count: number; readonly seconds: number | null } | null = null;
 
   constructor(root: HTMLElement, private readonly options: PlanDeckOptions) {
@@ -204,6 +206,7 @@ class PlanDeck implements PlanDeckHandle {
       throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
     }
     this.state = createDeck(options.questions, options.drafts, options.notices, options.startAt ?? null);
+    this.hasFlow = options.hasFlow;
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
     this.host.dataset['flow'] = String(options.hasFlow);
     this.dots.setAttribute('aria-hidden', 'true');
@@ -227,6 +230,9 @@ class PlanDeck implements PlanDeckHandle {
   update(questions: readonly PlanQuestionJson[], hasFlow: boolean): void {
     if (this.destroyed) return;
     this.host.dataset['flow'] = String(hasFlow);
+    this.hasFlow = hasFlow;
+    const show = this.host.querySelector<HTMLButtonElement>('.plan-deck__show-flow');
+    if (show !== null) show.hidden = !hasFlow;
     this.state = mergeQuestions(this.state, questions);
     if (this.animating) return; // the next card is drawn when the flight ends
     if (screenId(deckScreen(this.state)) === this.shownId) {
@@ -573,10 +579,17 @@ class PlanDeck implements PlanDeckHandle {
       list.append(row);
     });
     if (count > 0) card.append(list);
-    const done = button('plan-deck__btn', 'Done');
+    const done = button('plan-deck__btn plan-deck__done', 'Done');
     done.addEventListener('click', () => this.options.onClose());
+    // The one diagram: the deck closes onto "How it works" in the Blueprint.
+    const show = button('plan-deck__btn plan-deck__show-flow', `See how ${this.options.planName} works`);
+    const arrow = el('span', 'plan-deck__glyph', '→');
+    arrow.setAttribute('aria-hidden', 'true');
+    show.append(' ', arrow);
+    show.hidden = !this.hasFlow;
+    show.addEventListener('click', () => this.options.onShowFlow());
     const row = el('div', 'plan-deck__acts');
-    row.append(done);
+    row.append(done, show);
     card.append(row);
     return card;
   }

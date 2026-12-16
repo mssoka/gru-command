@@ -20,4 +20,7 @@ In a round after the first, your brief's REVIEW DELTA block names the last
 reviewed head, the new head, the delta range and exactly the files the delta
 changes. Review that delta: read everything new in it in full, every listed file
 included, together with the callers, consumers and tests of anything it changes;
-code unrelated to the delta is outside this round's scope.
+code unrelated to the delta is outside this round's scope. When the block says
+it is a focused check of one commit, it may list files the commit changes outside
+the change the last full round reviewed: say for each whether it changes
+behaviour, and report one that does as a finding.

@@ -688,6 +688,15 @@ export interface AgentRecord {
   readonly updatedAt: string;
 }
 
+/** #703: a standing verify scope whose newest clean-tree run on a head
+ * failed ({@link LedgerApi.failingStandingScopes}). */
+export interface StandingScopeFailure {
+  readonly scope: string;
+  readonly runId: string;
+  readonly exitCode: number | null;
+  readonly timedOut: boolean;
+}
+
 export interface EventRecord {
   readonly seq: number;
   readonly ts: string;
@@ -1989,6 +1998,42 @@ export class LedgerApi {
           signal: typeof row.signal === 'string' ? row.signal : null,
           dirty: Number(row.tracked_dirty) === 1,
         },
+      }];
+    });
+  }
+
+  /** #703: the repository's standing verify scopes (every scope this job did
+   * not register itself: a job's own scopes may fail on purpose, to prove a
+   * test fails before a fix) whose newest completed run on `sha`, on a clean
+   * tracked tree, failed or timed out. A later passing run of the same scope
+   * on that head clears it. A dirty-tree run is no evidence either way, nor
+   * is a run that never started because the lane moved (`head_changed`),
+   * one the service's shutdown ended, or one whose lane moved to another
+   * commit while it ran (`lane_moved`): the run before it decides. A run that
+   * rewrote a tracked file (`tracked_changed`) still counts. */
+  failingStandingScopes(jobId: string, sha: string): readonly StandingScopeFailure[] {
+    const field = (name: string): string => `json_extract(payload, '$.${name}')`;
+    const newest = this.db
+      .prepare(`SELECT ${field('scope')} AS scope, MAX(seq) AS last_seq FROM events
+                WHERE job_id = ? AND kind = ? AND ${field('sha')} = ? AND ${field('tracked_dirty')} IS NOT 1
+                  AND typeof(${field('scope')}) = 'text'
+                  AND COALESCE(${field('error')}, '') NOT LIKE 'head_changed:%'
+                  AND ${field('ended_by_shutdown')} IS NOT 1
+                  AND ${field('lane_moved')} IS NOT 1
+                  AND ${field('scope')} NOT IN (SELECT scope FROM job_verify_scopes WHERE job_id = ?)
+                GROUP BY ${field('scope')} ORDER BY ${field('scope')}`)
+      .all(jobId, VERIFICATION_KIND, sha, jobId) as Row[];
+    const run = this.db.prepare(`SELECT ${field('run_id')} AS run_id, ${field('ok')} AS ok, ${field('exit_code')} AS exit_code,
+        ${field('timed_out')} AS timed_out FROM events WHERE seq = ?`);
+    return newest.flatMap((group) => {
+      const row = run.get(Number(group.last_seq)) as Row | undefined;
+      if (row === undefined || typeof group.scope !== 'string') return [];
+      if (Number(row.ok) === 1 && Number(row.timed_out) !== 1) return [];
+      return [{
+        scope: group.scope,
+        runId: typeof row.run_id === 'string' ? row.run_id : 'unknown',
+        exitCode: typeof row.exit_code === 'number' ? row.exit_code : null,
+        timedOut: Number(row.timed_out) === 1,
       }];
     });
   }

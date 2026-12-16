@@ -1327,6 +1327,7 @@ describe('the deck on the Plan room page', () => {
   });
 
   it('tells the deck whether the flow diagram is drawn, when it opens and with each read, and its way to the diagram closes it onto How it works', async () => {
+    // A flow part with no large view: the diagram is put in view under the top bar.
     const flow = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'the flow'; }, dispose: () => undefined });
     const sections = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'sections'; }, dispose: () => undefined });
     const deck = deckDouble();
@@ -1356,6 +1357,28 @@ describe('the deck on the Plan room page', () => {
     // Opened again, it knows the flow is drawn.
     h.$<HTMLButtonElement>('#plan-deck-open').click();
     expect(deck.mounts[1]!.options.hasFlow).toBe(true);
+  });
+
+  it('the deck\'s "See how … works" opens the diagram\'s large view straight away, once the deck is put away', async () => {
+    const shown = vi.fn();
+    const flow = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'the flow'; }, show: () => shown(document.querySelector('#plan-deck-layer')?.hasAttribute('hidden')), dispose: () => undefined });
+    const deck = deckDouble();
+    const h = harness({ blueprintParts: { flow }, mountDeck: deck.mount });
+    await h.view.start();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 4 }, blueprint: {
+      planId: PLAN, revision: 4, createdAt: 't', format: 2,
+      document: { flow: { lanes: [], steps: [] } } as unknown as Extract<PlanBlueprintJson, { format: 2 }>['document'],
+    } });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    const scrolled = vi.fn();
+    h.$('#plan-flow').scrollIntoView = scrolled;
+    deck.mounts[0]!.options.onShowFlow();
+    // The deck is gone first, then the large view opens; the column is not scrolled.
+    expect([deck.destroy.mock.calls.length, shown.mock.calls]).toEqual([1, [[true]]]);
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it('lets go of the last plan\'s Blueprint as soon as another plan is chosen, before that plan is read', async () => {

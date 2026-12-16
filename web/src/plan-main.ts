@@ -13,12 +13,16 @@ import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
 import { deckAsked, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
+import { watchChromeHeight } from './ui/chrome-height.js';
 import { mustGet } from './ui/dom.js';
 import { mountPlanDeck } from './ui/plan-deck.js';
 import { PlanRoomView, planIdFromPath, planPath, type PlanRoomRouter } from './ui/plan-room.js';
 
 const storage = safeStorage(() => window.localStorage);
 applyTheme(document, getTheme(storage));
+// The conversation's height leaves room for the bar as it is drawn (a row
+// taller where the picker or the tabs take one of their own).
+watchChromeHeight(mustGet('command-bar'), document.documentElement);
 
 const themeToggle = mustGet<HTMLButtonElement>('theme-toggle');
 const paintThemeToggle = (): void => {

@@ -600,6 +600,8 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
     const [deploy, verify] = parts;
     expect(deploy?.classList.contains('command-health__part--alert')).toBe(true);
     expect(deploy?.firstChild?.textContent).toBe('deploy 43 behind');
+    // Its number sits in a reserved two-digit slot (#714).
+    expect([...(deploy?.querySelectorAll('.command-health__reading .num') ?? [])].map((slot) => slot.textContent)).toEqual(['43']);
     expect(deploy?.querySelector('.command-health__flag')?.textContent).toBe('RESTART PENDING');
     expect(deploy?.title).toContain('rebuild + restart');
     expect(verify?.classList.contains('command-health__part--warn')).toBe(true);
