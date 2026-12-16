@@ -296,7 +296,7 @@ function heldWords(holds: readonly BuildHold[], limits: readonly BuildLimit[], t
     said.push(limit.words);
   }
   const order = [...titles.keys()].filter((key) => held.has(key));
-  const rest = held.size < ticked.size ? ` Untick ${joinNames(order.map((key) => titles.get(key) ?? key))} to approve the rest now.` : '';
+  const rest = held.size > 0 && held.size < ticked.size ? ` Untick ${joinNames(order.map((key) => titles.get(key) ?? key))} to approve the rest now.` : '';
   return { sentence: `${said.join(' ')}${rest}`, held: order };
 }
 

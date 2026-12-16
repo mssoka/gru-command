@@ -811,6 +811,20 @@ describe('the size of a plan heist\'s briefing', () => {
     expect(liveEntries(h).size).toBe(keys.length + 1);
   });
 
+  it('holds only the copy when the Blueprint is too long for it, in words that name nothing else, and hands the heists over without it (#721)', async () => {
+    const h = await fixture();
+    const wide = '中'.repeat(BLUEPRINT_SECTION_MAX_CHARS);
+    const planId = h.agreedPlan(REPO, {
+      shape: 'agreed', sections: { what: wide, who: 'A test.', done: wide, scope: 'All.', today: null, how: wide },
+      requirements: [{ id: 'R1', text: 'One thing.', dropped: false }], assumptions: [], ideas: [], flow: null,
+      build: { heists: [{ key: 'one', title: 'One', goal: 'Do it.', verify: 'It is done.', covers: ['R1'], after: [], because: null }] },
+    });
+    const words = 'The Blueprint is too long to put in the repository as one file: shorten it.';
+    expect((await h.buildView(planId))['limits']).toEqual([{ kind: 'blueprint', heists: [], words }]);
+    expect(await h.approve(planId, ['one'])).toMatchObject({ status: 409, body: { error: 'build_held', detail: `${words} Untick the copy to approve without it.` } });
+    expect((await h.approve(planId, ['one'], { blueprintFile: false })).body['approval']).toMatchObject({ selected: ['one'], blueprintFile: false });
+  });
+
   it('refuses in plain words a heist whose slice does not fit, and the Blueprint heist when the Blueprint does not', () => {
     const doc = (how: string, today: string | null, what = 'Big.', done = 'It is refused.'): BlueprintDocument => ({
       shape: 'agreed',
