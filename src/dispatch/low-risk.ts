@@ -185,7 +185,8 @@ export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
 export const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
   'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp',
 ]);
-const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
+/** The document extensions GC reads as text (the rest are pictures). */
+export const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
 
 /** File names (the part before the first dot, case folded) that build,
  * configure or run a project or its tests, in any language. */
@@ -513,7 +514,7 @@ export function newActiveLine(before: string, after: string): string | null {
 /** A text file at `commit`, read whole when it is small enough and is
  * UTF-8 without a NUL; null otherwise (a missing blob in a partial clone
  * included). */
-function readText(read: CarryRead, commit: string, path: string): string | null {
+export function readText(read: CarryRead, commit: string, path: string): string | null {
   return readBlobText(read, `${commit}:${path}`);
 }
 
@@ -539,7 +540,7 @@ export const INSTRUCTION_IMPORT_MAX_DEPTH = 8;
 export const INSTRUCTION_IMPORT_MAX_FILES = 200;
 
 /** A repository path as a case-folding filesystem may match it. */
-function foldedPath(path: string): string {
+export function foldedPath(path: string): string {
   return path.normalize('NFKC').toLowerCase();
 }
 
