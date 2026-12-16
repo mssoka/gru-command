@@ -71,6 +71,7 @@ import {
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
 import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
+import { AutoMerger, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
@@ -254,7 +255,7 @@ async function reviewPreflightCheck(
   return warning === null ? result : { ...result, warnings: [...(result.warnings ?? []), warning] };
 }
 import { ChatFrameLog } from './chat/frame-log.js';
-import { createChatServer, supervisedGruSlotOptions } from './chat/server.js';
+import { createChatServer, supervisedGruSlotOptions, surfaceNotificationInChat } from './chat/server.js';
 import { GruAwareness } from './chat/awareness.js';
 import { BOARD_WS_PATH } from './board/frames.js';
 import { GruSessionPointer } from './chat/session-state.js';
@@ -1243,16 +1244,7 @@ async function main(): Promise<number> {
   // routes are ready; Gru must be able to disposition the alert in-turn.
   state.awareness = awareness;
   gruSlot.onSwap((handle) => chat.adoptRestartedGru(handle));
-  surfaceInChat = (notification) => {
-    chat.surfaceNotice(
-      `🔔 For you: ${notification.title}${notification.detail !== null ? ` — ${notification.detail}` : ''}`,
-      () => {
-        // Receipt follows durable persistence/broadcast, including notices
-        // queued across a reset boundary. Rejected/failed notices stay unshown.
-        notifications.markShown(notification.id, 'gru-chat');
-      },
-    );
-  };
+  surfaceInChat = (notification) => surfaceNotificationInChat(chat, notifications, notification);
   // Install prerequisite (issue #444): github.com verdicts are published by
   // the installed Perkins App (`perkins-review[bot]`), never the personal
   // `gh` identity — and the poster is selected once, at startup. A missing
@@ -2503,6 +2495,7 @@ async function main(): Promise<number> {
       directiveProgress,
       closeout: canceledRequestCloseout,
     });
+    const githubApi = new GhCliApi();
     const silas = new SilasDriver({
       slot: silasSlot,
       ledger,
@@ -2536,8 +2529,20 @@ async function main(): Promise<number> {
       githubPoll: new GitHubSignalPoll({
         ledger,
         notifications,
-        api: new GhCliApi(),
+        api: githubApi,
         resolveRemote: resolveLaneRemote,
+        // Low-risk pull requests GC merges by itself (#702), decided on the
+        // same observation, inside the same per-tick call budget.
+        autoMerge: new AutoMerger({
+          ledger,
+          notifications,
+          host: githubApi,
+          config: () => config.merge,
+          managedRepos: () => config.managedRepos,
+          repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => config.managedRepos),
+          laneRemote: resolveLaneRemote,
+          log: (level, msg, fields) => logger.log(level, msg, fields),
+        }),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       // The GitLab merge-request poll (#568) rides the same interval and the
