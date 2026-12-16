@@ -795,15 +795,19 @@ max_concurrent_children = 2
 # Perkins passed"): Code that Perkins passed reaches your main branch
 # without you reading it first. Where that main branch goes live by itself,
 # these merges go live too. GC merges only when Perkins passed the exact
-# head and every check and the main branch are green. Changes to CI, agent
-# instructions, dependencies, deploys and migrations still wait for you,
-# and each merge has Undo on the board.
+# head and every check and the main branch are green. Only code, pages,
+# translations, documents and pictures merge: settings and data files, CI,
+# agent instructions, dependencies, deploys and migrations still wait for
+# you, and each merge has Undo on the board.
 # my-site = "off"
 # my-app = "reviewed"
 
 # [merge.wait]
-# Paths of one repository that always wait for you, whatever its setting.
-# my-app = ["payments/**"]
+# Paths of one repository that always wait for you, whatever its setting,
+# read like .gitignore lines: "payments" is a folder of that name at any
+# depth and all under it, "*.sql" any such file, a leading "/" ties a path
+# to the top of the repository. Letter case does not matter.
+# my-app = ["payments", "*.sql"]
 
 [verify]
 # Verification scheduler: lanes request their project's verify command
