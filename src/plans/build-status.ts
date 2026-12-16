@@ -169,7 +169,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   function entryStatus(heist: HandedOverHeist): EntryStatus {
     if (heist.unreadable !== null || heist.entryId === null) {
       const reason = heist.unreadable ?? 'GC cannot read how it stands';
-      return { ...NOTHING, state: 'held', words: `Held: ${reason}`, reason, heldBy: 'gc' };
+      return { ...NOTHING, state: 'held', words: heldWords('gc', reason), reason, heldBy: 'gc' };
     }
     const id = heist.entryId;
     const known = memo.get(id);
@@ -186,8 +186,8 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     memo.set(id, status);
     return status;
   }
-  function held(facts: EntryStatus, by: NonNullable<HeistStatus['heldBy']>, reason: string): EntryStatus {
-    return { ...facts, waitingOn: [], state: 'held', words: `Held: ${reason}`, reason, heldBy: by };
+  function held(facts: EntryStatus, by: NonNullable<HeistStatus['heldBy']>, reason: string, named = true): EntryStatus {
+    return { ...facts, waitingOn: [], state: 'held', words: named ? heldWords(by, reason) : `Held: ${reason}`, reason, heldBy: by };
   }
   function entryStatusOf(id: string): EntryStatus {
     const entry = input.entries.get(id);
@@ -202,7 +202,9 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (job?.status === 'binned') return failed('its job was binned');
     if (job?.status === 'done') return failed(facts.prUrl === null ? 'it ended without a pull request to merge' : 'its pull request was closed without being merged');
     if (entry.holdReason !== null && entry.holdReason.trim() !== '') return held(facts, input.holds.get(id) ?? 'owner', entry.holdReason.trim());
-    if (job?.status === 'blocked') return held(facts, 'gc', 'its work is blocked: ask Gru what it needs');
+    // GC and its minion both block jobs, and the record does not say which
+    // did: the words name neither.
+    if (job?.status === 'blocked') return held(facts, 'gc', 'its work is blocked: ask Gru what it needs', false);
     if (job?.status === 'parked') return held(facts, 'gru', 'Gru parked it: ask Gru why, or to start it again');
     if (job?.status === 'dispatched' || job?.status === 'working') return { ...facts, state: 'working', words: 'A minion is building it' };
     if (job?.status === 'delivered' || job?.status === 'in-review') {
@@ -318,6 +320,16 @@ function waitingWords(waits: readonly HeistWait[]): string {
 /** How a heist handed over stands against the version it was approved on:
  * "Merged as version 1 read it", "Being built as …" (also held once a
  * minion started it), "Approved as …". */
+const HOLDERS: Readonly<Record<NonNullable<HeistStatus['heldBy']>, string>> = { owner: 'you', gru: 'Gru', silas: 'Silas', gc: 'GC', minion: 'its minion' };
+
+/** "Held by you: I want to see the design first", "Held by Gru: …": who
+ * holds it, then why. A reason that already starts with the holder's name
+ * ("Gru parked it: …", "GC no longer manages …") is not told it twice. */
+export function heldWords(by: NonNullable<HeistStatus['heldBy']>, reason: string): string {
+  const who = HOLDERS[by];
+  return by !== 'owner' && by !== 'minion' && reason.startsWith(`${who} `) ? `Held: ${reason}` : `Held by ${who}: ${reason}`;
+}
+
 function movedWords(entry: Pick<EntryStatus, 'state' | 'jobId'>, approved: number): string {
   const built = BEING_BUILT.has(entry.state) || (entry.state === 'held' && entry.jobId !== null);
   const how = entry.state === 'merged' ? 'Merged' : built ? 'Being built' : 'Approved';
@@ -425,7 +437,7 @@ function buildLines(heists: readonly HeistStatus[], dropped: readonly HeistStatu
 function lineOf(item: HeistStatus, name: string): string {
   switch (item.state) {
     case 'failed': return `${name} failed: ${item.reason ?? 'GC does not know why'}.`;
-    case 'held': return `${name} is held: ${item.reason ?? 'GC does not know why'}.`;
+    case 'held': return `${name} is ${item.words.charAt(0).toLowerCase()}${item.words.slice(1)}.`;
     case 'ready-to-merge': return `${name} is ready for you to merge${item.prUrl === null ? '' : `: ${item.prUrl}`}.`;
     case 'merging': return `${name} passed; GC is merging it.`;
     case 'with-perkins': return `${name} is with Perkins.`;

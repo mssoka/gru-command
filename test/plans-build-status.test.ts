@@ -25,6 +25,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { createBuildHandoff } from '../src/plans/build-handoff.js';
 import { createBuildStatusReader, LONGEST_TIMER_MS, REFRESH_FAILURES_LOGGED } from '../src/plans/build-status-reader.js';
+import { heldWords } from '../src/plans/build-status.js';
 import type { BuildStatus, BuildSummary, HeistStatus } from '../src/plans/build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, planBuildCapture } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
@@ -367,13 +368,22 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     h.pipeline.hold(h.jobOf('offline-ticks'), 'its lane is being cleaned', { by: 'silas' });
     await h.settle(2);
     const status = await h.read(planId);
-    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', words: 'Held: I want to choose the scanner first', heldBy: 'owner', reason: 'I want to choose the scanner first' });
-    expect(heist(status, 'live-updates')).toMatchObject({ state: 'held', words: 'Held: it waits for the sync service', heldBy: 'gru' });
+    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', words: 'Held by you: I want to choose the scanner first', heldBy: 'owner', reason: 'I want to choose the scanner first' });
+    expect(heist(status, 'live-updates')).toMatchObject({ state: 'held', words: 'Held by Gru: it waits for the sync service', heldBy: 'gru' });
     expect(heist(status, 'offline-ticks')).toMatchObject({ state: 'held', heldBy: 'silas' });
     expect(heist(status, 'quick-add').words).toBe('Waiting on Shared list and Barcode scanning: Shared list has failed');
     // Held again by someone else, for another reason: the newest hold says who.
     h.pipeline.hold(h.jobOf('live-updates'), 'the owner wants to see the design first', { by: 'owner' });
-    expect(heist(await h.read(planId), 'live-updates')).toMatchObject({ words: 'Held: the owner wants to see the design first', heldBy: 'owner' });
+    expect(heist(await h.read(planId), 'live-updates')).toMatchObject({ words: 'Held by you: the owner wants to see the design first', heldBy: 'owner' });
+    // Each holder by name; a reason that names its holder first is not
+    // told it twice.
+    expect([
+      heldWords('owner', 'I want to see the design first'), heldWords('gru', 'it waits for the sync service'), heldWords('silas', 'the tests are flaky'),
+      heldWords('minion', 'it is blocked: ask Gru what it needs'), heldWords('gc', 'its record is gone'), heldWords('gru', 'Gru parked it'), heldWords('gc', 'GC was interrupted'),
+    ]).toEqual([
+      'Held by you: I want to see the design first', 'Held by Gru: it waits for the sync service', 'Held by Silas: the tests are flaky',
+      'Held by its minion: it is blocked: ask Gru what it needs', 'Held by GC: its record is gone', 'Held: Gru parked it', 'Held: GC was interrupted',
+    ]);
     // Both heists it waits on failed: both are named, and "have".
     h.pipeline.cancel(h.jobOf('barcode-scanning'), 'not needed now');
     expect(heist(await h.read(planId), 'quick-add').words).toBe('Waiting on Shared list and Barcode scanning: Shared list and Barcode scanning have failed');
@@ -594,8 +604,8 @@ describe('when the plan, the pull request or the repository moves on', () => {
     observe(false);
     const closed = await h.read(planId);
     const reason = 'its pull request was closed without merging. Open it again on GitHub and the work goes on, or ask Gru to bin the job; then you can approve this heist again';
-    expect(heist(closed, 'shared-list')).toMatchObject({ state: 'held', words: `Held: ${reason}`, reason, heldBy: 'owner', prUrl: pr.url });
-    expect(closed.lines).toContain(`Shared list is held: ${reason}.`);
+    expect(heist(closed, 'shared-list')).toMatchObject({ state: 'held', words: `Held by you: ${reason}`, reason, heldBy: 'owner', prUrl: pr.url });
+    expect(closed.lines).toContain(`Shared list is held by you: ${reason}.`);
     expect(new BoardEngine({ ledger: h.ledger, bus: h.bus }).snapshot().ownerPrs ?? []).toEqual([]);
     // Opened again: Perkins's pass on the same head stands.
     observe(true);
