@@ -1147,12 +1147,15 @@ Then GC reads, renders and measures everything first: intake previews the
 version as a `plan` source and freezes its records of the approval, every
 briefing in them, and what the plan keeps of each heist. Then it writes
 it all in one ledger transaction, with no pipeline pass inside it
-(`PipelineService.atomically`): it checks again that no turn of Margo's
-runs, that the version is still the newest ("Margo wrote version 4 a
-moment ago: read it, then approve it.", `build_stale`) and that no note
-waits for her, and it checks the queue again (the same refusal as in 10,
-or "Quick add changed in the queue a moment ago: read
-the plan again, then approve.", `build_stale`), then records intake's
+(`PipelineService.atomically`). Between the preview, the records and the
+write GC lets the service do other work, so even the largest approval
+holds it still for about 90 ms at a time. The write checks again that no
+turn of Margo's runs, that the plan is not archived, that the version is
+still the newest ("Margo wrote version 4 a moment ago: read it, then
+approve it.", `build_stale`) and that no note waits for her, and it
+checks the queue again (the same refusal as in 10, or "Quick add changed
+in the queue a moment ago: read the plan again, then approve.",
+`build_stale`), then records intake's
 review and approval, queues the ticked and moving heists (with the copy
 when it is wanted and not current), cancels the not-started entries they
 replace and those of dropped heists, and records the approval as a
