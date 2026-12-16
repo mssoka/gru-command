@@ -58,6 +58,7 @@ import {
   pressOf,
   readingsOf,
   roundedPath,
+  sentenceOf,
   statusLook,
   unknownHandovers,
   waitLines,
@@ -349,7 +350,8 @@ class WavesView implements BlueprintPartHandle {
     this.root.classList.toggle('is-open', kept.open !== null);
     const nodes: HTMLElement[] = [this.drawHead(doc, view)];
     if (view.buildError !== undefined && view.buildError !== null && this.live()) nodes.push(this.drawReadFailed(view.buildError));
-    if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
+    if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawCopyOnly(view.build!, doc, facts));
+    else if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
     else if (this.approved !== null) nodes.push(this.drawApproved());
     nodes.push(this.drawGap(), this.drawWaves(doc, facts));
     if (this.live() && (view.build?.dropped.length ?? 0) > 0) nodes.push(this.drawDropped(view.build!, facts));
@@ -413,7 +415,13 @@ class WavesView implements BlueprintPartHandle {
     title.dataset['focus'] = 'head';
     head.append(title);
     const summary = view.latest === undefined ? view.build?.status?.summary : undefined;
-    if (summary !== undefined && summary.started) head.append(el('span', 'pp-chip plan-waves__sum', `${summary.merged} of ${summary.total} merged`));
+    if (summary !== undefined && summary.started) {
+      // As the band says it: a plain count until every heist is merged,
+      // then green.
+      const all = summary.total > 0 && summary.merged === summary.total;
+      const chip = el('span', `pp-chip plan-waves__sum${all ? ' is-done' : ''}`, all ? `all ${summary.total} merged` : `${summary.merged} of ${summary.total} merged`);
+      head.append(chip);
+    }
     else if (doc.shape === 'drafting') head.append(el('span', 'plan-waves__state', `A draft: ${PLANNER_NAME} can still change it until you agree the Blueprint.`));
     head.append(el('span', 'plan-waves__spacer'));
     if (this.layer === null) {
@@ -529,6 +537,41 @@ class WavesView implements BlueprintPartHandle {
     });
   }
 
+  /** All that is left to approve is the copy of the Blueprint: one quiet
+   * line with its own small button, never the big Approve box. */
+  private drawCopyOnly(buildView: PlanBuildJson, doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): HTMLElement {
+    const repo = buildView.repo ?? 'the repository';
+    const before = buildView.approvals.some((approval) => approval.blueprintFile);
+    const box = el('div', 'plan-waves__copy-only');
+    box.dataset['anchor'] = 'approve';
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-labelledby', 'plan-waves-copy-only');
+    if (this.approved !== null) box.append(this.drawApproved());
+    const line = el('p', 'plan-waves__copy-line');
+    line.id = 'plan-waves-copy-only';
+    line.append(
+      before ? `Every heist is handed over. The copy of the Blueprint in ${repo} is from an earlier version: ` : `Every heist is handed over. The Blueprint is not in ${repo} yet: `,
+      el('code', '', buildView.blueprintFile.path),
+      '. Anyone who can see the repository can read it.',
+    );
+    const wait = this.waitWords(doc, { ...f, copy: true, effect: approvalEffect(f.rules, new Set(), true) });
+    const go = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__copy-go', this.approving ? 'Approving…' : before ? `Update the copy in ${repo}` : `Put the Blueprint in ${repo}`, 'approve');
+    const why = el('span', 'plan-waves__why-wait', wait ?? '');
+    why.id = 'plan-waves-wait';
+    go.setAttribute('aria-describedby', wait === null ? line.id : `${line.id} ${why.id}`);
+    if (wait !== null || this.approving) go.setAttribute('aria-disabled', 'true');
+    go.addEventListener('click', () => {
+      if (go.getAttribute('aria-disabled') === 'true') return;
+      this.kept().copy = true;
+      void this.approve();
+    });
+    const row = el('div', 'plan-waves__go-row');
+    row.append(go, why);
+    box.append(line, row);
+    if (this.refusal !== null) box.append(this.drawRefusal(this.refusal, wait !== null));
+    return box;
+  }
+
   /** The Blueprint's copy in the repository: on by default, its place shown;
    * off, and why, when GC says it is too long. */
   private drawCopy(buildView: PlanBuildJson, f: Facts): HTMLElement {
@@ -606,12 +649,19 @@ class WavesView implements BlueprintPartHandle {
       const now = f.status.get(heist.key);
       const item = el('li', 'plan-waves__dropped-item');
       item.dataset['key'] = heist.key;
+      const known = now === undefined ? null : statusLook(now);
       let words: string;
       if (!heist.started) words = 'Approved before, not started. The next approval cancels it.';
-      else if (now === undefined) words = 'It started, so it finishes as you approved it.';
-      else if (now.state === 'merged') words = `${statusLook(now).words}. It was built as you approved it.`;
-      else words = `${statusLook(now).words}. It finishes as you approved it.`;
+      else if (now === undefined || known === null || !known.known) words = known?.known === false ? UNKNOWN_WORDS : 'It started, so it finishes as you approved it.';
+      // Its pull request waits for the owner: keep the work or let it go.
+      else if (now.state === 'ready-to-merge') words = 'Its pull request is ready for you to merge: merge it to keep the work, or close it to let it go.';
+      else if (now.state === 'merged') words = `${known.words}. It was built as you approved it.`;
+      else words = `${known.words}. It finishes as you approved it.`;
       item.append(el('b', '', heist.title), ` — ${words}`);
+      if (now !== undefined && (now.state === 'ready-to-merge' || now.state === 'failed' || now.state === 'held')) {
+        const links = this.stoppedLinks(heist.title, now, now.state !== 'ready-to-merge');
+        if (links !== null) item.append(' ', links);
+      }
       list.append(item);
     }
     box.append(title, list);
@@ -691,6 +741,8 @@ class WavesView implements BlueprintPartHandle {
     const grid = el('div', 'plan-waves__grid');
     const columns = waveColumns(doc);
     grid.style.setProperty('--waves', String(columns.length));
+    // Heists that wait for nothing stand side by side: at the same time.
+    grid.classList.toggle('is-one', columns.length === 1 && (columns[0]?.cards.length ?? 0) > 1);
     const svg = document.createElementNS(SVG, 'svg');
     svg.classList.add('plan-waves__lines');
     svg.setAttribute('aria-hidden', 'true');
@@ -767,7 +819,9 @@ class WavesView implements BlueprintPartHandle {
       body.append(more);
     }
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
-    const note = !live ? null : unknown ? UNKNOWN_WORDS : this.handoverNote(card.key, handover, status, facts);
+    // The page's own note; else what GC says of another approval of it
+    // beside its work ("version 2's change follows once this is merged").
+    const note = !live ? null : unknown ? UNKNOWN_WORDS : this.handoverNote(card.key, handover, status, facts) ?? sentenceOf(status?.changed ?? null);
     if (note !== null) body.append(el('p', 'plan-waves__handover', note));
     if (live && (handover === 'failed' || status?.state === 'failed')) {
       const links = this.stoppedLinks(card.title, status);
@@ -784,8 +838,11 @@ class WavesView implements BlueprintPartHandle {
       case 'changed': return 'Changed since you approved it.';
       case 'started': return startedWords(facts.rules, key);
       case 'failed': {
-        const why = status?.reason ?? 'It stopped.';
-        return facts.ticking ? `${why} Try it again hands it to a new minion, who starts from the beginning.` : why;
+        // GC's words on the row say why it stopped; with no status, the
+        // card says that it did.
+        const why = status === undefined || status.state === 'planned' ? 'It stopped.' : null;
+        const again = facts.ticking ? 'Try it again hands it to a new minion, who starts from the beginning.' : null;
+        return [why, again].filter((part) => part !== null).join(' ') || null;
       }
       default: return null;
     }
@@ -793,10 +850,10 @@ class WavesView implements BlueprintPartHandle {
 
   /** Where to look at a heist that stopped: its job on BUILD, and its pull
    * request when it has one. Null when GC names neither. */
-  private stoppedLinks(title: string, status: HeistStatus | undefined): HTMLElement | null {
-    if (status === undefined || (status.jobId === null && status.prUrl === null)) return null;
-    const links = el('p', 'plan-waves__stopped-links');
-    if (status.jobId !== null) {
+  private stoppedLinks(title: string, status: HeistStatus | undefined, job = true): HTMLElement | null {
+    if (status === undefined || ((!job || status.jobId === null) && status.prUrl === null)) return null;
+    const links = el('span', 'plan-waves__stopped-links');
+    if (job && status.jobId !== null) {
       const job = el('a', 'plan-waves__link', 'See it on BUILD');
       job.href = jobHref(status.jobId);
       job.setAttribute('aria-label', `See ${title} on BUILD`);
@@ -1176,6 +1233,13 @@ class WavesView implements BlueprintPartHandle {
       talk.ask.disabled = false;
     }
   }
+}
+
+/** Nothing is left to approve but the copy of the Blueprint: no heist
+ * has a tick, nothing is cancelled, and GC said nothing new to the page. */
+function copyOnly(build: BuildPlan, f: Facts): boolean {
+  return !f.copyCurrent && f.copyLimit === null && f.cancels.length === 0 && f.lines.length === 0 && f.unknown.size === 0
+    && build.heists.every((heist) => tickKind(f.rules, heist.key) === null);
 }
 
 /** What the cards and Approve say, worked out once a draw. */

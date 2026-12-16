@@ -405,6 +405,14 @@ export function approveSentence(what: ApproveWhat): string {
   return parts.join(' ');
 }
 
+/** GC's clause as a sentence of its own: "Merged as version 1 read it;
+ * version 2's change is being built." Null for none. */
+export function sentenceOf(clause: string | null): string | null {
+  const text = clause?.trim() ?? '';
+  if (text === '') return null;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? '' : '.'}`;
+}
+
 /** The quiet line under the sentence. */
 export const ACCOUNT_NOTE = 'Building uses your own Claude or Pi account, as every heist does.';
 
