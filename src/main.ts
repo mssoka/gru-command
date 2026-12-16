@@ -83,7 +83,7 @@ import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
 import { createBuildStatusReader } from './plans/build-status-reader.js';
 import { planBuildCapture } from './plans/build-slice.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
+import { createManagedRepoIntakeResolver, managedRepoPathByName, placeCachedRepoPath } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -695,8 +695,10 @@ async function main(): Promise<number> {
   const buildStatus = createBuildStatusReader({
     ledger,
     bus,
-    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
-    recordsPath: (name) => managedRepoPathByName(config.workspaceRoot, [name], name),
+    // Each repository looked up once, again only when its place changes:
+    // a read of the plans runs no git.
+    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name)),
+    recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
