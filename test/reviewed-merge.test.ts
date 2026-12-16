@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -554,18 +554,28 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(mainChecksOutcome('unreadable', MAIN_CHECKS_LIMIT_MS)).toBe('undecided');
   });
 
-  it('failed checks on GC\'s merge stop the repository and ask the owner; the waiting pull request is left to them', async () => {
+  it('failed checks on GC\'s merge stop the repository and ask the owner; the waiting pull request waits, and its row says why', async () => {
     const r = rig();
     r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
     const { merger, second } = await afterOneMerge(r);
     await consider(merger, second, openPull(second, { headSha: H2 }));
+    await consider(merger, second, openPull(second, { headSha: H2 }));
     expect(r.host.merges()).toEqual(['merge #7']);
-    expect(leftReasons(r.ledger, 'job-2')).toEqual(['auto_stopped']);
+    expect(leftReasons(r.ledger, 'job-2')).toEqual([]);
+    expect(events(r.ledger, 'job-2', 'merge.auto-held')).toHaveLength(1);
+    expect(autoMergeNote(r.ledger, 'job-2', H2)).toBe('Waits: GC stopped merging by itself in this repository (the checks on the main branch failed on a merge GC made). ' +
+      'Once you answer "Start again" on FOR YOU, GC looks at this one again; you can also merge it yourself.');
     const stop = currentStop(r.ledger, REPO);
     expect(stop?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
     const card = r.ledger.getNotification(stopCardId(stop!.seq));
     expect(card).toMatchObject({ routing: 'needs-owner', kind: 'merge.auto-stopped', title: 'GC stopped merging by itself in app' });
     expect(card?.decision?.options.map((option) => option.id)).toEqual([AUTO_MERGE_START_AGAIN]);
+    // What the card says is true in either setting: a new "low-risk" line
+    // lifts the stop at once and GC still merges documentation and tests.
+    expect(card?.decision?.question).toBe('Should GC start merging by itself in app again?');
+    expect(card?.decision?.context).toContain('GC merges nothing there by itself, low-risk pull requests included');
+    expect(card?.detail).toContain('"low-risk" means it merges only documentation and tests there by itself');
+    expect(card?.detail).not.toContain('for good');
   });
 
   it('checks still undecided an hour after GC\'s merge stop the repository', async () => {
@@ -628,7 +638,39 @@ describe('a stop holds until the owner starts GC again', () => {
     };
     await consider(r.merger(), lane, openPull(lane));
     expect(r.host.merges()).toEqual([]);
-    expect(leftReasons(r.ledger, 'job-1')).toEqual(['auto_stopped']);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', 'merge.auto-held')).toEqual([expect.objectContaining({ head: H, stop_reason: 'reverted' })]);
+  });
+
+  it('a pull request a stop held merges after "Start again", and its hour counts from then', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.parse('2026-12-01T10:00:00.000Z');
+      vi.setSystemTime(start);
+      const r = rig();
+      const merger = r.merger();
+      merger.beginPass();
+      const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+      const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+      await consider(merger, lane, openPull(lane));
+      // Hours later, still stopped: it still waits, never left to the owner.
+      vi.setSystemTime(start + 3 * 3600_000);
+      await consider(merger, lane, openPull(lane));
+      expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+      r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+      merger.beginPass();
+      // CI still runs on it: within the hour after "Start again" it waits.
+      r.host.checks.set(H, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      vi.setSystemTime(start + 3 * 3600_000 + 30 * 60_000);
+      await consider(merger, lane, openPull(lane));
+      expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+      r.host.checks.delete(H);
+      await consider(merger, lane, openPull(lane));
+      expect(r.host.merges()).toEqual(['merge #7']);
+      expect(autoMergeNote(r.ledger, 'job-1', H)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('"Start again" lifts it; doing nothing keeps it; a second stop keeps the first card', async () => {
@@ -657,6 +699,19 @@ describe('a stop holds until the owner starts GC again', () => {
     expect(currentStop(r.ledger, REPO)).toBeNull();
     expect(r.ledger.getNotification(stopCardId(stop.seq))).toMatchObject({ resolvedBy: 'producer-withdrawn' });
     expect(allEvents(r.ledger, AUTO_MERGE_SETTING_EVENT).map((payload) => payload['mode'])).toEqual(['reviewed', 'low-risk']);
+  });
+
+  it('settings go by the exact managed name: two names that differ only in case neither repeat nor lift a stop', () => {
+    const r = rig();
+    const config: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: { app: 'reviewed', App: 'low-risk' } };
+    const merger = r.merger({ config, managed: ['app', 'App'] });
+    merger.beginPass();
+    const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    merger.beginPass();
+    merger.beginPass();
+    expect(allEvents(r.ledger, AUTO_MERGE_SETTING_EVENT).map((payload) => [payload['repo_name'], payload['mode']])).toEqual([['app', 'reviewed'], ['App', 'low-risk']]);
+    expect(notices(r.ledger, 'merge.reviewed-on')).toHaveLength(1);
+    expect(currentStop(r.ledger, REPO)?.seq).toBe(stop.seq);
   });
 
   it('the board labels the repository', () => {

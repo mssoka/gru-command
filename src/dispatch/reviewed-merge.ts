@@ -48,6 +48,9 @@ export const AUTO_MERGE_SETTING_EVENT = 'merge.auto-setting';
 export const AUTO_MERGE_UNDO_REQUESTED_EVENT = 'merge.auto-undo-requested';
 export const AUTO_MERGE_UNDO_OPENED_EVENT = 'merge.auto-undo-opened';
 export const AUTO_MERGE_UNDO_FAILED_EVENT = 'merge.auto-undo-failed';
+/** A head a stop holds: it waits, and GC looks at it again once the owner
+ * starts GC again (one record per head and stop, for its FOR YOU note). */
+export const AUTO_MERGE_HELD_EVENT = 'merge.auto-held';
 
 /** The FOR YOU card of a stop (kind; its id adds the stop's seq). */
 export const AUTO_MERGE_STOP_CARD = 'merge.auto-stopped';
@@ -97,11 +100,13 @@ function payloadOf(event: EventRecord | null | undefined): Readonly<Record<strin
   return typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
 }
 
-type StopLedger = Pick<LedgerApi, 'listEventsByPayloadFieldNoCase'>;
+type StopLedger = Pick<LedgerApi, 'listEventsByPayloadFieldNoCase' | 'latestEventByPayloadField'>;
 
-/** The newest setting recorded for a managed repository, or null. */
+/** The newest setting recorded for a managed repository, by its exact
+ * managed name (two names that differ only in case are two repositories),
+ * or null. */
 export function latestSetting(ledger: StopLedger, repoName: string): EventRecord | null {
-  return ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_SETTING_EVENT, 'repo_name', repoName, 1)[0] ?? null;
+  return ledger.latestEventByPayloadField(AUTO_MERGE_SETTING_EVENT, 'repo_name', repoName);
 }
 
 /** Whether `stop` still stands: no "Start again" after it, and no new
@@ -121,6 +126,28 @@ function stopStands(ledger: StopLedger, stop: EventRecord): boolean {
 export function currentStop(ledger: StopLedger, repo: RepoRef): EventRecord | null {
   const stopped = ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STOPPED_EVENT, 'repo_key', repoKeyOf(repo), 1)[0] ?? null;
   return stopped !== null && stopStands(ledger, stopped) ? stopped : null;
+}
+
+/** The stop event `seq` names, while it still stands; null otherwise. */
+export function standingStop(ledger: StopLedger & Pick<LedgerApi, 'getEvent'>, seq: number): EventRecord | null {
+  const stop = ledger.getEvent(seq);
+  return stop !== null && stop.kind === AUTO_MERGE_STOPPED_EVENT && stopStands(ledger, stop) ? stop : null;
+}
+
+/**
+ * When the repository's newest stop was lifted ("Start again" or a new
+ * setting), in ms; null when it was never stopped or still is. A head the
+ * stop held counts its hour from then, not from when Perkins passed it.
+ */
+export function stopLiftedAt(ledger: StopLedger, repo: RepoRef): number | null {
+  const stop = ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STOPPED_EVENT, 'repo_key', repoKeyOf(repo), 1)[0] ?? null;
+  if (stop === null || stopStands(ledger, stop)) return null;
+  const started = ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STARTED_EVENT, 'repo_key', repoKeyOf(repo), 1)[0] ?? null;
+  const name = payloadOf(stop)?.['repo_name'];
+  const setting = typeof name === 'string' ? latestSetting(ledger, name) : null;
+  const lifts = [started, setting].filter((event): event is EventRecord => event !== null && event.seq > stop.seq).map((event) => Date.parse(event.ts));
+  const times = lifts.filter((time) => Number.isFinite(time));
+  return times.length === 0 ? null : Math.min(...times);
 }
 
 /** A red default-branch workflow of the repository (#446's newest cursor per
@@ -254,10 +281,11 @@ export function stopCardId(stopSeq: number): string {
  * nothing keeps the repository stopped. */
 export function stopDecision(repoName: string, reason: AutoMergeStopReason): NotificationDecision {
   return {
-    question: `Should GC start merging pull requests Perkins passed in ${repoName} by itself again?`,
+    question: `Should GC start merging by itself in ${repoName} again?`,
     context:
       `GC stopped merging by itself in ${repoName}: ${AUTO_MERGE_STOP_TEXT[reason]}. ` +
-      'Until you answer, every pull request there waits for you to merge it.',
+      'Until you answer, GC merges nothing there by itself, low-risk pull requests included: they wait, and you can merge them ' +
+      'yourself. Once you answer, GC looks at those still open again.',
     recommendation: 'Look at what went wrong first. Start again once the main branch is green and you trust the change that caused it.',
     recommendedOption: AUTO_MERGE_START_AGAIN,
     ifNothing: `If you do nothing, GC stays stopped in ${repoName} and you merge every pull request there yourself.`,
@@ -267,7 +295,7 @@ export function stopDecision(repoName: string, reason: AutoMergeStopReason): Not
       {
         id: AUTO_MERGE_START_AGAIN,
         label: 'Start again',
-        consequence: `GC merges pull requests Perkins passed in ${repoName} by itself again, under the same rules.`,
+        consequence: `GC merges by itself in ${repoName} again, under the same rules, starting with the pull requests that waited.`,
       },
     ],
     discussion: false,
@@ -276,7 +304,7 @@ export function stopDecision(repoName: string, reason: AutoMergeStopReason): Not
 
 export type StopLedgerWrites = Pick<
   LedgerApi,
-  | 'appendCustomEvent' | 'listEventsByPayloadFieldNoCase' | 'getNotification' | 'getEvent' | 'listNotifications'
+  | 'appendCustomEvent' | 'listEventsByPayloadFieldNoCase' | 'latestEventByPayloadField' | 'getNotification' | 'getEvent' | 'listNotifications'
   | 'resolveOwnerDecision' | 'withdrawOwnerProposal'
 >;
 
@@ -311,7 +339,8 @@ export function recordStop(
     detail: [
       `Why: ${AUTO_MERGE_STOP_TEXT[input.reason]}.`,
       ...Object.entries(input.detail).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`),
-      'To stop it for good instead, set the repository to "low-risk" or "off" under [merge.repos] in config.toml, then gru restart.',
+      'A new line for the repository under [merge.repos] in config.toml (then gru restart) also ends this stop: ' +
+        '"off" means GC merges nothing there by itself; "low-risk" means it merges only documentation and tests there by itself.',
     ].join('\n'),
     decision: stopDecision(shown, input.reason),
   });

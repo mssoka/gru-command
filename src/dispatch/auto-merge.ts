@@ -31,6 +31,7 @@ import {
 import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
 import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
 import {
+  AUTO_MERGE_HELD_EVENT,
   AUTO_MERGE_MAIN_CHECKED_EVENT,
   AUTO_MERGE_REVERT_SCAN_EVENT,
   AUTO_MERGE_REVIEWED_ON_NOTICE,
@@ -52,6 +53,8 @@ import {
   repoKeyOf,
   revertedMerge,
   RevertScanGapError,
+  standingStop,
+  stopLiftedAt,
   type AutoMergeStopReason,
   type GhReviewedPort,
   type RecordedAutoMerge,
@@ -142,7 +145,6 @@ export type AutoMergeLeftReason =
   | 'ci_failed'
   | 'changes_requested'
   | 'not_low_risk'
-  | 'auto_stopped'
   | 'behind_base'
   | 'kept_for_owner'
   | 'still_waiting'
@@ -170,7 +172,6 @@ export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string
   ci_failed: 'a check failed on this commit',
   changes_requested: 'a reviewer asked for changes',
   not_low_risk: 'it changes more than documentation or tests',
-  auto_stopped: 'GC has stopped merging by itself in this repository until you start it again on FOR YOU',
   behind_base:
     'the main branch moved on since Perkins passed it, so it waits until its branch is updated and Perkins and CI pass it again',
   kept_for_owner: 'it changes something that always waits for you',
@@ -263,7 +264,15 @@ type Go = {
 };
 type Standing =
   | { readonly kind: 'nothing' }
-  | { readonly kind: 'wait'; readonly why: string; readonly readyAt: number; readonly reviewed?: boolean }
+  | {
+    readonly kind: 'wait';
+    readonly why: string;
+    readonly readyAt: number;
+    readonly reviewed?: boolean;
+    /** The stop that holds it (#712): a stop never ends in a leave, and its
+     * hour starts again once the stop is lifted. */
+    readonly stop?: EventRecord;
+  }
   | { readonly kind: 'leave'; readonly reason: AutoMergeLeftReason; readonly extra: Readonly<Record<string, unknown>> }
   | Go;
 const NOTHING: Standing = { kind: 'nothing' };
@@ -309,7 +318,19 @@ class AutoMergeWait {
 
 /** In a `"reviewed"` repository (#712), why GC left `head` to the owner,
  * for the FOR YOU ready row: what it waits for. Null for any other head. */
-export function autoMergeNote(ledger: Pick<LedgerApi, 'latestJobEventByPayloadField'>, jobId: string, head: string): string | null {
+export function autoMergeNote(
+  ledger: Pick<LedgerApi, 'latestJobEventByPayloadField' | 'getEvent' | 'listEventsByPayloadFieldNoCase' | 'latestEventByPayloadField'>,
+  jobId: string,
+  head: string,
+): string | null {
+  // A stop holds it (#712): it waits, in either setting.
+  const held = payloadOf(ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_HELD_EVENT, 'head', head.toLowerCase()));
+  const stop = typeof held?.['stop'] === 'number' ? standingStop(ledger, held['stop']) : null;
+  if (stop !== null) {
+    const why = payloadOf(stop)?.['why'];
+    return `Waits: GC stopped merging by itself in this repository${typeof why === 'string' ? ` (${why})` : ''}. ` +
+      'Once you answer "Start again" on FOR YOU, GC looks at this one again; you can also merge it yourself.';
+  }
   const payload = payloadOf(ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_LEFT_EVENT, 'head', head.toLowerCase()));
   if (payload === null || payload['mode'] !== 'reviewed') return null;
   if (payload['reason'] === 'behind_base') {
@@ -599,8 +620,11 @@ export class AutoMerger implements AutoMergeStep {
     const job = this.ledger.getJob(lane.jobId);
     if (job === null || job.status !== 'in-review' || pr.merged || pr.state !== 'open') return NOTHING;
     if (this.decided(lane.jobId, head) || this.pendingRequest(lane.jobId) !== null) return NOTHING;
-    const readyAt = perkinsReadyAt(this.ledger, lane.jobId, head);
-    if (readyAt === null) return NOTHING;
+    const passedAt = perkinsReadyAt(this.ledger, lane.jobId, head);
+    if (passedAt === null) return NOTHING;
+    // A head a stop held counts its hour from when the stop was lifted.
+    const liftedAt = stopLiftedAt(this.ledger, lane.repo);
+    const readyAt = liftedAt !== null && liftedAt > passedAt ? liftedAt : passedAt;
     // Once the repository's setting is known, a `"reviewed"` repository's
     // leaves say so: its FOR YOU row then says why (#712).
     let reviewed = false;
@@ -625,9 +649,10 @@ export class AutoMerger implements AutoMergeStep {
     }
     // A stop (#712: Undo, a revert, or failed or unfinished checks on GC's
     // own merge) holds every automatic merge in the repository until the
-    // owner starts it again or writes a new setting.
+    // owner starts it again or writes a new setting. It is a wait, never a
+    // leave: after "Start again" GC looks at the same head again.
     const stop = currentStop(this.ledger, lane.repo);
-    if (stop !== null) return leave('auto_stopped', { stop: stop.seq, stop_reason: payloadOf(stop)?.['reason'] ?? null });
+    if (stop !== null) return { kind: 'wait', why: 'GC has stopped merging by itself in this repository', readyAt, reviewed, stop };
     const registered = job.prUrl === null ? null : parseGitHubPrUrl(job.prUrl);
     if (registered === null || registered.number !== pr.number || registered.owner.toLowerCase() !== lane.repo.owner.toLowerCase() ||
       registered.repo.toLowerCase() !== lane.repo.repo.toLowerCase()) return leave('pr_not_registered');
@@ -689,6 +714,7 @@ export class AutoMerger implements AutoMergeStep {
    * past the hour. */
   private carryOut(standing: Exclude<Standing, { readonly kind: 'go' }>, lane: TrackedLane, pr: GhPull, head: string): void {
     if (standing.kind === 'leave') this.leave(lane, pr, head, standing.reason, standing.extra);
+    else if (standing.kind === 'wait' && standing.stop !== undefined) this.recordHeld(lane, pr, head, standing.stop);
     else if (standing.kind === 'wait' && this.now() - standing.readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) {
       this.leave(lane, pr, head, 'still_waiting', { waiting_on: standing.why, ...(standing.reviewed === true ? { mode: 'reviewed' } : {}) });
     }
@@ -1133,6 +1159,18 @@ export class AutoMerger implements AutoMergeStep {
 
   /** Whether `head` already has an outcome (a pending request is read
    * separately; a throttled one leaves the head undecided). */
+  /** Record once per head and stop that the stop holds it, for its FOR YOU
+   * note; the head stays undecided. */
+  private recordHeld(lane: TrackedLane, pr: GhPull, head: string, stop: EventRecord): void {
+    const held = payloadOf(this.ledger.latestJobEventByPayloadField(lane.jobId, AUTO_MERGE_HELD_EVENT, 'head', head));
+    if (held !== null && held['stop'] === stop.seq) return;
+    this.ledger.appendCustomEvent({
+      kind: AUTO_MERGE_HELD_EVENT,
+      jobId: lane.jobId,
+      payload: { head, pr: pr.number, repo: repoFullName(lane.repo), stop: stop.seq, stop_reason: payloadOf(stop)?.['reason'] ?? null },
+    });
+  }
+
   private decided(jobId: string, head: string): boolean {
     return OUTCOME_EVENTS.some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
   }
