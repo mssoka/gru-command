@@ -198,6 +198,7 @@ class FakeHost implements GhMergePort, GhReviewedPort {
 
   async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {
     this.calls.push(`tip of ${input.branch}`);
+    if (this.goneBranches.has(input.branch)) throw this.notFound(`tip of ${input.branch}`);
     return this.tip;
   }
 
@@ -209,6 +210,14 @@ class FakeHost implements GhMergePort, GhReviewedPort {
   }
 
   readonly dropped = new Set<string>();
+  /** Branches GitHub no longer has: it answers 404 for them. */
+  readonly goneBranches = new Set<string>();
+  /** Commits GitHub does not know: a compare answers 404. */
+  readonly unknownCommits = new Set<string>();
+
+  private notFound(label: string): GhApiError {
+    return new GhApiError(`${label}: gh exited 1: gh: Not Found (HTTP 404)`, 'gh: Not Found (HTTP 404)');
+  }
 
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
     this.calls.push(`commits since ${input.from.slice(0, 4)} on ${input.branch}`);
@@ -218,6 +227,7 @@ class FakeHost implements GhMergePort, GhReviewedPort {
 
   async onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean> {
     this.calls.push(`is ${input.sha.slice(0, 4)} on ${input.branch}`);
+    if (this.goneBranches.has(input.branch) || this.unknownCommits.has(input.sha)) throw this.notFound('compare');
     return !this.dropped.has(input.sha);
   }
 
@@ -242,7 +252,10 @@ interface Rig {
   readonly center: NotificationCenter;
   readonly judged: ReviewedInput[];
   readonly lowRiskJudged: LowRiskInput[];
-  merger(overrides?: { readonly config?: MergeConfig; readonly now?: () => number; readonly judgement?: ReviewedJudgement; readonly managed?: readonly string[] }): AutoMerger;
+  merger(overrides?: {
+    readonly config?: MergeConfig; readonly now?: () => number; readonly judgement?: ReviewedJudgement; readonly managed?: readonly string[];
+    readonly log?: (level: string, msg: string, fields?: Record<string, unknown>) => void;
+  }): AutoMerger;
 }
 
 function rig(bus?: EventBus): Rig {
@@ -272,6 +285,7 @@ function rig(bus?: EventBus): Rig {
           return overrides.judgement ?? { ...CODE, head: input.head };
         },
         ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+        ...(overrides.log !== undefined ? { log: overrides.log } : {}),
       });
     },
   };
@@ -1106,11 +1120,15 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(kept.host.calls).toContain(`is ${MERGE_COMMIT.slice(0, 4)} on main`);
     expect(currentStop(kept.ledger, REPO)).toBeNull();
     expect(kept.host.merges()).toEqual(['merge #7', 'merge #8']);
-    // #8 is dropped (a reset to before it), with nothing else to see on main.
-    kept.host.branchCommits = [];
+    // #8 is dropped (a reset to before it); main has one new commit.
+    kept.host.branchCommits = [{ sha: NEW_TIP, message: 'docs: after the reset' }];
     kept.host.dropped.add(MERGE_COMMIT_2);
+    kept.host.dropped.add(OLD_TIP);
     const third = seedReady(kept.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    const before = kept.host.calls.length;
     await consider(first.merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    // The mark went with the reset: reverts are read from the oldest merge left.
+    expect(kept.host.calls.slice(before)).toContain(`commits since ${MERGE_COMMIT.slice(0, 4)} on main`);
     const stop = currentStop(kept.ledger, REPO)!;
     expect(stop.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT_2, pull_request: prUrl(8) });
     expect(kept.host.merges()).toEqual(['merge #7', 'merge #8']);
@@ -1146,6 +1164,86 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     await consider(merger, second, openPull(second, { headSha: H2 }));
     expect(allEvents(undone.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
     expect(undone.host.merges()).toEqual(['merge #7', 'merge #8']);
+  });
+
+  it('a loss does not skip the revert scan: one force-push that drops #8 and reverts #7 stops GC once, naming both', async () => {
+    const r = rig();
+    r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+    const first = await afterOneMerge(r);
+    await consider(first.merger, first.second, openPull(first.second, { headSha: H2 }));
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: OLD_TIP });
+    // The push drops #8, and the commit that replaces it reverts #7.
+    r.host.dropped.add(MERGE_COMMIT_2);
+    r.host.branchCommits = [{ sha: NEW_TIP, message: 'Revert "x"\n\nReverts acme/app#7' }];
+    const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(first.merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    // The revert is read from the last mark still on the branch.
+    expect(r.host.calls).toContain(`commits since ${OLD_TIP.slice(0, 4)} on main`);
+    expect(allEvents(r.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({
+      reason: 'merge_dropped', pull_request: prUrl(8), merge_commit: MERGE_COMMIT_2, reverted_pull_request: prUrl(7), revert_commit: NEW_TIP,
+    });
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: NEW_TIP, lost: 1 });
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+  });
+
+  it('a merge is checked only against the branch it went into: one into an earlier main branch is settled without a stop, and the log says why', async () => {
+    const r = rig();
+    const logged: string[] = [];
+    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger({ log: (_level, msg, fields) => logged.push(`${msg} ${JSON.stringify(fields)}`) });
+    await consider(merger, first, openPull(first));
+    // The repository's main branch is now `trunk`; #7 went into `main`.
+    r.host.dropped.add(MERGE_COMMIT);
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(merger, second, openPull(second, { headSha: H2, baseRef: 'trunk', defaultBranch: 'trunk' }));
+    expect(r.host.calls).not.toContain(`is ${MERGE_COMMIT.slice(0, 4)} on trunk`);
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(allEvents(r.ledger, 'merge.auto-lost')).toEqual([expect.objectContaining({ pr: 7, settled: 'other_branch', branch: 'main' })]);
+    expect(logged.some((line) => line.includes('settled without a stop') && line.includes('it went into main, and the main branch is trunk now'))).toBe(true);
+  });
+
+  it('a branch GitHub no longer has settles its merges without a stop, once; a commit unknown on a live branch is lost', async () => {
+    const r = rig();
+    const logged: string[] = [];
+    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger({ log: (_level, msg, fields) => logged.push(`${msg} ${JSON.stringify(fields)}`) });
+    await consider(merger, first, openPull(first));
+    r.host.goneBranches.add('main');
+    const call = async <T>(_label: string, work: () => Promise<T>): Promise<T> => work();
+    await merger.watchRepositories(merger.beginPass(), call, () => 50);
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(allEvents(r.ledger, 'merge.auto-lost')).toEqual([expect.objectContaining({ pr: 7, settled: 'branch_gone' })]);
+    expect(logged.some((line) => line.includes('GitHub no longer has the branch main'))).toBe(true);
+    // Later passes ask nothing more about it.
+    const calls = r.host.calls.length;
+    const later = r.merger({ now: () => Date.now() + 10 * 60_000 });
+    await later.watchRepositories(later.beginPass(), call, () => 50);
+    expect(r.host.calls.slice(calls).filter((entry) => entry.startsWith('is ') || entry.startsWith('commits since'))).toEqual([]);
+    // A 404 for the commit while the branch is there: the merge is gone.
+    const lost = rig();
+    const merging = seedReady(lost.ledger, { jobId: 'job-1', number: 7 });
+    const alone = lost.merger();
+    await consider(alone, merging, openPull(merging));
+    lost.host.unknownCommits.add(MERGE_COMMIT);
+    await alone.watchRepositories(alone.beginPass(), call, () => 50);
+    expect(currentStop(lost.ledger, REPO)?.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT });
+  });
+
+  it('a repository is one repository in both watches, however its name is spelled: GC\'s merge is read once a pass', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger();
+    // GitHub spells it `Acme/App`; the lane's origin `acme/app`.
+    const pull = openPull(first, { url: 'https://github.com/Acme/App/pull/7' });
+    await consider(merger, first, pull);
+    expect(allEvents(r.ledger, 'merge.auto-merged')).toEqual([expect.objectContaining({ url: 'https://github.com/Acme/App/pull/7' })]);
+    const pass = merger.beginPass();
+    await consider(merger, first, pull, pass);
+    const call = async <T>(_label: string, work: () => Promise<T>): Promise<T> => work();
+    await merger.watchRepositories(pass, call, () => 50);
+    expect(r.host.calls.filter((entry) => entry === `checks ${MERGE_COMMIT.slice(0, 4)}`)).toHaveLength(1);
   });
 
   it('a stop the owner answered is not asked again when its follow-up write was cut off', async () => {

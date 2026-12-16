@@ -52,6 +52,7 @@ import {
   LOST_MERGE_WATCH_MS,
   MAIN_CHECKS_LIMIT_MS,
   mainChecksOutcome,
+  ghAnswerStatus,
   mergeLost,
   recordedAutoMerges,
   recordedMainChecks,
@@ -630,7 +631,8 @@ export class AutoMerger implements AutoMergeStep {
     const stop = currentStop(this.ledger, lane.repo);
     if (stop !== null) postStopCard(this.ledger, this.notifications, stop);
     if (this.mergingOn(lane)) this.noteExpiredRed(lane.repo);
-    const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
+    // One spelling of a repository in both watches (round 3, L4).
+    const repoKey = repoKeyOf(lane.repo);
     await this.watchOncePerPass(pass, input, repoKey);
     const head = pull.headSha?.toLowerCase() ?? null;
     if (head === null || !FULL_SHA.test(head)) return;
@@ -1055,7 +1057,7 @@ export class AutoMerger implements AutoMergeStep {
       const branch = payload['branch'];
       if (url === null || typeof branch !== 'string' || branch === '') continue;
       const repo: RepoRef = { host: url.host, owner: url.owner, repo: url.repo };
-      const repoKey = `${repo.host}/${repoFullName(repo)}`;
+      const repoKey = repoKeyOf(repo);
       if (pass.repositoriesWatched?.has(repoKey) === true) continue;
       pass.repositoriesWatched?.add(repoKey);
       const input: AutoMergeConsideration = {
@@ -1179,23 +1181,59 @@ export class AutoMerger implements AutoMergeStep {
   private async scanReverts(input: AutoMergeConsideration, repo: RepoRef, repoName: string, branch: string): Promise<boolean> {
     const host = this.requireReviewedHost();
     const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
-    const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, REVERT_WATCHED_MERGES).filter((merge) => merge.seq > since);
-    if (merges.length === 0) return false;
+    const recorded = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, REVERT_WATCHED_MERGES).filter((merge) => merge.seq > since);
+    if (recorded.length === 0) return false;
     const key = repoKeyOf(repo);
     // A merge the owner undid with Undo already stopped GC: its revert
     // (the one GitHub opened, or one made by hand) stops nothing again, and
     // ends the row that said GitHub did not open it.
     const undone = (merge: RecordedAutoMerge): boolean => merge.jobId !== null &&
       this.ledger.latestJobEventByPayloadField(merge.jobId, AUTO_MERGE_UNDO_REQUESTED_EVENT, 'head', merge.head) !== null;
-    if (await this.lostMerges(input, host, repo, repoName, branch, merges.filter((merge) => !undone(merge)))) return true;
+    const lost = await this.lostMerges(input, host, repo, branch, recorded.filter((merge) => !undone(merge)));
+    // The branch is gone: its merges were settled, and there is nothing to read.
+    if (lost === null) return true;
+    // A merge settled as lost, now or on an earlier look, has nothing left to revert.
+    const merges = recorded.filter((merge) => !lost.includes(merge) && !mergeLost(this.ledger, merge));
+    const dropped = lost[0];
+    if (merges.length === 0 && dropped === undefined) return false;
     const cursor = this.ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_REVERT_SCAN_EVENT, 'repo_key', key, 1)[0] ?? null;
-    const tip = cursor !== null && cursor.seq > since ? payloadOf(cursor)?.['tip'] : null;
-    let from = typeof tip === 'string' ? tip : null;
-    if (from === null) {
+    const mark = cursor !== null && cursor.seq > since ? payloadOf(cursor)?.['tip'] : null;
+    let from = typeof mark === 'string' ? mark : null;
+    if (dropped !== undefined) {
+      // A loss does not skip the revert scan (round 3, L1): GC reads from the
+      // last mark if it is still on the branch, else from the oldest merge
+      // left, and only then moves the mark.
+      if (from !== null && (await this.onBranchOrGone(input, host, repo, from, branch)) !== true) from = null;
+      from ??= merges.filter((merge) => merge.mergeCommit !== null).at(-1)?.mergeCommit ?? null;
+    } else if (from === null) {
       // No mark yet (or a gap reset it): start at the oldest merge since.
       const after = Math.max(since, cursor?.seq ?? 0);
       from = merges.filter((merge) => merge.seq > after && merge.mergeCommit !== null).at(-1)?.mergeCommit ?? null;
       if (from === null) return false;
+    }
+    // One stop names the lost merge, and a revert found with it.
+    const stopForLoss = (extra: Readonly<Record<string, string | number>>): void => {
+      if (dropped === undefined) return;
+      this.stop(repo, repoName, 'merge_dropped', {
+        pull_request: dropped.url ?? `#${dropped.pr}`, merge_commit: dropped.mergeCommit!, ...(lost.length > 1 ? { merges_gone: lost.length } : {}), ...extra,
+      });
+    };
+    // Then what settles it (review L1's order): each lost merge, and the mark.
+    const recordLoss = (): void => {
+      for (const merge of lost) {
+        this.ledger.appendCustomEvent({
+          kind: AUTO_MERGE_LOST_EVENT, jobId: merge.jobId,
+          payload: { merged_seq: String(merge.seq), repo_key: key, repo: repoFullName(repo), pr: merge.pr, merge_commit_sha: merge.mergeCommit },
+        });
+      }
+    };
+    if (from === null) {
+      // Every merge GC made here is gone: there is no revert left to read.
+      const tip = await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
+      stopForLoss({});
+      recordLoss();
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip, lost: lost.length } });
+      return true;
     }
     const start = from;
     let read: Awaited<ReturnType<GhReviewedPort['commitsSince']>>;
@@ -1205,7 +1243,9 @@ export class AutoMerger implements AutoMergeStep {
       if (!(error instanceof RevertScanGapError)) throw error;
       // The stop first (review L1): a gap mark without its stop would let
       // later looks start past commits nobody read.
-      this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
+      if (dropped !== undefined) stopForLoss({ commits_since_last_look: error.total });
+      else this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
+      recordLoss();
       // The next look starts at the tip the gap was found at (review L3), so
       // nothing after it goes unread; without a tip, at GC's next merge.
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: error.tip, gap: error.total } });
@@ -1221,53 +1261,86 @@ export class AutoMerger implements AutoMergeStep {
       return untitled;
     });
     const hit = revertedMerge(read.commits, watched, repo);
-    if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
+    if (dropped !== undefined) {
+      stopForLoss(hit === null ? {} : { reverted_pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
+    } else if (hit !== null) {
+      this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
+    }
     for (const merge of merges.filter(undone)) {
       if (revertedMerge(read.commits, [merge], repo) === null) continue;
       this.ledger.resolveNotificationsByIdPrefix(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${merge.jobId!}:${merge.head}:`, 'revert-found');
     }
-    if (read.tip !== start) {
-      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: read.tip } });
+    recordLoss();
+    if (read.tip !== start || dropped !== undefined) {
+      this.ledger.appendCustomEvent({
+        kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: read.tip, ...(dropped !== undefined ? { lost: lost.length } : {}) },
+      });
     }
     return true;
   }
 
   /**
-   * Review F1: whether GC's newest merge of the last 7 days is still on the
-   * branch (one compare a look). When it is gone, the older merges since the
-   * setting are checked once; each one gone is recorded as lost, so the same
-   * loss never stops GC again; GC stops once, naming the newest, and the mark
-   * moves to the branch tip. True when it stopped.
+   * Review F1: which of GC's merges are gone from the branch they went into.
+   * For 7 days after GC's newest merge, each look asks whether that merge is
+   * still there (one compare); when it is gone, the older ones are checked
+   * once. Round 3: a merge is checked only against its own branch. Merges into
+   * another branch than today's main branch, and every merge into a branch
+   * GitHub no longer has, are settled without a stop, and the log says why.
+   * Null when the branch is gone.
    */
   private async lostMerges(
-    input: AutoMergeConsideration, host: GhReviewedPort, repo: RepoRef, repoName: string, branch: string, merges: readonly RecordedAutoMerge[],
-  ): Promise<boolean> {
-    const open = merges.filter((merge) => merge.mergeCommit !== null && !mergeLost(this.ledger, merge));
-    const newest = open[0];
-    if (newest === undefined || this.now() - newest.at >= LOST_MERGE_WATCH_MS) return false;
-    const onBranch = (merge: RecordedAutoMerge): Promise<boolean> => {
-      const sha = merge.mergeCommit!;
-      return input.call(`${repoFullName(repo)} ${sha.slice(0, 12)} on ${branch}`, () => host.onBranch({ repo, sha, branch }));
-    };
-    if (await onBranch(newest)) return false;
-    const lost = [newest];
-    for (const merge of open.slice(1, LATE_WATCHED_MERGES)) {
-      if (!(await onBranch(merge))) lost.push(merge);
+    input: AutoMergeConsideration, host: GhReviewedPort, repo: RepoRef, branch: string, merges: readonly RecordedAutoMerge[],
+  ): Promise<readonly RecordedAutoMerge[] | null> {
+    const here: RecordedAutoMerge[] = [];
+    for (const merge of merges.filter((candidate) => candidate.mergeCommit !== null && !mergeLost(this.ledger, candidate))) {
+      if (merge.branch === undefined || merge.branch === branch) here.push(merge);
+      else this.settleLost(repo, [merge], 'other_branch', `it went into ${merge.branch}, and the main branch is ${branch} now`);
     }
-    const tip = await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
-    // The stop first, then what settles it (review L1's order).
-    this.stop(repo, repoName, 'merge_dropped', {
-      pull_request: newest.url ?? `#${newest.pr}`, merge_commit: newest.mergeCommit!, ...(lost.length > 1 ? { merges_gone: lost.length } : {}),
-    });
-    const key = repoKeyOf(repo);
-    for (const merge of lost) {
+    const newest = here[0];
+    if (newest === undefined || this.now() - newest.at >= LOST_MERGE_WATCH_MS) return [];
+    const there = await this.onBranchOrGone(input, host, repo, newest.mergeCommit!, branch);
+    if (there === 'gone') {
+      this.settleLost(repo, here, 'branch_gone', `GitHub no longer has the branch ${branch}`);
+      return null;
+    }
+    if (there) return [];
+    const lost = [newest];
+    for (const merge of here.slice(1, LATE_WATCHED_MERGES)) {
+      if ((await this.onBranchOrGone(input, host, repo, merge.mergeCommit!, branch)) === false) lost.push(merge);
+    }
+    return lost;
+  }
+
+  /** Whether `sha` is on `branch`; `'gone'` when GitHub has no such branch.
+   * GitHub answers 404 for an unknown commit as for an unknown branch: the
+   * branch's own ref tells which. */
+  private async onBranchOrGone(input: AutoMergeConsideration, host: GhReviewedPort, repo: RepoRef, sha: string, branch: string): Promise<boolean | 'gone'> {
+    try {
+      return await input.call(`${repoFullName(repo)} ${sha.slice(0, 12)} on ${branch}`, () => host.onBranch({ repo, sha, branch }));
+    } catch (error) {
+      if (ghAnswerStatus(error) !== 404) throw error;
+      try {
+        await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
+      } catch (tipError) {
+        if (ghAnswerStatus(tipError) === 404) return 'gone';
+        throw tipError;
+      }
+      return false;
+    }
+  }
+
+  /** Settle merges GC no longer watches, without a stop, and say why in the log. */
+  private settleLost(repo: RepoRef, merges: readonly RecordedAutoMerge[], settled: 'other_branch' | 'branch_gone', why: string): void {
+    for (const merge of merges) {
       this.ledger.appendCustomEvent({
         kind: AUTO_MERGE_LOST_EVENT, jobId: merge.jobId,
-        payload: { merged_seq: String(merge.seq), repo_key: key, repo: repoFullName(repo), pr: merge.pr, merge_commit_sha: merge.mergeCommit },
+        payload: {
+          merged_seq: String(merge.seq), repo_key: repoKeyOf(repo), repo: repoFullName(repo), pr: merge.pr, merge_commit_sha: merge.mergeCommit, settled,
+          ...(merge.branch !== undefined ? { branch: merge.branch } : {}),
+        },
       });
     }
-    this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip, lost: lost.length } });
-    return true;
+    this.log('info', 'automatic merge: merges GC made are settled without a stop', { repo: repoFullName(repo), why, pull_requests: merges.map((merge) => merge.pr) });
   }
 
   private stop(repo: RepoRef, repoName: string | null, reason: AutoMergeStopReason, detail: Readonly<Record<string, string | number>>): void {

@@ -234,6 +234,8 @@ export interface RecordedAutoMerge {
   readonly url: string | null;
   /** The pull request's title, when the merge recorded it. */
   readonly title?: string;
+  /** The branch it went into, when the merge recorded it. */
+  readonly branch?: string;
 }
 
 function recordedMerge(event: EventRecord): RecordedAutoMerge | null {
@@ -252,6 +254,7 @@ function recordedMerge(event: EventRecord): RecordedAutoMerge | null {
     mergeCommit: typeof commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(commit) ? commit.toLowerCase() : null,
     url: typeof payload['url'] === 'string' ? payload['url'] : null,
     ...(typeof payload['title'] === 'string' ? { title: payload['title'] } : {}),
+    ...(typeof payload['branch'] === 'string' && payload['branch'] !== '' ? { branch: payload['branch'] } : {}),
   };
 }
 
@@ -324,10 +327,15 @@ export function githubSentence(error: unknown): string | null {
  * read, or GitHub's own fault (5xx) may have opened one anyway. */
 export function revertSurelyMissing(error: unknown): boolean {
   if (error instanceof RevertRefusedError) return true;
-  // gh names the status as `… (HTTP 502)` or `HTTP 502: …`.
-  const leading = error instanceof GhApiError && error.causeText !== null ? /^HTTP (\d{3}):/mu.exec(error.causeText) : null;
-  const status = ghHttpStatus(error) ?? (leading === null ? null : Number(leading[1]));
+  const status = ghAnswerStatus(error);
   return githubSentence(error) !== null && (status === null || status < 500);
+}
+
+/** The HTTP status of GitHub's answer to a failed gh call, null when it named
+ * none: gh names it as `… (HTTP 404)` or `HTTP 404: …`. */
+export function ghAnswerStatus(error: unknown): number | null {
+  const leading = error instanceof GhApiError && error.causeText !== null ? /^HTTP (\d{3}):/mu.exec(error.causeText) : null;
+  return ghHttpStatus(error) ?? (leading === null ? null : Number(leading[1]));
 }
 
 /** Whether a merge GC made was found gone from the main branch (review F1). */
