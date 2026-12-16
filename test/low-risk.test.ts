@@ -286,12 +286,14 @@ describe('documentation', () => {
     const live = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 1; }\n```\n' });
     const changed = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 2; }\n```\n' });
     expect(refusal(judge(repo, live, changed))).toEqual({ reason: 'documentation_active_content', path: 'docs/live.md' });
+    // Quarto runs `{python}` blocks; the opening line stays, only the code changes.
     const quarto = commit(repo, { 'docs/q.md': '# Q\n\n```{python}\n1 + 1\n```\n' });
-    expect(refusal(judge(repo, changed, quarto))).toEqual({ reason: 'documentation_active_content', path: 'docs/q.md' });
+    const sum = commit(repo, { 'docs/q.md': '# Q\n\n```{python}\n2 + 2\n```\n' });
+    expect(refusal(judge(repo, quarto, sum))).toEqual({ reason: 'documentation_active_content', path: 'docs/q.md' });
     // A plain language word is an example.
     const plain = commit(repo, { 'docs/plain.md': '# Plain\n\n```python\nprint("hello")\n```\n' });
-    expect(refusal(judge(repo, quarto, plain))).toBe('low-risk');
-    expect(['```js {1,3}', '> ```python exec="on"', '- ```jsx live', '   ~~~ x y', '1. ```python exec="1"']
+    expect(refusal(judge(repo, sum, plain))).toBe('low-risk');
+    expect(['```{python}', '```js {1,3}', '> ```python exec="on"', '- ```jsx live', '   ~~~ x y', '1. ```python exec="1"']
       .filter((line) => !hasRunnableFence(`# x\n\n${line}\ncode\n`))).toEqual([]);
     expect(['```python', '```', '````  ', '~~~c++', 'text ```a b```'].filter((line) => hasRunnableFence(`# x\n\n${line}\n`))).toEqual([]);
   });
