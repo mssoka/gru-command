@@ -112,7 +112,10 @@ function visible(text: string): string {
 }
 
 /** Every way text can break a line: a line in a prompt that is not
- * marked as quoted could pose as the prompt's own words. */
+ * marked as quoted could pose as the prompt's own words. The control
+ * characters are the point: the file, group and record separators break
+ * lines too. */
+// eslint-disable-next-line no-control-regex
 const LINE_BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/u;
 
 /** Text in a prompt as a quote: every line it has, however it breaks,

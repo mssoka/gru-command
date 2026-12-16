@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventBus } from '../src/events/bus.js';
@@ -32,7 +32,7 @@ interface Script {
   readonly hang?: boolean;
 }
 
-function fixture(scripts: Partial<Record<string, Script>> = {}) {
+function fixture(scripts: Partial<Record<string, Script>> = {}, change: (options: PlanHelpersOptions) => PlanHelpersOptions = (options) => options) {
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-helpers-'));
   const db = new LedgerDb(dir);
   const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
@@ -46,11 +46,13 @@ function fixture(scripts: Partial<Record<string, Script>> = {}) {
   const released: string[] = [];
   const timers: { run: () => void; ms: number; cleared: boolean }[] = [];
   let holdTurns: Promise<void> | null = null;
+  let holdSpawn: Promise<void> | null = null;
   const options: PlanHelpersOptions = {
     ledger,
     workspaceRoot,
     emptyDir,
     spawnReader: async ({ reader, policy, cwd }) => {
+      if (holdSpawn !== null) await holdSpawn;
       const seen = { reader, policy, cwd, prompt: '', replies: [] as string[] };
       spawned.push(seen);
       const script = scripts[reader] ?? { submit: [{ findings: [] }] };
@@ -87,7 +89,7 @@ function fixture(scripts: Partial<Record<string, Script>> = {}) {
     },
     clearTimer: (timer) => { (timer as { cleared: boolean }).cleared = true; },
   };
-  const helpers = createPlanHelpers(options);
+  const helpers = createPlanHelpers(change(options));
   closes.unshift(() => { void helpers.dispose(); });
   const plan = ledger.createPlan({ name: 'Pantry Pal', repo: 'pantry' }, () => true);
   ledger.recordPlanBlueprint(plan.id, { document: {
@@ -114,7 +116,12 @@ function fixture(scripts: Partial<Record<string, Script>> = {}) {
     holdTurns = new Promise<void>((resolve) => { open = resolve; });
     return () => { holdTurns = null; open(); };
   };
-  return { ledger, helpers, plan, spawned, disposed, turns, released, timers, emptyDir, workspaceRoot, stakes, run, hold };
+  const holdStart = (): (() => void) => {
+    let open = (): void => undefined;
+    holdSpawn = new Promise<void>((resolve) => { open = resolve; });
+    return () => { holdSpawn = null; open(); };
+  };
+  return { ledger, helpers, plan, spawned, disposed, turns, released, timers, emptyDir, workspaceRoot, stakes, run, hold, holdStart };
 }
 
 const sink = (says: string, quote?: string) => ({ weight: 'sink', says, part: 'section', key: 'what', ...(quote === undefined ? {} : { quote }) });
@@ -145,7 +152,9 @@ describe('challenge readers: what each one is given', () => {
     expect(skeptic.prompt).toContain('Part "requirement", key "R1": Requirement R1');
     expect(skeptic.prompt).toContain('Part "assumption", key "one-store": An assumption\n> You shop at one store.');
     expect(skeptic.prompt).toContain('- Who will use it?\n> Everyone');
-    expect(skeptic.prompt).toContain('  with the note:\n> Our flatmates too.');
+    // The owner's note on that answer is theirs: readers never see the owner's notes.
+    expect(skeptic.prompt).not.toContain('Our flatmates too.');
+    expect(skeptic.policy.systemPrompt).toContain('Never quote a secret you come across (a key, a password, a token): say only that one is there, and where.');
     expect(skeptic.prompt).not.toContain('Version two.');
     expect(skeptic.prompt).not.toContain('A secret the readers never see.');
     expect(skeptic.prompt).not.toContain('A note the readers never see.');
@@ -165,7 +174,7 @@ describe('challenge readers: what each one is given', () => {
     for (const { prompt } of f.spawned) {
       const at = prompt.indexOf(CHALLENGE_CHECK_FIRST);
       // After all it is told about the plan, and before what it sends.
-      const told = ['> You shop at one store.', '  with the note:\n> Our flatmates too.'].map((words) => prompt.indexOf(words));
+      const told = ['> You shop at one store.', '- Who will use it?\n> Everyone'].map((words) => prompt.indexOf(words));
       expect([told.every((where) => where > 0 && where < at), at < prompt.indexOf(`Then call ${CHALLENGE_SUBMIT_TOOL}`)]).toEqual([true, true]);
     }
     expect(CHALLENGE_CHECK_FIRST).toBe('Before you say that something is missing or never said, look for it in every part above, in the assumptions and in what the owner decided: when the plan answers it, it is not missing. If you think its answer is wrong, say so, and quote the answer.');
@@ -180,6 +189,33 @@ describe('challenge readers: what each one is given', () => {
     expect(f.spawned[0]?.cwd).toBe(f.emptyDir);
     expect(existsSync(f.emptyDir)).toBe(true);
     expect(f.spawned[0]?.prompt).toContain('a project with no repository yet: the folder you start in is empty');
+  });
+
+  it('says when the repository\'s folder is missing, not that there is none, and starts in the empty folder', async () => {
+    const f = fixture();
+    rmSync(join(f.workspaceRoot, 'pantry'), { recursive: true });
+    f.helpers.challenge(f.plan.id);
+    await f.helpers.idle();
+    expect([f.spawned[0]?.cwd, f.spawned[0]?.prompt.includes('for a repository whose folder is not in the workspace now'), f.spawned[0]?.prompt.includes('no repository yet')]).toEqual([f.emptyDir, true, false]);
+  });
+
+  it('records nothing until what the readers need is ready, and ends them as failed with words on any error after the start, so another can start at once', async () => {
+    const blocked = fixture({}, (options) => ({ ...options, emptyDir: join(options.workspaceRoot, 'pantry', 'file', 'empty') }));
+    const bare = blocked.ledger.createPlan({ name: 'Garden' }, () => true);
+    blocked.ledger.recordPlanBlueprint(bare.id, { document: { sections: { what: 'A garden log.', who: 'Me.', done: 'Done.', scope: 'Scope.' }, requirements: [{ id: 'R1', text: 'Log a plant.' }] } });
+    writeFileSync(join(blocked.workspaceRoot, 'pantry', 'file'), 'not a folder');
+    expect(() => blocked.helpers.challenge(bare.id)).toThrow(/^GC could not make the empty folder Challenge's readers start in: /u);
+    expect(blocked.ledger.getPlanView(bare.id).helpers).toEqual([]);
+    let fail = true;
+    const f = fixture({}, (options) => ({ ...options, ledger: { ...options.ledger, startPlanChallenge: options.ledger.startPlanChallenge.bind(options.ledger), endPlanHelperReader: options.ledger.endPlanHelperReader.bind(options.ledger), recordPlanHelperReading: options.ledger.recordPlanHelperReading.bind(options.ledger), getPlanView: options.ledger.getPlanView.bind(options.ledger), getPlanBlueprint: (id, revision) => {
+      if (fail) throw new Error('the disk said no');
+      return options.ledger.getPlanBlueprint(id, revision);
+    } } }));
+    expect(() => f.helpers.challenge(f.plan.id)).toThrow('the disk said no');
+    expect(f.run()).toMatchObject({ id: 'H1', running: false, readers: [{ reader: 'skeptic', state: 'failed', detail: 'GC could not start it: the disk said no' }] });
+    fail = false;
+    expect(f.helpers.challenge(f.plan.id)).toMatchObject({ id: 'H2', running: true });
+    await f.helpers.idle();
   });
 
   it('gives a refused submission back as its problems, and takes the next one', async () => {
@@ -243,6 +279,38 @@ describe('challenge readers: how each one ends', () => {
     open();
     expect(f.run().readers).toMatchObject([{ reader: 'skeptic', state: 'stopped', detail: null }]);
     expect(f.spawned).toEqual([]);
+  });
+
+  it('never reads a plan archived while its reader waits for a turn, and ends one reading as Stop does when the plan is archived', async () => {
+    // The reviewer's P3: turn held, plan archived, turn given.
+    const late = fixture();
+    const open = late.hold();
+    late.helpers.challenge(late.plan.id);
+    late.ledger.archivePlan(late.plan.id);
+    open();
+    await late.helpers.idle();
+    expect([late.spawned, late.run().readers]).toEqual([[], [expect.objectContaining({ reader: 'skeptic', state: 'stopped', detail: 'the plan was archived' })]]);
+    // Archived while it reads: it ends, saying why.
+    const reading = fixture({ skeptic: { hang: true } });
+    reading.helpers.challenge(reading.plan.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(reading.run().readers[0]?.state).toBe('reading');
+    reading.ledger.archivePlan(reading.plan.id);
+    reading.helpers.archived(reading.plan.id);
+    await reading.helpers.idle();
+    expect([reading.run().running, reading.run().readers[0]]).toEqual([false, expect.objectContaining({ state: 'stopped', detail: 'the plan was archived' })]);
+    expect(reading.disposed).toEqual(['reader-skeptic']);
+  });
+
+  it('sends no prompt to a session that started after Stop', async () => {
+    const f = fixture();
+    const open = f.holdStart();
+    f.helpers.challenge(f.plan.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    f.helpers.stop(f.plan.id, 'H1');
+    open();
+    await f.helpers.idle();
+    expect([f.spawned.map((seen) => seen.prompt), f.disposed, f.run().readers[0]?.state]).toEqual([[''], ['reader-skeptic'], 'stopped']);
   });
 
   it('ends a reader out of time after its cap, and its session with it', async () => {

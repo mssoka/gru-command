@@ -2174,7 +2174,11 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
     spawnReader: async ({ policy, cwd, signal }) => {
-      const handle = await registry.spawn('margo', { cwd, signal, isolatedReview: policy });
+      // Margo's own session is exempt from the cap on sessions; her readers
+      // are not: each waits for a place, as Vector and Perkins's
+      // specialists do.
+      const place = await registry.reserveResident(signal);
+      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
       ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;
     },

@@ -14,6 +14,7 @@ import {
   findingsToSort,
   foldPlanHelpers,
   PlanHelperEventError,
+  readPlanHelpers,
   type FindingCheck,
   type FindingDraft,
 } from '../src/plans/challenge.js';
@@ -398,6 +399,35 @@ describe('challenge: the events GC writes', () => {
     f.ledger.endPlanHelperReader(f.id, 'H3', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords(null, 'section', 'scope'))] }, at(8));
     expect(f.helpers().map((run) => [run.id, run.findings.map((found) => found.id)])).toEqual([['H1', ['F1']], ['H3', ['F4']]]);
     expect(f.ledger.sortPlanFinding(f.id, 'F4', { how: 'note' }, at(9)).note?.finding).toEqual({ run: 'H3', id: 'F4', reader: 'skeptic' });
+  });
+
+  it('counts a run whose start it cannot read once, however many of its events follow, and never takes a reader reading twice', () => {
+    // The reviewer's P8: the start unreadable, then the run's reading and its end.
+    const lost = readPlanHelpers([
+      { seq: 1, kind: 'plan.helper.started', payload: null },
+      { seq: 2, kind: 'plan.helper.reading', payload: { planId: 'p', run: 'H1', at: at(1), reader: 'skeptic' } },
+      { seq: 3, kind: 'plan.helper.ended', payload: { planId: 'p', run: 'H1', at: at(2), reader: 'skeptic', outcome: 'done', detail: null, findings: [] } },
+    ]);
+    expect([lost.runs, lost.unreadable.map(({ seq, run }) => [seq, run])]).toEqual([[], [[1, 'H1']]]);
+    const started = { seq: 1, kind: 'plan.helper.started', payload: { planId: 'p', run: 'H1', at: at(1), kind: 'challenge', revision: 1, readers: ['skeptic'] } };
+    const reading = (seq: number) => ({ seq, kind: 'plan.helper.reading', payload: { planId: 'p', run: 'H1', at: at(2), reader: 'skeptic' } });
+    const twice = readPlanHelpers([started, reading(2), reading(3)]);
+    expect([twice.runs, twice.unreadable.map(({ error }) => error.message)]).toEqual([
+      [], ['plan helper event 3 names the reader skeptic of run H1, which is reading; the events table holds a helper run GC did not write'],
+    ]);
+  });
+
+  it('puts a note on its words as often as the latest version shows them, and sorts nothing on an archived plan', () => {
+    const f = fixture();
+    f.write({ what: 'A list in a minute, then in a minute more.' });
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [
+      finding({ part: 'section', key: 'what', quote: 'in a minute', occurrence: 2 }), finding(onWords(null, 'section', 'who')),
+    ] }, at(2));
+    f.write({ what: 'A list in a minute.' });
+    expect(f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3)).note?.on).toEqual({ part: 'section', key: 'what', quote: 'in a minute', occurrence: 1, revision: 2 });
+    f.ledger.archivePlan(f.id);
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F2', { how: 'dropped' })).code).toBe('plan_archived');
   });
 
   it('keeps a note from the Challenge with its finding, and the owner\'s own without one', () => {

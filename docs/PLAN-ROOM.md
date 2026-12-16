@@ -984,16 +984,34 @@ with no repository, took 43 seconds in one turn; with a repository to read
 it takes longer, and the cap is 8 minutes. Readers run on Margo's runtime and model (Claude Code
 or Pi), isolated as Perkins's specialists and Vector are, and take their
 turns from the pacing gate's review turns, so they wait behind the
-factory's limits like every reviewer. A reader may read for 8 minutes.
+factory's limits like every reviewer. Margo's own session is exempt from
+the cap on sessions; her readers are not: each waits for a place, as
+Vector and Perkins's specialists do. A reader may read for 8 minutes.
 Nothing starts by itself: only the owner's Start does, and GC never
 starts a run again after a restart.
+
+A reader starts in the plan's repository. A plan with none starts its
+readers in an empty folder, and so does a plan whose repository's folder
+is not in the workspace: that prompt says the folder is missing, never
+"no repository yet". What a reader needs (its folder, the version) is
+made ready before the run is recorded, so a start that fails there
+leaves no run behind; an error after the run is recorded ends its
+readers as `failed` ("GC could not start it: …"), and a new Challenge
+can start at once. Readers see the answers on the cards, never a note
+the owner added to an answer: the owner's notes are theirs. They are
+told never to quote a secret they come across (a key, a password, a
+token), only to say that one is there, and where.
 
 **What a reader gives back.** One call to `gc_submit_findings` with at
 most four findings (`src/plans/challenge.ts`, `checkFindings`), each
 with:
 
 - `weight`: `sink` ("could sink it", coral) or `look` ("worth a look");
-- `says`: its words, one paragraph of plain text, at most 600 characters;
+- `says`: its words, plain text, at most 600 characters, held to the rule
+  Margo's own text keeps: no invisible or text-direction character
+  (named), no control character or line separator (U+2028, U+0085…),
+  soft hyphens taken out, something the owner can see. Each problem is
+  named, and the reader sends again;
 - `on`: the part of the version it read, as for a note (`part`, `key`), with
   `quote`, words of one line of that part as the page shows it (at most
   300 characters), and `occurrence`, or null quote for the part as a
@@ -1016,7 +1034,8 @@ A Challenge that finds nothing says so plainly, by reader, and no more:
 reading did not earn.
 
 **How a run ends.** Each reader ends `done` (submitted), `stopped` (the
-owner pressed Stop, or GC restarted while it read), `failed` (it ended
+owner pressed Stop, the plan was archived, or GC restarted while it
+read), `failed` (it ended
 without submitting, or its session failed), `limit` (a usage limit
 stopped it) or `timeout`. A reader that ended keeps its findings. The
 page says what a reader that did not finish ran into, in plain words: a
@@ -1086,7 +1105,15 @@ and not at all under reduced motion.
   names: the plan opens, its other runs work, the view's
   `unreadableHelpers` counts the runs left out, the page says "One
   Challenge can't be read by this version of Gru Command", and the
-  service log names each event once.
+  service log names each event once. A run whose start cannot be read is
+  one run, however many of its events follow.
+- Archiving a plan ends a Challenge still reading as Stop does, each
+  reader `stopped` with "the plan was archived"; a reader whose turn
+  comes after the plan was archived never starts.
+- Stop while a reader's session starts sends it no prompt.
+- Every line of text a prompt quotes starts with `> `, however it breaks
+  (`promptQuote`, src/plans/planner.ts): line feeds, carriage returns,
+  U+2028 and the rest.
 - A restart closes the readers a crash or a shutdown left open, each
   `stopped` with "GC restarted while it was reading".
 

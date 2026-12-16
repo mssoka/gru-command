@@ -326,13 +326,23 @@ export function readPlanHelpers(events: readonly PlanHelperEvent[]): PlanHelpers
   const runs = new Map<string, PlanHelperRun>();
   const unreadable: PlanHelperUnreadable[] = [];
   const lost = new Set<string>();
+  // Starts GC could not read, and so could not name: the first run an event
+  // names that was never started is theirs, one run, counted once.
+  const unnamedStarts: number[] = [];
   for (const event of events) {
     const name = namedRun(event.payload);
     if (name !== null && lost.has(name)) continue;
+    if (name !== null && event.kind !== 'plan.helper.started' && !runs.has(name) && unnamedStarts.length > 0) {
+      const at = unnamedStarts.shift()!;
+      unreadable[at] = { ...unreadable[at]!, run: name };
+      lost.add(name);
+      continue;
+    }
     try {
       applyHelperEvent(runs, event);
     } catch (error) {
       if (!(error instanceof PlanHelperEventError)) throw error;
+      if (name === null && event.kind === 'plan.helper.started') unnamedStarts.push(unreadable.length);
       unreadable.push({ seq: event.seq, run: name, error });
       if (name !== null) {
         lost.add(name);

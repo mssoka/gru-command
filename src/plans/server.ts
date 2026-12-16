@@ -77,7 +77,7 @@ export interface PlanServerOptions {
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
   /** The readers of a Challenge (src/plans/helpers.ts). */
-  readonly helpers: Pick<PlanHelpers, 'challenge' | 'stop'>;
+  readonly helpers: Pick<PlanHelpers, 'challenge' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
@@ -344,7 +344,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'archive') {
-      json(res, 200, { plan: ledger.archivePlan(planId) });
+      const archived = ledger.archivePlan(planId);
+      // A Challenge still reading ends as Stop ends it.
+      options.helpers.archived(planId);
+      json(res, 200, { plan: archived });
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {

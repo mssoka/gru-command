@@ -156,6 +156,14 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
         }
         return run;
       },
+      archived: (id) => {
+        stopped.push(`archived ${id}`);
+        for (const run of real.getPlanView(id).helpers.filter((candidate) => candidate.running)) {
+          for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
+            real.endPlanHelperReader(id, run.id, reader.reader, { outcome: 'stopped', detail: 'the plan was archived', findings: [] });
+          }
+        }
+      },
     },
     streamPingMs: 20,
     log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
@@ -732,8 +740,15 @@ describe('plan routes', () => {
     expect([twice.status, twice.body['error']]).toEqual([409, 'finding_sorted']);
     const unknown = await call('POST', `/api/plans/${id}/findings/F9/sort`, { how: 'note' });
     expect([unknown.status, unknown.body['error']]).toEqual([404, 'finding_not_found']);
+    const extra = await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'note', note: 'N9' });
+    expect([extra.status, extra.body['error']]).toEqual([400, 'plan_invalid']);
     const planner = (await call('GET', `/api/plans/${id}?for=planner`)).body;
     expect(['helpers' in planner, ((await call('GET', `/api/plans/${id}`)).body['helpers'] as unknown[]).length]).toEqual([false, 2]);
+    // Archiving ends a Challenge still reading as Stop does, and says why.
+    expect((await call('POST', `/api/plans/${id}/challenge`)).status).toBe(202);
+    expect((await call('POST', `/api/plans/${id}/archive`)).status).toBe(200);
+    const runs = (await call('GET', `/api/plans/${id}`)).body['helpers'] as { running: boolean; readers: { state: string; detail: string | null }[] }[];
+    expect([stopped.at(-1), runs[2]?.running, runs[2]?.readers[0]]).toEqual([`archived ${id}`, false, expect.objectContaining({ state: 'stopped', detail: 'the plan was archived' })]);
   });
 
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
