@@ -97,6 +97,8 @@
 .plan-challenge__send { background: var(--rev); color: var(--on-state); }
 
 .plan-challenge__stamp--note { background: var(--rev); }
+.plan-challenge__stamp-line { display: block; }
+.plan-challenge__stamp-sub { font-size: 13px; letter-spacing: 0.04em; }
 .plan-challenge__stamp--dropped { background: var(--park); color: var(--ink); border-color: var(--ink); }
 
 .plan-challenge__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }

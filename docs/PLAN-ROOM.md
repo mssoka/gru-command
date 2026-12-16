@@ -1034,10 +1034,13 @@ once the limit resets.").
   (or where it is: "About the section What done looks like as a whole.",
   "About an assumption the latest version no longer has."). **Send to
   Margo** (key 1) puts it in the tray as a note; **Not a problem** (key
-  2) drops it. The card is stamped ("To Margo", "Not a problem") and
+  2) drops it. The card is stamped ("With your notes, not sent yet", "Not
+  a problem": nothing goes to Margo before the owner sends the notes) and
   moves away, and the next card has the focus. When the last is sorted,
-  the end screen says how they went ("1 goes to Margo with your notes ·
-  2 not a problem"), with **Put away**.
+  the end screen says how they went ("1 with your notes, not sent yet ·
+  2 not a problem") and leads to them with **Go to your notes**, so
+  nobody puts it away thinking it is done; with none sent on, **Put
+  away**.
 - **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
   the Blueprint", and leads to the card. Its count is of what stands under
   it: each card, the notes' row and the Challenge's row ("4 for you" over

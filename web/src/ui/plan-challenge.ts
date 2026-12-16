@@ -22,6 +22,7 @@ import {
   readerTrouble,
   sortedWords,
   unreadableRunWords,
+  WITH_YOUR_NOTES,
   workingWords,
 } from '../lib/plan-challenge.js';
 import {
@@ -41,6 +42,8 @@ export interface ChallengeActions {
   start(): Promise<void>;
   stop(run: string): Promise<void>;
   sort(finding: string, how: 'note' | 'dropped'): Promise<void>;
+  /** Take the owner to Your notes, where what they sent on waits. */
+  showNotes(): void;
 }
 
 export interface ChallengeView {
@@ -190,7 +193,7 @@ export class ChallengePanel {
     }
     const next = view.plan.status === 'planning' ? findingsToSort(view.helpers)[0] : undefined;
     if (next !== undefined) nodes.push(this.drawCard(view, next));
-    else if (this.ended !== null) nodes.push(this.drawEnd(this.ended));
+    else if (this.ended !== null) nodes.push(this.drawEnd(view, this.ended));
     if (this.status !== '' && next === undefined) nodes.push(this.statusLine());
     this.stage.replaceChildren(...nodes);
     this.stage.hidden = nodes.length === 0;
@@ -347,16 +350,20 @@ export class ChallengePanel {
     return stage;
   }
 
-  private drawEnd(runId: string): HTMLElement {
+  private drawEnd(view: ChallengeView, runId: string): HTMLElement {
     const counts = this.tally.get(runId) ?? { kept: 0, dropped: 0 };
     const box = el('div', 'plan-challenge__end');
     box.setAttribute('role', 'status');
     box.append(el('b', '', 'Challenge: all sorted'), el('span', '', sortedWords(counts.kept, counts.dropped)));
-    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
+    // What went to Margo waits in Your notes until the owner sends them:
+    // the end leads there, so nobody puts it away thinking it is done.
+    const toNotes = counts.kept > 0;
+    const away = button(toNotes ? 'pp-btn plan-challenge__away plan-challenge__to-notes' : 'pp-btn pp-btn--secondary plan-challenge__away', toNotes ? 'Go to your notes' : 'Put away', 'away');
     away.addEventListener('click', () => {
       this.ended = null;
       this.draw();
-      this.focusAfterAway();
+      if (toNotes) view.actions.showNotes();
+      else this.focusAfterAway();
     });
     box.append(away);
     return box;
@@ -427,7 +434,12 @@ export class ChallengePanel {
       done();
       return;
     }
-    const stamp = el('div', `plan-deck__stamp plan-challenge__stamp plan-challenge__stamp--${how}`, how === 'note' ? `To ${PLANNER_NAME}` : 'Not a problem');
+    const stamp = el('div', `plan-deck__stamp plan-challenge__stamp plan-challenge__stamp--${how}`);
+    if (how === 'note') {
+      // Not sent: it waits in Your notes until the owner sends them.
+      const [first, rest] = WITH_YOUR_NOTES.split(', ') as [string, string];
+      stamp.append(el('span', 'plan-challenge__stamp-line', `${first},`), el('span', 'plan-challenge__stamp-line plan-challenge__stamp-sub', ` ${rest}`));
+    } else stamp.textContent = 'Not a problem';
     stamp.setAttribute('aria-hidden', 'true');
     card.setAttribute('inert', '');
     card.append(stamp);

@@ -1209,6 +1209,7 @@ export class PlanRoomView {
       start: () => this.cardWrite(planId, () => this.client.challenge(planId)),
       stop: (run) => this.cardWrite(planId, () => this.client.stopChallenge(planId, run)),
       sort: (finding, how) => this.cardWrite(planId, () => this.client.sortFinding(planId, finding, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
     };
   }
 

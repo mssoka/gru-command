@@ -180,7 +180,15 @@ export function toSortWords(count: number): string {
   return `Challenge · ${count} to sort`;
 }
 
-/** The end of a run's findings: how they were sorted. */
+/** Where Send to Margo puts a finding: in Your notes, which go to Margo
+ * only when the owner sends them. */
+export const WITH_YOUR_NOTES = 'With your notes, not sent yet';
+
+/** The end of a run's findings: how they were sorted ("1 with your notes,
+ * not sent yet · 2 not a problem"), leaving out a side with none. */
 export function sortedWords(kept: number, dropped: number): string {
-  return `${kept} ${kept === 1 ? 'goes' : 'go'} to ${PLANNER_NAME} with your notes · ${dropped} not a problem`;
+  return [
+    ...(kept > 0 ? [`${kept} ${WITH_YOUR_NOTES.toLowerCase()}`] : []),
+    ...(dropped > 0 ? [`${dropped} not a problem`] : []),
+  ].join(' · ');
 }

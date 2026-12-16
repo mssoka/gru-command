@@ -52,6 +52,7 @@ function actions(): ChallengeActions & { readonly calls: string[]; finish: () =>
     start: () => pending('start'),
     stop: (id: string) => pending(`stop ${id}`),
     sort: (finding: string, how: 'note' | 'dropped') => pending(`sort ${finding} ${how}`),
+    showNotes: () => { calls.push('notes'); },
   };
   return out;
 }
@@ -214,10 +215,24 @@ describe('plan challenge: one finding at a time', () => {
     act.finish();
     await settle();
     expect([act.calls, text('.plan-challenge__end'), focus()]).toEqual([
-      ['sort F1 note', 'sort F2 dropped', 'sort F3 dropped'], 'Challenge: all sorted1 goes to Margo with your notes · 2 not a problemPut away', 'away',
+      ['sort F1 note', 'sort F2 dropped', 'sort F3 dropped'], 'Challenge: all sorted1 with your notes, not sent yet · 2 not a problemGo to your notes', 'away',
     ]);
+    // What went to Margo is not sent yet: the end leads to Your notes.
+    pressed('Go to your notes').click();
+    expect([document.querySelector('.plan-challenge__end'), act.calls.at(-1)]).toEqual([null, 'notes']);
+  });
+
+  it('ends with Put away when none went to the notes, and says only what was sorted', async () => {
+    const act = actions();
+    const one = [found('F1')];
+    const panel = mount(viewOf(act, [run([reader('done')], one)]));
+    pressed('Not a problem').click();
+    panel.update(viewOf(act, [run([reader('done')], one.map((finding) => ({ ...finding, sorted: { how: 'dropped', note: null, at: 't' } })))]));
+    act.finish();
+    await settle();
+    expect([text('.plan-challenge__end'), document.querySelector('.plan-challenge__to-notes')]).toEqual(['Challenge: all sorted1 not a problemPut away', null]);
     pressed('Put away').click();
-    expect([document.querySelector('.plan-challenge__end'), focus()]).toEqual([null, 'go']);
+    expect([act.calls, focus()]).toEqual([['sort F1 dropped'], 'go']);
   });
 
   it('says a refused sort in the page\'s words on the card, and keeps the focus on it', async () => {
@@ -241,7 +256,7 @@ describe('plan challenge: one finding at a time', () => {
     act.finish();
     await settle();
     const card = document.querySelector<HTMLElement>('.plan-challenge__card')!;
-    expect([text('.plan-challenge__stamp'), card.dataset['finding'], card.hasAttribute('inert')]).toEqual(['To Margo', 'F1', true]);
+    expect([text('.plan-challenge__stamp'), card.dataset['finding'], card.hasAttribute('inert')]).toEqual(['With your notes, not sent yet', 'F1', true]);
     await vi.advanceTimersByTimeAsync(CHALLENGE_STAMP_MS);
     expect(card.classList.contains('plan-deck__card--fly-right')).toBe(true);
     await vi.advanceTimersByTimeAsync(CHALLENGE_FLY_MS);

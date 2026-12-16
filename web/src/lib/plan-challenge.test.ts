@@ -101,7 +101,7 @@ describe('plan challenge: a run', () => {
 
   it('counts what waits, how it was sorted, and runs this version cannot read', () => {
     expect([toSortWords(3), sortedWords(1, 2), sortedWords(2, 0)]).toEqual([
-      'Challenge · 3 to sort', '1 goes to Margo with your notes · 2 not a problem', '2 go to Margo with your notes · 0 not a problem',
+      'Challenge · 3 to sort', '1 with your notes, not sent yet · 2 not a problem', '2 with your notes, not sent yet',
     ]);
     expect([unreadableRunWords(0), unreadableRunWords(1), unreadableRunWords(2)]).toEqual([
       null, 'One Challenge can\'t be read by this version of Gru Command.', '2 Challenges can\'t be read by this version of Gru Command.',

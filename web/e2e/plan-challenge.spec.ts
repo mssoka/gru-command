@@ -95,7 +95,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await shot(page, testInfo, '1440-light-3-card');
   // Key 1 sends it on: stamped, then the next card has the focus.
   await page.keyboard.press('1');
-  await expect(page.locator('.plan-challenge__stamp')).toHaveText('To Margo');
+  await expect(page.locator('.plan-challenge__stamp')).toHaveText('With your notes, not sent yet');
   await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 2 of 3');
   await expect.poll(() => focusName(page)).toBe('F2');
   await expect(page.locator('#plan-challenge-waiting')).toContainText('Challenge · 2 to sort');
@@ -103,7 +103,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 3 of 3');
   await expect.poll(() => focusName(page)).toBe('F3');
   await page.keyboard.press('2');
-  await expect(page.locator('.plan-challenge__end')).toContainText('1 goes to Margo with your notes · 2 not a problem');
+  await expect(page.locator('.plan-challenge__end')).toContainText('1 with your notes, not sent yet · 2 not a problem');
   await expect.poll(() => focusName(page)).toBe('away');
   await expect(page.locator('#plan-challenge-waiting')).toBeHidden();
   // The tray: the reader's words, led by who found them, with Take back and no Change.
