@@ -1026,8 +1026,11 @@ their work leaves (`src/plans/build-status.ts`, pure; read by
 `src/plans/build-status-types.ts`. A heist's status has its `state`, its
 `words` (the owner's words, which the page shows on its card), the
 `requirements` and How it works `steps` it builds, what it waits on, who
-holds it and why, its job, its pull request and the version it was
-approved on. Each state and the records that prove it:
+holds it (`heldBy`: the owner, Gru, Silas or GC) and why, its job, its pull
+request, the version it was approved on, and `changed` when the plan has
+moved on since. The status tells what is happening to the work, and says
+beside it when the plan has moved on. Each state and the records that
+prove it:
 
 | State | Words | Proven by |
 | --- | --- | --- |
@@ -1040,61 +1043,91 @@ approved on. Each state and the records that prove it:
 | merging | `Passed: GC is merging it` | that gate passes and GC merges it by itself |
 | merged | `Merged` | its job is `merged` |
 | failed | `Failed: GC could not start a minion on it` (the entry failed), `… it was cancelled before a minion started it`, `… its work was stopped and set aside` (binned), `… its pull request was closed without being merged` or `… it ended without a pull request to merge` (done) | the entry or the job |
-| held | `Held: <the owner's reason>`, `Held: its minion is stuck and needs help`, `Held: GC paused it`, or GC cannot read it (an approval cut short, a lost job, a repository GC no longer manages) | the entry's hold, the job's `blocked` or `parked`, or a record missing |
+| held | `Held: <the reason>` (by whoever the newest `pipeline.held` names: Gru, Silas or GC by name, anyone else the owner); `Held: its work is blocked: ask Gru what it needs` (GC and its minion both block jobs, and neither is named); `Held: Gru parked it: ask Gru why, or to start it again` (only Gru parks a job); `Held: its pull request was closed without merging. Open it again on GitHub and the work goes on, or ask Gru to bin the job; then you can approve this heist again`; or GC cannot read it (an approval cut short, a lost job) | the entry's hold, the job's `blocked` or `parked`, the newest observation of its pull request (closed, not merged), or a record missing |
 
-A heist the owner changed after approving it shows as planned again, its
-words saying which version it is built as ("Being built as version 1 read
-it; version 2 changes it"); the next approval hands it over again. A heist
-the newest version dropped is still told, after the plan's heists, while
-its work goes on; once its entry is cancelled before a minion started it,
-it is gone with the change.
+**When the plan moves on.** A heist handed over keeps its state, words,
+job and pull request whatever a newer version says: its work goes on as
+approved. When the newest version reads it differently (its identity,
+`planEntryIdentity` of the entry's briefing, differs from
+`planVersionIdentities` of the version: the hand-off's own rule),
+`changed` says so beside it: "Being built as version 1 read it; version 2
+changes it", "Merged as …" or "Approved as …"; the next approval that
+ticks it hands it over again. A heist the newest version dropped stays,
+after the plan's heists and out of the counts, while its work goes on,
+told in a line of its own ("Offline ticks is no longer in the plan: your
+next approval cancels it, and it waits on Live updates."); once it is
+merged or stopped it leaves the status. The counts and the requirements'
+and steps' states are the newest version's heists only.
+
+**A repository GC no longer manages.** Its records stay where intake put
+them (`recordsPath`: the repository's place in the workspace), so what is
+finished stays finished and what is ready stays ready, as FOR YOU offers
+it; what would still need GC (waiting, queued, working, with Perkins) is
+held: "GC no longer manages pantry: add it to managed_repos again so GC can
+go on with it". Where GC can't find the records either, each heist says
+GC can't tell how it stands.
 
 **Automatic merging.** A heist GC merges by itself (#702) never claims to
-wait for the owner. The reader asks `autoMergeHasHead` (`mergesItself` in
-`src/main.ts`), the answer that keeps the head off FOR YOU: once GC has
-merged the head, or asked GitHub to less than 5 minutes ago without an
-answer, the heist is `merging` ("Passed: GC is merging it") and is not
-counted among the owner's. While GC only waits (its first day after the
-board showed the owner its question) or is stopped (off, a hold, or any
-reason it leaves the head to the owner), the heist says "Ready for you to
-merge", as FOR YOU offers it ([CONFIG.md](./CONFIG.md), "Automatic
-merging").
+wait for the owner. The reader asks `autoMergeHeadUntil` (`mergesItself`
+in `src/main.ts`), the answer FOR YOU's `autoMergeHasHead` gives with the
+moment it ends: once GC has merged the head, or asked GitHub to less than 5
+minutes ago without an answer, the heist is `merging` ("Passed: GC is
+merging it") and is not counted among the owner's. While GC only waits (its
+first day after the board showed the owner its question) or is stopped
+(off, a hold, or any reason it leaves the head to the owner), the heist
+says "Ready for you to merge", as FOR YOU offers it
+([CONFIG.md](./CONFIG.md), "Automatic merging").
 
 **One status for several heists.** A requirement, a step of How it works
 or the plan shows one state for all the heists that build it, in this
 order: failed, held, ready for you to merge, then planned, waiting, queued,
 working, with Perkins, merging, merged (`HEIST_ATTENTION_ORDER`). Ready for
 you to merge ranks above working: one step from done, it waits on nobody
-but the owner.
+but the owner. A dropped requirement is not shown.
 
 **GC's lines.** The status ends with `lines` Gru can quote as they are:
 "3 of 8 heists merged; 1 ready for you to merge.", then one sentence for
-each heist not merged, what needs the owner first ("Saved lists is ready
-for you to merge: <link>.", "Sharing waits for you to merge Saved lists."),
-then "Not approved yet: …". The plan list carries the build in numbers
-(`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`; null for
-a plan whose newest Blueprint has no build plan and nothing handed over).
+each heist not merged, what needs the owner first (failed, held, ready for
+you, merging, with Perkins, building, queued, waiting: "Saved lists is
+ready for you to merge: <link>.", "Sharing waits for you to merge Saved
+lists."), then what a newer version changes, the dropped heists whose work
+goes on, then "Not approved yet: …". The plan list carries the build in
+numbers (`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`,
+`unreadable`; null for a plan whose newest Blueprint has no build plan and
+nothing handed over).
+
+**A plan GC can't read.** One plan whose records GC can't read shows
+"GC can't tell how this build stands" (`unreadable`, no heists, that one
+line; the band's Build plan step says "GC can't tell how it stands" and
+FOR YOU offers nothing for it), and GC's log names the plan and the error,
+once until it changes. The other plans are read as ever.
 
 **What a read costs.** A read of every plan is one query per kind of
 record, whatever the number of plans or heists: the approvals, the
-pipeline entries, the jobs, and for jobs in review their newest event. The
-approved heists of a plan are read from intake once per approval, its
-version's heists once per version, and the owner-ready gate once per job
-event (a GitLab read also when it grows old). Twenty plans, one of 30
-heists, read in about a millisecond once these are known.
+pipeline entries, the jobs, and for jobs in review their newest event. Each
+approval is read from intake once and kept (an approval never changes), so
+a new approval reads only itself; a version's heists are read once per
+version, and the owner-ready gate once per job event (a GitLab read also
+when it grows old). Twenty plans, one of 30 heists, read in about a
+millisecond once these are known.
 
 **Live.** A page that has the plan open hears a `plan` event on its
-stream when a heist of the plan changes state, and re-reads the build.
-Nothing polls: the reader listens to GC's events for the plan's entries
-and jobs.
+stream when a heist of the plan changes state or words, or the plan gets a
+new version or approval, and re-reads the build. What only time changes
+(GC's merge request going unanswered for 5 minutes, a GitLab merge
+request's evidence growing old) is heard by one timer, set at the earliest
+moment any answer an open page shows can expire and set anew on each read;
+none when nothing can. Nothing polls.
 
 **Gru** reads plans and never writes to them (`roles/gru.md`, "Plans and
 their builds"): asked how far a plan is, he quotes its `lines`; a wish to
 plan or change a plan goes to the Plan room; a conflict a minion reports
 between its plan and the code goes to the owner. A wake about a job that
 builds a plan's heist names them: `plan="Pantry Pal" heist="Shared list"
-requirements="R1"`. The same on Claude Code and Pi: it is text in his
-turn's message and plain HTTP reads.
+requirements="R1"`, before the row's detail and whole: on a long row the
+detail, then the title, gives way, and the routing is never cut. The same
+on Claude Code and Pi: it is text in his turn's message and plain HTTP
+reads.
 
 ## Routes
 
