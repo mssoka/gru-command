@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import type { PlanFinding, PlanHelperReader, PlanHelperRun } from '../../../src/plans/challenge.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
-import { CHALLENGE_FLY_MS, CHALLENGE_STAMP_MS, ChallengePanel, type ChallengeActions, type ChallengeView } from './plan-challenge.js';
+import {
+  CHALLENGE_ELSEWHERE_MS,
+  CHALLENGE_FLY_MS,
+  CHALLENGE_SEEN_MS,
+  CHALLENGE_STAMP_MS,
+  ChallengePanel,
+  type ChallengeActions,
+  type ChallengeView,
+} from './plan-challenge.js';
 
 /**
  * Challenge on the page (#693 phase 4, look B): Challenge it says who
@@ -36,6 +44,7 @@ const found = (id: string, more: Partial<PlanFinding> = {}): PlanFinding => ({
 const run = (readers: readonly PlanHelperReader[], findings: readonly PlanFinding[] = []): PlanHelperRun => ({
   id: 'H1', kind: 'challenge', revision: 2, startedAt: 't', readers, findings, running: readers.some((one) => one.endedAt === null),
 });
+const sortedAs = (finding: PlanFinding, how: 'note' | 'dropped'): PlanFinding => ({ ...finding, sorted: { how, note: how === 'note' ? 'N1' : null, at: 't' } });
 
 /** Every write waits until the test says how it went. */
 function actions(): ChallengeActions & { readonly calls: string[]; finish: () => void; refuse: (error: unknown) => void } {
@@ -58,7 +67,7 @@ function actions(): ChallengeActions & { readonly calls: string[]; finish: () =>
 }
 
 function viewOf(act: ChallengeActions, helpers: readonly PlanHelperRun[] = [], more: Partial<ChallengeView> = {}): ChallengeView {
-  return { plan: record(), blueprint, questions: [] as readonly PlanViewQuestionJson[], helpers, unreadableHelpers: 0, actions: act, ...more };
+  return { plan: record(), blueprint, questions: [] as readonly PlanViewQuestionJson[], helpers, unreadableHelpers: 0, notes: [], actions: act, ...more };
 }
 
 function mount(view: ChallengeView): ChallengePanel {
@@ -79,6 +88,8 @@ const pressed = (label: string): HTMLButtonElement => {
   return found;
 };
 const text = (selector: string): string => document.querySelector(selector)?.textContent ?? '';
+const voice = (): string => text('#plan-challenge-voice');
+const onLine = (selector: string): boolean => document.activeElement?.matches(selector) === true;
 
 function reduceMotion(reduce: boolean): void {
   Object.defineProperty(window, 'matchMedia', {
@@ -101,11 +112,11 @@ describe('plan challenge: Challenge it', () => {
   it('shows only on the latest Blueprint document of a plan being planned, says who reads, what they never see and what it costs before Start, and Not now puts the focus back', () => {
     const act = actions();
     const panel = mount(viewOf(act, [], { plan: record('archived') }));
-    expect(panel.head.children).toHaveLength(0);
+    expect(panel.head.querySelectorAll('button')).toHaveLength(0);
     panel.update(viewOf(act, [], { blueprint: null }));
-    expect(panel.head.children).toHaveLength(0);
+    expect(panel.head.querySelectorAll('button')).toHaveLength(0);
     panel.update(viewOf(act, [], { blueprint: { planId: 'plan-0123456789ab', revision: 1, createdAt: 't', format: 1, body: '# Old' } }));
-    expect(panel.head.children).toHaveLength(0);
+    expect(panel.head.querySelectorAll('button')).toHaveLength(0);
     panel.update(viewOf(act));
     pressed('Challenge it').click();
     expect([text('.plan-challenge__what'), text('.plan-challenge__fine'), pressed('Challenge it').getAttribute('aria-expanded'), focus()]).toEqual([
@@ -134,7 +145,16 @@ describe('plan challenge: Challenge it', () => {
     panel.update(viewOf(act, [run([reader('waiting')])]));
     act.finish();
     await settle();
-    expect([text('#plan-challenge-working'), focus(), document.querySelector('.plan-challenge__ask')]).toEqual(['The skeptic waits for a turn', 'stop', null]);
+    expect([text('#plan-challenge-working'), focus(), document.querySelector('.plan-challenge__ask'), voice()]).toEqual([
+      'The skeptic waits for its turn behind Perkins\'s reviews', 'stop', null, 'Challenge started. The skeptic waits for its turn behind Perkins\'s reviews.',
+    ]);
+  });
+
+  it('closes the ask with Escape, as Not now does', () => {
+    mount(viewOf(actions()));
+    pressed('Challenge it').click();
+    document.querySelector<HTMLElement>('.plan-challenge__start')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect([document.querySelector('.plan-challenge__ask'), focus()]).toEqual([null, 'go']);
   });
 
   it('says a refused Start in the page\'s words, and the focus stays on Start', async () => {
@@ -146,25 +166,55 @@ describe('plan challenge: Challenge it', () => {
     await settle();
     expect([text('.plan-challenge__status'), focus()]).toEqual(['GC did not answer. Check the connection and try again.', 'start']);
     pressed('Start').click();
-    act.refuse(new PlanClientError('helper_busy', 'plan "plan-0123456789ab" has a Challenge still reading'));
+    act.refuse(new PlanClientError('helper_busy', 'Challenge H1 is still reading version 2: stop it, or wait for its findings'));
     await settle();
-    expect(text('.plan-challenge__status')).toBe('This plan has a Challenge still reading');
+    expect(text('.plan-challenge__status')).toBe('A Challenge is still reading: wait for what it finds, or stop it.');
   });
 });
 
 describe('plan challenge: readers at work', () => {
-  it('says how many read, and Stop holds while it runs, then puts the focus on Challenge it', async () => {
+  it('says how many read; Stop holds while it runs and, as GC ends the readers after it answers, until they have ended; then the focus goes to the line that says how it ended, and the voice says it once', async () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('reading'), reader('waiting', 'newcomer')])]));
-    expect(text('#plan-challenge-working')).toBe('The skeptic is reading');
+    expect([text('#plan-challenge-working'), voice()]).toEqual(['The skeptic is reading', '']);
     pressed('Stop').focus();
     pressed('Stop').click();
     pressed('Stop').click();
     expect([act.calls, focus(), pressed('Stop').getAttribute('aria-disabled')]).toEqual([['stop H1'], 'stop', 'true']);
-    panel.update(viewOf(act, [run([reader('stopped'), reader('stopped', 'newcomer')])]));
+    // GC answers with its readers still running.
     act.finish();
     await settle();
-    expect([document.querySelector('#plan-challenge-working'), focus()]).toEqual([null, 'go']);
+    expect([text('.plan-challenge__stop'), pressed('Stopping…').getAttribute('aria-disabled'), focus(), voice()]).toEqual(['Stopping…', 'true', 'stop', 'Stopping the Challenge.']);
+    pressed('Stopping…').click();
+    expect(act.calls).toEqual(['stop H1']);
+    panel.update(viewOf(act, [run([reader('stopped'), reader('stopped', 'newcomer')])]));
+    expect([document.querySelector('#plan-challenge-working'), onLine('.plan-challenge__said'), text('.plan-challenge__said p'), voice()]).toEqual([
+      null, true, 'The skeptic and someone new stopped when you pressed Stop.', 'The skeptic stopped when you pressed Stop. Someone new stopped when you pressed Stop.',
+    ]);
+    // A read of the plan says nothing again.
+    panel.update(viewOf(act, [run([reader('stopped'), reader('stopped', 'newcomer')])]));
+    expect([onLine('.plan-challenge__said'), voice()]).toEqual([true, 'The skeptic stopped when you pressed Stop. Someone new stopped when you pressed Stop.']);
+  });
+
+  it('puts the focus on the first card when Stop goes because the readers ended, and the voice says what each brought, once; nothing for readers that ended before the plan was shown', () => {
+    const act = actions();
+    // A run that ended before the plan was shown is history: nothing is said of it.
+    const earlier = run([reader('done')], [sortedAs(found('F1'), 'dropped')]);
+    const panel = mount(viewOf(act, [earlier, { ...run([reader('reading'), reader('reading', 'newcomer')]), id: 'H2' }]));
+    expect(voice()).toBe('');
+    pressed('Stop').focus();
+    const ended = { ...run([reader('done'), reader('done', 'newcomer')], [found('F2'), found('F3'), found('F4')]), id: 'H2' };
+    panel.update(viewOf(act, [earlier, ended]));
+    expect([focus(), voice()]).toEqual(['F2', 'The skeptic found 3 things to sort. Someone new found nothing that could sink it.']);
+  });
+
+  it('says a restart of GC ended the readers, with Challenge it again, and the focus goes to that line', () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('reading')])]));
+    pressed('Stop').focus();
+    panel.update(viewOf(act, [run([reader('stopped', 'skeptic', 'GC restarted while it was reading')])]));
+    const said = 'The skeptic stopped: GC restarted while it was reading. Challenge it again when you are ready.';
+    expect([text('.plan-challenge__said p'), onLine('.plan-challenge__said'), voice(), document.querySelector('#plan-challenge-go') !== null]).toEqual([said, true, said, true]);
   });
 });
 
@@ -177,19 +227,135 @@ describe('plan challenge: one finding at a time', () => {
   const sorted = (ids: readonly string[], how: 'note' | 'dropped' = 'note'): readonly PlanFinding[] =>
     three.map((one) => (ids.includes(one.id) ? { ...one, sorted: { how, note: how === 'note' ? 'N1' : null, at: 't' } } : one));
 
-  it('shows who found it, how much it weighs, what they found and its words on their line, with Send to Margo and Not a problem', () => {
+  it('shows how many are left, who found it, how much it weighs, what they found, its part and its words on their line, with Send to Margo and Not a problem; its name holds them all', () => {
     mount(viewOf(actions(), [run([reader('done'), reader('done', 'newcomer')], three)]));
     const card = document.querySelector<HTMLElement>('.plan-challenge__card')!;
     expect([
       text('.plan-challenge__card .lbl'),
       [...card.querySelectorAll('.plan-challenge__chips .pp-chip')].map((chip) => [chip.textContent, chip.classList.contains('pp-chip--alert')]),
-      text('.plan-challenge__says'), text('.plan-challenge__line'), text('.plan-challenge__mark'),
+      text('.plan-challenge__says'), text('.plan-challenge__part'), text('.plan-challenge__line'), text('.plan-challenge__mark'),
       [...card.querySelectorAll('button')].map((one) => one.textContent),
+      card.getAttribute('aria-label'),
     ]).toEqual([
-      'Challenge · 1 of 3', [['The skeptic', false], ['could sink it', true]],
-      'Newest wins, but newest by when a tick was made or when it arrives?', 'Ticking off works with no signal and catches up later.', 'catches up later',
+      'Challenge · 3 to sort', [['The skeptic', false], ['could sink it', true]],
+      'Newest wins, but newest by when a tick was made or when it arrives?', 'Requirement R4', 'Ticking off works with no signal and catches up later.', 'catches up later',
       ['Send to Margo', 'Not a problem'],
+      '3 to sort. The skeptic, could sink it: Newest wins, but newest by when a tick was made or when it arrives?',
     ]);
+  });
+
+  it('sets a long finding smaller, so 600 characters are no wall of bold', () => {
+    mount(viewOf(actions(), [run([reader('done')], [found('F1', { says: `${'A long finding. '.repeat(15)}End.` })])]));
+    expect(document.querySelector('.plan-challenge__says')?.classList.contains('plan-challenge__says--long')).toBe(true);
+  });
+
+  it('offers no Send for a part the latest version no longer has, and leads to the tray when it or the plan is full', () => {
+    const act = actions();
+    const gone = found('F1', { on: { part: 'requirement', key: 'R9', quote: null, occurrence: null } });
+    const panel = mount(viewOf(act, [run([reader('done')], [gone])]));
+    const card = document.querySelector<HTMLElement>('.plan-challenge__card')!;
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    expect([[...card.querySelectorAll('button')].map((one) => one.textContent), text('.plan-challenge__keys'), act.calls]).toEqual([['Not a problem'], 'Key: 2 drops', []]);
+    const tray = Array.from({ length: 20 }, () => ({ status: 'draft' }));
+    panel.update(viewOf(act, [run([reader('done')], three)], { notes: tray }));
+    expect([[...document.querySelectorAll('.plan-challenge__card button')].map((one) => one.textContent), text('.plan-challenge__room')]).toEqual([
+      ['Go to your notes', 'Not a problem'], 'Your notes hold 20, as many as they can: send them to Margo first.',
+    ]);
+    pressed('Go to your notes').click();
+    expect(act.calls).toEqual(['notes']);
+  });
+
+  it('keeps the focus where it was when the plan is read again', () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('done')], three)]));
+    pressed('Not a problem').focus();
+    panel.update(viewOf(act, [run([reader('done')], three)], { blueprint: { ...blueprint, revision: 3 } }));
+    expect(focus()).toBe('drop');
+  });
+
+  it('keeps one pile as readers end one after the other: a reader\'s findings join its end, "Sorted so far" while one still reads, its trouble under the card, "all sorted" only after the last, counted from GC\'s record', async () => {
+    const act = actions();
+    const at = (newcomer: PlanHelperReader['state'], audience: PlanHelperReader['state'], findings: readonly PlanFinding[]): PlanHelperRun =>
+      run([reader('done'), reader(newcomer, 'newcomer'), reader(audience, 'audience', audience === 'failed' ? 'Error: socket hang up' : null)], findings);
+    const skeptics = [found('F1'), found('F2', { weight: 'sink' })];
+    const panel = mount(viewOf(act, [at('reading', 'reading', skeptics)]));
+    const shown = (): string | undefined => document.querySelector<HTMLElement>('.plan-challenge__card')?.dataset['finding'];
+    expect([text('.plan-challenge__card .lbl'), shown()]).toEqual(['Challenge · 2 to sort', 'F1']);
+    // The person it is for fails while F1 is open: said under the card, with what to do.
+    panel.update(viewOf(act, [at('reading', 'failed', skeptics)]));
+    const trouble = document.querySelector('.plan-challenge__said--trouble')!;
+    expect([document.querySelector('.plan-challenge__card')!.compareDocumentPosition(trouble) & Node.DOCUMENT_POSITION_FOLLOWING, text('.plan-challenge__said--trouble p'), shown()]).toEqual([
+      Node.DOCUMENT_POSITION_FOLLOWING, 'The person it is for could not finish. Challenge it again; if it fails again, GC\'s log says why.', 'F1',
+    ]);
+    // The owner sorts both: Someone new is still reading, so nothing says all sorted and nothing is put away.
+    pressed('Send to Margo').click();
+    const one = [sortedAs(skeptics[0]!, 'note'), skeptics[1]!];
+    panel.update(viewOf(act, [at('reading', 'failed', one)]));
+    act.finish();
+    await settle();
+    pressed('Not a problem').click();
+    const both = [one[0]!, sortedAs(skeptics[1]!, 'dropped')];
+    panel.update(viewOf(act, [at('reading', 'failed', both)]));
+    act.finish();
+    await settle();
+    expect([text('.plan-challenge__sofar'), document.querySelector('.plan-challenge__end'), [...document.querySelectorAll('#plan-challenge button')].length]).toEqual([
+      'Sorted so far. Someone new is still reading.', null, 0,
+    ]);
+    // Someone new ends with a finding: it joins the end of the pile, its card comes by itself and holds its buttons a moment.
+    const all = [...both, found('F3', { reader: 'newcomer' })];
+    panel.update(viewOf(act, [at('done', 'failed', all)]));
+    pressed('Not a problem').click();
+    expect([text('.plan-challenge__card .lbl'), shown(), pressed('Not a problem').getAttribute('aria-disabled'), act.calls.length, voice()]).toEqual([
+      'Challenge · 1 to sort', 'F3', 'true', 2, 'Someone new found 1 thing to sort.',
+    ]);
+    await vi.advanceTimersByTimeAsync(CHALLENGE_SEEN_MS);
+    pressed('Not a problem').click();
+    panel.update(viewOf(act, [at('done', 'failed', all.map((finding) => (finding.id === 'F3' ? sortedAs(finding, 'dropped') : finding)))]));
+    act.finish();
+    await settle();
+    // All sorted, once the last reader has ended: counted from GC's record.
+    expect([act.calls, text('.plan-challenge__end b'), text('.plan-challenge__end span')]).toEqual([
+      ['sort F1 note', 'sort F2 dropped', 'sort F3 dropped'], 'Challenge: all sorted', '1 with your notes, not sent yet · 2 not a problem',
+    ]);
+  });
+
+  it('counts the end from GC\'s record, with what was sorted before the page was opened', async () => {
+    const act = actions();
+    const earlier = [sortedAs(found('F1'), 'note'), sortedAs(found('F2'), 'note'), found('F3')];
+    const panel = mount(viewOf(act, [run([reader('done')], earlier)]));
+    pressed('Not a problem').click();
+    panel.update(viewOf(act, [run([reader('done')], earlier.map((finding) => (finding.id === 'F3' ? sortedAs(finding, 'dropped') : finding)))]));
+    act.finish();
+    await settle();
+    expect(text('.plan-challenge__end span')).toBe('2 with your notes, not sent yet · 1 not a problem');
+  });
+
+  it('says a card sorted in another window for a moment, then the next one comes, and a press meant for the first never counts for it', async () => {
+    const act = actions();
+    const readers = [reader('done'), reader('done', 'newcomer')];
+    const panel = mount(viewOf(act, [run(readers, three)]));
+    document.querySelector<HTMLElement>('.plan-challenge__card')!.focus();
+    panel.update(viewOf(act, [run(readers, three.map((finding) => (finding.id === 'F1' ? sortedAs(finding, 'dropped') : finding)))]));
+    pressed('Not a problem').click();
+    expect([document.querySelector<HTMLElement>('.plan-challenge__card')?.dataset['finding'], text('.plan-challenge__stamp'), act.calls, voice()]).toEqual([
+      'F1', 'Not a problemsorted in another window', [], 'This one was sorted in another window. The next one comes in a moment.',
+    ]);
+    await vi.advanceTimersByTimeAsync(CHALLENGE_ELSEWHERE_MS);
+    pressed('Not a problem').click();
+    expect([document.querySelector<HTMLElement>('.plan-challenge__card')?.dataset['finding'], focus(), act.calls]).toEqual(['F2', 'F2', []]);
+    await vi.advanceTimersByTimeAsync(CHALLENGE_SEEN_MS);
+    pressed('Not a problem').click();
+    expect(act.calls).toEqual(['sort F2 dropped']);
+  });
+
+  it('leaves another plan alone when a sort on this one comes back after it was opened', async () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('done')], [found('F1')])]));
+    pressed('Send to Margo').click();
+    panel.update(viewOf(act, [], { plan: { ...record(), id: 'plan-ba0e00000000', name: 'Bakery' }, blueprint: null }));
+    act.finish();
+    await settle();
+    expect([document.querySelector('.plan-challenge__end'), document.querySelector('#plan-challenge')?.hasAttribute('hidden')]).toEqual([null, true]);
   });
 
   it('sorts each once however often it is pressed, by key too, holds its buttons meanwhile, puts the focus on the next card, and ends with how they were sorted', async () => {
@@ -205,7 +371,7 @@ describe('plan challenge: one finding at a time', () => {
     panel.update(viewOf(act, [run(readers, sorted(['F1']))]));
     act.finish();
     await settle();
-    expect([text('.plan-challenge__card .lbl'), focus()]).toEqual(['Challenge · 2 of 3', 'F2']);
+    expect([text('.plan-challenge__card .lbl'), focus()]).toEqual(['Challenge · 2 to sort', 'F2']);
     pressed('Not a problem').click();
     panel.update(viewOf(act, [run(readers, sorted(['F1', 'F2']).map((one) => (one.id === 'F2' ? { ...one, sorted: { how: 'dropped', note: null, at: 't' } } : one)))]));
     act.finish();
@@ -242,7 +408,7 @@ describe('plan challenge: one finding at a time', () => {
     act.refuse(new PlanClientError('finding_part_gone', 'version 3 of the Blueprint no longer has requirement R4: say it in the conversation, or call it not a problem'));
     await settle();
     expect([text('.plan-challenge__card .plan-challenge__status'), focus(), pressed('Send to Margo').getAttribute('aria-disabled')]).toEqual([
-      'Version 3 of the Blueprint no longer has requirement R4: say it in the conversation, or call it not a problem', 'F1', null,
+      'The latest version no longer has that part: say it in the conversation, or call it not a problem.', 'F1', null,
     ]);
   });
 

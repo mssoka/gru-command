@@ -18,10 +18,10 @@ import {
   type PlanFinding,
   type PlanHelperRun,
 } from '../../../src/plans/challenge.js';
-import { notePartText, quoteStarts } from '../../../src/plans/notes.js';
-import type { PlanViewQuestionJson } from './plan-client.js';
+import { notePartText, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, quoteStarts } from '../../../src/plans/notes.js';
+import { PlanClientError, type PlanViewQuestionJson } from './plan-client.js';
 import { PLANNER_NAME } from './plan-deck.js';
-import { formPlace, notePlace } from './plan-notes.js';
+import { formPlace, noteRefusal, notePlace } from './plan-notes.js';
 
 export { CHALLENGE_READER_NAMES, FINDING_WEIGHT_WORDS, findingsToSort };
 export type { ChallengeReader };
@@ -70,16 +70,45 @@ export function challengeAsk(readers: readonly ChallengeReader[], revision: numb
   };
 }
 
+/** What readers wait behind: the pacing gate's review turns, which
+ * Perkins's reviews take too. */
+const BEHIND = 'behind Perkins\'s reviews';
+
+function named(run: PlanHelperRun, state: 'reading' | 'waiting'): readonly ChallengeReader[] {
+  return run.readers.filter((reader) => reader.state === state).map((reader) => reader.reader);
+}
+
 /** Who is reading ("The skeptic is reading", "The skeptic and someone
- * new are reading"), or, before any has started, who waits for a turn. */
+ * new are reading"), or, before any has started, who waits for a turn and
+ * behind what. */
 export function workingWords(run: PlanHelperRun): string {
-  const named = (state: 'reading' | 'waiting'): readonly ChallengeReader[] =>
-    run.readers.filter((reader) => reader.state === state).map((reader) => reader.reader);
-  const reading = named('reading');
+  const reading = named(run, 'reading');
   if (reading.length > 0) return `${readerList(reading)} ${reading.length === 1 ? 'is' : 'are'} reading`;
-  const waiting = named('waiting');
-  if (waiting.length === 0) return 'Waiting for a turn';
-  return `${readerList(waiting)} ${waiting.length === 1 ? 'waits' : 'wait'} for a turn`;
+  const waiting = named(run, 'waiting');
+  if (waiting.length === 0) return `Waiting for a turn ${BEHIND}`;
+  return `${readerList(waiting)} ${waiting.length === 1 ? 'waits for its turn' : 'wait for their turn'} ${BEHIND}`;
+}
+
+/** Every finding so far is sorted and a reader is still at work: "Sorted
+ * so far. Someone new is still reading." */
+export function sortedSoFarWords(run: PlanHelperRun): string {
+  const reading = named(run, 'reading');
+  if (reading.length > 0) return `Sorted so far. ${readerList(reading)} ${reading.length === 1 ? 'is' : 'are'} still reading.`;
+  const waiting = named(run, 'waiting');
+  return `Sorted so far. ${readerList(waiting)} still ${waiting.length === 1 ? 'waits for its turn' : 'wait for their turn'}.`;
+}
+
+/** What a reader brought, said once when it ends: "The skeptic found 3
+ * things to sort", or that it found nothing. */
+export function foundWords(reader: ChallengeReader, count: number): string {
+  const name = CHALLENGE_READER_NAMES[reader];
+  if (count === 0) return `${name} found nothing that could sink it.`;
+  return `${name} found ${count} ${count === 1 ? 'thing' : 'things'} to sort.`;
+}
+
+/** The card's head: how many are left, this one with them ("5 to sort"). */
+export function leftWords(count: number): string {
+  return `${count} to sort`;
 }
 
 /** The line a finding is about, from the latest version: the words before,
@@ -93,6 +122,8 @@ export interface FindingLine {
 }
 
 const AROUND = 60;
+/** A line this long or shorter is shown whole. */
+const LINE_WHOLE = 160;
 
 export function findingLine(doc: BlueprintDocument | null, finding: PlanFinding): FindingLine | null {
   const { part, key, quote } = finding.on;
@@ -108,6 +139,7 @@ export function findingLine(doc: BlueprintDocument | null, finding: PlanFinding)
   const from = at - lineStart;
   const before = line.slice(0, from);
   const after = line.slice(from + quote.length);
+  if (line.length <= LINE_WHOLE) return { before, words: quote, after };
   return { before: wordsBefore(before), words: quote, after: wordsAfter(after) };
 }
 
@@ -141,25 +173,66 @@ export function findingPlace(doc: BlueprintDocument | null, finding: PlanFinding
     }
   }
   const where = formPlace(doc, part, key);
-  if (quote === null) return `About ${where} as a whole.`;
+  if (quote === null) {
+    // A requirement is named by its id: its words say which it is.
+    const words = part === 'requirement' ? there : null;
+    return words === null || words.trim() === '' ? `About ${where} as a whole.` : `About ${where} as a whole: “${clip(words.trim())}”`;
+  }
   return `About “${quote}” in ${where}, words the latest version no longer has there.`;
 }
 
-/** What each reader that did not finish says, for the owner: nothing for
- * one that finished or that they stopped. */
-export function readerTrouble(run: PlanHelperRun): readonly string[] {
+/** Words cut at a word to a readable length. */
+function clip(text: string, max = 200): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${space <= 0 ? cut : cut.slice(0, space)}…`;
+}
+
+/** The latest version no longer has the finding's part, or has it empty:
+ * GC takes no note on it (`finding_part_gone`), so Send is not offered. */
+export function findingPartGone(doc: BlueprintDocument | null, finding: PlanFinding): boolean {
+  const text = doc === null ? undefined : notePartText(doc, finding.on.part, finding.on.key);
+  return text === undefined || text === null;
+}
+
+/** Which part a quoted finding is in, as the Blueprint titles it: "Ideas
+ * for later", "Requirement R2", the build plan with the heist's title. */
+export function findingPartName(doc: BlueprintDocument | null, finding: PlanFinding): string {
+  const { part, key } = finding.on;
+  const title = notePlace(part, key);
+  if (part !== 'heist' || doc === null) return title;
+  const heist = doc.build?.heists.find((candidate) => candidate.key === key);
+  return heist === undefined ? title : `${title} · ${heist.title}`;
+}
+
+/** What one reader that did not finish says, for the owner, in plain words
+ * with what to do; nothing for one that finished or that the owner stopped.
+ * `open`: the plan is still being planned, so it can be challenged again. */
+export function readerEndTrouble(reader: PlanHelperRun['readers'][number], open: boolean): string | null {
+  const name = CHALLENGE_READER_NAMES[reader.reader];
+  const again = open ? ' Challenge it again when you are ready.' : '';
+  switch (reader.state) {
+    case 'limit':
+      return `${name} stopped at a usage limit${reader.detail === null ? '' : ` (${reader.detail})`}.${open ? ' Challenge it again once the limit resets.' : ''}`;
+    case 'timeout':
+      return `${name} ran out of time: ${reader.detail ?? 'it did not send its findings in time'}.${again}`;
+    case 'failed':
+      // What failed is in GC's log, in its own words; the page says what to do.
+      return `${name} could not finish.${open ? ' Challenge it again; if it fails again, GC\'s log says why.' : ''}`;
+    case 'stopped':
+      // Stopped by the owner, nothing to say; by a restart or archiving, why.
+      return reader.detail === null ? null : `${name} stopped: ${reader.detail}.${again}`;
+    default:
+      return null;
+  }
+}
+
+/** What each reader of a run that did not finish says (`readerEndTrouble`). */
+export function readerTrouble(run: PlanHelperRun, open = true): readonly string[] {
   return run.readers.flatMap((reader) => {
-    const name = CHALLENGE_READER_NAMES[reader.reader];
-    switch (reader.state) {
-      case 'limit':
-        return [`${name} stopped at a usage limit${reader.detail === null ? '' : ` (${reader.detail})`}. Challenge it again once the limit resets.`];
-      case 'timeout':
-        return [`${name} ran out of time: ${reader.detail ?? 'it did not send its findings in time'}.`];
-      case 'failed':
-        return [`${name} could not finish: ${reader.detail ?? 'its session failed'}.`];
-      default:
-        return [];
-    }
+    const line = readerEndTrouble(reader, open);
+    return line === null ? [] : [line];
   });
 }
 
@@ -184,6 +257,37 @@ export function readerName(reader: string): string {
 export function unreadableRunWords(count: number): string | null {
   if (count === 0) return null;
   return count === 1 ? 'One Challenge can\'t be read by this version of Gru Command.' : `${count} Challenges can't be read by this version of Gru Command.`;
+}
+
+/** Why Send to Margo cannot put a finding in the tray now, and so the
+ * card leads to the tray instead; null when there is room. GC refuses a
+ * note past the tray's limit and past the plan's open notes (`notes_full`). */
+export function noRoomWords(notes: readonly { readonly status: string }[]): string | null {
+  const open = notes.filter((note) => note.status === 'draft' || note.status === 'sent').length;
+  if (open >= PLAN_NOTES_OPEN_MAX) return `This plan holds ${PLAN_NOTES_OPEN_MAX} open notes, as many as it can: there is room again once ${PLANNER_NAME} closes some.`;
+  const tray = notes.filter((note) => note.status === 'draft').length;
+  if (tray >= PLAN_NOTES_TRAY_MAX) return `Your notes hold ${PLAN_NOTES_TRAY_MAX}, as many as they can: send them to ${PLANNER_NAME} first.`;
+  return null;
+}
+
+/** A Challenge write GC refused, in the page's words: no ids the page
+ * never shows. */
+export function challengeRefusal(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    switch (error.code) {
+      case 'finding_sorted': return 'This one was sorted already, in another window.';
+      case 'finding_not_found': return 'This finding is not there any more.';
+      case 'finding_part_gone': return 'The latest version no longer has that part: say it in the conversation, or call it not a problem.';
+      case 'helper_busy': return 'A Challenge is still reading: wait for what it finds, or stop it.';
+      case 'helper_ended': return 'That Challenge has ended already: what its readers found is kept.';
+      case 'helper_not_found': return 'That Challenge is not there any more.';
+      case 'notes_full': return error.message.includes('tray')
+        ? `Your notes hold ${PLAN_NOTES_TRAY_MAX}, as many as they can: send them to ${PLANNER_NAME} first.`
+        : `This plan holds ${PLAN_NOTES_OPEN_MAX} open notes, as many as it can: there is room again once ${PLANNER_NAME} closes some.`;
+      default: break;
+    }
+  }
+  return noteRefusal(error);
 }
 
 /** "Challenge · 3 to sort", for Waiting on you. */

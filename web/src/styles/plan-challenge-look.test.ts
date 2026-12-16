@@ -50,7 +50,7 @@ describe('plan challenge: the look', () => {
       expect(new Set(properties)).toEqual(new Set(['transform']));
     }
     const still = '@media (prefers-reduced-motion: reduce)';
-    for (const selector of ['.plan-challenge__ask', '.plan-challenge__said', '.plan-challenge__end']) {
+    for (const selector of ['.plan-challenge__ask', '.plan-challenge__said', '.plan-challenge__sofar', '.plan-challenge__end']) {
       expect(declared(selector)).toContain('animation');
       expect(declared(selector, still)).toContain('animation: none !important');
     }
@@ -63,5 +63,11 @@ describe('plan challenge: the look', () => {
       expect([selector, declared(selector, phone)]).toEqual([selector, expect.stringContaining('min-height: 44px')]);
     }
     expect(declared('.plan-challenge [aria-disabled=\'true\']')).toContain('opacity: 0.6');
+  });
+
+  it('brings a card into view with its head clear of the bar on top, and sets a long finding as a paragraph', () => {
+    expect(declared('.plan-challenge__card')).toContain('scroll-margin-top: calc(var(--chrome-h, 100px) + 12px)');
+    expect(declared('.plan-challenge__says--long')).toContain('font-weight: 600');
+    expect(declared('.plan-challenge__sofar')).toContain('border-left: 8px solid var(--work)');
   });
 });

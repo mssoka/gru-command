@@ -6,21 +6,39 @@
  * question deck: who found it, how much it weighs, what they found and the
  * words it is about, with Send to Margo (into the tray, as a note) and Not
  * a problem; keys 1 and 2 do the same. A sorted card is stamped and flies
- * off (transform only; at once under reduced motion). The last one leaves
- * a line that says how they were sorted.
+ * off (transform only; at once under reduced motion).
+ *
+ * Readers end one after the other, as GC records them: each one's findings
+ * join the end of one pile, never in front of the card that is open, and
+ * the card's head says how many are left. With every finding so far sorted
+ * and a reader still at work, a line says so and there is nothing to put
+ * away; "all sorted" comes only once the last reader has ended, counted
+ * from GC's record. A reader's trouble goes under the card. A voice, never
+ * seen, says once what each reader brought as it ends; when a control with
+ * the focus goes (Stop, once its readers have ended), the focus goes to
+ * what took its place.
  */
 
 import '../styles/plan-challenge.css';
 import {
   challengeAsk,
+  challengeRefusal,
   CHALLENGE_READER_NAMES,
   FINDING_WEIGHT_WORDS,
   findingLine,
+  findingPartGone,
+  findingPartName,
   findingPlace,
   findingsToSort,
+  foundWords,
+  leftWords,
+  noRoomWords,
   nothingFoundWords,
+  readerEndTrouble,
+  readerList,
   readersFor,
   readerTrouble,
+  sortedSoFarWords,
   sortedWords,
   unreadableRunWords,
   WITH_YOUR_NOTES,
@@ -34,7 +52,6 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
-import { noteRefusal } from '../lib/plan-notes.js';
 import { el, holdButton } from './dom.js';
 
 /** What the owner can do. Each resolves once the write is in and the plan
@@ -54,12 +71,23 @@ export interface ChallengeView {
   readonly helpers: readonly PlanHelperRunJson[];
   /** Runs an event this version of GC cannot read left out. */
   readonly unreadableHelpers: number;
+  /** The plan's notes: whether the tray has room for one more. */
+  readonly notes: readonly { readonly status: string }[];
   readonly actions: ChallengeActions;
 }
 
 /** How long a stamped card stays before it flies, and how long it flies. */
 export const CHALLENGE_STAMP_MS = 520;
 export const CHALLENGE_FLY_MS = 430;
+/** How long a card sorted in another window says so before the next comes. */
+export const CHALLENGE_ELSEWHERE_MS = 1400;
+/** How long a card that came by itself (after another window's sort, or in
+ * place of the line that said a reader was still at work) holds its
+ * buttons: a press meant for what was there does not count for it unseen. */
+export const CHALLENGE_SEEN_MS = 600;
+/** A finding this long is set smaller and lighter: 600 characters in the
+ * card's big bold type is a wall. */
+const LONG_SAYS = 220;
 
 function reducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -73,38 +101,68 @@ function button(className: string, label: string, focus: string): HTMLButtonElem
   return made;
 }
 
-/** The run a finding is in, and where in it. */
-function placeOf(runs: readonly PlanHelperRunJson[], finding: PlanFindingJson): { readonly run: PlanHelperRunJson; readonly index: number } {
-  for (const run of runs) {
-    const index = run.findings.findIndex((candidate) => candidate.id === finding.id);
-    if (index !== -1) return { run, index };
-  }
-  throw new Error(`finding ${finding.id} is in no run of the plan shown`);
+/** A line the focus can be put on: what took the place of a control that went. */
+function line(className: string, text: string): HTMLElement {
+  const made = el('p', className, text);
+  made.tabIndex = -1;
+  return made;
 }
+
+/** The run a finding is in. */
+function runOf(runs: readonly PlanHelperRunJson[], finding: PlanFindingJson): PlanHelperRunJson {
+  const run = runs.find((candidate) => candidate.findings.some((one) => one.id === finding.id));
+  if (run === undefined) throw new Error(`finding ${finding.id} is in no run of the plan shown`);
+  return run;
+}
+
+/** The lines that say how a run stands; the focus can be on one. */
+const LINES = ['plan-challenge__sofar', 'plan-challenge__end', 'plan-challenge__said'] as const;
+/** What took the place of a control that went, in the order the owner meets them. */
+const IN_ITS_PLACE = ['plan-challenge__card', ...LINES].map((name) => `.${name}`).join(', ');
 
 export class ChallengePanel {
   /** Goes in the Blueprint pane's head. */
   readonly head: HTMLElement;
   /** Goes above the Blueprint. */
   readonly stage: HTMLElement;
+  /** The head's controls, drawn anew; the voice beside them stays. */
+  private readonly controls: HTMLElement;
+  /** Said once, never seen: what each reader brought as it ended. */
+  private readonly voice: HTMLElement;
   private view: ChallengeView | null = null;
   private asking = false;
   private busy: string | null = null;
   private status = '';
-  /** The card sorted and flying off: drawn as it is until it has gone. */
+  /** The card sorted and on its way off: drawn as it is until it has gone. */
   private leaving: HTMLElement | null = null;
-  /** How the findings sorted on this page went, by run. */
-  private readonly tally = new Map<string, { kept: number; dropped: number }>();
-  /** The run whose end line is up, until put away. */
+  /** The run whose end line is up, one of the plan shown, until put away. */
   private ended: string | null = null;
-  /** Runs whose trouble lines were put away. */
+  /** Runs whose lines were put away. */
   private readonly putAway = new Set<string>();
+  /** The run whose Stop went in, until GC has ended its readers. */
+  private stopping: string | null = null;
+  /** Readers whose end was said, or that had ended when the plan was first drawn. */
+  private readonly heard = new Set<string>();
+  private primed = false;
+  /** Presses before this moment do nothing: the card came by itself. */
+  private unseenUntil = 0;
+  /** A control in the head lost the focus while a card was on its way off. */
+  private lostFocus = false;
+  /** Counts the plans shown: what a write does once it is in is for the plan it was made on. */
+  private epoch = 0;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
 
   constructor() {
     this.head = el('div', 'plan-challenge__head');
     this.head.id = 'plan-challenge-head';
+    this.controls = el('span', 'plan-challenge__controls');
+    this.voice = el('p', 'plan-deck__live plan-challenge__voice');
+    this.voice.id = 'plan-challenge-voice';
+    this.voice.setAttribute('role', 'status');
+    this.voice.setAttribute('aria-live', 'polite');
+    this.voice.setAttribute('aria-atomic', 'true');
+    this.head.append(this.controls, this.voice);
     this.stage = el('div', 'plan-challenge');
     this.stage.id = 'plan-challenge';
   }
@@ -116,11 +174,12 @@ export class ChallengePanel {
     this.draw();
   }
 
-  /** Waiting on you's row: the card to sort in view, the focus on it. False when none waits. */
+  /** Waiting on you's row: the card to sort in view, its head clear of the
+   * bar on top, the focus on it. False when none waits. */
   focusCard(): boolean {
     const card = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
     if (card === null) return false;
-    card.scrollIntoView?.({ block: 'center' });
+    card.scrollIntoView?.({ block: 'start' });
     card.focus({ preventScroll: true });
     return true;
   }
@@ -129,7 +188,8 @@ export class ChallengePanel {
     this.disposed = true;
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
-    this.head.replaceChildren();
+    this.controls.replaceChildren();
+    this.voice.textContent = '';
     this.stage.replaceChildren();
   }
 
@@ -140,9 +200,15 @@ export class ChallengePanel {
     this.busy = null;
     this.status = '';
     this.leaving = null;
-    this.tally.clear();
     this.ended = null;
     this.putAway.clear();
+    this.stopping = null;
+    this.heard.clear();
+    this.primed = false;
+    this.unseenUntil = 0;
+    this.lostFocus = false;
+    this.epoch += 1;
+    this.voice.textContent = '';
   }
 
   private later(ms: number, run: () => void): void {
@@ -153,53 +219,108 @@ export class ChallengePanel {
     this.timers.add(timer);
   }
 
+  private say(text: string): void {
+    this.voice.textContent = text;
+  }
+
   /** Challenge reads a Blueprint document of a plan still being planned. */
   private latestDocument(): (PlanBlueprintJson & { readonly format: 2 }) | null {
     const blueprint = this.view?.blueprint ?? null;
     return blueprint?.format === 2 ? blueprint : null;
   }
 
+  /** Says once what each reader that ended brought. Readers that had ended
+   * when the plan was first drawn are history, not news. */
+  private listen(view: ChallengeView): void {
+    const open = view.plan.status === 'planning';
+    const said: string[] = [];
+    for (const run of view.helpers) {
+      for (const reader of run.readers) {
+        const key = `${run.id}/${reader.reader}`;
+        if (reader.endedAt === null || this.heard.has(key)) continue;
+        this.heard.add(key);
+        if (!this.primed) continue;
+        if (reader.state === 'done') said.push(foundWords(reader.reader, run.findings.filter((finding) => finding.reader === reader.reader).length));
+        else said.push(readerEndTrouble(reader, open) ?? `${CHALLENGE_READER_NAMES[reader.reader]} stopped when you pressed Stop.`);
+      }
+    }
+    this.primed = true;
+    if (said.length > 0) this.say(said.join(' '));
+  }
+
   private draw(): void {
     if (this.disposed) return;
     const view = this.view;
-    const latest = this.latestDocument();
     if (view === null) {
-      this.head.replaceChildren();
+      this.controls.replaceChildren();
       this.stage.replaceChildren();
       return;
     }
+    const latest = this.latestDocument();
     const running = view.helpers.find((run) => run.running) ?? null;
+    if (this.stopping !== null && running?.id !== this.stopping) this.stopping = null;
     const open = view.plan.status === 'planning' && latest !== null;
-    // A control with the focus is drawn anew: the focus goes to the new one.
+    // A control with the focus is drawn anew: the focus goes to the new one,
+    // or, when it went, to what took its place.
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focused = active !== null && (this.head.contains(active) || this.stage.contains(active)) ? active.dataset['focus'] ?? null : null;
-    this.head.replaceChildren(...this.drawHead(view, running, open));
+    const inside = active !== null && (this.head.contains(active) || this.stage.contains(active));
+    const focused = inside ? active.dataset['focus'] ?? null : null;
+    const onCard = inside ? active.closest<HTMLElement>('.plan-challenge__card') : null;
+    const onLine = inside ? LINES.find((name) => active.classList.contains(name)) ?? null : null;
+    this.controls.replaceChildren(...this.drawHead(view, running, open));
+    this.listen(view);
     if (this.leaving !== null) {
-      if (focused !== null) this.focusOn(focused);
+      if (focused !== null && !this.focusOn(focused)) this.lostFocus = true;
       return;
     }
-    const focusedCard = this.stage.contains(active) && active?.closest('.plan-challenge__card') !== null;
+    const planning = view.plan.status === 'planning';
+    const next = planning ? findingsToSort(view.helpers)[0] : undefined;
+    // The card on the screen went without a press here: another window sorted it.
+    const shown = this.stage.querySelector<HTMLElement>('.plan-challenge__card:not([data-gone])');
+    const shownId = shown?.dataset['finding'];
+    if (shown !== null && shownId !== undefined && next?.id !== shownId && planning) {
+      const was = view.helpers.flatMap((run) => run.findings).find((finding) => finding.id === shownId);
+      if (was?.sorted !== null && was?.sorted !== undefined) {
+        this.elsewhere(shown, was.sorted.how);
+        return;
+      }
+    }
+    // A card that takes the place of "Sorted so far" came by itself.
+    if (next !== undefined && this.stage.querySelector('.plan-challenge__sofar') !== null) this.unseen();
     const nodes: HTMLElement[] = [];
     const lost = unreadableRunWords(view.unreadableHelpers);
     if (lost !== null) {
-      const line = el('p', 'plan-challenge__unreadable', lost);
-      line.setAttribute('role', 'status');
-      nodes.push(line);
+      const said = el('p', 'plan-challenge__unreadable', lost);
+      said.setAttribute('role', 'status');
+      nodes.push(said);
     }
-    if (this.asking && open && running === null) nodes.push(this.drawAsk(view, latest.revision));
+    const asked = this.asking && open && running === null;
+    if (asked) nodes.push(this.drawAsk(view, latest.revision));
     const last = view.helpers.at(-1);
-    if (last !== undefined && !last.running && !this.putAway.has(last.id)) {
-      const trouble = this.drawTrouble(last);
+    if (next !== undefined) nodes.push(this.drawCard(view, next));
+    else if (last !== undefined && planning && last.findings.length > 0) {
+      if (last.running) nodes.push(line('plan-challenge__sofar', sortedSoFarWords(last)));
+      else if (this.ended === last.id) nodes.push(this.drawEnd(view, last));
+    }
+    // Under the card: what it says never moves the buttons above it.
+    if (last !== undefined && !this.putAway.has(last.id)) {
+      const trouble = this.drawTrouble(view, last);
       if (trouble !== null) nodes.push(trouble);
     }
-    const next = view.plan.status === 'planning' ? findingsToSort(view.helpers)[0] : undefined;
-    if (next !== undefined) nodes.push(this.drawCard(view, next));
-    else if (this.ended !== null) nodes.push(this.drawEnd(view, this.ended));
-    if (this.status !== '' && next === undefined) nodes.push(this.statusLine());
+    if (this.status !== '' && next === undefined && !asked) nodes.push(this.statusLine());
     this.stage.replaceChildren(...nodes);
     this.stage.hidden = nodes.length === 0;
-    if (focusedCard) this.stage.querySelector<HTMLElement>('.plan-challenge__card')?.focus({ preventScroll: true });
-    else if (focused !== null) this.focusOn(focused);
+    if (onCard !== null) {
+      const card = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
+      // The same finding keeps the focus where it was: on its button, or on it.
+      if (card !== null && card.dataset['finding'] === onCard.dataset['finding'] && focused !== null && this.focusOn(focused)) return;
+      if (card !== null) card.focus({ preventScroll: true });
+      else this.focusInItsPlace();
+    } else if (onLine !== null) {
+      const same = this.stage.querySelector<HTMLElement>(`.${onLine}`);
+      if (same !== null) same.focus({ preventScroll: true });
+      else this.focusInItsPlace();
+    } else if (focused !== null && !this.focusOn(focused)) this.focusInItsPlace();
   }
 
   /** Put the focus on the control drawn for `focus`; false when none is. */
@@ -209,17 +330,46 @@ export class ChallengePanel {
     return target !== null;
   }
 
+  /** The control with the focus went: the focus goes to what took its
+   * place, the first card or the line that says how it ended, else to
+   * the head's control. */
+  private focusInItsPlace(): void {
+    const target = this.stage.querySelector<HTMLElement>(IN_ITS_PLACE) ?? this.head.querySelector<HTMLElement>('button');
+    target?.focus({ preventScroll: true });
+  }
+
+  /** The next card holds its buttons a moment: it came by itself. */
+  private unseen(): void {
+    this.unseenUntil = Date.now() + CHALLENGE_SEEN_MS;
+    this.later(CHALLENGE_SEEN_MS, () => { this.draw(); });
+  }
+
+  /** A press counts: no write is out, no card is on its way, and the card has been seen. */
+  private pressable(): boolean {
+    return this.busy === null && this.leaving === null && Date.now() >= this.unseenUntil;
+  }
+
   private drawHead(view: ChallengeView, running: PlanHelperRunJson | null, open: boolean): HTMLElement[] {
     if (running !== null) {
       const chip = el('span', 'pp-chip pp-chip--work plan-challenge__chip', workingWords(running));
       chip.id = 'plan-challenge-working';
-      chip.setAttribute('role', 'status');
-      const stop = button('pp-btn pp-btn--secondary plan-challenge__stop', 'Stop', 'stop');
+      const stopping = this.stopping === running.id;
+      const stop = button('pp-btn pp-btn--secondary plan-challenge__stop', stopping ? 'Stopping…' : 'Stop', 'stop');
       stop.id = 'plan-challenge-stop';
-      stop.setAttribute('aria-label', 'Stop the Challenge');
-      holdButton(stop, this.busy !== null);
-      // Stopped, the focus goes to Challenge it, which takes its place.
-      stop.addEventListener('click', () => { void this.write('stop', () => view.actions.stop(running.id), 'go'); });
+      stop.setAttribute('aria-label', stopping ? 'Stopping the Challenge' : 'Stop the Challenge');
+      holdButton(stop, this.busy !== null || stopping);
+      // GC ends the readers after it answers: Stop is held until it has,
+      // then the focus goes to what took its place.
+      stop.addEventListener('click', () => {
+        if (this.stopping !== null) return;
+        const epoch = this.epoch;
+        void this.write('stop', async () => {
+          await view.actions.stop(running.id);
+          if (epoch !== this.epoch) return;
+          this.stopping = running.id;
+          this.say('Stopping the Challenge.');
+        }, 'stop');
+      });
       return [chip, stop];
     }
     if (!open) return [];
@@ -244,9 +394,9 @@ export class ChallengePanel {
     box.setAttribute('aria-label', 'Challenge this version');
     const ask = challengeAsk(readersFor(view.questions), revision);
     const who = el('ul', 'plan-challenge__what');
-    for (const line of ask.readers) {
+    for (const reader of ask.readers) {
       const item = el('li');
-      item.append(el('b', '', line.name), line.rest);
+      item.append(el('b', '', reader.name), reader.rest);
       who.append(item);
     }
     box.append(
@@ -258,19 +408,30 @@ export class ChallengePanel {
     holdButton(start, this.busy !== null);
     // Started, the focus goes to Stop, beside the readers at work.
     start.addEventListener('click', () => {
+      const epoch = this.epoch;
       void this.write('start', async () => {
         await view.actions.start();
+        if (epoch !== this.epoch) return;
         this.asking = false;
         this.ended = null;
+        const started = this.view?.helpers.find((run) => run.running);
+        if (started !== undefined) this.say(`Challenge started. ${workingWords(started)}.`);
       }, 'stop');
     });
     const not = button('pp-btn pp-btn--secondary plan-challenge__not', 'Not now', 'not');
     holdButton(not, this.busy !== null);
-    not.addEventListener('click', () => {
+    const close = (): void => {
       if (this.busy !== null) return;
       this.asking = false;
       this.draw();
       this.head.querySelector<HTMLElement>('.plan-challenge__go')?.focus();
+    };
+    not.addEventListener('click', close);
+    // Escape closes it, as Not now does.
+    box.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      close();
     });
     acts.append(start, not);
     box.append(acts);
@@ -278,74 +439,93 @@ export class ChallengePanel {
     return box;
   }
 
-  private drawTrouble(run: PlanHelperRunJson): HTMLElement | null {
-    const lines = readerTrouble(run);
-    // Who found nothing is said when nothing was found at all, or beside
-    // what stopped the others; with findings to sort, the cards say enough.
+  private drawTrouble(view: ChallengeView, run: PlanHelperRunJson): HTMLElement | null {
+    const lines = readerTrouble(run, view.plan.status === 'planning');
+    const over = !run.running;
+    // Once the run is over: who the owner stopped, and who found nothing
+    // (when nothing was found at all, or beside what stopped the others;
+    // with findings to sort, the cards say enough).
+    const byYou = run.readers.filter((reader) => reader.state === 'stopped' && reader.detail === null).map((reader) => reader.reader);
+    const sayStopped = over && byYou.length > 0;
     const quiet = nothingFoundWords(run);
-    const sayQuiet = quiet !== null && (run.findings.length === 0 || lines.length > 0);
-    if (lines.length === 0 && !sayQuiet) return null;
-    const box = el('div', `plan-challenge__said${lines.length === 0 ? '' : ' plan-challenge__said--trouble'}`);
-    box.setAttribute('role', 'status');
-    for (const line of lines) box.append(el('p', '', line));
+    const sayQuiet = over && quiet !== null && (run.findings.length === 0 || lines.length > 0 || sayStopped);
+    if (lines.length === 0 && !sayStopped && !sayQuiet) return null;
+    const kind = lines.length > 0 ? ' plan-challenge__said--trouble' : sayStopped ? ' plan-challenge__said--stopped' : '';
+    const box = el('div', `plan-challenge__said${kind}`);
+    box.tabIndex = -1;
+    for (const said of lines) box.append(el('p', '', said));
+    if (sayStopped) box.append(el('p', '', `${readerList(byYou)} stopped when you pressed Stop.`));
     if (sayQuiet) box.append(el('p', '', quiet));
-    const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
-    away.addEventListener('click', () => {
-      this.putAway.add(run.id);
-      this.draw();
-      this.focusAfterAway();
-    });
-    box.append(away);
+    if (over) {
+      const away = button('pp-btn pp-btn--secondary plan-challenge__away', 'Put away', 'away');
+      away.addEventListener('click', () => {
+        this.putAway.add(run.id);
+        this.draw();
+        this.focusInItsPlace();
+      });
+      box.append(away);
+    }
     return box;
   }
 
-  /** A line put away: the focus goes to the next card, or Challenge it. */
-  private focusAfterAway(): void {
-    const card = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
-    if (card !== null) card.focus({ preventScroll: true });
-    else this.focusOn('go');
-  }
-
   private drawCard(view: ChallengeView, finding: PlanFindingJson): HTMLElement {
-    const { run, index } = placeOf(view.helpers, finding);
     const left = findingsToSort(view.helpers).length;
     const stage = el('div', `plan-deck__stage plan-challenge__stack${left > 1 ? ' plan-deck__stage--stacked' : ''}`);
     const card = el('div', 'plan-deck__card plan-challenge__card');
     card.tabIndex = -1;
     card.dataset['finding'] = finding.id;
     card.setAttribute('role', 'group');
-    card.setAttribute('aria-label', `Challenge, finding ${index + 1} of ${run.findings.length}`);
+    const who = CHALLENGE_READER_NAMES[finding.reader];
+    const weight = FINDING_WEIGHT_WORDS[finding.weight];
+    // Its name holds who found it, how much it weighs and what they found.
+    card.setAttribute('aria-label', `${leftWords(left)}. ${who}, ${weight}: ${finding.says}`);
     const head = el('div', 'plan-deck__head');
-    head.append(el('span', 'lbl', `Challenge · ${index + 1} of ${run.findings.length}`));
+    head.append(el('span', 'lbl', `Challenge · ${leftWords(left)}`));
     const chips = el('span', 'plan-challenge__chips');
     chips.append(
-      el('span', 'pp-chip plan-challenge__who', CHALLENGE_READER_NAMES[finding.reader]),
-      el('span', `pp-chip plan-challenge__weight${finding.weight === 'sink' ? ' pp-chip--alert' : ''}`, FINDING_WEIGHT_WORDS[finding.weight]),
+      el('span', 'pp-chip plan-challenge__who', who),
+      el('span', `pp-chip plan-challenge__weight${finding.weight === 'sink' ? ' pp-chip--alert' : ''}`, weight),
     );
     head.append(chips);
-    card.append(head, el('p', 'plan-deck__question plan-challenge__says', finding.says));
+    const long = finding.says.length > LONG_SAYS ? ' plan-challenge__says--long' : '';
+    card.append(head, el('p', `plan-deck__question plan-challenge__says${long}`, finding.says));
     const doc = this.latestDocument()?.document ?? null;
-    const line = findingLine(doc, finding);
-    if (line === null) card.append(el('p', 'plan-challenge__line', findingPlace(doc, finding)));
+    const shownLine = findingLine(doc, finding);
+    if (shownLine === null) card.append(el('p', 'plan-challenge__line', findingPlace(doc, finding)));
     else {
       const shown = el('p', 'plan-challenge__line');
-      shown.append(line.before, el('mark', 'plan-challenge__mark', line.words), line.after);
-      card.append(shown);
+      shown.append(shownLine.before, el('mark', 'plan-challenge__mark', shownLine.words), shownLine.after);
+      card.append(el('p', 'plan-challenge__part', findingPartName(doc, finding)), shown);
     }
+    // Send is offered only when GC would take the note: the part is still
+    // there, and the tray and the plan have room (else the card leads there).
+    const gone = findingPartGone(doc, finding);
+    const full = gone ? null : noRoomWords(view.notes);
+    const held = !this.pressable();
     const acts = el('div', 'plan-challenge__acts');
-    const send = button('pp-btn plan-challenge__send', `Send to ${PLANNER_NAME}`, 'send');
-    send.setAttribute('aria-keyshortcuts', '1');
+    let send: HTMLButtonElement | null = null;
+    if (full !== null) {
+      card.append(el('p', 'plan-challenge__room', full));
+      const toNotes = button('pp-btn plan-challenge__to-tray', 'Go to your notes', 'to-notes');
+      toNotes.addEventListener('click', () => { view.actions.showNotes(); });
+      acts.append(toNotes);
+    } else if (!gone) {
+      send = button('pp-btn plan-challenge__send', `Send to ${PLANNER_NAME}`, 'send');
+      send.setAttribute('aria-keyshortcuts', '1');
+      holdButton(send, held);
+      send.addEventListener('click', () => { if (this.pressable()) this.sort(view, finding, 'note', card); });
+      acts.append(send);
+    }
     const drop = button('pp-btn pp-btn--secondary plan-challenge__drop', 'Not a problem', 'drop');
     drop.setAttribute('aria-keyshortcuts', '2');
-    for (const one of [send, drop]) holdButton(one, this.busy !== null);
-    send.addEventListener('click', () => this.sort(view, run, finding, 'note', card));
-    drop.addEventListener('click', () => this.sort(view, run, finding, 'dropped', card));
-    acts.append(send, drop, el('span', 'plan-challenge__keys', 'Keys: 1 sends, 2 drops'));
+    holdButton(drop, held);
+    drop.addEventListener('click', () => { if (this.pressable()) this.sort(view, finding, 'dropped', card); });
+    acts.append(drop, el('span', 'plan-challenge__keys', send === null ? 'Key: 2 drops' : 'Keys: 1 sends, 2 drops'));
     card.append(acts);
     if (this.status !== '') card.append(this.statusLine());
     card.addEventListener('keydown', (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey || (event.target as HTMLElement).closest('input, textarea, select') !== null) return;
-      if (event.key === '1') send.click();
+      if (event.key === '1' && send !== null) send.click();
       else if (event.key === '2') drop.click();
       else return;
       event.preventDefault();
@@ -354,36 +534,42 @@ export class ChallengePanel {
     return stage;
   }
 
-  private drawEnd(view: ChallengeView, runId: string): HTMLElement {
-    const counts = this.tally.get(runId) ?? { kept: 0, dropped: 0 };
+  /** The run's findings all sorted and its readers all ended: how, counted
+   * from GC's record, whichever window sorted them. */
+  private drawEnd(view: ChallengeView, run: PlanHelperRunJson): HTMLElement {
+    const kept = run.findings.filter((finding) => finding.sorted?.how === 'note').length;
+    const dropped = run.findings.filter((finding) => finding.sorted?.how === 'dropped').length;
     const box = el('div', 'plan-challenge__end');
-    box.setAttribute('role', 'status');
-    box.append(el('b', '', 'Challenge: all sorted'), el('span', '', sortedWords(counts.kept, counts.dropped)));
+    box.tabIndex = -1;
+    box.append(el('b', '', 'Challenge: all sorted'), el('span', '', sortedWords(kept, dropped)));
     // What went to Margo waits in Your notes until the owner sends them:
     // the end leads there, so nobody puts it away thinking it is done.
-    const toNotes = counts.kept > 0;
+    const toNotes = kept > 0;
     const away = button(toNotes ? 'pp-btn plan-challenge__away plan-challenge__to-notes' : 'pp-btn pp-btn--secondary plan-challenge__away', toNotes ? 'Go to your notes' : 'Put away', 'away');
     away.addEventListener('click', () => {
       this.ended = null;
       this.draw();
       if (toNotes) view.actions.showNotes();
-      else this.focusAfterAway();
+      else this.focusInItsPlace();
     });
     box.append(away);
     return box;
   }
 
   private statusLine(): HTMLElement {
-    const line = el('p', 'plan-challenge__status', this.status);
-    line.setAttribute('role', 'alert');
-    return line;
+    const said = el('p', 'plan-challenge__status', this.status);
+    said.setAttribute('role', 'alert');
+    return said;
   }
 
   /** One write at a time: its buttons are held, a second press does
-   * nothing, and once it is in the focus goes to `then`'s control. Refused,
-   * the focus stays where it was and the refusal is said in the page's words. */
+   * nothing, and once it is in the focus goes to `then`'s control, or to
+   * what took its place. Refused, the focus stays where it was and the
+   * refusal is said in the page's words. A write that ends after another
+   * plan came does nothing to it. */
   private async write(what: string, run: () => Promise<void>, then: string): Promise<void> {
     if (this.busy !== null) return;
+    const epoch = this.epoch;
     this.busy = what;
     this.status = '';
     this.draw();
@@ -392,16 +578,19 @@ export class ChallengePanel {
       await run();
       done = true;
     } catch (error) {
-      this.status = noteRefusal(error);
+      if (epoch === this.epoch) this.status = challengeRefusal(error);
     } finally {
-      this.busy = null;
-      this.draw();
+      if (epoch === this.epoch) {
+        this.busy = null;
+        this.draw();
+      }
     }
-    if (done && !this.focusOn(then)) this.focusOn('go');
+    if (done && epoch === this.epoch && !this.focusOn(then)) this.focusInItsPlace();
   }
 
-  private sort(view: ChallengeView, run: PlanHelperRunJson, finding: PlanFindingJson, how: 'note' | 'dropped', card: HTMLElement): void {
-    if (this.busy !== null) return;
+  private sort(view: ChallengeView, finding: PlanFindingJson, how: 'note' | 'dropped', card: HTMLElement): void {
+    const epoch = this.epoch;
+    const run = runOf(view.helpers, finding);
     this.busy = finding.id;
     this.status = '';
     const hadFocus = card.contains(document.activeElement);
@@ -410,16 +599,18 @@ export class ChallengePanel {
     // meanwhile does not draw the next one over it.
     this.leaving = card;
     view.actions.sort(finding.id, how).then(() => {
-      const counts = this.tally.get(run.id) ?? { kept: 0, dropped: 0 };
-      this.tally.set(run.id, how === 'note' ? { ...counts, kept: counts.kept + 1 } : { ...counts, dropped: counts.dropped + 1 });
+      if (epoch !== this.epoch) return;
+      card.dataset['gone'] = 'here';
       this.ended = run.id;
       this.fly(card, how, hadFocus);
     }, (error: unknown) => {
+      if (epoch !== this.epoch) return;
       this.busy = null;
       this.leaving = null;
-      this.status = noteRefusal(error);
+      this.status = challengeRefusal(error);
       this.draw();
-      this.stage.querySelector<HTMLElement>('.plan-challenge__card')?.focus({ preventScroll: true });
+      // Refused, the card keeps the focus (a pointer press may not have given it one).
+      if (!this.stage.contains(document.activeElement)) this.stage.querySelector<HTMLElement>('.plan-challenge__card')?.focus({ preventScroll: true });
     });
   }
 
@@ -429,9 +620,17 @@ export class ChallengePanel {
       this.busy = null;
       this.leaving = null;
       this.draw();
-      if (hadFocus) {
-        const next = this.stage.querySelector<HTMLElement>('.plan-challenge__card, .plan-challenge__end .plan-challenge__away');
-        (next ?? this.head.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+      const next = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
+      if (next === null) {
+        // No card: what the line says is said, for a voice user.
+        const end = this.stage.querySelector<HTMLElement>('.plan-challenge__sofar, .plan-challenge__end');
+        if (end !== null) this.say(end.classList.contains('plan-challenge__end') ? `${end.querySelector('b')?.textContent ?? ''}: ${end.querySelector('span')?.textContent ?? ''}.` : end.textContent ?? '');
+      }
+      if (hadFocus || this.lostFocus) {
+        this.lostFocus = false;
+        const target = next ?? this.stage.querySelector<HTMLElement>('.plan-challenge__end .plan-challenge__away');
+        if (target !== null) target.focus({ preventScroll: true });
+        else this.focusInItsPlace();
       }
     };
     if (reducedMotion() || !card.isConnected) {
@@ -450,6 +649,29 @@ export class ChallengePanel {
     this.later(CHALLENGE_STAMP_MS, () => {
       card.classList.add(how === 'note' ? 'plan-deck__card--fly-right' : 'plan-deck__card--fly-left');
       this.later(CHALLENGE_FLY_MS, done);
+    });
+  }
+
+  /** The card on the screen was sorted in another window: it says so for
+   * a moment, its buttons held, then the next one comes, holding its own a
+   * moment more, so a press meant for this one never counts for that one. */
+  private elsewhere(card: HTMLElement, how: 'note' | 'dropped'): void {
+    card.dataset['gone'] = 'elsewhere';
+    this.leaving = card;
+    this.status = '';
+    for (const control of card.querySelectorAll<HTMLButtonElement>('button')) holdButton(control, true);
+    const stamp = el('div', `plan-deck__stamp plan-challenge__stamp plan-challenge__stamp--${how} plan-challenge__stamp--elsewhere`);
+    stamp.append(
+      el('span', 'plan-challenge__stamp-line', how === 'note' ? 'With your notes' : 'Not a problem'),
+      el('span', 'plan-challenge__stamp-line plan-challenge__stamp-sub', 'sorted in another window'),
+    );
+    stamp.setAttribute('aria-hidden', 'true');
+    card.append(stamp);
+    this.say('This one was sorted in another window. The next one comes in a moment.');
+    this.later(CHALLENGE_ELSEWHERE_MS, () => {
+      this.leaving = null;
+      this.unseen();
+      this.draw();
     });
   }
 }

@@ -15,6 +15,8 @@ const TOKEN = 'mock-plans-test-token';
 process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
 // Challenge's readers read for 20 ms.
 process.env['GRU_MOCK_CHALLENGE_MS'] = '20';
+process.env['GRU_MOCK_CHALLENGE_GAP_MS'] = '20';
+process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
 const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
@@ -286,18 +288,70 @@ describe('the mock planner (#693)', () => {
     expect(await refused(`/api/plans/${planId}/findings/F2/sort`, { how: 'note' })).toEqual([409, 'finding_sorted']);
     expect(await refused(`/api/plans/${planId}/notes/N1/change`, { text: 'Mine.' })).toEqual([409, 'note_from_challenge']);
     expect((await view()).helpers[0]!.findings.map((finding) => finding.sorted?.how ?? null)).toEqual(['note', 'dropped', null]);
-    // Stop ends the readers still reading; a usage limit ends them with its words.
+    // Stop answers before its readers end, as GC's does; then they end as stopped.
     await call('POST', '/__plan-challenge-hold');
     await call('POST', `/api/plans/${planId}/challenge`, {});
     await expect.poll(async () => (await view()).helpers[1]?.readers[0]?.state).toBe('reading');
-    await call('POST', `/api/plans/${planId}/helpers/H2/stop`, {});
-    expect((await view()).helpers[1]).toMatchObject({ running: false, readers: [{ reader: 'skeptic', state: 'stopped' }], findings: [] });
+    expect((await call<{ run: PlanHelperRunJson }>('POST', `/api/plans/${planId}/helpers/H2/stop`, {})).run.running).toBe(true);
+    await expect.poll(async () => (await view()).helpers[1]?.running).toBe(false);
+    expect((await view()).helpers[1]).toMatchObject({ running: false, readers: [{ reader: 'skeptic', state: 'stopped', detail: null }], findings: [] });
     expect(await refused(`/api/plans/${planId}/helpers/H2/stop`)).toEqual([409, 'helper_ended']);
     await call('POST', '/__plan-challenge-release');
     await call('POST', '/__plan-challenge-limit');
     await call('POST', `/api/plans/${planId}/challenge`, {});
     await expect.poll(async () => (await view()).helpers[2]?.running, { timeout: 5_000 }).toBe(false);
     expect((await view()).helpers[2]?.readers).toMatchObject([{ reader: 'skeptic', state: 'limit', detail: 'the limit resets in about two hours' }]);
+  });
+
+  it('ends a Challenge\'s readers one after the other as GC does, a failing one with GC\'s words, ends those a restart caught, and keeps GC\'s limits on open notes', async () => {
+    await call('POST', '/__plan-challenge-three');
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface View { readonly helpers: readonly PlanHelperRunJson[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const states = async (index: number): Promise<readonly string[]> => (await view()).helpers[index]?.readers.map((reader) => reader.state) ?? [];
+    await call('POST', '/__plan-challenge-hold');
+    await call('POST', '/__plan-challenge-fail');
+    await call('POST', '/__plan-challenge-many');
+    const { run } = await call<{ run: PlanHelperRunJson }>('POST', `/api/plans/${planId}/challenge`, {});
+    // The stakes card answered for everyone: three readers.
+    expect(run.readers.map((reader) => reader.reader)).toEqual(['skeptic', 'newcomer', 'audience']);
+    await expect.poll(() => states(0)).toEqual(['reading', 'reading', 'reading']);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'reading', 'reading']);
+    // Four things on every kind of part the version has (no build plan yet).
+    expect((await view()).helpers[0]?.findings.map((finding) => [finding.on.part, finding.on.key])).toEqual([
+      ['requirement', 'R2'], ['assumption', 'retry-often'], ['idea', 'recipes'], ['assumption', 'newest-wins'],
+    ]);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'done', 'reading']);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'done', 'failed']);
+    expect((await view()).helpers[0]?.readers[2]?.detail).toBe('Error: socket hang up');
+    // A restart ends the readers still at work, saying why.
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(() => states(1)).toEqual(['reading', 'reading', 'reading']);
+    await call('POST', '/__plan-challenge-restart');
+    expect((await view()).helpers[1]?.readers.map((reader) => [reader.state, reader.detail])).toEqual(Array.from({ length: 3 }, () => ['stopped', 'GC restarted while it was reading']));
+    await call('POST', '/__plan-challenge-release');
+    // GC's limits on notes, in its words: 20 in the tray, then 40 open in the plan.
+    const add = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Hm.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision: 1 } }),
+    });
+    const refusal = async (): Promise<[number, string]> => {
+      const response = await add();
+      return [response.status, ((await response.json()) as { detail: string }).detail];
+    };
+    for (let index = 0; index < 20; index += 1) expect((await add()).status).toBe(201);
+    expect(await refusal()).toEqual([409, '20 notes wait in the tray, as many as it holds: send them to Margo first']);
+    // Margo's turn is held, so what was sent stays open.
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    for (let index = 0; index < 20; index += 1) expect((await add()).status).toBe(201);
+    expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
+    await call('POST', '/__plan-turn-release');
   });
 
   it('refuses a plan name with nothing visible, as GC does', async () => {

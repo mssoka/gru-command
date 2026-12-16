@@ -2,7 +2,8 @@
    B: one finding at a time over the Blueprint, like the question deck,
    whose stage, card, stamp and fly-off it borrows (plan-deck.css). Coral is
    a finding's words and "could sink it"; blue goes to Margo, as a note
-   does; yellow is readers at work; green says nothing needed sorting.
+   does; yellow is readers at work (and the line that says one still
+   reads); green says nothing needed sorting.
    Tokens only; motion by transform, stilled under reduced motion. */
 
 /* ── In the Blueprint pane's head ── */
@@ -12,6 +13,10 @@
   align-items: center;
   gap: 6px;
 }
+
+/* The head's controls lay out as its own children; the voice beside them
+   is read aloud, never seen. */
+.plan-challenge__controls { display: contents; }
 
 .plan-challenge__go,
 .plan-challenge__stop {
@@ -34,6 +39,7 @@
 
 .plan-challenge__ask,
 .plan-challenge__said,
+.plan-challenge__sofar,
 .plan-challenge__end {
   display: grid;
   gap: 8px;
@@ -49,7 +55,14 @@
 .plan-challenge__ask { background: var(--card); }
 .plan-challenge__said { border-left: 8px solid var(--done); }
 .plan-challenge__said--trouble { border-left-color: var(--band-needs-you); }
+.plan-challenge__said--stopped { border-left-color: var(--muted); }
+.plan-challenge__sofar { margin: 0; border-left: 8px solid var(--work); font-weight: 600; }
 .plan-challenge__end { border-left: 8px solid var(--rev); }
+
+/* The focus goes to these lines when the control that had it went. */
+.plan-challenge__said:focus-visible,
+.plan-challenge__sofar:focus-visible,
+.plan-challenge__end:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .plan-challenge__ask p,
 .plan-challenge__said p { margin: 0; }
@@ -76,7 +89,24 @@
 /* The stack: smaller than the deck, in the pane. */
 .plan-challenge__stack { min-height: 0; padding: 4px 2px 26px; }
 .plan-challenge__stack .plan-deck__card { width: 100%; padding: 16px; gap: 10px; }
+/* Its head clear of the bar on top when Waiting on you brings it into view. */
+.plan-challenge__card { scroll-margin-top: calc(var(--chrome-h, 100px) + 12px); }
 .plan-challenge__says { margin: 0; font-size: 18px; }
+/* A long finding reads as a paragraph, not a wall of bold. */
+.plan-challenge__says--long { font-size: 15px; font-weight: 600; line-height: 1.5; }
+
+/* The part a quoted finding is in, over its line. */
+.plan-challenge__part {
+  margin: 0 0 -6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* The tray or the plan is full: why Send is not offered. */
+.plan-challenge__room { margin: 0; font-size: 13px; font-weight: 700; }
 
 .plan-challenge__chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .plan-challenge__who,
@@ -125,12 +155,14 @@
   .plan-challenge__keys { display: none; }
   .plan-challenge__stack { padding: 4px 0 10px; }
   .plan-challenge__says { font-size: 17px; }
+  .plan-challenge__says--long { font-size: 15px; }
 }
 
 /* ── Motion off when the system asks ── */
 @media (prefers-reduced-motion: reduce) {
   .plan-challenge__ask,
   .plan-challenge__said,
+  .plan-challenge__sofar,
   .plan-challenge__end,
   .plan-challenge__stamp,
   .plan-challenge__card {
