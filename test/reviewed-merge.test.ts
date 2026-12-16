@@ -197,13 +197,12 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return this.tip;
   }
 
-  rewritten = false;
   readonly dropped = new Set<string>();
 
-  async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string; readonly rewritten: boolean }> {
+  async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
     this.calls.push(`commits since ${input.from.slice(0, 4)} on ${input.branch}`);
     if (this.gap !== null) throw new RevertScanGapError('too many', this.gap, this.tip);
-    return { commits: this.branchCommits, tip: this.branchCommits.at(-1)?.sha ?? input.from, rewritten: this.rewritten };
+    return { commits: this.branchCommits, tip: this.branchCommits.at(-1)?.sha ?? input.from };
   }
 
   async onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean> {
@@ -1004,23 +1003,74 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'reverted', revert_commit: '5'.repeat(40) });
   });
 
-  it('a force-push that drops a merge GC made stops GC; one that keeps them does not', async () => {
+  it('each look asks whether GC\'s newest merge is still on the branch: kept, GC goes on; gone, GC stops once and the mark moves to the tip', async () => {
     const kept = rig();
     kept.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
     const first = await afterOneMerge(kept);
-    kept.host.rewritten = true;
     await consider(first.merger, first.second, openPull(first.second, { headSha: H2 }));
     expect(kept.host.calls).toContain(`is ${MERGE_COMMIT.slice(0, 4)} on main`);
     expect(currentStop(kept.ledger, REPO)).toBeNull();
     expect(kept.host.merges()).toEqual(['merge #7', 'merge #8']);
-    const dropped = rig();
-    dropped.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
-    const second = await afterOneMerge(dropped);
-    dropped.host.rewritten = true;
-    dropped.host.dropped.add(MERGE_COMMIT);
-    await consider(second.merger, second.second, openPull(second.second, { headSha: H2 }));
-    expect(currentStop(dropped.ledger, REPO)?.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT, pull_request: prUrl(7) });
-    expect(dropped.host.merges()).toEqual(['merge #7']);
+    // #8 is dropped (a reset to before it), with nothing else to see on main.
+    kept.host.branchCommits = [];
+    kept.host.dropped.add(MERGE_COMMIT_2);
+    const third = seedReady(kept.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(first.merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    const stop = currentStop(kept.ledger, REPO)!;
+    expect(stop.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT_2, pull_request: prUrl(8) });
+    expect(kept.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(allEvents(kept.ledger, 'merge.auto-lost').map((payload) => payload['pr'])).toEqual([8]);
+    expect(allEvents(kept.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: NEW_TIP, lost: 1 });
+    // After "Start again" the same loss never stops GC again: #9 merges.
+    kept.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    await consider(first.merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    expect(allEvents(kept.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
+    expect(kept.host.merges()).toEqual(['merge #7', 'merge #8', 'merge #9']);
+    // The lost merge is settled: later looks ask about the newest one left.
+    expect(allEvents(kept.ledger, 'merge.auto-lost')).toHaveLength(1);
+  });
+
+  it('when the newest merge is gone, older ones are checked once and named; an undone merge that is gone stops nothing', async () => {
+    const both = rig();
+    both.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+    const first = await afterOneMerge(both);
+    await consider(first.merger, first.second, openPull(first.second, { headSha: H2 }));
+    both.host.dropped.add(MERGE_COMMIT);
+    both.host.dropped.add(MERGE_COMMIT_2);
+    const third = seedReady(both.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(first.merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    expect(currentStop(both.ledger, REPO)?.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT_2, merges_gone: 2 });
+    expect(allEvents(both.ledger, 'merge.auto-lost').map((payload) => payload['pr'])).toEqual([8, 7]);
+    // A merge the owner undid, then dropped by hand: Undo's own stop covers it.
+    const undone = rig();
+    const { merger, second } = await afterOneMerge(undone);
+    await merger.undo(notices(undone.ledger, 'merge.auto-merged')[0]!.id);
+    const undoStop = currentStop(undone.ledger, REPO)!;
+    undone.ledger.recordNotificationDecision(stopCardId(undoStop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    undone.host.dropped.add(MERGE_COMMIT);
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(allEvents(undone.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
+    expect(undone.host.merges()).toEqual(['merge #7', 'merge #8']);
+  });
+
+  it('a stop the owner answered is not asked again when its follow-up write was cut off', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const { merger, second } = await afterOneMerge(r);
+    const append = r.ledger.appendCustomEvent.bind(r.ledger);
+    let cut = true;
+    vi.spyOn(r.ledger, 'appendCustomEvent').mockImplementation((fields) => {
+      if (cut && fields.kind === AUTO_MERGE_MAIN_CHECKED_EVENT) throw new Error('cut off');
+      return append(fields);
+    });
+    await expect(consider(merger, second, openPull(second, { headSha: H2 }))).rejects.toThrow('cut off');
+    const stop = currentStop(r.ledger, REPO)!;
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    cut = false;
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(allEvents(r.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
+    expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'failed' })]);
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
   });
 
   it('only merges since the repository\'s setting are looked for: a revert of an older one stops nothing', async () => {
@@ -1184,16 +1234,18 @@ describe('GitHub, for the default branch and the revert', () => {
     expect(read.tip).toBe((150).toString(16).padStart(40, '0'));
     expect(two.seen[1]).toContain(`repos/acme/app/compare/${OLD_TIP}...main?per_page=100&page=2`);
     const none = runner([{ total_commits: 0, commits: [] }]);
-    expect(await new GhReviewedApi(none.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).toEqual({ commits: [], tip: OLD_TIP, rewritten: false });
+    expect(await new GhReviewedApi(none.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).toEqual({ commits: [], tip: OLD_TIP });
     const far = runner([{ total_commits: REVERT_SCAN_MAX_COMMITS + 1, commits: page(1, 100) }, { object: { sha: NEW_TIP.toUpperCase() } }]);
     const gap = await new GhReviewedApi(far.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'release/v2' }).catch((error: unknown) => error);
     expect(gap).toBeInstanceOf(RevertScanGapError);
     expect((gap as RevertScanGapError).tip).toBe(NEW_TIP);
-    const forced = runner([{ status: 'diverged', total_commits: 1, commits: page(1, 1) }]);
-    expect((await new GhReviewedApi(forced.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).rewritten).toBe(true);
-    const onIt = runner([{ status: 'ahead' }, { status: 'diverged' }, {}]);
+    // A merge commit is on the branch when the branch is ahead of it or is
+    // it; behind it (a reset) or beside it (a rewrite), it is gone.
+    const onIt = runner([{ status: 'ahead' }, { status: 'identical' }, { status: 'behind' }, { status: 'diverged' }, {}]);
     const api = new GhReviewedApi(onIt.run);
     expect(await api.onBranch({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).toBe(true);
+    expect(await api.onBranch({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).toBe(true);
+    expect(await api.onBranch({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).toBe(false);
     expect(await api.onBranch({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).toBe(false);
     await expect(api.onBranch({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).rejects.toBeInstanceOf(GhApiError);
     expect(far.seen[1]).toContain('repos/acme/app/git/ref/heads/release/v2');
