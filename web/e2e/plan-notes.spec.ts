@@ -160,12 +160,14 @@ test.describe('on a touch phone', () => {
     await expect(sections.locator('mark[data-note="N1"]')).toHaveText('one scan');
     await sections.locator('[data-block="parked"] .plan-note-add').tap();
     await expect(sections.locator('[data-block="parked"] .plan-note-form select')).toBeVisible();
+    // Measured once the form has moved in: mid-move, a box can read 43.99997px.
+    await sections.locator('.plan-note-form').evaluate((form) => Promise.all(form.getAnimations({ subtree: true }).map((animation) => animation.finished)));
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(overflow).toBe(false);
     for (const selector of ['.plan-note-add', '.plan-note-form__pick', '.plan-note-form__add', '.plan-note-form__cancel', '.plan-notes__sendbtn', '.plan-note__btn', '.plan-note__words']) {
       const heights = await sections.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
       expect(heights.length, selector).toBeGreaterThan(0);
-      expect(heights.every((height) => height >= 44), selector).toBe(true);
+      expect(heights.filter((height) => height < 44), selector).toEqual([]);
     }
   });
 });
