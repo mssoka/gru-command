@@ -272,11 +272,16 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
       const said = moved.length > 0 ? moved[0]! : movedWords(shown.entry, shown.record.revision);
       return { ...base, ...shown.entry, revision: shown.record.revision, changed: `${said}; version ${input.revision} drops it` };
     }
-    // The newest version reads it differently from the newest approval:
-    // ticking it queues the change.
+    // The newest version reads it differently from the newest approval.
+    // Work not started (or stopped) takes the change with a tick on the
+    // Plan page; work a minion started, merged work too, is built as it was
+    // approved and has no tick (src/plans/build-rules.ts, the same rule as
+    // the hand-off's), so nothing is promised for it.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const changes = `version ${input.revision} changes it: ticking it queues the change`;
+      const row = input.entries.get(newest.entryId);
+      const started = (row?.state === 'admitting' || row?.state === 'admitted') && all.at(-1)!.entry.state !== 'failed';
+      const changes = started ? `version ${input.revision} changes it` : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
