@@ -59,6 +59,7 @@ export type LowRiskRefusal =
   | 'not_ancestor'
   | 'target_unknown'
   | 'several_merge_bases'
+  | 'merge_base_differs'
   | 'no_change'
   | 'delta_unreadable'
   | 'delta_record_unreadable'
@@ -73,6 +74,9 @@ export type LowRiskRefusal =
   | 'not_a_plain_file'
   | 'build_or_config_file'
   | 'test_setup_file'
+  | 'test_directive'
+  | 'test_unreadable'
+  | 'instruction_imports_unreadable'
   | 'code_changed'
   | 'documentation_format'
   | 'documentation_unreadable'
@@ -89,6 +93,7 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   not_ancestor: 'the change does not start from its target branch',
   target_unknown: 'the target branch\'s newest commit is not in the repository, so GC cannot check the change\'s merge base',
   several_merge_bases: 'the change and its target branch share more than one merge base',
+  merge_base_differs: 'git and GitHub name different merge bases for the change',
   no_change: 'it changes nothing',
   delta_unreadable: 'GC could not read the change',
   delta_record_unreadable: 'GC could not read the change',
@@ -99,14 +104,17 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   manifest_unreadable: 'GC could not read which folders hold documentation',
   file_deleted: 'it deletes or renames a file',
   hidden_path: 'it changes a hidden file or folder',
-  instruction_file: 'it changes a file agents read as instructions',
+  instruction_file: 'it changes a file agents read as instructions, or one such a file imports',
   not_a_plain_file: 'it changes a file\'s type or makes it executable',
   build_or_config_file: 'it changes how the project is built, configured or tested',
-  test_setup_file: 'it changes test setup that steers how the tests run',
+  test_setup_file: 'it changes a test helper or setup file, which can steer how every test runs',
+  test_directive: 'it changes a Go test file holding a //go: directive or cgo, which can change the build',
+  test_unreadable: 'GC could not read a changed test file',
+  instruction_imports_unreadable: 'GC could not read which files the agent instruction files import',
   code_changed: 'it changes code',
-  documentation_format: 'it changes a document in a format that can run code (only plain documents and pictures count)',
+  documentation_format: 'it changes a document in a format GC does not check (only Markdown, plain text and pictures count)',
   documentation_unreadable: 'GC could not read a changed document',
-  documentation_active_content: 'a changed document holds a script or an import',
+  documentation_active_content: 'a changed document gains markup, an expression, a script link or an import',
   outside_classes: 'it changes more than documentation or tests',
 };
 
@@ -169,13 +177,13 @@ export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   'pl', 'pm', 'tcl', 'awk', 'sql', 'kts', 'gradle', 'bzl', 'cmake', 'mk', 'nix', 'vue', 'svelte', 'astro', 'wasm',
 ]);
 
-/** The documents and pictures that can count as documentation: plain text
- * formats and raster pictures. MDX, HTML and SVG can run code, and wait. */
+/** The documents and pictures that can count as documentation: Markdown,
+ * plain text and raster pictures. MDX, HTML, SVG, reStructuredText and
+ * AsciiDoc can carry markup or directives that run, and wait. */
 export const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
-  'md', 'markdown', 'txt', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp',
+  'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp',
 ]);
-const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt', 'rst', 'adoc']);
-const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown']);
+const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
 
 /** File names (the part before the first dot, case folded) that build,
  * configure or run a project or its tests, in any language. */
@@ -191,12 +199,19 @@ const CONFIG_PARTS: ReadonlySet<string> = new Set(['config', 'conf', 'setup', 'w
 /** Test folders at the top of the repository only: deeper, a folder named
  * `test` or `spec` can be shipped code (`django/test/client.py`). */
 const TOP_TEST_FOLDERS: ReadonlySet<string> = new Set(['test', 'tests', 'spec']);
-/** Fixture folders inside a test folder: their files count whatever their
- * format. */
+/** Fixture folders inside a test folder: the data files under them count. */
 const FIXTURE_FOLDERS: ReadonlySet<string> = new Set(['fixtures', '__fixtures__', '__snapshots__', 'testdata']);
-/** Words in a file name that mark test setup, which steers how every test
- * runs (`globalSetup.ts`, `env-setup.ts`, `hooks.ts`). */
-const TEST_STEERING_WORDS: readonly string[] = ['setup', 'teardown', 'global', 'hooks'];
+/** Folders whose files a framework serves as pages or endpoints (Next.js,
+ * Nuxt and Astro `pages`, SvelteKit and Remix `routes`): a file there is
+ * never a test, whatever its name. */
+const SERVED_FOLDERS: ReadonlySet<string> = new Set(['pages', 'routes']);
+/** Words in a test's name that mark setup rather than a test
+ * (`test_helper.py`, `global-setup.test.ts`): a file named like a test can
+ * still be the one every other test loads. */
+const TEST_STEERING_WORDS: readonly string[] = ['setup', 'teardown', 'global', 'hooks', 'helper', 'bootstrap'];
+/** Languages whose tests are named after their class: `FooTest.java`,
+ * `FooTests.cs`, `FooSpec.scala`, `FooIT.java`. */
+const CLASS_TEST_EXTENSIONS: ReadonlySet<string> = new Set(['java', 'kt', 'scala', 'groovy', 'cs', 'fs', 'vb', 'swift', 'php', 'hs', 'm', 'mm']);
 
 /** Agent instruction names this classifier adds to the review carry's
  * family (some agents read `AGENT.md`, singular). */
@@ -238,37 +253,48 @@ function testFolderDepth(folders: readonly string[]): number {
   return jest >= 0 ? jest + 1 : -1;
 }
 
-/** A name only a test has, whatever folder it is in: `*.test.*` and
- * `*.spec.*` in a test language, and Go's `*_test.go` (the compiler leaves
- * it out of the build). A `.go` file counts by this name only: any other Go
- * file is compiled into its package, test folder or not. */
-function hasTestName(name: string): boolean {
+/**
+ * A name only a test has. Anywhere: `*.test.*` and `*.spec.*` in a test
+ * language, and Go's `*_test.go` (the compiler leaves it out of the build;
+ * any other Go file is compiled into its package, so `.go` counts by this
+ * name only). Inside a test folder also each language's own test names:
+ * `*_test.*`, `test_*.py`, `*_spec.rb` and `*_spec.lua`, and class-named
+ * tests (`FooTest.java`, `FooTests.cs`, `FooSpec.scala`, `FooIT.java`).
+ */
+function hasTestName(name: string, inTestFolder: boolean): boolean {
   const extension = extensionOf(name);
   if (!TEST_SOURCE_EXTENSIONS.has(extension)) return false;
   const stem = name.slice(0, name.length - extension.length - 1);
   if (extension === 'go') return stem.endsWith('_test');
-  return /\.(?:test|spec)$/u.test(stem);
+  if (/\.(?:test|spec)$/u.test(stem)) return true;
+  if (!inTestFolder) return false;
+  if (stem.endsWith('_test')) return true;
+  if (extension === 'py' && stem.startsWith('test_')) return true;
+  if ((extension === 'rb' || extension === 'lua') && stem.endsWith('_spec')) return true;
+  return CLASS_TEST_EXTENSIONS.has(extension) && /[\p{L}\p{N}](?:Test|Tests|Spec|IT)$/u.test(stem);
 }
 
 /**
- * Whether a changed path is a test by its name and folders alone (the
+ * Whether a changed path is a test by its name and place alone (the
  * hidden-path, instruction-file, plain-file and build-name backstops are
- * applied before this): `test`, a test file that steers how the tests run
- * (`test_setup_file`), or null when it is no test.
+ * applied before this): `test`; `test_setup_file` for a source file in a
+ * test folder without a test's name (a helper, a bootstrap, `spec_helper`,
+ * `__init__.py`) or a test-named file whose name marks setup; or null when
+ * it is no test. A test is a file with a test's name in a place for tests:
+ * nothing under a served `pages` or `routes` folder is one.
  */
 export function testStanding(path: string): 'test' | 'test_setup_file' | null {
   const folders = path.split('/');
   const name = folders.pop()!;
+  if (folders.some((folder) => SERVED_FOLDERS.has(folder.toLowerCase()))) return null;
   const extension = extensionOf(name);
   const depth = testFolderDepth(folders);
-  const inFolder = depth >= 0 && extension !== 'go' &&
-    (TEST_SOURCE_EXTENSIONS.has(extension) || folders.slice(depth).some((folder) => FIXTURE_FOLDERS.has(folder)));
-  if (!inFolder && !hasTestName(name)) return null;
+  const inTestFolder = depth >= 0;
+  if (inTestFolder && !CODE_EXTENSIONS.has(extension) && folders.slice(depth).some((folder) => FIXTURE_FOLDERS.has(folder))) return 'test';
+  const named = hasTestName(name, inTestFolder);
+  if (!named) return inTestFolder && TEST_SOURCE_EXTENSIONS.has(extension) && extension !== 'go' ? 'test_setup_file' : null;
   const folded = name.toLowerCase();
-  if (TEST_STEERING_WORDS.some((word) => folded.includes(word)) || folders.some((folder) => folder.toLowerCase() === 'support')) {
-    return 'test_setup_file';
-  }
-  return 'test';
+  return TEST_STEERING_WORDS.some((word) => folded.includes(word)) ? 'test_setup_file' : 'test';
 }
 
 /** Whether a path is a test (and not test setup). */
@@ -276,50 +302,252 @@ export function isTestPath(path: string): boolean {
   return !isBuildOrConfigName(path) && testStanding(path) === 'test';
 }
 
+/** What a Go test file's text makes of it: `test_directive` when it
+ * holds a `//go:` directive (`go:generate`, `go:embed`, `go:linkname`) or
+ * imports cgo, wherever in the file, since either can change what
+ * `go generate` or the build produces; `test_setup_file` when it defines
+ * `TestMain`, which decides whether the package's tests run at all; null
+ * for a plain test. */
+export function goTestRefusal(text: string): 'test_directive' | 'test_setup_file' | null {
+  if (text.includes('//go:') || /\bimport\s*(?:\([^)]*)?"C"/u.test(text)) return 'test_directive';
+  return /\bfunc\s+TestMain\s*\(/u.test(text) ? 'test_setup_file' : null;
+}
+
 // ------------------------------------------------------------------
 // Documentation content
 // ------------------------------------------------------------------
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
-const MODULE_LINE = /^\s*(?:import|export)\b/u;
+/** A fence in its plain form: three or more of one mark at the start of a
+ * line, then at most one word. Any other line holding three marks is
+ * active, since a renderer may read it as a fence where GC does not. */
+const PLAIN_FENCE = /^(`{3,}|~{3,})([A-Za-z0-9+_.#-]*)$/u;
+const THREE_MARKS = /`{3}|~{3}/u;
+/** Markup (`<` before a letter, `/`, `!` or `?`), an expression (`{`), or
+ * a module line (`import`, `export`), which MDX and site generators run. */
+const ACTIVE_TEXT = /<[A-Za-z/!?]|\{|^\s*(?:import|export)\b/u;
 
-/**
- * Whether a text document holds something a site generator may run: a
- * `<script` anywhere, or, in Markdown, a line starting with `import` or
- * `export` outside a fenced code block (MDX's module syntax, which
- * Docusaurus applies to plain `.md` too).
- */
-export function hasActiveContent(text: string, markdown: boolean): boolean {
-  if (/<script/iu.test(text)) return true;
-  if (!markdown) return false;
-  let fence: string | null = null;
-  for (const line of text.split('\n')) {
-    const marker = FENCE.exec(line)?.[1] ?? null;
-    if (fence !== null) {
-      if (marker !== null && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-      continue;
-    }
-    if (marker !== null) {
-      fence = marker;
-      continue;
-    }
-    if (MODULE_LINE.test(line)) return true;
-  }
-  return false;
+/** A line with HTML character references decoded, as a browser reads an
+ * attribute: numeric references, and the named ones that spell a URL
+ * scheme's separator or hide a character in it. */
+function decodedForSchemes(line: string): string {
+  const point = (code: number): string => (Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '');
+  return line
+    .replace(/&#x([0-9a-f]{1,8});?/giu, (_match, hex: string) => point(Number.parseInt(hex, 16)))
+    .replace(/&#([0-9]{1,10});?/gu, (_match, decimal: string) => point(Number.parseInt(decimal, 10)))
+    .replace(/&colon;/giu, ':')
+    .replace(/&(?:tab|newline);/giu, '');
 }
 
-/** A text document at `head`, read whole when it is small enough and is
- * UTF-8; null otherwise (a missing blob in a partial clone included). */
-function readDocument(read: CarryRead, head: string, path: string): string | null {
-  const size = read(['cat-file', '-s', `${head}:${path}`]);
+/** A character a browser drops from a URL scheme, or one that hides
+ * between its letters: blanks, controls and the invisible format marks. */
+function isIgnoredInScheme(character: string): boolean {
+  const code = character.codePointAt(0)!;
+  return /\s/u.test(character) || code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0xad ||
+    (code >= 0x200b && code <= 0x200f) || code === 0x2060 || code === 0xfeff;
+}
+
+/** Whether one line outside a fence is active: markup, an expression, a
+ * module line, or a `javascript:` or `vbscript:` link in any case, with
+ * character references or blanks inside it. */
+function isActiveLine(line: string): boolean {
+  if (ACTIVE_TEXT.test(line)) return true;
+  const compact = [...decodedForSchemes(line)].filter((character) => !isIgnoredInScheme(character)).join('').toLowerCase();
+  return compact.includes('javascript:') || compact.includes('vbscript:');
+}
+
+/**
+ * The active lines of a document, repeats kept, in order: every line
+ * outside a plain fenced code block that holds markup, an expression, a
+ * module line or a script link, every line anywhere that holds three fence
+ * marks other than as a plain fence, and the opening line of a fence that
+ * never closes. Inline code does not excuse a line.
+ */
+export function activeLines(text: string): readonly string[] {
+  const active: string[] = [];
+  let open: { readonly mark: string; readonly length: number; readonly line: string } | null = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const fence = PLAIN_FENCE.exec(line);
+    if (open !== null) {
+      if (fence !== null && fence[2] === '' && fence[1]![0] === open.mark && fence[1]!.length >= open.length) open = null;
+      else if (fence === null && THREE_MARKS.test(line)) active.push(line);
+      continue;
+    }
+    if (fence !== null) {
+      open = { mark: fence[1]![0]!, length: fence[1]!.length, line };
+      continue;
+    }
+    if (THREE_MARKS.test(line) || isActiveLine(line)) active.push(line);
+  }
+  if (open !== null) active.push(open.line);
+  return active;
+}
+
+/** The first active line `after` has that `before` did not (repeats
+ * counted), or null: an old page that always held markup can have its
+ * words fixed; a change that adds markup, or unbalances a fence, waits. */
+export function newActiveLine(before: string, after: string): string | null {
+  const left = new Map<string, number>();
+  for (const line of activeLines(before)) left.set(line, (left.get(line) ?? 0) + 1);
+  for (const line of activeLines(after)) {
+    const count = left.get(line) ?? 0;
+    if (count === 0) return line;
+    left.set(line, count - 1);
+  }
+  return null;
+}
+
+/** A text file at `commit`, read whole when it is small enough and is
+ * UTF-8 without a NUL; null otherwise (a missing blob in a partial clone
+ * included). */
+function readText(read: CarryRead, commit: string, path: string): string | null {
+  return readBlobText(read, `${commit}:${path}`);
+}
+
+function readBlobText(read: CarryRead, object: string): string | null {
+  const size = read(['cat-file', '-s', object]);
   if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= DOCUMENT_READ_MAX_BYTES)) return null;
-  const blob = read(['cat-file', 'blob', `${head}:${path}`]);
+  const blob = read(['cat-file', 'blob', object]);
   if (blob.status !== 0 || blob.overflow || blob.stdout.includes(0)) return null;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
   } catch {
     return null;
   }
+}
+
+// ------------------------------------------------------------------
+// Instructions by import
+// ------------------------------------------------------------------
+
+/** How many hops of `@path` imports are followed (Claude Code follows
+ * five), and how many files at most are read for them. */
+export const INSTRUCTION_IMPORT_MAX_DEPTH = 8;
+export const INSTRUCTION_IMPORT_MAX_FILES = 200;
+
+/** A repository path as a case-folding filesystem may match it. */
+function foldedPath(path: string): string {
+  return path.normalize('NFKC').toLowerCase();
+}
+
+/** `path` with `.` and `..` resolved; null when it leaves the repository
+ * or names nothing. */
+function normalRepoPath(path: string): string | null {
+  const segments: string[] = [];
+  for (const segment of path.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.length === 0 ? null : segments.join('/');
+}
+
+/**
+ * The repository paths the `@path` imports in one instruction file can
+ * name (Claude Code's memory imports, Gemini CLI's `GEMINI.md` imports):
+ * each `@` at a line's start or after a blank, bracket, quote or emphasis
+ * mark, read relative to the importing file's folder and to the
+ * repository's root, with and without trailing sentence punctuation.
+ * Absolute and home paths name nothing in the repository. It reads more
+ * than a runtime does (imports inside code too), which only ever refuses
+ * more.
+ */
+export function instructionImportTargets(text: string, fromPath: string): readonly string[] {
+  const slash = fromPath.lastIndexOf('/');
+  const folder = slash < 0 ? '' : fromPath.slice(0, slash);
+  const targets = new Set<string>();
+  for (const match of text.matchAll(/(?:^|[\s([{"'`*_>])@([^\s()[\]{}"'`<>|]+)/gu)) {
+    const token = match[1]!;
+    for (const raw of new Set([token, token.replace(/[.,;:!?]+$/u, '')])) {
+      if (raw === '' || raw.startsWith('/') || raw.startsWith('~')) continue;
+      for (const joined of [folder === '' ? raw : `${folder}/${raw}`, raw]) {
+        const normal = normalRepoPath(joined);
+        if (normal !== null) targets.add(normal);
+      }
+    }
+  }
+  return [...targets];
+}
+
+interface TreeBlob {
+  readonly path: string;
+  readonly mode: string;
+  readonly oid: string;
+}
+
+/** A blob's text for import reading: the text, `binary` when it is not
+ * UTF-8 text (a picture has no imports), or null when it cannot be read or
+ * is too large to read whole. */
+function importableText(read: CarryRead, oid: string): string | 'binary' | null {
+  const size = read(['cat-file', '-s', oid]);
+  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= DOCUMENT_READ_MAX_BYTES)) return null;
+  const blob = read(['cat-file', 'blob', oid]);
+  if (blob.status !== 0 || blob.overflow) return null;
+  if (blob.stdout.includes(0)) return 'binary';
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
+  } catch {
+    return 'binary';
+  }
+}
+
+/**
+ * Every repository file that an agent instruction file at `commit` imports
+ * with `@path`, followed through further imports and through symlinks (a
+ * `CLAUDE.md` linked to a document makes that document an instruction
+ * file), folded for comparison. Such a file is read as instructions, so it
+ * is never documentation. Null when git cannot say: the tree listing is cut
+ * off, an instruction file or import cannot be read, or the chain passes
+ * {@link INSTRUCTION_IMPORT_MAX_FILES}.
+ */
+export function instructionImportsAt(read: CarryRead, commit: string, check: () => void = () => {}): ReadonlySet<string> | null {
+  const listing = read(['ls-tree', '-r', '-z', '--full-tree', commit]);
+  if (listing.status !== 0 || listing.overflow) return null;
+  const blobs = new Map<string, TreeBlob>();
+  for (const entry of listing.stdout.toString('utf-8').split('\0')) {
+    if (entry === '') continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) return null;
+    const [mode, type, oid] = entry.slice(0, tab).split(' ');
+    if (type !== 'blob' || mode === undefined || oid === undefined) continue;
+    const path = entry.slice(tab + 1);
+    blobs.set(foldedPath(path), { path, mode, oid });
+  }
+  const imported = new Set<string>();
+  const queue: { readonly blob: TreeBlob; readonly depth: number }[] = [];
+  const seen = new Set<string>();
+  for (const [folded, blob] of blobs) {
+    if (!isAgentInstructionFile(blob.path)) continue;
+    seen.add(folded);
+    queue.push({ blob, depth: 0 });
+  }
+  let reads = 0;
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    check();
+    reads += 1;
+    if (reads > INSTRUCTION_IMPORT_MAX_FILES) return null;
+    const text = importableText(read, next.blob.oid);
+    if (text === null) return null;
+    if (text === 'binary') continue;
+    const slash = next.blob.path.lastIndexOf('/');
+    const names = next.blob.mode === '120000'
+      ? [normalRepoPath(slash < 0 ? text.trim() : `${next.blob.path.slice(0, slash)}/${text.trim()}`)].filter((name): name is string => name !== null)
+      : instructionImportTargets(text, next.blob.path);
+    for (const name of names) {
+      const folded = foldedPath(name);
+      const target = blobs.get(folded);
+      if (target === undefined) continue;
+      imported.add(folded);
+      if (seen.has(folded) || next.depth + 1 > INSTRUCTION_IMPORT_MAX_DEPTH) continue;
+      seen.add(folded);
+      queue.push({ blob: target, depth: next.depth + 1 });
+    }
+  }
+  return imported;
 }
 
 // ------------------------------------------------------------------
@@ -340,7 +568,9 @@ function oneMergeBase(read: CarryRead, base: string, head: string, target: strin
   if (count === 0) return true;
   const tip = target === null ? null : carryCommit(read, target.trim().toLowerCase());
   if (tip === null) return 'target_unknown';
-  return soleMergeBase(read, tip, head) === base ? true : 'several_merge_bases';
+  const sole = soleMergeBase(read, tip, head);
+  if (sole === null) return 'several_merge_bases';
+  return sole === base ? true : 'merge_base_differs';
 }
 
 function fileClass(record: CoverageDiffRecord, isDocs: (path: string) => boolean): LowRiskClass | LowRiskRefusal {
@@ -387,13 +617,26 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
     const judged = fileClass(record, isDocs);
     if (judged !== 'documentation' && judged !== 'test') return refuse(judged, record.path);
     const extension = extensionOf(baseName(record.path));
+    if (judged === 'test' && extension === 'go') {
+      const text = readText(read, head, record.path);
+      if (text === null) return refuse('test_unreadable', record.path);
+      const refusal = goTestRefusal(text);
+      if (refusal !== null) return refuse(refusal, record.path);
+    }
     if (judged === 'documentation' && TEXT_DOCUMENT_EXTENSIONS.has(extension)) {
-      const text = readDocument(read, head, record.path);
-      if (text === null) return refuse('documentation_unreadable', record.path);
-      if (hasActiveContent(text, MARKDOWN_EXTENSIONS.has(extension))) return refuse('documentation_active_content', record.path);
+      const after = readText(read, head, record.path);
+      const before = record.status === 'A' ? '' : readText(read, base, record.path);
+      if (after === null || before === null) return refuse('documentation_unreadable', record.path);
+      if (newActiveLine(before, after) !== null) return refuse('documentation_active_content', record.path);
     }
     files.push({ path: record.path, class: judged });
   }
+  // A file an instruction file imports is read as instructions too. Only a
+  // change that passed every other rule pays for reading them.
+  const imported = instructionImportsAt(read, base, deadline.check);
+  if (imported === null) return refuse('instruction_imports_unreadable');
+  const instruction = files.find((file) => imported.has(foldedPath(file.path)));
+  if (instruction !== undefined) return refuse('instruction_file', instruction.path);
   return { lowRisk: true, base, head, files, manifestBlob: rules.manifestBlob };
 }
 
