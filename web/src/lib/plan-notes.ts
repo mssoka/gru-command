@@ -6,11 +6,11 @@
  * The DOM is only read here; web/src/ui/plan-notes.ts draws.
  */
 
-import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
+import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, BUILD_PLAN_TITLE, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
 import { quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus } from '../../../src/plans/notes.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
-export { PLAN_NOTE_TEXT_MAX_CHARS, PLAN_NOTES_TRAY_MAX, quoteStarts } from '../../../src/plans/notes.js';
+export { PLAN_NOTE_BUILD_KEY, PLAN_NOTE_TEXT_MAX_CHARS, PLAN_NOTES_TRAY_MAX, quoteStarts } from '../../../src/plans/notes.js';
 export type { PlanNote as PlanNoteJson, PlanNotePart } from '../../../src/plans/notes.js';
 
 /** A chip's colour: blue is a note, green done, yellow for a reply the
@@ -51,6 +51,8 @@ export function notePlace(part: PlanNotePart, key: string): string {
     case 'requirement': return `Requirement ${key}`;
     case 'assumption': return `What ${PLANNER_NAME} assumed`;
     case 'idea': return 'Ideas for later';
+    case 'build':
+    case 'heist': return BUILD_PLAN_TITLE;
   }
 }
 
@@ -82,7 +84,9 @@ export function shownWalk(root: Node): ShownWalk {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const element = node as Element;
-    if (element.classList.contains('md-code__lang')) return;
+    // GC's own words beside a part's (a code block's language, a heist's
+    // "Builds R1" and "Done when:") are not the part's text.
+    if (element.classList.contains('md-code__lang') || element.hasAttribute('data-note-skip')) return;
     if (element.tagName === 'BR') {
       text += '\n';
       return;

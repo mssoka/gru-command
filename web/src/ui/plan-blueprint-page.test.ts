@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { notePartText } from '../../../src/plans/notes.js';
+import { exampleDocument, PANTRY_AGREED, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { shownWalk } from '../lib/plan-notes.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanNoteJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import {
   BLUEPRINT_READING_EVENT,
@@ -1338,10 +1340,13 @@ describe('the Blueprint page: notes', () => {
   const submit = (form: HTMLElement): void => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); };
   const frame = (): Promise<void> => new Promise((resolve) => { requestAnimationFrame(() => resolve()); });
   /** Select `length` characters of `text` from `at`, as the owner would, and let the bar read it. */
-  const selectWords = async (text: Text, at: number, length: number): Promise<void> => {
+  /** Select `length` characters of `text` from `at`, or up to `endAt` in
+   * `end` (words across a bold title), and let the bar read it. */
+  const selectWords = async (text: Text, at: number, length: number, end?: { readonly node: Text; readonly at: number }): Promise<void> => {
     const range = document.createRange();
     range.setStart(text, at);
-    range.setEnd(text, at + length);
+    if (end === undefined) range.setEnd(text, at + length);
+    else range.setEnd(end.node, end.at);
     const selection = document.getSelection()!;
     selection.removeAllRanges();
     selection.addRange(range);
@@ -1486,6 +1491,80 @@ describe('the Blueprint page: notes', () => {
     // The part let go (another plan, or the page): the bar goes with it.
     r.part.dispose();
     expect(document.querySelector('.plan-note-bar')).toBeNull();
+  });
+
+  it('takes notes on the build plan like the rest: the whole of it or one heist, and words in its order or a heist, never GC\'s words beside them', async () => {
+    const built = exampleDocument(PANTRY_AGREED);
+    const r = rig();
+    // An answer newer than this version holds Shared list: it wears "Waits on you".
+    r.part.update(r.view({ blueprint: revision(2, built), questions: [{ ...answered, changedSinceBlueprint: true }] }));
+    expect(r.$$('.plan-build__heist .plan-build__waits').map((chip) => chip.closest<HTMLElement>('.plan-build__heist')!.dataset['key'])).toEqual(['shared-list']);
+    // The page's text is GC's (with the line break that ends a block), so
+    // words found on one are found on the other, at the same time.
+    expect(shownWalk(r.$('.plan-build__order')).text).toBe(`${notePartText(built, 'build', 'build')}\n`);
+    for (const heist of r.$$('.plan-build__heist')) expect(shownWalk(heist).text).toBe(`${notePartText(built, 'heist', heist.dataset['key']!)}\n`);
+    // Its own Add a note: the whole build plan, or which heist.
+    r.$<HTMLButtonElement>('[data-block="build"] .plan-note-add').click();
+    const pick = r.$<HTMLSelectElement>('[data-block="build"] .plan-note-form select');
+    expect([...pick.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['build:build', 'The whole build plan'],
+      ...built.build!.heists.map((heist) => [`heist:${heist.key}`, heist.title]),
+    ]);
+    pick.value = 'heist:quick-add';
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Typing first.';
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Typing first.', { part: 'heist', key: 'quick-add', quote: null, occurrence: null, revision: 2 });
+    // Words in a heist: the form opens in that heist.
+    const goal = r.$('.plan-build__heist[data-key="quick-add"] .plan-build__goal p').firstChild as Text;
+    await selectWords(goal, goal.data.indexOf('one scan'), 'one scan'.length);
+    const bar = document.querySelector<HTMLElement>('.plan-note-bar')!;
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    const inHeist = r.$('.plan-build__heist[data-key="quick-add"] .plan-note-form');
+    expect(inHeist.querySelector('.plan-note-form__on')?.textContent).toBe('On Build plan: one scan');
+    // The form inside the heist is not the heist's text.
+    expect(shownWalk(r.$('.plan-build__heist[data-key="quick-add"]')).text).toBe(`${notePartText(built, 'heist', 'quick-add')}\n`);
+    inHeist.querySelector('textarea')!.value = 'Or a photo.';
+    submit(inHeist);
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Or a photo.', { part: 'heist', key: 'quick-add', quote: 'one scan', occurrence: 1, revision: 2 });
+    // Words in the order are the build plan's, and the form opens under it.
+    // "once Live updates is merged": a title in bold between two runs of words.
+    const last = [...r.$('.plan-build__order .plan-build__line[data-lead="Last"]').childNodes].filter((node): node is Text => node instanceof Text);
+    const before = last.find((node) => node.data.endsWith('once '))!;
+    const after = last.find((node) => node.data.startsWith(' is merged'))!;
+    await selectWords(before, before.data.indexOf('once'), 0, { node: after, at: ' is merged'.length });
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    expect(r.$('.plan-build__note + .plan-note-form .plan-note-form__on').textContent).toBe('On Build plan: once Live updates is merged');
+    // GC's words beside a heist's are not its: no note on them.
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+    const covers = r.$('.plan-build__heist[data-key="quick-add"] .plan-build__covers').firstChild as Text;
+    await selectWords(covers, 0, covers.data.length);
+    expect(bar.hidden).toBe(true);
+    // Its notes' words in blue, and the tray says which heist.
+    const on = (part: string, key: string, quote: string | null): PlanNoteJson['on'] => ({ part: part as PlanNoteJson['on']['part'], key, quote, occurrence: quote === null ? null : 1, revision: 2 });
+    r.part.update(r.view({ blueprint: revision(2, built), notes: [
+      note('N1', { on: on('heist', 'quick-add', 'one scan') }),
+      note('N2', { on: on('build', 'build', 'once Live updates is merged') }),
+      note('N3', { on: on('heist', 'shared-list', null) }),
+      note('N4', { on: on('build', 'build', null) }),
+    ] }));
+    // Words across a bold title are marked a piece at a time.
+    const blue = new Map<string, string[]>();
+    for (const mark of r.$$('mark[data-note]')) {
+      const key = `${mark.dataset['note']} ${mark.closest<HTMLElement>('[data-note-part]')!.dataset['notePart']}`;
+      blue.set(key, [...(blue.get(key) ?? []), mark.textContent ?? '']);
+    }
+    expect([...blue].map(([key, pieces]) => [key, pieces.join('')])).toEqual([
+      ['N2 build', 'once Live updates is merged'],
+      ['N1 heist', 'one scan'],
+    ]);
+    expect(r.$$('.plan-notes .plan-note__head').map((head) => head.textContent)).toEqual([
+      'To sendBuild planQuick addone scan',
+      'To sendBuild planonce Live updates is merged',
+      'To sendBuild planShared list',
+      'To sendBuild planthe whole part',
+    ]);
   });
 
   it('keeps the note being written, its words and the focus, through a read that draws the page again; a new version since says so and keeps the words', async () => {

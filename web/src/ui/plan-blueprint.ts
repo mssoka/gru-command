@@ -60,7 +60,7 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
-import type { PlanNotePart } from '../lib/plan-notes.js';
+import { PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
 import { isComposing } from './plan-deck.js';
 import { drawBuildPlan } from './plan-build.js';
 import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoteChoice, type NoteTarget } from './plan-notes.js';
@@ -436,6 +436,22 @@ function blockOfNote(target: Pick<NoteTarget, 'part' | 'key'>): BlueprintBlockKe
     case 'requirement': return 'requirements';
     case 'assumption': return 'assumed';
     case 'idea': return 'parked';
+    case 'build':
+    case 'heist': return 'build';
+  }
+}
+
+/** The form's place for words selected in the build plan's order: under it. */
+const BUILD_ORDER_ITEM = 'order';
+
+/** Where the form for words selected in a part goes: in a requirement's row,
+ * a heist's, or under the build plan's order; null for the end of its block. */
+function noteItem(target: Pick<NoteTarget, 'part' | 'key'>): string | null {
+  switch (target.part) {
+    case 'requirement':
+    case 'heist': return target.key;
+    case 'build': return BUILD_ORDER_ITEM;
+    default: return null;
   }
 }
 
@@ -663,13 +679,15 @@ class SectionsPart implements BlueprintPartHandle {
     }, (note) => this.showNoteWords(note), (part, key) => {
       const latest = this.view?.blueprint;
       if (latest?.format !== 2) return undefined;
-      return part === 'assumption'
-        ? latest.document.assumptions.find((assumption) => assumption.key === key)?.says
-        : latest.document.ideas.find((idea) => idea.key === key)?.text;
+      switch (part) {
+        case 'assumption': return latest.document.assumptions.find((assumption) => assumption.key === key)?.says;
+        case 'idea': return latest.document.ideas.find((idea) => idea.key === key)?.text;
+        case 'heist': return latest.document.build?.heists.find((heist) => heist.key === key)?.title;
+      }
     });
     this.bar = new SelectionBar(
       (node) => this.notablePart(node),
-      (target) => this.openNote({ target }, blockOfNote(target), target.part === 'requirement' ? target.key : null),
+      (target) => this.openNote({ target }, blockOfNote(target), noteItem(target)),
       () => this.notable(),
     );
   }
@@ -1165,6 +1183,12 @@ class SectionsPart implements BlueprintPartHandle {
       case 'parked':
         this.openNote(pick(doc.ideas.map((idea) => ({ part: 'idea', key: idea.key, label: shortLine(idea.text) }))), key, null);
         return;
+      case 'build':
+        this.openNote(pick([
+          { part: 'build', key: PLAN_NOTE_BUILD_KEY, label: 'The whole build plan' },
+          ...(doc.build?.heists ?? []).map((heist): NoteChoice => ({ part: 'heist', key: heist.key, label: heist.title })),
+        ]), key, null);
+        return;
       default:
         this.openNote({ target: { part: 'section', key, quote: null, occurrence: null } }, key, null);
     }
@@ -1421,7 +1445,7 @@ class SectionsPart implements BlueprintPartHandle {
         case 'parked': this.drawParked(block, doc, marks, writable); break;
         // The build plan (#693 phase 3) is web/src/ui/plan-build.ts's: what
         // holds it is said on the version that would be built from.
-        case 'build': block.append(drawBuildPlan(doc, view.questions, { holds: writable })); break;
+        case 'build': block.append(this.drawBuild(doc, view.questions, writable, markNotes, form)); break;
         default: {
           const body = renderMarkdown(doc.sections[key] ?? '', el('div', 'plan-doc__md plan-bp__md'));
           markQuotes(body, quotesOn(doc, key), decorate);
@@ -1474,6 +1498,32 @@ class SectionsPart implements BlueprintPartHandle {
       if (on) shown.push({ kind: 'starred', key, text: '' });
     }
     return shown;
+  }
+
+  /** The build plan (#693 phase 3, web/src/ui/plan-build.ts), whose order
+   * and heists take notes like the rest: words in the order are the build
+   * plan's, words in a heist that heist's. What holds it is said on the
+   * version that would be built from. */
+  private drawBuild(
+    doc: BlueprintDocument,
+    questions: BlueprintView['questions'],
+    writable: boolean,
+    markNotes: (root: HTMLElement, part: PlanNotePart, key: string) => void,
+    form: OpenNote | null,
+  ): HTMLElement {
+    const root = drawBuildPlan(doc, questions, { holds: writable });
+    const order = root.querySelector<HTMLElement>('.plan-build__order');
+    const together = root.querySelector<HTMLElement>('.plan-build__note');
+    if (order === null || together === null) throw new Error('drawBuildPlan drew no order: the build plan cannot take notes');
+    markNotes(order, 'build', PLAN_NOTE_BUILD_KEY);
+    if (form?.block === 'build' && form.item === BUILD_ORDER_ITEM) together.after(form.form.root);
+    for (const heist of root.querySelectorAll<HTMLElement>('.plan-build__heist')) {
+      const key = heist.dataset['key'];
+      if (key === undefined) throw new Error('drawBuildPlan drew a heist without its key');
+      markNotes(heist, 'heist', key);
+      if (form?.block === 'build' && form.item === key) heist.append(form.form.root);
+    }
+    return root;
   }
 
   private drawRequirements(

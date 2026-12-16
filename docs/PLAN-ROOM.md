@@ -745,8 +745,9 @@ server share.
 
 The owner's notes on the Blueprint, so a change they want is never lost
 and never made silently. On the latest version the owner selects words in
-one part (a section, a requirement, one of Margo's assumptions or an idea
-for later), or picks a part as a whole, and writes a line. The note waits
+one part (a section, a requirement, one of Margo's assumptions, an idea
+for later, the build plan's order or one heist), or picks a part as a
+whole, and writes a line. The note waits
 in a **tray**, where the owner may still change it or take it back. **Send
 notes to Margo** sends the whole tray as one owner message, so a turn
 follows. Every one of her turns lists the notes she has not closed, with
@@ -759,7 +760,7 @@ A note, as the plan's view gives it (`src/plans/notes.ts`):
 | `id` | `N1`, `N2`, … within the plan, never reused: a note taken back keeps its number |
 | `from` | `owner` |
 | `text` | the owner's words, at most 1 000 characters |
-| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption` or `idea`, `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
+| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`) or `heist` (one heist of it, by key), `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
 | `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
 | `sent` | `{at, messageId, revision}`: the latest send, with the version the Blueprint was at then; null in the tray |
 | `closing` | `{how, key, revision, reply, at}`: how Margo closed it; null until she does |
@@ -767,7 +768,11 @@ A note, as the plan's view gives it (`src/plans/notes.ts`):
 
 The words are found in the part as the page shows it: a section's Markdown
 and a requirement's line with their marks taken out, as for an
-assumption's quote; an assumption's or an idea's words as they are. They
+assumption's quote; an assumption's or an idea's words as they are; the
+build plan's order one line per wave, and a later wave of several as its
+lead then one line per heist (`buildOrderShown`); a heist's title, goal
+and how to tell it works, one after another, without GC's words beside
+them ("Builds R1", "Waits on you", "Done when:"; `heistShown`). They
 are one line of at most 200 characters, with no space before or after, and
 `occurrence` counts every time they show, overlapping ones too. A note goes
 only on the latest version, only on a document (not phase 1's Markdown),
@@ -779,7 +784,7 @@ reply}`. `reply` is her line, which the owner reads on the note (at most
 
 | `how` | GC checks | The note reads |
 |---|---|---|
-| `version` | a version written after the note was sent changes its part: the latest version is newer than `sent.revision`, and the part differs between them | done |
+| `version` | a version written after the note was sent changes its part: the latest version is newer than `sent.revision`, and the part differs between them (for the build plan, any heist; for a heist, anything it holds, what it waits on included) | done |
 | `card` | `key` is a card of the plan that was not taken back | done |
 | `assumption` | `key` is an assumption in the latest version | done |
 | `idea` | `key` is an idea for later in the latest version | done |
@@ -807,9 +812,11 @@ archived plan show none, and the tray shows only under the latest.
 
 - **Add a note** beside each block's title, the decisions' aside: a
   section's takes a note on the whole of it; the requirements', What
-  Margo assumed's and the ideas for later's ask which one first. It works
+  Margo assumed's and the ideas for later's ask which one first, and the
+  build plan's asks for the whole build plan or one heist. It works
   from the keyboard, and pressed again it closes the form.
-- **Selected words.** Words selected in a section or a requirement offer
+- **Selected words.** Words selected in a section, a requirement, the
+  build plan's order or a heist offer
   **Add a note** in a small bar: under the words with a mouse, and at the
   bottom of the screen on a touch screen, clear of the system's own
   selection menu. Words on more than one line, or longer than a quote

@@ -2,9 +2,13 @@ import {
   BLUEPRINT_SECTION_KEYS,
   BLUEPRINT_SECTION_TITLES,
   blueprintShownBlock,
+  blueprintShownText,
   type BlueprintDocument,
   type BlueprintSectionKey,
+  type BuildHeist,
+  type BuildPlan,
 } from './blueprint-doc.js';
+import { buildOrderLines, markdownWithoutHeadings } from './build-plan.js';
 
 /**
  * Notes on the Blueprint (#693 phase 4, docs/PLAN-ROOM.md "Notes"). The owner
@@ -19,10 +23,14 @@ import {
  * what the plan's view shows. It is pure, so the page imports it too.
  */
 
-export const PLAN_NOTE_PARTS = ['section', 'requirement', 'assumption', 'idea'] as const;
+export const PLAN_NOTE_PARTS = ['section', 'requirement', 'assumption', 'idea', 'build', 'heist'] as const;
 /** What a note is on: one of the six sections, a requirement by id, one of
- * Margo's assumptions or an idea for later, by key. */
+ * Margo's assumptions or an idea for later, by key, the build plan as a
+ * whole or its order (`build`, key `build`), or one heist of it, by key. */
 export type PlanNotePart = (typeof PLAN_NOTE_PARTS)[number];
+
+/** The key of the one `build` part: the build plan. */
+export const PLAN_NOTE_BUILD_KEY = 'build';
 
 export const PLAN_NOTE_FROM = ['owner'] as const;
 /** Who wrote a note. Only the owner, so far. */
@@ -114,8 +122,9 @@ function isSectionKey(key: string): key is BlueprintSectionKey {
  * The text of a part as the page shows it, where a note's words are found:
  * a section's Markdown and a requirement's line through the page's own
  * rules (`blueprintShownBlock`), an assumption's or an idea's words as they
- * are. Undefined when the document has no such part; null for a section
- * left empty.
+ * are, the build plan's order (`buildOrderShown`) and a heist's own words
+ * (`heistShown`). Undefined when the document has no such part; null for a
+ * section left empty.
  */
 export function notePartText(doc: BlueprintDocument, part: PlanNotePart, key: string): string | null | undefined {
   switch (part) {
@@ -123,13 +132,40 @@ export function notePartText(doc: BlueprintDocument, part: PlanNotePart, key: st
     case 'requirement': return doc.requirements.some((requirement) => requirement.id === key) ? blueprintShownBlock(doc, key) : undefined;
     case 'assumption': return doc.assumptions.find((assumption) => assumption.key === key)?.says;
     case 'idea': return doc.ideas.find((idea) => idea.key === key)?.text;
+    case 'build': return key === PLAN_NOTE_BUILD_KEY && doc.build !== null ? buildOrderShown(doc.build) : undefined;
+    case 'heist': {
+      const heist = doc.build?.heists.find((candidate) => candidate.key === key);
+      return heist === undefined ? undefined : heistShown(heist);
+    }
   }
+}
+
+/**
+ * The build plan's order as the page shows it, where words in it are found:
+ * one line per wave ("First: Shared list and Barcode scanning, at the same
+ * time."), and a later wave of several as its lead, then one line per heist.
+ */
+export function buildOrderShown(build: BuildPlan): string {
+  return buildOrderLines(build)
+    .flatMap((line) => (line.said === '' ? [line.text, ...line.items.map((item) => item.text)] : [line.text]))
+    .join('\n');
+}
+
+/**
+ * A heist's own words as the page shows them: its title, its goal, then how
+ * anyone can tell it works, each through the page's rules. GC's words beside
+ * them ("Builds R1", "Waits on you", "Done when:") are not the heist's and
+ * are left out.
+ */
+export function heistShown(heist: BuildHeist): string {
+  return [heist.title, blueprintShownText(markdownWithoutHeadings(heist.goal)), blueprintShownText(markdownWithoutHeadings(heist.verify))].join('\n');
 }
 
 /**
  * Everything a part holds, to tell whether a version changed it: the
  * section's Markdown, the requirement with whether it is dropped, the
- * assumption with where it shows, the idea's words. Undefined when the
+ * assumption with where it shows, the idea's words, the whole build plan,
+ * or the heist with what it builds and waits on. Undefined when the
  * document has no such part.
  */
 export function notePartContent(doc: BlueprintDocument, part: PlanNotePart, key: string): string | undefined {
@@ -139,6 +175,8 @@ export function notePartContent(doc: BlueprintDocument, part: PlanNotePart, key:
       case 'requirement': return doc.requirements.find((requirement) => requirement.id === key);
       case 'assumption': return doc.assumptions.find((assumption) => assumption.key === key);
       case 'idea': return doc.ideas.find((idea) => idea.key === key);
+      case 'build': return key === PLAN_NOTE_BUILD_KEY && doc.build !== null ? doc.build : undefined;
+      case 'heist': return doc.build?.heists.find((heist) => heist.key === key);
     }
   })();
   return found === undefined ? undefined : JSON.stringify(found);
@@ -156,13 +194,16 @@ export function quoteStarts(text: string, quote: string): readonly number[] {
 
 /** A part as the owner and Margo read its name: `the section "What done
  * looks like"`, `requirement R3`, `the assumption "sync"`, `the idea for
- * later "dark-mode"`. */
+ * later "dark-mode"`, `the build plan`, `the heist "quick-add" of the build
+ * plan`. */
 export function notePartName(part: PlanNotePart, key: string): string {
   switch (part) {
     case 'section': return isSectionKey(key) ? `the section "${BLUEPRINT_SECTION_TITLES[key]}"` : `the section "${key}"`;
     case 'requirement': return `requirement ${key}`;
     case 'assumption': return `the assumption "${key}"`;
     case 'idea': return `the idea for later "${key}"`;
+    case 'build': return 'the build plan';
+    case 'heist': return `the heist "${key}" of the build plan`;
   }
 }
 

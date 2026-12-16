@@ -6,7 +6,7 @@ import { EventBus, type BusEvent } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
-import { foldPlanNotes, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, PlanNoteEventError, quoteStarts } from '../src/plans/notes.js';
+import { foldPlanNotes, notePartText, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, PlanNoteEventError, quoteStarts } from '../src/plans/notes.js';
 import { buildPlannerPrompt, openNotes } from '../src/plans/planner.js';
 
 /**
@@ -106,7 +106,7 @@ describe('notes: the owner\'s tray', () => {
       [{ ...words(' a few minutes'), revision: 2 }, 'plan_invalid', 'note on.quote must be the words as they show, with no space or line break before or after them'],
       [{ part: 'section', key: 'what', occurrence: 1, revision: 2 }, 'plan_invalid', 'note on.occurrence says which time the words show, and this note quotes no words'],
       [{ ...words('a few minutes', 0), revision: 2 }, 'plan_invalid', 'note on.occurrence must say which time the words show in the part, from 1'],
-      [{ part: 'step', key: 'what', revision: 2 }, 'plan_invalid', 'note on.part must be one of section, requirement, assumption, idea'],
+      [{ part: 'step', key: 'what', revision: 2 }, 'plan_invalid', 'note on.part must be one of section, requirement, assumption, idea, build, heist'],
     ];
     for (const [on, code, message] of cases) {
       const refused = refusal(() => f.ledger.addPlanNote(f.id, { text: 'Hm.', on }));
@@ -115,6 +115,50 @@ describe('notes: the owner\'s tray', () => {
     expect(f.notes()).toEqual([]);
     f.ledger.archivePlan(f.id);
     expect(refusal(() => f.add(words('a few minutes'))).code).toBe('plan_archived');
+  });
+
+  it('takes notes on the build plan, its order or one heist, on the words the page shows and not on GC\'s beside them', () => {
+    const f = fixture();
+    f.write();
+    const latest = f.ledger.getPlanView(f.id).blueprint;
+    if (latest?.format !== 2) throw new Error('the fixture writes a document');
+    expect([notePartText(latest.document, 'build', 'build'), notePartText(latest.document, 'heist', 'offline')]).toEqual([
+      'First: Shared list.\nThen: Offline ticks, once Shared list is merged, because it sends ticks to the shared list.',
+      'Offline ticks\nTicks made with no signal catch up.\nTick with no signal, reconnect, see it on both.',
+    ]);
+    f.add({ part: 'build', key: 'build', quote: 'once Shared list is merged', occurrence: 1 });
+    f.add({ part: 'heist', key: 'offline', quote: 'catch up', occurrence: 1 });
+    f.add({ part: 'heist', key: 'list', quote: null, occurrence: null });
+    f.add({ part: 'build', key: 'build', quote: null, occurrence: null });
+    expect(f.notes().map((note) => [note.id, note.on.part, note.on.key, note.on.quote])).toEqual([
+      ['N1', 'build', 'build', 'once Shared list is merged'],
+      ['N2', 'heist', 'offline', 'catch up'],
+      ['N3', 'heist', 'list', null],
+      ['N4', 'build', 'build', null],
+    ]);
+    const cases: [Record<string, unknown>, string][] = [
+      [{ part: 'heist', key: 'offline', quote: 'Builds R2', occurrence: 1, revision: 1 }, 'the words "Builds R2" are not in the heist "offline" of the build plan as the page shows it'],
+      [{ part: 'heist', key: 'offline', quote: 'Done when', occurrence: 1, revision: 1 }, 'the words "Done when" are not in the heist "offline" of the build plan as the page shows it'],
+      [{ part: 'heist', key: 'scanning', revision: 1 }, 'version 1 of the Blueprint does not have the heist "scanning" of the build plan'],
+      [{ part: 'build', key: 'list', revision: 1 }, 'version 1 of the Blueprint does not have the build plan'],
+    ];
+    for (const [on, message] of cases) {
+      const refused = refusal(() => f.ledger.addPlanNote(f.id, { text: 'Hm.', on }));
+      expect([on, refused.code, refused.message]).toEqual([on, 'plan_invalid', message]);
+    }
+    // Margo closes one with a version that changes it: the heist, or the build plan as a whole.
+    f.ledger.sendPlanNotes(f.id, {});
+    f.write({ build: { heists: [
+      { key: 'list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone; it shows on the other.', covers: ['R1'] },
+      { key: 'offline', title: 'Offline ticks', goal: 'Ticks made with no signal catch up within a minute.', verify: 'Tick with no signal, reconnect, see it on both.', covers: ['R2'], after: ['list'], because: 'it sends ticks to the shared list' },
+    ] } });
+    expect(f.ledger.resolvePlanNote(f.id, 'N2', { how: 'version', reply: 'Within a minute now.' }).status).toBe('done');
+    expect(f.ledger.resolvePlanNote(f.id, 'N4', { how: 'version', reply: 'Offline ticks changed.' }).status).toBe('done');
+    const same = refusal(() => f.ledger.resolvePlanNote(f.id, 'N3', { how: 'version', reply: 'Done.' }));
+    expect([same.code, same.message]).toEqual(['note_unchanged', 'version 2 has the heist "list" of the build plan as version 1 had it when the owner sent note N3: change it in a new version first, or close the note another way']);
+    // A Blueprint without a build plan has none to take a note.
+    f.write({ build: null });
+    expect(refusal(() => f.add({ part: 'build', key: 'build' })).message).toBe('version 3 of the Blueprint does not have the build plan');
   });
 
   it('changes or takes back a note only while it is in the tray, and never reuses its number', () => {

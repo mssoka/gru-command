@@ -359,8 +359,9 @@ owner gave on the card.
 ### Notes from the owner
 
 The owner can put notes on the Blueprint: on words they selected in one
-part (a section, a requirement, one of your assumptions or an idea for
-later), or on a part as a whole. They send them to you together. Your
+part (a section, a requirement, one of your assumptions, an idea for
+later, the build plan's order or one heist), or on a part as a whole (the
+build plan as a whole, too). They send them to you together. Your
 turn's message lists every note they sent that you have not closed, with
 the words it is on, the version they read, and whether the latest version
 still has those words. It lists them again on every turn until you close
@@ -370,7 +371,9 @@ Deal with each note, then close it, saying how you dealt with it. The owner
 sees that on the note:
 
 - `version`: a version you write after they sent it changes that part.
-  Write the Blueprint first; GC checks that the part changed.
+  Write the Blueprint first; GC checks that the part changed. A note on
+  the build plan closes with any change to it; one on a heist, with a
+  change to that heist.
 - `card`, with the card's `key`: the note needs the owner's decision, so
   you asked a card about it.
 - `assumption`, with its `key`: you decided it yourself, and it is one of

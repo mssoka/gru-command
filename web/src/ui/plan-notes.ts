@@ -139,6 +139,8 @@ export class NoteForm {
     const id = `plan-note-form-${formIds}`;
     this.root = el('form', 'plan-note-form');
     this.root.setAttribute('aria-label', 'Your note');
+    // Placed inside a part (a heist), its words are never the part's.
+    this.root.dataset['noteSkip'] = '';
     this.root.noValidate = true;
     const on = el('p', 'plan-note-form__on');
     if ('target' in where) {
@@ -246,6 +248,14 @@ export class NoteForm {
  * being changed keeps what they typed, from one read of the plan to the
  * next.
  */
+/** The parts that are one of several, named in the tray by their words or
+ * title. */
+export type NoteItemPart = 'assumption' | 'idea' | 'heist';
+
+function isNoteItemPart(part: PlanNotePart): part is NoteItemPart {
+  return part === 'assumption' || part === 'idea' || part === 'heist';
+}
+
 export class NotesTray {
   readonly root: HTMLElement;
   private readonly list: HTMLUListElement;
@@ -259,12 +269,13 @@ export class NotesTray {
 
   /** `showWords` brings a note's words into view in the text, and says
    * false when the latest version no longer has them. `itemWords` gives
-   * an assumption's or an idea's words in the latest version (undefined
-   * once it is gone), so a note on one of them says which. */
+   * an assumption's or an idea's words, or a heist's title, in the latest
+   * version (undefined once it is gone), so a note on one of them says
+   * which. */
   constructor(
     private readonly actions: NoteActions,
     private readonly showWords: (id: string) => boolean,
-    private readonly itemWords: (part: 'assumption' | 'idea', key: string) => string | undefined,
+    private readonly itemWords: (part: NoteItemPart, key: string) => string | undefined,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -326,6 +337,9 @@ export class NotesTray {
     const chip = NOTE_STATUS_CHIPS[note.status];
     const head = el('div', 'plan-note__head');
     head.append(el('span', CHIP_CLASS[chip.tone], chip.label), el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
+    // One of several: its words, or a heist's title, say which.
+    const one = isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
+    if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
     if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
       // A closed note's words are not marked in the text: only quoted here.
       head.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
@@ -341,11 +355,7 @@ export class NotesTray {
         this.draw();
       });
       head.append(words);
-    } else if (note.on.part === 'assumption' || note.on.part === 'idea') {
-      // One of several: its words say which.
-      const words = this.itemWords(note.on.part, note.on.key);
-      head.append(words === undefined ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', words));
-    } else {
+    } else if (one === undefined) {
       head.append(el('span', 'plan-note__whole', 'the whole part'));
     }
     item.append(head);
