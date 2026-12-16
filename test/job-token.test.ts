@@ -301,12 +301,14 @@ describe('job tokens (#678)', () => {
       ['GET', '/'],
       ['PUT', '/api/dispatch'],
       ['POST', '/api/dispatch/jobs/parent/review-request'],
+      ['GET', '/api/dispatch/jobs/parent/review-rounds'],
     ] as const) {
       const answer = await call(h.port, token, method, path, method === 'GET' ? undefined : {});
       expect({ method, path, status: answer.status, json: answer.json }).toMatchObject({ status: 403, json: offRoute });
     }
     // The dispatch routes refuse it by name too when no gate runs before them.
     expect(await call(h.bare, token, 'GET', '/api/dispatch/jobs/parent/worktrees')).toMatchObject({ status: 403, json: offRoute });
+    expect(await call(h.bare, token, 'GET', '/api/dispatch/jobs/parent/review-rounds')).toMatchObject({ status: 403, json: offRoute });
     expect(await call(h.bare, token, 'GET', '/api/silas/digest')).toMatchObject({ status: 403, json: offRoute });
     // A forged or stale one is not current; one that is not a job token at all is unauthorized.
     const forged = `${token.slice(0, -4)}AAAA`;

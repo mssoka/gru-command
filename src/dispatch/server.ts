@@ -1860,9 +1860,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
     // operations read: the instance token only).
     const reviewRoundsMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/.exec(path);
     if (req.method === 'GET' && reviewRoundsMatch !== null) {
-      const who = caller(req, res, path);
-      if (who === null) return true;
-      if (who.kind === 'job') return refuseJobScope(res, who.jobId, path, 'the review-rounds read takes the instance [auth] token');
+      if (!authed(req, res)) return true;
       const jobId = decodeURIComponent(reviewRoundsMatch[1] ?? '');
       if (options.ledger.getJob(jobId) === null) {
         json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
