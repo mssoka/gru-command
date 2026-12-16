@@ -1099,8 +1099,8 @@ with its target branch to its head, must be in one of two classes:
   does not count (`django/test/client.py` is shipped code), and neither does
   a name that only ends like one (`api-spec/`, `ab-test/`). Nothing under a
   folder named `pages` or `routes` is a test, whatever its name: frameworks
-  such as Next.js, Astro and SvelteKit serve the files there. A name holding
-  `setup`, `teardown`, `global`, `hooks`, `helper` or `bootstrap`
+  such as Next.js, Astro and SvelteKit serve the files there. A test name
+  holding `setup`, `teardown`, `global`, `hooks` or `helper`
   (`test_helper.py`, `global-setup.test.ts`) waits, and so do build and
   configuration files (`*.config.*`, `setup*`, `package.json` and the
   like). A Go test file that holds a `//go:` directive (`go:generate` runs

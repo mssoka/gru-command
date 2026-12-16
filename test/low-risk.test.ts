@@ -229,6 +229,7 @@ describe('documentation', () => {
     expect(activeLines('```\n```js\n<b>\n```\n<i>\n')).toEqual(['<i>']);
     expect(activeLines('````\n```\n````\n<b>\n')).toEqual(['<b>']);
     expect(activeLines('```js title\n<b>\n```\n')).toEqual(['```js title', '<b>', '```']);
+    expect(activeLines('```\n``` `\n<b>\n```\n')).toEqual(['``` `']);
     expect(activeLines('  import x from "y"\nimporting things\n')).toEqual(['  import x from "y"']);
   });
 
@@ -245,7 +246,7 @@ describe('documentation', () => {
   it('a document or test that an agent instruction file imports with @path is an instruction file, followed through further imports', () => {
     const { repo } = fixture();
     const rules = commit(repo, {
-      'CLAUDE.md': '# Rules\n\nSee @docs/agent-rules.md and (@test/main.test.ts).\n',
+      'CLAUDE.md': '# Rules\n\nSee @docs/agent-rules.md and (@test/main.test.ts), and @README.MD.\n',
       'docs/agent-rules.md': '# Agent rules\n\nAlso @./more.md, and email me@example.com.\n',
       'docs/more.md': '# More\n',
     });
@@ -255,10 +256,19 @@ describe('documentation', () => {
     expect(refusal(judge(repo, more, direct))).toEqual({ reason: 'instruction_file', path: 'docs/agent-rules.md' });
     const test = commit(repo, { 'test/main.test.ts': `${MAIN_TEST}// more\n` });
     expect(refusal(judge(repo, direct, test))).toEqual({ reason: 'instruction_file', path: 'test/main.test.ts' });
+    // A case-folding filesystem opens README.md for @README.MD.
+    const readme = commit(repo, { 'README.md': '# App\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, test, readme))).toEqual({ reason: 'instruction_file', path: 'README.md' });
     const other = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words.\n' });
-    expect(refusal(judge(repo, test, other))).toBe('low-risk');
+    expect(refusal(judge(repo, readme, other))).toBe('low-risk');
+    // An instruction file that is a symlink makes its target instructions.
+    symlinkSync('docs/guide.md', join(repo.path, 'GEMINI.md'));
+    repo.git(['add', '--', 'GEMINI.md']);
+    const linked = commit(repo, {});
+    const guide = commit(repo, { 'docs/guide.md': '# Guide\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, linked, guide))).toEqual({ reason: 'instruction_file', path: 'docs/guide.md' });
     // An instruction file too large to read leaves every change waiting.
-    const huge = commit(repo, { 'docs/AGENTS.md': `${'x'.repeat(300_000)}\n` });
+    const huge = commit(repo, { 'GEMINI.md': null, 'docs/AGENTS.md': `${'x'.repeat(300_000)}\n` });
     const after = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words again.\n' });
     expect(refusal(judge(repo, huge, after))).toEqual({ reason: 'instruction_imports_unreadable', path: null });
     expect([...instructionImportTargets('Read @rules.md. Not ~/x, @/etc/x or @~/y; see `@../up.md` and @../../out.md.', 'a/CLAUDE.md')].sort())

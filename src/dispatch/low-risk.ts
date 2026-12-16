@@ -208,7 +208,7 @@ const SERVED_FOLDERS: ReadonlySet<string> = new Set(['pages', 'routes']);
 /** Words in a test's name that mark setup rather than a test
  * (`test_helper.py`, `global-setup.test.ts`): a file named like a test can
  * still be the one every other test loads. */
-const TEST_STEERING_WORDS: readonly string[] = ['setup', 'teardown', 'global', 'hooks', 'helper', 'bootstrap'];
+const TEST_STEERING_WORDS: readonly string[] = ['setup', 'teardown', 'global', 'hooks', 'helper'];
 /** Languages whose tests are named after their class: `FooTest.java`,
  * `FooTests.cs`, `FooSpec.scala`, `FooIT.java`. */
 const CLASS_TEST_EXTENSIONS: ReadonlySet<string> = new Set(['java', 'kt', 'scala', 'groovy', 'cs', 'fs', 'vb', 'swift', 'php', 'hs', 'm', 'mm']);
