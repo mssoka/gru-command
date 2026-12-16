@@ -5,8 +5,8 @@ import { expect, test, type Page } from '@playwright/test';
  * and scripted planner (web/mock/plans.ts): what Margo assumed, kept with
  * no turn and kept through a reload; Change sending a message about the
  * assumption; a star that stays; her next version in "What changed?"; the
- * build plan (#693 phase 3) and what holds it back, until she redraws from
- * the owner's answers and they agree; and on a phone, nothing scrolled
+ * build plan (#693 phase 3) in the waves view and what holds it back, until
+ * she redraws from the owner's answers and they agree; and on a phone, nothing scrolled
  * sideways and every control 44px tall.
  */
 
@@ -137,24 +137,29 @@ test('a star starts no turn and stays through a reload, and so does taking it of
 test('the build plan says what runs first and why the others wait, which questions hold which heists, and goes quiet once she redraws from the answers', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithBlueprint(page);
-  const build = page.locator('#plan-sections [data-block="build"]');
-  await expect(build).toHaveCount(0);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__card')).toHaveCount(0);
+  await expect(page.locator('#plan-sections [data-block="build"]')).toHaveCount(0);
   await page.locator('#plan-input').fill('Go on: slice it into pieces.');
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
-  await expect(build.locator('.plan-bp__title')).toHaveText('Build plan');
-  await expect(build.locator('.plan-build__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
-  await expect(build.locator('.plan-build__line')).toHaveText([
-    'First: Shared list and Barcode scanning, at the same time.',
-    'Then, at the same time:Quick add, once both are merged, because it puts what you scan on the shared list.Live updates, once Shared list is merged, because it sends each change to the list both phones share.',
-    'Last: Offline ticks, once Live updates is merged, because a tick made with no signal catches up through the same updates.',
-  ]);
-  const holds = build.getByRole('group', { name: 'Waiting on you before it can be built' });
-  await expect(holds.locator('.plan-build__hold')).toHaveText([
+  // Drawn above How it works, never again in the sections.
+  await expect(build.locator('#plan-waves-title')).toHaveText('Build plan');
+  await expect(page.locator('#plan-sections [data-block="build"]')).toHaveCount(0);
+  await expect(build.locator('.plan-waves__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
+  await expect(build.locator('.plan-waves__col-lead')).toHaveText(['First', 'Then', 'Last']);
+  await expect(build.locator('.plan-waves__card .plan-waves__open')).toHaveText(['Shared list', 'Barcode scanning', 'Quick add', 'Live updates', 'Offline ticks']);
+  await expect(build.locator('.plan-waves__card[data-key="quick-add"] .plan-waves__after')).toHaveText('After Shared list and Barcode scanning are merged, because it puts what you scan on the shared list.');
+  const holds = build.getByRole('list', { name: 'Waiting on you before it can be built' });
+  await expect(holds.locator('.plan-waves__hold-words')).toHaveText([
     '“Where does the list live?” waits for your answer. Margo isn\'t sure yet how “It goes on the shared list” works, so it holds Shared list.',
     '“How do you two sign in?” waits for your answer. Margo isn\'t sure yet how “You add oat milk” works, so it holds Barcode scanning and Quick add.',
   ]);
-  await expect(build.locator('.plan-build__heist:has(.plan-build__waits)')).toHaveCount(3);
+  await expect(build.locator('.plan-waves__row')).toHaveText([
+    'Waits on your answer.', 'Waits on your answer.', 'Waits on your answer.',
+    'Waits for Shared list, which waits on your answer.', 'Waits for Shared list, which waits on your answer.',
+  ]);
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
 
   // Her picks locked in: answered after version 2, so they still hold the
   // same heists, as answers she has yet to draw from.
@@ -165,7 +170,7 @@ test('the build plan says what runs first and why the others wait, which questio
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(holds.locator('.plan-build__hold')).toHaveText([
+  await expect(holds.locator('.plan-waves__hold-words')).toHaveText([
     'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
     'Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it.',
   ]);
@@ -174,10 +179,10 @@ test('the build plan says what runs first and why the others wait, which questio
   await page.locator('#plan-input').fill('Yes, I agree with all of it.');
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
-  await expect(build.locator('.plan-build__heist')).toHaveCount(5);
+  await expect(build.locator('.plan-waves__card')).toHaveCount(5);
   await expect(holds).toHaveCount(0);
-  await expect(build.locator('.plan-build__state')).toHaveCount(0);
-  await expect(build.locator('.plan-build__waits')).toHaveCount(0);
+  await expect(build.locator('.plan-waves__state')).toHaveCount(0);
+  await expect(build.locator('.plan-waves__tick-box')).toHaveCount(5);
   await expect(page.locator('#plan-stage [data-step="shape"]')).toHaveText('Shapeagreed');
 });
 

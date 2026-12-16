@@ -9,8 +9,8 @@
  * - **Ticks**: which heists the owner approves now, by how each stands
  *   against what was handed over before (its handover). Leaving one out
  *   leaves out what waits on it; ticking one ticks what it waits on,
- *   unless that stands approved. Both are said before the owner presses
- *   Approve.
+ *   unless that is handed over as it reads now. Both are said before the
+ *   owner presses Approve.
  * - **The sentence** over Approve: what GC will do.
  * - **The lines** between a heist and what it waits for, routed through the
  *   gaps between columns and under the columns they pass, so no line
@@ -118,11 +118,11 @@ export function canTick(handovers: Handovers, key: string): boolean {
   return handoverOf(handovers, key) !== 'handed-over';
 }
 
-/** A heist another can wait on unticked: handed over, as it reads now or
- * as it read before. A new or failed one has to be ticked with it. */
+/** A heist another can wait on unticked: one handed over as it reads now.
+ * Any other has to be ticked with it, or the heist ticked would wait on
+ * what the plan no longer says. */
 export function standsApproved(handovers: Handovers, key: string): boolean {
-  const handover = handoverOf(handovers, key);
-  return handover === 'handed-over' || handover === 'changed' || handover === 'started';
+  return handoverOf(handovers, key) === 'handed-over';
 }
 
 /** The ticks GC takes: each ticked heist's prerequisites are ticked or
@@ -306,8 +306,9 @@ export function approveSentence(what: ApproveWhat): string {
 export const WAVES_TOGETHER_NOTE = 'Heists in one column may run at the same time; how many run at once depends on how many minions are free.';
 
 /** What holds a heist back: an answer the owner owes, Margo redrawing it
- * with one, the answers too long for a minion, or the heist too large. */
-export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large';
+ * with one, the answers too long for a minion, the heist too large, or the
+ * whole plan too long to hand over in one piece. */
+export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan';
 
 /** On its own card, and after "which" on a card that waits for it. */
 const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which: string }>> = {
@@ -315,6 +316,7 @@ const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which
   redraw: { own: `Waits for ${PLANNER_NAME} to redraw it with your answer.`, which: `waits for ${PLANNER_NAME} to redraw it with your answer` },
   answers: { own: 'Waits until the answers are folded into the Blueprint.', which: 'waits until the answers are folded into the Blueprint' },
   'too-large': { own: `Too much for one minion: ask ${PLANNER_NAME} to split it.`, which: 'is too much for one minion' },
+  plan: { own: 'Waits until the Blueprint is shorter.', which: 'waits until the Blueprint is shorter' },
 };
 
 /**
@@ -349,7 +351,7 @@ export function blockedTicks(build: BuildPlan, held: ReadonlyMap<string, HeldBy>
   return out;
 }
 
-const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, redraw: 3 };
+const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4 };
 
 /** Which heists are held back, and by what: the cards' holds and GC's
  * limits. One the owner can act on says so first. */
@@ -363,6 +365,7 @@ export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[
   for (const limit of limits) {
     if (limit.kind === 'heist') for (const key of limit.heists) hold(key, 'too-large');
     if (limit.kind === 'answers') for (const key of limit.heists) hold(key, 'answers');
+    if (limit.kind === 'plan') for (const key of limit.heists) hold(key, 'plan');
   }
   return out;
 }

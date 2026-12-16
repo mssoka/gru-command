@@ -346,7 +346,7 @@ describe('after approving', () => {
 });
 
 describe('a build plan approved before', () => {
-  it('ticks what changed since, leaves a heist being built or one that stopped to the owner, and says what each means', async () => {
+  it('ticks what changed since, leaves a heist being built or one that stopped to the owner, brings along what a ticked one waits on, and says what each means', async () => {
     const r = rig();
     r.draw({
       build: buildView({
@@ -359,9 +359,10 @@ describe('a build plan approved before', () => {
     const row = (key: string): HTMLElement => r.$(`.plan-waves__card[data-key="${key}"] .plan-waves__row`);
     expect(['shared-list', 'offline-ticks'].map((key) => row(key).textContent)).toEqual(['Merged', 'Waiting for a free minion']);
     const box = (key: string): HTMLInputElement => row(key).querySelector<HTMLInputElement>('.plan-waves__tick-box')!;
+    // Quick add changed, but waits on Barcode scanning, which is being built as it read before: it is not ticked alone.
     expect(['barcode-scanning', 'quick-add', 'live-updates'].map((key) => [row(key).textContent, box(key).checked, box(key).getAttribute('aria-label')])).toEqual([
       ['Build it again after', false, 'Build Barcode scanning again as it reads now, after the version being built'],
-      ['Build the new version', true, 'Build Quick add as it reads now, in place of the version you approved'],
+      ['Build the new version', false, 'Build Quick add as it reads now, in place of the version you approved'],
       ['Try it again', false, 'Hand Live updates over again'],
     ]);
     expect(r.text('.plan-waves__handover')).toEqual([
@@ -370,25 +371,28 @@ describe('a build plan approved before', () => {
       'The checks failed three times.',
     ]);
     expect(r.$('.plan-waves__card[data-key="live-updates"]').dataset['tone']).toBe('stopped');
-    expect(r.$('.plan-waves__go').textContent).toBe('Approve 1 of 3');
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts it as it becomes free to start, in pantry-pal.']);
-    // Unticked, the changed heist is built as approved: said before the owner presses.
-    box('quick-add').checked = false;
-    box('quick-add').dispatchEvent(new Event('change'));
     expect(r.text('.plan-waves__left li')).toEqual(['Quick add changed since you approved it: left unticked, it is built as you approved it.']);
+    expect([r.$('.plan-waves__go').textContent, r.$('.plan-waves__why-wait').textContent]).toEqual(['Approve', 'Tick at least one heist to approve it.']);
+    // Ticking it brings along what it waits on.
+    box('quick-add').checked = true;
+    box('quick-add').dispatchEvent(new Event('change'));
+    expect([box('barcode-scanning').checked, r.$('.plan-waves__go').textContent, r.text('.plan-waves__left li')]).toEqual([true, 'Approve 2 of 3', []]);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts it as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
     // Handing one over again takes along what waits on its old entry.
     box('live-updates').checked = true;
     box('live-updates').dispatchEvent(new Event('change'));
-    expect(r.text('.plan-waves__left li')).toEqual([
+    expect(r.text('.plan-waves__left li')).toEqual(['GC hands Offline ticks over again too: it waits on Live updates.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 1 heist now and the other one as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
+    // Leaving out what it waits on leaves it out too.
+    box('barcode-scanning').checked = false;
+    box('barcode-scanning').dispatchEvent(new Event('change'));
+    expect([box('quick-add').checked, r.text('.plan-waves__left li')]).toEqual([false, [
       'Quick add changed since you approved it: left unticked, it is built as you approved it.',
       'GC hands Offline ticks over again too: it waits on Live updates.',
-    ]);
-    box('barcode-scanning').checked = true;
-    box('barcode-scanning').dispatchEvent(new Event('change'));
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts it now, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
+    ]]);
     r.$('.plan-waves__go').click();
     await r.settle();
-    expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['barcode-scanning', 'live-updates'], blueprintFile: true });
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['live-updates'], blueprintFile: true });
   });
 
   it('says what this version dropped, cancels one not started with the approval, and approves with nothing ticked when that is all', async () => {
@@ -450,8 +454,11 @@ describe('what GC says is too large', () => {
     expect(r.$('#plan-waves-panel .plan-waves__p-title').textContent).toBe('Live updates');
   });
 
-  it('holds back every heist when the answers are too long for a minion', () => {
+  it('holds back every heist when the answers are too long for a minion, or the whole plan too long to hand over', () => {
     const r = rig();
+    r.draw({ build: buildView({ limits: [{ kind: 'plan', heists: KEYS, words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' }] }) });
+    expect(new Set(r.text('.plan-waves__row'))).toEqual(new Set(['Waits until the Blueprint is shorter.']));
+    expect(r.text('.plan-waves__hold-words')).toEqual(['The plan is too long to hand to the minions in one piece: shorten the Blueprint.']);
     r.draw({ build: buildView({ limits: [{ kind: 'answers', heists: KEYS, words: 'The answers are too long for a minion to read whole: fold them into the Blueprint.' }] }) });
     expect(new Set(r.text('.plan-waves__row'))).toEqual(new Set(['Waits until the answers are folded into the Blueprint.']));
     expect(r.text('.plan-waves__hold-words')).toEqual(['The answers are too long for a minion to read whole: fold them into the Blueprint.']);

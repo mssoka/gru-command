@@ -96,23 +96,22 @@ describe('ticks', () => {
     expect(keys(untick(plan, all, 'offline-ticks', none))).toEqual(['barcode-scanning', 'live-updates', 'quick-add', 'shared-list']);
   });
 
-  it('keeps what waits on a heist left out when that heist stands approved as it read before; not when it stopped', () => {
+  it('leaves out what waits on a heist left out even when it was approved before: it would wait on what the plan no longer says', () => {
     const live = (handover: Handover): Handovers => new Map([['shared-list', 'handed-over'], ['live-updates', handover]]);
     const ticked = new Set(['live-updates', 'offline-ticks']);
-    expect(keys(untick(plan, ticked, 'live-updates', live('changed')))).toEqual(['offline-ticks']);
-    expect(keys(untick(plan, ticked, 'live-updates', live('started')))).toEqual(['offline-ticks']);
-    expect(keys(untick(plan, ticked, 'live-updates', live('failed')))).toEqual([]);
+    for (const handover of ['changed', 'started', 'failed'] as const) expect(keys(untick(plan, ticked, 'live-updates', live(handover))), handover).toEqual([]);
+    // Handed over as it reads now: what waits on it waits on that.
+    expect(keys(untick(plan, new Set(['offline-ticks', 'live-updates']), 'offline-ticks', new Map([['shared-list', 'handed-over']])))).toEqual(['live-updates']);
   });
 
-  it('brings along what a ticked heist waits for, unless it stands approved, and never what can\'t be ticked', () => {
+  it('brings along what a ticked heist waits for, unless it is handed over as it reads now, and never what can\'t be ticked', () => {
     expect(keys(tick(plan, new Set(), 'offline-ticks', none, nothing))).toEqual(['live-updates', 'offline-ticks', 'shared-list']);
     expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over']]), nothing))).toEqual(['live-updates', 'offline-ticks']);
     expect(keys(tick(plan, new Set(['barcode-scanning']), 'quick-add', none, nothing))).toEqual(['barcode-scanning', 'quick-add', 'shared-list']);
-    // Changed or being built as it read before: what waits on it can wait on that.
-    expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over'], ['live-updates', 'changed']]), nothing))).toEqual(['offline-ticks']);
-    expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over'], ['live-updates', 'started']]), nothing))).toEqual(['offline-ticks']);
-    // Stopped: it has to be handed over again with it.
-    expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over'], ['live-updates', 'failed']]), nothing))).toEqual(['live-updates', 'offline-ticks']);
+    // Changed, being built as it read before, or stopped: it comes along too.
+    for (const handover of ['changed', 'started', 'failed'] as const) {
+      expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over'], ['live-updates', handover]]), nothing)), handover).toEqual(['live-updates', 'offline-ticks']);
+    }
     // A heist handed over as it reads now can't be ticked.
     expect(keys(tick(plan, new Set(), 'shared-list', new Map([['shared-list', 'handed-over']]), nothing))).toEqual([]);
     // What it waits for is held back: it stays unticked.
@@ -165,9 +164,10 @@ describe('what can be ticked', () => {
       ['live-updates', 'Waits for Shared list, which waits on your answer.'],
       ['offline-ticks', 'Waits for Shared list, which waits on your answer.'],
     ]);
-    // Handed over already, or standing approved as it read before: what waits on it is not held back by it.
+    // Handed over as it reads now: neither it nor what waits on it is held back by it.
     expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Map([['shared-list', 'handed-over']]))]).toEqual([]);
-    expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Map([['shared-list', 'changed']]))]).toEqual([['shared-list', 'Waits on your answer.']]);
+    // Changed: what waits on it would wait on its new version, so it is held back too.
+    expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Map([['shared-list', 'changed']]))].map(([key]) => key)).toEqual(['shared-list', 'quick-add', 'live-updates', 'offline-ticks']);
     expect(keys(firstTicks(plan, blockedTicks(plan, new Map([['live-updates', 'answer']]), new Map([['shared-list', 'handed-over']])), new Map([['shared-list', 'handed-over']])))).toEqual(['barcode-scanning', 'quick-add']);
   });
 
@@ -182,6 +182,8 @@ describe('what can be ticked', () => {
     expect([...blockedTicks(plan, held, none)][1]).toEqual(['live-updates', 'Too much for one minion: ask Margo to split it.']);
     const answers = heldHeists([], [{ kind: 'answers', heists: plan.heists.map((heist) => heist.key) }]);
     expect(new Set(blockedTicks(plan, answers, none).values())).toEqual(new Set(['Waits until the answers are folded into the Blueprint.']));
+    const whole = heldHeists([], [{ kind: 'plan', heists: plan.heists.map((heist) => heist.key) }]);
+    expect(new Set(blockedTicks(plan, whole, none).values())).toEqual(new Set(['Waits until the Blueprint is shorter.']));
   });
 
   it('starts with every heist never approved or changed since ticked; one that stopped or is being built waits for the owner to tick it', () => {

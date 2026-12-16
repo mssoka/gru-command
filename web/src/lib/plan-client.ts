@@ -172,11 +172,12 @@ export interface PlanBuildHeistJson {
   readonly moves: readonly string[];
 }
 
-/** What is too large to hand over. `answers` holds every heist; `heist`
- * the heists it names; `blueprint` only the repository's copy; `approval`
- * nothing: tick fewer heists. */
+/** What is too large to hand over. `answers`: the heists the answers push
+ * over, often all; `plan`: every heist (the whole plan is too long); `heist`:
+ * the heist it names; `blueprint`: only the repository's copy; `approval`:
+ * nothing (tick fewer heists). */
 export interface PlanBuildLimitJson {
-  readonly kind: 'answers' | 'heist' | 'blueprint' | 'approval';
+  readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval';
   readonly heists: readonly string[];
   readonly words: string;
 }

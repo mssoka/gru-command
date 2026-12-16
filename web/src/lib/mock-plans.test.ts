@@ -278,6 +278,9 @@ describe('the mock planner (#693)', () => {
     await call('POST', '/__plan-build-state?key=shared-list&state=failed');
     expect((await read()).heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'failed', moves: ['quick-add'] });
     expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }], approval: { moved: ['quick-add'], cancelled: ['quick-add'] } } });
+    // The same ticks again after one of them stopped: a new approval, handing it over again.
+    await call('POST', '/__plan-build-state?key=shared-list&state=failed');
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }] } });
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {

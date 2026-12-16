@@ -414,7 +414,7 @@ class WavesView implements BlueprintPartHandle {
       list.append(item);
     }
     for (const limit of limits) {
-      if (limit.kind !== 'heist' && limit.kind !== 'answers') continue;
+      if (limit.kind !== 'heist' && limit.kind !== 'answers' && limit.kind !== 'plan') continue;
       const item = el('li', 'plan-waves__hold');
       item.dataset['limit'] = limit.kind;
       item.append(el('p', 'plan-waves__hold-words', limit.words));

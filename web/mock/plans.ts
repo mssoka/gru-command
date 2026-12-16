@@ -771,6 +771,7 @@ function limitsOf(doc: Doc): readonly PlanBuildLimitJson[] {
     switch (limit.kind) {
       case 'answers': return { kind: 'answers', heists: doc.build.heists.map((heist) => heist.key), words: 'The answers are too long for a minion to read whole: fold them into the Blueprint.' };
       case 'heist': return { kind: 'heist', heists: limit.heists, words: `“${titles.get(limit.heists[0] ?? '') ?? limit.heists[0] ?? ''}” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.` };
+      case 'plan': return { kind: 'plan', heists: doc.build.heists.map((heist) => heist.key), words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' };
       case 'blueprint': return { kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' };
       case 'approval': return { kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' };
     }
@@ -879,7 +880,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const unknown = [...ticked].find((key) => !byKey.has(key));
   if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `${JSON.stringify(unknown)} is not a heist of version ${latest}`);
   const handover = (key: string): PlanHandover => handoverOf(entry, byKey.get(key)!);
-  const stands = (key: string): boolean => ['handed-over', 'changed', 'started'].includes(handover(key));
+  const stands = (key: string): boolean => handover(key) === 'handed-over';
   for (const hold of buildHolds(full, viewQuestions(entry))) {
     if (!hold.heists.some((key) => ticked.has(key))) continue;
     const card = entry.questions.find((question) => question.key === hold.key);
@@ -895,7 +896,9 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   // The same approval sent again finishes what was cut off: nothing twice.
   const chosen = order.filter((key) => ticked.has(key));
   const last = entry.approvals.at(-1);
-  if (last !== undefined && last.revision === latest && last.sha256 === sha && last.blueprintFile === body['blueprintFile'] && last.selected.join(',') === chosen.join(',')) {
+  // Unless a heist of it failed since: then the same ticks hand that over again.
+  const failedSince = last?.selected.some((key) => byKey.has(key) && handover(key) === 'failed') ?? false;
+  if (last !== undefined && !failedSince && last.revision === latest && last.sha256 === sha && last.blueprintFile === body['blueprintFile'] && last.selected.join(',') === chosen.join(',')) {
     return { approval: last, handedOver: [], cancelled: [], again: true, words: `The build plan for ${entry.record.name} was approved again on the Plan page: nothing was handed over twice.` };
   }
   const twice = order.filter((key) => ticked.has(key) && handover(key) === 'handed-over');
@@ -1053,7 +1056,7 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   }
   if (path === '/__plan-build-limit') {
     const kind = query.get('kind');
-    if (kind !== 'answers' && kind !== 'heist' && kind !== 'blueprint' && kind !== 'approval') return false;
+    if (kind !== 'answers' && kind !== 'plan' && kind !== 'heist' && kind !== 'blueprint' && kind !== 'approval') return false;
     buildLimits.push({ kind, heists: (query.get('heists') ?? '').split(',').filter((key) => key !== '') });
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
