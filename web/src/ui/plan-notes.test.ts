@@ -455,7 +455,7 @@ describe('plan notes: the bar for selected words', () => {
     bar.dispose();
   });
 
-  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it', () => {
+  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it, and not at all when they fill the screen', () => {
     const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
     document.body.append(part);
     const bar = new SelectionBar(() => ({ root: part, part: 'section', key: 'what' }), () => {}, () => true, () => null);
@@ -475,6 +475,14 @@ describe('plan notes: the bar for selected words', () => {
     words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 800, width: 100, height: 20 }));
     bar.read();
     expect([bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([true, '8px']);
+    // Words that fill the screen: no bar at all, never one over them.
+    words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 0, width: 100, height: 844 }));
+    bar.read();
+    expect(bar.root.hidden).toBe(true);
+    // Room again: it shows.
+    words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 300, width: 100, height: 20 }));
+    bar.read();
+    expect([bar.root.hidden, bar.root.classList.contains('plan-note-bar--top')]).toEqual([false, false]);
     touch.mockRestore();
     bar.dispose();
     vi.restoreAllMocks();
