@@ -24,6 +24,8 @@ import type {
   PlanMark,
   PlanMessageAbout,
 } from '../../../src/plans/blueprint-doc.js';
+import type { BuildHold } from '../../../src/plans/build-plan.js';
+import type { BuildStatus } from '../../../src/plans/build-status-types.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -125,6 +127,51 @@ export type PlanStreamEventJson =
   | { readonly type: 'tool'; readonly name: string }
   | { readonly type: 'plan' };
 
+/** An approval of a plan's build, as GC recorded it (`plan.build-approved`). */
+export interface PlanBuildApprovalJson {
+  readonly approvalId: string;
+  readonly planId: string;
+  readonly revision: number;
+  readonly sha256: string;
+  /** The heists ticked, by key, in the plan's order. */
+  readonly selected: readonly string[];
+  readonly blueprintFile: boolean;
+  readonly repo: string;
+  readonly approvedAt: string;
+}
+
+/** `GET /api/plans/:id/build`: the newest version's build plan as GC would
+ * hand it over. `status` is what each heist is now; a GC from before the
+ * status function sends none, and the page then knows only what was
+ * approved. */
+export interface PlanBuildJson {
+  readonly planId: string;
+  /** The newest Blueprint version; 0 with none. */
+  readonly revision: number;
+  readonly shape: BlueprintShape | null;
+  /** What an approval of this version sends; null with no build plan. */
+  readonly sha256: string | null;
+  readonly repo: string | null;
+  /** What holds heists back now (`buildHolds`). */
+  readonly holds: readonly BuildHold[];
+  readonly approvals: readonly PlanBuildApprovalJson[];
+  readonly status?: BuildStatus;
+}
+
+/** A heist an approval handed over, with its pipeline entry's state (null
+ * while intake holds it and the queue does not yet). */
+export interface PlanHandedOverJson {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  readonly state: string | null;
+}
+
+export interface PlanBuildApprovedJson {
+  readonly approval: PlanBuildApprovalJson;
+  readonly handedOver: readonly PlanHandedOverJson[];
+}
+
 /** A managed repository a new plan can be tied to. */
 export interface PlanRepositoryJson {
   readonly name: string;
@@ -132,9 +179,11 @@ export interface PlanRepositoryJson {
 }
 
 /** A refused or failed plan request. `code` is the API's stable name;
- * `plan_unreachable` means no answer came back at all. */
+ * `plan_unreachable` means no answer came back at all. `details` holds the
+ * refusal's other fields (a build approval's `holds`, `changes`,
+ * `revision`). */
 export class PlanClientError extends Error {
-  constructor(readonly code: string, message: string, readonly status: number | null = null) {
+  constructor(readonly code: string, message: string, readonly status: number | null = null, readonly details: Readonly<Record<string, unknown>> = {}) {
     super(message);
     this.name = 'PlanClientError';
   }
@@ -249,6 +298,19 @@ export class PlanClient {
 
   /** The managed repositories a plan can be tied to, read from the board's
    * repository overview (its row key is the repository's name). */
+  /** The newest version's build plan as GC would hand it over, and what
+   * each heist is now. */
+  async build(planId: string): Promise<PlanBuildJson> {
+    return (await this.request<{ build: PlanBuildJson }>('GET', `/${encodeURIComponent(planId)}/build`)).build;
+  }
+
+  /** The owner approves heists of the build plan they read: `revision` and
+   * `sha256` bind the approval to it. Refusals carry their own words and
+   * `details` (`build_held`'s `holds`, `build_stale`'s `changes`). */
+  approveBuild(planId: string, input: { readonly revision: number; readonly sha256: string; readonly selected: readonly string[] }): Promise<PlanBuildApprovedJson> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/build/approve`, { revision: input.revision, sha256: input.sha256, selected: input.selected });
+  }
+
   async repositories(): Promise<readonly PlanRepositoryJson[]> {
     const snapshot = await this.fetchJson<{ repoOverview?: { rows?: readonly { key?: unknown; displayName?: unknown }[] } | null }>('GET', '/api/board');
     const rows = snapshot.repoOverview?.rows ?? [];
@@ -371,14 +433,17 @@ function unreachable(error: unknown): PlanClientError {
 async function refusal(response: Response): Promise<PlanClientError> {
   let code = 'plan_failed';
   let detail = `The request failed (${response.status}).`;
+  let details: Record<string, unknown> = {};
   try {
-    const body = (await response.json()) as { error?: unknown; detail?: unknown };
+    const body = (await response.json()) as { error?: unknown; detail?: unknown } & Record<string, unknown>;
     if (typeof body.error === 'string' && body.error !== '') code = body.error;
     if (typeof body.detail === 'string' && body.detail !== '') detail = body.detail;
+    const { error: _error, detail: _detail, ...rest } = body;
+    details = rest;
   } catch {
     /* not JSON: the status alone says what happened */
   }
-  return new PlanClientError(code, detail, response.status);
+  return new PlanClientError(code, detail, response.status, details);
 }
 
 /**
