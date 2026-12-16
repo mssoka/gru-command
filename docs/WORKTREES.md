@@ -835,6 +835,19 @@ carries it, and so does everything that session starts
      considers swept lanes only, and the lane stays active until its removal
      is finished.
 
+     Three cases are not a removal cut off. A lane of which nothing stands
+     (its folder and its git folder both gone) has nothing left to finish: it
+     is reconciled as removed, as before #707, and its work is not told a
+     second time. A removal this service saw complete is remembered for as
+     long as the service runs, so a release that refused after it (residue
+     at the lane's path) and could not write the record that closes it is
+     answered as before #707 on its retry: a folder of someone else's at the
+     lane's path is a custody conflict, never deleted as remains. And when
+     the records cannot be read, the release refuses by name only where
+     going on without them could save the lane again (its folder and its git
+     folder both stand); elsewhere it goes on as before #707, copying what
+     stands afresh.
+
    - **Before the removal, a release refuses; after it, it completes.** Every
      check that can refuse runs before `git worktree remove`: the custody and
      handoff proofs, and a second folder under the repository's
@@ -1010,7 +1023,15 @@ carries it, and so does everything that session starts
    proof's can be minutes old by then (the preserve copy, the reaps, a kill's
    grace): a rewrite of origin's default branch since then that dropped the
    lane's commits would leave them only in the host's tracking ref and its
-   reflog. After the removal the branch is deleted with `git branch -D`, and
+   reflog. The judgement comes before the checks and the listing (below),
+   and the removal has no bound, so origin's default can still be rewritten
+   before the delete: a branch whose only witness is origin's default is
+   judged again, with a fresh fetch, right before it is deleted, after the
+   row's flip (nothing is awaited between the removal and the flip), and
+   deleted only when the same tip is witnessed again. Origin silent, the
+   judgement failing, or a stop before the delete keeps the branch. A branch
+   a local branch or tag witnesses is deleted between the removal and the
+   flip. After the removal the branch is deleted with `git branch -D`, and
    only if its tip is still the one judged (one that moved is kept). Those
    two git calls share 2 seconds: past that git is stopped, the branch is
    kept, the failure is recorded (`worktree.sweep-tail-failed`), and the
