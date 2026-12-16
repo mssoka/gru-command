@@ -295,8 +295,9 @@ no title is known: `waiting for Live updates to be merged (being built now)`,
 `waiting for Shared list to be merged (in review now)`, `waiting for First to
 start (queued)`, `waiting for <id>, which is not queued`, `waiting for Dead
 end, which was cancelled` (or `which failed`), `it waits on itself: A → B →
-A`, `waiting for Live updates to finish: both need "<scope>"`. Where the
-reason names no entry, `words` is the reason itself. Gru reads `reason`, whose
+A`, `waiting for Live updates to finish: both need "<scope>"`, and `on hold:
+<hold_reason>` (Gru or Silas may hold an entry too, so the board does not
+say "owner"). Where the reason names no entry, `words` is the reason itself. Gru reads `reason`, whose
 ids it acts on.
 
 ## Prerequisites and milestones

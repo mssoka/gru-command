@@ -434,7 +434,9 @@ export function pipelineWaitWords(
   const byId = new Map(ctx.entries.map((candidate) => [candidate.id, candidate] as const));
   const name = (id: string, record = byId.get(id)): string => (record !== undefined && record.title.trim() !== '' ? record.title.trim() : id);
   switch (cause.kind) {
-    case 'hold': return `owner hold: ${cause.reason}`;
+    // Gru, Silas or the owner may hold an entry, and only the hold's event
+    // says which: "on hold" names none of them.
+    case 'hold': return `on hold: ${cause.reason}`;
     case 'defer': return cause.reason;
     case 'cycle': return `it waits on itself: ${cause.path.map((id) => name(id)).join(' → ')}`;
     case 'missing': return `waiting for ${cause.id}, which is not queued`;

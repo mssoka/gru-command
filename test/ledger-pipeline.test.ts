@@ -409,8 +409,9 @@ describe('pipeline ledger — evaluation, order and projection', () => {
     expect(said('pipe-ghostly')).toEqual(['waiting for pipe-ghost — not enqueued', 'waiting for pipe-ghost, which is not queued']);
     expect(said('pipe-after-dead')).toEqual(['prerequisite pipe-dead cancelled', 'waiting for Dead end, which was cancelled']);
     expect(said('pipe-second')).toEqual(['waiting for pipe-first to be admitted (now waiting)', 'waiting for First to start (queued)']);
-    // What names no entry reads the same in both.
-    expect(said('pipe-hold')).toEqual(['owner hold: owner deciding', 'owner hold: owner deciding']);
+    // A hold may be Gru's or Silas's as well as the owner's: the board says
+    // "on hold". What names no entry reads the same in both.
+    expect(said('pipe-hold')).toEqual(['owner hold: owner deciding', 'on hold: owner deciding']);
     expect(said('pipe-first')).toEqual(['waiting for a resident worker slot (0/4 busy)', 'waiting for a resident worker slot (0/4 busy)']);
     db.close();
   });
