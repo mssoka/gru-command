@@ -4,7 +4,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import { architectureSnapshots, isBreakdownPlaceholder } from './breakdown.js';
 import { conservativePlan } from './planner.js';
-import { isPlanCapture, planEntryIdentity, planHeistBriefing, planProposalIdentity } from '../plans/build-slice.js';
+import { isPlanCapture, planEntryIdentity, planHeistBriefing, planProposalIdentity, takenOutKey } from '../plans/build-slice.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
 
@@ -188,8 +188,9 @@ export class IntakeApprovalService {
       const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
       // A heist built before changes that work: it starts once that work is
       // merged, and its briefing says what differs (#693 phase 3, step 6).
+      // A take-out heist names the entry of the heist it takes out.
       const baseId = builtOn.get(id);
-      const base = baseId === undefined ? undefined : this.builtBefore(input, id, baseId);
+      const base = baseId === undefined ? undefined : this.builtBefore(input, takenOutKey(id) ?? id, baseId);
       // A plan heist carries only its slice of the plan, each within its own
       // bound (#693 phase 3); every other heist carries its whole capture.
       const briefing = plan

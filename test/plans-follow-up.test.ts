@@ -19,7 +19,9 @@ import {
   planChanges,
   planEntryIdentity,
   planHeistBriefing,
+  planTakeOutHeist,
   planVersionIdentities,
+  TAKE_OUT_POLICY,
   type PlanBuildSource,
   type PlanChange,
 } from '../src/plans/build-slice.js';
@@ -84,11 +86,12 @@ function fixture() {
   };
   let requests = 0;
   /** An approval of `revision` through intake, as the Plan room makes it. */
-  const approve = async (planId: string, revision: number, selected: readonly string[], builtOn: ReadonlyMap<string, string> = new Map()) => {
+  const approve = async (planId: string, revision: number, selected: readonly string[], builtOn: ReadonlyMap<string, string> = new Map(), extra: readonly Heist[] = []) => {
     requests += 1;
     const requestId = `v${revision}-${String(requests).padStart(16, '0')}`;
     const source = ledger.planBuildSource(planId, revision);
-    const proposal = await intake.previewPlan({ repoPath, intakeId: planId, requestId, source: { kind: 'plan', planId, revision }, plan: planBuildIntakePlan(source, planBuildCapture(source)) });
+    const plan = planBuildIntakePlan(source, planBuildCapture(source));
+    const proposal = await intake.previewPlan({ repoPath, intakeId: planId, requestId, source: { kind: 'plan', planId, revision }, plan: { ...plan, heists: [...plan.heists, ...extra] } });
     const decision = { repoPath, intakeId: planId, requestId, revisionId: proposal.revisionId };
     const reviewed = approval.review({ ...decision, expectedToken: ledger.getIntakeReview(repoPath, planId)?.token ?? null }, 'plan');
     return approval.approve({ ...decision, expectedToken: reviewed.review!.token, selected }, 'plan', new Set(), builtOn);
@@ -202,6 +205,37 @@ describe('a change to a heist that has started', () => {
     expect(thrown(() => h.approval.approve(decision, 'intake', new Set(), new Map([['shared-list', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'only a plan\'s build approval changes work built before' });
     expect(thrown(() => h.approval.approve(decision, 'plan', new Set(), new Map([['quick-add', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'heist quick-add changes work built before only when it is selected, and the entry it changes is not replaced' });
     expect(h.entries('shared-list')).toHaveLength(1);
+  });
+});
+
+describe('taking out a heist the plan no longer has', () => {
+  it('waits for that work to be merged, names it as it was built, and keeps what other heists build on', async () => {
+    const h = fixture();
+    const planId = h.plan();
+    await h.approve(planId, 1, ['live-updates', 'offline-ticks', 'shared-list']);
+    const offline = h.entries('offline-ticks')[0]!;
+    h.start(offline.id, 'Offline ticks');
+    // Version 2 has no Offline ticks: Live updates builds R4 too.
+    const v2 = h.write(planId, (doc) => {
+      doc.build.heists = doc.build.heists.filter((heist) => heist['key'] !== 'offline-ticks');
+      doc.build.heists.find((heist) => heist['key'] === 'live-updates')!['covers'] = ['R2', 'R4'];
+    });
+    const takeOut = planTakeOutHeist('offline-ticks', 'Offline ticks');
+    // Without the work it takes out, there is nothing to name.
+    await expect(h.approve(planId, v2, [takeOut.id], new Map(), [takeOut])).rejects.toMatchObject({
+      code: 'intake_follow_up_base', message: 'The heist that takes out offline-ticks needs the work it takes out: name the entry that built it',
+    });
+    await h.approve(planId, v2, [takeOut.id], new Map([[takeOut.id, offline.id]]), [takeOut]);
+    const entry = h.entries(takeOut.id)[0]!;
+    expect([entry.title, entry.prerequisites, entry.state]).toEqual(['Take out Offline ticks', [{ id: offline.id, milestone: 'merged' }], 'waiting']);
+    const built = briefingOf(offline.briefing);
+    expect(briefingOf(entry.briefing).plan['takeOut']).toEqual({
+      policy: TAKE_OUT_POLICY, builtAs: 1,
+      built: { title: 'Offline ticks', goal: built.heist.goal.text, requirements: [{ id: 'R4', text: 'Ticking off works with no signal and catches up later.' }], steps: built.plan['steps'] },
+      keep: [{ title: 'Live updates', requirements: ['R4'] }],
+    });
+    // Checked first; nothing changes when that work is not there.
+    expect(TAKE_OUT_POLICY).toContain('First check that it is there; if it is not (it was undone, or it never reached the default branch), change nothing and say so in your report.');
   });
 });
 
