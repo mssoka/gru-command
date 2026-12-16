@@ -170,8 +170,10 @@ describe('GC\'s facts for the shared rules', () => {
     expect(approvableNow(doc, { ...viewOf({}), ...open, repo: null })).toBe(false);
     const done = viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' }])));
     expect(approvableNow(doc, { ...done, ...open })).toBe(false);
-    expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(true);
-    expect(approvableNow(doc, { ...done, limits: [{ kind: 'blueprint', heists: [] }], ...open, blueprintFile: { current: false } })).toBe(false);
+    // The copy alone is offered quietly: it calls no one.
+    expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(false);
+    // A heist this version dropped, not started, is cancelled by an approval: that waits on the owner.
+    expect(approvableNow(doc, { ...done, dropped: [{ key: 'sync', title: 'Sync', started: false }], ...open })).toBe(true);
     // GC said what this page doesn't know: nothing is offered.
     expect(approvableNow(doc, { ...viewOf({ 'shared-list': { handover: 'paused' } }), ...open })).toBe(false);
   });

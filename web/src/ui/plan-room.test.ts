@@ -1889,6 +1889,16 @@ describe('the build in the Plan room', () => {
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
   });
 
+  it('calls no one to the copy of the Blueprint when it is all that is left: the build plan offers it quietly', async () => {
+    const h = harness();
+    withAgreed(h);
+    const read = buildRead();
+    h.client.build.mockResolvedValue({ ...read, blueprintFile: { ...read.blueprintFile, current: false } });
+    await h.view.start();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('0 of 5 merged');
+  });
+
   it('draws only the shown plan\'s build, never one kept from another plan', async () => {
     const { drawn, parts } = drawing();
     const h = harness({ blueprintParts: parts });

@@ -164,9 +164,11 @@ export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live
   };
 }
 
-/** Whether the owner can approve something of this version now, by the
+/** Whether an approval of this version waits on the owner now, by the
  * shared rules (`canApprove`): what the plans list's `approvable` says,
- * worked out the same way. */
+ * worked out the same way. The copy of the Blueprint alone waits on no
+ * one: the page offers it in one quiet line, and nothing calls the owner
+ * to it. */
 export function approvableNow(
   doc: { readonly shape: string; readonly build: BuildPlan | null },
   view: BuildViewFacts & { readonly repo: string | null; readonly blueprintFile: { readonly current: boolean } },
@@ -175,7 +177,7 @@ export function approvableNow(
   return canApprove(buildFactsOf(doc.build, view, true), {
     agreed: doc.shape === 'agreed',
     repo: view.repo !== null,
-    copyOpen: !view.blueprintFile.current && !view.limits.some((limit) => limit.kind === 'blueprint'),
+    copyOpen: false,
   });
 }
 
