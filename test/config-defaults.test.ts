@@ -1359,6 +1359,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
       'a commented inline table': '# merge = { auto = "off" }\n[roll]\n# restart_on_freeze = { }\n',
       'a section spelled only inline, so the key has no place': 'merge = { auto = "off" }\nroll = { drain_timeout_ms = 0 }\n',
       'a commented section written twice, so its place is in doubt': '# [merge]\n# [roll]\n# drain_timeout_ms = 0\n# [roll]\n',
+      'a commented key whose value TOML refuses': '# [merge]\n[roll]\n# restart_on_freeze = only when I say\n',
     };
     for (const [name, before] of Object.entries(forms)) {
       const at = instance(before);
@@ -1367,6 +1368,10 @@ describe('the second default upgrade: new settings, added as comments', () => {
       const after = readFileSync(at.file, 'utf-8');
       expect(after.replace(STAMP, ''), name).toBe(before);
     }
+    // A sentence that mentions a section is not the section.
+    const mention = instance('# [merge] is explained in the docs\n[roll]\n# see restart_on_freeze in the docs\n');
+    expect(applied(step(mention, { upgrades: [adding('merge', 'roll.restart_on_freeze')] })).added.map((setting) => setting.key))
+      .toEqual(['roll.restart_on_freeze', 'merge']);
   });
 
   it('keeps CRLF line endings, and ends a file that had no final newline', () => {
