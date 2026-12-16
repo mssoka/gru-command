@@ -236,6 +236,17 @@ export class BlueprintRevisionError extends Error {
  * its line in Assumed. The panel opens there. */
 type PanelFrom = 'text' | 'list';
 
+/** An assumption a new version took out while its panel was open, or while
+ * a write about it was out. */
+interface TookOut {
+  readonly key: string;
+  readonly says: string;
+  /** How a write about it that was out then went ('' for none). */
+  readonly result: string;
+  /** The words of a message that was not sent, there to copy. */
+  readonly words: string;
+}
+
 interface OpenPanel {
   readonly key: string;
   readonly from: PanelFrom;
@@ -425,7 +436,7 @@ class SectionsPart implements BlueprintPartHandle {
   /** Compare: the latest revision when it was opened. */
   private comparedAt = 0;
   /** What Margo took out with the assumption whose panel was open. */
-  private tookOut = '';
+  private tookOut: TookOut | null = null;
   /** Revisions read, by number: one never changes once written. */
   private readonly read = new Map<number, PlanBlueprintJson>();
   private reading = new Set<number>();
@@ -597,7 +608,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.shown = revision;
     this.endCompare();
     this.barStatus = '';
-    this.tookOut = '';
+    this.tookOut = null;
     this.close(false);
     if (revision !== null) this.load(revision);
     this.draw();
@@ -609,7 +620,7 @@ class SectionsPart implements BlueprintPartHandle {
     if (shown < 2) return;
     this.close(false);
     this.barStatus = '';
-    this.tookOut = '';
+    this.tookOut = null;
     this.comparing = shown - 1;
     this.comparedTo = shown;
     this.comparedAt = this.latest();
@@ -645,7 +656,7 @@ class SectionsPart implements BlueprintPartHandle {
       return;
     }
     this.close(false);
-    this.tookOut = '';
+    this.tookOut = null;
     this.panel = this.makePanel(key, from);
     this.draw();
     this.panel.root.querySelector<HTMLElement>('.plan-bp__says')?.focus({ preventScroll: true });
@@ -761,6 +772,7 @@ class SectionsPart implements BlueprintPartHandle {
   private async keep(key: string): Promise<void> {
     const view = this.view;
     if (view === null || !this.writable() || this.busy(key)) return;
+    const says = this.assumption(key)?.says ?? key;
     this.pending.set(`kept:${key}`, true);
     this.said.delete(key);
     this.draw();
@@ -774,9 +786,7 @@ class SectionsPart implements BlueprintPartHandle {
     } finally {
       this.pending.delete(`kept:${key}`);
     }
-    if (this.disposed) return;
-    this.said.set(key, said);
-    this.draw();
+    if (!this.disposed) this.report(key, says, said, '');
   }
 
   private async send(intent: 'change' | 'ask'): Promise<void> {
@@ -787,6 +797,7 @@ class SectionsPart implements BlueprintPartHandle {
     // press that reaches one anyway sends nothing.
     if (view === null || panel === null || !this.writable() || this.busy(panel.key)) return;
     const key = panel.key;
+    const says = panel.root.dataset['says'] ?? key;
     const text = panel.input.value.trim();
     if (text === '') {
       this.said.set(key, intent === 'change' ? 'Say what it should be first.' : 'Write your question first.');
@@ -802,6 +813,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.said.set(key, 'Sending…');
     this.draw();
     let said: string;
+    let unsent = '';
     try {
       await view.actions.say(text, about);
       // What was sent leaves the box; words typed while it was sending stay.
@@ -812,11 +824,26 @@ class SectionsPart implements BlueprintPartHandle {
         : `Sent. ${PLANNER_NAME} answers in the conversation.`;
     } catch (error) {
       said = `Not sent: ${failure(error)}`;
+      unsent = text;
     } finally {
       this.sending.delete(key);
     }
-    if (this.disposed) return;
-    this.said.set(key, said);
+    if (!this.disposed) this.report(key, says, said, unsent);
+  }
+
+  /** How a write went: in its panel, or, when a new version took its
+   * assumption out while it was out, in the took-out line (shown again if
+   * the owner moved on), with the words of a message not sent. Nothing is
+   * kept against a key that has gone, so a version that brings it back
+   * opens clean. */
+  private report(key: string, says: string, said: string, unsent: string): void {
+    const latest = this.view?.blueprint;
+    if (latest?.format === 2 && latest.document.assumptions.some((assumption) => assumption.key === key)) {
+      this.said.set(key, said);
+    } else {
+      this.said.delete(key);
+      this.tookOut = { key, says, result: said, words: unsent };
+    }
     this.draw();
   }
 
@@ -847,6 +874,9 @@ class SectionsPart implements BlueprintPartHandle {
     const active = document.activeElement instanceof HTMLElement && this.mount.contains(document.activeElement) ? document.activeElement : null;
     const keepFocus = active !== null && this.panel?.root.contains(active) === true ? active : null;
     const focusKey = keepFocus === null ? active?.dataset['focus'] ?? null : null;
+    // Focus on the yellow words (or the row) that opened the panel counts
+    // as focus in it, if a new version takes them out.
+    const opener = this.panel !== null && active?.dataset['focus'] === `${this.panel.from}:${this.panel.key}` ? active : null;
 
     // A panel already on screen is drawn again, not opened: it does not
     // move in again.
@@ -856,9 +886,9 @@ class SectionsPart implements BlueprintPartHandle {
     if (bar !== null) nodes.push(bar);
     if (this.barStatus !== '') nodes.push(el('p', 'plan-bp__status plan-bp__barstatus', this.barStatus));
     const doc = this.comparing === null ? this.revisionOf(this.displayed()) : null;
-    if (this.tookOut !== '' && (doc?.format !== 2 || doc.document.assumptions.length === 0)) {
+    if (this.tookOut !== null && (doc?.format !== 2 || doc.document.assumptions.length === 0)) {
       // No What Margo assumed to say it in: it is said under the bar.
-      nodes.push(this.drawTookOut());
+      nodes.push(this.drawTookOut(this.tookOut));
     }
     if (this.comparing !== null) {
       nodes.push(this.drawCompare());
@@ -878,16 +908,19 @@ class SectionsPart implements BlueprintPartHandle {
         // owner typed, what it said and the focus.
         this.panel = { ...panel, from: 'list' };
         this.draw();
-        this.refocus(keepFocus, focusKey, null);
+        this.refocus(keepFocus ?? opener, focusKey, null);
         return;
       }
       // Its assumption is gone: the owner is told where the list is, and
-      // the focus goes there if it was in the panel.
+      // the focus goes there if it was in the panel. What the panel said
+      // goes with it; a write still out says how it went in that line.
       this.drafts.set(panel.key, panel.input.value);
+      this.said.delete(panel.key);
       this.panel = null;
-      this.tookOut = `${PLANNER_NAME} took this out: ${panel.root.dataset['says'] ?? panel.key}`;
+      const result = this.sending.has(panel.key) ? 'Sending…' : this.pending.has(`kept:${panel.key}`) ? 'Keeping…' : '';
+      this.tookOut = { key: panel.key, says: panel.root.dataset['says'] ?? panel.key, result, words: '' };
       this.draw();
-      this.refocus(keepFocus, focusKey, '#plan-bp-count, .plan-bp__tookout');
+      this.refocus(keepFocus ?? opener, focusKey, '#plan-bp-count, .plan-bp__tookout');
       return;
     }
     this.refocus(keepFocus, focusKey, null);
@@ -1002,10 +1035,16 @@ class SectionsPart implements BlueprintPartHandle {
     return blocks;
   }
 
-  private drawTookOut(): HTMLElement {
-    const status = el('p', 'plan-bp__status plan-bp__tookout', this.tookOut);
+  private drawTookOut(took: TookOut): HTMLElement {
+    const status = el('p', 'plan-bp__status plan-bp__tookout', `${PLANNER_NAME} took this out: ${took.says}`);
     status.setAttribute('role', 'status');
     status.tabIndex = -1;
+    if (took.result !== '') status.append(el('span', 'plan-bp__tookresult', took.result));
+    if (took.words !== '') {
+      const words = el('span', 'plan-bp__tookwords', 'What you wrote: ');
+      words.append(el('q', 'plan-bp__words', took.words));
+      status.append(words);
+    }
     return status;
   }
 
@@ -1062,7 +1101,7 @@ class SectionsPart implements BlueprintPartHandle {
     // Where the focus goes when a new version takes out the open one.
     count.tabIndex = -1;
     block.querySelector('.plan-bp__title')?.after(count);
-    if (this.tookOut !== '') count.after(this.drawTookOut());
+    if (this.tookOut !== null) count.after(this.drawTookOut(this.tookOut));
     const list = el('ul', 'plan-bp__assumed');
     const panel = this.panel;
     for (const assumption of doc.assumptions) {

@@ -346,7 +346,11 @@ never renumbered.
   it ends an input method's composition. When a new version takes the
   words out, the panel moves to the assumption's row; when it takes the
   assumption out, "Margo took this out: …" shows by the count line and
-  the focus goes there, if it was in the panel. A section's title is
+  the focus goes there, if it was in the panel or on the words that
+  opened it. A write about it that was out then says how it went in that
+  line (shown again if the owner moved on), a message not sent with its
+  words to copy, and nothing it said is kept for a version that brings
+  the assumption back. A section's title is
   quoted mid-sentence: Where it shows, in “Who it is for”.
 - **Ideas for later** are chips with a star, each named "Star: …": a
   starred idea stays. Starring and taking a star off start no turn.

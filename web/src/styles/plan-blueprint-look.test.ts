@@ -48,8 +48,8 @@ describe('the Blueprint page: its look in both themes and on a phone', () => {
     expect(CSS).not.toMatch(/outline:[^;]*var\(--line\)/u);
   });
 
-  it('gives a button an ink ring, and leaves the pickers and the box their one yellow ring', () => {
-    for (const selector of ['.plan-bp .pp-btn:focus-visible', '.plan-bp__abtn:focus-visible', '.plan-bp__idea:focus-visible']) {
+  it('gives a button, and each line the focus is moved to, an ink ring, and leaves the pickers and the box their one yellow ring', () => {
+    for (const selector of ['.plan-bp .pp-btn:focus-visible', '.plan-bp__abtn:focus-visible', '.plan-bp__idea:focus-visible', '.plan-bp__count:focus-visible', '.plan-bp__tookout:focus-visible']) {
       expect(declared(selector), selector).toMatch(/outline:\s*3px solid var\(--ink\)/u);
     }
     expect(declared('.plan-bp__select:focus-visible')).toBe('');

@@ -257,6 +257,10 @@
 }
 
 .plan-bp__says:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* The lines the focus is moved to when a new version takes out what was
+   open: the page's ink ring, not the browser's. */
+.plan-bp__count:focus-visible,
+.plan-bp__tookout:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 
 .plan-bp__where { margin: 0; font-size: 13px; color: var(--muted); }
 .plan-bp__where-on { font-weight: 800; color: var(--ink); }
@@ -308,6 +312,12 @@
 
 .plan-bp__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); }
 .plan-bp__status:empty { display: none; }
+/* How a write went, and the words of a message not sent, a click away
+   from copying. */
+.plan-bp__tookresult,
+.plan-bp__tookwords { display: block; }
+.plan-bp__tookwords { font-weight: 400; }
+.plan-bp__words { user-select: all; }
 .plan-bp__barstatus { color: var(--band-needs-you-ink); }
 
 /* ── Parked ideas: chips with a star ── */

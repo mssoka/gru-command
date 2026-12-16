@@ -1008,6 +1008,152 @@ describe('the Blueprint page: when a new version takes out what is open', () => 
     expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
   });
 
+  it('lets the took-out line go when a version is picked, or What changed? is pressed', async () => {
+    const taken: BlueprintDocument = { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') };
+    const without = revision(3, taken);
+    const r = rig();
+    r.part.update(r.view());
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.part.update(r.view({ blueprint: without }));
+    expect(r.mount.querySelector('.plan-bp__tookout')).not.toBeNull();
+    // Version 2 still has it: the line would say it was taken out of a
+    // list that shows it.
+    pickVersion(r, '#plan-bp-revision', '2');
+    await settle();
+    expect(r.$('.plan-bp__older').textContent).toContain('version 2 of 3');
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+    r.$('.plan-bp__back').click();
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+    // Again, then What changed?: not above Compare, nor after Done.
+    r.part.update(r.view({ blueprint: revision(4) }));
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.part.update(r.view({ blueprint: revision(5, taken) }));
+    expect(r.mount.querySelector('.plan-bp__tookout')).not.toBeNull();
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.mount.querySelector('.plan-bp__compare')).not.toBeNull();
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+    r.$('.plan-bp__cdone').click();
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+  });
+
+  it('says in the took-out line how a message out when the assumption went turned out, with the words of one not sent, and opens clean if a version brings it back', async () => {
+    const without = revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') });
+    const r = rig();
+    r.part.update(r.view());
+    const sent = gate();
+    r.actions.say.mockImplementationOnce(() => sent.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    r.part.update(r.view({ blueprint: without }));
+    expect(r.$('.plan-bp__tookout .plan-bp__tookresult').textContent).toBe('Sending…');
+    sent.fail(new PlanClientError('plan_unreachable', 'GC did not answer', 0));
+    await settle();
+    const line = r.$('.plan-bp__tookout');
+    expect(line.querySelector('.plan-bp__tookresult')!.textContent).toBe('Not sent: GC did not answer. Check the connection and try again.');
+    expect([line.querySelector('.plan-bp__tookwords')!.textContent, line.querySelector('.plan-bp__words')!.textContent]).toEqual(['What you wrote: Three people.', 'Three people.']);
+    expect(line.firstChild!.textContent).toBe(`Margo took this out: ${says('household')}`);
+    // A version that brings it back: its panel opens with nothing said
+    // and both buttons on.
+    r.part.update(r.view({ blueprint: revision(4) }));
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('');
+    expect([r.$<HTMLButtonElement>('.plan-bp__change').disabled, r.$<HTMLButtonElement>('.plan-bp__ask').disabled]).toEqual([false, false]);
+  });
+
+  it('says it in the line again when the owner moved on before the message landed, and says one that was sent without its words', async () => {
+    const without = revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') });
+    const r = rig();
+    r.part.update(r.view());
+    const failed = gate();
+    r.actions.say.mockImplementationOnce(() => failed.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    r.part.update(r.view({ blueprint: without }));
+    // The owner opens another one: the line goes.
+    r.$('.plan-bp__abtn[data-key="sync-speed"]').click();
+    expect(r.mount.querySelector('.plan-bp__tookout')).toBeNull();
+    failed.fail(new PlanClientError('plan_unreachable', 'GC did not answer', 0));
+    await settle();
+    expect(r.$('.plan-bp__tookout .plan-bp__tookresult').textContent).toBe('Not sent: GC did not answer. Check the connection and try again.');
+    expect(r.$('.plan-bp__tookout .plan-bp__words').textContent).toBe('Three people.');
+    // Sent: said, with no words.
+    const s = rig();
+    s.part.update(s.view());
+    const sent = gate();
+    s.actions.say.mockImplementationOnce(() => sent.promise);
+    s.$('.plan-bp__abtn[data-key="household"]').click();
+    s.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    s.$('.plan-bp__ask').click();
+    s.part.update(s.view({ blueprint: without }));
+    sent.open(undefined);
+    await settle();
+    expect(s.$('.plan-bp__tookout .plan-bp__tookresult').textContent).toBe('Sent. Margo answers in the conversation.');
+    expect(s.mount.querySelector('.plan-bp__tookwords')).toBeNull();
+  });
+
+  it('says in the took-out line how a Keep out when the assumption went turned out, and keeps no word of it for a version that brings it back', async () => {
+    const without = revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') });
+    const r = rig();
+    r.part.update(r.view());
+    const keeping = gate();
+    r.actions.keep.mockImplementationOnce(() => keeping.promise);
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$('.plan-bp__keepbtn').click();
+    r.part.update(r.view({ blueprint: without }));
+    expect(r.$('.plan-bp__tookout .plan-bp__tookresult').textContent).toBe('Keeping…');
+    keeping.fail(new PlanClientError('blueprint_changed', 'the Blueprint changed', 409));
+    await settle();
+    expect(r.$('.plan-bp__tookout .plan-bp__tookresult').textContent).toBe('Margo reworded it since: read it again.');
+    expect(r.$('.plan-bp__tookout').firstChild!.textContent).toBe(`Margo took this out: ${says('household')}`);
+    expect(r.mount.querySelector('.plan-bp__tookwords')).toBeNull();
+    r.part.update(r.view({ blueprint: revision(4) }));
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('');
+  });
+
+  it('opens clean on a version that brings back an assumption taken out with a result still in its panel', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    r.$<HTMLTextAreaElement>('.plan-bp__input').value = 'Three people.';
+    r.$('.plan-bp__change').click();
+    await settle();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('Sent. Margo changes it and answers in the conversation.');
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect(r.mount.querySelector('.plan-bp__tookresult')).toBeNull();
+    r.part.update(r.view({ blueprint: revision(4) }));
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    expect(r.$('#plan-bp-panel .plan-bp__status').textContent).toBe('');
+  });
+
+  it('counts focus on the yellow words or the row that opened the panel as focus in it, when a new version takes them out', () => {
+    // The words taken out: to the moved panel.
+    const r = rig();
+    r.part.update(r.view());
+    r.$('[data-block="who"] mark[data-assume="household"]').click();
+    r.$('[data-block="who"] mark[data-assume="household"]').focus();
+    const unquoted: BlueprintDocument = { ...pantry, assumptions: pantry.assumptions.map((assumption) => (assumption.key === 'household' ? { ...assumption, on: null, quote: null } : assumption)) };
+    r.part.update(r.view({ blueprint: revision(3, unquoted) }));
+    expect(document.activeElement).toBe(r.$('#plan-bp-panel .plan-bp__says'));
+    // The assumption taken out: to the count line.
+    const s = rig();
+    s.part.update(s.view());
+    s.$('[data-block="who"] mark[data-assume="household"]').click();
+    s.$('[data-block="who"] mark[data-assume="household"]').focus();
+    s.part.update(s.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect(document.activeElement).toBe(s.$('#plan-bp-count'));
+    // From its row, the same.
+    const t = rig();
+    t.part.update(t.view());
+    t.$('.plan-bp__abtn[data-key="household"]').click();
+    t.$('.plan-bp__abtn[data-key="household"]').focus();
+    t.part.update(t.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect(document.activeElement).toBe(t.$('#plan-bp-count'));
+  });
+
   it('says it under the bar, and puts the focus there, when she took out the last one, and leaves the focus alone when it was not in the panel', () => {
     const one: BlueprintDocument = { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key === 'household') };
     const r = rig();
