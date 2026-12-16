@@ -544,6 +544,33 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'nothing_ran', checks: 'none' })]);
   });
 
+  it('checks that report late on a "nothing ran" merge still stop GC within its hour, and are read no more after it', async () => {
+    async function lateFailure(atMs: number): Promise<Rig> {
+      const r = rig();
+      r.host.checks.set(MERGE_COMMIT, { checkRuns: [], checkRunTotal: 0, statuses: [], statusTotal: 0 });
+      r.host.checks.set(MERGE_COMMIT_2, { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      let offset = 0;
+      const { merger, second } = await afterOneMerge(r, () => Date.now() + offset);
+      offset = NOTHING_RAN_AFTER_MS + 1_000;
+      await consider(merger, second, openPull(second, { headSha: H2 }));
+      expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+      // Outside CI reports a failure on #7 after it counted as "nothing ran".
+      offset = atMs;
+      r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+      await consider(merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+      return r;
+    }
+    const within = await lateFailure(12 * 60 * 1000);
+    expect(within.host.merges()).toEqual(['merge #7', 'merge #8']);
+    expect(currentStop(within.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
+    expect(allEvents(within.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT).map((payload) => [payload['merge_commit_sha'], payload['result'], payload['late'] ?? false]))
+      .toEqual([[MERGE_COMMIT, 'nothing_ran', false], [MERGE_COMMIT_2, 'passed', false], [MERGE_COMMIT, 'failed', true]]);
+    const after = await lateFailure(MAIN_CHECKS_LIMIT_MS + 60_000);
+    expect(currentStop(after.ledger, REPO)).toBeNull();
+    expect(after.host.calls.filter((call) => call === 'checks eeee')).toHaveLength(2);
+  });
+
   it('only skipped checks count as nothing ran', () => {
     expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS)).toBe('nothing_ran');
     expect(mainChecksOutcome('none', NOTHING_RAN_AFTER_MS - 1)).toBeNull();
