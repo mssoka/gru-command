@@ -374,6 +374,8 @@ describe('default-branch CI watch (#446)', () => {
     r.observe([run(9, { conclusion: 'timed_out' }), run(10, { conclusion: 'startup_failure', workflowId: X })]);
     expectOpen(r, [kindOf(S2), kindOf(S2, X)]);
     expect(events(r).map((payload) => [payload['workflow_id'], payload['state']])).toEqual([[W, 'timed-out'], [X, 'startup-failure']]);
+    // What started the run is kept: #712 holds merges for a push's failure only.
+    expect(events(r).map((payload) => payload['event'])).toEqual(['push', 'push']);
     expect(r.woke).toHaveLength(2);
   });
 

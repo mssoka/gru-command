@@ -49,6 +49,7 @@ import {
   MAIN_CHECKS_LIMIT_MS,
   NOTHING_RAN_AFTER_MS,
   recordStop,
+  redMainWorkflow,
   REVERT_SCAN_MAX_COMMITS,
   revertedMerge,
   RevertScanGapError,
@@ -512,6 +513,34 @@ describe('a red main branch pauses every automatic merge, and green lifts the pa
     await consider(r.merger({ now: () => Date.now() + AUTO_MERGE_WAIT_LIMIT_MS }), lane, openPull(lane));
     expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'still_waiting', waiting_on: 'the main branch is red', mode: 'reviewed' })]);
     expect(autoMergeNote(r.ledger, 'job-1', H)).toContain('it still waited (the main branch is red)');
+  });
+
+  it('red counts only from a push, for at most 7 days without a newer run, with the repository\'s case folded', async () => {
+    const r = rig();
+    const daysAgo = (days: number): string => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    const cursor = (scope: string, fields: Readonly<Record<string, unknown>>): void => {
+      r.ledger.appendCustomEvent({
+        kind: DEFAULT_BRANCH_CI_EVENT,
+        payload: { scope, repo: scope.split(':')[0], host: 'github.com', workflow: 'Nightly', sha: TIP, ...fields },
+      });
+    };
+    // A scheduled run's failure holds nothing.
+    cursor('acme/app:2', { workflow_id: 2, verdict: 'red', event: 'schedule', run_id: 20, created_at: daysAgo(0) });
+    // An older red under another case is replaced by the newer pass.
+    cursor('Acme/App:3', { workflow_id: 3, verdict: 'red', event: 'push', run_id: 30, created_at: daysAgo(1) });
+    cursor('acme/app:3', { workflow_id: 3, verdict: 'passed', event: 'push', run_id: 31, created_at: daysAgo(0) });
+    // A push's failure with no newer run for 8 days counts no more.
+    cursor('acme/app:4', { workflow_id: 4, verdict: 'red', event: 'push', run_id: 40, created_at: daysAgo(8), workflow: 'Release' });
+    expect(redMainWorkflow(r.ledger, REPO, Date.now())).toEqual({ red: null, expired: [{ workflowId: '4', runId: '40', workflow: 'Release' }] });
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger();
+    await consider(merger, lane, openPull(lane));
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(notices(r.ledger, 'merge.red-main-expired').map((row) => row.title)).toEqual(['GC no longer waits for the workflow "Release" in acme/app']);
+    // A push's failure six days ago still holds.
+    cursor('acme/app:5', { workflow_id: 5, verdict: 'red', event: 'push', run_id: 50, created_at: daysAgo(6), workflow: 'CI' });
+    expect(redMainWorkflow(r.ledger, REPO, Date.now()).red).toEqual({ workflow: 'CI', sha: TIP });
   });
 });
 

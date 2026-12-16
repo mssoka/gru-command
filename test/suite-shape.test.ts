@@ -395,7 +395,7 @@ const PINS: Record<string, number> = {
   'low-risk.test.ts': 24,
   'auto-merge.test.ts': 62,
   'reviewed-change.test.ts': 17,
-  'reviewed-merge.test.ts': 47,
+  'reviewed-merge.test.ts': 48,
   'review-diff-git-settings.test.ts': 26,
   'review-hidden-text.test.ts': 20,
   'review-supersession.test.ts': 72,
