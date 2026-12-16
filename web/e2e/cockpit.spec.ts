@@ -1737,6 +1737,76 @@ test('a lost board shows RADAR at every width, even at the cost of a row: the he
   await expectRows(page, '1280px lost', [['brand', 'tabs', 'radar', 'buttons'], ['health']]);
 });
 
+/** BUILD's bar shape as decided: `row/lines/ticker` (#714). */
+async function barShape(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const bar = document.getElementById('command-bar')!;
+    return `${bar.dataset.healthRow ?? '-'}/${bar.dataset.healthLines ?? '-'}/${bar.dataset.ticker ?? '-'}`;
+  });
+}
+
+/** Every width between the widest and the narrowest given where BUILD's
+ * bar changes shape, found by halving: the narrowest width of the wider
+ * shape. Wherever the fonts put them (#714). */
+async function shapeBreaks(page: Page, widths: readonly number[]): Promise<readonly number[]> {
+  const shapeAt = async (width: number): Promise<string> => {
+    await resizeBar(page, width, 900);
+    return barShape(page);
+  };
+  const breaks: number[] = [];
+  const between = async (wide: number, wideShape: string, narrow: number, narrowShape: string): Promise<void> => {
+    if (wideShape === narrowShape) return;
+    if (wide - narrow === 1) {
+      breaks.push(wide);
+      return;
+    }
+    const middle = Math.floor((wide + narrow) / 2);
+    const middleShape = await shapeAt(middle);
+    await between(wide, wideShape, middle, middleShape);
+    await between(middle, middleShape, narrow, narrowShape);
+  };
+  const sorted = [...widths].sort((a, b) => b - a);
+  const shapes: string[] = [];
+  for (const width of sorted) shapes.push(await shapeAt(width));
+  for (let at = 1; at < sorted.length; at += 1) await between(sorted[at - 1]!, shapes[at - 1]!, sorted[at]!, shapes[at]!);
+  return breaks;
+}
+
+/** The bar's shape and height, and where the board under it starts. */
+async function barAndBoard(page: Page): Promise<{ readonly shape: string; readonly bar: number; readonly board: number }> {
+  return {
+    shape: await barShape(page),
+    ...(await page.evaluate(() => ({
+      bar: document.getElementById('command-bar')!.getBoundingClientRect().height,
+      board: document.getElementById('board-kpis')!.getBoundingClientRect().top,
+    }))),
+  };
+}
+
+test('a count that gains a digit never moves BUILD\'s board: 9 becoming 10 leaves the bar\'s shape and height alone just around every width where it changes shape (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const send = await harness(page, makeSnapshot(familyA(9)));
+  await expect(page.locator('.board-wakes__count')).toHaveText('9');
+  const breaks = await shapeBreaks(page, [1920, 1800, 1720, 1600, 1512, 1440, 1366, 1280, 1200, 1100, 1024, 880, 720]);
+  // At least: RADAR joins the pill on row 1, the pill takes two lines,
+  // then a row of its own; and RADAR steps aside below 880px.
+  expect(breaks.length, `the bar changes shape at ${breaks.join(', ')}px`).toBeGreaterThanOrEqual(4);
+  for (const width of breaks.flatMap((at) => [at, at - 1])) {
+    // The shape a resize gives the board with nine of everything.
+    await send(makeSnapshot(familyA(9)));
+    await expect(page.locator('.board-wakes__count')).toHaveText('9');
+    await resizeBar(page, width, 900);
+    await settleTransitions(page);
+    const before = await barAndBoard(page);
+    await send(makeSnapshot(familyA(10)));
+    await expect(page.locator('.board-wakes__count')).toHaveText('10');
+    await expect(page.locator('.command-health__part[data-check="deploy"]')).toContainText('deploy 10 behind');
+    await settleTransitions(page);
+    expect(await barAndBoard(page), `${width}px: 9 → 10`).toEqual(before);
+    expect(await pillCutOff(page), `${width}px: the pill reads in full with 10`).toEqual([]);
+  }
+});
+
 test('the brand is the logo and the title, centred on the logo, and the PLAN and BUILD tabs stand outside it, right after it (#693)', async ({ page }) => {
   await harness(page, makeSnapshot(familyA(9)));
   for (const width of [800, 1000, 1512, 1920]) {

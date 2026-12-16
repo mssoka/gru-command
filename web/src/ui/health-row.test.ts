@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest';
-import { placeHealth, type HealthRowMeasure } from './health-row.js';
+// @vitest-environment happy-dom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  SHRINK_AFTER_MS,
+  choosePlace,
+  measureHealthRow,
+  placeHealth,
+  reserveDigits,
+  watchHealthRow,
+  type HealthRowMeasure,
+  type HealthRowShape,
+} from './health-row.js';
 
 /** BUILD's bar as the mock draws it at 1440px (#693), in whole pixels: the
  * brand, the tabs and the four buttons (629px), RADAR 140px and ROUND
@@ -82,5 +93,207 @@ describe('the health pill row and RADAR and ROUND beside it (#693)', () => {
   it('keeps its own row while the tabs have theirs (below 720px)', () => {
     expect(place({ tabsOnRowOne: false, inner: 1408 })).toBe('own/1/both');
     expect(place({ tabsOnRowOne: false, inner: 688, gap: 8 })).toBe('own/2/none');
+  });
+});
+
+const shape = (row: HealthRowShape['row'], lines: HealthRowShape['lines'], ticker: HealthRowShape['ticker']): HealthRowShape => ({ row, lines, ticker });
+const named = ({ row, lines, ticker }: HealthRowShape): string => `${row}/${lines}/${ticker}`;
+
+/** At 1440px the pill's two lines leave 118px (shared/2/none); its checks
+ * at 700px do not fit beside the rest even on two lines (own/1/both); at
+ * 662px two lines fit again with only 20px to spare. */
+const ROOMY = MOCK_1440;
+const TOO_WIDE: HealthRowMeasure = { ...MOCK_1440, checks: 700 };
+const TIGHT: HealthRowMeasure = { ...MOCK_1440, checks: 662 };
+
+describe('the bar keeps its height while a count changes (#714)', () => {
+  it('counts every number at its reserved width: two digits, more where it has more', () => {
+    expect(reserveDigits('9 need a look')).toBe(reserveDigits('10 need a look'));
+    expect(reserveDigits('deploy 9 behind · 1 QUEUED')).toBe('deploy 00 behind · 00 QUEUED');
+    expect(reserveDigits('deploy 100 behind')).toBe('deploy 000 behind');
+    expect(reserveDigits('RESTART PENDING')).toBe('RESTART PENDING');
+  });
+
+  it('keeps its shape while the pill changes and still fits, where a resize would take a smaller one', () => {
+    // One line now fits too, with 10px to spare: not enough to go back.
+    const shorter = { ...MOCK_1440, checks: 101 };
+    expect(choosePlace(shorter, shape('shared', 2, 'none'), 'content')).toEqual({ place: { ...shape('shared', 2, 'none'), twoLines: 589 }, shrinkTo: null });
+    expect(named(choosePlace(shorter, shape('shared', 2, 'none'), 'resize').place)).toBe('shared/1/none');
+  });
+
+  it('grows at once where its shape no longer fits, by as little as it can', () => {
+    expect(named(choosePlace(TOO_WIDE, shape('shared', 2, 'none'), 'content').place)).toBe('own/1/both');
+    // ROUND steps aside before the pill leaves row 1.
+    const wide = { ...MOCK_1440, inner: 1598 };
+    expect(named(choosePlace(wide, shape('shared', 2, 'both'), 'content').place)).toBe('shared/2/both');
+    expect(named(choosePlace({ ...wide, checks: 566 }, shape('shared', 2, 'both'), 'content').place)).toBe('shared/2/radar');
+  });
+
+  it('offers a smaller shape only where it fits with 48px to spare, and takes it when the wait runs out', () => {
+    // Two lines leave 48px at an inner width of 1338px, 47px at 1337px.
+    expect(choosePlace({ ...ROOMY, inner: 1337 }, shape('own', 1, 'both'), 'content').shrinkTo).toBeNull();
+    const roomy = choosePlace({ ...ROOMY, inner: 1338 }, shape('own', 1, 'both'), 'content');
+    expect(named(roomy.place)).toBe('own/1/both');
+    expect(roomy.shrinkTo === null ? null : named(roomy.shrinkTo)).toBe('shared/2/none');
+    expect(named(choosePlace({ ...ROOMY, inner: 1338 }, shape('own', 1, 'both'), 'settle').place)).toBe('shared/2/none');
+    // The wait ran out, but the room went: it stays.
+    expect(named(choosePlace({ ...ROOMY, inner: 1337 }, shape('own', 1, 'both'), 'settle').place)).toBe('own/1/both');
+  });
+
+  it('shows a lost RADAR at once, whatever shape the bar had', () => {
+    const lost = { ...MOCK_1440, lost: true, round: 0 };
+    expect(named(choosePlace(lost, shape('shared', 2, 'none'), 'content').place)).toBe('own/1/radar');
+    expect(named(choosePlace(lost, shape('shared', 1, 'both'), 'content').place)).toBe('own/1/radar');
+  });
+});
+
+/** A bar whose pieces are drawn 8px a character (or `data-w` px), the
+ * hidden ones 0: enough layout for the measure. */
+function stubLayout(): void {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element): DOMRect {
+    const fixed = this.getAttribute('data-w');
+    const width = this.closest('[hidden]') !== null ? 0 : fixed !== null ? Number(fixed) : (this.textContent ?? '').length * 8;
+    return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 14, width, height: 14, toJSON: () => ({}) } as DOMRect;
+  });
+}
+
+function buildBar(count: string): { bar: HTMLElement; pill: HTMLElement; ticker: HTMLElement; summary: HTMLElement; deploy: HTMLElement } {
+  document.body.innerHTML = `
+    <header class="command-bar" id="command-bar">
+      <div class="command-bar__brand" data-w="169"></div>
+      <nav class="room-tabs" data-w="260"></nav>
+      <div class="command-bar__ticker"><span id="command-radar" data-w="140"></span><span id="command-round" data-w="147"></span></div>
+      <div class="command-health" id="command-health" role="group">
+        <span class="command-health__dot" data-w="10"></span>
+        <span class="command-health__summary" id="command-health-summary">${count} need a look</span>
+        <span class="command-health__parts" id="command-health-parts"><span class="command-health__part" data-check="deploy">deploy ${count} behind</span></span>
+        <span class="pp-chip board-wakes" id="board-wakes">⚡ <span class="num">${count}</span> wakes</span>
+      </div>
+      <button class="pp-btn" data-w="50"></button>
+      <button class="pp-btn" data-w="50" hidden></button>
+    </header>`;
+  const get = (id: string): HTMLElement => {
+    const element = document.getElementById(id) ?? document.querySelector<HTMLElement>(id);
+    if (element === null) throw new Error(`test bar: no ${id}`);
+    return element;
+  };
+  return { bar: get('command-bar'), pill: get('command-health'), ticker: get('.command-bar__ticker'), summary: get('command-health-summary'), deploy: get('.command-health__part') };
+}
+
+describe('measuring the pill (#714)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('reads 9 and 10 the same, and 100 wider, and leaves the bar as it was', () => {
+    stubLayout();
+    const read = (count: string): HealthRowMeasure => {
+      const { bar, pill } = buildBar(count);
+      const html = bar.outerHTML;
+      const measure = measureHealthRow(bar, pill);
+      expect(bar.outerHTML).toBe(html);
+      return measure;
+    };
+    const nine = read('9');
+    const ten = read('10');
+    expect(ten.line).toEqual(nine.line);
+    expect(ten.checks).toBe(nine.checks);
+    expect(nine.checks).toBe('deploy 00 behind'.length * 8);
+    // The dot, the summary and the wake chip; the hidden button is not a piece.
+    expect(nine.line).toHaveLength(3);
+    expect(nine.fixed).toEqual([169, 260, 50]);
+    expect(read('100').checks).toBe(nine.checks + 8);
+  });
+});
+
+describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
+  let measure: HealthRowMeasure = ROOMY;
+  let resized: (() => void) | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    measure = ROOMY;
+    resized = null;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = '';
+  });
+
+  function watch(): { bar: HTMLElement; ticker: HTMLElement; change: (next: HealthRowMeasure, text: string) => Promise<void> } {
+    const { bar, pill, ticker, summary } = buildBar('9');
+    const win = {
+      addEventListener: (type: string, listener: () => void) => {
+        if (type === 'resize') resized = listener;
+      },
+      MutationObserver: window.MutationObserver,
+      requestAnimationFrame: (callback: () => void) => callback(),
+      setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms),
+      clearTimeout: (id: number) => clearTimeout(id),
+      document: { fonts: { ready: new Promise<never>(() => undefined) } },
+    } as unknown as Window & typeof globalThis;
+    watchHealthRow(bar, pill, win, () => measure);
+    return {
+      bar,
+      ticker,
+      // The pill's text changes, and with it what the measure reads.
+      change: async (next, text) => {
+        measure = next;
+        summary.textContent = text;
+        await vi.waitFor(() => expect(summary.textContent).toBe(text));
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+      },
+    };
+  }
+
+  const shapeOf = (bar: HTMLElement): string => `${bar.dataset.healthRow ?? '-'}/${bar.dataset.healthLines ?? '-'}/${bar.dataset.ticker ?? '-'}`;
+
+  it('grows at once, and goes back only once a smaller shape has fitted with room to spare for 10s', async () => {
+    const { bar, change } = watch();
+    expect(shapeOf(bar)).toBe('shared/2/none');
+    await change(TOO_WIDE, '10 need a look');
+    expect(shapeOf(bar)).toBe('own/1/both');
+    await change(ROOMY, '9 need a look');
+    expect(shapeOf(bar)).toBe('own/1/both');
+    vi.advanceTimersByTime(SHRINK_AFTER_MS - 1);
+    expect(shapeOf(bar)).toBe('own/1/both');
+    vi.advanceTimersByTime(1);
+    expect(shapeOf(bar)).toBe('shared/2/none');
+  });
+
+  it('waits again from the start when the room to spare goes and comes back', async () => {
+    const { bar, change } = watch();
+    await change(TOO_WIDE, '10 need a look');
+    await change(ROOMY, '9 need a look');
+    vi.advanceTimersByTime(SHRINK_AFTER_MS / 2);
+    // Two lines fit again, but with 20px to spare.
+    await change(TIGHT, '11 need a look');
+    vi.advanceTimersByTime(SHRINK_AFTER_MS);
+    expect(shapeOf(bar)).toBe('own/1/both');
+    await change(ROOMY, '9 need a look');
+    vi.advanceTimersByTime(SHRINK_AFTER_MS - 1);
+    expect(shapeOf(bar)).toBe('own/1/both');
+    vi.advanceTimersByTime(1);
+    expect(shapeOf(bar)).toBe('shared/2/none');
+  });
+
+  it('takes the best shape at once on a resize', async () => {
+    const { bar, change } = watch();
+    await change(TOO_WIDE, '10 need a look');
+    await change(ROOMY, '9 need a look');
+    expect(shapeOf(bar)).toBe('own/1/both');
+    if (resized === null) throw new Error('no resize listener');
+    resized();
+    expect(shapeOf(bar)).toBe('shared/2/none');
+  });
+
+  it('shows a lost RADAR at once', async () => {
+    const { bar, ticker } = watch();
+    expect(shapeOf(bar)).toBe('shared/2/none');
+    measure = { ...ROOMY, lost: true, round: 0 };
+    ticker.dataset.boardLost = 'true';
+    await vi.waitFor(() => expect(shapeOf(bar)).toBe('own/1/radar'));
   });
 });

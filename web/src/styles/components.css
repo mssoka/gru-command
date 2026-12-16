@@ -981,7 +981,7 @@ body {
    label; larger counts grow honestly and wrap — never clip). The For-you
    pending count keeps its four-digit floor. */
 #board-kpis .cockpit-fact__num,
-#command-health .num,
+.command-health .num,
 #board-owner .num {
   font-variant-numeric: tabular-nums;
   display: inline-block;
@@ -991,7 +991,7 @@ body {
 /* The +1px absorbs the mono digits' sub-pixel overshoot of 2ch (up to
    1/64px), so 9 and 10 sit in ONE box; 100 still grows honestly. */
 #board-kpis .cockpit-fact__num,
-#command-health .num { min-width: calc(2ch + 1px); }
+.command-health .num { min-width: calc(2ch + 1px); }
 #board-owner .num { min-width: calc(4ch + 1em); }
 
 /* The wake chip's count and ages (inside the health pill). */

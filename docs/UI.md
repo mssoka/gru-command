@@ -298,9 +298,15 @@ room sits before the buttons, so a check growing (`deploy 9 behind` to
 pill's content, so `web/src/ui/health-row.ts` measures the pieces and
 decides where the pill goes and which of RADAR and ROUND show, on every
 resize, every change to the pill or the board socket, and once the fonts
-load. With the mock's board (two checks need a look) the bar is one row
-down to 1325px, the pill on two lines (on one from 1740px); with a
-healthy pill (one short line, 63px) down to 1255px. A lost board socket always shows
+load. A count changing never changes the bar's height (#714): the fit
+counts every number at its reserved width (two digits), so 9 and 10
+decide the same; once the bar has a shape it keeps it while the pill's
+content changes, as long as it fits, and grows at once where it no longer
+does; it goes back to a smaller shape only on a resize, or once that shape
+has fitted with 48px to spare for 10 seconds. With the mock's board (two
+checks need a look) the bar is one row down to 1335px, the pill on two
+lines (on one from 1755px); with a healthy pill (one short line, 63px)
+down to 1255px. A lost board socket always shows
 RADAR, at every width, even at the cost of a row: on row 1 from 880px,
 the health pill giving way to it if it must, and below 880px on a row of
 its own under the tabs. Below 720px the tabs take a row of their own.
@@ -763,8 +769,10 @@ and on a phone the deck takes the whole screen.
   project walks BUILD's bar from 1920 to 641px with three checks that need
   a look, a busier wake chip, a healthy pill and a lost board socket (one
   row wherever the pill reads in full there, ROUND aside before RADAR, a
-  lost RADAR at every width, no check cut off), and reads the mock's board
-  at 1440px as one row with the pill on two lines;
+  lost RADAR at every width, no check cut off), reads the mock's board
+  at 1440px as one row with the pill on two lines, and turns 9 into 10
+  just either side of every width where the bar changes shape (found
+  wherever the fonts put them) without the bar or the board moving;
   `ui/room-tabs.test.ts` pins both pages' markup,
   `ui/chrome-height.test.ts` the bar's measure and
   `ui/health-row.test.ts` where BUILD's health pill sits.
