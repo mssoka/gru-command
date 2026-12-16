@@ -10,7 +10,7 @@ import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perki
 import { EventBus } from '../src/events/bus.js';
 import { IntakeApprovalService } from '../src/intake/approval.js';
 import { IntakeService } from '../src/intake/service.js';
-import { IntakeError, type Heist } from '../src/intake/types.js';
+import type { Heist } from '../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -111,12 +111,14 @@ async function fixture() {
   };
   /** Pantry Pal, agreed with its build plan: both cards answered, then the
    * agreed document written as version 1. */
-  const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument()): string => {
+  const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument(), more: readonly string[] = []): string => {
     const plan = ledger.createPlan({ name: 'Pantry Pal', ...(repo === null ? {} : { repo }) }, (name) => name === REPO || name === 'gone');
     ledger.askPlanQuestions(plan.id, [
       { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
       { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
+      ...more.map((key) => ({ key, kind: 'open', question: `What about ${key}?`, context: 'One line is enough.' })),
     ]);
+    for (const key of more) ledger.answerPlanQuestion(plan.id, key, { answer: { kind: 'text', text: `As you think best for ${key}` }, cardRevision: 1 });
     ledger.answerPlanQuestion(plan.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
     ledger.answerPlanQuestion(plan.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
     ledger.recordPlanBlueprint(plan.id, { document });
@@ -131,7 +133,7 @@ async function fixture() {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { revision: view.revision, sha256: view.sha256, selected, ...overrides }, auth);
   };
-  return { root, repoPath, ledger, pipeline, intake, approval, dispatch, turn, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, ledger, pipeline, intake, approval, dispatch, turn, call, agreedPlan, buildView, approve };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -162,7 +164,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     const handed = reply.body['handedOver'] as { key: string; title: string; state: string }[];
     expect(handed.map((item) => item.key).sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect(handed.find((item) => item.key === BLUEPRINT_FILE_HEIST)?.title).toBe('Put the Blueprint in the repository');
-    expect(handed.every((item) => item.state === 'queued')).toBe(true);
+    expect(handed.map((item) => [item.key, item.state])).toEqual([]);
     const entries = entriesByHeist(h);
     const id = (key: string): string => entries.get(key)!.id;
     const needs = (key: string): unknown => entries.get(key)!.prerequisites;
@@ -239,14 +241,15 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     const planId = h.agreedPlan();
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
     const entry = entriesByHeist(h).get('shared-list')!;
-    h.ledger.addJob({ id: entry.id, repo: REPO, title: 'Shared list', briefing: entry.briefing });
-    const contract = h.ledger.effectiveContract(entry.id)!;
+    // The job the pipeline would start from this entry carries its briefing.
+    h.ledger.addJob({ id: 'shared-list-build', repo: REPO, title: 'Shared list', briefing: entry.briefing });
+    const contract = h.ledger.effectiveContract('shared-list-build')!;
     const base = git(h.repoPath, 'rev-parse', 'HEAD');
     writeFileSync(join(h.repoPath, 'list.txt'), 'one list\n');
     git(h.repoPath, 'add', '.');
     git(h.repoPath, 'commit', '-q', '-m', 'shared list');
     const target = git(h.repoPath, 'rev-parse', 'HEAD');
-    const frozen = freezeReviewInputs({ roundId: 'round-shared-list', repoPath: h.repoPath, artifactRoot: join(h.root, 'artifacts'), baseRef: base, targetRef: target, spec: contract.text!, jobId: entry.id });
+    const frozen = freezeReviewInputs({ roundId: 'round-shared-list', repoPath: h.repoPath, artifactRoot: join(h.root, 'artifacts'), baseRef: base, targetRef: target, spec: contract.text!, jobId: 'shared-list-build' });
     const spec = readFileSync(join(frozen.directory, 'spec-context.md'), 'utf8');
     expect(spec).toContain('Both people see the same list on their own phone.');
     expect(spec).toContain('On a small server we rent');
@@ -349,11 +352,14 @@ describe('the approval binds to what the owner read', () => {
     const h = await fixture();
     const drafting = h.agreedPlan(REPO, { ...pantryPalDocument(), flow: (pantryPalAgreedDocument() as { flow: unknown }).flow, build: PANTRY_BUILD });
     expect(await h.approve(drafting, ALL)).toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.' } });
-    const unbuilt = h.agreedPlan(REPO, { ...pantryPalAgreedDocument(), build: null });
+    // A version agreed before Blueprints carried a build plan, as stored then.
+    const unbuilt = h.agreedPlan();
+    const { build: _, ...before } = pantryPalAgreedDocument();
+    h.db.handle.prepare('UPDATE plan_blueprints SET body = ? WHERE plan_id = ? AND revision = 1').run(JSON.stringify(before), unbuilt);
     const view = await h.buildView(unbuilt);
     expect(view.sha256).toBeNull();
     expect(await h.call('POST', `/api/plans/${unbuilt}/build/approve`, { revision: 1, sha256: '0'.repeat(64), selected: ['shared-list'] }))
-      .toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal has no build plan yet: Margo writes one once you agree the Blueprint.' } });
+      .toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.' } });
     const homeless = h.agreedPlan(null);
     expect(await h.approve(homeless, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal has no repository yet, so its build can't start." } });
     const gone = h.agreedPlan('gone');
@@ -382,14 +388,15 @@ describe('open questions hold heists back', () => {
     const planId = h.agreedPlan();
     // A new answer to "sign-in", from which "You add oat milk" (R3) was drawn.
     h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 });
-    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'sign-in', reason: 'changed', heists: ['barcode-scanning', 'quick-add'] })]);
+    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })]);
     const held = await h.approve(planId, ['shared-list', 'barcode-scanning', 'quick-add']);
     expect(held).toMatchObject({
       status: 409,
       body: {
         error: 'build_held',
-        detail: 'You changed your answer to “How should you sign in?” since this version, so Barcode scanning and Quick add can\'t start until Margo writes the Blueprint again with your new answer. Untick Barcode scanning and Quick add to approve the rest now.',
-        holds: [expect.objectContaining({ key: 'sign-in', reason: 'changed', heists: ['barcode-scanning', 'quick-add'] })],
+        // The words the Blueprint page shows for the same hold.
+        detail: 'Your answer to “How should you sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it. Untick Barcode scanning and Quick add to approve the rest now.',
+        holds: [expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })],
       },
     });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
@@ -397,14 +404,18 @@ describe('open questions hold heists back', () => {
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
   });
 
-  it('holds every heist with a question no step says it decides', async () => {
+  it('holds every heist with a newer answer to a question no step says it decides, and a question asked since takes the plan back to a draft', async () => {
     const h = await fixture();
-    const planId = h.agreedPlan();
-    h.ledger.askPlanQuestions(planId, [{ key: 'colours', kind: 'open', question: 'Which colours?', context: 'One line is enough.' }]);
+    const planId = h.agreedPlan(REPO, pantryPalAgreedDocument(), ['colours']);
+    h.ledger.answerPlanQuestion(planId, 'colours', { answer: { kind: 'text', text: 'Green, not blue' }, cardRevision: 1 });
     expect(await h.approve(planId, ['shared-list'])).toMatchObject({
       status: 409,
-      body: { error: 'build_held', detail: '“Which colours?” waits for your answer, so Shared list can\'t start until you answer it.' },
+      body: { error: 'build_held', detail: 'Your answer to “What about colours?” is newer than this version. No step of How it works says what it changes, so it holds every heist until Margo writes the Blueprint again.' },
     });
+    // A question that waits never meets an agreed version: asking one takes
+    // the Blueprint back to a draft first, which is not approved.
+    expect(() => h.ledger.askPlanQuestions(planId, [{ key: 'fonts', kind: 'open', question: 'Which fonts?', context: 'One line is enough.' }])).toThrow(expect.objectContaining({ code: 'blueprint_agreed' }));
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
   });
 });
 
@@ -415,7 +426,7 @@ describe('the size of a plan heist\'s briefing', () => {
     const planId = h.agreedPlan(REPO, largest);
     const keys = ((largest['build'] as { heists: { key: string }[] }).heists).map((heist) => heist.key);
     const reply = await h.approve(planId, keys);
-    expect(reply.status).toBe(200);
+    expect(reply.body).toEqual({});
     const entries = h.ledger.listPipelineEntries();
     expect(entries).toHaveLength(keys.length + 1);
     const sizes = entries.map((entry) => Buffer.byteLength(entry.briefing));
@@ -428,15 +439,15 @@ describe('the size of a plan heist\'s briefing', () => {
   });
 
   it('refuses in plain words a heist whose slice does not fit, and the Blueprint heist when the Blueprint does not', () => {
-    const doc = (how: string, today: string | null): BlueprintDocument => ({
+    const doc = (how: string, today: string | null, what = 'Big.'): BlueprintDocument => ({
       shape: 'agreed',
-      sections: { what: 'Big.', who: 'A test.', done: 'It is refused.', scope: 'All.', today, how },
+      sections: { what, who: 'A test.', done: 'It is refused.', scope: 'All.', today, how },
       requirements: [{ id: 'R1', text: 'One thing.', dropped: false }],
       assumptions: [], ideas: [], flow: null,
       build: { heists: [{ key: 'one', title: 'One', goal: 'Do it.', verify: 'It is done.', covers: ['R1'], after: [], because: null }] },
     });
-    // Four bytes a character: the section limits count characters.
-    const wide = (count: number): string => '𝄞'.repeat(count / 2);
+    // Three bytes in UTF-8 for each unit the section limits count.
+    const wide = (count: number): string => '中'.repeat(count);
     const briefing = (document: BlueprintDocument, heist: string): string => {
       const source: PlanBuildSource = { planId: 'plan-big', planName: 'Big', revision: 1, document, decisions: [] };
       const capture = planBuildCapture(source);
@@ -447,7 +458,7 @@ describe('the size of a plan heist\'s briefing', () => {
     expect(Buffer.byteLength(briefing(fits, 'one'))).toBeLessThanOrEqual(PLAN_BRIEFING_MAX_BYTES);
     // The Blueprint heist carries the whole Blueprint: two long sections of
     // wide characters are more than one briefing holds.
-    const tooWide = doc(wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS));
+    const tooWide = doc(wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS));
     expect(thrown(() => briefing(tooWide, BLUEPRINT_FILE_HEIST))).toMatchObject({
       code: 'intake_plan_briefing_bounds', status: 413,
       message: expect.stringMatching(/^The Blueprint is too long to hand to one minion as a file: it needs \d+ KiB, and one heist's briefing holds at most 160 KiB\. Ask Margo to shorten it\.$/u),
@@ -492,8 +503,10 @@ describe('a plan version as intake reads it', () => {
     const drafting = source(pantryPalDocument(), 1, false);
     const capture = planBuildCapture({ ...drafting, document: { ...drafting.document, build: { heists: [{ key: 'add', title: 'Add', goal: 'Add things.', verify: 'Things are added.', covers: ['R1', 'R2', 'R3', 'R4'], after: [], because: null }] } } });
     const heist = { id: 'add', title: 'Add' } as Heist;
-    expect(() => planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: {} as never }, heist, sourcePolicy: 'policy', approval: {} }))
-      .toThrow(new IntakeError('intake_invalid_plan', 'the step "You add oat milk" still waits on the owner\'s answer, so no heist that builds it can be handed over'));
+    expect(thrown(() => planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: {} as never }, heist, sourcePolicy: 'policy', approval: {} }))).toMatchObject({
+      name: 'IntakeError', code: 'intake_invalid_plan', status: 409,
+      message: 'the step "You add oat milk" still waits on the owner\'s answer, so no heist that builds it can be handed over',
+    });
   });
 
   it('names the Blueprint\'s file from the plan\'s name', () => {

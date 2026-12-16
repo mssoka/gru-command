@@ -5,7 +5,7 @@ import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError, type PlanBuildApproval, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
-import { buildHolds, joinNames, type BuildHold } from './build-plan.js';
+import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, planBuildCapture, planBuildIntakePlan } from './build-slice.js';
 
 /**
@@ -156,26 +156,21 @@ function changesBetween(before: BlueprintDocument, after: BlueprintDocument): { 
   };
 }
 
-/** The holds that touch the heists ticked, as the owner reads them. */
+/** The holds that touch the heists ticked, in the words the Blueprint page
+ * shows (`holdWords`), and the rest that can go now. */
 function heldWords(holds: readonly BuildHold[], ticked: ReadonlySet<string>, questions: readonly PlanViewQuestion[], titles: ReadonlyMap<string, string>): { readonly sentence: string; readonly held: readonly string[] } {
-  const clauses: string[] = [];
+  const said: string[] = [];
   const held = new Set<string>();
   for (const hold of holds) {
     const keys = hold.heists.filter((key) => ticked.has(key));
     if (keys.length === 0) continue;
     keys.forEach((key) => held.add(key));
-    const question = questions.find((card) => card.key === hold.key)?.card.question ?? hold.key;
-    const names = joinNames(keys.map((key) => titles.get(key) ?? key));
-    const cannot = `${names} can't start`;
-    clauses.push(hold.reason === 'waiting'
-      ? `“${question}” waits for your answer, so ${cannot} until you answer it`
-      : hold.reason === 'answered'
-        ? `You answered “${question}” after this version was written, so ${cannot} until Margo writes the Blueprint again with your answer`
-        : `You changed your answer to “${question}” since this version, so ${cannot} until Margo writes the Blueprint again with your new answer`);
+    const words = holdWords(hold, questions.find((card) => card.key === hold.key)?.card.question ?? hold.key, titles);
+    said.push(`${words.lead} ${words.why}`);
   }
-  const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-  const rest = held.size < ticked.size ? ` Untick ${joinNames([...held].map((key) => titles.get(key) ?? key))} to approve the rest now.` : '';
-  return { sentence: `${clauses.map((clause) => `${capital(clause)}.`).join(' ')}${rest}`, held: [...held] };
+  const order = [...titles.keys()].filter((key) => held.has(key));
+  const rest = held.size < ticked.size ? ` Untick ${joinNames(order.map((key) => titles.get(key) ?? key))} to approve the rest now.` : '';
+  return { sentence: `${said.join(' ')}${rest}`, held: order };
 }
 
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
@@ -259,8 +254,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         { revision: latest, changes: changed.changes });
     }
     const doc = view.blueprint.format === 2 ? view.blueprint.document : null;
-    if (doc === null || doc.build === null) throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} has no build plan yet: Margo writes one once you agree the Blueprint.`);
-    if (doc.shape !== 'agreed') throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`);
+    if (doc?.shape !== 'agreed') throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`);
+    // An agreed version carries its build plan; one agreed before GC kept
+    // build plans has none.
+    if (doc.build === null) throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`);
     if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
     const heists = doc.build.heists;
     const titles = new Map(heists.map((heist) => [heist.key, heist.title]));

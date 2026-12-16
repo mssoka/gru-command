@@ -119,7 +119,9 @@ export function planBuildCapture(source: PlanBuildSource): Capture {
     });
   };
   const live = doc.requirements.filter((requirement) => !requirement.dropped);
-  for (const requirement of live) add(PART.requirement(requirement.id), { id: requirement.id, text: requirement.text }, requirement.text);
+  // "R1: …": a trace that maps a requirement quotes its id, so the words
+  // reach a briefing once, in its slice, not in every trace that cites them.
+  for (const requirement of live) add(PART.requirement(requirement.id), { id: requirement.id, text: requirement.text }, `${requirement.id}: ${requirement.text}`);
   if (doc.sections.how !== null) add(PART.how, doc.sections.how, doc.sections.how);
   for (const card of source.decisions) {
     if (card.answer === null) continue;
@@ -147,16 +149,17 @@ export function planBuildCapture(source: PlanBuildSource): Capture {
     gaps: [],
     requirements: live.map((requirement) => {
       const snapshot = byId.get(PART.requirement(requirement.id))!;
-      return { id: requirement.id, trace: whole(snapshot) };
+      return { id: requirement.id, trace: requirementId(snapshot) };
     }),
   };
 }
 
-function whole(snapshot: Snapshot): Trace {
-  return { snapshotId: snapshot.id, start: 0, end: snapshot.text.length, quote: snapshot.text };
-}
 function span(snapshot: Snapshot, [start, end]: readonly [number, number]): Trace {
   return { snapshotId: snapshot.id, start, end, quote: snapshot.text.slice(start, end) };
+}
+/** A requirement part's id (`R1` of `R1: …`): what maps it. */
+function requirementId(snapshot: Snapshot): Trace {
+  return span(snapshot, [0, snapshot.text.indexOf(':')]);
 }
 
 /** The intake plan of a version's build: one heist per build heist, in the
@@ -183,9 +186,10 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
       id: heist.key,
       title: heist.title,
       goal: said(heist.goal, [span(own, spans.goal)]),
-      scope: covered.map((snapshot) => said(snapshot.text, [whole(snapshot)])),
+      // Each requirement in its words, traced to its part by id.
+      scope: covered.map((snapshot) => said(snapshot.text, [requirementId(snapshot)])),
       exclusions: [gc('The plan\'s other heists are separate heists: nothing outside the requirements this heist builds is in scope.')],
-      acceptance: [{ ...said(heist.verify, [span(own, spans.verify), ...covered.map(whole)]), requirementIds: [...heist.covers] }],
+      acceptance: [{ ...said(heist.verify, [span(own, spans.verify), ...covered.map(requirementId)]), requirementIds: [...heist.covers] }],
       verification: [gc(`Show that this holds, with tests in the repository's own language and tools: ${heist.verify}`, [span(own, spans.verify)])],
       milestones: ['delivered', 'merged'],
       // A heist builds on the merged code of the heists it waits on.
@@ -194,7 +198,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
         id: key, milestone: 'merged' as const,
       })),
       unresolvedQuestions: [],
-      splitMergeRationale: said('One heist of the build plan the owner agreed with the planner: one pull request\'s worth, useful and checkable on its own.', [whole(own)]),
+      splitMergeRationale: gc('One heist of the build plan the owner agreed with the planner: one pull request\'s worth, useful and checkable on its own.'),
     };
   });
   // GC's own words, traced to nothing: the Blueprint reaches the minion once,
