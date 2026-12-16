@@ -185,6 +185,13 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return { merged: true, sha: this.mergeCommits.shift() ?? MERGE_COMMIT, message: 'merged' };
   }
 
+  existingRevert: { readonly number: number; readonly url: string } | null = null;
+
+  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
+    this.calls.push(`find reverts #${input.number}`);
+    return this.existingRevert;
+  }
+
   async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {
     this.calls.push(`tip of ${input.branch}`);
     return this.tip;
@@ -942,6 +949,7 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     const { merger, second } = await afterOneMerge(r);
     const failing: GhReviewedPort = {
       commitsSince: async () => { throw new GhApiError('down'); }, revertPull: async () => { throw new GhApiError('down'); }, branchTip: async () => { throw new GhApiError('down'); },
+      findRevertPull: async () => { throw new GhApiError('down'); },
     };
     const blind = new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: failing, config: () => REVIEWED, managedRepos: () => ['app'],
@@ -1028,6 +1036,26 @@ describe('Undo', () => {
     expect(allEvents(r.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
     expect(currentStop(r.ledger, REPO)).toBeNull();
     expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+  });
+
+  it('a revert already there (GitHub opened it before a crash cut off GC\'s record) is used, never a second one', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    r.host.existingRevert = { number: 99, url: prUrl(99) };
+    expect(await merger.undo(id)).toEqual({ revertNumber: 99, revertUrl: prUrl(99), already: true });
+    expect(r.host.calls.filter((call) => call.startsWith('revert'))).toEqual([]);
+    expect(allEvents(r.ledger, AUTO_MERGE_UNDO_OPENED_EVENT)).toEqual([expect.objectContaining({ revert_pr: 99, found: true })]);
+    expect(notices(r.ledger, 'merge.auto-undo')[0]?.title).toBe('PR #99 already reverts acme/app PR #7: if it is still open, merge it to undo the change');
+  });
+
+  it('a second press while GitHub is still answering the first is refused', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    let second: Promise<unknown> | null = null;
+    r.host.during.revert = () => { second = merger.undo(id).catch((error: unknown) => error); };
+    expect(await merger.undo(id)).toMatchObject({ revertNumber: 99, already: false });
+    expect(await second).toMatchObject({ code: 'in_progress' });
+    expect(r.host.calls.filter((call) => call.startsWith('revert'))).toEqual(['revert #7']);
   });
 
   it('only a notice of a merge GC made can be undone', async () => {

@@ -1233,7 +1233,7 @@ export class AutoMerger implements AutoMergeStep {
       this.ledger.resolveNotificationById(notificationId, 'undo');
       this.ledger.resolveNotificationById(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}`, 'undo');
       this.log('info', 'automatic merge: the owner pressed Undo; GitHub opened the revert', { job: jobId, pr: parsed.number, revert: revert.number });
-      return { revertNumber: revert.number, revertUrl: revert.url, already: false };
+      return { revertNumber: revert.number, revertUrl: revert.url, already: found };
     } finally {
       this.undoing.delete(notificationId);
     }
