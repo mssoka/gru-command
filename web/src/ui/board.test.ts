@@ -6747,3 +6747,27 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
   });
 });
+
+describe('#693: the Plan page links a heist to its job here', () => {
+  beforeEach(mountBoardDom);
+
+  it('opens the job the address names (?job=) once, with its row in view and focused, in a band that was shut', () => {
+    history.replaceState(null, '', '/?job=merged-one');
+    try {
+      const view = new BoardView(() => {});
+      const jobs = [baseJob({ id: 'merged-one', title: 'Shared list', status: 'merged' }), baseJob({ id: 'other', title: 'Other' })];
+      view.render(snapshot({ jobs }));
+      const row = document.querySelector<HTMLElement>('.board-job[data-job-id="merged-one"]');
+      expect(row).not.toBeNull();
+      expect(document.activeElement).toBe(row!.querySelector(':scope > .board-job__head .board-job__toggle'));
+      // Once: the next snapshot leaves the focus where the owner put it.
+      const focusedJob = (): string | null => document.activeElement?.closest<HTMLElement>('.board-job')?.dataset['jobId'] ?? null;
+      expect(focusedJob()).toBe('merged-one');
+      document.querySelector<HTMLElement>('.board-job[data-job-id="other"] .board-job__toggle')!.focus();
+      view.render(snapshot({ jobs }));
+      expect(focusedJob()).toBe('other');
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+});
