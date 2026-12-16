@@ -1687,6 +1687,33 @@ describe('the Blueprint page: notes', () => {
     r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
   });
 
+  it('never chooses for the owner after a new version: the idea they chose, taken out, leaves nothing chosen even with one left, and the form names it', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
+    const moved = (): string | null | undefined => r.$('.plan-note-form [role="status"]').textContent;
+    const pick = (): HTMLSelectElement => r.$<HTMLSelectElement>('[data-block="parked"] .plan-note-form select');
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Not yet.';
+    // Nothing chosen: one left is still not chosen for them.
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value]).toEqual(['Margo wrote version 3 while you were writing. Your note now goes on that version.', '']);
+    // Chosen and kept: it stays chosen.
+    r.part.update(r.view({ blueprint: revision(4) }));
+    pick().value = `idea:${second.key}`;
+    r.part.update(r.view({ blueprint: revision(5, { ...pantry, ideas: [{ ...second, text: `${second.text} Or two.` }, first] }) }));
+    expect(pick().value).toBe(`idea:${second.key}`);
+    // Chosen and taken out, one left: nothing chosen, and the form names it.
+    r.part.update(r.view({ blueprint: revision(6, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value, r.$<HTMLTextAreaElement>('.plan-note-form textarea').value]).toEqual([
+      `Margo wrote version 6 while you were writing. It no longer has “${second.text} Or two.”. Your note can go on another one: choose which.`, '', 'Not yet.',
+    ]);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect([r.actions.addNote.mock.calls, r.$('.plan-note-form [role="alert"]').textContent]).toEqual([[], 'Choose which one your note is on first.']);
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
   it('moves a note on one part that is gone under its title, with the words kept, and says what it no longer has', async () => {
     const built = exampleDocument(PANTRY_AGREED);
     const r = rig();

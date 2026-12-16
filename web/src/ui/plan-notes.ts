@@ -215,7 +215,7 @@ export class NoteForm {
     cancel.addEventListener('click', () => { this.close('cancelled'); });
     actions.append(this.addButton, cancel);
     this.root.append(this.head, this.moved, label, this.input, overLine(this.input), this.error, actions);
-    this.drawHead();
+    this.drawHead(true);
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.submit();
@@ -241,6 +241,14 @@ export class NoteForm {
     return this.onRevision;
   }
 
+  /** The part the owner chose under Which one?; null before they choose,
+   * or when the note is on selected words or one part. */
+  get chosen(): NoteChoice | null {
+    if ('target' in this.whereNow) return null;
+    const value = this.picker?.value ?? '';
+    return this.whereNow.choices.find((choice) => choiceValue(choice) === value) ?? null;
+  }
+
   /** What the owner has written so far. */
   get text(): string {
     return this.input.value;
@@ -254,11 +262,13 @@ export class NoteForm {
   }
 
   /** Margo wrote `revision`: the note goes on it now, at `where`, and
-   * `notice` says what that changed. The words and the focus stay. */
+   * `notice` says what that changed. The words and the focus stay, and so
+   * does the owner's choice while `where` still offers it; nothing is
+   * chosen for them, not even the only one left. */
   moveTo(revision: number, where: NoteWhere, notice: string): void {
     this.onRevision = revision;
     this.whereNow = where;
-    this.drawHead();
+    this.drawHead(false);
     this.moved.textContent = notice;
     this.moved.hidden = false;
     holdButton(this.addButton, this.busy || this.blocked());
@@ -269,7 +279,9 @@ export class NoteForm {
     return 'choices' in this.whereNow && this.whereNow.choices.length === 0;
   }
 
-  private drawHead(): void {
+  /** `firstDraw`: a block with one part to choose has it chosen when the
+   * form opens, as the owner opened it on that block; never after a move. */
+  private drawHead(firstDraw: boolean): void {
     const keep = this.picker?.value ?? null;
     const hadFocus = this.picker !== null && document.activeElement === this.picker;
     const where = this.whereNow;
@@ -295,7 +307,7 @@ export class NoteForm {
       option.value = choiceValue(choice);
       picker.append(option);
     }
-    const only = where.choices.length === 1 ? choiceValue(where.choices[0]!) : '';
+    const only = firstDraw && where.choices.length === 1 ? choiceValue(where.choices[0]!) : '';
     picker.value = keep !== null && where.choices.some((choice) => choiceValue(choice) === keep) ? keep : only;
     const label = el('label', 'plan-note-form__label', 'Which one?');
     label.htmlFor = picker.id;

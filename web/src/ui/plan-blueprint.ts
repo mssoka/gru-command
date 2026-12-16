@@ -1379,10 +1379,16 @@ class SectionsPart implements BlueprintPartHandle {
         }
       }
     }
+    // The one the owner chose stays chosen while the new version has it;
+    // gone, nothing is chosen for them, and the form says so.
+    const chosen = open.form.chosen;
     const choices = blockChoices(doc, open.block);
+    const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
     open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
       ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
-      : `${moved} Your note now goes on that version.`);
+      : gone
+        ? `${moved} It no longer has “${chosen.label}”. Your note can go on another one: choose which.`
+        : `${moved} Your note now goes on that version.`);
   }
 
   /** The form closes (added, or cancelled): its words go with it, and the
