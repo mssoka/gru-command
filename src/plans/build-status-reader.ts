@@ -172,7 +172,8 @@ function summariesOf(plans: readonly BuildStatusPlan[], statuses: ReadonlyMap<st
 
 export function createBuildStatusReader(options: BuildStatusReaderOptions): BuildStatusReader {
   const { ledger } = options;
-  const now = options.now ?? Date.now;
+  // Read the clock on each call, never a copy of `Date.now` taken once.
+  const now = options.now ?? ((): number => Date.now());
   const handedCache = new Map<string, Handed>();
   /** Each approved intake review read, by repository path and token. */
   const reviewCache = new Map<string, readonly HandedOverHeist[]>();

@@ -473,6 +473,33 @@ function promptSafeDeep(value: unknown): unknown {
   return value;
 }
 
+/** A wake line that fits `max` with its plan note whole and its routing
+ * uncut (#693): the detail gives way first, then the title, each cut at
+ * the end with "…" and still a JSON string. `build` puts the line together
+ * from the title and the detail (null: the row has none). */
+function fitWakeLine(build: (title: string, detail: string | null) => string, title: string, detail: string | null, max: number): string {
+  const size = (line: string): number => clampLine(line, Number.MAX_SAFE_INTEGER).length;
+  const cut = (text: string, length: number): string => JSON.stringify(length >= text.length ? text : `${text.slice(0, length)}…`);
+  /** The longest cut of `text` whose line still fits, or null for none. */
+  const longest = (text: string, line: (quoted: string) => string): string | null => {
+    if (size(line(cut(text, 0))) > max) return null;
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (size(line(cut(text, mid))) <= max) low = mid; else high = mid - 1;
+    }
+    return cut(text, low);
+  };
+  const whole = build(JSON.stringify(title), detail === null ? null : JSON.stringify(detail));
+  if (size(whole) <= max) return whole;
+  if (detail !== null) {
+    const fitted = longest(detail, (quoted) => build(JSON.stringify(title), quoted));
+    if (fitted !== null) return build(JSON.stringify(title), fitted);
+  }
+  return build(longest(title, (quoted) => build(quoted, null)) ?? JSON.stringify(''), null);
+}
+
 function clampLine(line: string, max: number): string {
   // Ledger titles, details and check names are external data, not prompt
   // structure. No metadata may create another service-context line.
@@ -1319,7 +1346,6 @@ export class GruAwareness {
       seenIds.add(id);
       seenIds.add(effectiveId);
       const decisionNote = ownerDecisionNote(row);
-      const detail = row.detail !== null && row.detail !== '' ? ` — ${JSON.stringify(promptSafe(row.detail))}` : '';
       const icon = row.routing === 'action-required' ? '⚠' : row.routing === 'needs-owner' ? '🔔' : 'ℹ';
       renderedRows.set(effectiveId, row);
       if (this.mailbox?.captureRow(row) != null) {
@@ -1330,10 +1356,14 @@ export class GruAwareness {
       // A decided card leads with the choice, not the title: the line is
       // bounded, so a long title must never clip away the option and the
       // owed follow-through. The detail stays one authenticated read away.
+      // The plan note stands before the detail, and the detail, then the
+      // title, gives way so the note and the routing are never cut.
       const plan = planNote(row);
-      const line = decisionNote === ''
-        ? `- ${icon} [${row.id}] title=${JSON.stringify(promptSafe(row.title))}${detail}${plan} (routing: ${row.routing})`
-        : `- ${icon} [${row.id}]${decisionNote} title=${JSON.stringify(promptSafe(row.title))}${plan} (routing: ${row.routing})`;
+      const detail = decisionNote === '' && row.detail !== null && row.detail !== '' ? promptSafe(row.detail) : null;
+      const line = fitWakeLine(
+        (title, quoted) => `- ${icon} [${row.id}]${decisionNote} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`,
+        promptSafe(row.title), detail, this.limits.maxLineChars,
+      );
       notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line });
     };
     const addReceipt = (id: string): void => {
