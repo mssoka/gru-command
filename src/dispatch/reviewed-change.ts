@@ -1,8 +1,6 @@
 import { mergeWaitMatch } from '../config.js';
 import {
   CODE_EXTENSIONS,
-  DOCUMENT_READ_MAX_BYTES,
-  hasRawHtml,
   instructionImportsAt,
   isBuildOrConfigName,
   LOW_RISK_REFUSAL_TEXT,
@@ -76,8 +74,6 @@ export type ReviewedRefusal =
   | 'settings_or_data'
   | 'binary_file'
   | 'binary_unreadable'
-  | 'documentation_unreadable'
-  | 'documentation_html'
   | 'instruction_imports_unreadable';
 
 /** Each reason in the words the owner and Gru read. */
@@ -110,8 +106,6 @@ export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = 
   settings_or_data: 'it changes a settings or data file',
   binary_file: 'it changes a file Perkins cannot read (a binary that is not a picture, or a file Git LFS keeps elsewhere)',
   binary_unreadable: 'GC could not tell which changed files are binary',
-  documentation_unreadable: LOW_RISK_REFUSAL_TEXT.documentation_unreadable,
-  documentation_html: LOW_RISK_REFUSAL_TEXT.documentation_html,
   instruction_imports_unreadable: LOW_RISK_REFUSAL_TEXT.instruction_imports_unreadable,
 };
 
@@ -519,16 +513,8 @@ export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadlin
     if (found.pointers.has(record.path)) return refuse('binary_file', record.path);
     if (found.binary.has(record.path) && reviewedKind(record.path) !== 'picture') return refuse('binary_file', record.path);
   }
-  // A Markdown or text document with raw HTML waits, before or after the
-  // change, as in a low-risk merge (#702's rule).
-  for (const record of delta) {
-    deadline.check();
-    if (reviewedKind(record.path) !== 'document' || !HTML_CHECKED_DOCUMENTS.has(extensionOf(baseName(record.path)))) continue;
-    const after = record.status === 'D' ? '' : documentText(read, head, record.path);
-    const before = record.status === 'A' ? '' : documentText(read, base, record.path);
-    if (after === null || before === null) return refuse('documentation_unreadable', record.path);
-    if (hasRawHtml(before) || hasRawHtml(after)) return refuse('documentation_html', record.path);
-  }
+  // Raw HTML in a document holds nothing here (owner ruling): Perkins read
+  // the change, unlike a low-risk merge, which reads documents line by line.
   // A file an instruction file imports with `@path` is read as instructions
   // (#702's walk): only a change that passed every other rule pays for it.
   const imported = instructionImportsAt(read, base, deadline.check);
@@ -538,28 +524,11 @@ export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadlin
   return { mergeable: true, base, head, files: delta.map((record) => ({ path: record.path, status: record.status })) };
 }
 
-/** The documents #702 reads for raw HTML (its text documents). */
-const HTML_CHECKED_DOCUMENTS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
-
 /** A path folded as #702's import walk folds the paths it returns. */
 function importFolded(path: string): string {
   return path.normalize('NFKC').toLowerCase();
 }
 
-/** A document at `commit`, read whole when it is small enough and is UTF-8
- * without a NUL; null otherwise. */
-function documentText(read: CarryRead, commit: string, path: string): string | null {
-  const object = `${commit}:${path}`;
-  const size = read(['cat-file', '-s', object]);
-  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= DOCUMENT_READ_MAX_BYTES)) return null;
-  const blob = read(['cat-file', 'blob', object]);
-  if (blob.status !== 0 || blob.overflow || blob.stdout.includes(0)) return null;
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Judge whether Perkins's review is enough for `base..head` in a

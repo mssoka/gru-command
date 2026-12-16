@@ -159,14 +159,14 @@ describe('what always waits for the owner', () => {
     expect(changed({ 'src/AGENTS.md': 'Keep functions short.\n' })).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'src/AGENTS.md' });
   });
 
-  it('a file an instruction file imports with @path, and a document with raw HTML (#702\'s rules)', () => {
+  it('a file an instruction file imports with @path waits; raw HTML in a document Perkins read does not', () => {
     const { repo, base } = fixture();
     const importing = commit(repo, { 'CLAUDE.md': 'Read @docs/Style.md first.\n', 'docs/Style.md': 'Use tabs.\n' });
     expect(base).not.toBe(importing);
     const restyled = commit(repo, { 'docs/Style.md': 'Use spaces.\n' });
     expect(judge(repo, importing, restyled)).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'docs/Style.md' });
     expect(judge(repo, restyled, commit(repo, { 'docs/other.md': 'Plain words.\n' }))).toMatchObject({ mergeable: true });
-    expect(changed({ 'docs/page.md': 'Hello <script>alert(1)</script>\n' })).toMatchObject({ mergeable: false, reason: 'documentation_html', path: 'docs/page.md' });
+    expect(changed({ 'docs/page.md': 'Hello <details><summary>More</summary>Text</details>\n' })).toMatchObject({ mergeable: true });
     expect(changed({ 'README.md': '# App\n\nCompare `a < b`, and see <https://example.com>.\n' })).toMatchObject({ mergeable: true });
   });
 
@@ -309,12 +309,9 @@ describe('the change itself', () => {
     expect(judgeReviewedWith(failing((args) => args.includes('ls-tree')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
     expect(judgeReviewedWith(failing((args) => args[0] === 'cat-file'), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
     expect(judgeReviewedWith(store.read, input, deadline)).toMatchObject({ mergeable: true });
-    // The instruction files' imports, and a changed document, read the same way.
+    // The instruction files' imports are read the same way.
     expect(judgeReviewedWith(failing((args) => args.includes('ls-tree') && !args.includes('-l')), input, deadline))
       .toMatchObject({ mergeable: false, reason: 'instruction_imports_unreadable' });
-    const document = { ...input, head: commit(repo, { 'README.md': '# App, again\n' }) };
-    expect(judgeReviewedWith(failing((args) => args[0] === 'cat-file' && args[1] === '-s'), document, deadline))
-      .toMatchObject({ mergeable: false, reason: 'documentation_unreadable', path: 'README.md' });
   });
 
   it('the first path that waits is the one named', () => {

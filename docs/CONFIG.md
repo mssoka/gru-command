@@ -1341,8 +1341,6 @@ are matched without letter case, across languages:
 - agent instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.claude/`,
   `.cursor/`, `.cursorrules`, `.mcp.json`, …), and any file one of them
   imports with `@path`, as low-risk merges read them;
-- a Markdown or text document with raw HTML in it, before or after the
-  change, as in a low-risk merge;
 - hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
   hooks;
 - dependencies: manifests and lock files in every language (`package.json`,
@@ -1364,6 +1362,9 @@ are matched without letter case, across languages:
 - a file Git LFS keeps elsewhere: git holds a short text pointer to it, so
   Perkins saw the pointer and never the file;
 - more than 500 changed files, or a history GC cannot read whole.
+
+Raw HTML in a document holds nothing here, unlike in a low-risk merge:
+Perkins read the change.
 
 Documents and pictures in deploy and migration folders merge: they run
 nothing. The feed says what GC merged, with every changed file, the merge
