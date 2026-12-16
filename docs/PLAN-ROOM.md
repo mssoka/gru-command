@@ -770,18 +770,21 @@ plan is ready (both themes). Its lead says what is left: "Approve the build
 plan", "Approve the rest of the build plan", "Approve what changed" or "Try
 again what stopped". One sentence says what pressing does: "GC starts 2
 heists now and the other 3 as they become free to start, in pantry-pal.",
-then what else it does: builds a heist again as the newest version reads it
+naming a heist that is alone ("GC starts Barcode scanning now"), then
+what else it does: builds a heist again as the newest version reads it
 once the version being built finishes, puts this version of the Blueprint
 in the repository, cancels a heist this version no longer has.
 
 - **Ticks.** Each heist not yet handed over as it reads now has one: "Build
-  it now", "Build the new version" (changed since it was approved), "Build
-  it again after" (changed since it started) and "Try it again" (it
-  stopped). The first two start ticked; the last two are the owner's
-  choice. Unticking one unticks what waits on it, unless what it waits on
-  was handed over as it reads now, and Approve says so before it is
-  pressed: "Live updates waits for a later approval, and so does Offline
-  ticks: it waits for it." The button then says "Approve 3 of 5".
+  it" (never "now": the column and the reason say when), "Build the new
+  version" (changed since it was approved), "Build it again after" (changed
+  since it started) and "Try it again" (it stopped). The first two start
+  ticked; the last two are the owner's choice. The boxes are drawn in the
+  page's ink and card colours, in both themes and in forced colours.
+  Unticking one unticks what waits on it, unless what it waits on was
+  handed over as it reads now, and Approve says so before it is pressed:
+  "Live updates waits for a later approval, and so does Offline ticks: it
+  waits for it." The button then says "Approve 3 of 5".
 - **The Blueprint in the repository**: "Put the Blueprint in pantry-pal
   too", ticked by default, with where it goes and "Anyone who can see the
   repository can read it.". When GC says the Blueprint
@@ -805,7 +808,12 @@ in the repository, cancels a heist this version no longer has.
 
 After approving, Approve says what happened: "Approved: Shared list,
 Barcode scanning and Quick add are with the minions now. Each card says how
-its heist goes.", and each card says what its heist is now, from `GET
+its heist goes." That line is for the moment after the press: it goes once
+a heist it handed over moves on or another heist stops, so it never says
+what is no longer true, and Approve then says only what can be done. If the
+pointer is on the build plan when it goes, its place stays empty until the
+pointer leaves or the owner acts, so nothing moves under the pointer. Each
+card says what its heist is now, from `GET
 /api/plans/:id/build`'s status: waiting, waiting for a free minion, a
 minion is building it, Perkins is checking it, ready for you to merge (a
 green chip that leads to the pull request, as green is on the board),
@@ -818,7 +826,9 @@ Keyboard, screen reader, text at 200%, dark mode, forced colours and
 reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
 answers `GET /build` and approve as GC does, with test controls under
 `/__plan-build-*` for repositories, statuses, handovers, dropped heists,
-limits and refusals.
+limits and refusals. It refuses a status no build can be in (409, with
+why): only a heist whose prerequisites are all merged has started or
+stopped, and a merged heist stays merged.
 
 ## The question deck
 

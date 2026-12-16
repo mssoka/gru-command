@@ -81,6 +81,8 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__copy-box')).toBeChecked();
   await expect(approve.locator('.plan-waves__path')).toHaveText(`at ${COPY}, for the minions and for you to read there. Anyone who can see the repository can read it.`);
 
+  // "Build it", never "now": Quick add waits, and its column and reason say when.
+  await expect(card(page, 'quick-add').locator('.plan-waves__tick')).toHaveText('Build it');
   // Leaving one out leaves out what waits on it, said before the owner presses.
   await card(page, 'live-updates').getByRole('checkbox').uncheck();
   await expect(card(page, 'offline-ticks').getByRole('checkbox')).not.toBeChecked();
@@ -96,14 +98,19 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   expect(cut).toBe(false);
   await expect(card(page, 'live-updates').getByRole('checkbox')).toBeChecked();
 
-  // Ready for the owner: the card leads to the pull request, and nothing moves.
+  // Ready for the owner: the card leads to the pull request. "Approved" was for
+  // the moment after the press and goes; with the pointer still on the build
+  // plan its place stays, so nothing moves under it.
   const before = await card(page, 'offline-ticks').boundingBox();
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
   const pr = card(page, 'shared-list').getByRole('link', { name: 'Ready for you to merge: open the pull request for Shared list' });
   await expect(pr).toHaveAttribute('href', 'https://example.com/pantry-pal/pull/1');
   await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list, and on Barcode scanning');
   await expect(card(page, 'shared-list')).toHaveAttribute('data-tone', 'you');
+  await expect(approve.locator('.plan-waves__approved')).toHaveCount(0);
   expect(await card(page, 'offline-ticks').boundingBox()).toEqual(before);
+  await page.mouse.move(1, 1);
+  await expect(approve.locator('.plan-waves__approved-gap')).toHaveCount(0);
 
   // Started: FOR YOU has nothing left to approve.
   await page.goto('/');
@@ -178,9 +185,12 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
   await expect(approve).toHaveCount(0);
 
+  // Only what all it waits for is merged can start, and so stop.
+  await control(page, '/__plan-build-state?key=shared-list&state=merged');
   await control(page, '/__plan-build-state?key=live-updates&state=failed');
   await control(page, '/__plan-build-drop?key=sync&title=Sync');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve what changed');
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveCount(0);
   await expect(card(page, 'live-updates')).toHaveAttribute('data-tone', 'stopped');
   await expect(card(page, 'live-updates').locator('.plan-waves__handover')).toHaveText('The checks failed three times; GC stopped it so you can look.');
   const retry = card(page, 'live-updates').getByRole('checkbox', { name: 'Hand Live updates over again' });
@@ -189,11 +199,11 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC cancels Sync, which this version no longer has.');
   await retry.check();
   await expect(approve.locator('.plan-waves__left li')).toHaveText(['GC hands Offline ticks over again too: it waits on Live updates.']);
-  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC starts it as it becomes free to start, in pantry-pal. GC also cancels Sync, which this version no longer has.');
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC starts Live updates now, in pantry-pal. GC also cancels Sync, which this version no longer has.');
   await approve.locator('.plan-waves__go').click();
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.');
   await expect(page.locator('#plan-build .plan-waves__dropped')).toHaveCount(0);
-  await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText('Waiting on Shared list');
+  await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText('Waiting for a free minion');
 });
 
 test('on a phone the waves are one column read top to bottom, nothing scrolls sideways, every control is 44px tall, and a card opens as a sheet', async ({ page }) => {
