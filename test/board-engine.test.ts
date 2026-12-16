@@ -1273,9 +1273,7 @@ describe('board engine — managed repository overview wiring', () => {
     // GitLab rows (#480) are observed only through the wired glab port;
     // without it every production GitLab row reads "not wired".
     expect(mainSource).toContain('gitlabApi: new GitLabRepoOverviewApi(),');
-    expect(mainSource).toContain(
-      'const resolveIntakeRepos = createLiveManagedRepoIntakeResolver(config.workspaceRoot, managedRepos);',
-    );
+    expect(mainSource).toContain('const resolveIntakeRepos = live.intake;');
     expect(mainSource).toContain('managedRepos: resolveIntakeRepos');
     const runtimeSource = readFileSync(join(import.meta.dirname, '..', 'src', 'repos', 'runtime.ts'), 'utf8');
     expect(runtimeSource).toMatch(/managedRepos:\s*config\.managedRepos/);

@@ -14921,6 +14921,21 @@ export class LedgerApi {
   }
 
   /** The repository GC created for a plan, or null. */
+  /** The plan GC created repository `name` for, while that plan's set-up
+   * heist is not merged (#693): onboarding starts no second set-up beside
+   * it. Null for any other repository. */
+  planSettingUp(name: string): { readonly planId: string; readonly planName: string } | null {
+    const row = this.db.prepare(
+      "SELECT payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.name') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(name) as Row | undefined;
+    if (row === undefined) return null;
+    const planId = (JSON.parse(str(row.payload)) as { readonly planId?: unknown }).planId;
+    if (typeof planId !== 'string') return null;
+    const plan = selectPlan(this.db, planId);
+    if (plan === null || plan.repo !== name || !this.planSetUp(planId).needed) return null;
+    return { planId, planName: plan.name };
+  }
+
   planRepoCreation(id: string): PlanRepoCreated | null {
     const row = this.db.prepare(
       "SELECT ts, payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",

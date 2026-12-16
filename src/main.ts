@@ -84,8 +84,7 @@ import { createBuildHandoff } from './plans/build-handoff.js';
 import { createNewRepoService, defaultGitRunner } from './plans/new-repo.js';
 import { addManagedRepo, managedRepoAddProblem } from './config-managed-repos.js';
 import { planBuildCapture } from './plans/build-slice.js';
-import { createLiveManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
-import { ManagedRepoRegistry } from './repos/registry.js';
+import { liveManagedRepos, ManagedRepoRegistry } from './repos/registry.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -322,6 +321,7 @@ async function main(): Promise<number> {
   // The managed repositories while GC runs (#693): config.toml's list, and
   // one GC creates for a plan the owner approved, managed at once.
   const managedRepos = new ManagedRepoRegistry(config.managedRepos);
+  const live = liveManagedRepos(config.workspaceRoot, managedRepos);
 
   // Port-squat prevention (owner incident 2026-09-23): a service spawned
   // from a git worktree must never bind the instance port — macOS lets a
@@ -630,7 +630,7 @@ async function main(): Promise<number> {
   // the notification center exists below — the tracker starts only after
   // that, so no first pass is lost.
   const repoOverview = createManagedRepoOverviewTracker(config, {
-    liveRepos: () => managedRepos.names(),
+    liveRepos: live.names,
     api: new GhRepoOverviewApi(),
     gitlabApi: new GitLabRepoOverviewApi(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -875,6 +875,7 @@ async function main(): Promise<number> {
     onboarding: config.onboarding,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: live.names,
     instanceDir: config.instanceDir,
     ledger,
     bus,
@@ -1403,7 +1404,7 @@ async function main(): Promise<number> {
     notifications,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
-    liveRepos: () => managedRepos.names(),
+    liveRepos: live.names,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   try {
@@ -1929,7 +1930,7 @@ async function main(): Promise<number> {
         }, spawnOptions),
       })
     : null;
-  const resolveIntakeRepos = createLiveManagedRepoIntakeResolver(config.workspaceRoot, managedRepos);
+  const resolveIntakeRepos = live.intake;
   const intake = new IntakeService({
     dataDir: config.dataDir,
     workspaceRoot: config.workspaceRoot,
@@ -1944,7 +1945,7 @@ async function main(): Promise<number> {
   // way the boot's own defaults step writes config.toml.
   const newRepo = createNewRepoService({
     workspaceRoot: config.workspaceRoot,
-    managedRepos: () => managedRepos.names(),
+    managedRepos: live.names,
     gh: defaultGhRunner(),
     glab: defaultGhRunner('glab'),
     git: defaultGitRunner(),
@@ -1952,7 +1953,7 @@ async function main(): Promise<number> {
     addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {
       guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),
     }),
-    manage: (name) => { managedRepos.add(name); },
+    manage: live.add,
   });
   // The owner's approval of a plan's build hands its heists to intake and
   // the pipeline (#693 phase 3), never while a planner turn runs. An
@@ -1964,7 +1965,7 @@ async function main(): Promise<number> {
     intake,
     approval: intakeApproval,
     pipeline,
-    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, managedRepos.names(), name),
+    repoPath: live.repoPath,
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
     newRepo,
@@ -2213,7 +2214,7 @@ async function main(): Promise<number> {
   plannerBusy = () => planner.busy();
   const planServer = createPlanServer({
     config,
-    isManagedRepo: (name) => managedRepos.has(name),
+    isManagedRepo: live.has,
     ledger,
     planner,
     build: buildHandoff,
@@ -2599,8 +2600,8 @@ async function main(): Promise<number> {
           host: githubApi,
           reviewedHost: new GhReviewedApi(),
           config: () => config.merge,
-          managedRepos: () => managedRepos.names(),
-          repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => managedRepos.names()),
+          managedRepos: live.names,
+          repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
           laneRemote: resolveLaneRemote,
           log: (level, msg, fields) => logger.log(level, msg, fields),
         })),

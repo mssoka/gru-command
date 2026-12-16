@@ -71,6 +71,7 @@ interface Harness {
   service(opts?: {
     readonly mode?: OnboardingMode;
     readonly managed?: readonly string[];
+    readonly live?: () => readonly string[];
     readonly probe?: (repoPath: string, opts: { readonly signal: AbortSignal }) => Promise<OriginManifestProbe>;
     readonly setInterval?: typeof setInterval;
   }): OnboardingService;
@@ -142,6 +143,7 @@ function harness(): Harness {
           if (h.failAfterJob !== null) throw new Error(h.failAfterJob);
         },
         ...(opts.probe !== undefined ? { probe: opts.probe } : {}),
+        ...(opts.live !== undefined ? { liveRepos: opts.live } : {}),
         ...(opts.setInterval !== undefined ? { setInterval: opts.setInterval } : {}),
         log: (level, msg, fields) => h.logs.push({ level, msg, fields: fields ?? {} }),
       });
@@ -679,6 +681,28 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect(h.rows(ONBOARDING_PROPOSAL_KIND)).toEqual([]);
     expect((await service.propose('pantry-pal')).action).toBe('dispatched');
     expect(h.dispatched.map((input) => input.jobId)).toEqual(['onboard-pantry-pal']);
+  });
+
+  it('reads the names GC manages now, one it created while it runs included; and while a plan sets up the repository GC made for it, a propose is refused by name', async () => {
+    const h = harness();
+    h.repo('pantry-pal');
+    const names: string[] = [];
+    const service = await started(h.service({ mode: 'autonomous', managed: [], live: () => names }));
+    expect((await service.scan()).map((scan) => scan.repo)).toEqual([]);
+    const notManaged = await service.propose('pantry-pal').then(() => null, (error: unknown) => error);
+    expect(notManaged).toMatchObject({ code: 'not_managed' });
+    // GC creates it for a plan while it runs: managed at once.
+    names.push('pantry-pal');
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => false);
+    h.ledger.recordPlanRepoCreated({ planId: plan.id, approvalId: 'v1-0123456789abcdef', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git', commit: 'a'.repeat(40), backup: null, ci: null });
+    const refused = await service.propose('pantry-pal').then(() => null, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(OnboardingRefusal);
+    expect([(refused as OnboardingRefusal).code, (refused as OnboardingRefusal).message]).toEqual([
+      'plan_setting_up', 'pantry-pal is the repository GC created for the plan Pantry Pal, and its heist "Set up the repository" isn\'t merged yet: GC starts no second set-up beside it.',
+    ]);
+    expect(h.dispatched).toEqual([]);
+    // A repository no plan is setting up is the owner's to ask for.
+    expect(h.ledger.planSettingUp('kitchen')).toBeNull();
   });
 
   it('start never waits on origin, and stop aborts an in-flight probe: it acts on nothing', async () => {

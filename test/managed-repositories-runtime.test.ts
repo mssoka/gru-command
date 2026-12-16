@@ -15,7 +15,7 @@ import {
   createManagedRepoOverviewTracker,
 } from '../src/repos/runtime.js';
 import { createLiveManagedRepoIntakeResolver, createManagedRepoIntakeResolver, resolveManagedRepoPathSync } from '../src/repos/managed-names.js';
-import { ManagedRepoRegistry, ManagedRepoRegistryError } from '../src/repos/registry.js';
+import { liveManagedRepos, ManagedRepoRegistry, ManagedRepoRegistryError } from '../src/repos/registry.js';
 import {
   defaultRemoteResolver,
   type ActionsAvailability,
@@ -143,6 +143,44 @@ describe('managed repository config-to-runtime wiring', () => {
 
     expect(() => registry.add('../escape')).toThrow(ManagedRepoRegistryError);
     expect(() => new ManagedRepoRegistry(['alpha', 'alpha'])).toThrow(ManagedRepoRegistryError);
+  });
+
+  it('the running service reads every managed name through one live registry: a name GC adds is everyone\'s at once, and main.ts reads config.toml\'s list only to start it (#693)', () => {
+    const root = tempDir('gru-managed-live-');
+    const workspace = join(root, 'workspace');
+    mkdirSync(workspace);
+    for (const name of ['alpha', 'pantry-pal']) makeRepo(workspace, name);
+    const { config } = configFor(join(root, 'instance'), workspace, ['alpha']);
+    const live = liveManagedRepos(config.workspaceRoot, new ManagedRepoRegistry(config.managedRepos));
+    const pantry = join(realpathSync(workspace), 'pantry-pal');
+    expect([live.names(), live.has('pantry-pal'), live.intake(pantry), live.repoPath('pantry-pal')]).toEqual([['alpha'], false, [], null]);
+    live.add('pantry-pal');
+    live.add('pantry-pal');
+    expect([live.names(), live.has('pantry-pal'), live.intake(pantry), live.repoPath('pantry-pal')]).toEqual([['alpha', 'pantry-pal'], true, [pantry], pantry]);
+    expect(config.managedRepos).toEqual(['alpha']);
+
+    // Each consumer in the assembly takes the live list, not the list read at boot.
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    const block = (start: string, length = 1200): string => {
+      const at = main.indexOf(start);
+      expect(at, start).toBeGreaterThan(0);
+      return main.slice(at, at + length);
+    };
+    expect(main).toContain('const live = liveManagedRepos(config.workspaceRoot, managedRepos);');
+    expect(block('const repoOverview = createManagedRepoOverviewTracker(config, {', 200)).toContain('liveRepos: live.names,');
+    expect(block('const repoMoves = ', 900)).toContain('liveRepos: live.names,');
+    expect(block('const onboarding = new OnboardingService({', 300)).toContain('liveRepos: live.names,');
+    expect(block('const newRepo = createNewRepoService({', 1500)).toMatch(/managedRepos: live\.names,[\s\S]*manage: live\.add,/u);
+    expect(block('const buildHandoff = createBuildHandoff({', 300)).toContain('repoPath: live.repoPath,');
+    expect(main).toContain('isManagedRepo: live.has,');
+    expect(main).toMatch(/managedRepos: live\.names,\n\s+repoNameFor: managedRepoNameResolver\(config\.workspaceRoot, live\.names\),/u);
+    expect(main).toContain('const resolveIntakeRepos = live.intake;');
+    // config.toml's list at boot: the registry's start, and the consumers
+    // that read it by design beside the live one (vector; repository moves
+    // and onboarding, each also given the live list).
+    expect(main.match(/config\.managedRepos/gu)).toHaveLength(4);
+    expect(main).toContain('const managedRepos = new ManagedRepoRegistry(config.managedRepos);');
+    expect(main).not.toMatch(/managedRepos\.(names|has|add)\(/u);
   });
 
   it('persists alpha/gamma and drives only those real roots through the main runtime adapter', async () => {
