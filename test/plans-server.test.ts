@@ -793,6 +793,22 @@ describe('plan routes', () => {
     // Comments are taken out first: a commented-out statement is not wiring.
     const main = withoutComments(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8'));
     expect(main).toMatch(/const plannerSlot = supervisorLive\.declareSlot\(\{\s*id: 'margo-planner',\s*role: 'margo',\s*spawn: \(spawnOptions\) => registry\.spawn\('margo', spawnOptions \?\? \{\}\),/u);
+    // The hand-off is made as soon as intake's approval exists, and finishes
+    // what an interruption cut off before the queue goes on (#693).
+    expect(main).toContain([
+      '',
+      '  let plannerBusy: () => string | null = () => null;',
+      '  const buildHandoff = createBuildHandoff({',
+      '    ledger,',
+      '    intake,',
+      '    approval: intakeApproval,',
+      '    pipeline,',
+      '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
+      '    busy: () => plannerBusy(),',
+      "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '  });',
+      '  for (const finished of buildHandoff.finishInterrupted()) {',
+    ].join('\n'));
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
       '',
@@ -804,8 +820,10 @@ describe('plan routes', () => {
       "      if (state.handle === undefined) throw new Error('the service is not listening yet');",
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
+      '    buildLimits: (planId) => buildHandoff.limits(planId),',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
+      '  plannerBusy = () => planner.busy();',
       '',
     ].join('\n'));
     // Every option, so one more (a different stream ping, say) does not match.
@@ -815,18 +833,12 @@ describe('plan routes', () => {
       '    config,',
       '    ledger,',
       '    planner,',
-      '    build: createBuildHandoff({',
-      '      ledger,',
-      '      intake,',
-      '      approval: intakeApproval,',
-      '      pipeline,',
-      '      repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
-      '      busy: () => planner.busy(),',
-      '    }),',
+      '    build: buildHandoff,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',
     ].join('\n'));
+    expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
     expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a

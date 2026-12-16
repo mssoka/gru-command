@@ -145,10 +145,11 @@ export interface PlanRecord {
 
 /**
  * The owner approved (some of) a plan's build plan (#693 phase 3): a
- * `plan.build-approved` event, recorded before intake enqueues anything.
+ * `plan.build-approved` event, recorded once intake holds the approval.
  * `approvalId` is the intake request the approval hands over; it is made
- * from the version, the build plan's sha256 and the heists ticked, so the
- * same approval sent again is the same approval.
+ * from the version, the build plan's sha256, the heists ticked, the choice
+ * of the repository's copy and the approval before it, so the same approval
+ * sent again is the same approval.
  */
 export interface PlanBuildApproval {
   readonly approvalId: string;
@@ -159,8 +160,15 @@ export interface PlanBuildApproval {
   readonly sha256: string;
   /** The build heists ticked, by key, in the plan's order. */
   readonly selected: readonly string[];
+  /** Heists GC added because they waited on one this approval hands over
+   * again: they move onto its new entry. */
+  readonly moved: readonly string[];
+  /** Heists whose entries, not started yet, this approval cancelled: replaced
+   * by this version, moved, or no longer in the plan. */
+  readonly cancelled: readonly string[];
   /** True when GC's own heist that puts the Blueprint in the repository
-   * comes along (it does unless the same Blueprint is already handed over). */
+   * comes along: the owner left the copy in, and the one handed over before
+   * does not read as this version. */
   readonly blueprintFile: boolean;
   /** The managed repository the heists are built in. */
   readonly repo: string;
@@ -176,14 +184,18 @@ export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildAppr
     if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-approved event has no ${key}`);
     return value;
   };
-  const selected = raw['selected'];
+  const keys = (key: string): readonly string[] => {
+    const value = raw[key];
+    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) throw new Error(`a plan.build-approved event has no ${key} list`);
+    return value as string[];
+  };
   const revision = raw['revision'];
-  if (!Array.isArray(selected) || selected.some((key) => typeof key !== 'string') || typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof raw['blueprintFile'] !== 'boolean') {
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof raw['blueprintFile'] !== 'boolean') {
     throw new Error('a plan.build-approved event is malformed');
   }
   return {
     approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
-    selected: selected as string[], blueprintFile: raw['blueprintFile'], repo: text('repo'), approvedAt: ts,
+    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), approvedAt: ts,
   };
 }
 
