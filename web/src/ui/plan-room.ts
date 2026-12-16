@@ -10,6 +10,7 @@
 
 import {
   PlanClientError,
+  type PlanBuildJson,
   type PlanClient,
   type PlanConversationJson,
   type PlanMessageJson,
@@ -26,6 +27,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
+import { wavesPart } from './plan-waves.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
@@ -37,7 +39,7 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 export type PlanRoomClient = Pick<
   PlanClient,
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
-  | 'retry' | 'repositories' | 'stream'
+  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
 >;
 
 /**
@@ -51,6 +53,9 @@ export const BLUEPRINT_PARTS: PlanBlueprintParts = {
   // How it works, the flow diagram (#693 phase 2, step 3): one page with the
   // sections, showing the version they show.
   flow: flowPart,
+  // The build plan as waves, with Approve (#693 phase 3): above How it
+  // works, showing the version the sections show.
+  build: wavesPart,
 };
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
@@ -192,6 +197,9 @@ export class PlanRoomView {
   private plans: readonly PlanSummaryJson[] = [];
   private planId: string | null = null;
   private view: PlanViewJson | null = null;
+  /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
+   * read of it fails, so Approve and the cards do not blink away. */
+  private build: PlanBuildJson | null = null;
   private messages: PlanMessageJson[] = [];
   /** The newest message id a read brought: the next read asks for what came
    * after it. A message added from a write's answer never moves it, so one
@@ -519,6 +527,7 @@ export class PlanRoomView {
     this.closeDeck();
     this.planId = planId;
     this.view = null;
+    this.build = null;
     this.paintedRead = 0;
     this.messages = [];
     this.readCursor = 0;
@@ -621,10 +630,13 @@ export class PlanRoomView {
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
     try {
-      const [view, conversation, plans] = await Promise.all([
+      const [view, conversation, plans, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId, after),
         this.client.list(),
+        // A GC that hands nothing over, or a read that fails, leaves the
+        // build view as it was: the plan itself still reads.
+        this.client.build(planId).catch((): PlanBuildJson | null => null),
       ]);
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
@@ -635,6 +647,7 @@ export class PlanRoomView {
       this.paintedRead = read;
       this.view = view;
       this.plans = plans;
+      if (build !== null) this.build = build;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
       this.readFailedNotice = null;
@@ -1131,6 +1144,8 @@ export class PlanRoomView {
 
   private renderTurn(): void {
     const { state } = this.turn;
+    // Approve waits while she works on the plan.
+    if (this.view !== null) this.blueprint.setTurn(state);
     const live = this.liveTurn;
     // An archived plan takes no more messages: she is not "ready" for one.
     const archived = this.view?.plan.status === 'archived';
@@ -1168,7 +1183,12 @@ export class PlanRoomView {
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
-    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
+    else {
+      this.blueprint.render({
+        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id),
+        build: this.build?.planId === view.plan.id ? this.build : null, turn: this.turn.state,
+      });
+    }
   }
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping and
@@ -1185,6 +1205,11 @@ export class PlanRoomView {
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
       }),
+      approveBuild: async (input) => {
+        let approved: Awaited<ReturnType<PlanRoomClient['approveBuild']>> | null = null;
+        await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+        return approved!;
+      },
       revisions: () => this.client.revisions(planId),
       revision: (revision) => this.client.blueprint(planId, revision),
       openDeckAt: (cardKey) => {

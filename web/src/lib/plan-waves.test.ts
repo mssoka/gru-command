@@ -189,6 +189,39 @@ describe('the lines', () => {
     expect(new Set(turns.slice(0, 3)).size).toBe(3);
   });
 
+  it('leaves each card toward where the other end stands, so lines going the same way never cross and no two run along each other', () => {
+    const doc = pantry();
+    const lines = waitLines(build(doc), boxesOf(doc, () => 90));
+    const pieces = lines.flatMap((line) => line.points.slice(1).map((point, index) => ({ line: `${line.from}>${line.to}`, a: line.points[index]!, b: point })));
+    const along: string[] = [];
+    const crossing: string[] = [];
+    for (const [index, one] of pieces.entries()) {
+      for (const other of pieces.slice(index + 1)) {
+        if (one.line === other.line) continue;
+        const flat = (piece: typeof one): boolean => piece.a.y === piece.b.y;
+        if (flat(one) === flat(other)) {
+          const [at1, at2, from1, to1, from2, to2] = flat(one)
+            ? [one.a.y, other.a.y, one.a.x, one.b.x, other.a.x, other.b.x]
+            : [one.a.x, other.a.x, one.a.y, one.b.y, other.a.y, other.b.y];
+          if (at1 === at2 && Math.max(Math.min(from1, to1), Math.min(from2, to2)) < Math.min(Math.max(from1, to1), Math.max(from2, to2))) along.push(`${one.line} / ${other.line}`);
+          continue;
+        }
+        const [h, v] = flat(one) ? [one, other] : [other, one];
+        const x = v.a.x;
+        const y = h.a.y;
+        if (x > Math.min(h.a.x, h.b.x) && x < Math.max(h.a.x, h.b.x) && y > Math.min(v.a.y, v.b.y) && y < Math.max(v.a.y, v.b.y)) crossing.push(`${h.line} x ${v.line}`);
+      }
+    }
+    expect(along).toEqual([]);
+    // Barcode scanning's line up to Quick add has to cross Shared list's
+    // down to Live updates; nothing else crosses.
+    expect(crossing).toEqual(['barcode-scanning>quick-add x shared-list>live-updates']);
+    // Shared list's line to Quick add, beside it, leaves above its line to
+    // Live updates, below.
+    const exit = (to: string): number => lines.find((line) => line.from === 'shared-list' && line.to === to)!.points[0]!.y;
+    expect(exit('quick-add')).toBeLessThan(exit('live-updates'));
+  });
+
   it('runs a line that passes a column under its lowest card, so it never crosses one, and two such lines never run along each other', () => {
     const plan: BuildPlan = { heists: [
       { key: 'a', title: 'A', goal: 'g', verify: 'v', covers: ['R1'], after: [], because: null },

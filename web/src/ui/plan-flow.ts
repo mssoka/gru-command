@@ -746,6 +746,15 @@ class FlowDiagram implements BlueprintPartHandle {
     this.openLarge(null);
   }
 
+  /** The waves view's way to a step a heist builds: its panel open, the
+   * diagram in view, the focus in the panel. */
+  showStep(id: string): boolean {
+    if (this.disposed || this.layout === null || !this.layout.graph.order.includes(id)) return false;
+    if (!this.large) this.mount.scrollIntoView?.({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    this.select(id, 'key');
+    return true;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

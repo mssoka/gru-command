@@ -353,13 +353,24 @@ export function waitLines(build: BuildPlan, boxes: readonly CardBox[]): readonly
     if (a === undefined || b === undefined) throw new WavesError(`no card was drawn for ${a === undefined ? edge.from : edge.to}`);
     if (a.column >= b.column) throw new WavesError(`${edge.to} waits for ${edge.from} but stands in an earlier column`);
   }
-  // Where each line leaves and enters its cards: spread over the side.
+  // Where each line leaves and enters its cards: spread over the side, in
+  // the order of where the other end stands, so lines from one card do not
+  // cross each other. A line that runs under columns goes lowest.
+  const middleOf = (key: string): number => (box.get(key)!.top + box.get(key)!.bottom) / 2;
+  const skips = (edge: { readonly from: string; readonly to: string }): boolean => box.get(edge.to)!.column - box.get(edge.from)!.column > 1;
   const ends = (key: string, side: 'out' | 'in'): readonly string[] =>
-    edges.filter((edge) => (side === 'out' ? edge.from : edge.to) === key).map((edge) => `${edge.from}>${edge.to}`);
+    edges
+      .filter((edge) => (side === 'out' ? edge.from : edge.to) === key)
+      .map((edge) => ({ id: `${edge.from}>${edge.to}`, y: skips(edge) ? Number.POSITIVE_INFINITY : middleOf(side === 'out' ? edge.to : edge.from) }))
+      .sort((a, b) => a.y - b.y)
+      .map((entry) => entry.id);
   const at = (key: string, id: string, side: 'out' | 'in'): number => {
     const card = box.get(key)!;
     const all = ends(key, side);
-    const middle = (card.top + card.bottom) / 2;
+    // Lines leave a little above the middle and arrive a little below it,
+    // so a line leaving one card never runs along one arriving at the card
+    // beside it.
+    const middle = card.top + (card.bottom - card.top) * (side === 'out' ? 0.42 : 0.58);
     const room = Math.min(card.bottom - card.top - 16, (all.length - 1) * 10);
     return all.length === 1 ? middle : middle - room / 2 + (room * all.indexOf(id)) / (all.length - 1);
   };
@@ -378,6 +389,8 @@ export function waitLines(build: BuildPlan, boxes: readonly CardBox[]): readonly
     use(from, id);
     if (to - from > 1) use(to - 1, id);
   }
+  // Where a line goes down or up in a gap: from y1 to y2 there.
+  const yIn = new Map<string, { readonly y1: number; readonly y2: number }>();
   const laneX = (gap: number, id: string): number => {
     const users = gapUsers.get(gap)!;
     const left = spans[gap]!.right;
@@ -398,6 +411,33 @@ export function waitLines(build: BuildPlan, boxes: readonly CardBox[]): readonly
     taken.push({ first, last, depth: free });
     depth.set(`${edge.from}>${edge.to}`, free);
   }
+  // Where each line turns in each gap: those going down first, the one
+  // that starts lowest nearest the cards it leaves, then those going up,
+  // the one that starts highest first. Two lines going the same way then
+  // never cross.
+  const under = (edge: { readonly from: string; readonly to: string }): number => {
+    const passed = spans.slice(box.get(edge.from)!.column + 1, box.get(edge.to)!.column);
+    return Math.max(...passed.map((entry) => entry.bottom)) + UNDER_GAP + depth.get(`${edge.from}>${edge.to}`)! * LINE_SPACING;
+  };
+  for (const edge of edges) {
+    const id = `${edge.from}>${edge.to}`;
+    const y1 = at(edge.from, id, 'out');
+    const y2 = at(edge.to, id, 'in');
+    if (!skips(edge)) yIn.set(`${box.get(edge.from)!.column}:${id}`, { y1, y2 });
+    else {
+      yIn.set(`${box.get(edge.from)!.column}:${id}`, { y1, y2: under(edge) });
+      yIn.set(`${box.get(edge.to)!.column - 1}:${id}`, { y1: under(edge), y2 });
+    }
+  }
+  for (const [gap, users] of gapUsers) {
+    const ys = (id: string): { readonly y1: number; readonly y2: number } => yIn.get(`${gap}:${id}`)!;
+    users.sort((a, b) => {
+      const downA = ys(a).y2 >= ys(a).y1;
+      const downB = ys(b).y2 >= ys(b).y1;
+      if (downA !== downB) return downA ? -1 : 1;
+      return downA ? ys(b).y1 - ys(a).y1 : ys(a).y1 - ys(b).y1;
+    });
+  }
   return edges.map((edge): WaitLine => {
     const id = `${edge.from}>${edge.to}`;
     const a = box.get(edge.from)!;
@@ -409,14 +449,13 @@ export function waitLines(build: BuildPlan, boxes: readonly CardBox[]): readonly
       return { from: edge.from, to: edge.to, points: [{ x: a.right, y: y1 }, { x, y: y1 }, { x, y: y2 }, { x: b.left, y: y2 }] };
     }
     // Under every column it passes, below the lowest of them.
-    const passed = spans.slice(a.column + 1, b.column);
-    const under = Math.max(...passed.map((entry) => entry.bottom)) + UNDER_GAP + depth.get(id)! * LINE_SPACING;
+    const low = under(edge);
     const x1 = laneX(a.column, id);
     const x2 = laneX(b.column - 1, id);
     return {
       from: edge.from,
       to: edge.to,
-      points: [{ x: a.right, y: y1 }, { x: x1, y: y1 }, { x: x1, y: under }, { x: x2, y: under }, { x: x2, y: y2 }, { x: b.left, y: y2 }],
+      points: [{ x: a.right, y: y1 }, { x: x1, y: y1 }, { x: x1, y: low }, { x: x2, y: low }, { x: x2, y: y2 }, { x: b.left, y: y2 }],
     };
   });
 }

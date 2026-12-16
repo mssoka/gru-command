@@ -4,6 +4,8 @@ import {
   PlanClientError,
   type PlanAnswerJson,
   type PlanBlueprintJson,
+  type PlanBuildApprovedJson,
+  type PlanBuildJson,
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
@@ -179,6 +181,11 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       return { message, turn: { state: 'thinking' as const, partial: '' } };
     }),
     retry: vi.fn(async () => ({ state: 'queued' as const, partial: '' })),
+    // The build view as a GC with no build plan to hand over sends it.
+    build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
+      planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], approvals: [],
+    })),
+    approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
     // Both record on the plan as the routes do, so a read after them sees it.
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),

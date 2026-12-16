@@ -62,9 +62,10 @@ function host(parts?: Parameters<typeof mountPlanBlueprint>[1]) {
 }
 
 describe('the Blueprint host', () => {
-  it('replaces the pane with its two mounts, the flow first and hidden, and shows the empty Blueprint', () => {
+  it('replaces the pane with its mounts, the build plan first, then the flow, both hidden, and shows the empty Blueprint', () => {
     const { root, host: h } = host();
-    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-flow', 'div#plan-flow-left', 'div#plan-sections']);
+    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-build', 'section#plan-flow', 'div#plan-flow-left', 'div#plan-sections']);
+    expect([h.buildMount.hidden, h.buildMount.getAttribute('aria-label')]).toEqual([true, 'Build plan']);
     expect([h.flowMount.hidden, h.flowMount.getAttribute('aria-label')]).toEqual([true, 'How it works']);
     expect(h.sectionsMount.textContent).toBe(BLUEPRINT_EMPTY_TEXT);
   });

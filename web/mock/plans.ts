@@ -24,9 +24,14 @@
  * ───────────────────────────────────────────────────────────────────────────
  */
 
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../../src/plans/blueprint-doc.js';
+import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
+import { buildHolds, joinNames } from '../../src/plans/build-plan.js';
+import { HEIST_STATES, attentionState, type BuildStatus, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
+  PlanBuildApprovalJson,
+  PlanBuildJson,
   PlanAnswerJson,
   PlanBlueprintJson,
   PlanMarkJson,
@@ -40,7 +45,7 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
-import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
+import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -64,6 +69,8 @@ interface MockPlan {
   /** The same, as the current revision's writer knew them (GC's `knew`). */
   knew: Record<string, string>;
   readonly streams: Set<(event: PlanStreamEventJson) => void>;
+  /** The owner's approvals of its build plan, oldest first. */
+  approvals: PlanBuildApprovalJson[];
 }
 
 const plans = new Map<string, MockPlan>();
@@ -75,6 +82,14 @@ let planSeq = 0;
  * promise is already settled, so the turn does not wait at all. */
 let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 let failNext = false;
+/** The build test controls (POST /__plan-build-*): the repository every
+ * plan builds in, how many heists her build plan has, what each heist is
+ * now (else worked out from the approvals), and a refusal for the next
+ * approval. */
+let buildRepo: string | null = null;
+let buildSize: 1 | 5 | 30 = 5;
+const buildStates = new Map<string, HeistState>();
+let refuseNext: string | null = null;
 /** In-process tests only: the next turn waits here, at its read or at its
  * write, until released. */
 let pause: { readonly at: 'read' | 'write'; readonly reached: () => void; readonly promise: Promise<void> } | null = null;
@@ -348,7 +363,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       shape: agrees ? 'agreed' : current.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
-      build: current.build ?? PANTRY_BUILD,
+      build: current.build ?? (buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
       sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: current.flow === null ? null : {
@@ -471,7 +486,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [] });
     json(res, 201, { plan: record });
     return;
   }
@@ -489,6 +504,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const found = entry.revisions.find((revision) => String(revision.revision) === key);
     if (found === undefined) throw new Refusal(404, 'blueprint_not_found', `this plan has no Blueprint revision ${key}`);
     json(res, 200, { blueprint: found });
+    return;
+  }
+  if (method === 'GET' && part === 'build' && key === undefined) {
+    json(res, 200, { build: buildView(entry) });
+    return;
+  }
+  if (method === 'POST' && part === 'build' && key === 'approve') {
+    json(res, 200, approveBuild(entry, body));
     return;
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
@@ -583,6 +606,149 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   throw new Refusal(404, 'not_found', url.pathname);
 }
 
+// ---------------------------------------------------------------------
+// The build view and the approval (#693 phase 3), as GC's routes answer
+// ---------------------------------------------------------------------
+
+class BuildRefusal extends Refusal {
+  constructor(status: number, code: string, detail: string, readonly details: Record<string, unknown> = {}) {
+    super(status, code, detail);
+  }
+}
+
+const sha256 = (build: BuildPlan): string => createHash('sha256').update(JSON.stringify(build)).digest('hex');
+
+/** The repository a plan builds in: its own, or the one the test set. */
+function repoOf(entry: MockPlan): string | null {
+  return entry.record.repo ?? buildRepo;
+}
+
+/** Each heist's state: the test's word for it, else planned until an
+ * approval hands it over, then waiting for what it waits on, or queued. */
+function buildStatus(entry: MockPlan, doc: BlueprintDocument & { readonly build: BuildPlan }): BuildStatus {
+  const handed = new Set(entry.approvals.flatMap((approval) => approval.selected));
+  const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
+  const states = new Map<string, HeistState>();
+  for (const heist of doc.build.heists) {
+    const set = buildStates.get(heist.key);
+    states.set(heist.key, set ?? (!handed.has(heist.key) ? 'planned' : heist.after.every((key) => (buildStates.get(key) ?? '') === 'merged') ? 'queued' : 'waiting'));
+  }
+  const words = (heist: BuildPlan['heists'][number], state: HeistState): string => {
+    switch (state) {
+      case 'planned': return 'Not approved yet';
+      case 'waiting': {
+        const yours = heist.after.filter((key) => states.get(key) === 'ready-to-merge').map((key) => titles.get(key)!);
+        if (yours.length > 0) return `Waiting for you to merge ${joinNames(yours)}`;
+        return `Waiting for ${joinNames(heist.after.filter((key) => states.get(key) !== 'merged').map((key) => titles.get(key)!))} to be merged`;
+      }
+      case 'queued': return 'Waiting for a free minion';
+      case 'working': return 'A minion is building it';
+      case 'with-perkins': return 'Perkins is checking it';
+      case 'ready-to-merge': return 'Ready for you to merge';
+      case 'merging': return 'Merging';
+      case 'merged': return 'Merged';
+      case 'failed': return 'It stopped: GC could not finish it';
+      case 'held': return 'Held by you';
+    }
+  };
+  const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
+    const state = states.get(heist.key)!;
+    return {
+      key: heist.key,
+      state,
+      requirements: heist.covers,
+      steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
+      words: words(heist, state),
+      waitingOn: heist.after.map((key) => ({ key, title: titles.get(key)!, state: states.get(key)! })),
+      reason: state === 'failed' ? 'The checks failed three times; GC stopped it so you can look.' : null,
+      heldBy: state === 'held' ? 'owner' : null,
+      jobId: handed.has(heist.key) ? `job-${index + 1}` : null,
+      prUrl: state === 'ready-to-merge' || state === 'merging' || state === 'merged' ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
+      revision: handed.has(heist.key) ? entry.approvals.find((approval) => approval.selected.includes(heist.key))!.revision : null,
+    };
+  });
+  const part = (id: string, keys: readonly string[]): { id: string; state: HeistState; heists: readonly string[] } =>
+    ({ id, state: attentionState(keys.map((key) => states.get(key)!)), heists: keys });
+  const of = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
+  return {
+    heists,
+    requirements: doc.requirements.map((requirement) => part(requirement.id, doc.build.heists.filter((heist) => heist.covers.includes(requirement.id)).map((heist) => heist.key))),
+    steps: (doc.flow?.steps ?? []).map((step) => part(step.id, doc.build.heists.filter((heist) => heist.covers.some((id) => step.requirements.includes(id))).map((heist) => heist.key))),
+    summary: { total: heists.length, merged: of('merged'), ready: of('ready-to-merge'), failed: of('failed'), held: of('held'), started: entry.approvals.length > 0 },
+    lines: [],
+  };
+}
+
+function buildView(entry: MockPlan): PlanBuildJson {
+  const doc = currentDocument(entry);
+  const build = doc?.build ?? null;
+  return {
+    planId: entry.record.id,
+    revision: entry.blueprint?.revision ?? 0,
+    shape: doc?.shape ?? null,
+    sha256: build === null ? null : sha256(build),
+    repo: repoOf(entry),
+    holds: doc === null ? [] : buildHolds(doc, viewQuestions(entry)),
+    approvals: entry.approvals,
+    ...(doc === null || build === null ? {} : { status: buildStatus(entry, doc as BlueprintDocument & { readonly build: BuildPlan }) }),
+  };
+}
+
+/** A refusal the test asked for, in GC's own words. */
+function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
+  const name = entry.record.name;
+  const latest = entry.blueprint?.revision ?? 0;
+  switch (code) {
+    case 'planner_working': return new BuildRefusal(409, code, `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
+    case 'build_no_repository': return new BuildRefusal(409, code, `${name} has no repository yet, so its build can't start.`);
+    case 'build_not_ready': return new BuildRefusal(409, code, `Version ${latest} of ${name} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`);
+    case 'build_stale': return new BuildRefusal(409, code, `Margo wrote version ${latest + 1} after version ${latest}, the one you read: she changed Live updates. Read version ${latest + 1}, then approve it.`, { revision: latest + 1, changes: [] });
+    case 'build_changed': return new BuildRefusal(409, code, `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
+    case 'build_selection': return new BuildRefusal(409, code, 'Quick add waits on Barcode scanning: tick Barcode scanning too, or approve it first.');
+    case 'build_held': return new BuildRefusal(409, code, '“How do you two sign in?” waits for your answer, and it holds Barcode scanning.', {
+      holds: [{ key: 'sign-in', reason: 'waiting', steps: [], wholePlan: false, heists: ['barcode-scanning'] }],
+    });
+    case 'build_too_large': return new BuildRefusal(413, code, 'These heists hand over more of the plan at once than GC takes in one approval: tick fewer heists, approve them, then approve the rest.');
+    case 'build_interrupted': return new BuildRefusal(503, code, 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.');
+    default: return new BuildRefusal(409, code, `GC refused the approval (${code}).`);
+  }
+}
+
+function approveBuild(entry: MockPlan, body: Record<string, unknown>): { approval: PlanBuildApprovalJson; handedOver: readonly { key: string; title: string; entryId: string; state: string | null }[] } {
+  if (refuseNext !== null) {
+    const code = refuseNext;
+    refuseNext = null;
+    throw askedRefusal(entry, code);
+  }
+  if (running !== null) throw askedRefusal(entry, 'planner_working');
+  planning(entry);
+  if (repoOf(entry) === null) throw askedRefusal(entry, 'build_no_repository');
+  const doc = currentDocument(entry);
+  const latest = entry.blueprint?.revision ?? 0;
+  const revision = body['revision'];
+  const selected = Array.isArray(body['selected']) ? body['selected'].filter((key): key is string => typeof key === 'string') : [];
+  if (typeof revision !== 'number' || revision > latest) throw new Refusal(400, 'plan_invalid', `${entry.record.name} has no version ${String(revision)}`);
+  if (revision < latest) throw askedRefusal(entry, 'build_stale');
+  if (doc?.shape !== 'agreed' || doc.build === null) throw askedRefusal(entry, 'build_not_ready');
+  if (body['sha256'] !== sha256(doc.build)) throw askedRefusal(entry, 'build_changed');
+  const handed = new Set(entry.approvals.flatMap((approval) => approval.selected));
+  const ticked = doc.build.heists.filter((heist) => selected.includes(heist.key));
+  if (ticked.length === 0 || ticked.length !== selected.length) throw new Refusal(400, 'plan_invalid', 'selected must name heists of this build plan');
+  for (const heist of ticked) {
+    if (handed.has(heist.key)) throw new BuildRefusal(409, 'build_selection', `${heist.title} is already handed over as it reads in this version: untick it.`);
+    const missing = heist.after.filter((key) => !selected.includes(key) && !handed.has(key));
+    if (missing.length > 0) throw new BuildRefusal(409, 'build_selection', `${heist.title} waits on ${joinNames(missing)}: tick them too, or approve them first.`);
+  }
+  const approval: PlanBuildApprovalJson = {
+    approvalId: `v${latest}-${entry.approvals.length + 1}`, planId: entry.record.id, revision: latest, sha256: sha256(doc.build),
+    selected: ticked.map((heist) => heist.key), blueprintFile: entry.approvals.length === 0, repo: repoOf(entry)!, approvedAt: now(),
+  };
+  entry.approvals.push(approval);
+  touch(entry);
+  emit(entry, { type: 'plan' });
+  return { approval, handedOver: ticked.map((heist, index) => ({ key: heist.key, title: heist.title, entryId: `entry-${index + 1}`, state: 'queued' })) };
+}
+
 /** Every plan as `GET /api/plans` lists it, newest change first: the
  * board's mock reads the plans' state from here too. */
 export function listPlanSummaries(): readonly PlanSummaryJson[] {
@@ -627,14 +793,43 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
   }
   handle(req, res, url).catch((error: unknown) => {
     if (res.headersSent) return;
-    if (error instanceof Refusal) json(res, error.status, { error: error.code, detail: error.message });
+    if (error instanceof BuildRefusal) json(res, error.status, { error: error.code, detail: error.message, ...error.details });
+    else if (error instanceof Refusal) json(res, error.status, { error: error.code, detail: error.message });
     else json(res, 500, { error: 'plan_failed', detail: String(error) });
   });
   return true;
 }
 
-/** The test controls: hold, release and fail the planner's next turn. */
-export function planControl(path: string): boolean {
+/** The test controls: hold, release and fail the planner's next turn; and
+ * for the build (#693 phase 3): `/__plan-build-repo?name=` (every plan
+ * builds there), `/__plan-build-size?heists=1|5|30` (her build plan from
+ * the next version on), `/__plan-build-state?key=&state=` (what a heist is
+ * now; every plan hears it), `/__plan-build-refuse?code=` (the next
+ * approval is refused so). */
+export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
+  if (path === '/__plan-build-repo') {
+    buildRepo = query.get('name');
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-size') {
+    const size = Number(query.get('heists'));
+    if (size !== 1 && size !== 5 && size !== 30) return false;
+    buildSize = size;
+    return true;
+  }
+  if (path === '/__plan-build-state') {
+    const key = query.get('key');
+    const state = query.get('state');
+    if (key === null || state === null || !(HEIST_STATES as readonly string[]).includes(state)) return false;
+    buildStates.set(key, state as HeistState);
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-refuse') {
+    refuseNext = query.get('code');
+    return refuseNext !== null;
+  }
   if (path === '/__plan-turn-hold') {
     let release: () => void = () => undefined;
     const promise = new Promise<void>((resolve) => {
@@ -664,6 +859,10 @@ export function resetPlans(): void {
   messageSeq = 0;
   planSeq = 0;
   failNext = false;
+  buildRepo = null;
+  buildSize = 5;
+  buildStates.clear();
+  refuseNext = null;
   hold?.release();
   hold = null;
   pause = null;
