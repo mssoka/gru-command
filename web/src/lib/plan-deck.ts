@@ -87,6 +87,9 @@ export interface CardDraft {
   /** The card kind the choice and words were made for: a card reworded into
    * another kind starts its choice and words again (the note stays). */
   readonly kind: PlanCardKindJson;
+  /** The wording the choice and words were made for: off screen, a newer
+   * one starts them again (the note stays) and the card says it changed. */
+  readonly cardRevision: number;
   /** An option id, `keep` or `change`; null is the card's own default
    * (Margo's pick, or keep), so a reworded pick is followed until the owner
    * chooses. */
@@ -210,14 +213,23 @@ export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
     });
 }
 
-/** A new sitting. `drafts`: what the owner typed in an earlier sitting of
- * this plan and did not send; a closed deck never drops typed words. */
-export function createDeck(questions: readonly PlanQuestionJson[], drafts: Readonly<Record<string, CardDraft>> = {}): PlanDeckState {
+/** A new sitting. `drafts` and `notices`: what the owner typed in an
+ * earlier sitting of this plan and did not send, and the lines left on its
+ * cards (an answer refused after that deck closed among them); a closed deck
+ * never drops typed words. A card Margo changed since says so. */
+export function createDeck(
+  questions: readonly PlanQuestionJson[],
+  drafts: Readonly<Record<string, CardDraft>> = {},
+  notices: Readonly<Record<string, CardNotice>> = {},
+): PlanDeckState {
   checkQuestions(questions);
+  // A line about an incomplete answer is for the sitting it was made in.
+  const kept = Object.fromEntries(Object.entries(notices).filter(([, notice]) => notice.tone !== 'problem'));
   const empty: PlanDeckState = {
-    questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: {}, busy: null,
+    questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: kept, busy: null,
   };
-  return { ...empty, current: deckOrder(empty)[0]?.key ?? null };
+  const caughtUp: PlanDeckState = { ...empty, ...catchUp(empty, null) };
+  return { ...caughtUp, current: deckOrder(caughtUp)[0]?.key ?? null };
 }
 
 /** Plain words for an answer, as the end screen and the announcements say it. */
@@ -265,15 +277,17 @@ function shown(state: PlanDeckState): PlanQuestionJson | null {
   return screen.kind === 'card' ? screen.question : null;
 }
 
-function blankDraft(kind: PlanCardKindJson): CardDraft {
-  return { kind, choice: null, words: '', note: '' };
+function blankDraft(question: PlanQuestionJson): CardDraft {
+  return { kind: question.card.kind, cardRevision: question.cardRevision, choice: null, words: '', note: '' };
 }
 
-/** The owner's draft for a card, read against the card as it is now. */
+/** The owner's draft for a card, read against the card as it is now: made
+ * for another kind or an older wording, only its note still applies. */
 export function draftFor(state: PlanDeckState, question: PlanQuestionJson): CardDraft {
   const draft = state.drafts[question.key];
-  if (draft === undefined) return blankDraft(question.card.kind);
-  return draft.kind === question.card.kind ? draft : { ...blankDraft(question.card.kind), note: draft.note };
+  if (draft === undefined) return blankDraft(question);
+  const current = draft.kind === question.card.kind && draft.cardRevision >= question.cardRevision;
+  return current ? draft : { ...blankDraft(question), note: draft.note };
 }
 
 /** The choice shown as selected: the owner's, else Margo's pick (`keep` on
@@ -296,7 +310,10 @@ export function choicesOf(card: PlanCardJson): readonly string[] {
 }
 
 function withDraft(state: PlanDeckState, question: PlanQuestionJson, change: Partial<Omit<CardDraft, 'kind'>>): PlanDeckState {
-  const draft = { ...draftFor(state, question), ...change };
+  const before = draftFor(state, question);
+  // A handler that settles late carries the wording it was sent for: a
+  // newer one the draft already follows stays.
+  const draft = { ...before, ...change, cardRevision: Math.max(before.cardRevision, question.cardRevision) };
   const notice = state.notices[question.key];
   // A line about the answer being incomplete goes once the owner acts on it.
   const notices = notice?.tone === 'problem' ? without(state.notices, question.key) : state.notices;
@@ -490,7 +507,7 @@ export function actionRefused(state: PlanDeckState, question: PlanQuestionJson, 
 }
 
 function draftFromAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): CardDraft {
-  const base = { ...blankDraft(question.card.kind), note: note ?? '' };
+  const base = { ...blankDraft(question), note: note ?? '' };
   switch (answer.kind) {
     case 'option':
       return { ...base, choice: answer.optionId };
@@ -536,12 +553,45 @@ export function skipGone(state: PlanDeckState): PlanDeckState {
   return { ...next, current: nextCurrent(next) };
 }
 
+function changedNotice(question: PlanQuestionJson): CardNotice {
+  return { tone: 'info', text: `${PLANNER_NAME} changed this card. Read it again before you answer.`, code: null, cardRevision: question.cardRevision };
+}
+
+/**
+ * Drafts and lines made for an older wording of their card (reworded, or
+ * taken back and asked again under the same key). A refusal for a reworded
+ * card says the new wording is here; any other line goes. A draft keeps its
+ * note. On the card on screen it keeps its choice and words too, as the
+ * owner reads the new wording there; on any other card they go, so Margo's
+ * pick shows again, and the card says it changed.
+ */
+function catchUp(state: PlanDeckState, onScreen: string | null): Pick<PlanDeckState, 'drafts' | 'notices'> {
+  const byKey = new Map(state.questions.map((question) => [question.key, question]));
+  let notices = state.notices;
+  for (const [key, notice] of Object.entries(state.notices)) {
+    const question = byKey.get(key);
+    if (question === undefined || question.cardRevision <= notice.cardRevision) continue;
+    notices = notice.code === 'question_changed'
+      ? { ...notices, [key]: { ...notice, text: rewordedLine(true), cardRevision: question.cardRevision } }
+      : without(notices, key);
+  }
+  let drafts = state.drafts;
+  for (const [key, draft] of Object.entries(state.drafts)) {
+    const question = byKey.get(key);
+    if (question === undefined || question.cardRevision <= draft.cardRevision) continue;
+    const kept = key === onScreen ? { ...draft, cardRevision: question.cardRevision } : { ...blankDraft(question), note: draft.note };
+    drafts = { ...drafts, [key]: kept };
+    if (notices[key] === undefined) notices = { ...notices, [key]: changedNotice(question) };
+  }
+  return { drafts, notices };
+}
+
 /**
  * The page's cards again (after a stream event or a refusal). New cards
  * join the deck in their place; the card on screen stays on screen, with
  * the owner's choice, words and note. A card reworded since it was parked
- * here is unparked, as the routes do. A card on screen that was reworded
- * says so.
+ * here is unparked, as the routes do. A card that was reworded says so
+ * (see `catchUp`).
  */
 export function mergeQuestions(state: PlanDeckState, given: readonly PlanQuestionJson[]): PlanDeckState {
   checkQuestions(given);
@@ -555,19 +605,13 @@ export function mergeQuestions(state: PlanDeckState, given: readonly PlanQuestio
     const question = byKey.get(mark.key);
     return question !== undefined && question.status === 'open' && question.cardRevision === mark.cardRevision;
   });
-  let notices = state.notices;
-  for (const [key, notice] of Object.entries(state.notices)) {
-    const question = byKey.get(key);
-    if (question === undefined || question.cardRevision <= notice.cardRevision) continue;
-    notices = notice.code === 'question_changed'
-      ? { ...notices, [key]: { ...notice, text: rewordedLine(true), cardRevision: question.cardRevision } }
-      : without(notices, key);
-  }
+  const caughtUp = catchUp({ ...state, questions }, before?.key ?? null);
+  let { notices } = caughtUp;
   const after = before === null ? undefined : byKey.get(before.key);
   if (before !== null && after !== undefined && after.cardRevision > before.cardRevision && notices[before.key] === undefined) {
-    notices = { ...notices, [before.key]: { tone: 'info', text: `${PLANNER_NAME} changed this card. Read it again before you answer.`, code: null, cardRevision: after.cardRevision } };
+    notices = { ...notices, [before.key]: changedNotice(after) };
   }
-  const merged: PlanDeckState = { ...state, questions, parkedHere, notices };
+  const merged: PlanDeckState = { ...state, questions, parkedHere, drafts: caughtUp.drafts, notices };
   return merged.current === null && merged.editing === null ? { ...merged, current: nextCurrent(merged) } : merged;
 }
 

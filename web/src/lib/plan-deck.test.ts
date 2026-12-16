@@ -381,8 +381,50 @@ describe('a sitting after an earlier one', () => {
     const typed = setNote(setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app'), 'ask me first');
     const again = createDeck([DATA, WEB], typed.drafts);
     expect(shownKey(again)).toBe('data-storage');
-    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', choice: 'change', words: 'a phone app', note: 'ask me first' });
+    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', cardRevision: 1, choice: 'change', words: 'a phone app', note: 'ask me first' });
     expect(pendingAnswer(park(again))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'ask me first' });
+  });
+
+  it('a card Margo reworded since keeps only the note, shows her pick again and says it changed', () => {
+    const typed = setNote(chooseNumber(createDeck([DATA]), 2), 'only if it stays on our phones');
+    const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Who may see the pantry?' } };
+    const again = createDeck([reworded], typed.drafts, typed.notices);
+    expect(shown(again)).toBe(reworded);
+    expect(again.notices['data-storage']).toMatchObject({ tone: 'info', text: 'Margo changed this card. Read it again before you answer.', cardRevision: 2 });
+    expect(pendingAnswer(again)).toEqual({ ok: true, answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays on our phones' });
+    // An unchanged card in the same sitting keeps its choice and says nothing.
+    const kept = setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app');
+    const same = createDeck([reworded, WEB], { ...typed.drafts, ...kept.drafts });
+    expect(same.notices['web-app']).toBeUndefined();
+    expect(pendingAnswer(park(same))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: null });
+  });
+
+  it('a card taken back and asked again under the same key counts as newer', () => {
+    const typed = setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app');
+    // Taken back while the deck was closed: nothing to answer, the draft waits.
+    const withdrawn = createDeck([{ ...WEB, status: 'withdrawn' }], typed.drafts);
+    expect(deckScreen(withdrawn).kind).toBe('end');
+    // Asked again: the routes count one wording on and put it at the back.
+    const reasked = { ...WEB, seq: 7, cardRevision: 2, card: { ...KEEP_CARD, question: 'Keep it as a phone app?' } };
+    const again = createDeck([reasked], withdrawn.drafts, withdrawn.notices);
+    expect(again.notices['web-app']?.text).toBe('Margo changed this card. Read it again before you answer.');
+    expect(pendingAnswer(again)).toEqual({ ok: true, answer: { kind: 'keep' }, note: null });
+  });
+
+  it('an answer refused for a reworded card after the deck closed says it was not saved', () => {
+    const sending = beginAction(setNote(chooseNumber(createDeck([DATA]), 2), 'cheap please'), 'data-storage', 'answer');
+    // The deck closed with the answer out; the refusal settles its state unseen.
+    const refused = actionRefused(sending, DATA, 'answer', Object.assign(new Error('moved on'), { code: 'question_changed' }));
+    const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Who may see the pantry?' } };
+    const again = createDeck([reworded], refused.drafts, { ...refused.notices, other: { tone: 'problem', text: 'Choose one of the options first.', code: null, cardRevision: 1 } });
+    expect(again.notices['data-storage']).toMatchObject({
+      tone: 'refused',
+      text: 'Margo reworded this card while you were on it, so your answer was not saved. This is the new wording: answer it again.',
+      cardRevision: 2,
+    });
+    expect(pendingAnswer(again)).toEqual({ ok: true, answer: { kind: 'option', optionId: 'shared' }, note: 'cheap please' });
+    // A line about an incomplete answer stays with its own sitting.
+    expect(again.notices['other']).toBeUndefined();
   });
 });
 
@@ -432,6 +474,39 @@ describe('the page\'s cards merge in without moving the owner', () => {
   it('on the end screen a new card comes up', () => {
     const state = mergeQuestions(lockIn(createDeck([DATA])), [{ ...DATA, status: 'answered' }, WEB]);
     expect(shownKey(state)).toBe('web-app');
+  });
+
+  it('a card off screen that Margo rewords drops the choice made for the old wording and says it changed', () => {
+    // The owner chooses on the first card, parks it, and is on the next one.
+    const parked = park(chooseNumber(setNote(createDeck([DATA, WEB]), 'cheap please'), 2));
+    expect(shownKey(parked)).toBe('web-app');
+    const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Who may see the pantry?' } };
+    const merged = mergeQuestions(parked, [reworded, WEB]);
+    expect(shownKey(merged)).toBe('web-app');
+    expect(merged.notices['web-app']).toBeUndefined();
+    const back = lockIn(merged);
+    expect(shown(back)).toBe(reworded);
+    expect(back.notices['data-storage']?.text).toBe('Margo changed this card. Read it again before you answer.');
+    expect(pendingAnswer(back)).toEqual({ ok: true, answer: { kind: 'option', optionId: 'shared' }, note: 'cheap please' });
+  });
+
+  it('a question that settles after its card was reworded keeps the choice the owner kept on the new wording', () => {
+    const asking = beginAction(setNote(chooseNumber(createDeck([DATA, WEB]), 2), 'is a server dear?'), 'data-storage', 'ask');
+    const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Where should the list live?' } };
+    const asked = askSent(mergeQuestions(asking, [reworded, WEB]), DATA, 'is a server dear?');
+    const later = mergeQuestions(park(asked), [{ ...reworded, parkedAt: '2026-12-15T12:00:00.000Z' }, WEB]);
+    expect(selectedChoice(reworded, draftFor(later, reworded))).toBe('local');
+  });
+
+  it('the card on screen keeps the choice made for it when reworded, and it holds when the card moves off screen', () => {
+    const chosen = chooseNumber(createDeck([DATA, WEB]), 2);
+    const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Where should the list live?' } };
+    const merged = mergeQuestions(chosen, [reworded, WEB]);
+    expect(merged.notices['data-storage']?.text).toBe('Margo changed this card. Read it again before you answer.');
+    expect(selectedChoice(reworded, draftFor(merged, reworded))).toBe('local');
+    // Read on screen: parking it and a later read keep the choice.
+    const later = mergeQuestions(park(merged), [{ ...reworded, parkedAt: '2026-12-15T12:00:00.000Z' }, WEB]);
+    expect(selectedChoice(reworded, draftFor(later, reworded))).toBe('local');
   });
 
   it('a card unparked by rewording does not take the screen from the card the owner is on', () => {

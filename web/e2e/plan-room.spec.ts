@@ -265,6 +265,33 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   ]);
 });
 
+test('dark theme: a disabled button in the room keeps a solid fill, never a faded yellow', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+  const archived = await page.request.post(`${MOCK_BASE}/api/plans/${planId}/archive`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(archived.status()).toBe(200);
+  await page.reload();
+  if (!(await page.locator('html').getAttribute('class') ?? '').includes('dark')) await page.locator('#theme-toggle').click();
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
+  const send = page.locator('#plan-send');
+  await expect(send).toBeDisabled();
+  // She takes no more messages: a quiet "archived" chip, not a green "ready".
+  await expect(page.locator('#plan-turn')).toHaveText('archived');
+  // Past the theme's colour transition: the fill it settles on.
+  await expect.poll(() => send.evaluate((node) => {
+    const probe = document.createElement('i');
+    probe.style.background = 'var(--soft)';
+    document.body.append(probe);
+    const soft = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const style = getComputedStyle(node);
+    return { opacity: style.opacity, solid: style.backgroundColor === soft };
+  })).toEqual({ opacity: '1', solid: true });
+});
+
 test('dark theme: no deck control fades or dims its yellow while a card is sent, stamped and flown off', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await planWithCards(page, 'Pantry Pal');

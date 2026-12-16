@@ -24,7 +24,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
-import { isComposing, type CardDraft, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -173,9 +173,11 @@ export class PlanRoomView {
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
   private deckPlanId: string | null = null;
-  /** What the owner typed in the deck and did not send, by plan: a closed
-   * deck (Escape, Close, Done or another plan) never drops typed words. */
-  private readonly deckDrafts = new Map<string, Readonly<Record<string, CardDraft>>>();
+  /** Each plan's last closed deck: what the owner typed there and did not
+   * send, and the lines on its cards, are where the next sitting starts. A
+   * closed deck (Escape, Close, Done or another plan) never drops typed
+   * words, and settles what was still being sent when it closed. */
+  private readonly closedDecks = new Map<string, PlanDeckHandle>();
   /** Everything outside the deck's layer that the deck made inert. */
   private inertBehindDeck: HTMLElement[] = [];
   private streamAbort: AbortController | null = null;
@@ -192,6 +194,9 @@ export class PlanRoomView {
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
   private readFailures = 0;
   private readFailedNotice: string | null = null;
+  /** The first read of the plan list or of the shown plan failed: tried
+   * again after the waits, and at once when the tab wakes. */
+  private openAgain: (() => Promise<void>) | null = null;
   private sending = false;
   private retrying = false;
   private repositoriesLoaded = false;
@@ -299,7 +304,8 @@ export class PlanRoomView {
     this.composeInput.placeholder = `Tell ${PLANNER_NAME}…`;
     this.composeInput.setAttribute('aria-label', `Message ${PLANNER_NAME}`);
     this.composeInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      // The Enter that confirms an input method's word is the input method's.
+      if (event.key === 'Enter' && !event.shiftKey && !isComposing(event)) {
         event.preventDefault();
         this.composeForm.requestSubmit();
       }
@@ -385,13 +391,21 @@ export class PlanRoomView {
   /** Read the plans and show the one the address names, or the last one
    * this browser showed, or the newest. */
   async start(): Promise<void> {
+    const generation = this.generation;
+    let plans: readonly PlanSummaryJson[];
     try {
-      this.plans = await this.client.list();
+      plans = await this.client.list();
     } catch (error) {
-      if (this.refused(error)) return;
-      this.say(`The plans could not be read. ${failureWords(error)}`);
+      if (generation !== this.generation || this.refused(error)) return;
+      this.say(`The plans could not be read. ${failureWords(error)} Trying again…`);
+      this.tryOpenAgain(generation, () => this.start());
       return;
     }
+    // A plan started or picked meanwhile is the one shown.
+    if (generation !== this.generation || this.stopped) return;
+    this.plans = plans;
+    this.stopReread();
+    this.clearNotice();
     this.renderPicker();
     const named = this.router.current();
     if (named !== null) {
@@ -420,7 +434,15 @@ export class PlanRoomView {
   /** The tab woke or came back online: a stream a sleep cut off may end
    * without a word, so open it again and read what was missed. */
   wake(): void {
-    if (this.planId === null || this.view === null || this.stopped) return;
+    if (this.stopped) return;
+    const again = this.openAgain;
+    if (again !== null) {
+      // The first read failed: try it now, not after the wait.
+      this.stopReread();
+      void again();
+      return;
+    }
+    if (this.planId === null || this.view === null) return;
     this.endStream();
     this.reconnectAttempt = 1;
     this.openStream(this.generation);
@@ -462,6 +484,11 @@ export class PlanRoomView {
     this.closeNewForm();
     this.clearNotice();
     this.renderPicker();
+    await this.firstRead(planId, generation);
+  }
+
+  /** The shown plan's first read; a failed one is tried again. */
+  private async firstRead(planId: string, generation: number): Promise<void> {
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
     try {
@@ -470,19 +497,33 @@ export class PlanRoomView {
       if (generation !== this.generation || this.refused(error)) return;
       this.panes.hidden = true;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
-        this.say('This plan is not here. Pick another one above, or start a new plan.');
+        this.say(this.notHere('This plan is not here.'));
       } else {
-        this.say(`The plan could not be read. ${failureWords(error)}`);
+        this.say(`The plan could not be read. ${failureWords(error)} Trying again…`);
+        this.tryOpenAgain(generation, () => this.firstRead(planId, generation));
       }
       return;
     }
-    if (generation !== this.generation) return;
+    if (generation !== this.generation || this.stopped) return;
+    this.stopReread();
+    this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
-    this.view = view;
-    this.mergeConversation(conversation);
+    // A read of this plan that began after this one may have painted it
+    // already (one folded into a read of the plan shown before): it is the
+    // newer, so this one is dropped.
+    if (this.view === null) {
+      this.view = view;
+      this.mergeConversation(conversation);
+    }
     this.panes.hidden = false;
     this.renderAll();
-    this.openStream(generation);
+    if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
+  }
+
+  /** "Not here": pick another plan if there is one, else start one. */
+  private notHere(what: string): string {
+    const others = this.plans.some((plan) => plan.id !== this.planId);
+    return others ? `${what} Pick another one above, or start a new plan.` : `${what} Start a new plan.`;
   }
 
   /** Read the plan and the messages after the last one again. Calls that
@@ -531,23 +572,33 @@ export class PlanRoomView {
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
-        this.say('This plan is not here any more. Pick another one above.');
+        this.say(this.notHere('This plan is not here any more.'));
         return;
       }
       // Tried again, so her ended turn's bubble is never left up for good.
       this.readFailedNotice = `The plan could not be read again. ${failureWords(error)} Trying again…`;
       this.say(this.readFailedNotice);
-      this.scheduleReread(generation);
+      this.scheduleReread(generation, () => this.refresh());
     }
   }
 
-  private scheduleReread(generation: number): void {
+  /** A first read failed: `read` runs again after the next wait, or when the tab wakes. */
+  private tryOpenAgain(generation: number, read: () => Promise<void>): void {
+    // It reads everything a read again would: it takes the timer's place.
+    if (this.rereadTimer !== null) clearTimeout(this.rereadTimer);
+    this.rereadTimer = null;
+    this.openAgain = read;
+    this.scheduleReread(generation, read);
+  }
+
+  private scheduleReread(generation: number, read: () => Promise<void>): void {
     if (this.rereadTimer !== null) return;
     const delay = this.reconnectDelays[Math.min(this.readFailures, this.reconnectDelays.length - 1)] ?? 1_000;
     this.readFailures += 1;
     this.rereadTimer = setTimeout(() => {
       this.rereadTimer = null;
-      if (generation === this.generation && !this.stopped) void this.refresh();
+      this.openAgain = null;
+      if (generation === this.generation && !this.stopped) void read();
     }, delay);
   }
 
@@ -556,6 +607,7 @@ export class PlanRoomView {
     this.rereadTimer = null;
     this.readFailures = 0;
     this.readFailedNotice = null;
+    this.openAgain = null;
   }
 
   /** Merge what a read brought; true when it brought a message from her or
@@ -617,7 +669,7 @@ export class PlanRoomView {
     this.streamLive = false;
     if (error !== null && this.refused(error)) return;
     if (error instanceof PlanClientError && error.code === 'plan_not_found') {
-      this.say('This plan is not here any more. Pick another one above.');
+      this.say(this.notHere('This plan is not here any more.'));
       return;
     }
     const delay = this.reconnectDelays[Math.min(this.reconnectAttempt, this.reconnectDelays.length - 1)] ?? 1_000;
@@ -809,7 +861,8 @@ export class PlanRoomView {
       // Every card, every status: the deck picks what it shows, and reads a
       // card missing from its list as taken back.
       questions: view.questions,
-      drafts: this.deckDrafts.get(planId) ?? {},
+      drafts: this.closedDecks.get(planId)?.drafts() ?? {},
+      notices: this.closedDecks.get(planId)?.notices() ?? {},
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -863,7 +916,7 @@ export class PlanRoomView {
     const deck = this.deck;
     if (deck === null) return;
     this.deck = null;
-    if (this.deckPlanId !== null) this.deckDrafts.set(this.deckPlanId, deck.drafts());
+    if (this.deckPlanId !== null) this.closedDecks.set(this.deckPlanId, deck);
     this.deckPlanId = null;
     const hadFocus = this.deckLayer.contains(document.activeElement);
     deck.destroy();
@@ -979,8 +1032,10 @@ export class PlanRoomView {
   private renderTurn(): void {
     const { state } = this.turn;
     const live = this.liveTurn;
-    this.turnChip.dataset['state'] = state;
-    this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : 'ready';
+    // An archived plan takes no more messages: she is not "ready" for one.
+    const archived = this.view?.plan.status === 'archived';
+    this.turnChip.dataset['state'] = archived && state === 'idle' ? 'archived' : state;
+    this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : archived ? 'archived' : 'ready';
     const showLive = state !== 'idle' || live.settling;
     const stick = this.nearBottom();
     this.live.hidden = !showLive;

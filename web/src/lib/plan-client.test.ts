@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  PLAN_STREAM_QUIET_MS,
   PlanClient,
   PlanClientError,
   PlanStreamParser,
@@ -231,6 +232,32 @@ describe('PlanClient.stream', () => {
     pull.enqueue(new TextEncoder().encode('event: plan\ndata: {"type":"plan"}\n\n'));
     await expect(reading).resolves.toBeUndefined();
     expect(events).toEqual([{ type: 'plan' }]);
+  });
+
+  it('drops a stream that says nothing, not even a keep-alive, for well past the 25 s ping, and rejects it as plan_unreachable', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(PLAN_STREAM_QUIET_MS).toBe(60_000);
+      let pull!: ReadableStreamDefaultController<Uint8Array>;
+      let cancelled = false;
+      const open = new ReadableStream<Uint8Array>({ start(c) { pull = c; }, cancel() { cancelled = true; } });
+      const { client: c } = client(() => new Response(open, { status: 200 }));
+      let outcome: unknown = 'still reading';
+      const events: PlanStreamEventJson[] = [];
+      void c.stream(plan.id, (event) => events.push(event), new AbortController().signal).then(() => { outcome = 'ended'; }, (caught: unknown) => { outcome = caught; });
+      await vi.advanceTimersByTimeAsync(50_000);
+      // A keep-alive comment is no event, but it says the line is up.
+      pull.enqueue(new TextEncoder().encode(': keep-alive\n\n'));
+      await vi.advanceTimersByTimeAsync(PLAN_STREAM_QUIET_MS - 1);
+      expect(outcome).toBe('still reading');
+      expect(cancelled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toMatchObject({ code: 'plan_unreachable', message: expect.stringContaining('said nothing for 60 s') });
+      expect(cancelled).toBe(true);
+      expect(events).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects a stream that breaks mid-way as plan_unreachable', async () => {

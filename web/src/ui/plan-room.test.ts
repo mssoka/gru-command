@@ -9,6 +9,8 @@ import {
   type PlanStreamEventJson,
   type PlanSummaryJson,
   type PlanViewJson,
+  PLAN_STREAM_QUIET_MS,
+  PlanClient,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
@@ -34,10 +36,11 @@ function deckDouble() {
   const update = vi.fn();
   const destroy = vi.fn();
   const drafts = vi.fn(() => ({}));
+  const notices = vi.fn(() => ({}));
   const mount: PlanDeckMount = (root, options) => {
     mounts.push({ root, options });
     root.append(Object.assign(document.createElement('div'), { className: 'deck-double' }));
-    return { update, destroy, drafts };
+    return { update, destroy, drafts, notices };
   };
   return { mount, mounts, update, destroy };
 }
@@ -111,7 +114,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[] } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -202,7 +205,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     storage,
     mountDeck: options.mountDeck ?? deckDouble().mount,
     onUnauthorized,
-    reconnectDelaysMs: [0],
+    reconnectDelaysMs: options.reconnectDelaysMs ?? [0],
   });
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector)!;
   const text = (selector: string): string => $(selector).textContent ?? '';
@@ -291,6 +294,14 @@ describe('the Plan room page', () => {
     expect(picker.value).toBe('');
   });
 
+  it('says only to start a new plan when the address names a plan that is not here and there are none', async () => {
+    const h = harness({ path: 'plan-ffffffffffff' });
+    h.client.list.mockResolvedValueOnce([]);
+    await h.view.start();
+    expect(h.text('.plan-room__notice')).toBe('This plan is not here. Start a new plan.');
+    expect(h.$<HTMLSelectElement>('#plan-picker').hidden).toBe(true);
+  });
+
   it('lists the plan just shown when the list does not have it yet, by its own name', async () => {
     const h = harness();
     h.client.list.mockResolvedValueOnce([summary(OTHER, 'Invoice export')]);
@@ -310,6 +321,9 @@ describe('the Plan room page', () => {
     const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q')];
     expect(rows.map((row) => row.className)).toEqual(['plan-q plan-q--left', 'plan-q plan-q--left', 'plan-q plan-q--left']);
     expect(h.$('#plan-deck-open').hidden).toBe(true);
+    // She takes no more messages there: a quiet "archived", never a green "ready".
+    expect(h.text('#plan-turn')).toBe('archived');
+    expect(h.$('#plan-turn').dataset['state']).toBe('archived');
     // A plan in planning keeps the coral: those cards wait on the owner.
     await h.view.show(OTHER);
     await h.view.show(PLAN);
@@ -318,6 +332,7 @@ describe('the Plan room page', () => {
     await h.settle();
     expect(h.$('#plan-waiting-count').dataset['tone']).toBe('alert');
     expect(h.root.querySelectorAll('#plan-waiting .plan-q--waiting')).toHaveLength(3);
+    expect(h.text('#plan-turn')).toBe('ready');
   });
 
   it('switches plan from the picker: the address follows, the old stream closes', async () => {
@@ -415,6 +430,21 @@ describe('the Plan room page', () => {
     await h.settle();
     expect(input.value).toBe('One more thing');
     expect(h.text('.plan-talk__status')).toBe('Not sent: this plan is archived');
+  });
+
+  it('leaves the Enter that confirms an input method\'s word to the input method', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    input.value = 'half a wo';
+    // Safari confirms with keyCode 229 and isComposing false; others set isComposing.
+    const safari = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+    input.dispatchEvent(safari);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+    await h.settle();
+    expect(safari.defaultPrevented).toBe(false);
+    expect(h.client.say).not.toHaveBeenCalled();
+    expect(input.value).toBe('half a wo');
   });
 
   it('offers to ask again when messages are owed and she is idle, and reads again when nothing is owed', async () => {
@@ -643,6 +673,63 @@ describe('the conversation stays whole while the page and her turn race', () => 
     expect(h.$('.plan-room__notice').hidden).toBe(true);
   });
 
+  it('ends her bubble when a read brings GC\'s notice that her turn failed', async () => {
+    const h = harness();
+    await h.view.start();
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    h.stream().onEvent({ type: 'delta', text: 'Half a reply' });
+    // The backend's order on a failed turn: the notice is recorded, `plan` goes out, then the turn ends.
+    const notice = msg(4, 'notice', 'Margo stopped before she finished. Ask her again.');
+    h.conversations.get(PLAN)!.push(notice);
+    const first = gate<Conversation>();
+    const second = gate<Conversation>();
+    h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1 });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+    expect(h.said().at(-1)).toBe('Margo stopped before she finished. Ask her again.');
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1 });
+  });
+
+  it('keeps her bubble when a read brings only the owner\'s own message: her reply is not read yet', async () => {
+    const h = harness();
+    await h.view.start();
+    h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
+    h.stream().onEvent({ type: 'delta', text: REPLY });
+    const first = gate<Conversation>();
+    const second = gate<Conversation>();
+    h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    // The read that began before her turn ended brings a message the owner sent from another tab.
+    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1 });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(false);
+    expect(h.text('#plan-live')).toBe(REPLY);
+    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+    expect(h.said().slice(3)).toEqual(['From my phone', REPLY]);
+  });
+
+  it('starts the waits over after a good read: the next failed read is tried after the first wait again', async () => {
+    const h = harness({ reconnectDelaysMs: [0, 60_000] });
+    await h.view.start();
+    const offline = new PlanClientError('plan_unreachable', 'GC did not answer: offline');
+    h.client.messages.mockRejectedValueOnce(offline);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.client.messages.mockRejectedValueOnce(offline);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    // Tried again after the first wait (0), not the second (60 s).
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.view.stop();
+  });
+
   it('says a failed read is tried again, and tries it after the next wait', async () => {
     const h = harness();
     await h.view.start();
@@ -706,6 +793,131 @@ describe('the page follows the plan shown, and only it', () => {
     expect(h.text('#plan-scope')).toContain('about Invoice export only');
     expect(h.streams.at(-1)!.planId).toBe(OTHER);
     expect(h.streams.filter((stream) => !stream.signal.aborted)).toHaveLength(1);
+  });
+
+  it('never lets a slow first read of a plan paint over a newer read of it', async () => {
+    const h = harness();
+    await h.view.start();
+    // A read of Pantry Pal is out, and a second `plan` event folds into it.
+    const pantry = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => pantry.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    // The owner switches to Invoice export; its first read is slow.
+    const invoice = h.views.get(OTHER)!;
+    const slow = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => slow.promise);
+    const opening = h.view.show(OTHER);
+    // Margo asks a card on Invoice export; the folded read reads it.
+    h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
+    pantry.open(h.views.get(PLAN)!);
+    await h.settle();
+    expect(h.text('#plan-waiting-count')).toBe('1 for you');
+    // The slow first read lands, older than that read: it is dropped.
+    slow.open(invoice);
+    await opening;
+    await h.settle();
+    expect(h.text('#plan-waiting-count')).toBe('1 for you');
+    expect(h.$('#plan-deck-open').hidden).toBe(false);
+    expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
+  });
+
+  it('tries a failed first read of the plan again after the wait, and at once when the tab wakes', async () => {
+    const offline = new PlanClientError('plan_unreachable', 'GC did not answer: offline');
+    const waited = harness();
+    waited.client.view.mockRejectedValueOnce(offline);
+    await waited.view.start();
+    expect(waited.text('.plan-room__notice')).toBe('The plan could not be read. GC did not answer. Check the connection and try again. Trying again…');
+    expect(waited.$('.plan-room__panes').hidden).toBe(true);
+    await waited.settle();
+    expect(waited.$('.plan-room__panes').hidden).toBe(false);
+    expect(waited.$('.plan-room__notice').hidden).toBe(true);
+    expect(waited.streams).toHaveLength(1);
+    waited.view.stop();
+    document.body.replaceChildren();
+
+    const woken = harness({ reconnectDelaysMs: [60_000] });
+    woken.client.view.mockRejectedValueOnce(offline);
+    await woken.view.start();
+    const win = new EventTarget();
+    woken.view.wakeOn(Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState }), win);
+    win.dispatchEvent(new Event('online'));
+    await woken.settle();
+    expect(woken.$('.plan-room__panes').hidden).toBe(false);
+    expect(woken.$('.plan-room__notice').hidden).toBe(true);
+    expect(woken.streams).toHaveLength(1);
+    woken.view.stop();
+  });
+
+  it('tries a failed read of the plan list again after the wait, and at once when the tab wakes', async () => {
+    const offline = new PlanClientError('plan_unreachable', 'GC did not answer: offline');
+    const waited = harness();
+    waited.client.list.mockRejectedValueOnce(offline);
+    await waited.view.start();
+    expect(waited.text('.plan-room__notice')).toBe('The plans could not be read. GC did not answer. Check the connection and try again. Trying again…');
+    await waited.settle();
+    expect(waited.view.shownPlanId).toBe(PLAN);
+    expect(waited.$('.plan-room__panes').hidden).toBe(false);
+    expect(waited.$('.plan-room__notice').hidden).toBe(true);
+    waited.view.stop();
+    document.body.replaceChildren();
+
+    const woken = harness({ reconnectDelaysMs: [60_000] });
+    woken.client.list.mockRejectedValueOnce(offline);
+    await woken.view.start();
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+    woken.view.wakeOn(doc, new EventTarget());
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await woken.settle();
+    expect(woken.view.shownPlanId).toBe(PLAN);
+    expect(woken.$('.plan-room__panes').hidden).toBe(false);
+    expect(woken.$('.plan-room__notice').hidden).toBe(true);
+    woken.view.stop();
+  });
+
+  it('drops a live connection that has said nothing for 60 s, cut without a word, and connects again', async () => {
+    vi.useFakeTimers();
+    try {
+      const streams: { cancelled: boolean }[] = [];
+      const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/stream')) {
+          const entry = { cancelled: false };
+          streams.push(entry);
+          // Open, and silent: no event and no keep-alive ever comes.
+          return new Response(new ReadableStream<Uint8Array>({ cancel() { entry.cancelled = true; } }), { status: 200 });
+        }
+        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+        if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [] });
+      }) as typeof fetch;
+      const root = document.createElement('div');
+      const pickerRoot = document.createElement('div');
+      document.body.append(pickerRoot, root);
+      const view = new PlanRoomView({
+        root,
+        pickerRoot,
+        client: new PlanClient({ token: 'tok', host: 'gc.local:7777', fetch: fetchImpl }),
+        router: { current: () => PLAN, go: () => undefined, listen: () => undefined },
+        storage: { getItem: () => null, setItem: () => undefined },
+        mountDeck: deckDouble().mount,
+        onUnauthorized: () => undefined,
+        reconnectDelaysMs: [1_000],
+      });
+      await view.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streams).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(PLAN_STREAM_QUIET_MS - 1);
+      expect(streams[0]!.cancelled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(streams[0]!.cancelled).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(streams).toHaveLength(2);
+      view.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('wakes when the tab is shown again or the network comes back: a new stream, and a read of what was missed', async () => {
@@ -876,6 +1088,100 @@ describe('the deck on the Plan room page', () => {
     h.$<HTMLButtonElement>('#plan-deck-open').click();
     expect(field('words').value).toBe('A four-digit code');
     expect(layer.querySelector<HTMLElement>('[data-choice="change"]')!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  describe('a closed deck and the next sitting', () => {
+    const REWORDED = 'Who may see the pantry?';
+    const setup = async () => {
+      const h = harness({ mountDeck: mountPlanDeck });
+      await h.view.start();
+      const layer = h.$('#plan-deck-layer');
+      const card = (): HTMLElement => layer.querySelector<HTMLElement>('.plan-deck__card')!;
+      const key = (target: Element, name: string): void => {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+      };
+      const note = (): HTMLTextAreaElement => layer.querySelector<HTMLTextAreaElement>('[data-deck-field="note"]')!;
+      const typeNote = (text: string): void => {
+        key(card(), 'c');
+        note().value = text;
+        note().dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      const press = (label: string): void => {
+        [...layer.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.textContent?.trim() === label)!.click();
+      };
+      const open = (): void => h.$<HTMLButtonElement>('#plan-deck-open').click();
+      const notice = (): string | null => {
+        const line = layer.querySelector<HTMLElement>('.plan-deck__notice')!;
+        return line.hidden ? null : line.textContent;
+      };
+      const checked = (): string | undefined => layer.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.dataset['choice'];
+      /** Margo rewords the first card: its option ids stay, their meaning moves. */
+      const reword = (): void => {
+        const view = h.views.get(PLAN)!;
+        h.views.set(PLAN, {
+          ...view,
+          questions: view.questions.map((entry) => entry.key === 'data-storage' ? { ...entry, cardRevision: 2, card: { ...entry.card, question: REWORDED } } : entry),
+        });
+      };
+      return { h, layer, card, key, note, typeNote, press, open, notice, checked, reword };
+    };
+
+    it('a card Margo reworded while the deck was closed says so, shows her pick again and keeps only the note', async () => {
+      const t = await setup();
+      t.open();
+      t.layer.querySelector<HTMLButtonElement>('[data-choice="local"]')!.click();
+      t.typeNote('only if it stays on our phones');
+      t.key(t.card(), 'Escape');
+      t.reword();
+      t.h.stream().onEvent({ type: 'plan' });
+      await t.h.settle();
+      t.open();
+      expect(t.layer.querySelector('.plan-deck__question')!.textContent).toBe(REWORDED);
+      expect(t.notice()).toBe('Margo changed this card. Read it again before you answer.');
+      expect(t.checked()).toBe('shared');
+      expect(t.note().value).toBe('only if it stays on our phones');
+      t.key(t.card(), 'Enter');
+      await t.h.settle();
+      expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: 'only if it stays on our phones', cardRevision: 2 });
+    });
+
+    it('an answer refused for a reworded card after the deck closed says in the next sitting that it was not saved', async () => {
+      const t = await setup();
+      const refusal = gate<PlanQuestionJson>();
+      t.h.client.answer.mockImplementationOnce(() => refusal.promise);
+      t.open();
+      t.layer.querySelector<HTMLButtonElement>('[data-choice="local"]')!.click();
+      t.press('Lock it in');
+      t.key(t.card(), 'Escape');
+      expect(t.layer.hidden).toBe(true);
+      t.reword();
+      refusal.fail(new PlanClientError('question_changed', 'the card was reworded', 409));
+      await t.h.settle();
+      t.open();
+      expect(t.layer.querySelector('.plan-deck__question')!.textContent).toBe(REWORDED);
+      expect(t.notice()).toBe('Margo reworded this card while you were on it, so your answer was not saved. This is the new wording: answer it again.');
+      expect(t.checked()).toBe('shared');
+    });
+
+    it('a question sent with "Ask Margo first" does not come back in the box when the deck closed while it was sent', async () => {
+      const t = await setup();
+      const sending = gate<Awaited<ReturnType<typeof t.h.client.say>>>();
+      t.h.client.say.mockImplementationOnce(() => sending.promise);
+      t.open();
+      t.typeNote('Is a server expensive?');
+      t.press('Ask Margo first');
+      t.key(t.note(), 'Escape');
+      expect(t.layer.hidden).toBe(true);
+      sending.open({ message: msg(10, 'owner', 'Is a server expensive?', 'data-storage'), turn: { state: 'thinking', partial: '' } });
+      await t.h.settle();
+      t.open();
+      expect(t.note().value).toBe('');
+      expect(t.notice()).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
+      t.key(t.card(), 'Enter');
+      await t.h.settle();
+      expect(t.h.client.say).toHaveBeenCalledTimes(1);
+      expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    });
   });
 
   it('lets the real deck say Margo recorded the card on screen from the conversation, not that she took it back', async () => {

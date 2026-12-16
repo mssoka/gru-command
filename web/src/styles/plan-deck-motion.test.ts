@@ -9,7 +9,8 @@
  * nothing in the deck moves at all.
  *
  * This suite reads the real CSS; the browser e2e (web/e2e/plan-room.spec.ts,
- * "dark theme: no deck control fades…") watches the deck live.
+ * "dark theme: no deck control fades…") watches the deck live. Its own
+ * parser is tested last: a rule it cannot read would pass unseen.
  */
 
 import { readFileSync } from 'node:fs';
@@ -21,6 +22,7 @@ function read(file: string): string {
 
 const DECK = read('./plan-deck.css');
 const ROOM = read('./plan-room.css');
+const SHARED = read('./components.css');
 
 /** Rules allowed below full opacity: none of them is a yellow surface. */
 const DECK_SEE_THROUGH = new Set([
@@ -31,13 +33,31 @@ const DECK_SEE_THROUGH = new Set([
 ]);
 
 interface Rule {
-  /** The @media prelude the rule sits in, or '' at the top level. */
+  /** The @media preludes the rule sits in, joined, or '' at the top level. */
   readonly media: string;
   readonly selectors: readonly string[];
   readonly body: string;
 }
 
-/** The style rules, each with the @media it sits in; @keyframes are left out. */
+/** A selector list split at its own commas, not those inside `:not(a, b)`. */
+function selectorList(prelude: string): readonly string[] {
+  const found: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let at = 0; at < prelude.length; at += 1) {
+    if (prelude[at] === '(') depth += 1;
+    if (prelude[at] === ')') depth -= 1;
+    if (prelude[at] === ',' && depth === 0) {
+      found.push(prelude.slice(start, at).trim());
+      start = at + 1;
+    }
+  }
+  return [...found, prelude.slice(start).trim()];
+}
+
+/** The style rules, each with the @media it sits in. The grouping at-rules
+ * (@media, @supports, @container, @layer, @scope) are walked into: a rule
+ * in one still applies. @keyframes and the other at-rules are left out. */
 function rules(css: string): readonly Rule[] {
   const found: Rule[] = [];
   const walk = (text: string, media: string): void => {
@@ -49,10 +69,12 @@ function rules(css: string): readonly Rule[] {
         if (text[end] === '{') depth += 1;
         if (text[end] === '}') depth -= 1;
       }
-      const prelude = text.slice(at, open).trim();
+      // A statement before the block (`@layer a, b;`) is not its prelude.
+      const prelude = text.slice(at, open).split(';').at(-1)!.trim();
       const body = text.slice(open + 1, end - 1);
-      if (prelude.startsWith('@media')) walk(body, prelude);
-      else if (!prelude.startsWith('@')) found.push({ media, selectors: prelude.split(',').map((entry) => entry.trim()), body });
+      if (/^@media\b/u.test(prelude)) walk(body, media === '' ? prelude : `${media} and ${prelude}`);
+      else if (/^@(supports|container|layer|scope)\b/u.test(prelude)) walk(body, media);
+      else if (!prelude.startsWith('@')) found.push({ media, selectors: selectorList(prelude), body });
       at = end;
     }
   };
@@ -76,21 +98,40 @@ function keyframes(css: string): readonly { readonly name: string; readonly body
   return found;
 }
 
-/** Every rule drawn below full opacity that is not allowed to be. */
+/** An opacity as a number from 0 to 1 (`0.5` or `50%`), or null for one
+ * this guard cannot read (`var()`, `calc()`, …). */
+function opacityValue(value: string): number | null {
+  const plain = /^(\d*\.?\d+)(%?)$/u.exec(value.replace(/!important$/u, '').trim());
+  return plain === null ? null : Number(plain[1]) / (plain[2] === '%' ? 100 : 1);
+}
+
+/** Every rule drawn below full opacity that is not allowed to be, and every
+ * opacity this guard cannot read, allowed or not. */
 function seeThrough(css: string, allowed: ReadonlySet<string>): readonly string[] {
   const found: string[] = [];
   for (const rule of rules(css)) {
-    const opacity = /(^|[\s;])opacity\s*:\s*([\d.]+)/u.exec(rule.body);
-    if (opacity === null || Number(opacity[2]) >= 1) continue;
-    for (const selector of rule.selectors) if (!allowed.has(selector)) found.push(`${selector} is drawn at opacity ${opacity[2]}`);
+    for (const match of rule.body.matchAll(/(^|[\s;{])opacity\s*:\s*([^;}]+)/gu)) {
+      const text = match[2]!.trim();
+      const value = opacityValue(text);
+      for (const selector of rule.selectors) {
+        if (value === null) found.push(`${selector} sets opacity to "${text}", which this guard cannot read: write a number`);
+        else if (value < 1 && !allowed.has(selector)) found.push(`${selector} is drawn at opacity ${text}`);
+      }
+    }
   }
   return found;
+}
+
+/** A selector with every `:not(…)` taken out: the classes in one are the
+ * ones the element does not wear. */
+function withoutNot(selector: string): string {
+  return selector.replace(/:not\((?:[^()]|\([^()]*\))*\)/gu, '');
 }
 
 /** The classes an element matched by this compound selector carries; a
  * BEM modifier (`a__b--c`) is always worn with its base (`a__b`). */
 function classesOf(compound: string): readonly string[] {
-  return [...compound.matchAll(/\.([\w-]+)/gu)].flatMap((match) => {
+  return [...withoutNot(compound).matchAll(/\.([\w-]+)/gu)].flatMap((match) => {
     const name = match[1]!;
     const base = name.split('--')[0]!;
     return base === name ? [name] : [name, base];
@@ -111,7 +152,7 @@ function movingUnderReduce(css: string): { readonly moving: readonly string[]; r
     .filter((rule) => /(^|[\s;])(animation(-name)?|transition(-property)?)\s*:\s*(?!none)/u.test(rule.body))
     .flatMap((rule) => rule.selectors);
   const loose = moving.filter((selector) => {
-    const compounds = selector.split(/\s*[>+~]\s*|\s+/u).filter((entry) => entry !== '');
+    const compounds = withoutNot(selector).split(/\s*[>+~]\s*|\s+/u).filter((entry) => entry !== '');
     const subject = compounds.at(-1) ?? '';
     const pseudo = /::[\w-]+/u.exec(subject)?.[0] ?? '';
     const stilled = classesOf(subject).some((name) => stills.has(`.${name}${pseudo}`));
@@ -145,6 +186,17 @@ describe('the question deck and the Plan room move without fading (#693)', () =>
     expect(seeThrough(ROOM, new Set())).toEqual([]);
   });
 
+  it('keep a disabled button in the Plan room solid, while BUILD\'s shared rule stays as it is', () => {
+    // BUILD's buttons dim when disabled; that rule is shared and left alone.
+    const shared = rules(SHARED).filter((rule) => rule.media === '' && rule.selectors.includes('.pp-btn:disabled'));
+    expect(shared.flatMap((rule) => [...rule.body.matchAll(/opacity\s*:\s*([^;}]+)/gu)].map((match) => opacityValue(match[1]!)))).toEqual([0.55]);
+    // In the room a more specific rule puts it back at full opacity on a solid fill.
+    const room = rules(ROOM).filter((rule) => rule.media === '' && rule.selectors.includes('.plan-page .pp-btn:disabled'));
+    expect(room).toHaveLength(1);
+    expect(room[0]!.body).toMatch(/(^|[\s;])opacity\s*:\s*1\s*;/u);
+    expect(room[0]!.body).toMatch(/background\s*:\s*var\(--soft\)/u);
+  });
+
   it('stop every animation and transition when the system asks for reduced motion', () => {
     const deck = movingUnderReduce(DECK);
     // The card, its thud, the tiles, buttons, stamp, box, end-screen rows,
@@ -153,5 +205,31 @@ describe('the question deck and the Plan room move without fading (#693)', () =>
     expect(deck.loose).toEqual([]);
     // The room's one animation, her working dot, runs only when motion is on.
     expect(movingUnderReduce(ROOM)).toEqual({ moving: [], loose: [] });
+  });
+});
+
+describe('the guards above read what they guard (#693)', () => {
+  it('read an opacity in percent, and refuse one they cannot read', () => {
+    expect(seeThrough('.plan-msg--live { opacity: 60% }', new Set())).toEqual(['.plan-msg--live is drawn at opacity 60%']);
+    expect(seeThrough('.plan-msg--live { opacity: 100%; }', new Set())).toEqual([]);
+    expect(seeThrough('.plan-deck__key { opacity: var(--dim, 0.5) }', DECK_SEE_THROUGH))
+      .toEqual(['.plan-deck__key sets opacity to "var(--dim, 0.5)", which this guard cannot read: write a number']);
+  });
+
+  it('look inside @supports, @container and @layer, in the reduce block too', () => {
+    // A statement before a rule is not part of the rule's selector.
+    expect(seeThrough('@layer base, deck; .plan-deck__pick { opacity: 0.5 }', new Set())).toEqual(['.plan-deck__pick is drawn at opacity 0.5']);
+    for (const group of ['@supports (display: grid)', '@container (min-width: 400px)', '@layer deck']) {
+      expect(seeThrough(`@layer base, deck; ${group} { .plan-deck__pick { opacity: 0.5 } }`, new Set()), group).toEqual(['.plan-deck__pick is drawn at opacity 0.5']);
+      expect(movingUnderReduce(`${group} { .plan-deck__card { animation: spin 1s } }`).loose, group).toEqual(['.plan-deck__card']);
+      const stilled = `.plan-deck__card { animation: spin 1s } @media (prefers-reduced-motion: reduce) { ${group} { .plan-deck__card { animation: none !important; transition: none !important; } } }`;
+      expect(movingUnderReduce(stilled).loose, group).toEqual([]);
+    }
+  });
+
+  it('read no class inside :not()', () => {
+    const css = '.plan-deck__keys:not(.plan-deck__btn, .plan-deck__tile) { animation: spin 1s } '
+      + '@media (prefers-reduced-motion: reduce) { .plan-deck__btn, .plan-deck__tile { animation: none !important; transition: none !important; } }';
+    expect(movingUnderReduce(css).loose).toEqual(['.plan-deck__keys:not(.plan-deck__btn, .plan-deck__tile)']);
   });
 });

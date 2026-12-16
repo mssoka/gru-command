@@ -52,6 +52,7 @@ import {
   withProblem,
   yourCallAnswer,
   type CardDraft,
+  type CardNotice,
   type DeckCommand,
   type DeckScreen,
   type PlanAnswerJson,
@@ -62,7 +63,7 @@ import {
 } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 
-export type { CardDraft, PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
+export type { CardDraft, CardNotice, PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
 
 export interface PlanDeckOptions {
   readonly planName: string;
@@ -71,6 +72,9 @@ export interface PlanDeckOptions {
   /** What the owner typed in an earlier sitting and did not send, from
    * `PlanDeckHandle.drafts()`: closing the deck never drops typed words. */
   readonly drafts?: Readonly<Record<string, CardDraft>>;
+  /** The lines an earlier sitting left on its cards, from
+   * `PlanDeckHandle.notices()`: an answer refused after it closed says so. */
+  readonly notices?: Readonly<Record<string, CardNotice>>;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -86,8 +90,12 @@ export interface PlanDeckHandle {
    * deck takes no more updates. */
   update(questions: readonly PlanQuestionJson[]): void;
   /** What the owner typed and has not sent, card by card: the page keeps
-   * it for the next sitting (`PlanDeckOptions.drafts`). */
+   * it for the next sitting (`PlanDeckOptions.drafts`). A deck destroyed
+   * while a handler runs still settles it here (a question sent leaves the
+   * box empty), so the page reads this when the next sitting starts. */
   drafts(): Readonly<Record<string, CardDraft>>;
+  /** The lines on the cards, settled the same way (`PlanDeckOptions.notices`). */
+  notices(): Readonly<Record<string, CardNotice>>;
   destroy(): void;
 }
 
@@ -176,7 +184,7 @@ class PlanDeck implements PlanDeckHandle {
     if (root.querySelector(':scope > .plan-deck') !== null) {
       throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
     }
-    this.state = createDeck(options.questions, options.drafts);
+    this.state = createDeck(options.questions, options.drafts, options.notices);
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
     this.dots.setAttribute('aria-hidden', 'true');
     this.live.setAttribute('role', 'status');
@@ -210,6 +218,10 @@ class PlanDeck implements PlanDeckHandle {
 
   drafts(): Readonly<Record<string, CardDraft>> {
     return this.state.drafts;
+  }
+
+  notices(): Readonly<Record<string, CardNotice>> {
+    return this.state.notices;
   }
 
   destroy(): void {
@@ -717,8 +729,10 @@ class PlanDeck implements PlanDeckHandle {
       this.refused(question, 'answer', error);
       return;
     }
-    if (this.destroyed) return;
+    // A deck closed meanwhile still settles what it sent, unseen: the next
+    // sitting starts from it.
     this.state = answerSaved(this.state, question, answer, note);
+    if (this.destroyed) return;
     const stamp = stampFor(question.card, answer);
     this.fly(stamp, `${stamp.text}: ${describeAnswer(question.card, answer)}`);
   }
@@ -734,8 +748,8 @@ class PlanDeck implements PlanDeckHandle {
       this.refused(question, 'park', error);
       return;
     }
-    if (this.destroyed) return;
     this.state = parkSaved(this.state, question);
+    if (this.destroyed) return;
     this.fly(stampFor(question.card, 'park'), `Parked: ${question.card.question} It comes back at the end of the deck.`);
   }
 
@@ -761,16 +775,18 @@ class PlanDeck implements PlanDeckHandle {
       this.refused(question, 'ask', error);
       return;
     }
-    if (this.destroyed) return;
+    // Closed meanwhile: the words went to her, so they leave the box all the same.
     this.state = askSent(this.state, question, text);
+    if (this.destroyed) return;
     if (this.parts !== null) this.parts.box.value = '';
     this.paint();
     this.announce(this.state.notices[question.key]?.text ?? '');
   }
 
   private refused(question: PlanQuestionJson, action: 'answer' | 'park' | 'ask', error: unknown): void {
-    if (this.destroyed) return;
+    // Closed meanwhile: the line waits for the next sitting.
     this.state = actionRefused(this.state, question, action, error);
+    if (this.destroyed) return;
     if (screenId(deckScreen(this.state)) === this.shownId) this.paint();
     else this.render(false);
     this.announce(this.state.notices[question.key]?.text ?? '');
@@ -828,6 +844,7 @@ export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): Plan
   return {
     update: (questions) => deck.update(questions),
     drafts: () => deck.drafts(),
+    notices: () => deck.notices(),
     destroy: () => deck.destroy(),
   };
 }

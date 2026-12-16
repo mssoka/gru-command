@@ -100,11 +100,18 @@ export interface PlanClientOptions {
   readonly secure?: boolean;
   /** Per request, not for the stream. */
   readonly timeoutMs?: number;
+  /** How long the stream may say nothing before it counts as lost. */
+  readonly streamQuietMs?: number;
   /** Tests hand in their own. */
   readonly fetch?: typeof fetch;
 }
 
 const PREFIX = '/api/plans';
+
+/** GC writes a keep-alive on the stream every 25 s (`PLAN_STREAM_PING_MS`,
+ * src/plans/server.ts). Silence for well past that is a connection cut
+ * without a word (a phone changing networks, a proxy holding the socket). */
+export const PLAN_STREAM_QUIET_MS = 60_000;
 
 export class PlanClient {
   private readonly fetchImpl: typeof fetch;
@@ -181,36 +188,68 @@ export class PlanClient {
    * with a `PlanClientError` when it is refused (`unauthorized`,
    * `plan_not_found`, `shutting_down`, …) or lost (`plan_unreachable`).
    * Nothing is replayed: after a reconnect the caller reads the plan and
-   * the messages after the last id it has.
+   * the messages after the last id it has. A stream that says nothing, not
+   * even a keep-alive, for `streamQuietMs` is dropped and rejects as
+   * `plan_unreachable`, so the caller reconnects.
    */
   async stream(planId: string, onEvent: (event: PlanStreamEventJson) => void, signal: AbortSignal): Promise<void> {
-    let response: Response;
+    const quietMs = this.options.streamQuietMs ?? PLAN_STREAM_QUIET_MS;
+    const cut = new AbortController();
+    const forward = (): void => cut.abort();
+    if (signal.aborted) cut.abort();
+    else signal.addEventListener('abort', forward, { once: true });
+    let quiet = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        quiet = true;
+        cut.abort();
+        void reader?.cancel().catch(() => undefined);
+      }, quietMs);
+    };
+    const wentQuiet = (): PlanClientError => new PlanClientError(
+      'plan_unreachable',
+      `The live stream said nothing for ${Math.round(quietMs / 1_000)} s, though GC sends a keep-alive every 25 s.`,
+    );
     try {
-      response = await this.fetchImpl(this.url(`${PREFIX}/${encodeURIComponent(planId)}/stream`), {
-        method: 'GET',
-        headers: { authorization: `Bearer ${this.options.token}`, accept: 'text/event-stream' },
-        signal,
-      });
-    } catch (error) {
-      throw unreachable(error);
-    }
-    if (!response.ok) throw await refusal(response);
-    if (response.body === null) throw new PlanClientError('plan_unreachable', 'The live stream answered with no body.', response.status);
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const parser = new PlanStreamParser();
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        for (const event of parser.push(decoder.decode(value, { stream: true }))) onEvent(event);
+      watch();
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.url(`${PREFIX}/${encodeURIComponent(planId)}/stream`), {
+          method: 'GET',
+          headers: { authorization: `Bearer ${this.options.token}`, accept: 'text/event-stream' },
+          signal: cut.signal,
+        });
+      } catch (error) {
+        throw quiet ? wentQuiet() : unreachable(error);
       }
-      for (const event of parser.push(decoder.decode())) onEvent(event);
-    } catch (error) {
-      if (signal.aborted) return;
-      throw unreachable(error);
+      if (!response.ok) throw await refusal(response);
+      if (response.body === null) throw new PlanClientError('plan_unreachable', 'The live stream answered with no body.', response.status);
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = new PlanStreamParser();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (quiet) throw wentQuiet();
+          if (done) break;
+          // Any bytes at all, a keep-alive included, say the line is up.
+          watch();
+          for (const event of parser.push(decoder.decode(value, { stream: true }))) onEvent(event);
+        }
+        for (const event of parser.push(decoder.decode())) onEvent(event);
+      } catch (error) {
+        if (quiet) throw wentQuiet();
+        if (signal.aborted) return;
+        throw unreachable(error);
+      } finally {
+        reader.releaseLock();
+      }
     } finally {
-      reader.releaseLock();
+      clearTimeout(timer);
+      signal.removeEventListener('abort', forward);
     }
   }
 

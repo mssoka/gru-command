@@ -567,9 +567,13 @@ Two section-truth rules keep the bands honest (2026-09-29):
 
 Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
 switch (under the title, beside the decorative "ONE GRU · ONE WINDOW"
-tagline at 960–1099px and from 1400px; at other widths the bar's first
-row cannot hold both, so the tagline drops and the switch stays) names the
-two rooms:
+tagline where the bar holds both) names the two rooms. On BUILD the
+tagline shows from 1624px only: below that it would push the health pill
+off row 1 where main's bar holds everything on one, so there it keeps its
+width unseen under the switch and BUILD's bar lays out exactly as main's
+(a sweep of 360–1920px against main found no width where it is taller).
+On PLAN it shows wherever it fits without adding a row (not at 452px and
+below, nor at 904–1180px):
 BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
 `web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
 link, so PLAN opens in a second tab or on a phone, and a plan's address
@@ -584,7 +588,10 @@ stops it the same way. It talks to the plan routes only
 `web/src/lib/plan-client.ts`: a typed call per page route, and the
 stream read with `fetch` (it needs the Authorization header) by an
 incremental parser that takes chunks split anywhere and skips the
-keep-alive comments. The view is `web/src/ui/plan-room.ts`, styled by
+keep-alive comments. A stream silent for 60 s, keep-alives included (GC
+sends one every 25 s), was cut without a word: it is dropped and the page
+connects again. A failed first read of the plan list or of a plan is tried
+again after the reconnect waits, and at once when the tab wakes. The view is `web/src/ui/plan-room.ts`, styled by
 `web/src/styles/plan-room.css`; the planner's name ("Margo", a working
 name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
 whose card types the client uses too.
@@ -595,7 +602,10 @@ whose card types the client uses too.
   board's repository overview). With no plans the form is the page. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
   puts its id in the address.
-- **The conversation** — the owner's messages as plain text, hers as
+- **The conversation** — the turn chip says what she is doing (thinking,
+  waiting her turn, ready, or a quiet "archived" on an archived plan, whose
+  disabled Send keeps a solid fill like every disabled button in the room).
+  The owner's messages as plain text, hers as
   formatted text, GC's notices as their own dashed line; a message sent
   from a card says which. While she works, a live bubble shows her words
   as they stream (`delta`), "working…" with the tool's name after a
@@ -624,7 +634,10 @@ bar's PLAN | BUILD links and theme toggle too), the focus on the card, and
 Close, Done or Escape to put it away (the focus goes back to **Answer the
 deck**, or to Waiting on you when nothing waits). What the owner typed
 and did not send stays for the next time that plan's deck opens, so
-Escape never drops words; an Enter or Escape that ends an input method's
+Escape never drops words (a deck closed while an answer or question was
+being sent settles it first: a question sent leaves the box, a refusal
+leaves its line); a draft made for an older wording of its card keeps
+only its note; an Enter or Escape that ends an input method's
 composition is the input method's. The page hands it every
 card of the plan, whatever its status, on opening and after every read,
 and owns the network: an answer carries the `cardRevision` shown, Park it

@@ -223,17 +223,18 @@ async function say(entry: MockPlan, mine: number, reply: string): Promise<void> 
   }
 }
 
-async function runTurn(id: string, mine: number): Promise<void> {
+/** One turn; true when a message sent while she replied is still owed. */
+async function runTurn(id: string, mine: number): Promise<boolean> {
   const entry = plans.get(id);
-  if (entry === undefined) return;
+  if (entry === undefined) return false;
   entry.partial = '';
   emit(entry, { type: 'turn', state: 'thinking', partial: '' });
   await say(entry, mine, 'Reading the plan first. ');
-  if (mine !== generation) return;
+  if (mine !== generation) return false;
   entry.partial = '';
   emit(entry, { type: 'tool', name: 'Bash' });
   await wait(DELTA_MS * 3);
-  if (mine !== generation) return;
+  if (mine !== generation) return false;
   if (failNext) {
     // She stops before she writes anything: GC records why, the message stays owed.
     failNext = false;
@@ -241,7 +242,7 @@ async function runTurn(id: string, mine: number): Promise<void> {
     touch(entry);
     entry.partial = '';
     emit(entry, { type: 'plan' });
-    return;
+    return false;
   }
   const heard = owed(entry);
   const last = heard.at(-1);
@@ -264,7 +265,7 @@ async function runTurn(id: string, mine: number): Promise<void> {
     await held.promise;
     if (hold === held) hold = null;
   }
-  if (mine !== generation) return;
+  if (mine !== generation) return false;
   const about = heard.length > 0 && heard.every((message) => message.questionKey === heard[0]!.questionKey) ? heard[0]!.questionKey : null;
   const delivered = now();
   entry.messages = entry.messages.map((message) => (heard.includes(message) ? { ...message, deliveredAt: delivered } : message));
@@ -272,6 +273,7 @@ async function runTurn(id: string, mine: number): Promise<void> {
   touch(entry);
   entry.partial = '';
   emit(entry, { type: 'plan' });
+  return owed(entry).length > 0;
 }
 
 async function drain(): Promise<void> {
@@ -279,8 +281,9 @@ async function drain(): Promise<void> {
   const mine = generation;
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
     running = next;
+    let more = false;
     try {
-      await runTurn(next, mine);
+      more = await runTurn(next, mine);
     } finally {
       if (mine === generation) {
         running = null;
@@ -289,6 +292,9 @@ async function drain(): Promise<void> {
       }
     }
     if (mine !== generation) return;
+    // A message sent while she replied: she answers it in a turn of its
+    // own, as the real planner's follow-up turn does (src/plans/planner.ts).
+    if (more && !queue.includes(next)) queue.push(next);
   }
 }
 

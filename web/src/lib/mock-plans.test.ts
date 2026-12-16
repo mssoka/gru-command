@@ -62,6 +62,7 @@ async function startPlan(): Promise<string> {
 interface Conversation {
   readonly messages: readonly { readonly author: string }[];
   readonly turn: { readonly state: string; readonly partial: string };
+  readonly owed: number;
 }
 
 /** Reads the plan's stream into a list of event names, deltas folded. */
@@ -106,6 +107,19 @@ describe('the mock planner (#693)', () => {
     // (`plan` while thinking), her reply, and `plan` for the recorded reply
     // before the turn ends.
     expect(stream.seen).toEqual(['turn:idle', 'plan', 'turn:thinking', 'delta', 'tool', 'plan', 'delta', 'plan', 'turn:idle']);
+  });
+
+  it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
+    const planId = await startPlan();
+    await call('POST', '/__plan-turn-hold');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'First.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.partial, { timeout: 5_000 }).toMatch(/your deck\.$/u);
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'And one more thing.' });
+    await call('POST', '/__plan-turn-release');
+    await expect.poll(async () => {
+      const conversation = await call<Conversation>('GET', `/api/plans/${planId}/messages`);
+      return [conversation.turn.state, conversation.owed, conversation.messages.map((message) => message.author)];
+    }, { timeout: 5_000 }).toEqual(['idle', 0, ['owner', 'owner', 'planner', 'planner']]);
   });
 
   it('keeps a release that arrives before the held turn reaches its last words', async () => {

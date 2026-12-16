@@ -49,7 +49,12 @@ there, with or without a managed repository):
 **Answer the deck** puts the question deck over the page on a solid
 backdrop; nothing outside it, the top bar included, takes the focus until
 it closes (Close, Done or Escape). What the owner typed and did not send
-is there again the next time the deck opens. The deck shows one card at a time:
+is there again the next time the deck opens, with the lines left on its
+cards (an answer refused after the deck closed says it was not saved). A
+card Margo reworded or asked again since keeps only the note: its choice
+and words go, her pick is chosen again, and the card says it changed. The
+same goes within a sitting for a card that is not on screen. The deck
+shows one card at a time:
 
 - **Margo's pick is chosen already** (on a `keep` card, Keep it), so
   agreeing is one tap on **Lock it in**. The card is stamped (Agreed,

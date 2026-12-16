@@ -1542,7 +1542,7 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
   const send = await harness(page, makeSnapshot(familyA(9)));
-  for (const width of [800, 1000, 1280, 1440]) {
+  for (const width of [800, 1000, 1280, 1440, 1512, 1624, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
     const rows = await page.evaluate(() => {
@@ -1553,17 +1553,26 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     });
     // ROUND is back from 800px, on row 1 with the brand, RADAR and buttons.
     expect(rows, `${width}px`).toEqual([true, true, true, true, true]);
-    // The tagline is back beside the PLAN | BUILD switch (#693), on the
-    // switch's line under the title, at 960–1099px and from 1400px; where
-    // row 1 cannot hold both (below 960px, and 1100–1399px once the health
-    // pill joins row 1) the switch wins.
+    // The tagline sits beside the PLAN | BUILD switch (#693), on the
+    // switch's line under the title, only from 1624px: below that it would
+    // keep the health pill off row 1 where main's bar is one row (1512px is
+    // the MacBook Pro 14" default), so the switch wins and the bar is main's.
     const sub = await page.evaluate(() => {
-      const tagline = document.querySelector('.command-bar__tagline')!.getBoundingClientRect();
+      const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
+      const node = document.querySelector<HTMLElement>('.command-bar__tagline')!;
+      const tagline = node.getBoundingClientRect();
       const rooms = document.querySelector('.command-bar__brand .room-switch')!.getBoundingClientRect();
-      return { shown: tagline.width > 0, beside: tagline.right <= rooms.left && Math.abs((tagline.top + tagline.bottom) / 2 - (rooms.top + rooms.bottom) / 2) <= 2 };
+      // Below 1624px it keeps its width unseen (the brand stays as wide as main's).
+      const shown = getComputedStyle(node).visibility === 'visible' && tagline.height > 0;
+      return {
+        shown,
+        beside: shown && tagline.right <= rooms.left && Math.abs((tagline.top + tagline.bottom) / 2 - (rooms.top + rooms.bottom) / 2) <= 2,
+        oneRow: Math.abs(mid(document.getElementById('command-health')!) - mid(document.querySelector('.command-bar__brand')!)) <= 2,
+      };
     });
-    const tagline = (width >= 960 && width < 1100) || width >= 1400;
-    expect(sub, `${width}px tagline`).toEqual({ shown: tagline, beside: tagline });
+    const tagline = width >= 1624;
+    expect({ shown: sub.shown, beside: sub.beside }, `${width}px tagline`).toEqual({ shown: tagline, beside: tagline });
+    if (width >= 1512) expect(sub.oneRow, `${width}px: the health pill on row 1, one row as on main`).toBe(true);
   }
   // A small tablet (641–799px): ROUND steps aside (the REVIEWS card names
   // the round), so the brand, RADAR and the buttons share row 1 in every

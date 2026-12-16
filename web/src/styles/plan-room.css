@@ -226,6 +226,8 @@
 .plan-turn-chip[data-state='thinking'] { background: var(--work); color: var(--on-state); }
 .plan-turn-chip[data-state='queued'] { background: var(--soft); color: var(--ink); border-style: dashed; }
 .plan-turn-chip[data-state='idle'] { background: var(--done); color: var(--on-state); }
+/* An archived plan takes no more messages: a quiet chip, never "ready" in green. */
+.plan-turn-chip[data-state='archived'] { background: var(--soft); color: var(--ink); }
 
 .plan-talk__retry {
   display: flex;
@@ -361,4 +363,15 @@ body.plan-deck-open { overflow: hidden; }
   .plan-pane { padding: 12px; }
   .plan-deck-layer { padding: 0; place-items: stretch; }
   .plan-deck-layer__root { width: 100%; }
+}
+
+/* A disabled button in the room (Send on an archived plan or while a
+   message goes, "Ask her again" while it runs) keeps a solid fill: the
+   shared rule's opacity would show butter yellow as khaki on the dark
+   theme (owner ruling: no muddy brown). BUILD's own rule is left alone. */
+.plan-page .pp-btn:disabled {
+  opacity: 1;
+  background: var(--soft);
+  color: var(--muted);
+  box-shadow: none;
 }
