@@ -74,7 +74,19 @@ body.plan-waves-open { overflow: hidden; }
   box-shadow: var(--shadow-card);
 }
 .plan-waves__approve > * { min-width: 0; }
-.plan-waves__approve.is-ready { background: color-mix(in srgb, var(--work) 26%, var(--card)); }
+/* Ready: the owner's butter yellow with dark ink, in both themes. A yellow
+   mixed into the dark card reads as muddy brown (owner ruling), so the box
+   brings its own ink, muted ink, line and card for what it holds (a hold,
+   a button). */
+.plan-waves__approve.is-ready {
+  --ink: #22304a;
+  --muted: #4e5a70;
+  --line: #22304a;
+  --card: #fffaf0;
+  background: var(--gru-soft);
+  color: var(--ink);
+  border-color: var(--line);
+}
 .plan-waves__lead { margin: 0; font-size: 15.5px; font-weight: 800; }
 .plan-waves__sentence { margin: 0; font-size: 14.5px; font-weight: 700; }
 .plan-waves__sentence:empty { display: none; }
