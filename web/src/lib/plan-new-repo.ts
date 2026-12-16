@@ -1,4 +1,4 @@
-import type { PlanNewRepositoryJson, PlanRepoCheckJson, PlanRepoStep } from './plan-client';
+import type { PlanNewRepositoryJson, PlanRepoCheckJson, PlanRepoStep } from './plan-client.js';
 
 /**
  * A plan without a repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
