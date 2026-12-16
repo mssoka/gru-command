@@ -85,6 +85,9 @@ export interface PlanDeckOptions {
   readonly hasFlow: boolean;
   /** Close the deck and put the flow diagram in view. */
   onShowFlow(): void;
+  /** Margo's pictures (web/src/ui/plan-pictures.ts): the figure for a
+   * card's or an option's pinned refs. Without it no picture is shown. */
+  readonly figure?: (place: string, refs: readonly string[], label?: string) => HTMLElement;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -365,6 +368,10 @@ class PlanDeck implements PlanDeckHandle {
     const context = el('p', 'plan-deck__context', content.context);
     context.id = `${id}-context`;
     card.append(head, heading, context);
+    const figure = this.options.figure;
+    if (figure !== undefined && content.pictures !== undefined && content.pictures.length > 0) {
+      card.append(figure(`card:${question.key}`, content.pictures, content.question));
+    }
 
     const notice = el('p', 'plan-deck__notice');
     notice.id = `${id}-notice`;
@@ -396,6 +403,19 @@ class PlanDeck implements PlanDeckHandle {
           pick: option.id === content.recommendedOption,
           number: index + 1,
         }))));
+        // One picture each, side by side, so the owner compares them.
+        const pictured = content.options.filter((option) => option.pictures !== undefined && option.pictures.length > 0);
+        if (figure !== undefined && pictured.length > 0) {
+          const row = el('div', 'plan-fig-row');
+          for (const option of pictured) {
+            const label = `Option: ${option.label}`;
+            const shown = figure(`option:${question.key}:${option.id}`, option.pictures!, label);
+            const name = shown.querySelector('.plan-fig__option') ?? el('span', 'plan-fig__option', option.label);
+            shown.prepend(name);
+            row.append(shown);
+          }
+          card.append(row);
+        }
       } else if (content.kind === 'keep') {
         const assumed = el('div', 'plan-deck__says');
         assumed.append(el('b', '', `${PLANNER_NAME} assumed: `), content.keep ?? '');

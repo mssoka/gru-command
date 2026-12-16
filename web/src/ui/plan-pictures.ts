@@ -1,0 +1,400 @@
+/**
+ * Margo's pictures on the Plan room page (#693 phase 5, docs/PLAN-ROOM.md
+ * "Pictures"): one picture, or a flip-through of two to six, on a card,
+ * under an option, under a Blueprint section or under her reply, and a
+ * large view.
+ *
+ * What is shown can never run or reach the network, even if GC's own check
+ * of a drawing had a hole: the bytes come from the plan route as a Blob and
+ * are shown only from an object URL, a still or a drawing as an `<img>`
+ * (where an SVG runs no script and loads nothing) and a clip as a `<video>`
+ * with its controls, muted, that never starts by itself.
+ *
+ * A screen reader gets Margo's title as the image's name, and as its
+ * description her words and the drawing's own words in reading order, as
+ * GC worked them out. Nothing moves unless the owner asks: a flip-through
+ * plays only from its Play button, and under reduced motion it changes
+ * pictures without a fade.
+ *
+ * A drawing is fetched in the page's theme and again when the theme
+ * changes. Refs are pinned (`key@version`), so a figure for the same refs
+ * shows the same pictures for good: the shelf keeps each figure by its
+ * place and refs and hands the same element back when the page draws
+ * again, which keeps its place in a flip-through and its loaded images.
+ */
+
+import { DRAWING_SHOWN_WIDTH } from '../../../src/plans/drawing.js';
+import { findPicture } from '../../../src/plans/pictures.js';
+import type { PlanPictureJson, PlanPictureTheme } from '../lib/plan-client.js';
+import { el } from './dom.js';
+import { openModal, type ModalHandle } from './modal.js';
+import '../styles/plan-pictures.css';
+
+/** A flip-through playing moves on this often. */
+export const PICTURE_PLAY_MS = 2_600;
+
+export interface PictureShelfOptions {
+  /** The plan's pictures now, every version (the view's `pictures`). */
+  readonly pictures: (planId: string) => readonly PlanPictureJson[];
+  /** One version's bytes, as GC serves them (`PlanClient.picture`). */
+  readonly load: (planId: string, key: string, version: number, theme: PlanPictureTheme) => Promise<Blob>;
+  /** The document the figures go in; the page's own by default. */
+  readonly doc?: Document;
+}
+
+/** Where a figure is shown: a card, an option, a section or a reply. Two
+ * places never share an element. */
+export interface PictureFigureOptions {
+  readonly planId: string;
+  readonly place: string;
+  readonly refs: readonly string[];
+  /** What the figure is of, for the large view's title and the
+   * flip-through's name ("Option: A list"); Margo's title when absent. */
+  readonly label?: string;
+}
+
+type Loaded = { readonly url: string } | { readonly error: string };
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/** What a screen reader hears after the name: her words, then the
+ * drawing's own. */
+export function pictureDescription(picture: Pick<PlanPictureJson, 'description' | 'reads'>): string {
+  const reads = picture.reads.filter((line) => line.trim() !== '');
+  return reads.length === 0 ? picture.description : `${picture.description} The screen says: ${reads.join('. ')}.`;
+}
+
+let shelves = 0;
+
+export class PlanPictureShelf {
+  private readonly doc: Document;
+  private readonly uid = (shelves += 1);
+  private readonly urls = new Map<string, Promise<Loaded>>();
+  private readonly figures = new Map<string, PictureFigure>();
+  private readonly observer: MutationObserver | null;
+  private theme: PlanPictureTheme;
+  private disposed = false;
+
+  constructor(private readonly options: PictureShelfOptions) {
+    this.doc = options.doc ?? document;
+    this.theme = this.readTheme();
+    const View = this.doc.defaultView?.MutationObserver;
+    this.observer = View === undefined ? null : new View(() => this.themeMaybeChanged());
+    this.observer?.observe(this.doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+  }
+
+  /** The figure for `refs` at `place`: the same element as last time for
+   * the same refs, so a redraw of the page keeps it as it was. */
+  figure(options: PictureFigureOptions): HTMLElement {
+    if (this.disposed) throw new Error('PlanPictureShelf.figure: the shelf was disposed');
+    const id = `${options.planId}\n${options.place}\n${options.refs.join(',')}`;
+    let figure = this.figures.get(id);
+    if (figure === undefined) {
+      figure = new PictureFigure(this, options, `plan-fig-${this.uid}-${this.figures.size + 1}`);
+      this.figures.set(id, figure);
+    }
+    figure.refresh();
+    return figure.root;
+  }
+
+  /** Forget the figures of every plan but `planId` (the page moved on). */
+  keepOnly(planId: string): void {
+    for (const [id, figure] of this.figures) {
+      if (!id.startsWith(`${planId}\n`)) {
+        figure.stop();
+        this.figures.delete(id);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.observer?.disconnect();
+    for (const figure of this.figures.values()) figure.stop();
+    this.figures.clear();
+    for (const loaded of this.urls.values()) {
+      void loaded.then((result) => {
+        if ('url' in result) URL.revokeObjectURL(result.url);
+      });
+    }
+    this.urls.clear();
+  }
+
+  get document(): Document {
+    return this.doc;
+  }
+
+  pictureOf(planId: string, ref: string): PlanPictureJson | undefined {
+    return findPicture(this.options.pictures(planId), ref);
+  }
+
+  /** The object URL for a picture as the page shows it now. Never rejects. */
+  url(planId: string, picture: PlanPictureJson): Promise<Loaded> {
+    const theme = picture.kind === 'drawing' ? this.theme : 'light';
+    const id = `${planId}\n${picture.key}@${picture.version}\n${picture.kind === 'drawing' ? theme : 'file'}`;
+    let loaded = this.urls.get(id);
+    if (loaded === undefined) {
+      loaded = this.options.load(planId, picture.key, picture.version, theme).then(
+        (blob) => (this.disposed ? { error: 'The page moved on.' } : { url: URL.createObjectURL(blob) }),
+        (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+      );
+      // A failure is not kept: the next draw tries again.
+      void loaded.then((result) => {
+        if ('error' in result) this.urls.delete(id);
+      });
+      this.urls.set(id, loaded);
+    }
+    return loaded;
+  }
+
+  /** The theme drawings are fetched in now. */
+  get themeNow(): PlanPictureTheme {
+    return this.theme;
+  }
+
+  private readTheme(): PlanPictureTheme {
+    return this.doc.documentElement.classList.contains('dark') ? 'dark' : 'light';
+  }
+
+  private themeMaybeChanged(): void {
+    const theme = this.readTheme();
+    if (theme === this.theme) return;
+    this.theme = theme;
+    for (const figure of this.figures.values()) figure.refresh();
+  }
+}
+
+/** One figure: a picture, or a flip-through, with its large view. */
+class PictureFigure {
+  readonly root: HTMLElement;
+  private readonly stage: HTMLElement;
+  private readonly caption: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly count: HTMLElement;
+  private readonly description: HTMLElement;
+  private readonly status: HTMLElement;
+  private readonly back: HTMLButtonElement | null = null;
+  private readonly next: HTMLButtonElement | null = null;
+  private readonly play: HTMLButtonElement | null = null;
+  private index = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  /** Bumped by every paint of a stage: a load that resolves late paints
+   * nothing. */
+  private readonly painted = new Map<HTMLElement, number>();
+  private large: { readonly modal: ModalHandle; readonly paint: () => void } | null = null;
+
+  constructor(private readonly shelf: PlanPictureShelf, private readonly options: PictureFigureOptions, private readonly id: string) {
+    const several = options.refs.length > 1;
+    this.root = el('figure', several ? 'plan-fig plan-fig--flip' : 'plan-fig');
+    this.root.dataset['place'] = options.place;
+    this.root.dataset['refs'] = options.refs.join(',');
+    this.stage = el('div', 'plan-fig__stage');
+    this.description = el('span', 'plan-fig__desc');
+    this.description.id = `${id}-desc`;
+    this.description.hidden = true;
+    this.title = el('span', 'plan-fig__title');
+    // The image carries the title as its name: read once, not twice.
+    this.title.setAttribute('aria-hidden', 'true');
+    this.count = el('span', 'lbl plan-fig__count');
+    this.count.setAttribute('aria-hidden', 'true');
+    this.caption = el('figcaption', 'plan-fig__cap');
+    this.caption.append(this.title, this.count);
+    this.status = el('span', 'plan-fig__status');
+    this.status.setAttribute('role', 'status');
+    const bar = el('div', 'plan-fig__bar');
+    if (several) {
+      const group = el('div', 'plan-fig__flip');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', `${options.label ?? 'Pictures'}: ${options.refs.length} pictures`);
+      this.back = this.button('plan-fig__btn', '‹ Back', () => this.go(this.index - 1, true));
+      this.next = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
+      this.play = this.button('plan-fig__btn plan-fig__btn--play', 'Play', () => this.togglePlay());
+      group.append(this.back, this.play, this.next);
+      bar.append(group);
+      this.root.addEventListener('keydown', (event) => {
+        if (event.target instanceof HTMLVideoElement) return;
+        if (event.key === 'ArrowLeft') this.go(this.index - 1, true);
+        else if (event.key === 'ArrowRight') this.go(this.index + 1, true);
+        else return;
+        event.preventDefault();
+      });
+    }
+    bar.append(this.button('plan-fig__btn plan-fig__btn--large', 'Larger', () => this.openLarge()));
+    this.root.append(this.stage, this.caption, bar, this.status, this.description);
+  }
+
+  /** Paint what is current: after a redraw of the page or a theme change. */
+  refresh(): void {
+    this.paint(this.stage, this.description, false);
+    this.large?.paint();
+  }
+
+  stop(): void {
+    this.stopPlay();
+    this.large?.modal.close();
+  }
+
+  private button(className: string, text: string, onClick: () => void): HTMLButtonElement {
+    const node = el('button', className, text);
+    node.type = 'button';
+    node.addEventListener('click', onClick);
+    return node;
+  }
+
+  private go(index: number, byHand: boolean): void {
+    const last = this.options.refs.length - 1;
+    const to = Math.max(0, Math.min(last, index));
+    if (byHand) this.stopPlay();
+    if (to === this.index) return;
+    this.index = to;
+    this.refresh();
+    const picture = this.shelf.pictureOf(this.options.planId, this.options.refs[to] ?? '');
+    this.status.textContent = `Picture ${to + 1} of ${last + 1}${picture === undefined ? '' : `: ${picture.title}`}`;
+  }
+
+  private togglePlay(): void {
+    if (this.timer !== null) {
+      this.stopPlay();
+      return;
+    }
+    if (this.index === this.options.refs.length - 1) this.go(0, false);
+    this.play!.textContent = 'Pause';
+    this.play!.setAttribute('aria-pressed', 'true');
+    this.timer = setInterval(() => {
+      if (!this.root.isConnected || this.index >= this.options.refs.length - 1) {
+        this.stopPlay();
+        return;
+      }
+      this.go(this.index + 1, false);
+    }, PICTURE_PLAY_MS);
+  }
+
+  private stopPlay(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+    if (this.play !== null) {
+      this.play.textContent = 'Play';
+      this.play.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  /** Draw the current picture into `stage`, its words into `description`. */
+  private paint(stage: HTMLElement, description: HTMLElement, large: boolean): void {
+    const { planId, refs } = this.options;
+    const ref = refs[this.index] ?? '';
+    const picture = this.shelf.pictureOf(planId, ref);
+    const total = refs.length;
+    this.count.textContent = total > 1 ? `${this.index + 1} of ${total}` : '';
+    if (this.back !== null) this.back.disabled = this.index === 0;
+    if (this.next !== null) this.next.disabled = this.index === total - 1;
+    if (picture === undefined) {
+      this.title.textContent = '';
+      description.textContent = '';
+      stage.dataset['shown'] = 'gone';
+      stage.replaceChildren(el('p', 'plan-fig__gone', 'This picture is not in the plan any more.'));
+      stage.style.removeProperty('aspect-ratio');
+      return;
+    }
+    this.title.textContent = picture.title;
+    description.textContent = pictureDescription(picture);
+    // Already showing it, in this theme: a redraw of the page changes nothing.
+    const shownAs = `${ref}|${picture.kind === 'drawing' ? this.shelf.themeNow : 'file'}`;
+    if (stage.dataset['shown'] === shownAs) return;
+    const flipped = stage.dataset['shown'] !== undefined && stage.dataset['shown'].split('|')[0] !== ref;
+    stage.dataset['shown'] = shownAs;
+    const token = (this.painted.get(stage) ?? 0) + 1;
+    this.painted.set(stage, token);
+    if (picture.width !== null && picture.height !== null) stage.style.aspectRatio = `${picture.width} / ${picture.height}`;
+    else stage.style.removeProperty('aspect-ratio');
+    // Beside the plan a drawing is never drawn wider than it is (GC's
+    // checks count on it); the large view gives it up to the screen.
+    if (picture.width !== null && !large) stage.style.maxWidth = `min(100%, ${picture.width}px, ${DRAWING_SHOWN_WIDTH}px)`;
+    else stage.style.removeProperty('max-width');
+    stage.dataset['kind'] = picture.kind;
+    if (flipped) stage.replaceChildren();
+    const shown = picture.kind === 'clip' ? this.clip(picture, description.id) : this.still(picture, description.id, large);
+    void this.shelf.url(planId, picture).then((loaded) => {
+      if (token !== this.painted.get(stage)) return;
+      if ('error' in loaded) {
+        stage.dataset['shown'] = 'failed';
+        stage.replaceChildren(el('p', 'plan-fig__gone', `This picture could not be shown. ${loaded.error}`));
+        return;
+      }
+      shown.set(loaded.url);
+      // The old picture stays until the new one is here: no blank between.
+      stage.replaceChildren(shown.node);
+      // Moving only when the owner flips, and never through transparency.
+      if (flipped && !reducedMotion()) shown.node.classList.add('plan-fig__in');
+    });
+  }
+
+  private still(picture: PlanPictureJson, describedBy: string, large: boolean): { readonly node: HTMLElement; set(url: string): void } {
+    const image = el('img', 'plan-fig__img');
+    image.alt = picture.title;
+    image.decoding = 'async';
+    image.setAttribute('aria-describedby', describedBy);
+    if (!large) image.addEventListener('click', () => this.openLarge());
+    return { node: image, set: (url) => { image.src = url; } };
+  }
+
+  private clip(picture: PlanPictureJson, describedBy: string): { readonly node: HTMLElement; set(url: string): void } {
+    const video = el('video', 'plan-fig__video');
+    video.controls = true;
+    video.muted = true;
+    video.autoplay = false;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('aria-label', picture.title);
+    video.setAttribute('aria-describedby', describedBy);
+    return { node: video, set: (url) => { video.src = url; } };
+  }
+
+  private openLarge(): void {
+    if (this.large !== null) return;
+    this.stopPlay();
+    const content = el('div', 'plan-fig-large');
+    const stage = el('div', 'plan-fig__stage plan-fig-large__stage');
+    const words = el('p', 'plan-fig-large__words');
+    words.id = `${this.id}-large-desc`;
+    const bar = el('div', 'plan-fig__bar');
+    const several = this.options.refs.length > 1;
+    const count = el('span', 'lbl plan-fig__count');
+    if (several) {
+      const back = this.button('plan-fig__btn', '‹ Back', () => this.go(this.index - 1, true));
+      const next = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
+      bar.append(back, count, next);
+    }
+    content.append(stage, bar, words);
+    const first = this.shelf.pictureOf(this.options.planId, this.options.refs[this.index] ?? '');
+    const paint = (): void => {
+      this.paint(stage, words, true);
+      count.textContent = `${this.index + 1} of ${this.options.refs.length}`;
+      const back = bar.querySelector<HTMLButtonElement>('button');
+      const next = bar.querySelector<HTMLButtonElement>('button:last-of-type');
+      if (several && back !== null && next !== null) {
+        back.disabled = this.index === 0;
+        next.disabled = this.index === this.options.refs.length - 1;
+      }
+    };
+    const modal = openModal({
+      title: this.options.label ?? first?.title ?? 'Picture',
+      content,
+      cardClass: 'plan-fig-large__card',
+      onClose: () => {
+        this.large = null;
+        this.refresh();
+      },
+      onKeydown: (event) => {
+        if (!several || event.target instanceof HTMLVideoElement) return;
+        if (event.key === 'ArrowLeft') this.go(this.index - 1, true);
+        else if (event.key === 'ArrowRight') this.go(this.index + 1, true);
+        else return;
+        event.preventDefault();
+      },
+    });
+    this.large = { modal, paint };
+    paint();
+  }
+}

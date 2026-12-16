@@ -28,6 +28,7 @@ import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -40,7 +41,7 @@ export type PlanRoomClient = Pick<
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'retry' | 'repositories' | 'stream'
->;
+> & Partial<Pick<PlanClient, 'picture'>>;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -196,6 +197,14 @@ export class PlanRoomView {
 
   private plans: readonly PlanSummaryJson[] = [];
   private planId: string | null = null;
+  /** Margo's pictures, for the plan shown (web/src/ui/plan-pictures.ts). */
+  private readonly pictures = new PlanPictureShelf({
+    pictures: (planId) => (this.view?.plan.id === planId ? this.view.pictures ?? [] : []),
+    load: (planId, key, version, theme) => {
+      if (this.client.picture === undefined) return Promise.reject(new Error('This page cannot fetch pictures.'));
+      return this.client.picture(planId, key, version, theme);
+    },
+  });
   private view: PlanViewJson | null = null;
   private messages: PlanMessageJson[] = [];
   /** The newest message id a read brought: the next read asks for what came
@@ -479,6 +488,7 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.pictures.dispose();
     this.generation += 1;
     this.endStream();
     this.stopReread();
@@ -586,6 +596,7 @@ export class PlanRoomView {
 
   /** The shown plan is on screen: what its first read opens. */
   private opened(planId: string, generation: number): void {
+    this.pictures.keepOnly(planId);
     this.stopReread();
     this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
@@ -952,6 +963,7 @@ export class PlanRoomView {
       notices: this.closedDecks.get(planId)?.notices() ?? {},
       ...(startAt === null ? {} : { startAt }),
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      figure: this.figureFor(planId),
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
@@ -1137,6 +1149,10 @@ export class PlanRoomView {
     }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
+      // The pictures she showed with it, as they were then.
+      if (message.pictures !== undefined && message.pictures.length > 0) {
+        node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
+      }
     } else {
       node.append(el('div', 'plan-msg__body', message.body));
     }
@@ -1182,7 +1198,12 @@ export class PlanRoomView {
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
-    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id) });
+    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id), figure: this.figureFor(view.plan.id) });
+  }
+
+  /** A figure of Margo's pictures in the plan `planId`, at `place`. */
+  private figureFor(planId: string): (place: string, refs: readonly string[], label?: string) => HTMLElement {
+    return (place, refs, label) => this.pictures.figure({ planId, place, refs, ...(label === undefined ? {} : { label }) });
   }
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping,

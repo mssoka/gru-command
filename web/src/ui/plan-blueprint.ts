@@ -117,6 +117,9 @@ export interface BlueprintView {
    * theirs; the tray says how many. None when not given. */
   readonly unreadableNotes?: number;
   readonly actions: BlueprintActions;
+  /** Margo's pictures (web/src/ui/plan-pictures.ts): the figure for a
+   * section's pinned refs. Without it no picture is shown. */
+  readonly figure?: (place: string, refs: readonly string[], label?: string) => HTMLElement;
   /** Set when `blueprint` is an earlier version than the latest, shown to
    * read only: the latest version's number. How it works gets it while the
    * sections show that version; nothing on it can be changed. */
@@ -1680,6 +1683,8 @@ class SectionsPart implements BlueprintPartHandle {
           markQuotes(body, quotesOn(doc, key), decorate);
           markNotes(body, 'section', key);
           block.append(body);
+          const refs = doc.pictures?.[key as keyof NonNullable<typeof doc.pictures>];
+          if (view.figure !== undefined && refs !== undefined && refs.length > 0) block.append(view.figure(`section:${key}`, refs, BLUEPRINT_BLOCK_TITLES[key]));
           if (panel?.from === 'text' && open?.on === key) block.append(panel.root);
         }
       }

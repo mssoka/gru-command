@@ -1,0 +1,137 @@
+/* Margo's pictures (#693 phase 5, web/src/ui/plan-pictures.ts): a figure on
+   a card, an option, a Blueprint section or a reply, and its large view.
+   A picture sits on GC's card colour, which a drawing is drawn against.
+   Nothing here fades: a picture with yellow in it never passes through
+   transparency (the Plan room's no-muddy-yellow rule); a flip slides in by
+   transform, and not at all under reduced motion. */
+
+.plan-fig {
+  margin: 12px 0 0;
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.plan-fig__stage {
+  position: relative;
+  max-width: min(100%, 560px);
+  width: 100%;
+  max-height: 85vh;
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+/* A drawing's own shape keeps the space while it loads; a still or clip
+   from a file takes the shape of its file. */
+.plan-fig__stage:not([style*='aspect-ratio']) { min-height: 120px; }
+
+.plan-fig__img,
+.plan-fig__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: 85vh;
+  object-fit: contain;
+}
+
+.plan-fig__img { cursor: zoom-in; }
+
+.plan-fig__in { animation: plan-fig-in 0.22s ease-out; }
+
+@keyframes plan-fig-in {
+  from { transform: translateX(14px); }
+  to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-fig__in { animation: none; }
+}
+
+.plan-fig__cap {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 0.875rem;
+  color: var(--ink);
+}
+
+.plan-fig__title { font-weight: 700; }
+.plan-fig__count:empty { display: none; }
+
+.plan-fig__bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.plan-fig__flip { display: flex; gap: 6px; }
+
+.plan-fig__btn {
+  font: inherit;
+  font-size: 0.8125rem;
+  padding: 4px 10px;
+  color: var(--ink);
+  background: var(--card);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 0.15s var(--ease-pop);
+}
+
+.plan-fig__btn:hover:not(:disabled) { transform: translateY(-1px); }
+.plan-fig__btn:disabled { cursor: default; color: var(--muted); border-color: var(--park); }
+.plan-fig__btn[aria-pressed='true'] { background: var(--soft); }
+
+.plan-fig__gone {
+  margin: 0;
+  padding: 16px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.plan-fig__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Under an option of a card: the options' pictures side by side. */
+.plan-fig-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.plan-fig-row .plan-fig { margin: 0; }
+.plan-fig__option { font-size: 0.8125rem; font-weight: 700; }
+
+/* The large view: as wide as the screen allows, up to a desktop page. */
+.plan-fig-large__card { width: min(96vw, 1320px); }
+
+.plan-fig-large { display: grid; gap: 10px; justify-items: center; }
+
+.plan-fig-large__stage {
+  max-width: min(100%, 1280px);
+  max-height: 78vh;
+}
+
+.plan-fig-large__stage .plan-fig__img,
+.plan-fig-large__stage .plan-fig__video { max-height: 78vh; cursor: default; }
+
+.plan-fig-large__words {
+  margin: 0;
+  max-width: 70ch;
+  font-size: 0.9375rem;
+  color: var(--ink);
+}

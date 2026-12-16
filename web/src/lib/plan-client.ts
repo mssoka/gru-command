@@ -26,6 +26,7 @@ import type {
   PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
 import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
+import { PICTURE_MEDIA_TYPES, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -93,6 +94,13 @@ export interface PlanNoteOnJson {
  * which mirror `PlanQuestion` in src/ledger/plans.ts. */
 export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
 
+/** One version of one of Margo's pictures (docs/PLAN-ROOM.md "Pictures"):
+ * a drawing GC read and writes anew, or a picture or clip from a file.
+ * `reads` is a drawing's own words, in reading order, as GC worked them
+ * out. */
+export type PlanPictureJson = PlanPicture;
+export type PlanPictureTheme = 'light' | 'dark';
+
 /** A card as the plan's view gives it. */
 export interface PlanViewQuestionJson extends PlanQuestionJson {
   /** Its answer is not the one the current revision was drawn from: a step
@@ -113,6 +121,10 @@ export interface PlanViewJson {
   readonly notes: readonly PlanNoteJson[];
   /** Notes left out because this version of GC cannot read an event of theirs. */
   readonly unreadableNotes: number;
+  /** Margo's pictures, every version, oldest first. A card, a Blueprint
+   * section and a reply name them pinned (`key@version`). Absent from a
+   * GC older than pictures. */
+  readonly pictures?: readonly PlanPictureJson[];
 }
 
 export interface PlanMessageJson {
@@ -126,6 +138,8 @@ export interface PlanMessageJson {
   readonly createdAt: string;
   readonly deliveredAt: string | null;
   readonly body: string;
+  /** The pictures Margo showed under this reply, pinned (`key@version`). */
+  readonly pictures?: readonly string[];
 }
 
 export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
@@ -377,6 +391,36 @@ export class PlanClient {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', forward);
+    }
+  }
+
+  /**
+   * One version of a picture, as a Blob of the type GC named: GC's SVG for
+   * a drawing, in `theme`, or the file. The page shows it only as an
+   * `<img>` or a `<video>` from an object URL, where nothing in it runs or
+   * loads; a type other than a picture's is refused here.
+   */
+  async picture(planId: string, key: string, version: number, theme: PlanPictureTheme): Promise<Blob> {
+    const path = `${PREFIX}/${encodeURIComponent(planId)}/pictures/${encodeURIComponent(key)}/${version}?${new URLSearchParams({ theme })}`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(path), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.options.token}` },
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (!response.ok) throw await refusal(response);
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!(PICTURE_MEDIA_TYPES as readonly string[]).includes(type)) {
+      throw new PlanClientError('picture_unsupported', `GC sent the picture as "${type}", which is not a picture the page shows.`, response.status);
+    }
+    try {
+      return new Blob([await response.arrayBuffer()], { type });
+    } catch (error) {
+      throw new PlanClientError('plan_unreachable', `The picture could not be read: ${String(error)}`, response.status);
     }
   }
 
