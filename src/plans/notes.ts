@@ -1,0 +1,306 @@
+import {
+  BLUEPRINT_SECTION_KEYS,
+  BLUEPRINT_SECTION_TITLES,
+  blueprintShownBlock,
+  type BlueprintDocument,
+  type BlueprintSectionKey,
+} from './blueprint-doc.js';
+
+/**
+ * Notes on the Blueprint (#693 phase 4, docs/PLAN-ROOM.md "Notes"). The owner
+ * selects words in one part of the latest version, or picks a part as a
+ * whole, and writes a line about it. Notes wait in a tray until the owner
+ * sends them to Margo as one batch; she closes each one, and how she closed
+ * it shows: with a new version that changes that part, a card, an
+ * assumption, an idea for later, or only a reply. A note closed with only a
+ * reply reads as answered, never as done, and the owner can reopen it.
+ *
+ * Notes are `plan.note.*` events, never rows: this module folds them into
+ * what the plan's view shows. It is pure, so the page imports it too.
+ */
+
+export const PLAN_NOTE_PARTS = ['section', 'requirement', 'assumption', 'idea'] as const;
+/** What a note is on: one of the six sections, a requirement by id, one of
+ * Margo's assumptions or an idea for later, by key. */
+export type PlanNotePart = (typeof PLAN_NOTE_PARTS)[number];
+
+export const PLAN_NOTE_FROM = ['owner'] as const;
+/** Who wrote a note. Only the owner, so far. */
+export type PlanNoteFrom = (typeof PLAN_NOTE_FROM)[number];
+
+export const PLAN_NOTE_STATUSES = ['draft', 'sent', 'done', 'replied'] as const;
+/** `draft`: in the tray, not sent yet; the owner may change it or take it
+ * back. `sent`: with Margo. `done`: she closed it with a change to the
+ * plan. `replied`: she closed it with only a reply. */
+export type PlanNoteStatus = (typeof PLAN_NOTE_STATUSES)[number];
+
+export const PLAN_NOTE_CLOSINGS = ['version', 'card', 'assumption', 'idea', 'reply'] as const;
+/** How Margo closed a note: a version she wrote after it was sent changes
+ * that part, she asked a card about it, made it one of her assumptions or
+ * an idea for later, or she only replied. */
+export type PlanNoteClosingKind = (typeof PLAN_NOTE_CLOSINGS)[number];
+
+/** A note's own words. */
+export const PLAN_NOTE_TEXT_MAX_CHARS = 1_000;
+/** Margo's line when she closes a note. */
+export const PLAN_NOTE_REPLY_MAX_CHARS = 500;
+/** The tray: notes not sent yet. A send takes them all. */
+export const PLAN_NOTES_TRAY_MAX = 20;
+/** Notes in the tray and with Margo together. */
+export const PLAN_NOTES_OPEN_MAX = 40;
+/** A note's id: `N1`, `N2`, … within its plan, never reused. */
+export const PLAN_NOTE_ID = /^N[1-9][0-9]{0,5}$/;
+
+/** Where a note is. */
+export interface PlanNoteOn {
+  readonly part: PlanNotePart;
+  /** The section's key, the requirement's id, or the assumption's or the
+   * idea's key. */
+  readonly key: string;
+  /** The words, as the page shows them (`notePartText`), or null for a note
+   * on the part as a whole. One line. */
+  readonly quote: string | null;
+  /** Which time the words show in the part, from 1 (`quoteStarts`); null
+   * exactly when `quote` is. */
+  readonly occurrence: number | null;
+  /** The version the owner was reading: the latest when the note was added. */
+  readonly revision: number;
+}
+
+/** How Margo closed a note. */
+export interface PlanNoteClosing {
+  readonly how: PlanNoteClosingKind;
+  /** The card's, the assumption's or the idea's key; null for `version`
+   * and `reply`. */
+  readonly key: string | null;
+  /** The latest version when she closed it. For `version`, the one that
+   * changed the part. */
+  readonly revision: number;
+  /** Her line, which the owner reads on the note. */
+  readonly reply: string;
+  readonly at: string;
+}
+
+export interface PlanNoteSending {
+  readonly at: string;
+  /** The owner message that carried it to Margo. */
+  readonly messageId: number;
+  /** The latest version when it was sent. A `version` closing must come
+   * after this one. */
+  readonly revision: number;
+}
+
+export interface PlanNote {
+  readonly id: string;
+  readonly from: PlanNoteFrom;
+  readonly text: string;
+  readonly on: PlanNoteOn;
+  readonly status: PlanNoteStatus;
+  readonly addedAt: string;
+  /** Its latest send; null while it is in the tray. */
+  readonly sent: PlanNoteSending | null;
+  /** How Margo closed it; null until she does, and again once the owner
+   * reopens it. */
+  readonly closing: PlanNoteClosing | null;
+  /** Her earlier closings, oldest first, each one the owner reopened. */
+  readonly earlier: readonly PlanNoteClosing[];
+}
+
+function isSectionKey(key: string): key is BlueprintSectionKey {
+  return (BLUEPRINT_SECTION_KEYS as readonly string[]).includes(key);
+}
+
+/**
+ * The text of a part as the page shows it, where a note's words are found:
+ * a section's Markdown and a requirement's line through the page's own
+ * rules (`blueprintShownBlock`), an assumption's or an idea's words as they
+ * are. Undefined when the document has no such part; null for a section
+ * left empty.
+ */
+export function notePartText(doc: BlueprintDocument, part: PlanNotePart, key: string): string | null | undefined {
+  switch (part) {
+    case 'section': return isSectionKey(key) ? blueprintShownBlock(doc, key) : undefined;
+    case 'requirement': return doc.requirements.some((requirement) => requirement.id === key) ? blueprintShownBlock(doc, key) : undefined;
+    case 'assumption': return doc.assumptions.find((assumption) => assumption.key === key)?.says;
+    case 'idea': return doc.ideas.find((idea) => idea.key === key)?.text;
+  }
+}
+
+/**
+ * Everything a part holds, to tell whether a version changed it: the
+ * section's Markdown, the requirement with whether it is dropped, the
+ * assumption with where it shows, the idea's words. Undefined when the
+ * document has no such part.
+ */
+export function notePartContent(doc: BlueprintDocument, part: PlanNotePart, key: string): string | undefined {
+  const found = ((): unknown => {
+    switch (part) {
+      case 'section': return isSectionKey(key) ? doc.sections[key] : undefined;
+      case 'requirement': return doc.requirements.find((requirement) => requirement.id === key);
+      case 'assumption': return doc.assumptions.find((assumption) => assumption.key === key);
+      case 'idea': return doc.ideas.find((idea) => idea.key === key);
+    }
+  })();
+  return found === undefined ? undefined : JSON.stringify(found);
+}
+
+/** Where `quote` starts in `text`, every time, in order; a time may overlap
+ * the one before it ("aa" is in "aaa" twice). A note's `occurrence` counts
+ * these from 1. */
+export function quoteStarts(text: string, quote: string): readonly number[] {
+  const starts: number[] = [];
+  if (quote === '') return starts;
+  for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) starts.push(at);
+  return starts;
+}
+
+/** A part as the owner and Margo read its name: `the section "What done
+ * looks like"`, `requirement R3`, `the assumption "sync"`, `the idea for
+ * later "dark-mode"`. */
+export function notePartName(part: PlanNotePart, key: string): string {
+  switch (part) {
+    case 'section': return isSectionKey(key) ? `the section "${BLUEPRINT_SECTION_TITLES[key]}"` : `the section "${key}"`;
+    case 'requirement': return `requirement ${key}`;
+    case 'assumption': return `the assumption "${key}"`;
+    case 'idea': return `the idea for later "${key}"`;
+  }
+}
+
+/** Whether a sent note's words are still where it was put, in `doc` (the
+ * latest version): `here`, `words-gone` (the part is there without them) or
+ * `part-gone`. A note on a part as a whole is `here` while the part is. */
+export function noteStillThere(doc: BlueprintDocument | null, on: PlanNoteOn): 'here' | 'words-gone' | 'part-gone' {
+  const text = doc === null ? undefined : notePartText(doc, on.part, on.key);
+  if (text === undefined) return 'part-gone';
+  if (on.quote === null) return 'here';
+  return text !== null && text.includes(on.quote) ? 'here' : 'words-gone';
+}
+
+export const PLAN_NOTE_EVENT_KINDS = [
+  'plan.note.added',
+  'plan.note.changed',
+  'plan.note.withdrawn',
+  'plan.note.sent',
+  'plan.note.resolved',
+  'plan.note.reopened',
+] as const;
+export type PlanNoteEventKind = (typeof PLAN_NOTE_EVENT_KINDS)[number];
+
+/** One `plan.note.*` event as the ledger stored it, in order. */
+export interface PlanNoteEvent {
+  readonly seq: number;
+  readonly kind: string;
+  readonly payload: unknown;
+}
+
+/** A stored note event that does not read as GC writes them. */
+export class PlanNoteEventError extends Error {
+  constructor(seq: number, detail: string) {
+    super(`plan note event ${seq} ${detail}; the events table holds a note GC did not write`);
+    this.name = 'PlanNoteEventError';
+  }
+}
+
+type Raw = Record<string, unknown>;
+
+function field(event: PlanNoteEvent, raw: Raw, name: string): string {
+  const value = raw[name];
+  if (typeof value !== 'string') throw new PlanNoteEventError(event.seq, `has no "${name}"`);
+  return value;
+}
+
+function count(event: PlanNoteEvent, raw: Raw, name: string): number {
+  const value = raw[name];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new PlanNoteEventError(event.seq, `has no whole "${name}"`);
+  return value;
+}
+
+function oneOf<T extends string>(event: PlanNoteEvent, raw: Raw, name: string, allowed: readonly T[]): T {
+  const value = field(event, raw, name);
+  if (!(allowed as readonly string[]).includes(value)) throw new PlanNoteEventError(event.seq, `has "${name}" "${value}"`);
+  return value as T;
+}
+
+function nullable(event: PlanNoteEvent, raw: Raw, name: string): string | null {
+  return raw[name] === null ? null : field(event, raw, name);
+}
+
+function onOf(event: PlanNoteEvent, value: unknown): PlanNoteOn {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "on"');
+  const raw = value as Raw;
+  const quote = nullable(event, raw, 'quote');
+  return {
+    part: oneOf(event, raw, 'part', PLAN_NOTE_PARTS),
+    key: field(event, raw, 'key'),
+    quote,
+    occurrence: quote === null ? null : count(event, raw, 'occurrence'),
+    revision: count(event, raw, 'revision'),
+  };
+}
+
+/**
+ * A plan's notes from its `plan.note.*` events, oldest first: what the plan's
+ * view shows. A note taken back from the tray is left out. Throws a
+ * `PlanNoteEventError` on an event GC would not have written (a note added
+ * twice, a change to a note that is not in the tray, a field missing):
+ * nothing is guessed.
+ */
+export function foldPlanNotes(events: readonly PlanNoteEvent[]): readonly PlanNote[] {
+  const notes = new Map<string, PlanNote>();
+  const need = (event: PlanNoteEvent, id: string, status: readonly PlanNoteStatus[]): PlanNote => {
+    const note = notes.get(id);
+    if (note === undefined) throw new PlanNoteEventError(event.seq, `names note ${id}, which is not there`);
+    if (!status.includes(note.status)) throw new PlanNoteEventError(event.seq, `names note ${id}, which is ${note.status}`);
+    return note;
+  };
+  for (const event of events) {
+    if (typeof event.payload !== 'object' || event.payload === null || Array.isArray(event.payload)) throw new PlanNoteEventError(event.seq, 'has no payload');
+    const raw = event.payload as Raw;
+    const at = field(event, raw, 'at');
+    switch (event.kind) {
+      case 'plan.note.added': {
+        const id = field(event, raw, 'note');
+        if (notes.has(id)) throw new PlanNoteEventError(event.seq, `adds note ${id} again`);
+        notes.set(id, {
+          id, from: oneOf(event, raw, 'from', PLAN_NOTE_FROM), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
+          status: 'draft', addedAt: at, sent: null, closing: null, earlier: [],
+        });
+        break;
+      }
+      case 'plan.note.changed': {
+        const note = need(event, field(event, raw, 'note'), ['draft']);
+        notes.set(note.id, { ...note, text: field(event, raw, 'text') });
+        break;
+      }
+      case 'plan.note.withdrawn':
+        notes.delete(need(event, field(event, raw, 'note'), ['draft']).id);
+        break;
+      case 'plan.note.sent': {
+        const ids = raw['notes'];
+        if (!Array.isArray(ids) || ids.length === 0) throw new PlanNoteEventError(event.seq, 'sends no notes');
+        const sent: PlanNoteSending = { at, messageId: count(event, raw, 'messageId'), revision: count(event, raw, 'revision') };
+        for (const id of ids) {
+          if (typeof id !== 'string') throw new PlanNoteEventError(event.seq, 'sends a note with no id');
+          const note = need(event, id, ['draft']);
+          notes.set(id, { ...note, status: 'sent', sent });
+        }
+        break;
+      }
+      case 'plan.note.resolved': {
+        const note = need(event, field(event, raw, 'note'), ['sent']);
+        const how = oneOf(event, raw, 'how', PLAN_NOTE_CLOSINGS);
+        const closing: PlanNoteClosing = { how, key: nullable(event, raw, 'key'), revision: count(event, raw, 'revision'), reply: field(event, raw, 'reply'), at };
+        notes.set(note.id, { ...note, status: how === 'reply' ? 'replied' : 'done', closing });
+        break;
+      }
+      case 'plan.note.reopened': {
+        const note = need(event, field(event, raw, 'note'), ['done', 'replied']);
+        notes.set(note.id, { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] });
+        break;
+      }
+      default:
+        throw new PlanNoteEventError(event.seq, `is of the kind "${event.kind}", which is not a note event`);
+    }
+  }
+  return [...notes.values()].sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+}

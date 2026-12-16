@@ -243,6 +243,7 @@ import {
 } from './owner-approvals.js';
 import {
   blueprintWriteDocument,
+  countNotesAdded,
   countOpenQuestions,
   deleteMark,
   endPlannerRead,
@@ -255,7 +256,13 @@ import {
   markMessagesDelivered,
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
+  isPlanNoteId,
   parseKeepBody,
+  parseNoteAdd,
+  parseNoteChange,
+  parseNoteEmpty,
+  parseNoteResolve,
+  parseNoteSend,
   parsePlanAnswer,
   parsePlanCreate,
   parsePlanMessage,
@@ -273,6 +280,7 @@ import {
   selectMarks,
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
+  selectNoteEvents,
   selectPlan,
   selectPlannerReads,
   selectPlanSummaries,
@@ -296,13 +304,23 @@ import {
   type PlanBlueprint,
   type PlanMark,
   type PlanMessage,
+  type PlanNote,
   type PlannerRead,
   type PlanQuestion,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
 } from './plans.js';
-import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import {
+  foldPlanNotes,
+  notePartContent,
+  notePartName,
+  notePartText,
+  PLAN_NOTES_OPEN_MAX,
+  PLAN_NOTES_TRAY_MAX,
+  quoteStarts,
+} from '../plans/notes.js';
 
 const VERIFICATION_KIND = 'verification.completed';
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
@@ -14629,6 +14647,7 @@ export class LedgerApi {
         changedSinceBlueprint: knew !== null && question.status === 'answered' && !sameKnownAnswer(knew.answers[question.key], question),
       })),
       marks: selectMarks(this.db, id),
+      notes: this.planNotes(id),
     };
   }
 
@@ -14711,7 +14730,11 @@ export class LedgerApi {
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+        document = parseBlueprintDocument(raw, {
+          previous: current?.format === 2 ? current.document : null,
+          cards: selectQuestions(this.db, id),
+          openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+        });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
@@ -14997,6 +15020,160 @@ export class LedgerApi {
     });
   }
 
+  /**
+   * The owner adds a note to the tray (`{text, on}`, src/plans/notes.ts): on
+   * words of one part of the latest version, or on the part as a whole. The
+   * words must show in that part as the page shows it, at least as many
+   * times as `on.occurrence` says. The tray holds `PLAN_NOTES_TRAY_MAX`
+   * notes, and a plan `PLAN_NOTES_OPEN_MAX` open ones (`notes_full`).
+   */
+  addPlanNote(id: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { text, on } = parseNoteAdd(value);
+      const document = this.currentPlanDocument(plan);
+      if (document === null) {
+        throw new PlanError('plan_invalid', plan.blueprintRevision === 0
+          ? 'this plan has no Blueprint yet: a note goes on words of one'
+          : `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which takes no notes: say it in the conversation instead`);
+      }
+      if (on.revision !== plan.blueprintRevision) {
+        throw new PlanError('blueprint_changed', on.revision < plan.blueprintRevision
+          ? `version ${plan.blueprintRevision} of the Blueprint came after version ${on.revision}: a note goes on the latest version, so read it again`
+          : `the Blueprint has no version ${on.revision}; the latest is ${plan.blueprintRevision}`);
+      }
+      const where = notePartName(on.part, on.key);
+      const shown = notePartText(document, on.part, on.key);
+      if (shown === undefined) throw new PlanError('plan_invalid', `version ${on.revision} of the Blueprint does not have ${where}`);
+      if (shown === null) throw new PlanError('plan_invalid', `${where} is empty in version ${on.revision} of the Blueprint`);
+      if (on.quote !== null) {
+        const times = quoteStarts(shown, on.quote).length;
+        if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" are not in ${where} as the page shows it`);
+        if ((on.occurrence ?? 1) > times) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${on.occurrence} times`);
+      }
+      this.roomForANote(id, this.planNotes(id));
+      const note = `N${countNotesAdded(this.db, id) + 1}`;
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
+      return this.requirePlanNote(id, note);
+    });
+  }
+
+  /** The owner rewrites a note still in the tray (`{text}`). The same words
+   * again are a no-op. */
+  changePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const text = parseNoteChange(value);
+      const note = this.requireTrayNote(id, noteId, 'changed');
+      if (note.text === text) return note;
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
+      return this.requirePlanNote(id, note.id);
+    });
+  }
+
+  /** The owner takes a note back out of the tray, before it is sent. */
+  withdrawPlanNote(id: string, noteId: string, value: unknown, now = nowIso()): void {
+    this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'withdraw');
+      const note = this.requireTrayNote(id, noteId, 'taken back');
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.withdrawn', payload: { planId: id, note: note.id, at: now } });
+    });
+  }
+
+  /**
+   * The owner sends every note in the tray to the planner (`{text?}`: what
+   * they say with them). One owner message carries them, owed to her like
+   * any other, so a turn follows (src/plans/planner.ts); each of her turns
+   * lists the notes until she closes them. An empty tray is `no_notes`.
+   */
+  sendPlanNotes(id: string, value: unknown, now = nowIso()): { readonly message: PlanMessage; readonly notes: readonly PlanNote[] } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const said = parseNoteSend(value);
+      const tray = this.planNotes(id).filter((note) => note.status === 'draft').map((note) => note.id);
+      if (tray.length === 0) throw new PlanError('no_notes', 'the tray has no notes to send: add a note first');
+      const about = { kind: 'notes' as const, notes: tray, revision: plan.blueprintRevision };
+      const text = said ?? (tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`);
+      const message = insertMessage(this.db, id, 'owner', { text, questionKey: null, about }, now);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: null, about } });
+      this.appendEvent({ kind: 'plan.note.sent', payload: { planId: id, notes: tray, at: now, messageId: message.id, revision: plan.blueprintRevision } });
+      const notes = this.planNotes(id);
+      return { message, notes: notes.filter((note) => tray.includes(note.id)) };
+    });
+  }
+
+  /**
+   * The planner closes a note the owner sent (`{how, key?, reply}`), during
+   * her turn (the route's check). `version`: a version written after the
+   * note was sent changes its part. `card`: a card of the plan, not taken
+   * back. `assumption` or `idea`: one in the latest version. `reply`: only
+   * her line, which the owner reads as answered, not done, and may reopen.
+   * A note in the tray is not hers to see: it is not found.
+   */
+  resolvePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { how, key, reply } = parseNoteResolve(value);
+      const note = this.requirePlanNote(id, noteId);
+      if (note.status === 'draft') throw new PlanError('note_not_found', `plan "${id}" has no sent note "${note.id}"`);
+      if (note.status !== 'sent') {
+        throw new PlanError('note_closed', `note ${note.id} is closed already; only the owner can open it again, by reopening it`);
+      }
+      const latest = plan.blueprintRevision;
+      const current = this.currentPlanDocument(plan);
+      const where = notePartName(note.on.part, note.on.key);
+      if (how === 'version') {
+        const sentAt = note.sent!.revision;
+        if (latest <= sentAt) {
+          throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
+        }
+        const before = selectBlueprint(this.db, id, sentAt);
+        const was = before?.format === 2 ? notePartContent(before.document, note.on.part, note.on.key) : undefined;
+        const is = current === null ? undefined : notePartContent(current, note.on.part, note.on.key);
+        if (was === is) {
+          throw new PlanError('note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}: change it in a new version first, or close the note another way`);
+        }
+      } else if (how === 'card') {
+        const card = this.requirePlanQuestion(id, key!);
+        if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `the card "${card.key}" was taken back: ask it again before you close note ${note.id} with it`);
+      } else if (how === 'assumption' || how === 'idea') {
+        const found = how === 'assumption'
+          ? current?.assumptions.some((assumption) => assumption.key === key)
+          : current?.ideas.some((idea) => idea.key === key);
+        if (found !== true) {
+          throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${how === 'assumption' ? 'assumption' : 'idea for later'} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
+        }
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.resolved', payload: { planId: id, note: note.id, at: now, how, key, revision: latest, reply } });
+      return this.requirePlanNote(id, note.id);
+    });
+  }
+
+  /** The owner reopens a note the planner closed: it goes back into the
+   * tray, her line kept as an earlier closing, to be changed and sent
+   * again. */
+  reopenPlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'reopen');
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
+      if (note.status === 'draft' || note.status === 'sent') {
+        throw new PlanError('note_not_closed', `note ${note.id} is ${note.status === 'draft' ? 'in the tray, not sent yet' : 'with Margo, who has not closed it yet'}: only a closed note is reopened`);
+      }
+      this.roomForANote(id, notes);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.reopened', payload: { planId: id, note: note.id, at: now } });
+      return this.requirePlanNote(id, note.id);
+    });
+  }
+
   /** A plan's conversation in order; `afterId` reads only the newer messages. */
   listPlanMessages(id: string, afterId = 0): readonly PlanMessage[] {
     this.requirePlan(id);
@@ -15109,6 +15286,38 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
     return plan;
+  }
+
+  /** A plan's notes, folded from their events (src/plans/notes.ts). */
+  private planNotes(id: string): readonly PlanNote[] {
+    return foldPlanNotes(selectNoteEvents(this.db, id));
+  }
+
+  private requirePlanNote(id: string, noteId: string, notes = this.planNotes(id)): PlanNote {
+    const note = isPlanNoteId(noteId) ? notes.find((candidate) => candidate.id === noteId) : undefined;
+    if (note === undefined) throw new PlanError('note_not_found', `plan "${id}" has no note ${isPlanNoteId(noteId) ? `"${noteId}"` : 'by that id'}`);
+    return note;
+  }
+
+  /** A note the owner may still change or take back: one in the tray. */
+  private requireTrayNote(id: string, noteId: string, what: string): PlanNote {
+    const note = this.requirePlanNote(id, noteId);
+    if (note.status === 'sent') throw new PlanError('note_sent', `note ${note.id} is with Margo already, so it cannot be ${what}: add a new note instead`);
+    if (note.status !== 'draft') throw new PlanError('note_closed', `Margo closed note ${note.id}, so it cannot be ${what}: reopen it first`);
+    return note;
+  }
+
+  /** Refuses one more open note when the tray or the plan is full. */
+  private roomForANote(id: string, notes: readonly PlanNote[]): void {
+    // The plan's limit first: when both are reached, sending would not help.
+    const open = notes.filter((note) => note.status === 'draft' || note.status === 'sent').length;
+    if (open >= PLAN_NOTES_OPEN_MAX) {
+      throw new PlanError('notes_full', `plan "${id}" has ${open} open notes, as many as a plan holds at once: there is room again once Margo closes some`);
+    }
+    const tray = notes.filter((note) => note.status === 'draft').length;
+    if (tray >= PLAN_NOTES_TRAY_MAX) {
+      throw new PlanError('notes_full', `${tray} notes wait in the tray, as many as it holds: send them to Margo first`);
+    }
   }
 
   private requirePlanQuestion(id: string, key: string): PlanQuestion {

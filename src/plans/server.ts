@@ -32,6 +32,12 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/messages?after=<id>      the conversation, and the turn's state
  *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?, about?}
  *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
+ *   POST /api/plans/:id/notes                    the owner adds a note to the tray {text, on}
+ *   POST /api/plans/:id/notes/send               the owner sends the tray to the planner {text?}
+ *   POST /api/plans/:id/notes/:note/change       the owner rewrites a note in the tray {text}
+ *   POST /api/plans/:id/notes/:note/withdraw     the owner takes a note back out of the tray
+ *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
+ *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  */
 
@@ -53,13 +59,18 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
   | 'pendingPlanMessages'
+  | 'addPlanNote'
+  | 'changePlanNote'
+  | 'withdrawPlanNote'
+  | 'resolvePlanNote'
+  | 'reopenPlanNote'
 >;
 
 export interface PlanServerOptions {
   readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
-  readonly planner: Pick<Planner, 'say' | 'retry' | 'turnOf' | 'subscribe'>;
+  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
@@ -234,7 +245,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       // turn, what it shows is what she draws from.
       const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
       if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
-      json(res, 200, reader === 'planner' && planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId));
+      if (reader === null) {
+        json(res, 200, ledger.getPlanView(planId));
+        return;
+      }
+      // The tray is the owner's until they send it: her read leaves it out.
+      const view = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      json(res, 200, { ...view, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
@@ -273,6 +290,35 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       planner.retry(planId);
       json(res, 202, { turn: planner.turnOf(planId) });
       return;
+    }
+    if (segments.length === 2 && segments[1] === 'notes') {
+      json(res, 201, { note: ledger.addPlanNote(planId, body) });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'notes' && segments[2] === 'send') {
+      json(res, 202, { ...planner.sendNotes(planId, body), turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'notes') {
+      const note = segments[2] ?? '';
+      if (segments[3] === 'change') {
+        json(res, 200, { note: ledger.changePlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'withdraw') {
+        ledger.withdrawPlanNote(planId, note, body);
+        json(res, 200, { withdrawn: note });
+        return;
+      }
+      if (segments[3] === 'reopen') {
+        json(res, 200, { note: ledger.reopenPlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'resolve') {
+        duringItsTurn(planId);
+        json(res, 200, { note: ledger.resolvePlanNote(planId, note, body) });
+        return;
+      }
     }
     if (segments.length === 2 && segments[1] === 'archive') {
       json(res, 200, { plan: ledger.archivePlan(planId) });

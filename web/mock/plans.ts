@@ -328,9 +328,9 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
     // An assumption the owner asked to change takes their words, as she
     // would reword it: a keep on its old words lapses.
-    const reworded = new Map(heard
-      .filter((message) => message.about?.kind === 'assumption' && message.about.intent === 'change')
-      .map((message) => [message.about!.key, message.body.split('\n')[0]!.slice(0, 300)]));
+    const reworded = new Map(heard.flatMap((message) => (message.about?.kind === 'assumption' && message.about.intent === 'change'
+      ? [[message.about.key, message.body.split('\n')[0]!.slice(0, 300)] as const]
+      : [])));
     // A dashed step names only a card that waits, as GC holds her to: one
     // whose card is answered by now is drawn as decided by it. An answer
     // given after her read is not one she drew from, so its step still

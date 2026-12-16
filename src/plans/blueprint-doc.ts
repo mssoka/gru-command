@@ -213,7 +213,7 @@ export const PLAN_ABOUT_INTENTS = ['change', 'ask'] as const;
 
 /** What an owner message is about, when it was sent from a step or an
  * assumption of the Blueprint rather than from a card. */
-export interface PlanMessageAbout {
+export interface PlanPartAbout {
   readonly kind: (typeof PLAN_ABOUT_KINDS)[number];
   /** The step's id or the assumption's key. */
   readonly key: string;
@@ -222,6 +222,18 @@ export interface PlanMessageAbout {
   /** The revision the owner was looking at. */
   readonly revision: number;
 }
+
+/** The owner message that sent the tray's notes to the planner
+ * (src/plans/notes.ts). Only GC writes it: the message route takes a part. */
+export interface PlanNotesAbout {
+  readonly kind: 'notes';
+  /** The notes it carried, by id, in order. */
+  readonly notes: readonly string[];
+  /** The latest revision when they were sent. */
+  readonly revision: number;
+}
+
+export type PlanMessageAbout = PlanPartAbout | PlanNotesAbout;
 
 /** What a parse needs to know about the plan's cards. */
 export interface BlueprintCardRef {
@@ -234,6 +246,9 @@ export interface BlueprintParseContext {
    * requirement id in it must still be there. */
   readonly previous: BlueprintDocument | null;
   readonly cards: readonly BlueprintCardRef[];
+  /** The notes the owner sent that the planner has not closed, by id
+   * (src/plans/notes.ts): while one waits, the Blueprint is not agreed. */
+  readonly openNotes?: readonly string[];
 }
 
 export interface BlueprintProblem {
@@ -608,6 +623,10 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    }
+    const notes = context.openNotes ?? [];
+    if (notes.length > 0) {
+      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${notes.join(', ')}); close each one first`);
     }
   }
 }
