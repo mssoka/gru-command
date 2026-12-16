@@ -1,80 +1,104 @@
 /**
- * What a heist of a plan's build is now (#693 phase 3), as `GET
- * /api/plans/:id/build` gives it and the Plan room's waves view reads it.
- * The shape only: the one status function that fills it is
- * `src/plans/build-status.ts`; the words the owner reads are the page's.
- *
- * - `planned`: in the build plan, not handed over (never approved, or
- *   approved on an older version whose heist read differently).
- * - `waiting`: handed over; waits for the heists in `on` to be merged. A
- *   heist in `on` that is `ready` is waiting for the owner's merge, and the
- *   page says so ("waiting for you to merge Accounts").
- * - `queued`: free to start; waits for a minion (admission, briefing review).
- * - `working`: a minion is building it.
- * - `perkins`: delivered; Perkins is reviewing it.
- * - `ready`: Perkins passed it, the checks are green, and it waits for the
- *   owner to merge its pull request. Not under automatic merging: a heist GC
- *   merges by itself stays `perkins` until it is merged.
- * - `merged`: its pull request is merged.
- * - `failed`: it stopped and will not finish by itself; `reason` in plain
- *   words.
- * - `held`: held by the owner or by GC, with why.
+ * What a plan's build is now (#693 phase 3): the shape the one status
+ * function (`src/plans/build-status.ts`) fills, `GET /api/plans/:id/build`
+ * gives as `build.status`, and the Plan room's waves view, the PLANS band
+ * and Gru read. Types and constants only.
  */
-export const BUILD_HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'perkins', 'ready', 'merged', 'failed', 'held'] as const;
-export type BuildHeistState = (typeof BUILD_HEIST_STATES)[number];
+
+/** A heist's states, in the order a card reads them, least advanced first.
+ *
+ * - `planned`: no approval handed it over yet (or it was approved on an
+ *   older version whose heist read differently).
+ * - `waiting`: handed over; waits for heists not yet merged (`waitingOn`).
+ * - `queued`: free to start; waits for a minion (a free slot, admission,
+ *   the briefing check).
+ * - `working`: a minion has it.
+ * - `with-perkins`: delivered; in review, not yet passed with green checks.
+ * - `ready-to-merge`: Perkins passed it, the checks are green, and it waits
+ *   for the owner's merge (`prUrl` always set).
+ * - `merging`: passed and green, and GC merges it by itself (automatic
+ *   merging): never "for you".
+ * - `merged`: its pull request is merged.
+ * - `failed`: it stopped and will not finish by itself (`reason`).
+ * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
+ */
+export const HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging', 'merged', 'failed', 'held'] as const;
+export type HeistState = (typeof HEIST_STATES)[number];
 
 /** Where several heists show as one (a requirement, a step, the plan), the
  * first state here that any of them is in: what needs the owner first
  * (failed, held, then a pull request waiting for their merge), then the
  * least advanced. */
-export const BUILD_ATTENTION_ORDER: readonly BuildHeistState[] = ['failed', 'held', 'ready', 'planned', 'waiting', 'queued', 'working', 'perkins', 'merged'];
+export const HEIST_ATTENTION_ORDER: readonly HeistState[] = ['failed', 'held', 'ready-to-merge', 'planned', 'waiting', 'queued', 'working', 'with-perkins', 'merging', 'merged'];
 
-/** A heist's pull request, once it has one. */
-export interface BuildPullRequest {
-  readonly url: string;
-  /** The number the host gives it (GitHub's #12, GitLab's !12); null when
-   * GC does not know it. */
-  readonly number: number | null;
+/** The one state several heists show as (`HEIST_ATTENTION_ORDER`): `planned`
+ * for none, as for a requirement no heist covers. */
+export function attentionState(states: readonly HeistState[]): HeistState {
+  return HEIST_ATTENTION_ORDER.find((state) => states.includes(state)) ?? 'planned';
 }
 
-export type BuildHeistStatus =
-  | { readonly state: 'planned' }
-  | { readonly state: 'waiting'; readonly on: readonly string[] }
-  | { readonly state: 'queued' }
-  | { readonly state: 'working' }
-  | { readonly state: 'perkins' }
-  | { readonly state: 'ready' }
-  | { readonly state: 'merged' }
-  | { readonly state: 'failed'; readonly reason: string }
-  | { readonly state: 'held'; readonly by: 'owner' | 'gc'; readonly reason: string };
-
-/** One heist of the build plan, by its key, as it stands now. */
-export interface BuildHeistView {
+/** A heist another one waits on, with its state, so a card can say
+ * "Waiting for you to merge Accounts". */
+export interface HeistWait {
   readonly key: string;
-  readonly status: BuildHeistStatus;
-  /** The Blueprint version it was handed over on; null while `planned`. */
-  readonly approvedRevision: number | null;
-  /** Its job, once one is dispatched; null before. */
+  readonly title: string;
+  readonly state: HeistState;
+}
+
+export interface HeistStatus {
+  readonly key: string;
+  readonly state: HeistState;
+  /** The requirement ids it covers. */
+  readonly requirements: readonly string[];
+  /** The ids of the flow steps that name those requirements. */
+  readonly steps: readonly string[];
+  /** The card's one line, in the owner's words: "With Perkins", "Waiting
+   * for you to merge Accounts", "Failed: the checks failed twice". */
+  readonly words: string;
+  /** `waiting`: each heist it waits on that is not merged; [] otherwise. */
+  readonly waitingOn: readonly HeistWait[];
+  /** `failed` and `held`: why, in plain words; null otherwise. */
+  readonly reason: string | null;
+  /** `held`: who holds it; null otherwise. */
+  readonly heldBy: 'owner' | 'gc' | 'minion' | null;
+  /** Its job, once one is dispatched. */
   readonly jobId: string | null;
-  /** Its pull request, once it has one (with Perkins, ready, merged, and a
-   * failed or held heist that got that far); null before. */
-  readonly pullRequest: BuildPullRequest | null;
+  /** Its pull or merge request, once one is on record; always set for
+   * `ready-to-merge`. */
+  readonly prUrl: string | null;
+  /** The Blueprint version it was handed over on; null while `planned`. */
+  readonly revision: number | null;
 }
 
-/** What the status adds to the build view: every heist of the newest
- * version's build plan, in its order, and GC's lines Gru can quote. */
-export interface BuildStatusFields {
-  readonly heists: readonly BuildHeistView[];
-  readonly lines: readonly string[];
+/** A requirement (`R3`) or a step (its id): one state for its heists
+ * (`attentionState`); `planned` when no heist covers it. */
+export interface PartStatus {
+  readonly id: string;
+  readonly state: HeistState;
+  readonly heists: readonly string[];
 }
 
-/** A plan's build in a few numbers, for `GET /api/plans`, the PLANS band
- * and FOR YOU. Null for a plan with no build plan. */
+/** A plan's build in a few numbers: `GET /api/plans` (each plan's `build`,
+ * null without an agreed build plan), the PLANS band and FOR YOU. GC's own
+ * Blueprint heist is not counted. */
 export interface BuildSummary {
   readonly total: number;
   readonly merged: number;
   readonly ready: number;
   readonly failed: number;
+  readonly held: number;
   /** At least one heist was handed over. */
-  readonly approved: boolean;
+  readonly started: boolean;
+}
+
+/** `GET /api/plans/:id/build`'s `build.status`. */
+export interface BuildStatus {
+  /** Every heist of the newest version's build plan, in its order. */
+  readonly heists: readonly HeistStatus[];
+  readonly requirements: readonly PartStatus[];
+  readonly steps: readonly PartStatus[];
+  readonly summary: BuildSummary;
+  /** Lines GC wrote that Gru may quote: "3 of 8 heists merged; Saved lists
+   * is with Perkins; Sharing waits on Saved lists." */
+  readonly lines: readonly string[];
 }
