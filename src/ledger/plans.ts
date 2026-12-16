@@ -143,6 +143,50 @@ export interface PlanRecord {
   readonly updatedAt: string;
 }
 
+/**
+ * The owner approved (some of) a plan's build plan (#693 phase 3): a
+ * `plan.build-approved` event, recorded before intake enqueues anything.
+ * `approvalId` is the intake request the approval hands over; it is made
+ * from the version, the build plan's sha256 and the heists ticked, so the
+ * same approval sent again is the same approval.
+ */
+export interface PlanBuildApproval {
+  readonly approvalId: string;
+  readonly planId: string;
+  /** The Blueprint version the owner read. */
+  readonly revision: number;
+  /** sha256 of that version's build plan as GC stores it. */
+  readonly sha256: string;
+  /** The build heists ticked, by key, in the plan's order. */
+  readonly selected: readonly string[];
+  /** True when GC's own heist that puts the Blueprint in the repository
+   * comes along (it does unless the same Blueprint is already handed over). */
+  readonly blueprintFile: boolean;
+  /** The managed repository the heists are built in. */
+  readonly repo: string;
+  readonly approvedAt: string;
+}
+
+/** A stored approval event, read back: every field checked, since the build
+ * view and the hand-off's replay trust it. */
+export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildApproval {
+  const raw = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const text = (key: string): string => {
+    const value = raw[key];
+    if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-approved event has no ${key}`);
+    return value;
+  };
+  const selected = raw['selected'];
+  const revision = raw['revision'];
+  if (!Array.isArray(selected) || selected.some((key) => typeof key !== 'string') || typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof raw['blueprintFile'] !== 'boolean') {
+    throw new Error('a plan.build-approved event is malformed');
+  }
+  return {
+    approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
+    selected: selected as string[], blueprintFile: raw['blueprintFile'], repo: text('repo'), approvedAt: ts,
+  };
+}
+
 export interface PlanSummary extends PlanRecord {
   /** Cards waiting for the owner; 0 for an archived plan, which takes no answers. */
   readonly openQuestions: number;

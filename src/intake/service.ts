@@ -47,7 +47,22 @@ function document(value: unknown): DocumentInput {
   if (!isAbsolute(path) || resolve(path) !== path) invalid('uploadPath must be a normalized absolute service-managed upload path');
   return { uploadPath: path };
 }
-function source(value: unknown): IntakeSource {
+/** Who a request comes from: intake's own routes (`route`), the Plan room's
+ * build approval (`plan`), or GC reading back what it stored (`stored`).
+ * Only the last two may name a plan source. */
+export type IntakeRequestOrigin = 'route' | 'plan' | 'stored';
+function planSource(raw: Record<string, unknown>): IntakeSource {
+  if (Object.keys(raw).some((key) => !['kind', 'planId', 'revision'].includes(key))) invalid('plan source contains unsupported fields');
+  const planId = requestId(raw['planId'], 'source.planId');
+  const revision = raw['revision'];
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) invalid('source.revision must be a Blueprint version, a whole number from 1');
+  return { kind: 'plan', planId, revision };
+}
+function source(value: unknown, origin: IntakeRequestOrigin): IntakeSource {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value) && (value as Record<string, unknown>)['kind'] === 'plan') {
+    if (origin === 'route') invalid('source.kind must be issue, spec or bmad: a plan\'s build reaches intake only when the owner approves it in the Plan room (POST /api/plans/:id/build/approve)');
+    return planSource(value as Record<string, unknown>);
+  }
   const raw = record(value, 'source', ['kind', 'reference', 'commentIds', 'document', 'supporting']);
   if (raw['kind'] === 'issue') {
     if (raw['document'] !== undefined || raw['supporting'] !== undefined) invalid('issue source cannot include document fields');
@@ -64,7 +79,7 @@ function source(value: unknown): IntakeSource {
   if (new Set([primary, ...documents].map(canonical)).size !== documents.length + 1) invalid('documents must not be duplicated');
   return { kind: raw['kind'], document: primary, supporting: documents };
 }
-export function parseIntakeRequest(value: unknown): IntakeRequest {
+export function parseIntakeRequest(value: unknown, origin: IntakeRequestOrigin = 'route'): IntakeRequest {
   const raw = record(value, 'intake request', ['repoPath', 'intakeId', 'requestId', 'previousRequestId', 'source', 'plan']);
   // Validate nesting on the complete JSON request before allocating storage.
   canonical(raw);
@@ -73,7 +88,7 @@ export function parseIntakeRequest(value: unknown): IntakeRequest {
   if (previousRequestId === id) invalid('previousRequestId must name a different immutable request');
   return {
     repoPath: text(raw['repoPath'], 'repoPath'), intakeId: requestId(raw['intakeId'], 'intakeId'), requestId: id,
-    ...(previousRequestId === undefined ? {} : { previousRequestId }), source: source(raw['source']),
+    ...(previousRequestId === undefined ? {} : { previousRequestId }), source: source(raw['source'], origin),
     ...(raw['plan'] === undefined ? {} : { plan: JSON.parse(canonical(raw['plan'])) as unknown }),
   };
 }
@@ -143,18 +158,24 @@ export class IntakeService {
     if (previous.revisionId !== raw['revisionId']) throw new IntakeError('intake_stale_revision', 'Revision does not bind the exact captured proposal', 409);
     if (raw['plan'] === undefined) invalid('revision requires an explicit plan');
     const context = this.storage(() => this.context(repoPath, intakeId, true, registered), false);
-    const original = this.storage(() => parseIntakeRequest(JSON.parse(context.readOperational(`requests/${previousRequestId}/input.json`))), false);
-    return this.previewCaptured({ ...original, requestId: requestId(raw['requestId'], 'requestId'), previousRequestId, plan: raw['plan'] }, previous, registered);
+    const original = this.storage(() => parseIntakeRequest(JSON.parse(context.readOperational(`requests/${previousRequestId}/input.json`)), 'stored'), false);
+    if (original.source.kind === 'plan') invalid('a plan\'s proposal is not refined here: Margo changes the plan, and the owner approves its build in the Plan room');
+    return this.previewCaptured({ ...original, requestId: requestId(raw['requestId'], 'requestId'), previousRequestId, plan: raw['plan'] }, 'route', previous, registered);
   }
 
-  async preview(value: unknown): Promise<Proposal> { return this.previewCaptured(value); }
+  async preview(value: unknown): Promise<Proposal> { return this.previewCaptured(value, 'route'); }
+
+  /** The Plan room's build approval previews a plan version here
+   * (src/plans/build-handoff.ts); intake's own routes cannot. */
+  async previewPlan(value: unknown): Promise<Proposal> { return this.previewCaptured(value, 'plan'); }
 
   private async previewCaptured(
     value: unknown,
+    origin: IntakeRequestOrigin,
     retained?: Capture,
     registered?: readonly string[],
   ): Promise<Proposal> {
-    const request = parseIntakeRequest(value);
+    const request = parseIntakeRequest(value, origin);
     const requestRegistry = registered ?? this.managedRepoPaths(request.repoPath);
     const context = this.storage(() => this.context(request.repoPath, request.intakeId, false, requestRegistry));
     const prefix = `requests/${request.requestId}`;
@@ -222,7 +243,7 @@ export class IntakeService {
     const prefix = `requests/${requestId(id, 'requestId')}`;
     if (!this.storage(() => context.hasOperational(`${prefix}/proposal.json`), false)) throw new IntakeError('intake_not_found', 'no completed preview for this explicit repository/intake/request identity', 404);
     const proposal = this.storage(() => JSON.parse(context.readOperational(`${prefix}/proposal.json`)) as Proposal, false);
-    const request = this.storage(() => parseIntakeRequest(JSON.parse(context.readOperational(`${prefix}/input.json`))), false);
+    const request = this.storage(() => parseIntakeRequest(JSON.parse(context.readOperational(`${prefix}/input.json`)), 'stored'), false);
     const captureBytes = this.storage(() => context.readOperational(`${prefix}/capture.json`), false);
     const immutableCapture: Capture = { snapshots: proposal.snapshots, gaps: proposal.gaps, requirements: proposal.requirements };
     if (captureBytes !== canonical(immutableCapture)) throw new IntakeError('intake_storage_error', 'stored capture does not exactly match the immutable proposal capture', 500);

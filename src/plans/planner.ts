@@ -97,6 +97,10 @@ export interface Planner {
   /** Run a turn for messages an earlier turn left owed. */
   retry(planId: string): void;
   turnOf(planId: string): PlanTurnView;
+  /** The plan whose turn is running now, or null: one turn runs at a time.
+   * The owner's routes that only the owner may call (a build approval)
+   * refuse while it is not null, since the planner holds the same token. */
+  busy(): string | null;
   subscribe(planId: string, listener: (event: PlanStreamEvent) => void): () => void;
   /** Resolves when no turn is running or queued, or at once after dispose. */
   idle(): Promise<void>;
@@ -509,6 +513,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       schedule(planId);
     },
     turnOf,
+    busy: () => running?.planId ?? null,
     subscribe(planId, listener): () => void {
       const set = listeners.get(planId) ?? new Set();
       listeners.set(planId, set);

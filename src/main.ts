@@ -78,7 +78,9 @@ import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
-import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
+import { createBuildHandoff } from './plans/build-handoff.js';
+import { planBuildCapture } from './plans/build-slice.js';
+import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -1909,7 +1911,10 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
+    // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
+    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
+  const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
   const silasRelease = silasReleaseBound(config.worktrees);
@@ -1961,7 +1966,7 @@ async function main(): Promise<number> {
     config,
     intake,
     briefingReview,
-    intakeApproval: new IntakeApprovalService({ intake, ledger, pipeline }),
+    intakeApproval,
     // Intake slicing (#429): a planning-only minion through the normal dispatch path.
     intakeSlicing: new IntakeSlicingService({
       intake,
@@ -2138,6 +2143,16 @@ async function main(): Promise<number> {
     config,
     ledger,
     planner,
+    // The owner's approval of a plan's build hands its heists to intake and
+    // the pipeline (#693 phase 3), never while a planner turn runs.
+    build: createBuildHandoff({
+      ledger,
+      intake,
+      approval: intakeApproval,
+      pipeline,
+      repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+      busy: () => planner.busy(),
+    }),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };
