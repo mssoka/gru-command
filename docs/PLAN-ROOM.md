@@ -1158,8 +1158,15 @@ change follows once this is merged" (or "is also being built", "is also
 ready for you to merge" while both run at once, until the change waits for
 the work it changes). Once the work as approved is merged, the change is
 shown, with its own state: "Merged as version 1 read it; version 2's
-change is being built". A heist counts as merged only when nothing of it
-is under way or waiting. Each job finds its plan through its own entry,
+change is being built". Whatever the pair, the line says how the other
+approval stands, the older first (`pairWords`): the change's pull request
+with its link when it is ready ("…; version 2's change is also ready for
+you to merge: <link>"), "Merged as version 1 read it; version 2's change
+failed: its job was binned", "…; version 2's change is already merged",
+"Version 1's work failed: …; version 2's change is being built". A second
+approval that reads the heist as the first did is a new try after it
+stopped ("An earlier try failed: …; the new try is being built"). A heist
+counts as merged only when nothing of it is under way or waiting. Each job finds its plan through its own entry,
 whichever approval made it, so both jobs' rows on the board and Gru's
 wakes name the plan.
 

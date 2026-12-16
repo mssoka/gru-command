@@ -253,16 +253,16 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     const open = all.findIndex((item) => !OVER.has(item.entry.state));
     const shown = all[open === -1 ? all.length - 1 : open]!;
     const moved: string[] = [];
-    if (open !== -1) {
-      // What another approval of it does beside it: the next change, or the
-      // version merged before this change.
-      const next = all.slice(open + 1).find((item) => !OVER.has(item.entry.state));
-      const merged = all.slice(0, open).reverse().find((item) => item.entry.state === 'merged');
-      if (next !== undefined) {
-        moved.push(`${movedWords(shown.entry, shown.record.revision)}; version ${next.record.revision}'s change ${alsoWords(next.entry.state)}`);
-      } else if (merged !== undefined) {
-        moved.push(`Merged as version ${merged.record.revision} read it; version ${shown.record.revision}'s change ${changeWords(shown.entry.state)}`);
-      }
+    // The other approval of it, whatever the pair, said beside it: the next
+    // one not settled, else the newest settled after it, else the newest
+    // before it (once all are settled, the one before the newest).
+    const at = open === -1 ? all.length - 1 : open;
+    const other = (open === -1 ? undefined : all.slice(at + 1).find((item) => !OVER.has(item.entry.state)))
+      ?? all.slice(at + 1).reverse().find((item) => OVER.has(item.entry.state))
+      ?? all.slice(0, at).at(-1);
+    if (other !== undefined) {
+      const [older, newer] = all.indexOf(other) < at ? [other, shown] : [shown, other];
+      moved.push(pairWords(older, newer));
     }
     const newest = all.at(-1)!.record;
     if (!inPlan.has(key)) {
@@ -279,7 +279,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // the hand-off's), so nothing is promised for it.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const row = input.entries.get(newest.entryId);
+      const row = newest.entryId === null ? undefined : input.entries.get(newest.entryId);
       const started = (row?.state === 'admitting' || row?.state === 'admitted') && all.at(-1)!.entry.state !== 'failed';
       const changes = started ? `version ${input.revision} changes it` : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
@@ -324,28 +324,47 @@ function movedWords(entry: Pick<EntryStatus, 'state' | 'jobId'>, approved: numbe
   return `${how} as version ${approved} read it`;
 }
 
-/** A newer approval's change beside the work it changes, which is not
- * merged yet: it waits for it, or runs beside it. */
-function alsoWords(state: HeistState): string {
-  switch (state) {
-    case 'working':
-    case 'with-perkins': return 'is also being built';
-    case 'ready-to-merge': return 'is also ready for you to merge';
-    case 'merging': return 'is also being merged';
-    default: return 'follows once this is merged';
-  }
+interface Approved {
+  readonly record: HandedOverHeist;
+  readonly entry: EntryStatus;
 }
 
-/** The change being built once the work it changes is merged. */
-function changeWords(state: HeistState): string {
-  switch (state) {
+/**
+ * Two approvals of one heist in one line, the older first, so the line
+ * says how each stands whatever the pair: "Being built as version 1 read
+ * it; version 2's change follows once this is merged", "Merged as version
+ * 1 read it; version 2's change failed: its job was binned", "…; version
+ * 2's change is already merged", with the pull request's link when one is
+ * ready. A second approval that reads it as the first did is a new try
+ * after it stopped, not a change.
+ */
+function pairWords(older: Approved, newer: Approved): string {
+  const retry = older.record.identity !== null && older.record.identity === newer.record.identity;
+  const name = retry ? 'the new try' : `version ${newer.record.revision}'s change`;
+  const first = older.entry.state === 'merged'
+    ? `Merged as version ${older.record.revision} read it`
+    : older.entry.state === 'failed'
+      ? `${retry ? 'An earlier try' : `Version ${older.record.revision}'s work`} failed: ${older.entry.reason ?? 'GC could not finish it'}`
+      : movedWords(older.entry, older.record.revision);
+  const beside = !OVER.has(older.entry.state);
+  return `${first}; ${name} ${otherWords(newer.entry, beside, older.entry.state)}`;
+}
+
+/** How the newer approval stands: beside work not settled ("is also being
+ * built"), or after it ("is being built"). */
+function otherWords(entry: EntryStatus, beside: boolean, olderState: HeistState): string {
+  const ready = entry.prUrl === null ? '' : `: ${entry.prUrl}`;
+  switch (entry.state) {
+    case 'merged': return beside ? 'is already merged' : olderState === 'merged' ? 'is merged too' : 'is merged';
+    case 'failed': return `${olderState === 'failed' ? 'failed too' : 'failed'}: ${entry.reason ?? 'GC could not finish it'}`;
     case 'working':
-    case 'with-perkins': return 'is being built';
-    case 'ready-to-merge': return 'is ready for you to merge';
-    case 'merging': return 'is being merged';
-    case 'queued': return 'is queued';
-    case 'waiting': return 'waits its turn';
-    default: return 'is held';
+    case 'with-perkins': return beside ? 'is also being built' : 'is being built';
+    case 'ready-to-merge': return `${beside ? 'is also ready' : 'is ready'} for you to merge${ready}`;
+    case 'merging': return beside ? 'is also being merged' : 'is being merged';
+    case 'held': return 'is held';
+    case 'queued': return beside ? 'follows once this is merged' : 'is queued';
+    case 'waiting':
+    case 'planned': return beside ? 'follows once this is merged' : 'waits its turn';
   }
 }
 

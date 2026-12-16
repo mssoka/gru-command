@@ -697,8 +697,63 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(after.lines).toContain('Shared list: merged as version 1 read it; version 2\'s change is being built.');
     h.openPr(change);
     h.ledger.setJobStatus(change, 'merged');
-    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({ state: 'merged', jobId: change, changed: null });
+    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({ state: 'merged', jobId: change, changed: 'Merged as version 1 read it; version 2\'s change is merged too' });
     expect((await h.read(planId)).summary.merged).toBe(1);
+  });
+
+  it('says beside a heist how its other approval stands, whatever the pair, with the pull request\'s link when one is ready', async () => {
+    type Put = 'queued' | 'working' | 'perkins' | 'ready' | 'merged' | 'binned' | 'blocked';
+    // The pairs of the last review: the work as version 1 read it, then
+    // version 2's change; what the heist shows, and the line beside it.
+    const pairs: readonly (readonly [Put, Put, string, string])[] = [
+      ['ready', 'queued', 'ready-to-merge', 'Being built as version 1 read it; version 2\'s change follows once this is merged'],
+      ['ready', 'ready', 'ready-to-merge', 'Being built as version 1 read it; version 2\'s change is also ready for you to merge: <change>'],
+      ['merged', 'working', 'working', 'Merged as version 1 read it; version 2\'s change is being built'],
+      ['merged', 'binned', 'failed', 'Merged as version 1 read it; version 2\'s change failed: its job was binned'],
+      ['binned', 'working', 'working', 'Version 1\'s work failed: its job was binned; version 2\'s change is being built'],
+      ['blocked', 'ready', 'held', 'Being built as version 1 read it; version 2\'s change is also ready for you to merge: <change>'],
+      ['working', 'merged', 'working', 'Being built as version 1 read it; version 2\'s change is already merged'],
+      ['perkins', 'perkins', 'with-perkins', 'Being built as version 1 read it; version 2\'s change is also being built'],
+      ['merged', 'ready', 'ready-to-merge', 'Merged as version 1 read it; version 2\'s change is ready for you to merge: <change>'],
+    ];
+    const seen: string[] = [];
+    for (const [first, second, state, words] of pairs) {
+      const h = await fixture();
+      const planId = h.agreedPlan();
+      await h.approve(planId, ALL);
+      await h.settle(5);
+      const one = h.jobOf('shared-list');
+      h.ledger.setJobStatus(one, 'working');
+      const changed = (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
+      h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists: changed } } });
+      expect(await h.approve(planId, ['shared-list'])).toBe(200);
+      const two = h.jobOf('shared-list');
+      if (second !== 'queued') {
+        await h.settle(1);
+        h.ledger.setJobStatus(two, 'working');
+      }
+      const put = (job: string, to: Put, file: string): string | null => {
+        switch (to) {
+          case 'queued':
+          case 'working': return null;
+          case 'perkins': h.openPr(job); return null;
+          case 'ready': return readyForMerge(h, job, { [file]: `export const ${file.replace(/\W/gu, '')} = 1;\n` }).url;
+          case 'merged': h.openPr(job); h.ledger.setJobStatus(job, 'merged'); return null;
+          case 'binned':
+          case 'blocked': h.ledger.setJobStatus(job, to); return null;
+        }
+      };
+      put(one, first, 'src/one.ts');
+      const url = put(two, second, 'src/two.ts');
+      const status = await h.read(planId);
+      const line = words.replace('<change>', url ?? '');
+      seen.push(`${first}+${second}: ${heist(status, 'shared-list').state} | ${heist(status, 'shared-list').changed}`);
+      expect(heist(status, 'shared-list'), `${first}+${second}`).toMatchObject({ state, changed: line });
+      // Gru's lines say it too, and the band counts every pull request ready.
+      expect(status.lines.some((each) => each.includes(line.slice(1))), `${first}+${second}`).toBe(true);
+      expect(status.summary.ready, `${first}+${second}`).toBe([first, second].filter((put) => put === 'ready').length);
+    }
+    expect(seen).toHaveLength(pairs.length);
   });
 
   it('counts every pull request of the plan ready for the owner, a dropped heist\'s too, and tells the owner to merge it or close it', async () => {
