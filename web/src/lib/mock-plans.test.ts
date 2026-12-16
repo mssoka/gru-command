@@ -346,12 +346,18 @@ describe('the mock planner (#693)', () => {
     };
     for (let index = 0; index < 20; index += 1) expect((await add()).status).toBe(201);
     expect(await refusal()).toEqual([409, '20 notes wait in the tray, as many as it holds: send them to Margo first']);
-    // Margo's turn is held, so what was sent stays open.
-    await call('POST', '/__plan-turn-hold');
+    // Margo's turn fails before she writes anything, so what was sent stays
+    // open and the Blueprint keeps its version (a turn that runs answers the
+    // notes and writes the next one).
+    await call('POST', '/__plan-turn-fail');
     await call('POST', `/api/plans/${planId}/notes/send`, {});
-    for (let index = 0; index < 20; index += 1) expect((await add()).status).toBe(201);
+    const refused: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const response = await add();
+      if (response.status !== 201) refused.push(`${String(index)} ${String(response.status)} ${await response.text()}`);
+    }
+    expect(refused).toEqual([]);
     expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
-    await call('POST', '/__plan-turn-release');
   });
 
   it('refuses a plan name with nothing visible, as GC does', async () => {
