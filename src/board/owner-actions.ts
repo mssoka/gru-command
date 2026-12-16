@@ -151,6 +151,9 @@ export interface OwnerPrView {
    * older-head captures were superseded, and where the current ones stand
    * on the PR. Absent/null = no captures, or the feature is off. */
   readonly media?: OwnerPrMediaView | null;
+  /** In a repository where GC merges code by itself (#712), why it did not
+   * merge this head: what the row waits for. Absent/null otherwise. */
+  readonly autoMergeNote?: string | null;
 }
 
 /** One capture as the FOR YOU card lists it (bytes come from

@@ -1260,8 +1260,9 @@ function foldedName(name: string): string {
 
 /** The instruction-file family, whatever `[review] docs` says: a file whose
  * name is, or starts with, one of these prefixes without their dot
- * (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`)... */
-export const REVIEW_INSTRUCTION_FILE_PREFIXES: readonly string[] = ['AGENTS.', 'CLAUDE.', 'GEMINI.'];
+ * (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`, and
+ * Warp's `WARP.md` and Qwen Code's `QWEN.md`, #712)... */
+export const REVIEW_INSTRUCTION_FILE_PREFIXES: readonly string[] = ['AGENTS.', 'CLAUDE.', 'GEMINI.', 'WARP.', 'QWEN.'];
 /** ...and these exact names: the runtimes GC hosts load them as instructions
  * or skills, and native review reads `CONTRIBUTING.md` as conventions. */
 export const REVIEW_INSTRUCTION_FILE_NAMES: readonly string[] = ['SKILL.md', 'CONTRIBUTING.md'];

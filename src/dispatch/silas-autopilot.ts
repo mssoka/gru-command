@@ -1300,8 +1300,9 @@ export async function runSilasAutopilot(input: SilasAutopilotInput): Promise<Sil
     // surplus row is skipped without spending a sequential lookup. A skipped
     // row is left for LLM Silas exactly as a refusal is.
     if (rule.decisions + rule.refusals + (plannerFailures[ruleId] ?? 0) >= MAX_ROWS_PER_FAMILY) return;
-    // An enforced release asks origin on the event loop, so one pass makes
-    // only as many as the disk budget's; the rest wait for later passes.
+    // An enforced release asks origin (off the event loop since #707, but
+    // the pass waits for each one), so one pass makes only as many as the
+    // disk budget's; the rest wait for later passes.
     if (ruleId === 'sweep-ack' && rule.mode === 'enforce' && rule.enforced + rule.failures >= MAX_RELEASES_PER_PASS) return;
     // #680 M1: a lane whose implementer holds an open provider policy stop
     // is terminal for every writer family: refused each pass (never sent,

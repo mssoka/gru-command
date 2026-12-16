@@ -35,6 +35,7 @@ import type { AgentHandle } from '../src/runtime/types.js';
 import { captureCwdHandoff, WorktreeHandoffUnresolvedError, type Receipt } from '../src/worktrees/handoff.js';
 import { MOVED_LANES_PER_CHECK, normalizedOriginUrl, PRESERVED_REF_PREFIX, REPO_IDENTITY_EVENT, WorktreeManager, type ProcessEnumerator } from '../src/worktrees/manager.js';
 import { laneLifecycleHooks } from '../src/worktrees/slimming.js';
+import { installGitShim, ticking } from './helpers/slow-git.js';
 
 /**
  * Cleanup and repair (#427 PR 2b), over real git fixtures and a real
@@ -153,8 +154,9 @@ function openCards(h: Harness, kind: string): readonly NotificationRecord[] {
   return h.ledger.listOpenNotificationsByKinds([kind]);
 }
 
-function expiry(h: Harness, now: () => number, reviewActive: (jobId: string) => boolean = () => false): ExpiryService {
+function expiry(h: Harness, now: () => number, reviewActive: (jobId: string) => boolean = () => false, gitTimeoutMs?: number): ExpiryService {
   const service = new ExpiryService({
+    ...(gitTimeoutMs !== undefined ? { gitTimeoutMs } : {}),
     ledger: h.ledger,
     bus: h.bus,
     notifications: h.notifications,
@@ -610,6 +612,65 @@ describe('saved work of jobs ended 30 days ago is proposed, never deleted on its
     const failed: string[] = [];
     startExpiry({ expiry: { start: () => { throw new Error('timer refused'); } }, repoMoves: { start: () => {} } }, (_level, msg) => { failed.push(msg); });
     expect(failed).toEqual(['expiry failed to start']);
+  });
+
+  it('never proposes the snapshot or the copy an open removal record names: its lane is not swept, whatever its job\'s age (#707)', async () => {
+    const t0 = Date.now();
+    const h = harness();
+    const app = repoIn(tempDir('gru-cleanup-ws-'), 'app');
+    const manager = h.manager();
+    const old = await releasedLane(h, manager, app, 'job-old', t0);
+    addJob(h, 'job-cut');
+    const lane = await manager.createJobWorktree({ repoPath: app, jobId: 'job-cut' });
+    writeFileSync(join(lane.path, 'README.md'), 'an edit of job-cut\n');
+    writeFileSync(join(lane.path, 'notes.txt'), 'notes of job-cut\n');
+    // The removal begins (it is on the record) and git fails before it deletes anything.
+    const shim = installGitShim('case "$*" in "worktree remove"*) exit 1 ;; esac');
+    cleanups.push(shim.restore);
+    await expect(manager.release({ worktreeId: 'job-cut' })).rejects.toThrow();
+    shim.restore();
+    const started = events(h, 'worktree.removal-started').map((event) => payloadOf(event)).find((payload) => payload['id'] === 'job-cut') as { readonly snapshot: { readonly ref: string }; readonly preserved: { readonly destination: string } };
+    expect(started.snapshot.ref.startsWith(`${PRESERVED_REF_PREFIX}/job-cut/`)).toBe(true);
+    expect(existsSync(started.preserved.destination)).toBe(true);
+    dateAt(t0);
+    h.ledger.setJobStatus('job-cut', 'done');
+    vi.useRealTimers();
+
+    await expiry(h, () => t0 + 40 * DAY).reconcile();
+
+    const proposed = events(h, EXPIRY_EVENTS.preservesProposed).map((event) => JSON.stringify(payloadOf(event))).join('\n');
+    expect(proposed).toContain(old.ref);
+    expect(proposed).not.toContain(started.snapshot.ref);
+    expect(proposed).not.toContain(started.preserved.destination);
+    expect(h.ledger.getWorktree('job-cut')?.status).toBe('active');
+  });
+
+  it('lists and measures the snapshot refs off the event loop, each git call bounded: slow git keeps a timer firing, and a listing past its bound lists no ref now (#707)', async () => {
+    const t0 = Date.now();
+    const slow = async (gitTimeoutMs?: number) => {
+      const h = harness();
+      const app = repoIn(tempDir('gru-cleanup-ws-'), 'app');
+      const saved = await releasedLane(h, h.manager(), app, 'job-old', t0);
+      const shim = installGitShim('case "$1" in for-each-ref|rev-list) sleep 2 ;; esac');
+      cleanups.push(shim.restore);
+      const { longest } = await ticking(() => expiry(h, () => t0 + 40 * DAY, () => false, gitTimeoutMs).reconcile());
+      const calls = shim.calls().filter((call) => /^(?:for-each-ref|rev-list) /u.test(call)).map((call) => call.split(' ')[0]);
+      shim.restore();
+      return { h, app, saved, longest, calls };
+    };
+
+    const measured = await slow();
+    expect(measured.longest).toBeLessThan(1_000);
+    expect(measured.calls).toEqual(['for-each-ref', 'rev-list']);
+    expect(payloadOf(events(measured.h, EXPIRY_EVENTS.preservesProposed)[0])['refs'])
+      .toEqual([{ lane: 'job-old', ref: measured.saved.ref, sha: git(measured.app, ['rev-parse', measured.saved.ref]), bytes: expect.any(Number) }]);
+
+    const bounded = await slow(500);
+    expect(bounded.calls).toEqual(['for-each-ref']);
+    expect(payloadOf(events(bounded.h, EXPIRY_EVENTS.preservesProposed)[0])['refs']).toEqual([]);
+    expect(bounded.h.logs.find((log) => log.msg === 'the snapshot refs of a repository could not be listed; none of them is proposed now')?.fields?.['error'])
+      .toMatch(/^git for-each-ref .* timed out after 500 ms$/u);
+    expect(git(bounded.app, ['for-each-ref', '--format=%(refname)', PRESERVED_REF_PREFIX])).toBe(bounded.saved.ref);
   });
 });
 
