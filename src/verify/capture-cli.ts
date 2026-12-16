@@ -782,6 +782,7 @@ async function commandRun(
     head: fields?.head ?? null,
     expected_head: expectedHead,
     tracked_dirty: fields?.trackedDirty ?? null,
+    lane_moved: fields?.laneMoved ?? null,
     ok: fields?.ok ?? null,
     exit_code: fields?.exitCode ?? null,
     signal: fields?.signal ?? null,

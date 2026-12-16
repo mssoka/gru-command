@@ -50,7 +50,10 @@ steps 2–4 continue in the background; the request is read back at
 ([REVIEW-INPUTS.md §10](./REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
 A lane makes these calls with its own job token (`GRU_JOB_TOKEN`), which works
 only for its own job's reviews, never with the instance `[auth]` token
-([REVIEW-INPUTS.md §11](./REVIEW-INPUTS.md#11-job-tokens-issue-678)).
+([REVIEW-INPUTS.md §11](./REVIEW-INPUTS.md#11-job-tokens-issue-678)). It waits
+for its reviews and its head's CI with one call,
+`POST /api/dispatch/jobs/<job>/wait`, that answers as soon as they settle
+([REVIEW-INPUTS.md §12](./REVIEW-INPUTS.md#12-waiting-for-reviews-and-ci-issue-704)).
 
 1. **Job row** — briefing recorded verbatim; status `dispatched`.
 2. **Disk floor and lane** — one git worktree per job on branch `gru/<job>` at
@@ -672,7 +675,11 @@ verification budget.
   killed on expiry.
 - **Outcomes are recorded evidence.** Every run lands as
   `verification.started` / `verification.completed` with ok, exit code,
-  duration, sha, worker count, and bounded output hash/tail. Review
+  duration, sha, worker count, and bounded output hash/tail; a run the
+  scheduler's shutdown ended says so (`ended_by_shutdown: true`), and
+  every run says whether the lane's HEAD moved to another commit while it
+  ran (`lane_moved`, read again when it ends) and whether its tracked tree
+  changed (`tracked_changed`, on record only). Review
   consumes the RECORDED run: when a completed run binds to the exact
   frozen review target SHA (clean tracked tree), the host freezes a
   clearly-delimited evidence block into the review spec context, so the
