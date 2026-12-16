@@ -8,6 +8,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
 import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, LaneSessionBusyError, processTableAsync, psEnumerator, slowRemovalNotice, slowRemovalNoticeId, WorktreeManager, type PausedProcess, type SavedWork, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
 import { laneLifecycleHooks } from '../src/worktrees/slimming.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
 import { createHash } from 'node:crypto';
 import { laneProvenanceFromLedger } from '../src/worktrees/lane-provenance.js';
@@ -3262,9 +3263,9 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(eventsOf(h, 'worktree.removal-started')).toEqual([]);
   });
 
-  it('a removal that runs long is logged when it starts, warned about, told to Gru once with the repository it holds up, and closed when it ends', async () => {
-    const told: { readonly state: string; readonly elapsedMs: number }[] = [];
-    const h = harness(false, { removalWarnMs: 300, removalNoticeMs: 800, onRemovalSlow: ({ state, elapsedMs }) => { told.push({ state, elapsedMs }); } });
+  it('a removal that runs long is logged when it starts, warned about, told to Gru once with the repository it holds up, and closed when it ends; a later slow removal of the lane has its own row, and a start-up closes the rows the process before left open', async () => {
+    const told: { readonly state: string; readonly elapsedMs: number; readonly removal: number }[] = [];
+    const h = harness(false, { removalWarnMs: 300, removalNoticeMs: 800, onRemovalSlow: ({ state, elapsedMs, removal }) => { told.push({ state, elapsedMs, removal }); } });
     const repo = h.make('fixture-707-slow-removal');
     ledgerJob(h, 'job-slow-removal', repo);
     const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-slow-removal' });
@@ -3281,25 +3282,33 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(h.logs.find((log) => log.msg === 'lane tree removal started')?.fields).toMatchObject({ id: lane.id, repo_path: lane.repoPath });
     expect(told.map(({ state }) => state)).toEqual(['running', 'ended']);
     expect(told[0]!.elapsedMs).toBeGreaterThanOrEqual(800);
+    const first = h.ledger.latestEventByPayloadField('worktree.removal-started', 'id', lane.id)!.seq;
+    expect(told.map(({ removal }) => removal)).toEqual([first, first]);
 
     // The service posts Gru's row while it runs and closes it when it ends.
-    const posted: { readonly id: string; readonly title: string; readonly detail: string }[] = [];
-    const closed: string[] = [];
     const hooks = laneLifecycleHooks({
       manager: () => null,
-      notifications: { post: (notice) => { posted.push(notice as { readonly id: string; readonly title: string; readonly detail: string }); return null as never; } },
-      ledger: { resolveNotificationById: (id: string) => { closed.push(id); return null as never; } } as never,
+      notifications: new NotificationCenter({ ledger: h.ledger, bus: new EventBus({}) }),
+      ledger: h.ledger,
       stopSignal: new AbortController().signal,
     });
     const row = h.ledger.getWorktree(lane.id)!;
-    hooks.onRemovalSlow({ worktree: row, elapsedMs: 11 * 60_000, state: 'running' });
-    hooks.onRemovalSlow({ worktree: row, elapsedMs: 12 * 60_000, state: 'ended' });
-    expect(posted).toEqual([expect.objectContaining({ id: slowRemovalNoticeId(lane.id), title: `Removing lane ${lane.id} has taken 11 minutes, and ${row.repoName} waits for it` })]);
-    expect(posted[0]!.detail).toContain(lane.repoPath);
-    expect(closed).toEqual([slowRemovalNoticeId(lane.id)]);
-    expect(slowRemovalNotice({ worktree: row, elapsedMs: 11 * 60_000 }).routing).toBe('action-required');
+    const open = (removal: number) => h.ledger.getNotification(slowRemovalNoticeId(lane.id, removal));
+    hooks.onRemovalSlow({ worktree: row, elapsedMs: 11 * 60_000, state: 'running', removal: first });
+    expect(open(first)).toMatchObject({ title: `Removing lane ${lane.id} has taken 11 minutes, and ${row.repoName} waits for it`, resolvedAt: null });
+    expect(open(first)!.detail).toContain(lane.repoPath);
+    hooks.onRemovalSlow({ worktree: row, elapsedMs: 12 * 60_000, state: 'ended', removal: first });
+    expect(open(first)!.resolvedAt).not.toBeNull();
+    // A later removal of the lane that runs long (a retry of one cut off) is told too: its own row.
+    hooks.onRemovalSlow({ worktree: row, elapsedMs: 10 * 60_000, state: 'running', removal: first + 7 });
+    expect(open(first + 7)?.resolvedAt).toBeNull();
+    // The service stopped while it ran: the next start closes the row.
+    hooks.closeStoppedRemovalRows();
+    expect(open(first + 7)!.resolvedAt).not.toBeNull();
+    expect(slowRemovalNotice({ worktree: row, elapsedMs: 11 * 60_000, removal: first }).routing).toBe('action-required');
     const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
     expect(mainSource).toMatch(/onRemovalSlow: laneHooks\.onRemovalSlow/u);
+    expect(mainSource).toMatch(/laneHooks\.closeStoppedRemovalRows\(\);/u);
   });
 
   it('git past its bound gets SIGTERM first, so it can drop its lock files on the way out', async () => {

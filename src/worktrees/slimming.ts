@@ -323,6 +323,9 @@ export interface LaneLifecycleHooks {
    * closes every submodule-work row of it (each digest), and its
    * restore-incomplete, sparse-checkout and slow-removal rows. */
   readonly onSwept: (input: { readonly worktree: WorktreeRecord }) => void;
+  /** At start-up, before any release runs (#707): close every slow-removal
+   * row the process before left open. Its removal ended with that process. */
+  readonly closeStoppedRemovalRows: () => void;
   /** Close the lane rows (submodule work, restore incomplete, sparse
    * checkout) whose lane is swept or no longer in the registry, or whose
    * job is terminal and whose tree is gone: the sweep that should have
@@ -365,7 +368,7 @@ export function laneLifecycleHooks(deps: {
     deps.ledger.resolveNotificationsByIdPrefix(submoduleWorkNoticeId(laneId, ''), by);
     deps.ledger.resolveNotificationById(restoreIncompleteNoticeId(laneId), by);
     deps.ledger.resolveNotificationById(sparseCheckoutNoticeId(laneId), by);
-    deps.ledger.resolveNotificationById(slowRemovalNoticeId(laneId), by);
+    deps.ledger.resolveNotificationsByIdPrefix(slowRemovalNoticeId(laneId, ''), by);
   };
   return {
     onWorkSaved: (input: SavedWork) => { deps.notifications.post(sweepWorkNotice(input)); },
@@ -378,9 +381,15 @@ export function laneLifecycleHooks(deps: {
     onSparseCheckoutRefused: (input) => { deps.notifications.post(sparseCheckoutNotice(input)); },
     onRemovalSlow: (input) => {
       if (input.state === 'running') deps.notifications.post(slowRemovalNotice(input));
-      else deps.ledger.resolveNotificationById(slowRemovalNoticeId(input.worktree.id), 'removal-ended');
+      else deps.ledger.resolveNotificationById(slowRemovalNoticeId(input.worktree.id, input.removal), 'removal-ended');
     },
     onSwept: ({ worktree }) => { closeLaneRows(worktree.id, resolved); },
+    closeStoppedRemovalRows: () => {
+      // No removal runs before the service is up: every slow-removal row
+      // still open was left by the process before, whose removal ended with
+      // it (the next release finishes it, #707).
+      for (const row of deps.ledger.listOpenNotificationsByKinds([SLOW_REMOVAL_NOTICE_KIND])) deps.ledger.resolveNotificationById(row.id, 'service-restarted');
+    },
     settleLaneRows: () => {
       for (const row of deps.ledger.listOpenNotificationsByKinds([SUBMODULE_WORK_NOTICE_KIND, RESTORE_INCOMPLETE_NOTICE_KIND, SPARSE_CHECKOUT_NOTICE_KIND, SLOW_REMOVAL_NOTICE_KIND])) {
         const laneId = laneOfRow(row.id);
@@ -402,15 +411,16 @@ export function laneLifecycleHooks(deps: {
 }
 
 /** The lane a lane row names (its id: `<prefix>:<lane>`, and `:<digest>`
- * after it for a submodule-work row), or null for an id of another shape. */
+ * after it for a submodule-work row, `:<removal>` for a slow-removal row),
+ * or null for an id of another shape. */
 function laneOfRow(id: string): string | null {
-  const submodule = submoduleWorkNoticeId('', '').slice(0, -1);
-  if (id.startsWith(submodule)) {
-    const rest = id.slice(submodule.length);
-    const digest = rest.lastIndexOf(':');
-    return digest > 0 ? rest.slice(0, digest) : null;
+  for (const keyed of [submoduleWorkNoticeId('', '').slice(0, -1), slowRemovalNoticeId('', '').slice(0, -1)]) {
+    if (!id.startsWith(keyed)) continue;
+    const rest = id.slice(keyed.length);
+    const key = rest.lastIndexOf(':');
+    return key > 0 ? rest.slice(0, key) : null;
   }
-  for (const prefix of [restoreIncompleteNoticeId(''), sparseCheckoutNoticeId(''), slowRemovalNoticeId('')]) {
+  for (const prefix of [restoreIncompleteNoticeId(''), sparseCheckoutNoticeId('')]) {
     if (id.startsWith(prefix) && id.length > prefix.length) return id.slice(prefix.length);
   }
   return null;
