@@ -514,7 +514,10 @@ describe('disk view (#427 PR 3)', () => {
     const lane = await laneOf(h, 'job-live', 'delivered');
     h.fixed.set(join(h.dataDir, 'ledger'), 8 * GIB);
     mkdirSync(join(h.dataDir, 'sessions'), { recursive: true });
-    h.fixed.set(join(h.dataDir, 'sessions'), GIB);
+    h.fixed.set(join(h.dataDir, 'sessions'), GIB / 2);
+    // The Plan room's pictures are a category of their own (#693).
+    mkdirSync(join(h.dataDir, 'plans'), { recursive: true });
+    h.fixed.set(join(h.dataDir, 'plans'), GIB / 2);
     h.shared.set(lane, GIB / 4);
     const { disk } = service(h, { budgetGb: 30, floorGb: 10 });
 
@@ -527,7 +530,7 @@ describe('disk view (#427 PR 3)', () => {
     expect(view.usage).toMatchObject({
       totalBytes: 12 * GIB,
       sharedBytes: GIB / 4,
-      categories: { lanes: 3 * GIB, reviews: 0, preserves: 0, probes: 0, ledger: 8 * GIB, logs: 0, other: GIB },
+      categories: { lanes: 3 * GIB, reviews: 0, preserves: 0, probes: 0, ledger: 8 * GIB, logs: 0, plans: GIB / 2, other: GIB / 2 },
       lanes: [{ id: 'job-live', kind: 'job', jobId: 'job-live', repo: REPO, path: lane, status: 'active', bytes: 3 * GIB, sharedBytes: GIB / 4, slim: false }],
     });
     // The lane root and data_dir share a disk here: one entry, holding both.
@@ -1177,7 +1180,7 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     expect(steps(h).map((step) => [step.step, step.lane, step.outcome])).toEqual([['release', 'job-old', 'done']]);
     const [row] = open(h, DISK_FULL_KIND);
     expect(row?.detail).toContain(`GC uses 38.0 GB under ${h.dataDir}, over its 30.0 GB budget`);
-    expect(row?.detail).toContain('GC\'s usage by category: lanes 3.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 35.0 GB, logs 0 B, other files under data_dir 0 B.');
+    expect(row?.detail).toContain('GC\'s usage by category: lanes 3.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 35.0 GB, logs 0 B, plan pictures 0 B, other files under data_dir 0 B.');
     expect(row?.detail).toContain('Largest live lanes: job-busy (job, job job-busy, disk-app) 3.0 GB.');
     expect(row?.detail).not.toContain('job-old');
   });
@@ -2334,7 +2337,7 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
       expect(producerResolvedBy(DISK_FULL_KIND)).not.toBeNull();
       expect(ownerAttentionFor(DISK_FULL_KIND)).toBe('owner-forbidden');
       expect(row.detail).toContain(`GC uses 36.0 GB under ${h.dataDir}, over its 30.0 GB budget ([worktrees] disk_budget_gb).`);
-      expect(row.detail).toContain('GC\'s usage by category: lanes 7.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 29.0 GB, logs 0 B, other files under data_dir 0 B.');
+      expect(row.detail).toContain('GC\'s usage by category: lanes 7.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 29.0 GB, logs 0 B, plan pictures 0 B, other files under data_dir 0 B.');
       expect(row.detail).toContain('Largest live lanes: job-busy-b (job, job job-busy-b, disk-app) 4.0 GB; job-busy-a (job, job job-busy-a, disk-app) 3.0 GB.');
       expect(row.detail).toContain('On the disk, things that are not GC\'s use 364.0 GB (500.0 GB in all, 100.0 GB free).');
       expect(row.detail).toContain('Nothing GC can free losslessly remains');
