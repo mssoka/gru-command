@@ -554,6 +554,25 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(mainChecksOutcome('unreadable', MAIN_CHECKS_LIMIT_MS)).toBe('undecided');
   });
 
+  it('an outcome is never written without its stop: a stop that cannot be written leaves the merge unsettled, so nothing merges next', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const { merger, second } = await afterOneMerge(r);
+    const append = r.ledger.appendCustomEvent.bind(r.ledger);
+    let busy = true;
+    vi.spyOn(r.ledger, 'appendCustomEvent').mockImplementation((fields) => {
+      if (busy && fields.kind === AUTO_MERGE_STOPPED_EVENT) throw new Error('database is locked');
+      return append(fields);
+    });
+    await expect(consider(merger, second, openPull(second, { headSha: H2 }))).rejects.toThrow('database is locked');
+    expect(allEvents(r.ledger, 'merge.auto-main-checked')).toEqual([]);
+    busy = false;
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge' });
+    expect(allEvents(r.ledger, 'merge.auto-main-checked')).toEqual([expect.objectContaining({ result: 'failed' })]);
+  });
+
   it('failed checks on GC\'s merge stop the repository and ask the owner; the waiting pull request waits, and its row says why', async () => {
     const r = rig();
     r.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
