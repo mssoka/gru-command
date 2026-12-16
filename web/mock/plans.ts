@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
-import { buildHolds, joinNames } from '../../src/plans/build-plan.js';
+import { buildHolds, joinNames, type BuildHold } from '../../src/plans/build-plan.js';
 import {
   BUILD_REFUSAL_WORDS,
   alreadyWords,
@@ -963,10 +963,24 @@ function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
     case 'planner_working': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.plannerWorking(name));
     case 'build_no_repository': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.noRepository(name));
     case 'build_not_ready': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.draft(name, latest));
-    case 'build_stale': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.startedSince([firstHeist]), { revision: latest, changes: [] });
+    // The queue moved under the press: the route names the heists.
+    case 'build_stale': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.startedSince([firstHeist]), { heists: [currentDocument(entry)?.build?.heists[0]?.key ?? 'quick-add'], revision: latest, changes: [] });
+    // A newer version (its own control, so both are drawn).
+    case 'build_newer': return new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.stale(latest, latest + 1, 'she changed Live updates'), { revision: latest + 1, changes: [] });
     case 'build_changed': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.changed(latest));
-    case 'build_starting': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.starting([firstHeist]), { heists: [] });
     case 'build_overtaken': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.overtaken(name));
+    case 'build_owner_only': {
+      // What the route says to a body that is not from the Plan page.
+      const body = readApproveBody({});
+      return isBodyRefusal(body) ? new BuildRefusal(body.status, body.code, body.words) : new BuildRefusal(403, code, '');
+    }
+    case 'build_selection': return new BuildRefusal(409, code, 'Quick add waits on Shared list and Barcode scanning: tick Shared list and Barcode scanning too, or approve them first.');
+    case 'build_held': {
+      const sign = entry.questions.find((question) => question.key === 'sign-in');
+      const hold: BuildHold = { key: 'sign-in', reason: 'waiting', steps: [{ id: 'sign-in', title: 'Sign in' }], wholePlan: false, heists: ['barcode-scanning'] };
+      const held = heldRefusal([hold], [], new Set(['barcode-scanning']), () => sign?.card.question ?? 'How do you two sign in?', new Map([['barcode-scanning', 'Barcode scanning']]));
+      return new BuildRefusal(409, code, held!.words, { holds: [hold] });
+    }
     case 'build_too_large': return new BuildRefusal(413, code, 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
     case 'build_interrupted': return new BuildRefusal(503, code, BUILD_REFUSAL_WORDS.interrupted());
     default: return new BuildRefusal(409, code, `GC refused the approval (${code}).`);

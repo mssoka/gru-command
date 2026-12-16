@@ -86,6 +86,9 @@ interface Refusal {
   readonly words: string;
   /** The question to answer, for a heist an answer holds back. */
   readonly card: string | null;
+  /** A stale press about the queue (GC names the heists that moved), not
+   * about a newer version. */
+  readonly queue: boolean;
   /** What the page stood on when it came: Margo's turn and how each heist
    * stood. Once either moves on, the refusal is about what is gone. */
   readonly on: string;
@@ -705,8 +708,8 @@ class WavesView implements BlueprintPartHandle {
       }
       case 'build_stale':
       case 'build_changed':
-        return el('p', 'plan-waves__refusal-next', 'The build plan below is the newest version now: read it, then approve it.');
-      case 'build_started':
+        if (!refusal.queue) return el('p', 'plan-waves__refusal-next', 'The build plan below is the newest version now: read it, then approve it.');
+        return el('p', 'plan-waves__refusal-next', 'The build plan below says how each heist stands now: read it, then approve what is left.');
       case 'build_overtaken':
         return el('p', 'plan-waves__refusal-next', 'The build plan below says how each heist stands now: read it, then approve what is left.');
       default:
@@ -1306,11 +1309,12 @@ export const NO_ANSWER_WORDS = 'GC did not answer, so this page can\'t tell whet
 /** A refusal in its own words, and the question to answer for a heist an
  * answer holds back. */
 function refusalOf(error: unknown, on: string): Refusal {
-  if (!(error instanceof PlanClientError)) return { code: 'plan_failed', words: failedWords(error), card: null, on };
-  if (error.code === 'plan_unreachable') return { code: error.code, words: NO_ANSWER_WORDS, card: null, on };
+  if (!(error instanceof PlanClientError)) return { code: 'plan_failed', words: failedWords(error), card: null, queue: false, on };
+  if (error.code === 'plan_unreachable') return { code: error.code, words: NO_ANSWER_WORDS, card: null, queue: false, on };
   const holds = Array.isArray(error.details['holds']) ? (error.details['holds'] as readonly Partial<BuildHold>[]) : [];
   const card = holds.find((hold) => hold.reason === 'waiting' && typeof hold.key === 'string')?.key ?? null;
-  return { code: error.code, words: error.message, card, on };
+  const named = error.details['heists'];
+  return { code: error.code, words: error.message, card, queue: Array.isArray(named) && named.length > 0, on };
 }
 
 export const wavesPart: BlueprintPart = (mount) => new WavesView(mount);
