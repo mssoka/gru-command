@@ -286,6 +286,17 @@ export interface GruAwarenessOptions {
   readonly decisions?: Pick<DecisionService, 'decide'>;
   readonly readyForSurface?: (surface: string) => boolean;
   readonly modeForSurface?: (surface: string) => 'off' | 'shadow' | 'enforce' | null;
+  /** #693 phase 3: the jobs that build a plan's heists, by job id, with the
+   * plan, the heist and its requirements: a wake about one names them.
+   * Absent = no plan named. */
+  readonly jobPlans?: () => ReadonlyMap<string, AwarenessJobPlan>;
+}
+
+/** What a wake says of a job that builds a plan's heist. */
+export interface AwarenessJobPlan {
+  readonly planName: string;
+  readonly title: string;
+  readonly requirements: readonly string[];
 }
 
 interface DeliveryDebt {
@@ -690,9 +701,12 @@ export class GruAwareness {
   private mailboxHeldCause: string | null = null;
   private disposed = false;
 
+  private readonly jobPlans: (() => ReadonlyMap<string, AwarenessJobPlan>) | null;
+
   constructor(opts: GruAwarenessOptions) {
     this.file = join(opts.dir, AWARENESS_STATE_NAME);
     this.ledger = opts.ledger;
+    this.jobPlans = opts.jobPlans ?? null;
     this.mailbox = opts.mailbox ?? null;
     this.mailboxIntervalMs = opts.mailboxReconcileIntervalMs ?? 300_000;
     // Node clamps larger intervals to 1 ms, turning recovery into a storm.
@@ -1254,6 +1268,22 @@ export class GruAwareness {
     // The block is composed from one mailbox read: from here on it writes
     // in-memory state and `gru.wake-deferred` events only.
     const mailboxRows = this.passMailboxRows();
+    // A row about a job that builds a plan's heist names the plan, the
+    // heist and its requirements (#693 phase 3): read once per block, and
+    // only when a row is about a job.
+    let plans: { readonly byJob: ReadonlyMap<string, AwarenessJobPlan>; readonly agentJob: ReadonlyMap<string, string> } | null = null;
+    const planNote = (row: NotificationRecord): string => {
+      if (this.jobPlans === null) return '';
+      plans ??= {
+        byJob: this.jobPlans(),
+        agentJob: new Map(this.ledger.listAgents().flatMap((agent) => (agent.jobId === null ? [] : [[agent.id, agent.jobId] as const]))),
+      };
+      const jobId = (row.agentId === null ? undefined : plans.agentJob.get(row.agentId))
+        ?? [...plans.byJob.keys()].find((candidate) => row.kind.endsWith(`:${candidate}`));
+      const heist = jobId === undefined ? undefined : plans.byJob.get(jobId);
+      if (heist === undefined) return '';
+      return ` plan=${JSON.stringify(promptSafe(heist.planName))} heist=${JSON.stringify(promptSafe(heist.title))} requirements=${JSON.stringify(heist.requirements.join(', '))}`;
+    };
     const addNote = (id: string): void => {
       if (seenIds.has(id) || notes.length >= this.limits.maxActionNotes) return;
       const row = this.attentionRow(id, mailboxRows);
@@ -1289,9 +1319,10 @@ export class GruAwareness {
       // A decided card leads with the choice, not the title: the line is
       // bounded, so a long title must never clip away the option and the
       // owed follow-through. The detail stays one authenticated read away.
+      const plan = planNote(row);
       const line = decisionNote === ''
-        ? `- ${icon} [${row.id}] title=${JSON.stringify(promptSafe(row.title))}${detail} (routing: ${row.routing})`
-        : `- ${icon} [${row.id}]${decisionNote} title=${JSON.stringify(promptSafe(row.title))} (routing: ${row.routing})`;
+        ? `- ${icon} [${row.id}] title=${JSON.stringify(promptSafe(row.title))}${detail}${plan} (routing: ${row.routing})`
+        : `- ${icon} [${row.id}]${decisionNote} title=${JSON.stringify(promptSafe(row.title))}${plan} (routing: ${row.routing})`;
       notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line });
     };
     const addReceipt = (id: string): void => {

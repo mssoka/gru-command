@@ -1211,6 +1211,8 @@ async function main(): Promise<number> {
     dir: chatDir,
     ledger,
     bus,
+    // A wake about a plan heist's job names its plan and requirements.
+    jobPlans: () => buildStatus.board(ledger.listPlansInPlanning()).jobs,
     mailbox: engine.mailbox,
     mailboxReconcileIntervalMs: config.chat.mailboxReconcileIntervalMs,
     wakeMode: config.chat.notifyWake,

@@ -62,6 +62,10 @@ export interface JobPlan {
   readonly planId: string;
   readonly planName: string;
   readonly key: string;
+  /** The heist's title and the requirement ids it builds, as the newest
+   * version says (as it was handed over, for one the newest has dropped). */
+  readonly title: string;
+  readonly requirements: readonly string[];
 }
 
 /** What the board reads for its plans in one pass. */
@@ -299,8 +303,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const statuses = read(plans);
       const jobs = new Map<string, JobPlan>();
       for (const plan of plans) {
-        for (const heist of statuses.get(plan.id)!.status?.heists ?? []) {
-          if (heist.jobId !== null) jobs.set(heist.jobId, { planId: plan.id, planName: plan.name, key: heist.key });
+        const { status, handed } = statuses.get(plan.id)!;
+        const planned = new Map((version(plan).document?.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
+        for (const heist of status?.heists ?? []) {
+          if (heist.jobId === null) continue;
+          const title = planned.get(heist.key) ?? [...handed].reverse().find((candidate) => candidate.key === heist.key)?.title ?? heist.key;
+          jobs.set(heist.jobId, { planId: plan.id, planName: plan.name, key: heist.key, title, requirements: heist.requirements });
         }
       }
       return { summaries: summariesOf(plans, statuses), jobs };
