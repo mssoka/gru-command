@@ -16,6 +16,7 @@ import {
   GhBudgetExceededError,
   GhRateLimitedError,
   ghHttpStatus,
+  ghRateLimited,
   parseGitHubPrUrl,
   repoFullName,
   summarizeCheckRuns,
@@ -23,6 +24,8 @@ import {
   type GhMergePort,
   type GhPull,
   type GhPullReview,
+  type LaneRemoteResolver,
+  type RepoRef,
   type TrackedLane,
 } from './github-poll.js';
 import { classCounts, classifyLowRiskChange, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
@@ -51,19 +54,38 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
 export const AUTO_MERGE_REQUESTED_EVENT = 'merge.auto-requested';
 export const AUTO_MERGE_MERGED_EVENT = 'merge.auto-merged';
 export const AUTO_MERGE_LEFT_EVENT = 'merge.auto-left';
+/** GitHub throttled the merge request: it was not taken, and the head stays
+ * undecided. */
+export const AUTO_MERGE_THROTTLED_EVENT = 'merge.auto-throttled';
 const OUTCOME_EVENTS = [AUTO_MERGE_MERGED_EVENT, AUTO_MERGE_LEFT_EVENT] as const;
 
 /** The once-per-install FOR YOU card (id and kind), posted when some managed
  * repository merges by default rather than by the owner's own line. */
 export const AUTO_MERGE_ON_CARD = 'merge.auto-on';
+/** How many times the card may be asked again after a withdrawal. */
+export const AUTO_MERGE_CARD_MAX_ASKS = 100;
+
+/** The id of the card asked for the `index`-th time (1 = the first). */
+export function autoMergeCardId(index: number): string {
+  return index === 1 ? AUTO_MERGE_ON_CARD : `${AUTO_MERGE_ON_CARD}:${index}`;
+}
+
+function cardIndex(id: string): number {
+  return id === AUTO_MERGE_ON_CARD ? 1 : Number(id.slice(AUTO_MERGE_ON_CARD.length + 1));
+}
+
+function withdrawnUnanswered(card: NotificationRecord): boolean {
+  return card.resolvedBy === 'producer-withdrawn' && !notificationIsDecided(card);
+}
 export const AUTO_MERGE_KEEP_ON = 'keep-on';
 export const AUTO_MERGE_TURN_OFF = 'turn-off';
-/** The first automatic merge waits this long after the card was posted,
- * unless the owner answers it first. */
+/** The first automatic merge waits this long after the owner first saw the
+ * card, unless they answer it first. */
 export const AUTO_MERGE_FIRST_DAY_MS = 24 * 60 * 60 * 1000;
-/** A head Perkins passed that still waits on CI or on GitHub's mergeability
- * this long after the verdict is left to the owner: Gru presents a merge
- * only once GC has decided, so a head must not wait for ever. */
+/** A head Perkins passed that still waits (on CI, on GitHub's mergeability,
+ * on a minion, or on a read GitHub did not answer) this long after the
+ * verdict is left to the owner: it never waits for ever, and each waiting
+ * head costs reads every pass. */
 export const AUTO_MERGE_WAIT_LIMIT_MS = 60 * 60 * 1000;
 /** FEED notices about automatic merges. */
 export const AUTO_MERGE_MERGED_NOTICE = 'merge.auto-merged';
@@ -99,7 +121,7 @@ export type AutoMergeLeftReason =
 export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string>> = {
   repository_not_managed: 'the repository is not one GC manages',
   auto_off: 'automatic merging is off for this repository',
-  first_day: 'automatic merging starts 24 hours after GC first asked you about it',
+  first_day: 'automatic merging starts 24 hours after you first see GC\'s question about it',
   pr_not_registered: 'the pull request is not the one recorded for this work',
   draft: 'the pull request is a draft',
   base_branch_differs: 'the pull request targets another branch than the work was given',
@@ -164,6 +186,8 @@ export interface AutoMergeOptions {
   readonly managedRepos: () => readonly string[];
   /** The managed name of a lane's repository, or null when it is not one. */
   readonly repoNameFor: (repoPath: string) => string | null;
+  /** The origin of a lane's checkout, read as the poll reads it. */
+  readonly laneRemote: LaneRemoteResolver;
   /** The classifier; the real one unless a test swaps it. */
   readonly classify?: (input: LowRiskInput) => LowRiskJudgement;
   readonly now?: () => number;
@@ -175,9 +199,57 @@ interface Pending {
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
+/** What the ledger, the config and the pull request say about one head:
+ * nothing to decide now, wait, leave it to the owner, or go on. */
+type Go = {
+  readonly kind: 'go';
+  readonly readyAt: number;
+  readonly repoPath: string;
+  readonly recorded: { readonly branch: string; readonly sha: string };
+  readonly baseRef: string;
+};
+type Standing =
+  | { readonly kind: 'nothing' }
+  | { readonly kind: 'wait'; readonly why: string; readonly readyAt: number }
+  | { readonly kind: 'leave'; readonly reason: AutoMergeLeftReason; readonly extra: Readonly<Record<string, unknown>> }
+  | Go;
+const NOTHING: Standing = { kind: 'nothing' };
+
+function sameRepository(left: { readonly host: string; readonly owner: string; readonly repo: string }, right: RepoRef): boolean {
+  return left.host.toLowerCase() === right.host.toLowerCase() && left.owner.toLowerCase() === right.owner.toLowerCase() &&
+    left.repo.toLowerCase() === right.repo.toLowerCase();
+}
+
 /** Waiting: nothing is recorded, and the next pass looks again. */
 class AutoMergeWait {
   constructor(readonly why: string) {}
+}
+
+/** The job's newest merge request that has no outcome yet (merged, left,
+ * or throttled and so never taken). */
+export function pendingAutoMerge(
+  ledger: Pick<LedgerApi, 'latestJobEvent' | 'latestJobEventByPayloadField'>,
+  jobId: string,
+): Pending | null {
+  const requested = ledger.latestJobEvent(jobId, AUTO_MERGE_REQUESTED_EVENT);
+  const payload = payloadOf(requested);
+  if (requested === null || payload === null || typeof payload['head'] !== 'string') return null;
+  const head = payload['head'];
+  const settled = [...OUTCOME_EVENTS, AUTO_MERGE_THROTTLED_EVENT].some((kind) => {
+    const outcome = ledger.latestJobEventByPayloadField(jobId, kind, 'head', head);
+    return outcome !== null && outcome.seq > requested.seq;
+  });
+  return settled ? null : { head, payload };
+}
+
+/** Whether GC has merged `head` by itself, or has asked GitHub to and not
+ * yet seen the answer: the FOR YOU ready row then waits for GC instead of
+ * offering the owner a merge already under way. A head GC left to the owner
+ * is never covered. */
+export function autoMergeHasHead(ledger: Pick<LedgerApi, 'latestJobEvent' | 'latestJobEventByPayloadField'>, jobId: string, head: string): boolean {
+  const normalized = head.toLowerCase();
+  if (ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', normalized) !== null) return true;
+  return pendingAutoMerge(ledger, jobId)?.head === normalized;
 }
 
 function payloadOf(event: EventRecord | null): Readonly<Record<string, unknown>> | null {
@@ -219,15 +291,20 @@ export function changesRequested(reviews: readonly GhPullReview[]): boolean {
   return [...latest.values()].some((review) => review.state === 'CHANGES_REQUESTED');
 }
 
-/** CI on one head: `none` when nothing reported, `unreadable` when GitHub
- * holds more than one page of answers. */
+/** CI on one head: `none` when nothing reported or nothing that reported
+ * passed (every check skipped or neutral), `unreadable` when GitHub holds
+ * more than one page of answers. */
 export function headCiStatus(sha: string, checks: GhHeadChecks): 'green' | 'pending' | 'failed' | 'none' | 'unreadable' {
   if (checks.checkRunTotal !== checks.checkRuns.length || checks.statusTotal !== checks.statuses.length) return 'unreadable';
   if (checks.checkRuns.length === 0 && checks.statuses.length === 0) return 'none';
   const runs = summarizeCheckRuns(sha, checks.checkRuns);
   if (runs?.status === 'failed' || checks.statuses.some((status) => status.state !== 'success' && status.state !== 'pending')) return 'failed';
   if (runs?.status === 'pending' || checks.statuses.some((status) => status.state === 'pending')) return 'pending';
-  return 'green';
+  // Green needs something that ran and passed (review M1): a head whose
+  // checks were all skipped or neutral was not tested.
+  const passed = checks.checkRuns.some((run) => run.status === 'completed' && run.conclusion === 'success') ||
+    checks.statuses.some((status) => status.state === 'success');
+  return passed ? 'green' : 'none';
 }
 
 function describeClasses(files: readonly LowRiskFile[]): string {
@@ -275,10 +352,10 @@ export function autoMergeOnDecision(): NotificationDecision {
     question: 'Should GC merge pull requests that only change documentation, wording or tests by itself?',
     context:
       'GC can now merge such a pull request by itself once Perkins approved it and its checks passed. ' +
-      'Everything else still waits for you, and GC starts 24 hours after this card appeared unless you answer first.',
+      'Everything else still waits for you, and GC starts 24 hours after you first see this card unless you answer first.',
     recommendation: 'Leave it on: these changes carry little risk, and every automatic merge shows in the feed with a link.',
     recommendedOption: AUTO_MERGE_KEEP_ON,
-    ifNothing: 'If you do nothing, GC starts merging these pull requests by itself 24 hours after this card appeared.',
+    ifNothing: 'If you do nothing, GC starts merging these pull requests by itself 24 hours after you first saw this card.',
     reservedClass: 'merge',
     whyNotDelegable: 'Who merges pull requests is your call; Gru and Silas never decide it for you.',
     options: [
@@ -310,6 +387,7 @@ export class AutoMerger implements AutoMergeStep {
   private readonly config: () => MergeConfig;
   private readonly managedRepos: () => readonly string[];
   private readonly repoNameFor: (repoPath: string) => string | null;
+  private readonly laneRemote: LaneRemoteResolver;
   private readonly classify: (input: LowRiskInput) => LowRiskJudgement;
   private readonly now: () => number;
   private readonly log: Log;
@@ -322,6 +400,7 @@ export class AutoMerger implements AutoMergeStep {
     this.config = options.config;
     this.managedRepos = options.managedRepos;
     this.repoNameFor = options.repoNameFor;
+    this.laneRemote = options.laneRemote;
     this.classify = options.classify ?? classifyLowRiskChange;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => {});
@@ -344,17 +423,20 @@ export class AutoMerger implements AutoMergeStep {
       this.settleObserved(lane, pull, pending);
       return;
     }
-    const job = this.ledger.getJob(lane.jobId);
-    if (job === null || job.status !== 'in-review' || pull.merged || pull.state !== 'open') return;
     const head = pull.headSha?.toLowerCase() ?? null;
-    if (head === null || !FULL_SHA.test(head) || this.decided(lane.jobId, head)) return;
-    const readyAt = perkinsReadyAt(this.ledger, lane.jobId, head);
-    if (readyAt === null) return;
+    if (head === null || !FULL_SHA.test(head)) return;
+    const first = this.standing(lane, pull, head);
+    if (first.kind !== 'go') {
+      this.carryOut(first, lane, pull, head);
+      return;
+    }
+    const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
+    if (pass.repositoriesMerged.has(repoKey)) return;
     try {
-      await this.decide(pass, input, head);
+      await this.decide(pass, input, head, first, repoKey);
     } catch (error) {
       if (error instanceof AutoMergeWait) {
-        if (this.now() - readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) this.leave(lane, pull, head, 'still_waiting', { waiting_on: error.why });
+        this.carryOut({ kind: 'wait', why: error.why, readyAt: first.readyAt }, lane, pull, head);
         return;
       }
       if (error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
@@ -362,22 +444,35 @@ export class AutoMerger implements AutoMergeStep {
         // A read GitHub did not answer is tried again next pass, up to the
         // same hour as any other wait.
         this.log('warn', 'automatic merge: a GitHub read failed; trying again next pass', { job: lane.jobId, error: error.message.slice(0, 300) });
-        if (this.now() - readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) this.leave(lane, pull, head, 'still_waiting', { waiting_on: 'GitHub could not be read' });
+        this.carryOut({ kind: 'wait', why: 'GitHub could not be read', readyAt: first.readyAt }, lane, pull, head);
         return;
       }
       throw error;
     }
   }
 
-  /** Decide head `head`: merge it, leave it to the owner, or wait. */
-  private async decide(pass: AutoMergePass, input: AutoMergeConsideration, head: string): Promise<void> {
-    const { lane, pull } = input;
-    const pr = pull!;
-    const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): void => {
-      this.leave(lane, pr, head, reason, extra);
-    };
+  /**
+   * Every condition the ledger, the config and this pass's read of the pull
+   * request answer, read at once and synchronously. It runs before the
+   * GitHub reads and again after the last one, with no await between that
+   * second read and the merge request's record (#702 review H1): a hold, a
+   * Bin, a new review round or "Turn it off" that lands while GitHub is read
+   * stops the merge. One function serves both, so no condition is checked
+   * only once.
+   */
+  private standing(lane: TrackedLane, pr: GhPull, head: string): Standing {
+    const job = this.ledger.getJob(lane.jobId);
+    if (job === null || job.status !== 'in-review' || pr.merged || pr.state !== 'open') return NOTHING;
+    if (this.decided(lane.jobId, head) || this.pendingRequest(lane.jobId) !== null) return NOTHING;
+    const readyAt = perkinsReadyAt(this.ledger, lane.jobId, head);
+    if (readyAt === null) return NOTHING;
+    const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): Standing => ({ kind: 'leave', reason, extra });
     const laneRecord = this.ledger.listWorktrees({ jobId: lane.jobId }).find((record) => record.kind === 'job' && record.status !== 'swept');
     if (laneRecord === undefined) return leave('lane_unavailable');
+    // The pull request must be in the lane's own repository (review M2):
+    // the PR link is free text, the checkout's origin is not.
+    const origin = this.laneRemote(laneRecord.repoPath);
+    if (origin === null || !sameRepository(origin, lane.repo)) return leave('repository_not_managed', { origin: origin === null ? null : `${origin.host}/${origin.owner}/${origin.repo}` });
     const repoName = this.repoNameFor(laneRecord.repoPath);
     if (repoName === null || !this.managedRepos().includes(repoName)) return leave('repository_not_managed');
     const setting = mergeSettingFor(this.config(), repoName);
@@ -387,7 +482,6 @@ export class AutoMerger implements AutoMergeStep {
       if (card === 'off') return leave('auto_off', { setting: 'card' });
       if (card === 'waiting') return leave('first_day');
     }
-    const job = this.ledger.getJob(lane.jobId)!;
     const registered = job.prUrl === null ? null : parseGitHubPrUrl(job.prUrl);
     if (registered === null || registered.number !== pr.number || registered.owner.toLowerCase() !== lane.repo.owner.toLowerCase() ||
       registered.repo.toLowerCase() !== lane.repo.repo.toLowerCase()) return leave('pr_not_registered');
@@ -398,7 +492,7 @@ export class AutoMerger implements AutoMergeStep {
     if (baseRef === null || baseRef !== recorded.branch || (job.baseBranch !== null && job.baseBranch !== baseRef)) {
       return leave('base_branch_differs', { base: baseRef, given: job.baseBranch ?? recorded.branch });
     }
-    if (pr.mergeableState === null || pr.mergeableState === 'unknown') throw new AutoMergeWait('GitHub has not worked out whether it can merge');
+    if (pr.mergeableState === null || pr.mergeableState === 'unknown') return { kind: 'wait', why: 'GitHub has not worked out whether it can merge', readyAt };
     if (pr.mergeableState !== 'clean') return leave('not_mergeable', { mergeable_state: pr.mergeableState });
     const hold = this.ownerHold(lane, pr);
     if (hold !== null) return leave(hold.reason, hold.extra);
@@ -406,10 +500,28 @@ export class AutoMerger implements AutoMergeStep {
       return leave('work_unsettled');
     }
     if (this.ledger.listPendingDirectives({ jobId: lane.jobId, states: LIVE_DIRECTIVE_STATES }).length > 0) {
-      throw new AutoMergeWait('a minion is still working on it');
+      return { kind: 'wait', why: 'a minion is still working on it', readyAt };
     }
-    const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
-    if (pass.repositoriesMerged.has(repoKey)) return;
+    return { kind: 'go', readyAt, repoPath: laneRecord.repoPath, recorded, baseRef };
+  }
+
+  /** Act on a standing that is not `go`: record a leave, or a wait that ran
+   * past the hour. */
+  private carryOut(standing: Exclude<Standing, { readonly kind: 'go' }>, lane: TrackedLane, pr: GhPull, head: string): void {
+    if (standing.kind === 'leave') this.leave(lane, pr, head, standing.reason, standing.extra);
+    else if (standing.kind === 'wait' && this.now() - standing.readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) {
+      this.leave(lane, pr, head, 'still_waiting', { waiting_on: standing.why });
+    }
+  }
+
+  /** Read GitHub for head `head`, check everything again, then merge it,
+   * leave it to the owner, or wait. */
+  private async decide(pass: AutoMergePass, input: AutoMergeConsideration, head: string, first: Go, repoKey: string): Promise<void> {
+    const { lane, pull } = input;
+    const pr = pull!;
+    const leave = (reason: AutoMergeLeftReason, extra: Readonly<Record<string, unknown>> = {}): void => {
+      this.leave(lane, pr, head, reason, extra);
+    };
     const checks = await input.call(`head checks ${repoFullName(lane.repo)}@${head.slice(0, 12)}`, () => this.host.readHeadChecks({ repo: lane.repo, sha: head }));
     const ci = headCiStatus(head, checks);
     if (ci === 'unreadable') return leave('checks_unreadable', { check_runs: checks.checkRunTotal, statuses: checks.statusTotal });
@@ -418,23 +530,38 @@ export class AutoMerger implements AutoMergeStep {
     if (ci === 'pending') throw new AutoMergeWait('CI has not finished');
     const reviews = await input.call(`reviews ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.listPullReviews({ repo: lane.repo, number: pr.number }));
     if (changesRequested(reviews)) return leave('changes_requested');
-    const mergeBase = await input.call(`merge base ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergeBase({ repo: lane.repo, base: baseRef, head }));
-    const judgement = this.classify({ repoPath: laneRecord.repoPath, base: mergeBase, head, rulesAt: recorded.sha });
+    const mergeBase = await input.call(`merge base ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergeBase({ repo: lane.repo, base: first.baseRef, head }));
+    // The last read from GitHub is done: from here to the record of the
+    // request nothing awaits, so the ledger cannot change in between.
+    const final = this.standing(lane, pr, head);
+    if (final.kind !== 'go') {
+      this.carryOut(final, lane, pr, head);
+      return;
+    }
+    const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, rulesAt: final.recorded.sha });
     if (!judgement.lowRisk) return leave('not_low_risk', { merge_base: mergeBase, refusal: judgement.reason, path: judgement.path });
     // The merge call is the one request that must not be cut off by the
     // budget after its record is written: without room for it, wait.
     if (input.callsLeft() < 1) throw new AutoMergeWait('the poll budget for this pass is spent');
-    const identity = { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), branch: lane.branch, base_branch: baseRef, merge_base: mergeBase };
+    const identity = { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), branch: lane.branch, base_branch: final.baseRef, merge_base: mergeBase };
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_REQUESTED_EVENT,
       jobId: lane.jobId,
-      payload: { ...identity, ...filesRecord(judgement.files), rules_at: recorded.sha, manifest_blob: judgement.manifestBlob },
+      payload: { ...identity, ...filesRecord(judgement.files), rules_at: final.recorded.sha, manifest_blob: judgement.manifestBlob },
     });
     pass.repositoriesMerged.add(repoKey);
     let answer;
     try {
       answer = await input.call(`merge ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergePull({ repo: lane.repo, number: pr.number, sha: head }));
     } catch (error) {
+      if (ghRateLimited(error)) {
+        // A throttle is never a refusal (review L2), whatever status GitHub
+        // answered it with: the request was not taken. The head stays
+        // undecided, and the pass ends as the poll ends it on any throttle.
+        const throttle = error as GhApiError;
+        this.ledger.appendCustomEvent({ kind: AUTO_MERGE_THROTTLED_EVENT, jobId: lane.jobId, payload: { head, pr: pr.number, repo: repoFullName(lane.repo) } });
+        throw throttle instanceof GhRateLimitedError ? throttle : new GhRateLimitedError(throttle.message, throttle.causeText);
+      }
       const status = ghHttpStatus(error);
       if (status !== null && status >= 400 && status < 500) {
         this.leave(lane, pr, head, 'github_refused', { status, message: error instanceof Error ? error.message.slice(0, 300) : String(error) }, judgement.files);
@@ -517,19 +644,13 @@ export class AutoMerger implements AutoMergeStep {
 
   /** The newest merge request recorded for the job without an outcome. */
   private pendingRequest(jobId: string): Pending | null {
-    const requested = this.ledger.latestJobEvent(jobId, AUTO_MERGE_REQUESTED_EVENT);
-    const payload = payloadOf(requested);
-    if (requested === null || payload === null || typeof payload['head'] !== 'string') return null;
-    const settled = OUTCOME_EVENTS.some((kind) => {
-      const outcome = this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', payload['head'] as string);
-      return outcome !== null && outcome.seq > requested.seq;
-    });
-    return settled ? null : { head: payload['head'], payload };
+    return pendingAutoMerge(this.ledger, jobId);
   }
 
-  /** Whether `head` already has an outcome or a request. */
+  /** Whether `head` already has an outcome (a pending request is read
+   * separately; a throttled one leaves the head undecided). */
   private decided(jobId: string, head: string): boolean {
-    return [AUTO_MERGE_REQUESTED_EVENT, ...OUTCOME_EVENTS].some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
+    return OUTCOME_EVENTS.some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
   }
 
   /** A request without an outcome, settled by what this pass sees: merged
@@ -624,9 +745,24 @@ export class AutoMerger implements AutoMergeStep {
     });
   }
 
-  /** Post the card once per install, and carry out an answer. */
+  /** The newest card asked (`merge.auto-on`, then `merge.auto-on:2`, …), or
+   * null before the first. */
+  private currentCard(): NotificationRecord | null {
+    let current: NotificationRecord | null = null;
+    for (let index = 1; index <= AUTO_MERGE_CARD_MAX_ASKS; index += 1) {
+      const card = this.ledger.getNotification(autoMergeCardId(index));
+      if (card === null) return current;
+      current = card;
+    }
+    return current;
+  }
+
+  /** Ask the owner, once per time it is needed, and carry out an answer. A
+   * card withdrawn unanswered is a question never answered (review L1): when
+   * a repository comes back into scope without its own line, GC asks again
+   * under a new id. */
   private followOnCard(): void {
-    let card = this.ledger.getNotification(AUTO_MERGE_ON_CARD);
+    let card = this.currentCard();
     if (!this.cardNeeded()) {
       // The config now answers for every repository: an unanswered card
       // asks about nothing any more.
@@ -635,9 +771,14 @@ export class AutoMerger implements AutoMergeStep {
       }
       return;
     }
-    if (card === null) {
+    if (card === null || withdrawnUnanswered(card)) {
+      const index = card === null ? 1 : cardIndex(card.id) + 1;
+      if (index > AUTO_MERGE_CARD_MAX_ASKS) {
+        this.log('warn', 'automatic merge: the question was withdrawn too often to ask again; nothing merges by default', { card: card?.id ?? null });
+        return;
+      }
       card = this.notifications.post({
-        id: AUTO_MERGE_ON_CARD,
+        id: autoMergeCardId(index),
         kind: AUTO_MERGE_ON_CARD,
         routing: 'needs-owner',
         severity: 'info',
@@ -645,7 +786,7 @@ export class AutoMerger implements AutoMergeStep {
         detail: AUTO_MERGE_ON_DETAIL,
         decision: autoMergeOnDecision(),
       });
-      this.log('info', 'automatic merge: asked the owner once, on FOR YOU', { card: card.id });
+      this.log('info', 'automatic merge: asked the owner on FOR YOU', { card: card.id });
     }
     if (notificationIsDecided(card) && card.resolvedAt === null) {
       const off = card.decidedOption === AUTO_MERGE_TURN_OFF;
@@ -663,11 +804,14 @@ export class AutoMerger implements AutoMergeStep {
 
   /** The card's word for repositories without their own line. */
   private cardState(): 'on' | 'off' | 'waiting' {
-    const card = this.ledger.getNotification(AUTO_MERGE_ON_CARD);
-    if (card === null) return 'waiting';
+    const card = this.currentCard();
+    if (card === null || withdrawnUnanswered(card)) return 'waiting';
     if (card.decidedOption === AUTO_MERGE_TURN_OFF) return 'off';
     if (card.decidedOption === AUTO_MERGE_KEEP_ON) return 'on';
-    const posted = Date.parse(card.ts);
-    return Number.isFinite(posted) && this.now() - posted >= AUTO_MERGE_FIRST_DAY_MS ? 'on' : 'waiting';
+    // The day counts from when the owner first saw the card (review M3):
+    // on by default, never started behind their back.
+    if (card.shownAt === null) return 'waiting';
+    const shown = Date.parse(card.shownAt);
+    return Number.isFinite(shown) && this.now() - shown >= AUTO_MERGE_FIRST_DAY_MS ? 'on' : 'waiting';
   }
 }

@@ -2514,6 +2514,7 @@ async function main(): Promise<number> {
           config: () => config.merge,
           managedRepos: () => config.managedRepos,
           repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => config.managedRepos),
+          laneRemote: resolveLaneRemote,
           log: (level, msg, fields) => logger.log(level, msg, fields),
         }),
         log: (level, msg, fields) => logger.log(level, msg, fields),

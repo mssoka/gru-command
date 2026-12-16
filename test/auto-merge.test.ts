@@ -12,9 +12,11 @@ import {
   AUTO_MERGE_MERGED_EVENT,
   AUTO_MERGE_ON_CARD,
   AUTO_MERGE_REQUESTED_EVENT,
+  AUTO_MERGE_THROTTLED_EVENT,
   AUTO_MERGE_TURN_OFF,
   AUTO_MERGE_WAIT_LIMIT_MS,
   AutoMerger,
+  autoMergeCardId,
   changesRequested,
   headCiStatus,
   type AutoMergeLedger,
@@ -23,10 +25,12 @@ import {
 import {
   GhApiError,
   GhCliApi,
+  GhRateLimitedError,
   GhTimeoutError,
   ghHttpStatus,
   GitHubSignalPoll,
   repoFullName,
+  summarizeCheckRuns,
   type GhApiPort,
   type GhCheckRun,
   type GhCommandRunner,
@@ -36,6 +40,7 @@ import {
   type GhMergeResult,
   type GhPull,
   type GhPullReview,
+  type LaneRemoteResolver,
   type RepoRef,
   type TrackedLane,
 } from '../src/dispatch/github-poll.js';
@@ -135,20 +140,25 @@ class FakeHost implements GhMergePort {
   mergeBaseSha = MERGE_BASE;
   answers: MergeAnswer[] = [];
   readFailure: Error | null = null;
+  /** Something else that happens while GitHub answers a read. */
+  during: Partial<Record<'checks' | 'reviews' | 'mergeBase', () => void>> = {};
 
   async readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks> {
     this.calls.push(`checks ${input.repo.repo}@${input.sha.slice(0, 4)}`);
     if (this.readFailure !== null) throw this.readFailure;
+    this.during.checks?.();
     return this.checks;
   }
 
   async listPullReviews(input: { readonly repo: RepoRef; readonly number: number }): Promise<readonly GhPullReview[]> {
     this.calls.push(`reviews ${input.repo.repo}#${input.number}`);
+    this.during.reviews?.();
     return this.reviews;
   }
 
   async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<string> {
     this.calls.push(`merge-base ${input.repo.repo} ${input.base}`);
+    this.during.mergeBase?.();
     return this.mergeBaseSha;
   }
 
@@ -178,7 +188,11 @@ interface RigOptions {
   readonly now: () => number;
   readonly judgement: LowRiskJudgement;
   readonly ledger: AutoMergeLedger;
+  readonly laneRemote: LaneRemoteResolver;
 }
+
+/** The origin of each lane checkout, as `git remote` reads it. */
+const ORIGINS: LaneRemoteResolver = (path) => (path === REPO_PATH ? { ...REPO } : path === OTHER_PATH ? { ...OTHER_REPO } : null);
 
 /** An explicit `[merge] auto = "low-risk"`: no card, no first day. */
 const EXPLICIT: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: {} };
@@ -198,6 +212,7 @@ function rig(): Rig {
         config: () => overrides.config ?? EXPLICIT,
         managedRepos: () => overrides.managed ?? ['app', 'site'],
         repoNameFor: (path) => (path === REPO_PATH ? 'app' : path === OTHER_PATH ? 'site' : null),
+        laneRemote: overrides.laneRemote ?? ORIGINS,
         classify: (input) => {
           judged.push(input);
           return overrides.judgement ?? { ...LOW_RISK, head: input.head };
@@ -294,7 +309,7 @@ describe('each condition failing on its own leaves the pull request to the owner
     // Its path is no managed repository's.
     const other = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
     const merger = new AutoMerger({
-      ledger: r.ledger, notifications: r.center, host: r.host, config: () => EXPLICIT, managedRepos: () => ['app'], repoNameFor: () => null,
+      ledger: r.ledger, notifications: r.center, host: r.host, config: () => EXPLICIT, managedRepos: () => ['app'], repoNameFor: () => null, laneRemote: ORIGINS,
     });
     await consider(merger, other, openPull(other));
     expect([...leftReasons(r.ledger, 'job-1'), ...leftReasons(r.ledger, 'job-2')]).toEqual(['repository_not_managed', 'repository_not_managed']);
@@ -329,10 +344,18 @@ describe('each condition failing on its own leaves the pull request to the owner
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     await consider(r.merger(), lane, openPull(lane, { number: 70 }));
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['pr_not_registered']);
-    // The same number in another repository.
+  });
+
+  it("a pull request outside the lane's own repository, or a lane whose origin cannot be read", async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    // Another host with the same owner and name is another repository.
+    await consider(r.merger({ laneRemote: () => ({ ...REPO, host: 'github.example.test' }) }), lane, openPull(lane));
     const other = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
-    await consider(r.merger(), { ...other, repo: OTHER_REPO }, openPull(other));
-    expect(leftReasons(r.ledger, 'job-2')).toEqual(['pr_not_registered']);
+    await consider(r.merger({ laneRemote: () => null }), other, openPull(other));
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'repository_not_managed', origin: 'github.example.test/acme/app' })]);
+    expect(events(r.ledger, 'job-2', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'repository_not_managed', origin: null })]);
+    expect(r.host.calls).toEqual([]);
   });
 
   it('a draft, or a read that did not say whether it is one', async () => {
@@ -428,6 +451,20 @@ describe('each condition failing on its own leaves the pull request to the owner
     r.host.checks = { checkRuns: [], checkRunTotal: 0, statuses: [], statusTotal: 0 };
     await consider(r.merger(), lane, openPull(lane));
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['no_ci']);
+  });
+
+  it('checks that were all skipped or neutral: nothing ran and passed', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const skipped: GhCheckRun = { ...GREEN, name: 'test', conclusion: 'skipped' };
+    r.host.checks = { checkRuns: [skipped, { ...GREEN, name: 'label', conclusion: 'neutral' }], checkRunTotal: 2, statuses: [], statusTotal: 0 };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['no_ci']);
+    expect(r.host.merges()).toEqual([]);
+    expect(headCiStatus(H, { checkRuns: [skipped], checkRunTotal: 1, statuses: [], statusTotal: 0 })).toBe('none');
+    expect(headCiStatus(H, { checkRuns: [skipped, GREEN], checkRunTotal: 2, statuses: [], statusTotal: 0 })).toBe('green');
+    // Every other reader of the check-run summary still reads a skipped run as it did.
+    expect(summarizeCheckRuns(H, [skipped])?.status).toBe('green');
   });
 
   it('a failed check run, or a failed or errored commit status', async () => {
@@ -582,6 +619,123 @@ describe('the merge call', () => {
   });
 });
 
+describe('a throttle on the merge call', () => {
+  it('is never a refusal: nothing is left to the owner, the head stays undecided, and the pass ends', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.answers = [new GhApiError('merge acme/app#7: gh exited 1', 'gh: API rate limit exceeded for installation (HTTP 403)')];
+    await expect(consider(r.merger(), lane, openPull(lane))).rejects.toBeInstanceOf(GhRateLimitedError);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_THROTTLED_EVENT)).toEqual([expect.objectContaining({ head: H, pr: 7 })]);
+    expect(r.ledger.listNotifications({ limit: 10 }).filter((row) => row.kind.startsWith('merge.auto-'))).toEqual([]);
+    // The next pass asks again, once.
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge app#7@aaaa']);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_MERGED_EVENT)).toHaveLength(1);
+  });
+});
+
+describe('a change on the board while GitHub is read stops the merge', () => {
+  it('a hold on the work recorded while the reviews are read', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.reviews = () => {
+      r.ledger.recordDecision({ subject: 'job:job-1', decision: 'hold', covers: ['pr-conflict'], reason: 'wait', by: 'owner' });
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['owner_hold']);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([]);
+    expect(r.host.merges()).toEqual([]);
+  });
+
+  it('a hold on the pull request recorded while the merge base is read', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.mergeBase = () => {
+      r.ledger.recordDecision({ subject: 'pr:acme/app#7', decision: 'hold', covers: ['pr-conflict'], reason: 'wait', by: 'owner' });
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['owner_hold']);
+    expect(r.host.merges()).toEqual([]);
+  });
+
+  it('the work binned while the checks are read: nothing is merged and it stays binned', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.checks = () => {
+      r.ledger.setJobStatus('job-1', 'binned');
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([]);
+    expect(r.ledger.getJob('job-1')?.status).toBe('binned');
+  });
+
+  it('a new review round opened on the same head while the reviews are read', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.host.during.reviews = () => {
+      const round = r.ledger.addRound({ jobId: 'job-1', targetRef: H });
+      r.ledger.setRoundStatus(round.id, 'live');
+    };
+    await consider(r.merger(), lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([]);
+  });
+
+  it('"Turn it off" answered on the card while the reviews are read', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    r.merger({ config: DEFAULT_MERGE_CONFIG }).beginPass();
+    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web');
+    const later = Date.now() + 2 * AUTO_MERGE_FIRST_DAY_MS;
+    r.host.during.reviews = () => {
+      r.ledger.recordNotificationDecision(AUTO_MERGE_ON_CARD, AUTO_MERGE_TURN_OFF, 'web');
+    };
+    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => later }), lane, openPull(lane));
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'auto_off', setting: 'card' })]);
+    expect(r.host.merges()).toEqual([]);
+  });
+
+  it('a new obligation, or an owner question, arriving while GitHub is read', async () => {
+    const r = rig();
+    const one = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    let obligations: readonly never[] = [];
+    r.host.during.checks = () => {
+      obligations = [{ id: 'obligation-1' } as never];
+    };
+    await consider(r.merger({ ledger: withReads(r.ledger, { listObligations: () => obligations }) }), one, openPull(one));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['open_obligation']);
+    const two = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+    let questions: readonly NotificationRecord[] = [];
+    r.host.during = {
+      mergeBase: () => {
+        questions = [{ id: 'q', kind: 'gru.owner-escalation', title: 'A question', detail: `About ${prUrl(REPO, 8)}`, decision: null, agentId: null } as NotificationRecord];
+      },
+    };
+    await consider(r.merger({ ledger: withReads(r.ledger, { listNotifications: () => questions }) }), two, openPull(two));
+    expect(leftReasons(r.ledger, 'job-2')).toEqual(['owner_question']);
+    expect(r.host.merges()).toEqual([]);
+  });
+
+  it('a minion directive going live while the checks are read waits, and the next pass merges once it settles', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    let live: readonly never[] = [];
+    r.host.during.checks = () => {
+      live = [{} as never];
+    };
+    const ledger = withReads(r.ledger, { listPendingDirectives: () => live });
+    await consider(r.merger({ ledger }), lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([]);
+    r.host.during = {};
+    live = [];
+    await consider(r.merger({ ledger }), lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa']);
+  });
+});
+
 describe('a restart between "merge asked" and its outcome', () => {
   it('after the request is recorded and before the call: the next process asks nothing and leaves it to the owner', async () => {
     const r = rig();
@@ -626,7 +780,7 @@ describe('a restart between "merge asked" and its outcome', () => {
 });
 
 describe('the owner hears about it first', () => {
-  it('without an explicit setting, FOR YOU asks once and the first merge waits a day from that card', async () => {
+  it('without an explicit setting, FOR YOU asks once and the first merge waits a day from when the owner saw the card', async () => {
     const r = rig();
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     await consider(r.merger({ config: DEFAULT_MERGE_CONFIG }), lane, openPull(lane));
@@ -634,15 +788,21 @@ describe('the owner hears about it first', () => {
     expect(card).toMatchObject({ routing: 'needs-owner', kind: 'merge.auto-on' });
     expect(card?.decision?.options.map((option) => option.id)).toEqual([AUTO_MERGE_KEEP_ON, AUTO_MERGE_TURN_OFF]);
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['first_day']);
-    // A restart neither asks again nor starts the day again.
+    // Never shown: nothing merges, however long ago it was posted.
     const posted = Date.parse(card!.ts);
-    const other = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
-    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => posted + AUTO_MERGE_FIRST_DAY_MS - 1 }), other, openPull(other));
+    const unseen = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => posted + 3 * AUTO_MERGE_FIRST_DAY_MS }), unseen, openPull(unseen));
     expect(leftReasons(r.ledger, 'job-2')).toEqual(['first_day']);
+    // Shown: the day runs from then; a restart neither asks again nor starts it again.
+    const shown = Date.parse(r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web')!.shownAt!);
+    const other = seedReady(r.ledger, { jobId: 'job-3', number: 9 });
+    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => shown + AUTO_MERGE_FIRST_DAY_MS - 1 }), other, openPull(other));
+    expect(leftReasons(r.ledger, 'job-3')).toEqual(['first_day']);
     expect(r.ledger.listNotifications({ limit: 50 }).filter((row) => row.kind === 'merge.auto-on')).toHaveLength(1);
-    const third = seedReady(r.ledger, { jobId: 'job-3', number: 9 });
-    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => posted + AUTO_MERGE_FIRST_DAY_MS }), third, openPull(third));
-    expect(r.host.merges()).toEqual(['merge app#9@aaaa']);
+    const fourth = seedReady(r.ledger, { jobId: 'job-4', number: 10 });
+    await consider(r.merger({ config: DEFAULT_MERGE_CONFIG, now: () => shown + AUTO_MERGE_FIRST_DAY_MS }), fourth, openPull(fourth));
+    expect(r.host.merges()).toEqual(['merge app#10@aaaa']);
+    expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)?.decision?.context).toContain('24 hours after you first see this card');
   });
 
   it('"Leave it on" starts it at once; "Turn it off" stops it; the producer closes the card', async () => {
@@ -674,6 +834,29 @@ describe('the owner hears about it first', () => {
     expect(r2.ledger.getNotification(AUTO_MERGE_ON_CARD)?.resolvedAt).toBeNull();
     r2.merger({ config: { auto: 'low-risk', autoExplicit: false, repos: { app: 'off', site: 'low-risk' } } }).beginPass();
     expect(r2.ledger.getNotification(AUTO_MERGE_ON_CARD)).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+  });
+
+  it('a withdrawn card is a question never answered: a repository back in scope without its own line is asked about again', async () => {
+    const r = rig();
+    r.merger({ config: DEFAULT_MERGE_CONFIG }).beginPass();
+    r.ledger.markNotificationShown(AUTO_MERGE_ON_CARD, 'web');
+    const covered: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: { app: 'off' } };
+    r.merger({ config: covered, managed: ['app'] }).beginPass();
+    expect(r.ledger.getNotification(AUTO_MERGE_ON_CARD)).toMatchObject({ resolvedBy: 'producer-withdrawn' });
+    // Days later `site` is added with no line of its own.
+    const later = Date.now() + 3 * AUTO_MERGE_FIRST_DAY_MS;
+    const site = seedReady(r.ledger, { jobId: 'job-1', number: 8, repo: OTHER_REPO });
+    await consider(r.merger({ config: covered, now: () => later }), site, openPull(site));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual(['first_day']);
+    expect(r.host.merges()).toEqual([]);
+    const again = r.ledger.getNotification(autoMergeCardId(2));
+    expect(again).toMatchObject({ kind: 'merge.auto-on', routing: 'needs-owner', resolvedAt: null });
+    // Its answer counts, not the withdrawn card's.
+    r.ledger.recordNotificationDecision(autoMergeCardId(2), AUTO_MERGE_KEEP_ON, 'web');
+    passPerkins(r.ledger, 'job-1', H2);
+    await consider(r.merger({ config: covered, now: () => later }), site, openPull(site, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge site#8@bbbb']);
+    expect(r.ledger.getNotification(autoMergeCardId(3))).toBeNull();
   });
 });
 
@@ -732,6 +915,34 @@ describe('on the GitHub poll', () => {
     api.pulls.set('acme/site', [openPull(site)]);
     await poll(r, api, r.merger()).pollOnce();
     expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge site#8@aaaa']);
+  });
+
+  it("a PR link naming another repository's pull request at the reviewed head: never merged there", async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const mirror: RepoRef = { host: 'github.com', owner: 'someone-else', repo: 'app-mirror' };
+    r.ledger.setJobPr('job-1', prUrl(mirror, 7));
+    const api = new FakeGhApi();
+    api.pulls.set('someone-else/app-mirror', [openPull({ ...lane, repo: mirror, prUrl: prUrl(mirror, 7) })]);
+    await poll(r, api, r.merger()).pollOnce();
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'repository_not_managed', origin: 'github.com/acme/app' })]);
+    expect(r.host.calls).toEqual([]);
+  });
+
+  it('a throttled merge call ends the pass: the next lane is not read until a later pass', async () => {
+    const r = rig();
+    const app = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const site = seedReady(r.ledger, { jobId: 'job-2', number: 8, repo: OTHER_REPO });
+    const api = new FakeGhApi();
+    api.pulls.set('acme/app', [openPull(app)]);
+    api.pulls.set('acme/site', [openPull(site)]);
+    r.host.answers = [new GhApiError('merge acme/app#7: gh exited 1', 'gh: You have exceeded a secondary rate limit (HTTP 403)')];
+    const merger = r.merger();
+    await poll(r, api, merger).pollOnce();
+    expect(r.host.calls.filter((call) => call.includes('site'))).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    await poll(r, api, merger).pollOnce();
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge app#7@aaaa', 'merge site#8@aaaa']);
   });
 
   it('every call counts against the pass budget', async () => {

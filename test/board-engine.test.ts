@@ -822,6 +822,25 @@ describe('board engine — FOR YOU owner-PR projection on the snapshot', () => {
     expect(rows.map((row) => `${row.jobId}:${row.provider}`)).toEqual(['job-a:gitlab', 'job-b:github']);
   });
 
+  it('offers no merge GC is making by itself, and offers every one GC left to the owner (#702)', () => {
+    const { api, engine } = fresh();
+    stageReadyJob(api, 'job-a');
+    stageReadyJob(api, 'job-b');
+    stageReadyJob(api, 'job-c');
+    // job-a: GC asked GitHub to merge this head and has no answer yet.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-a', payload: { head: SHA, pr: 7 } });
+    // job-b: GC merged this head; the poll has not yet seen it merged.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-b', payload: { head: SHA, pr: 7 } });
+    api.appendCustomEvent({ kind: 'merge.auto-merged', jobId: 'job-b', payload: { head: SHA, pr: 7 } });
+    // job-c: GC asked, and GitHub refused: it is the owner's again.
+    api.appendCustomEvent({ kind: 'merge.auto-requested', jobId: 'job-c', payload: { head: SHA, pr: 7 } });
+    api.appendCustomEvent({ kind: 'merge.auto-left', jobId: 'job-c', payload: { head: SHA, pr: 7, reason: 'github_refused' } });
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-c']);
+    // A throttled request was never taken: the row shows again.
+    api.appendCustomEvent({ kind: 'merge.auto-throttled', jobId: 'job-a', payload: { head: SHA, pr: 7 } });
+    expect(engine.snapshot().ownerPrs.map((row) => row.jobId)).toEqual(['job-a', 'job-c']);
+  });
+
   it('drops the GitLab row when the MR is merged after the approval', () => {
     const { api, engine } = fresh();
     stageReadyGitLabMrJob(api, 'job-gl-merged', SHA, { state: 'merged', mergeable: 'unknown' });
