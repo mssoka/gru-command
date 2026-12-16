@@ -166,7 +166,7 @@ const PINS: Record<string, number> = {
   'onboarding-origin.test.ts': 7,
   'onboarding-service.test.ts': 32,
   'onboarding-real-service.test.ts': 1,
-  'onboarding-proof.test.ts': 147,
+  'onboarding-proof.test.ts': 148,
   'redaction.test.ts': 18,
   'owner-actions.test.ts': 51,
   'owner-approvals.test.ts': 70,
