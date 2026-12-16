@@ -9,6 +9,7 @@ import {
   evaluatePipelineEntry,
   pipelineBlockingReason,
   pipelineCorrectionVersion,
+  prerequisiteCyclePath,
   type PipelineCapacityView,
   type PipelineEntryRecord,
 } from '../src/ledger/pipeline.js';
@@ -130,6 +131,28 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
         prerequisites: [{ id: 'pipe-self', milestone: 'admitted' }],
       }),
     ).toThrow(/cannot depend on itself/);
+    db.close();
+  });
+
+  it('walks each prerequisite once when it looks for a cycle, so a ladder of waits (a big plan\'s build order) is checked at once', () => {
+    const { db, ledger } = boot();
+    // Each rung waits on the 8 before it: the paths down the ladder grow
+    // about twofold per rung, its entries by one.
+    const rungs = 22;
+    for (let rung = 0; rung < rungs; rung += 1) {
+      const below = Array.from({ length: Math.min(rung, 8) }, (_, back) => ({ id: `rung-${rung - 1 - back}`, milestone: 'admitted' }));
+      enqueue(ledger, `rung-${rung}`, { prerequisites: below });
+    }
+    const byId = new Map(ledger.listPipelineEntries().map((entry) => [entry.id, entry] as const));
+    let reads = 0;
+    const counted = { get: (id: string): PipelineEntryRecord | undefined => ((reads += 1), byId.get(id)) };
+    const top = byId.get(`rung-${rungs - 1}`)!;
+    expect([prerequisiteCyclePath(top, counted), reads <= rungs]).toEqual([null, true]);
+    // A loop through the whole ladder is still found, with its path.
+    const looped = new Map(byId).set('rung-0', { ...byId.get('rung-0')!, prerequisites: [{ id: top.id, milestone: 'admitted' }] });
+    reads = 0;
+    const path = prerequisiteCyclePath(top, { get: (id) => ((reads += 1), looped.get(id)) });
+    expect([path?.[0], path?.at(-2), path?.at(-1), reads <= rungs]).toEqual([top.id, 'rung-0', top.id, true]);
     db.close();
   });
 });
