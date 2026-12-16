@@ -187,7 +187,7 @@ class FakeHost implements GhMergePort, GhReviewedPort {
 
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
     this.calls.push(`commits since ${input.from.slice(0, 4)} on ${input.branch}`);
-    if (this.gap !== null) throw new RevertScanGapError('too many', this.gap);
+    if (this.gap !== null) throw new RevertScanGapError('too many', this.gap, NEW_TIP);
     return { commits: this.branchCommits, tip: this.branchCommits.at(-1)?.sha ?? input.from };
   }
 
@@ -886,14 +886,24 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(scans()).toBe(2);
   });
 
-  it('a gap too long to read stops the repository, and the next look starts from GC\'s next merge', async () => {
+  it('a gap too long to read stops the repository, and the next look starts at the tip it was found at', async () => {
     const r = rig();
     r.host.gap = REVERT_SCAN_MAX_COMMITS + 1;
     const { merger, second } = await afterOneMerge(r);
     await consider(merger, second, openPull(second, { headSha: H2 }));
-    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'reverts_unreadable', commits_since_last_look: REVERT_SCAN_MAX_COMMITS + 1 });
+    const stop = currentStop(r.ledger, REPO)!;
+    expect(stop.payload).toMatchObject({ reason: 'reverts_unreadable', commits_since_last_look: REVERT_SCAN_MAX_COMMITS + 1 });
     expect(r.host.merges()).toEqual(['merge #7']);
-    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: null });
+    expect(allEvents(r.ledger, AUTO_MERGE_REVERT_SCAN_EVENT).at(-1)).toMatchObject({ tip: NEW_TIP, gap: REVERT_SCAN_MAX_COMMITS + 1 });
+    // After "Start again", a revert of #7 landed after the gap is still read.
+    r.host.gap = null;
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    r.host.branchCommits = [{ sha: '5'.repeat(40), message: 'Revert "x"\n\nReverts acme/app#7' }];
+    const before = r.host.calls.length;
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.calls.slice(before)).toContain(`commits since ${NEW_TIP.slice(0, 4)} on main`);
+    expect(r.host.merges()).toEqual(['merge #7']);
+    expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'reverted', revert_commit: '5'.repeat(40) });
   });
 
   it('a revert scan GitHub does not answer holds the merge, and it is tried again', async () => {
@@ -1018,8 +1028,11 @@ describe('GitHub, for the default branch and the revert', () => {
     expect(two.seen[1]).toContain(`repos/acme/app/compare/${OLD_TIP}...main?per_page=100&page=2`);
     const none = runner([{ total_commits: 0, commits: [] }]);
     expect(await new GhReviewedApi(none.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).toEqual({ commits: [], tip: OLD_TIP });
-    const far = runner([{ total_commits: REVERT_SCAN_MAX_COMMITS + 1, commits: page(1, 100) }]);
-    await expect(new GhReviewedApi(far.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).rejects.toBeInstanceOf(RevertScanGapError);
+    const far = runner([{ total_commits: REVERT_SCAN_MAX_COMMITS + 1, commits: page(1, 100) }, { object: { sha: NEW_TIP.toUpperCase() } }]);
+    const gap = await new GhReviewedApi(far.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'release/v2' }).catch((error: unknown) => error);
+    expect(gap).toBeInstanceOf(RevertScanGapError);
+    expect((gap as RevertScanGapError).tip).toBe(NEW_TIP);
+    expect(far.seen[1]).toContain('repos/acme/app/git/ref/heads/release/v2');
     const broken = runner([{ total_commits: 1, commits: [{ sha: 'nope' }] }]);
     await expect(new GhReviewedApi(broken.run).commitsSince({ repo: REPO, from: OLD_TIP, branch: 'main' })).rejects.toBeInstanceOf(GhApiError);
   });
