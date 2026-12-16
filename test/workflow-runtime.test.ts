@@ -517,6 +517,7 @@ describe('GC-owned workflow resources', () => {
     expect(review).toContain('When the failed lens delivered a report (its content missing or unreadable), its replacement reviews the same head as the same kind of review and names it: `"replaces_review": { "job_id": "<failed review>", "reason": "<why it failed>" }`.');
     expect(review).toContain('The failed report stays on record and stops counting on that head, and `review-rounds` lists it as replaced; without the name the head counts both, and every later full round needs one lens more. Never replace a report that raised findings to set them aside: triage them.');
     expect(flat('present.md')).toContain('Name every review a replacement took the place of (`review-rounds` lists each as replaced), with the review that replaced it and why.');
+    expect(review).toContain('A row with `replaced_by` set is not uncovered: that review replaced it, and it is the one to wait for.');
   });
 
   it('waits for a base run that the lane stays on, takes every lens into an earned round and reads the final head in review-rounds (#703 review round 2)', () => {

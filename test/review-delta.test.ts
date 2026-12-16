@@ -1395,6 +1395,7 @@ describe('reading the effect from the ledger (#703)', () => {
       });
       expect(r.service.reviewRequest('rev-full')).toMatchObject({
         state: 'delivered', counts_as_coverage: true, coverage_kind: 'round', outside_reviewed: [], coverage_reason: 'report delivered',
+        replaced_by: null,
       });
       // #703: once a later review of its lens replaces it, it reads as on record and not counted.
       const replacement = await r.service.dispatch(review('rev-full-again', w.repo.path, fix, {
@@ -1403,7 +1404,7 @@ describe('reading the effect from the ledger (#703)', () => {
       }));
       expect((await replacement.settled).ok).toBe(true);
       expect(r.service.reviewRequest('rev-full')).toMatchObject({
-        state: 'delivered', counts_as_coverage: false,
+        state: 'delivered', counts_as_coverage: false, replaced_by: 'rev-full-again',
         coverage_reason: 'report delivered, but review "rev-full-again" replaced it (its report said the content was missing): it is on record and no longer counts',
       });
     } finally {

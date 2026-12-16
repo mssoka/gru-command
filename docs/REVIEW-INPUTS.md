@@ -1472,7 +1472,7 @@ otherwise as soon as it does:
 
 | `outcome` | When | What the lane does next |
 | --- | --- | --- |
-| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules |
+| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules; a row with `replaced_by` set is not uncovered: that review replaced it, and it is the one to wait for (§13) |
 | `review_failed` | a named review is `failed` | its part is uncovered: it replaces it with a new request and a new job id, then waits naming the new id in its place and every other review not yet delivered |
 | `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has checked it 30 minutes or more after it was due and not resumed it (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
 | `ci_failed` | the CI on `ci_sha` failed | it fixes it and waits on the new head, or after a re-run on the same head waits with `ci_after_seq` set to the answer's `ci.observed_seq` |
@@ -1503,7 +1503,7 @@ cancels, any other block, and a parked job are final: `review_stopped` at once.
 
 The answer (`200`) carries `outcome`, a plain `detail`, `waited_ms`, `wait_s`,
 one row per named review — `state`, `counts_as_coverage`, `coverage_reason`,
-`reason`, `queue` as the readback gives them (§10), and, once delivered,
+`replaced_by` (§13), `reason`, `queue` as the readback gives them (§10), and, once delivered,
 `report`: the reviewer's `agent_id` and `session_file`, the transcript whose
 last message is its report, and `resume` (above) — and `ci`: the head asked
 about, its `state` (`green`, `pending`, `failed`, or `not-observed` while the
@@ -1711,8 +1711,9 @@ or a malformed field, is `400 review_replacement_invalid`
 job records `job.review-replaces` (`replaces`, `reason`, `target_sha`, `kind`).
 From then on the replaced review no longer counts on its head, so the head needs
 one review per lens, not one per job. It stays on record: its report and
-findings are kept, its readback says `counts_as_coverage: false` and names the
-review that replaced it and why, and `review-rounds` lists it under the head's
+findings are kept, its readback says `counts_as_coverage: false`, names the
+review that replaced it in `replaced_by` (null for a review none replaced) and
+says why in `coverage_reason`, and `review-rounds` lists it under the head's
 `replaced` with `replaced_by` and `reason`. A blind lens's replacement is the one
 §7 already records (a released or non-qualifying report never counts).
 

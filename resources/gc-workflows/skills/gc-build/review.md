@@ -85,7 +85,8 @@ once delivered, `report`: the reviewer's session transcript, whose last message 
 its report. Then act on the answer's `outcome`:
 - `settled`: every named review has delivered. A row with
   `counts_as_coverage: false` is not coverage until it is replaced under the blind
-  rules below.
+  rules below. A row with `replaced_by` set is not uncovered: that review
+  replaced it, and it is the one to wait for.
 - `limit`: nothing settled within `wait_s` (at most 540, default 100): call it
   again with the same body. A `stopped` row with `resume` set was stopped by its
   provider's usage limit, and GC resumes it by itself: keep waiting for it. A

@@ -413,6 +413,9 @@ export interface ReviewWaitRow {
   readonly state: ReviewRequestState;
   readonly counts_as_coverage: boolean;
   readonly coverage_reason: string;
+  /** #703: the review that replaced this one, which is the one to wait for;
+   * null when none did. */
+  readonly replaced_by: string | null;
   readonly reason: string | null;
   readonly queue: ReviewRequestReadback['queue'];
   /** Set once the review is delivered: the reviewer's report is its last
@@ -537,9 +540,15 @@ export function reviewWaitOutcome(rows: readonly ReviewWaitRow[], ci: ReviewWait
       ...(ci !== null ? [`CI passed on ${short(ci.sha)}`] : []),
     ];
     const uncounted = rows.filter((row) => !row.counts_as_coverage);
-    const coverage = uncounted.length === 0 ? '' : ` ${names(uncounted)} does not count as coverage (see its coverage_reason): ` +
+    // #703: a review a replacement took the place of is not uncovered: the
+    // replacement is the one to wait for.
+    const replaced = uncounted.flatMap((row) => row.replaced_by === null ? [] : [
+      ` Review "${row.job_id}" does not count: review "${row.replaced_by}" replaced it, and "${row.replaced_by}" is the one to wait for.`,
+    ]);
+    const others = uncounted.filter((row) => row.replaced_by === null);
+    const coverage = others.length === 0 ? '' : ` ${names(others)} does not count as coverage (see its coverage_reason): ` +
       'replace it under the blind-coverage rules before you rely on it.';
-    return { outcome: 'settled', detail: `${parts.join(', and ')}.${coverage}` };
+    return { outcome: 'settled', detail: `${parts.join(', and ')}.${replaced.join('')}${coverage}` };
   }
   return null;
 }
@@ -671,6 +680,7 @@ export class ReviewWaits {
           state: readback.state,
           counts_as_coverage: readback.counts_as_coverage,
           coverage_reason: readback.coverage_reason,
+          replaced_by: readback.replaced_by,
           reason: readback.reason,
           queue: readback.queue,
           report: readback.state === 'delivered' ? this.opts.reportOf(id) : null,

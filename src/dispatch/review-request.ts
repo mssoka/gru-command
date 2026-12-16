@@ -73,6 +73,9 @@ export interface ReviewRequestReadback {
   /** #703: a fix-check's files outside the reviewed change, each with the
    * reason it was admitted on; empty for a round. */
   readonly outside_reviewed: readonly ReviewOutsideReviewed[];
+  /** #703: the review of the same lens that replaced this one (it is on
+   * record and no longer counts); null when none did. */
+  readonly replaced_by: string | null;
 }
 
 /** The identity a retry is matched by: the SHA-256 of the request body as
@@ -171,6 +174,7 @@ export function readReviewRequest(input: {
     : `no delivered report (the request is ${state})`;
   const delta = input.reviewDelta(jobId);
   const coverageKind = delta?.kind ?? 'round';
+  const replaced = input.replacedBy?.(jobId) ?? null;
   if (state === 'delivered') {
     const coverage = input.blindCoverage(jobId);
     if (coverage.role === 'blind') {
@@ -182,7 +186,6 @@ export function readReviewRequest(input: {
       countsAsCoverage = true;
       coverageReason = 'report delivered';
     }
-    const replaced = input.replacedBy?.(jobId) ?? null;
     if (countsAsCoverage && replaced !== null) {
       countsAsCoverage = false;
       coverageReason = `report delivered, but review "${replaced.by}" replaced it (${replaced.reason}): it is on record and no longer counts`;
@@ -209,5 +212,6 @@ export function readReviewRequest(input: {
     coverage_reason: coverageReason,
     coverage_kind: coverageKind,
     outside_reviewed: delta?.outsideReviewed.map(({ path, reason }) => ({ path, reason })) ?? [],
+    replaced_by: replaced?.by ?? null,
   };
 }
