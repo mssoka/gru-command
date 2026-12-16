@@ -3204,7 +3204,7 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(at('info lane tree removal started')).toBeLessThan(at('warn a lane\'s removal is taking long; the lane and its repository wait for it'));
     expect(at('warn a lane\'s removal is taking long; the lane and its repository wait for it')).toBeLessThan(at('warn a lane\'s removal is still running; Gru is told'));
     expect(at('warn a lane\'s removal is still running; Gru is told')).toBeLessThan(at('info lane tree removed'));
-    expect(h.logs.find((log) => log.msg === 'lane tree removal started')?.fields).toMatchObject({ id: lane.id, repo_path: repo.path });
+    expect(h.logs.find((log) => log.msg === 'lane tree removal started')?.fields).toMatchObject({ id: lane.id, repo_path: lane.repoPath });
     expect(told.map(({ state }) => state)).toEqual(['running', 'ended']);
     expect(told[0]!.elapsedMs).toBeGreaterThanOrEqual(800);
 
@@ -3221,7 +3221,7 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     hooks.onRemovalSlow({ worktree: row, elapsedMs: 11 * 60_000, state: 'running' });
     hooks.onRemovalSlow({ worktree: row, elapsedMs: 12 * 60_000, state: 'ended' });
     expect(posted).toEqual([expect.objectContaining({ id: slowRemovalNoticeId(lane.id), title: `Removing lane ${lane.id} has taken 11 minutes, and ${row.repoName} waits for it` })]);
-    expect(posted[0]!.detail).toContain(repo.path);
+    expect(posted[0]!.detail).toContain(lane.repoPath);
     expect(closed).toEqual([slowRemovalNoticeId(lane.id)]);
     expect(slowRemovalNotice({ worktree: row, elapsedMs: 11 * 60_000 }).routing).toBe('action-required');
     const mainSource = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
@@ -3234,7 +3234,8 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     ledgerJob(h, 'job-sigterm', repo);
     const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-sigterm' });
     const told = marker('signal');
-    shim(`"rev-parse --git-path MERGE_HEAD"*) trap "echo TERM > '${told}'; exit 143" TERM; sleep 10; exit 0 ;;`);
+    // Short sleeps: a shell runs its trap only once the command it waits on ends.
+    shim(`"rev-parse --git-path MERGE_HEAD"*) trap "echo TERM > '${told}'; exit 143" TERM; while :; do sleep 0.1; done ;;`);
 
     await expect(h.manager.release({ worktreeId: lane.id })).rejects.toBeInstanceOf(LaneGitTimeoutError);
 
@@ -3247,15 +3248,23 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     const repo = h.make('fixture-707-sigkill');
     ledgerJob(h, 'job-sigkill', repo);
     const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-sigkill' });
-    shim('"rev-parse --git-path MERGE_HEAD"*) trap "" TERM; sleep 10; exit 0 ;;');
+    const pidFile = marker('git-pid');
+    shim(`"rev-parse --git-path MERGE_HEAD"*) echo $$ > '${pidFile}'; trap "" TERM; while :; do sleep 0.1; done ;;`);
+    const alive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    onTestFinished(() => {
+      const pid = Number(readFileSync(pidFile, 'utf-8').trim());
+      if (alive(pid)) process.kill(pid, 'SIGKILL');
+    });
 
     const started = Date.now();
     await expect(h.manager.release({ worktreeId: lane.id })).rejects.toBeInstanceOf(LaneGitTimeoutError);
     const took = Date.now() - started;
 
-    // The bound (1 s), then the 2 s grace, then SIGKILL; never the 10 s git would take.
+    // The bound (1 s), then the 2 s grace, then SIGKILL: git is gone when the release answers.
     expect(took).toBeGreaterThanOrEqual(2_900);
-    expect(took).toBeLessThan(8_000);
+    expect(alive(Number(readFileSync(pidFile, 'utf-8').trim()))).toBe(false);
   });
 
   it('a branch deleted by someone else before its step is told by git\'s exit code, even from a git that warns on every command', async () => {
