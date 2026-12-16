@@ -113,7 +113,7 @@ describe('plans: the plan and its Blueprint', () => {
     const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
-    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [] });
+    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],

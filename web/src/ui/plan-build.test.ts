@@ -69,7 +69,7 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
   return {
     mount,
     part: blueprintSections(mount),
-    view: (input = {}) => ({ plan, blueprint: revision(2, agreed), questions: [whereItLives('answered'), signIn('answered')], marks: [], ...input, actions: actions as unknown as BlueprintActions }),
+    view: (input = {}) => ({ plan, blueprint: revision(2, agreed), questions: [whereItLives('answered'), signIn('answered')], marks: [], notes: [], ...input, actions: actions as unknown as BlueprintActions }),
     $$: (selector: string) => [...mount.querySelectorAll<HTMLElement>(selector)],
   };
 }

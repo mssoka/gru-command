@@ -131,17 +131,20 @@ describe('prune-stale-dist', () => {
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
     // (dist/plans/blueprint-doc.js). Then what the machine was doing around
-    // an event-loop stall (dist/supervision/stall-context.js, #705), and a
-    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704).
-    // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
-    // and its classifier dist/dispatch/low-risk.js, #702). Then merging code
-    // Perkins passed in a "reviewed" repository: its classifier
+    // an event-loop stall (dist/supervision/stall-context.js, #705), a
+    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
+    // and the build plan's waves, words and holds (dist/plans/build-plan.js,
+    // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
+    // #693), and automatic merging of low-risk pull requests
+    // (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
+    // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5342);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5343);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('c28432ef1decbfdbeeefc4927a27e847aa141148c8ff15202050e83f990d5291');
+      .toBe('3dcdfdcaa08777c40cdf6200cf725017b33f1d9aa2bd584e9e13eb7bc7086304');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

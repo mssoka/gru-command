@@ -23,6 +23,8 @@ This page describes what is built: the storage, the routes, the planner and
 the Plan room page below, and the build plan inside the Blueprint ("The
 build plan"). The hand-off to intake, where the owner approves the build
 plan and its heists start, is a later step of #693 and is not built yet.
+[Notes](#notes) are built on the server, in the planner's turn and on the
+Blueprint page.
 
 ## The Plan room page
 
@@ -53,11 +55,13 @@ there, with or without a managed repository):
   as it was written. The two are one page: How it works shows the version
   the sections show, and steps aside for What changed? ("One page with
   the Blueprint", under How it works). A part acts through the page: keep, star, write about a
-  step or assumption (each followed by a read of the plan, refused or
-  not), the revision list and one revision, and the deck opened at a
-  step's card.
+  step or assumption, add, change, take back, send and reopen a note
+  (each followed by a read of the plan, refused or not), the revision
+  list and one revision, and the deck opened at a step's card.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
-  **Answer the deck**, and **Decided**: every answered card with its
+  **Answer the deck**, a row such as "2 notes to send" while the owner's
+  [notes](#notes) wait in the tray (it leads to the first of them, at the
+  latest version), and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
   conversation. An archived plan's open cards are listed without the
   coral "for you": nothing there can be answered.
@@ -581,6 +585,10 @@ never renumbered.
   quoted mid-sentence: Where it shows, in “Who it is for”.
 - **Ideas for later** are chips with a star, each named "Star: …": a
   starred idea stays. Starring and taking a star off start no turn.
+- **Notes** ([Notes](#notes), "On the page"): each block but the decisions
+  has its own **Add a note**, and words selected in a section or a
+  requirement offer one; the open notes' words are blue, and the tray
+  under the Blueprint holds them, with **Send notes to Margo**.
 - **Versions.** From the second version a picker lists every one, the
   latest first (1 to N, as GC numbers them, none missing). An earlier one
   is shown to read, with "You're reading version 1 of 3 … It can't be
@@ -735,6 +743,214 @@ server share.
   Compare reads the block as its Markdown. There is nothing to press: the
   approval comes with the hand-off.
 
+## Notes
+
+The owner's notes on the Blueprint, so a change they want is never lost
+and never made silently. On the latest version the owner selects words in
+one part (a section, a requirement, one of Margo's assumptions, an idea
+for later, the build plan's order or one heist), or picks a part as a
+whole, and writes a line. The note waits
+in a **tray**, where the owner may still change it or take it back. **Send
+notes to Margo** sends the whole tray as one owner message, so a turn
+follows. Every one of her turns lists the notes she has not closed, with
+their words, so a new session loses none.
+
+A note, as the plan's view gives it (`src/plans/notes.ts`):
+
+| Field | |
+|---|---|
+| `id` | `N1`, `N2`, … within the plan, never reused: a note taken back keeps its number |
+| `from` | `owner` |
+| `text` | the owner's words, at most 1 000 characters |
+| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`) or `heist` (one heist of it, by key), `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
+| `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
+| `sent` | `{at, messageId, revision}`: the latest send, with the version the Blueprint was at then; null in the tray |
+| `closing` | `{how, key, revision, reply, at}`: how Margo closed it; null until she does |
+| `earlier` | her earlier closings, each one the owner reopened |
+
+The words are found in the part as the page shows it: a section's Markdown
+and a requirement's line with their marks taken out, as for an
+assumption's quote; an assumption's or an idea's words as they are; the
+build plan's order one line per wave, and a later wave of several as its
+lead then one line per heist (`buildOrderShown`); a heist's title, goal
+and how to tell it works, one after another, without GC's words beside
+them ("Builds R1", "Waits on you", "Done when:"; `heistShown`). They
+are one line of at most 200 characters, with no space before or after, and
+`occurrence` counts every time they show, overlapping ones too. A note goes
+only on the latest version, only on a document (not phase 1's Markdown),
+and never on an archived plan.
+
+Margo closes each note with `POST …/notes/:note/resolve {how, key?,
+reply}`. `reply` is her line, which the owner reads on the note (at most
+500 characters, one line, checked as her other words are). One rule holds
+for every closing, and for what the Challenge and Research send her as
+notes: what it claims must have happened after the note was sent. What GC
+checks:
+
+| `how` | GC checks | The note reads |
+|---|---|---|
+| `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
+| `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
+| `assumption` | `key` is an assumption in the latest version whose words, as the owner reads them, no assumption of `sent.revision` had, under any key: one renamed or respaced is the one the owner had | done |
+| `idea` | `key` is an idea for later in the latest version whose words, as the owner reads them, no idea of `sent.revision` had, under any key | done |
+| `reply` | nothing more: she changed nothing, and says why | replied |
+
+Whether a card, an assumption or an idea fits the note GC cannot tell, so
+the owner sees which: the note names it (the card's question, the
+assumption's or the idea's words) and leads to it.
+
+"As the owner reads it" (`notePartChanged`) is the part's words as the
+page shows them, with what the page shows beside them: whether a
+requirement is dropped, where an assumption shows, what a heist builds,
+what it waits on and why; for the build plan, every heist. Spacing, the
+order fields are stored in and a key the owner never sees are not a
+change. A part that is gone is a change only when its words are gone too:
+an assumption or an idea moved under another key with the same words is
+not. A version closing names the newest version that changed the part,
+not simply the latest.
+
+A note closed with only a reply reads as replied, never as done. The owner
+can reopen any closed note: it goes back into the tray, her line kept in
+`earlier`, to be changed and sent again, when the tray and the plan have
+room for it.
+
+The owner can also take back a note that is with Margo (`…/withdraw`, as
+for one in the tray), except while her turn runs (`note_sent`): nothing
+she leaves open can then keep the plan full or from agreed. Her next turn
+neither lists it nor names it with the message that sent it; when none
+of a send's notes still waits for her, the turn tells her there is
+nothing of them to close.
+
+While a note she was sent is open, an agreed Blueprint is refused
+(`document.shape`), as it is while a card waits. Notes in the tray are the
+owner's: her read (`?for=planner`) leaves them out, and closing one is
+`note_not_found`.
+
+The tray holds 20 notes and a plan 40 open ones (tray and sent together):
+one more is `notes_full`. Notes are `plan.note.*` events
+([LEDGER.md](./LEDGER.md)) that GC folds into the plan's view; no table
+holds them. An event this version of GC cannot read (one a later version
+wrote, before a rollback) costs only the note it names: the plan opens,
+its other notes work, the view's `unreadableNotes` counts the notes left
+out, the tray says so, and the service log names each event once.
+
+Who may do what is fixed by the routes: the owner adds, changes, takes
+back, sends and reopens; Margo only closes, during her turn, and only
+notes that were sent. What she reads of the tray is the route's too: her
+read (`?for=planner`) and her turn's prompt leave out every note still in
+the tray. That she never writes to the owner's routes is her role text's
+rule (`roles/margo.md`), as for messages.
+
+**On the page** (`web/src/ui/plan-notes.ts`, placed by the Blueprint
+page's sections part; what they read off the page in
+`web/src/lib/plan-notes.ts`). Only the latest version of a plan still
+being planned takes notes; an earlier version, What changed? and an
+archived plan show none, and the tray shows only under the latest.
+
+- **Add a note** beside each block's title, the decisions' aside: a
+  section's takes a note on the whole of it; the requirements', What
+  Margo assumed's and the ideas for later's ask which one first, and the
+  build plan's asks for the whole build plan or one heist ("Which one?":
+  the focus starts there, with nothing chosen for the owner). It works
+  from the keyboard, and pressed again it closes the form and keeps what
+  was typed as a draft. It is quiet
+  beside the plan's words (a thin muted line, muted ink, no shadow) and
+  at full strength when pointed at, focused, pressed or open.
+- **Selected words.** Words selected in a section, a requirement, the
+  build plan's order or a heist offer
+  **Add a note on these words** in a small bar: with a mouse above the
+  words, so the words after them stay in sight, and below them when
+  there is no room above. It never covers a button, a link, a field or
+  Margo's yellow words: it slides along the row past one, or goes a row
+  further off. It stays beside the words, within the column of the part
+  they are in. On a touch screen it never covers the selected words,
+  and then no control. It sits at the bottom of the screen, clear of the
+  system's own selection menu; when the words, or a control such as a
+  note's buttons, are under it there, it goes across the part's column
+  just under the controls that stand at the top (on a phone, the app's
+  own header) or under the words: in the top half first, then lower down.
+  When nothing is clear of both, it goes over a control rather than the
+  words; when nothing is clear of the words (a short screen, the keyboard
+  open, the words filling it), it does not show, and the block's own Add
+  a note does it. Wherever words
+  take no note, the bar says why in one sentence and what to do instead:
+  words on more than one line, or longer than a quote may be; words in two
+  parts; GC's own words, such as a heist's "Builds R1"; an assumption or
+  an idea, whose note goes through its block's Add a note; the decisions.
+  The page finds the words, and which
+  time they show, in the text as it draws it, as GC reads the part. A
+  click that ends a selection opens nothing (not even Margo's yellow
+  words' panel).
+- **The form** says what the note is on (a heist by name: "On Build plan,
+  “Quick add”"), takes the owner's words, and adds them with **Add to
+  your notes** or Ctrl or Cmd+Enter; Escape cancels. The focus then goes
+  back to the block's Add a note. A note over 1 000 characters, typed or
+  pasted, is kept whole and shown as over ("Your note is 1,116
+  characters; a note holds 1,000. Shorten it to add it."), never cut;
+  Add then says nothing more and puts the focus back on the words, which
+  read with that line.
+  It keeps what was typed and the focus through a read of the plan.
+- **Drafts.** One form is open at a time. Opening another, or another
+  plan, keeps the first as a draft for that plan and part while the page
+  is open: its block's Add a note reads **Finish your note**, and opens
+  it again as it was left: its words, the part chosen under Which one?
+  (or none, when none was) and what it said about a new version. Only a
+  form opened new on a block with one part has that part chosen.
+- **A new version while writing.** A note goes on the version it names.
+  When Margo writes a new version while a form is open, the form moves to
+  it and says so ("Margo wrote version 3 while you were writing. Your
+  note now goes on that version."), and Add adds it there. When the
+  selected words are no longer in the part, the note goes on the whole of
+  it, and the form says so; when the part is gone, the owner chooses
+  another one of the block ("Which one?"). A form never points at a part
+  the owner did not choose: one they chose stays chosen while the new
+  version has it; taken out, nothing is chosen, not even the only one
+  left, and the form names it ("It no longer has “Suggest a recipe
+  from what is in the pantry.”. Your note can go on another one: choose
+  which."). An add that races her new
+  version is refused with the words kept: pressing Add again adds it on
+  the new one. No form is ever drawn on an earlier version.
+- **Blue words.** The open notes' words (in the tray, or with Margo) are
+  blue at the time each names, or the last time they show when the text
+  has them fewer times now; words that are gone are not marked, and the
+  tray still holds the note. A note's words in Margo's yellow sit inside
+  her mark, as one control whose name says both ("… : what Margo
+  assumed, with your note on it"). The first piece of each is a button
+  described by the note ("Your note, to send: …"): it leads to the note
+  in the tray. A note around her yellow words is in pieces: her yellow
+  keeps its own button, and the note's first piece is its one control,
+  named for all its words, never for one piece ("The").
+- **The tray**, "Your notes", under the blocks: each note with its chip
+  (To send, With Margo, Done, Replied; Not sent on an archived plan), its
+  part and words (a note on one
+  assumption or idea shows its words in the latest version, or says it is
+  no longer there), and how Margo
+  closed it with her line ("Changed in version 3", "Margo replied and
+  changed nothing"). A note closed with a card, an assumption or an idea
+  names it ("The card: Where does the list live?", "The assumption: …"):
+  the card's question opens the deck at it (only named on an archived
+  plan), and the words bring the assumption or the idea into view in the
+  latest version, focused and lit for a moment; one taken back or no
+  longer there is said to be ("The card was taken back."). A note in the tray has **Change** and **Take back**;
+  one with Margo **Take back**, refused in the page's own words while her
+  turn runs; a closed one **Reopen**; **Send notes to Margo** ("Send your
+  note to Margo" for one) sends them all, which starts her turn, and the
+  message says it carries them ("With your 2 notes on version 3 of the
+  Blueprint"). An open note's words lead back to them in the text, lit for
+  a moment, or say they are no longer in the latest version. A button
+  whose write is under way is held (`aria-disabled`, so the focus stays on
+  it) and a second press does nothing; after the write the focus goes to
+  the note, or to the tray's title when the note has left it, ringed as
+  the page rings the focus, around its words. A refusal
+  reads in the page's words ("GC did not answer. Check the connection and
+  try again."), never a plan id or the browser's own error. When a note
+  cannot be read by this version of GC, the tray says "One note can't be
+  read by this version of Gru Command".
+
+On a phone or a touch screen every note control is at least 44px tall;
+the form and the bar move in by transform only, and not under reduced
+motion.
+
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
@@ -817,7 +1033,7 @@ objects of at most 1 MiB.
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -832,11 +1048,17 @@ objects of at most 1 MiB.
 | `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
+| `POST /api/plans/:id/notes` | page | `{text, on}` | `201 {note}`, in the tray; `blueprint_changed` when `on.revision` is not the latest version; `notes_full` |
+| `POST /api/plans/:id/notes/send` | page | `{text?}` | `202 {message, notes, turn}`; the planner's turn follows; `no_notes` when the tray is empty |
+| `POST /api/plans/:id/notes/:note/change` | page | `{text}` | `{note}`; `note_sent` or `note_closed` once it has left the tray |
+| `POST /api/plans/:id/notes/:note/withdraw` | page | | `{withdrawn}`; `note_sent` or `note_closed` once it has left the tray |
+| `POST /api/plans/:id/notes/:note/reopen` | page | | `{note}`, back in the tray; `note_not_closed` unless she closed it; `notes_full` |
+| `POST /api/plans/:id/notes/:note/resolve` | planner | `{how, key?, reply}` | `{note}`; `note_unchanged` when no later version changed the part; `note_closed`; `note_not_found` for one in the tray |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 
 "Who" says which side each route is for. Both hold the same instance
-token. The planner's four writes (`blueprint`, `questions`, `withdraw`,
-`settle`) are taken only while a turn of that plan is running, and refused
+token. The planner's five writes (`blueprint`, `questions`, `withdraw`,
+`settle`, `resolve`) are taken only while a turn of that plan is running, and refused
 with `not_your_turn` otherwise; the page's routes are open to any holder of
 the token.
 
@@ -870,7 +1092,8 @@ a turn could not start or stopped). `questionKey` is the card a message is
 about. `about` is the part of the Blueprint an owner message is about:
 `{kind: "step" | "assumption", key, intent: "change" | "ask", revision}`,
 checked against that revision; a message has `questionKey` or `about`,
-never both.
+never both. The message that sends the tray has `about: {kind: "notes",
+notes, revision}`, and only GC writes that one.
 `deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
 with what the planner has said so far in a running turn.
 
@@ -919,7 +1142,8 @@ Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
-subscriber see a change only after it is committed.
+subscriber see a change only after it is committed. Notes have no table: their
+`plan.note.*` events are the record, and the view folds them.
 
 ## What was kept from BMAD
 

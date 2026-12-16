@@ -676,8 +676,11 @@ whose card types the client uses too.
 - **Blueprint** — the current revision, numbered: the sections in their
   fixed order with requirement ids, what Margo assumed in yellow (Keep,
   Change it, Ask Margo), the ideas for later with stars, a version picker
-  (the heading names an earlier version shown, "version 1 of 3") and
-  What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"). A
+  (the heading names an earlier version shown, "version 1 of 3"),
+  What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"),
+  and the owner's notes: Add a note on each part and on selected words,
+  the open notes' words in blue, and the tray with Send notes to Margo
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
   phase-1 revision is rendered with the chat's markdown module. A
   document revision with a flow opens with **How it
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
@@ -785,9 +788,14 @@ and on a phone the deck takes the whole screen.
   documents, paragraph by paragraph past the word-diff limit),
   `plan-blueprint-page.test.ts` in `ui/` (the sections, the panel's Keep,
   Change and Ask and one message at a time, stars, the picker and
-  Compare, names, keys and focus), `plan-build.test.ts` in `ui/` (the
-  build plan's order, heists and what holds them, on the latest version
-  only, drawn again when a hold changes), `plan-blueprint-motion.test.ts` (the
+  Compare, names, keys and focus, and the notes: Add a note, selected
+  words, blue words, the tray), `plan-notes.test.ts` in `lib/` (where
+  selected words sit) and `ui/` (the blue words, the form, the tray, the
+  bar), `plan-notes-look.test.ts` (tokens only, 44px on a phone, the bar
+  at the bottom of a touch screen, no motion under reduced motion),
+  `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
+  holds them, on the latest version only, drawn again when a hold
+  changes), `plan-blueprint-motion.test.ts` (the
   deck's reduced-motion rule, and the panel moving in once) and
   `plan-blueprint-look.test.ts` (ink rings, underlined new words, no text
   under 11px, 44px controls on a phone). The `plan-blueprint` e2e project

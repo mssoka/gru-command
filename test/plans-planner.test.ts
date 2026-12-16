@@ -537,6 +537,20 @@ describe('the planner\'s turns', () => {
     expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
   });
 
+  it('starts that limit again when the owner sends notes: what is said during that turn gets a following turn', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.recordPlanBlueprint(id, { document: doc('A list.') });
+    await reachFollowUpLimit(f, id);
+    f.ledger.addPlanNote(id, { text: 'Make it seconds.', on: { part: 'section', key: 'what', quote: null, revision: 1 } });
+    f.planner.sendNotes(id, {});
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(5);
+    expect(f.session().prompts[4]?.endsWith('\n\nThe owner says:\n> While turn 4 ran.')).toBe(true);
+    expect(f.ledger.pendingPlanMessages(id)).toEqual([]);
+    expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
+  });
+
   it('starts that limit again when the owner retries: what is said during that turn gets a following turn', async () => {
     const f = fixture();
     const id = f.start();
@@ -1023,10 +1037,36 @@ describe('the planner\'s turns', () => {
     expect(f.ledger.getPlanView(id).questions[0]?.changedSinceBlueprint).toBe(false);
   });
 
+  it('takes the owner\'s notes as a turn, and lists them on every turn until she closes each one', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.recordPlanBlueprint(id, { document: doc('A list that syncs in a few minutes.') });
+    f.ledger.addPlanNote(id, { text: 'Seconds.', on: { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 } });
+    f.planner.sendNotes(id, {});
+    await f.planner.idle();
+    expect(f.talk(id)).toEqual([['owner', 'Here is a note on the Blueprint.'], ['planner', 'Noted.']]);
+    f.planner.say(id, { text: 'And another thing.' });
+    await f.planner.idle();
+    let turns = 0;
+    f.session().script = (session) => {
+      turns += 1;
+      if (turns === 1) f.ledger.resolvePlanNote(id, 'N1', { how: 'reply', reply: 'Minutes is what the phones can do.' });
+      session.say('Closed.');
+      return OK;
+    };
+    f.planner.say(id, { text: 'Close it.' });
+    await f.planner.idle();
+    f.planner.say(id, { text: 'Thanks.' });
+    await f.planner.idle();
+    expect(f.session().prompts.map((prompt) => prompt.includes('\n- N1, on the section "What this is" as version 1 has it'))).toEqual([true, true, true, false]);
+    expect(refusal(() => f.planner.sendNotes(id, {})).code).toBe('no_notes');
+  });
+
   it('says so and carries on when GC itself fails inside a turn', async () => {
     let broken = true;
     const f = fixture((ledger) => ({
       addPlanOwnerMessage: (id, value) => ledger.addPlanOwnerMessage(id, value),
+      sendPlanNotes: (id, value) => ledger.sendPlanNotes(id, value),
       pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
       listPlanMessages: (id, after) => ledger.listPlanMessages(id, after),
       getPlanView: (id) => ledger.getPlanView(id),
