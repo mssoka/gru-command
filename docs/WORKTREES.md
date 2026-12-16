@@ -971,31 +971,70 @@ carries it, and so does everything that session starts
    The autopilot release (issue #243 F-H1) no longer refuses a lane with
    uncommitted work; its fresh-containment proof stays.
 
-   After the removal: **refresh the origin default**, then
-   **containment-verified** branch delete. The tip must survive in another
-   local branch/tag or the freshly verified origin default. Stale tracking
-   refs (including a lane's cached upstream or an explicit remote base)
-   never witness deletion; otherwise the branch is retained and noted.
-   Swept-row retries and missing-tree reconciliation refresh before
-   disposal too.
+   **The lane's branch** is judged before the removal and deleted after it
+   (#707). Every release asks origin for its default branch live and fetches
+   it before it touches anything (its proof). Just before the snapshot it
+   fetches that default again and judges the branch on it: the tip must
+   survive in another local branch or tag, in the base when that is a local
+   branch or tag, or in the freshly verified origin default. Stale tracking
+   refs (including a lane's cached upstream or an explicit remote base) never
+   witness deletion; otherwise the branch is retained and noted
+   (`worktree.branch-retained`). The second fetch is there because the
+   proof's can be minutes old by then (the preserve copy, the reaps, a kill's
+   grace): a rewrite of origin's default branch since then that dropped the
+   lane's commits would leave them only in the host's tracking ref and its
+   reflog. After the removal the branch is deleted with `git branch -D`, and
+   only if its tip is still the one judged (one that moved is kept). Those
+   two git calls share 2 seconds: past that git is stopped, the branch is
+   kept, the failure is recorded (`worktree.sweep-tail-failed`), and the
+   release goes on. A delete git refuses is recorded the same way; neither
+   fails the release. Swept-row retries and missing-tree reconciliation ask
+   origin and judge the same way before they dispose of a branch.
+
+   **Origin silent.** Every call to origin is bounded by the 30 s fetch
+   bound. A release that is not the disk budget's falls back to the local
+   HEAD when origin does not answer in time (its fresh head is then the local
+   HEAD, as when a fetch fails), and keeps the lane's branch without judging
+   it, even when a local branch holds its commits: nothing fresh says whether
+   origin still has them. Once origin was silent, the same resolution does
+   not ask it again. The unattended release (`requireReleaseProofs`) refuses
+   only when the base cannot be resolved at all, as before #707.
 
    GC's own cleanup release ([§8](#8-disk-view-budget-and-floor-427),
-   `diskBudget`) applies the same rule with every call to origin off the event
-   loop and within the 30 s fetch bound. Its proof, before anything is
-   touched, asks origin for its default branch live and fetches it; no answer
-   in time refuses the release. After the removal it asks origin nothing: it
-   judges the branch on the default that proof fetched, in the same attempt
-   and under the same repository lock (a later fetch only brings that tracking
-   ref up to what origin holds), with a local branch or tag the only witness
-   when the proof verified no default. Where there is no proof (the lane's
-   folder already gone, or its row already swept), it first asks origin about
-   a branch that is still there; no answer in time keeps the branch, and the
-   lane is swept all the same. `worktree.swept` and `worktree.reconciled`
-   record `branch: "deleted"`, or `"retained-budget"` for a branch it kept. A
-   delete git refuses keeps the branch (`worktree.sweep-tail-failed`) and never
-   fails the release.
-6. **Return the fresh head** — follow-on work starts from now (a cleanup
-   release returns the head its proof resolved).
+   `diskBudget`) differs in two ways. Its proof refuses the release when
+   origin does not answer in time, before anything is touched. Where it has
+   no proof of its own (the lane's folder already gone, or its row already
+   swept), it asks origin only about a branch that is still there, and
+   resolves no head; no answer in time keeps the branch, and the lane is
+   swept all the same. `worktree.swept` and `worktree.reconciled` record
+   `branch: "deleted"`, or `"retained-budget"` for a branch it kept.
+
+   **What waits, and on what (#707).** Every release runs its git off the
+   service's event loop, so a slow origin or a slow disk holds that release
+   and nothing else in the service: the proof, step 0's checks (the
+   submodule walk included, before the copy and again before the removal),
+   the branch judgement, and the removal. Each call is bounded: a call to
+   origin by the fetch bound, any other by 120 s. A check past its bound
+   refuses the release by name (`LaneGitTimeoutError`), with the tree
+   retained; a judgement read past it keeps the branch. The removal has no
+   bound: git stopped part way could leave part of the tree deleted with its
+   git folder still there, and the next release would save the missing files
+   as the lane's own deletions. From the end of the removal to the row's
+   flip nothing waits: the proof of what stands, the branch delete and the
+   flip run in one stretch. So no other release, slim, restore or reap (they
+   take the lane's lock), no turn, continuation or verification (they take
+   the same lock before they start), no lane creation (it takes the
+   repository's lock, which the release holds throughout), and no request
+   runs while the lane is gone but still registered. A service that stops
+   before the removal has touched nothing, and the next release starts over,
+   reusing the copy and the snapshot; one that stops during the removal
+   leaves a tree git finished removing (the next release reconciles it as
+   above) or one git left part way (the part-way path above). What still runs
+   on the event loop is listed in
+   [EVENT-LOOP-STALLS.md](EVENT-LOOP-STALLS.md#707-lane-cleanup-off-the-event-loop).
+6. **Return the fresh head** — follow-on work starts from now. It is the
+   head the release's proof resolved, before anything was touched (the
+   local HEAD when origin did not answer).
 
 ## 3a. Lane provenance (#486)
 

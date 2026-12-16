@@ -4473,7 +4473,9 @@ export class WorktreeManager {
     // untracked files of nested repositories (#427, at any depth) are
     // copied too, under their paths, unless an untracked folder holds them
     // already (a submodule folder only the lane's git folder still names).
-    const listed = porcelainUntracked(runGit(row.path, ['status', '--porcelain', '-z', '--untracked-files=all']));
+    // The listing runs off the event loop (#707): `--untracked-files=all`
+    // walks every untracked folder, which on a slow disk takes seconds.
+    const listed = porcelainUntracked(await this.boundedGit(row).run(row.path, ['status', '--porcelain', '-z', '--untracked-files=all']));
     const folders = listed.filter((rel) => rel.endsWith('/'));
     const untracked = [...new Set([...listed, ...nested.filter((rel) => !folders.some((folder) => rel !== folder && rel.startsWith(folder)))])];
     if (untracked.length === 0) return null;

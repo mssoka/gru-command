@@ -692,9 +692,10 @@ jq -c 'select([(.stacks // [])[].frames[]] | any(test("^(spawnSync|execFileSync|
 One silence can name more than one site. Most of these calls are bounded
 (the fetch inside `resolveBase` by the lane remote timeout), but a bounded
 wait on the main thread is still a freeze, and the `git` in `expiredRefs`
-(`src/maintenance/expiry.ts`) has no timeout at all. #705 made the Perkins head probe
-asynchronous; the lane cleanup sites need their timeout handling reworked
-and are left to their own issue.
+(`src/maintenance/expiry.ts`) had no timeout at all. #705 made the Perkins
+head probe asynchronous; #707 moved the lane cleanup sites and
+`expiredRefs` off the main thread (see *#707: lane cleanup off the event
+loop* below). `reviewDirectoryTree` is still on it.
 
 ### What #705 changed
 
@@ -738,6 +739,51 @@ and are left to their own issue.
   as `Standard`, it adds: "Run `gru update` in a terminal once, so macOS stops
   slowing the service."
 * **The Perkins head probe** runs `gh` off the event loop.
+
+### #707: lane cleanup off the event loop
+
+Of the sites in the table above, all but the review build identity and the
+Perkins head probe were lane cleanup or `expiredRefs`. Since #707 none of
+those runs on the main thread:
+
+* **Every release** (the owner's, Silas's, the autopilot's, the disk
+  budget's) asks origin off the event loop: its proof before anything is
+  touched, and the fetch that judges the lane's branch just before the
+  removal. A call to origin is bounded by the fetch bound; past it, a
+  release other than the disk budget's falls back to the local HEAD and
+  keeps the branch, and origin is not asked again in that resolution. The
+  missing-tree reconcile and the swept-row heal ask the same way.
+* **The checks** (an operation in progress, a sparse checkout, the
+  submodule walk with its `.gitmodules` reads), the untracked listing, the
+  branch judgement and the removal run off the event loop. Each local call
+  is bounded by 120 s; a check past it refuses the release by name with the
+  tree retained, and a judgement past it keeps the branch. The removal is
+  not bounded (see [WORKTREES.md](WORKTREES.md), step 5).
+* **`expiredRefs`** lists and measures the snapshot refs off the event
+  loop, each call bounded by 120 s. A listing past it proposes nothing from
+  that repository now and logs a warning; a measurement past it proposes the
+  ref without a size.
+
+What still runs on the main thread during a release, so #707 is not read as
+"cleanup never blocks the service":
+
+* **The snapshot** of the lane's tracked edits (`buildSnapshot`,
+  `saveSnapshot`: `read-tree`, `add -u`, `write-tree`, `commit-tree`,
+  `update-ref` on a copy of the lane's index). On a large lane with many
+  edits this is the longest of what is left.
+* **The process listing** of a release that pauses on a process (the
+  owner's and Silas's): `ps`, and `lsof` on macOS. The disk budget's release
+  lists off the event loop already.
+* **The branch delete** after the removal: `rev-parse` and `branch -D`,
+  2 s in all, so that nothing else runs between the removal and the
+  registry's flip. Past 2 s git is stopped and the branch kept.
+* **File reads** after the removal (what is left of the lane, and its
+  folder in the repository's git folder) and the part-way path that removes
+  a tree git left half removed (`removeLaneRemains`).
+* Outside a release: **lane creation** resolves its base with a bounded
+  fetch on the main thread; the **accept path** of an expired snapshot
+  (`rev-parse`, `update-ref -d`) and **`reviewDirectoryTree`** are on it
+  too.
 
 ### At the next freeze
 

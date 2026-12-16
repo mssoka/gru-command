@@ -1098,7 +1098,8 @@ the judgment; the dispatch surface is the mechanical hand.
   failed for another MR, an earlier episode, or with no recorded GitLab
   binding does not count toward it).
   One pass makes at most three enforced releases (the disk budget's
-  `MAX_RELEASES_PER_PASS`), because each asks origin on the event loop.
+  `MAX_RELEASES_PER_PASS`), because the pass waits for each one, and each
+  asks origin (off the event loop since #707).
 - **The GitHub signal poll (POLL-ONLY; owner ruling 2026-09-23)** rides
   the same driver on its own faster interval (`[silas] poll_interval_ms`,
   default 60 s; 0 disables) and needs no model turn: every tracked job

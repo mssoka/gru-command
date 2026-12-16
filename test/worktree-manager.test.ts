@@ -2871,7 +2871,7 @@ describe('a release keeps git off the event loop, and nothing runs between its r
     expect(h.logs.filter((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')).toHaveLength(4);
   });
 
-  it('runs each of its checks, the branch judgement and the removal off the event loop: with each of those git calls taking 2 s, a timer keeps firing', async () => {
+  it('runs each of its checks, the untracked listing, the branch judgement and the removal off the event loop: with each of those git calls taking 2 s, a timer keeps firing', async () => {
     const h = harness();
     const repo = h.make('fixture-707-slow-local');
     const row = await lane(h, repo, 'job-slow-local');
@@ -2881,21 +2881,22 @@ describe('a release keeps git off the event loop, and nothing runs between its r
       '"config --file .gitmodules"*) sleep 2 ;;',
       '"merge-base --is-ancestor"*) sleep 2 ;;',
       '"worktree remove"*) sleep 2 ;;',
+      '"status --porcelain -z --untracked-files=all") sleep 2 ;;',
     ].join('\n'));
 
     const { took, longest } = await ticking(async () => {
       expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'deleted' });
     });
 
-    const slow = git.calls().filter((call) => /^(?:rev-parse --git-path MERGE_HEAD|config --bool --get core\.sparseCheckout|config --file \.gitmodules|merge-base --is-ancestor|worktree remove)/u.test(call));
+    const slow = git.calls().filter((call) => /^(?:rev-parse --git-path MERGE_HEAD|config --bool --get core\.sparseCheckout|config --file \.gitmodules|merge-base --is-ancestor|worktree remove|status --porcelain -z --untracked-files=all$)/u.test(call));
     // The operation check three times (before the locks, before the copy,
     // before the removal), the sparse check and the submodule scan twice,
-    // the judgement and the removal once.
+    // the untracked listing, the judgement and the removal once.
     expect(slow.map((call) => call.split(' ').slice(0, 2).join(' ')).sort()).toEqual([
       'config --bool', 'config --bool', 'config --file', 'config --file',
-      'merge-base --is-ancestor', 'rev-parse --git-path', 'rev-parse --git-path', 'rev-parse --git-path', 'worktree remove',
+      'merge-base --is-ancestor', 'rev-parse --git-path', 'rev-parse --git-path', 'rev-parse --git-path', 'status --porcelain', 'worktree remove',
     ]);
-    expect(took).toBeGreaterThanOrEqual(9 * 2_000 - 200);
+    expect(took).toBeGreaterThanOrEqual(10 * 2_000 - 200);
     expect(longest).toBeLessThan(1_000);
     expect(branchList(repo, row.branch!)).toBe('');
   });
