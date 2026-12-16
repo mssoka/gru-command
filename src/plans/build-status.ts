@@ -273,13 +273,10 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
       return { ...base, ...shown.entry, revision: shown.record.revision, changed: `${said}; version ${input.revision} drops it` };
     }
     // The newest version reads it differently from the newest approval:
-    // ticking it queues the change, or, for work a minion started, the
-    // change waits until that work is merged (the Plan page takes no tick
-    // for it before then).
+    // ticking it queues the change.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const started = !OVER.has(shown.entry.state) && shown.entry.jobId !== null;
-      const changes = `version ${input.revision} changes it: ${started ? 'its change waits until this is merged' : 'ticking it queues the change'}`;
+      const changes = `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
