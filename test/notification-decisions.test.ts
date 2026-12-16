@@ -1351,7 +1351,7 @@ describe('withdrawing a Gru escalation that no longer needs the owner', () => {
     expect(PRODUCER_WITHDRAWABLE_KINDS).toEqual([
       'gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch', 'disk.reclaim-proposal',
       'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
-      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop',
+      'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop', 'merge.auto-on',
     ]);
     expect(PRODUCER_WITHDRAWABLE_PREFIXES).toEqual(['worktree-sweep-paused:']);
     // The route's door is narrower than the registry: one kind.

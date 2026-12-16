@@ -790,6 +790,8 @@ function mapPull(value: unknown): GhPull | null {
   const head = record(raw['head']);
   const headRef = head !== null ? strOrNull(head['ref']) : null;
   if (number === null || headRef === null) return null;
+  const base = record(raw['base']);
+  const baseRef = base !== null ? strOrNull(base['ref']) : null;
   return {
     number,
     headRef,
@@ -800,10 +802,7 @@ function mapPull(value: unknown): GhPull | null {
     mergeCommitSha: strOrNull(raw['merge_commit_sha']),
     url: strOrNull(raw['html_url']),
     ...(typeof raw['draft'] === 'boolean' ? { draft: raw['draft'] } : {}),
-    baseRef: (() => {
-      const base = record(raw['base']);
-      return base !== null ? strOrNull(base['ref']) : null;
-    })(),
+    ...(baseRef !== null ? { baseRef } : {}),
   };
 }
 
