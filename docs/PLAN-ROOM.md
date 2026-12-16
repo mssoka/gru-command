@@ -24,7 +24,7 @@ the Plan room page below, and the build plan inside the Blueprint ("The
 build plan"). The hand-off to intake, where the owner approves the build
 plan and its heists start, is a later step of #693 and is not built yet.
 [Notes](#notes) are built on the server, in the planner's turn and on the
-Blueprint page.
+Blueprint page, and so is [Challenge](#challenge).
 
 ## The Plan room page
 
@@ -760,7 +760,8 @@ A note, as the plan's view gives it (`src/plans/notes.ts`):
 | Field | |
 |---|---|
 | `id` | `N1`, `N2`, … within the plan, never reused: a note taken back keeps its number |
-| `from` | `owner` |
+| `from` | `owner`, or `challenge`: a reader's finding the owner sent on ([Challenge](#challenge)) |
+| `finding` | `{run, id, reader}` of a `challenge` note: the run, the finding and the reader who found it; null for the owner's own |
 | `text` | the owner's words, at most 1 000 characters |
 | `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`) or `heist` (one heist of it, by key), `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
 | `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
@@ -923,6 +924,121 @@ On a phone or a touch screen every note control is at least 44px tall;
 the form and the bar move in by transform only, and not under reduced
 motion.
 
+## Challenge
+
+Before the owner agrees a version, they can ask others to read it.
+**Challenge it**, at the top of the Blueprint, asks one to three readers to
+read the latest version as someone else would and say what could go
+wrong. Each reader is a fresh session that only reads: the version, the
+decisions and the repository, never the conversation or the owner's
+notes, with no network. What they find comes back one finding at a time;
+the owner sends each one on to Margo as a note, or calls it not a problem.
+
+**Who reads.** As many readers as the plan's stakes card (`stakes`, asked
+by Margo) calls for: one for a hobby, two for internal use, three for a
+launch; one when the card is unanswered or answered another way. A
+Challenge costs no more than the plan says it is worth. In the order they
+are added:
+
+| Reader | Reads it as |
+|---|---|
+| The skeptic (`skeptic`) | someone who looks for what would make it fail: a promise it cannot keep, a risk nobody named, parts that disagree, a requirement nobody could check |
+| Someone new (`newcomer`) | someone who joins once it is built and has to keep it going: what is unclear, assumed and never said, known only to those who planned it |
+| The person it is for (`audience`) | the person "Who it is for" describes: what they would miss, trip over or not want, and what they would need that the plan leaves out |
+
+**What it costs.** Before Start, the page says who reads and what it
+costs, in plain words: "It costs about as much as one Perkins reviewer",
+or as two or three for more readers. Readers run on Margo's runtime and model (Claude Code
+or Pi), isolated as Perkins's specialists and Vector are, and take their
+turns from the pacing gate's review turns, so they wait behind the
+factory's limits like every reviewer. A reader may read for 8 minutes.
+Nothing starts by itself: only the owner's Start does, and GC never
+starts a run again after a restart.
+
+**What a reader gives back.** One call to `gc_submit_findings` with at
+most four findings (`src/plans/challenge.ts`, `checkFindings`), each
+with:
+
+- `weight`: `sink` ("could sink it", coral) or `look` ("worth a look");
+- `says`: its words, one paragraph of plain text, at most 600 characters;
+- `on`: the part of the version it read, as for a note (`part`, `key`), with
+  `quote`, words of one line of that part as the page shows it (at most
+  300 characters), and `occurrence`, or null quote for the part as a
+  whole.
+
+GC checks each finding against the version the reader read and refuses
+the whole submission with every problem listed, so the reader can submit
+again. A reader that finds nothing submits an empty list.
+
+**How a run ends.** Each reader ends `done` (submitted), `stopped` (the
+owner pressed Stop, or GC restarted while it read), `failed` (it ended
+without submitting, or its session failed), `limit` (a usage limit
+stopped it) or `timeout`. A reader that ended keeps its findings. The
+page says what a reader that did not finish ran into, in plain words: a
+usage limit says when it resets, in the limit's own words, and that the
+owner can Challenge it again once it has ("The skeptic stopped at a
+usage limit (the limit resets in about two hours). Challenge it again
+once the limit resets.").
+
+**On the page** (look B, one finding at a time, like the question deck):
+
+- **Challenge it** shows only on the latest version of a plan still being
+  planned. It opens the ask: who reads, what they read, what it costs,
+  **Start** and **Not now**. While readers read, a chip beside the title
+  says "1 reader at work" with **Stop**.
+- **One finding at a time**, over the Blueprint: its card says who found
+  it, how much it weighs, its words, and the line of the latest version
+  it is on with the words marked, cut at a word to a readable length
+  (or where it is: "About the section What done looks like as a whole.",
+  "About an assumption the latest version no longer has."). **Send to
+  Margo** (key 1) puts it in the tray as a note; **Not a problem** (key
+  2) drops it. The card is stamped ("To Margo", "Not a problem") and
+  moves away, and the next card has the focus. When the last is sorted,
+  the end screen says how they went ("1 goes to Margo with your notes ·
+  2 not a problem"), with **Put away**.
+- **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
+  the Blueprint", and leads to the card. It goes when all are sorted or
+  the plan is archived.
+- **In the tray**, a note from the Challenge leads with who found it
+  ("The skeptic found: …") and keeps the reader's words: it has **Take
+  back** but no **Change**. The owner adds a note of their own to say
+  more.
+
+As for notes, a button whose write is under way is held
+(`aria-disabled`, so the focus stays on it) and a second press does
+nothing; after Start the focus goes to Stop, after Stop to Challenge it,
+after a sort to the next card, after Put away to the next card or
+Challenge it. A refusal reads in the page's words. On a phone every
+Challenge control is at least 44px tall; cards move by transform only,
+and not at all under reduced motion.
+
+**What GC holds to.**
+
+- Only a plan still being planned, with a Blueprint document (not phase
+  1's Markdown), can be challenged, and one Challenge at a time:
+  another while one reads is `helper_busy`.
+- A finding is sorted once (`finding_sorted`). Sent on, it becomes a note
+  in the tray on the latest version, its quote kept when the words still
+  show there and the part as a whole otherwise; when the latest version
+  no longer has its part, sending it is `finding_part_gone`, and the
+  owner says it in the conversation or calls it not a problem. A full
+  tray is `notes_full`.
+- A note from the Challenge cannot be changed (`note_from_challenge`): its
+  words are the reader's. Margo reads it in her turn as a finding the
+  owner sent on, with the reader's name, and closes it as any note.
+- Runs are `H1`, `H2`, … and findings `F1`, `F2`, … within the plan,
+  never given twice, not even after a run GC could not read.
+- Margo's read (`?for=planner`) leaves the runs out: findings reach her
+  only as the notes the owner sent.
+- A run is `plan.helper.*` events ([LEDGER.md](./LEDGER.md)); no table
+  holds it. An event this version of GC cannot read costs only the run it
+  names: the plan opens, its other runs work, the view's
+  `unreadableHelpers` counts the runs left out, the page says "One
+  Challenge can't be read by this version of Gru Command", and the
+  service log names each event once.
+- A restart closes the readers a crash or a shutdown left open, each
+  `stopped` with "GC restarted while it was reading".
+
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
@@ -1005,7 +1121,7 @@ objects of at most 1 MiB.
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray; any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, unreadableNotes, helpers, unreadableHelpers}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray and the Challenge runs (`helpers`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -1026,6 +1142,9 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/notes/:note/withdraw` | page | | `{withdrawn}`; `note_sent` or `note_closed` once it has left the tray |
 | `POST /api/plans/:id/notes/:note/reopen` | page | | `{note}`, back in the tray; `note_not_closed` unless she closed it; `notes_full` |
 | `POST /api/plans/:id/notes/:note/resolve` | planner | `{how, key?, reply}` | `{note}`; `note_unchanged` when no later version changed the part; `note_closed`; `note_not_found` for one in the tray |
+| `POST /api/plans/:id/challenge` | page | | `202 {run}`; its readers wait for their review turns; `helper_busy` while another Challenge reads |
+| `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the readers still waiting or reading; `helper_not_found` |
+| `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 
 "Who" says which side each route is for. Both hold the same instance
@@ -1097,7 +1216,12 @@ archived plan is the answer whatever the body holds. A refused plan request is
 Blueprint document adds `problems`): `plan_invalid` (400), `plan_not_found`, `question_not_found`
 and `blueprint_not_found` (404), `plan_archived`, `question_answered`, `question_changed`,
 `question_withdrawn`, `deck_full`, `nothing_owed`, `not_your_turn`,
-`blueprint_changed`, `blueprint_agreed` and `card_in_blueprint` (409),
+`blueprint_changed`, `blueprint_agreed` and `card_in_blueprint` (409);
+for notes and Challenge, `note_not_found`, `helper_not_found` and
+`finding_not_found` (404), and `note_sent`, `note_closed`,
+`note_not_closed`, `note_unchanged`, `note_from_challenge`, `notes_full`,
+`no_notes`, `helper_busy`, `helper_ended`, `finding_sorted` and
+`finding_part_gone` (409);
 `body_too_large` (413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
@@ -1114,8 +1238,9 @@ Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
-subscriber see a change only after it is committed. Notes have no table: their
-`plan.note.*` events are the record, and the view folds them.
+subscriber see a change only after it is committed. Notes and Challenge
+runs have no table: their `plan.note.*` and `plan.helper.*` events are
+the record, and the view folds them.
 
 ## What was kept from BMAD
 
