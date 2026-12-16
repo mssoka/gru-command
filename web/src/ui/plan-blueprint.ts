@@ -741,6 +741,9 @@ class SectionsPart implements BlueprintPartHandle {
         case 'idea': return latest.document.ideas.find((idea) => idea.key === key)?.text;
         case 'heist': return latest.document.build?.heists.find((heist) => heist.key === key)?.title;
       }
+    }, {
+      cardQuestion: (key) => this.view?.questions.find((question) => question.key === key && question.status !== 'withdrawn')?.card.question,
+      show: (how, key) => this.showClosedBy(how, key),
     });
     this.bar = new SelectionBar(
       (node) => this.notablePart(node),
@@ -1423,6 +1426,24 @@ class SectionsPart implements BlueprintPartHandle {
     for (const piece of pieces) piece.classList.add('plan-note__mark--lit');
     setTimeout(() => { for (const piece of pieces) piece.classList.remove('plan-note__mark--lit'); }, 1600);
     return true;
+  }
+
+  /** What closed a note: the deck at its card, or the assumption or the
+   * idea in the latest version, brought into view, focused and lit. */
+  private showClosedBy(how: 'card' | 'assumption' | 'idea', key: string): void {
+    const view = this.view;
+    if (view === null) return;
+    if (how === 'card') {
+      view.actions.openDeckAt(key);
+      return;
+    }
+    this.showLatest();
+    const target = this.mount.querySelector<HTMLElement>(how === 'assumption' ? `.plan-bp__abtn[data-key="${CSS.escape(key)}"]` : `.plan-bp__idea[data-key="${CSS.escape(key)}"]`);
+    if (target === null) return;
+    target.scrollIntoView?.({ block: 'center' });
+    target.focus({ preventScroll: true });
+    target.classList.add('plan-note__lit');
+    setTimeout(() => target.classList.remove('plan-note__lit'), 1600);
   }
 
   // ── Drawing ──

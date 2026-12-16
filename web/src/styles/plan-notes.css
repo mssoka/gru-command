@@ -215,6 +215,13 @@
 .plan-note--done .plan-note__closing { border-left: 5px solid var(--done); padding-left: 8px; }
 .plan-note--replied .plan-note__closing { border-left: 5px solid var(--work); padding-left: 8px; }
 .plan-note__earlier { font-size: 13px; color: var(--muted); }
+.plan-note__by { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-note__by-link {
+  font: inherit; font-weight: 700; color: var(--ink); background: none; border: 0; padding: 0;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; text-align: left;
+}
+/* What closed a note, brought into view from the tray. */
+.plan-note__lit { outline: 2.5px solid var(--ink); outline-offset: 2px; }
 
 .plan-note__btn { padding: 6px 14px; font-size: 13px; }
 
@@ -282,6 +289,7 @@
   .plan-note-form__pick,
   .plan-note-bar__add { min-height: 44px; }
   .plan-note__words { min-height: 44px; }
+  .plan-note__by-link { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

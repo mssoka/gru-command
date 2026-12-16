@@ -16,6 +16,7 @@ import '../styles/plan-notes.css';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
   barSpot,
+  closedByWords,
   closingWords,
   noteChip,
   notePlace,
@@ -44,6 +45,15 @@ export interface NoteTarget {
 }
 
 /** One of the parts a block's own Add a note can be about. */
+/** What the tray needs of the page to name and show what closed a note. */
+export interface ClosedBy {
+  /** The card's question; undefined for a card taken back, or none of the plan's. */
+  readonly cardQuestion: (key: string) => string | undefined;
+  /** Bring it up: the deck at the card, or the assumption or the idea in
+   * the latest version, lit for a moment. */
+  readonly show: (how: 'card' | 'assumption' | 'idea', key: string) => void;
+}
+
 export interface NoteChoice {
   readonly part: PlanNotePart;
   readonly key: string;
@@ -375,11 +385,13 @@ export class NotesTray {
    * false when the latest version no longer has them. `itemWords` gives
    * an assumption's or an idea's words, or a heist's title, in the latest
    * version (undefined once it is gone), so a note on one of them says
-   * which. */
+   * which, and so does a note Margo closed with one. `closedBy` names the
+   * card one was closed with, and leads to what closed it. */
   constructor(
     private readonly actions: NoteActions,
     private readonly showWords: (id: string) => boolean,
     private readonly itemWords: (part: NoteItemPart, key: string) => string | undefined,
+    private readonly closedBy: ClosedBy,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -495,6 +507,8 @@ export class NotesTray {
       line.append(el('b', '', `${words}: `), el('q', '', note.closing.reply));
       item.append(line);
     }
+    const by = this.closedByLine(note);
+    if (by !== null) item.append(by);
     const before = note.earlier.at(-1);
     if (note.status !== 'done' && note.status !== 'replied' && before !== undefined) {
       const line = el('p', 'plan-note__earlier');
@@ -506,6 +520,35 @@ export class NotesTray {
     const error = this.errors.get(note.id);
     if (error !== undefined) item.append(this.errorLine(error));
     return item;
+  }
+
+  /** What Margo closed a note with, when it was a card, an assumption or
+   * an idea: GC cannot tell whether it fits the note, so the owner sees
+   * which, and goes to it. A card opens in the deck (not on an archived
+   * plan); an assumption or an idea shows in the Blueprint. */
+  private closedByLine(note: PlanNoteJson): HTMLElement | null {
+    const closing = note.closing;
+    if (closing === null || closing.key === null || (closing.how !== 'card' && closing.how !== 'assumption' && closing.how !== 'idea')) return null;
+    const { how, key } = { how: closing.how, key: closing.key };
+    const words = how === 'card' ? this.closedBy.cardQuestion(key) : this.itemWords(how, key);
+    const { label, gone } = closedByWords(how);
+    const line = el('p', 'plan-note__by');
+    if (words === undefined) {
+      line.textContent = gone;
+      return line;
+    }
+    line.append(`${label}: `);
+    if (how === 'card' && !this.writable) {
+      line.append(el('q', 'plan-note__by-words', words));
+      return line;
+    }
+    const link = el('button', 'plan-note__by-link', words);
+    link.type = 'button';
+    link.dataset['focus'] = `by:${note.id}`;
+    link.setAttribute('aria-label', how === 'card' ? `Open the card “${words}”` : `Show the ${how} “${words}” in the Blueprint`);
+    link.addEventListener('click', () => this.closedBy.show(how, key));
+    line.append(link);
+    return line;
   }
 
   private acts(note: PlanNoteJson): HTMLElement | null {

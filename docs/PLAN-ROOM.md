@@ -791,9 +791,13 @@ checks:
 |---|---|---|
 | `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
 | `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
-| `assumption` | `key` is an assumption in the latest version, new or reworded since `sent.revision` | done |
-| `idea` | `key` is an idea for later in the latest version, new or reworded since `sent.revision` | done |
+| `assumption` | `key` is an assumption in the latest version whose words, as the owner reads them, no assumption of `sent.revision` had, under any key: one renamed or respaced is the one the owner had | done |
+| `idea` | `key` is an idea for later in the latest version whose words, as the owner reads them, no idea of `sent.revision` had, under any key | done |
 | `reply` | nothing more: she changed nothing, and says why | replied |
+
+Whether a card, an assumption or an idea fits the note GC cannot tell, so
+the owner sees which: the note names it (the card's question, the
+assumption's or the idea's words) and leads to it.
 
 "As the owner reads it" (`notePartChanged`) is the part's words as the
 page shows them, with what the page shows beside them: whether a
@@ -813,7 +817,9 @@ room for it.
 The owner can also take back a note that is with Margo (`…/withdraw`, as
 for one in the tray), except while her turn runs (`note_sent`): nothing
 she leaves open can then keep the plan full or from agreed. Her next turn
-no longer lists it.
+neither lists it nor names it with the message that sent it; when none
+of a send's notes still waits for her, the turn tells her there is
+nothing of them to close.
 
 While a note she was sent is open, an agreed Blueprint is refused
 (`document.shape`), as it is while a card waits. Notes in the tray are the
@@ -904,7 +910,12 @@ archived plan show none, and the tray shows only under the latest.
   assumption or idea shows its words in the latest version, or says it is
   no longer there), and how Margo
   closed it with her line ("Changed in version 3", "Margo replied and
-  changed nothing"). A note in the tray has **Change** and **Take back**;
+  changed nothing"). A note closed with a card, an assumption or an idea
+  names it ("The card: Where does the list live?", "The assumption: …"):
+  the card's question opens the deck at it (only named on an archived
+  plan), and the words bring the assumption or the idea into view in the
+  latest version, focused and lit for a moment; one taken back or no
+  longer there is said to be ("The card was taken back."). A note in the tray has **Change** and **Take back**;
   one with Margo **Take back**, refused in the page's own words while her
   turn runs; a closed one **Reopen**; **Send notes to Margo** ("Send your
   note to Margo" for one) sends them all, which starts her turn, and the

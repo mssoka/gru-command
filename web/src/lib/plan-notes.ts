@@ -106,6 +106,17 @@ export function closingWords(note: PlanNote): string | null {
   }
 }
 
+/** What a note closed with a card, an assumption or an idea names: its
+ * label before the card's question or the words, and what the tray says
+ * once the card was taken back or the latest version no longer has it. */
+export function closedByWords(how: 'card' | 'assumption' | 'idea'): { readonly label: string; readonly gone: string } {
+  switch (how) {
+    case 'card': return { label: 'The card', gone: 'The card was taken back.' };
+    case 'assumption': return { label: 'The assumption', gone: 'The assumption is no longer in the latest version.' };
+    case 'idea': return { label: 'The idea', gone: 'The idea is no longer in the latest version.' };
+  }
+}
+
 /** "1 note to send", "3 notes to send". */
 export function traySummary(count: number): string {
   return count === 1 ? '1 note to send' : `${count} notes to send`;

@@ -1493,6 +1493,28 @@ describe('the Blueprint page: notes', () => {
     expect([r.part.showNotes!(), document.activeElement]).toEqual([false, away]);
   });
 
+  it('leads from what Margo closed a note with to it: the deck at the card, the assumption or the idea in the latest version, focused and lit; a card taken back is only named as gone', () => {
+    const r = rig();
+    const assumption = pantry.assumptions[0]!;
+    const idea = pantry.ideas[0]!;
+    const done = (id: string, how: 'card' | 'assumption' | 'idea', key: string): PlanNoteJson =>
+      note(id, { status: 'done', sent: { at: 't', messageId: 1, revision: 2 }, closing: { how, key, revision: 2, reply: 'Seen to.', at: 't' } });
+    const withdrawn: PlanViewQuestionJson = { ...answered, key: 'gone', status: 'withdrawn' };
+    r.part.update(r.view({ questions: [answered, withdrawn], notes: [done('N1', 'card', answered.key), done('N2', 'assumption', assumption.key), done('N3', 'idea', idea.key), done('N4', 'card', 'gone')] }));
+    const by = (id: string): HTMLElement => r.$(`.plan-notes [data-note="${id}"] .plan-note__by`);
+    expect(['N1', 'N2', 'N3', 'N4'].map((id) => by(id).textContent)).toEqual([
+      'The card: Where does the list live?', `The assumption: ${assumption.says}`, `The idea: ${idea.text}`, 'The card was taken back.',
+    ]);
+    by('N1').querySelector('button')!.click();
+    expect(r.actions.openDeckAt.mock.calls).toEqual([[answered.key]]);
+    by('N2').querySelector('button')!.click();
+    const row = r.$(`.plan-bp__abtn[data-key="${assumption.key}"]`);
+    expect([document.activeElement, row.classList.contains('plan-note__lit')]).toEqual([row, true]);
+    by('N3').querySelector('button')!.click();
+    const chip = r.$(`.plan-bp__idea[data-key="${idea.key}"]`);
+    expect([document.activeElement, chip.classList.contains('plan-note__lit')]).toEqual([chip, true]);
+  });
+
   it('offers Add a note for words selected in a section or a requirement, adds it on them at the time they show, and a click that ends a selection opens nothing', async () => {
     const r = rig();
     r.part.update(r.view());
