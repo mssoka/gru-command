@@ -100,7 +100,7 @@ function freeze(r: Repo, base: string, target: string): { readonly changedFiles:
 /** The paths a later round's brief lists for `base..target`. */
 function deltaPaths(r: Repo, base: string, target: string): readonly string[] {
   const binding = gitReviewSourcePreflight({ jobId: JOB, repoPath: r.path, targetSha: target, targetBase: base });
-  return bindReviewDelta(JOB, binding, { round: 2, lastReviewedSha: base, priorFindings: [] }).deltaPaths;
+  return bindReviewDelta(JOB, binding, { round: 2, lastReviewedSha: base, priorFindings: [], kind: 'round', outsideReviewed: [] }).deltaPaths;
 }
 
 /** A change that edits a.txt and moves the `lib` submodule pointer. */
