@@ -233,7 +233,11 @@ export interface PlanNewRepositoryJson {
   readonly creating: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: PlanRepoStep; readonly startedAt: string } | null;
   /** The newest try that failed, while the plan has no repository. */
   readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly failedAt: string } | null;
-  readonly created: { readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string } | null;
+  readonly created: {
+    readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string;
+    /** The host said CI can't run there: why and what to do; null when it didn't. */
+    readonly ci: string | null;
+  } | null;
 }
 
 /** `GET /api/plans/:id/build/repository`: whether GC can create the plan's

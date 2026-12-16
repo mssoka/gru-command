@@ -266,7 +266,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     const path = join(box.workspace, 'pantry-pal');
     expect(made).toEqual({
       name: 'pantry-pal', path, host: 'github.com', kind: 'github', account: 'mona', url: 'https://github.com/mona/pantry-pal.git',
-      commit: git(path, 'rev-parse', 'HEAD'), backup: 'config.toml.before-repo-pantry-pal-20261216T120000000Z',
+      commit: git(path, 'rev-parse', 'HEAD'), backup: 'config.toml.before-repo-pantry-pal-20261216T120000000Z', ci: null,
     });
     expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('# Pantry Pal\n\nPlanned in Gru Command.\n');
     expect(git(path, 'log', '--format=%an <%ae>|%cn <%ce>|%s')).toBe('Gru Command <gru-command@localhost>|Gru Command <gru-command@localhost>|Start Pantry Pal');
@@ -380,6 +380,28 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     // Its managed repository on GitLab is reached over ssh: so is the new one.
     expect((await create(both, [], 'pantry-pal', 'gitlab.com')).url).toBe('git@gitlab.com:mona-lab/pantry-pal.git');
   });
+
+  it('says when the host says CI can\'t run in the new repository, and what to do, without stopping for it', async () => {
+    const said = async (cli: 'gh' | 'glab', ci: FakeSite['ci']): Promise<string | null> => {
+      const host = cli === 'gh' ? 'github.com' : 'gitlab.com';
+      const box = sandbox({ [host]: { ...defaultSite(cli, 'mona'), ci } });
+      const made = await create(box, [], 'pantry-pal', host);
+      // Created in full whatever CI can do.
+      expect(box.managed, `${cli} ${ci}`).toEqual(['pantry-pal']);
+      expect(git(box.host.remote(host, 'mona', 'pantry-pal'), 'rev-parse', 'refs/heads/main'), `${cli} ${ci}`).toBe(made.commit);
+      assertNoRealHost(box.host);
+      return made.ci;
+    };
+    expect(await said('gh', 'on')).toBeNull();
+    expect(await said('gh', 'off')).toBe('GitHub Actions is off for mona/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal\'s Settings, under Actions → General.');
+    expect(await said('gh', 'local-only')).toBe('mona/pantry-pal may use only its own actions, so its CI can\'t run and the set-up heist can\'t pass: allow GitHub\'s actions in mona/pantry-pal\'s Settings, under Actions → General.');
+    expect(await said('glab', 'on')).toBeNull();
+    expect(await said('glab', 'off')).toBe('CI/CD is off for mona/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn CI/CD on in mona/pantry-pal\'s Settings, under General → Visibility, project features, permissions.');
+    expect(await said('glab', 'no-runner')).toBe('mona/pantry-pal has no runner for its pipelines, so its CI can\'t run and the set-up heist can\'t pass: turn instance runners on in mona/pantry-pal\'s Settings, under CI/CD → Runners, or add a runner of your own.');
+    // A reply GC can't read claims nothing: the set-up heist's review is the proof.
+    expect(await said('gh', 'unreadable')).toBeNull();
+    expect(await said('glab', 'unreadable')).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -484,7 +506,7 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(approved.handedOver.map((item) => item.key).sort()).toEqual([BLUEPRINT_FILE_HEIST, 'set-up']);
     const view = f.build.view(f.planId);
     expect(view.repo).toBe('pantry-pal');
-    expect(view.newRepository).toMatchObject({ creating: null, failure: null, created: { approvalId: approved.approval.approvalId, name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git' } });
+    expect(view.newRepository).toMatchObject({ creating: null, failure: null, created: { approvalId: approved.approval.approvalId, name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git', ci: null } });
     expect(approved.approval.repo).toBe('pantry-pal');
     expect(f.registry.has('pantry-pal')).toBe(true);
     expect(f.ledger.listEventsAfter(0, { kinds: ['plan.repo-created'], limit: 10 }).map((event) => event.payload)).toEqual([

@@ -25,6 +25,10 @@ export interface FakeSite {
   /** The host makes it public whatever GC asks. */
   createPublic: boolean;
   protocol: 'https' | 'ssh' | '';
+  /** Whether CI can run in its repositories: GitHub's Actions on, off or
+   * own actions only; GitLab's CI/CD off or no runner; or a reply GC can't
+   * read. */
+  ci: 'on' | 'off' | 'local-only' | 'no-runner' | 'unreadable';
 }
 
 export interface FakeState {
@@ -52,7 +56,7 @@ const NODE = process.execPath;
 const PROGRAM = join(import.meta.dirname, 'fake-code-host.mjs');
 
 export function defaultSite(cli: 'gh' | 'glab', login: string): FakeSite {
-  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, protocol: 'https' };
+  return { cli, login, scopes: cli === 'gh' ? 'repo, workflow, read:org' : 'api, write_repository', signedIn: true, down: false, forbidCreate: false, createPublic: false, protocol: 'https', ci: 'on' };
 }
 
 export function fakeCodeHost(root: string, hosts: Record<string, FakeSite> = { 'github.com': defaultSite('gh', 'mona') }): FakeCodeHost {

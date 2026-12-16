@@ -78,6 +78,7 @@ const describe = (key) => {
   }
   return {
     path: name, path_with_namespace: `${owner}/${name}`, visibility: repo.private ? 'private' : 'public', description: repo.description,
+    builds_access_level: site.ci === 'off' ? 'disabled' : 'enabled', shared_runners_enabled: site.ci !== 'no-runner',
     http_url_to_repo: `https://${host}/${owner}/${name}.git`, ssh_url_to_repo: `git@${host}:${owner}/${name}.git`,
   };
 };
@@ -88,6 +89,17 @@ if (method === 'GET' && path === 'user') {
 if (method === 'GET' && path === 'personal_access_tokens/self') {
   if (site.scopes === null) reply(401, { message: '401 Unauthorized' });
   reply(200, { scopes: site.scopes.split(',').map((scope) => scope.trim()) });
+}
+// Whether CI can run in a repository: GitHub's Actions switch, GitLab's
+// runners (its CI/CD switch is in the project itself).
+const actions = /^repos\/([^/]+)\/([^/]+)\/actions\/permissions$/u.exec(path ?? '');
+const runners = /^projects\/([^/]+)\/runners$/u.exec(path ?? '');
+if (method === 'GET' && (actions !== null || runners !== null)) {
+  const full = actions !== null ? `${actions[1]}/${actions[2]}` : decodeURIComponent(runners[1]);
+  if (state.repos[`${host}/${full}`] === undefined) reply(404, { message: 'Not Found' });
+  if (site.ci === 'unreadable') reply(403, { message: 'Must have admin rights to Repository.' });
+  if (actions !== null) reply(200, { enabled: site.ci !== 'off', allowed_actions: site.ci === 'local-only' ? 'local_only' : 'all' });
+  reply(200, []);
 }
 const github = /^repos\/([^/]+)\/([^/]+)$/u.exec(path ?? '');
 const gitlab = /^projects\/([^/]+)$/u.exec(path ?? '');

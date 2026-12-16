@@ -14877,7 +14877,7 @@ export class LedgerApi {
       this.db.prepare('UPDATE plans SET repo = ?, updated_at = ? WHERE id = ?').run(input.name, now, input.planId);
       const payload = {
         planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account,
-        url: input.url, commit: input.commit, backup: input.backup,
+        url: input.url, commit: input.commit, backup: input.backup, ci: input.ci,
       };
       const event = this.appendEvent({ kind: 'plan.repo-created', payload });
       return planRepoCreatedOf(payload, event.ts);

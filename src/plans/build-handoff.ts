@@ -643,7 +643,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     progress('check');
     try {
       const made = await service.create({ planId, planName, approvalId, name: wanted.name, host: wanted.host }, progress);
-      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, url: made.url, commit: made.commit, backup: made.backup }, now().toISOString());
+      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, url: made.url, commit: made.commit, backup: made.backup, ci: made.ci }, now().toISOString());
     } catch (error) {
       if (error instanceof BuildHandoffError || error instanceof PlanError) throw error;
       const step = error instanceof NewRepoError ? error.step : creating.get(planId)?.step ?? 'check';

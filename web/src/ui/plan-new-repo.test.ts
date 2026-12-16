@@ -189,6 +189,26 @@ describe('the repository GC creates, after the press', () => {
     expect(r.actions.approveBuild).toHaveBeenCalledTimes(2);
   });
 
+  it('when the host said CI can\'t run in it, the set-up card says so and what to do, until the set-up is merged', () => {
+    const ci = 'GitHub Actions is off for mona/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal\'s Settings, under Actions → General.';
+    const created = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't', ci };
+    const r = rig();
+    const view = (state: 'queued' | 'merged'): PlanBuildJson => ({
+      ...buildView({ ...fresh, created }), repo: 'pantry-pal',
+      status: {
+        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3 })),
+        requirements: [], steps: [], summary: { total: KEYS.length, merged: state === 'merged' ? 1 : 0, ready: 0, failed: 0, held: 0, started: true }, lines: [],
+      },
+    });
+    r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: view('queued') });
+    const note = r.$('.plan-waves__card[data-key="set-up"] .plan-waves__ci');
+    expect(note.textContent).toBe(ci);
+    expect(note.getAttribute('role')).toBe('note');
+    expect(r.mount.querySelectorAll('.plan-waves__ci')).toHaveLength(1);
+    r.draw({ build: view('merged') });
+    expect(r.mount.querySelector('.plan-waves__ci')).toBeNull();
+  });
+
   it('a command in GC\'s words is shown as code, not between backticks', async () => {
     const r = rig(async (name) => check(name, false, 'gh\'s sign-in can\'t push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again.'));
     r.draw();
@@ -200,7 +220,7 @@ describe('the repository GC creates, after the press', () => {
 
   it('is gone once the plan has its repository, and never shown by a GC that does not create one', async () => {
     const r = rig();
-    r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: { ...buildView(), repo: 'pantry-pal', newRepository: { ...fresh, created: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't' } } } });
+    r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: { ...buildView(), repo: 'pantry-pal', newRepository: { ...fresh, created: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't', ci: null } } } });
     expect(r.mount.querySelector('.plan-new-repo')).toBeNull();
     const old = rig();
     const { newRepository: _, ...before } = buildView();

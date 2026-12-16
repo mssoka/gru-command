@@ -56,7 +56,7 @@ import {
 } from '../lib/plan-waves.js';
 import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { el } from './dom.js';
-import { NewRepoBlock } from './plan-new-repo.js';
+import { NewRepoBlock, withCommands } from './plan-new-repo.js';
 
 const PHONE = '(max-width: 640px)';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -597,6 +597,14 @@ class WavesView implements BlueprintPartHandle {
     if (card.builds.length === 0) {
       const goal = this.doc()?.build.heists.find((heist) => heist.key === card.key)?.goal;
       if (goal !== undefined) body.append(el('p', 'plan-waves__goal', goal));
+      // The host said CI can't run in the repository GC created: said here until the set-up is merged.
+      const ci = this.view?.build?.newRepository?.created?.ci ?? null;
+      if (live && ci !== null && status?.state !== 'merged') {
+        const note = el('p', 'plan-waves__ci');
+        note.setAttribute('role', 'note');
+        note.append(...withCommands(ci));
+        body.append(note);
+      }
     }
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
     const note = live ? handoverNote(handover, status) : null;

@@ -104,6 +104,9 @@ export interface NewRepoCreated {
   readonly commit: string;
   /** The previous config.toml's name; null when the name was listed. */
   readonly backup: string | null;
+  /** The host says CI can't run there: why and what to do, in the owner's
+   * words; null when it doesn't say so. */
+  readonly ci: string | null;
 }
 
 export interface GitResult {
@@ -620,7 +623,32 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     }
     onStep('manage');
     options.manage(name);
-    return { name, path: realpathSync(path), host, kind, account: owner, url, commit, backup };
+    // Read last and never in the way: the set-up heist's review is what
+    // proves CI runs there; this only says early when the host says it can't.
+    const ci = await ciProblem(kind, host, owner, name).catch(() => null);
+    return { name, path: realpathSync(path), host, kind, account: owner, url, commit, backup, ci };
+  }
+
+  /** Whether the host says CI can't run in the new repository, with what to
+   * do; null when it says CI can, or says nothing GC can read. */
+  async function ciProblem(kind: RepoHostKind, host: string, owner: string, name: string): Promise<string | null> {
+    const full = `${owner}/${name}`;
+    const cannot = "so its CI can't run and the set-up heist can't pass";
+    if (kind === 'github') {
+      const reply = await api(kind, host, `repos/${full}/actions/permissions`);
+      if (reply.status !== 200) return null;
+      if (field(reply.body, 'enabled') === false) return `GitHub Actions is off for ${full}, ${cannot}: turn Actions on in ${full}'s Settings, under Actions → General.`;
+      if (field(reply.body, 'allowed_actions') === 'local_only') return `${full} may use only its own actions, ${cannot}: allow GitHub's actions in ${full}'s Settings, under Actions → General.`;
+      return null;
+    }
+    const project = `projects/${encodeURIComponent(full)}`;
+    const reply = await api(kind, host, project);
+    if (reply.status !== 200) return null;
+    if (field(reply.body, 'builds_access_level') === 'disabled') return `CI/CD is off for ${full}, ${cannot}: turn CI/CD on in ${full}'s Settings, under General → Visibility, project features, permissions.`;
+    if (field(reply.body, 'shared_runners_enabled') !== false) return null;
+    const runners = await api(kind, host, `${project}/runners`);
+    if (runners.status !== 200 || !Array.isArray(runners.body) || runners.body.length > 0) return null;
+    return `${full} has no runner for its pipelines, ${cannot}: turn instance runners on in ${full}'s Settings, under CI/CD → Runners, or add a runner of your own.`;
   }
 
   return { suggest: suggestRepoName, check, create };

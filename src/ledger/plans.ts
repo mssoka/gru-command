@@ -196,6 +196,9 @@ export interface PlanRepoCreated {
   /** The previous config.toml's name, beside it; null when the name was
    * listed already. */
   readonly backup: string | null;
+  /** The host said CI can't run there: why and what to do; null when it
+   * didn't say so. */
+  readonly ci: string | null;
   readonly createdAt: string;
 }
 
@@ -229,11 +232,15 @@ export function planRepoCreatedOf(payload: unknown, ts: string): PlanRepoCreated
   const kind = 'plan.repo-created';
   const raw = eventRecord(payload, kind);
   const text = (key: string): string => eventText(raw, key, kind);
-  const backup = raw['backup'];
-  if (backup !== null && (typeof backup !== 'string' || backup === '')) throw new Error(`a ${kind} event's backup is malformed`);
+  const nullable = (key: string): string | null => {
+    const value = raw[key];
+    if (value === null) return null;
+    if (typeof value !== 'string' || value === '') throw new Error(`a ${kind} event's ${key} is malformed`);
+    return value;
+  };
   return {
     planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), account: text('account'),
-    url: text('url'), commit: text('commit'), backup, createdAt: ts,
+    url: text('url'), commit: text('commit'), backup: nullable('backup'), ci: nullable('ci'), createdAt: ts,
   };
 }
 

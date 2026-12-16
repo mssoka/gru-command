@@ -115,7 +115,7 @@ let refuseNext: string | null = null;
  * starts with a set-up heist, and its approval creates one, a step each
  * `slowMs`; `fail` makes the next try fail at its step, `taken` names what
  * the host has already. Off, a plan without a repository can't be built. */
-let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string> } | null = null;
+let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean } | null = null;
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
@@ -895,7 +895,10 @@ async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
     repository.creating = null;
   }
   repository.failure = null;
-  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, url: `https://github.com/${MOCK_ACCOUNT}/${name}.git`, createdAt: now() };
+  const ci = mode.ciOff
+    ? `GitHub Actions is off for ${MOCK_ACCOUNT}/${name}, so its CI can't run and the set-up heist can't pass: turn Actions on in ${MOCK_ACCOUNT}/${name}'s Settings, under Actions → General.`
+    : null;
+  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, url: `https://github.com/${MOCK_ACCOUNT}/${name}.git`, createdAt: now(), ci };
   entry.record = { ...entry.record, repo: name };
   touch(entry);
 }
@@ -1103,7 +1106,7 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
   // `/__plan-new-repo-taken?name=` says the host has that name already.
   if (path === '/__plan-new-repo') {
-    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set() };
+    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set(), ciOff: query.get('ci') === 'off' };
     return true;
   }
   if (path === '/__plan-new-repo-fail' && newRepo !== null) {
