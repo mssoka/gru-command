@@ -841,7 +841,9 @@ carries it, and so does everything that session starts
      something there differs from the record's work other than by deletion
      (a tracked file changed or added against its snapshot, an untracked
      file new or changed against its copy), the release is an ordinary one:
-     it saves what stands as a second snapshot and copy, and tells both. A
+     it saves what stands as a second snapshot and copy, and tells both (the
+     second takes its own ref beside a new copy even when its tracked work
+     equals the first's, so its notice is its own and names that copy). A
      file missing is the cut-off's own and changes nothing; anything that
      cannot be told (git failing, a nested repository, a file too large to
      compare) counts as changed. The second snapshot is of the tree as it
