@@ -177,9 +177,10 @@ whose deck has the cards `data-storage` and `sign-in`:
   `decidedBy`. Your turn message names each dashed step whose card is
   answered on every turn until you do. A card still waiting goes in
   `unsure`, never in `decidedBy`.
-- **A step drawn from an older answer.** When the owner changes an answer
-  after you drew from it, GC shows "You changed this since" on the steps
-  that name the card in `decidedBy`, and your turn message lists the card
+- **A step drawn from an older answer.** When an answer is newer than the
+  Blueprint (the owner changed it, or you recorded it after you wrote),
+  GC shows "Your answer is newer" on the steps that name the card in
+  `decidedBy`, holds the heists that build them, and your turn message lists the card
   and those steps on every turn until you write the Blueprint again. Redraw
   them, or send the Blueprint again unchanged if they still hold: either
   write records the answers you read as the ones it is drawn from. Sending
