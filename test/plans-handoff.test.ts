@@ -1097,6 +1097,34 @@ describe('what the owner approved last is what GC builds, each heist once', () =
       .toMatchObject({ code: 'build_approved_since' });
   });
 
+  it('hands over again a heist whose job was binned, as one that failed (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    const shared = entriesByHeist(h).get('shared-list')!;
+    // Its minion started, and the owner binned the job.
+    h.ledger.addJob({ id: 'shared-list-job', repo: REPO, title: 'Shared list', briefing: shared.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = 'shared-list-job' WHERE id = ?").run(shared.id);
+    h.ledger.setJobStatus('shared-list-job', 'binned');
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { job: string | null } | null }[] };
+    expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'failed', entry: { job: 'binned' } });
+    const again = await h.approve(planId, ['shared-list']);
+    expect([again.status, again.body['words']]).toEqual([200, 'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. Shared list goes again: the earlier hand-over failed or was cancelled.']);
+  });
+
+  it('refuses to move a heist that changed onto what an approval hands over again: it must be ticked too (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const goal = (key: string, text: string) => (heist: Record<string, unknown>): Record<string, unknown> => (heist['key'] === key ? { ...heist, goal: text } : heist);
+    writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map(goal('shared-list', 'One list both phones open.')).map(goal('live-updates', 'Changes show on the other phone in seconds.')) } }));
+    expect(await h.approve(planId, ['shared-list'])).toMatchObject({
+      status: 409, body: { error: 'build_selection', detail: 'Live updates waits on Shared list, which this approval hands over again: tick Live updates too, so it waits on what the plan says now.', heists: ['live-updates'] },
+    });
+    const both = await h.approve(planId, ['shared-list', 'live-updates']);
+    expect([both.status, both.body['approval']]).toMatchObject([200, { selected: ['shared-list', 'live-updates'], moved: ['quick-add', 'offline-ticks'] }]);
+  });
+
   it('moves the heists that waited on a failed heist onto its new entry; the same approval sent again hands over only what failed', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
