@@ -1098,6 +1098,17 @@ export class AutoMerger implements AutoMergeStep {
     // ends the row that said GitHub did not open it.
     const undone = (merge: RecordedAutoMerge): boolean => merge.jobId !== null &&
       this.ledger.latestJobEventByPayloadField(merge.jobId, AUTO_MERGE_UNDO_REQUESTED_EVENT, 'head', merge.head) !== null;
+    // A rewritten branch (a force-push) may have dropped a merge GC made:
+    // that is a stop like a revert.
+    if (read.rewritten) {
+      for (const merge of merges.filter((merge) => !undone(merge)).slice(0, LATE_WATCHED_MERGES)) {
+        const sha = merge.mergeCommit;
+        if (sha === null) continue;
+        if (await input.call(`${repoFullName(repo)} ${sha.slice(0, 12)} on ${branch}`, () => host.onBranch({ repo, sha, branch }))) continue;
+        this.stop(repo, repoName, 'merge_dropped', { pull_request: merge.url ?? `#${merge.pr}`, merge_commit: sha });
+        break;
+      }
+    }
     const hit = revertedMerge(read.commits, merges.filter((merge) => !undone(merge)), repo);
     if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
     for (const merge of merges.filter(undone)) {

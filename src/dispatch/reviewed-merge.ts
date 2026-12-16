@@ -78,7 +78,7 @@ export const LATE_WATCHED_MERGES = 20;
 /** How many commits one revert scan reads before it fails loud. */
 export const REVERT_SCAN_MAX_COMMITS = 1000;
 
-export type AutoMergeStopReason = 'undo' | 'reverted' | 'main_red_after_merge' | 'main_checks_undecided' | 'reverts_unreadable';
+export type AutoMergeStopReason = 'undo' | 'reverted' | 'main_red_after_merge' | 'main_checks_undecided' | 'reverts_unreadable' | 'merge_dropped';
 
 export const AUTO_MERGE_STOP_TEXT: Readonly<Record<AutoMergeStopReason, string>> = {
   undo: 'you pressed Undo on a pull request GC merged',
@@ -86,6 +86,7 @@ export const AUTO_MERGE_STOP_TEXT: Readonly<Record<AutoMergeStopReason, string>>
   main_red_after_merge: 'the checks on the main branch failed on a merge GC made',
   main_checks_undecided: 'the checks on the main branch did not finish within an hour of a merge GC made',
   reverts_unreadable: 'GC could not read far enough back on the main branch to see whether a merge it made was reverted',
+  merge_dropped: 'the main branch was rewritten, and a merge GC made is no longer on it',
 };
 
 /** The default branch moved on by more commits than one revert scan reads:
@@ -493,7 +494,11 @@ export interface GhReviewedPort {
   commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
     readonly commits: readonly BranchCommit[];
     readonly tip: string;
+    /** The last look's `from` is no longer on the branch (a force-push). */
+    readonly rewritten: boolean;
   }>;
+  /** Whether `sha` is on `branch` (the branch contains it). */
+  onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean>;
   /** Ask GitHub to open its revert pull request for a merged one (its
    * Revert button). */
   revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }>;
@@ -519,14 +524,19 @@ export class GhReviewedApi implements GhReviewedPort {
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
     readonly commits: readonly BranchCommit[];
     readonly tip: string;
+    readonly rewritten: boolean;
   }> {
     const label = `commits ${repoFullName(input.repo)} ${input.from.slice(0, 12)}...${input.branch}`;
     const commits: BranchCommit[] = [];
     let tip: string | null = null;
+    // `diverged` or `behind`: the last look's tip is no longer on the branch,
+    // so its history was rewritten (a force-push).
+    let rewritten = false;
     for (let page = 1; page <= REVERT_SCAN_MAX_COMMITS / 100; page += 1) {
       const parsed = record(await ghApiJson(this.run, this.binary, label, input.repo.host,
         `repos/${input.repo.owner}/${input.repo.repo}/compare/${input.from}...${encodeURIComponent(input.branch)}?per_page=100&page=${page}`));
       const total = parsed?.['total_commits'];
+      if (page === 1) rewritten = parsed?.['status'] === 'diverged' || parsed?.['status'] === 'behind';
       const list = parsed?.['commits'];
       if (parsed === null || typeof total !== 'number' || !Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no commits list or total_commits`);
       if (total > REVERT_SCAN_MAX_COMMITS) {
@@ -548,9 +558,9 @@ export class GhReviewedApi implements GhReviewedPort {
     }
     if (tip === null) {
       if (commits.length > 0) throw new GhApiError(`${label}: the commits did not end`);
-      return { commits, tip: input.from.toLowerCase() };
+      return { commits, tip: input.from.toLowerCase(), rewritten };
     }
-    return { commits, tip };
+    return { commits, tip, rewritten };
   }
 
   async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {
@@ -558,6 +568,16 @@ export class GhReviewedApi implements GhReviewedPort {
       `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
     const sha = record(ref?.['object'])?.['sha'];
     return typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
+  }
+
+  async onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean> {
+    const label = `${repoFullName(input.repo)} ${input.sha.slice(0, 12)} on ${input.branch}`;
+    const parsed = record(await ghApiJson(this.run, this.binary, label, input.repo.host,
+      `repos/${input.repo.owner}/${input.repo.repo}/compare/${input.sha}...${encodeURIComponent(input.branch)}?per_page=1`));
+    const status = parsed?.['status'];
+    if (status === 'ahead' || status === 'identical') return true;
+    if (status === 'behind' || status === 'diverged') return false;
+    throw new GhApiError(`${label}: the answer carries no comparison status`);
   }
 
   async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
