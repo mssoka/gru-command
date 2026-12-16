@@ -13,11 +13,16 @@
  */
 
 import '../styles/plan-notes.css';
+import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { PlanClientError, type PlanNoteOnJson } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
   barSpot,
   closedByWords,
   closingWords,
+  formPlace,
+  noteOnVersion,
+  PLAN_NOTE_BUILD_KEY,
   noteChip,
   notePlace,
   noteRefusal,
@@ -149,6 +154,94 @@ export function markNoteWords(
 // ---------------------------------------------------------------------
 // The form a note is written in
 // ---------------------------------------------------------------------
+
+/** The one form open on the page, and how the part it is in lets it go. */
+let openForm: { readonly form: NoteForm; readonly leave: () => void } | null = null;
+
+/** `form` is open now: one form is open at a time on the page, so the one
+ * open before it, in another part (the Blueprint's sections, or the build
+ * plan's waves), is left as a draft by its own part. */
+export function holdNoteForm(form: NoteForm, leave: () => void): void {
+  const before = openForm;
+  openForm = { form, leave };
+  if (before !== null && before.form !== form) before.leave();
+}
+
+/** The parts of the build plan a note can be on, for Which one?: the whole
+ * of it, then each heist. */
+export function buildNoteChoices(doc: BlueprintDocument): readonly NoteChoice[] {
+  return doc.build === null ? [] : [
+    { part: 'build', key: PLAN_NOTE_BUILD_KEY, label: 'The whole build plan' },
+    ...doc.build.heists.map((heist): NoteChoice => ({ part: 'heist', key: heist.key, label: heist.title })),
+  ];
+}
+
+/** Words ending a sentence: a full stop after them, unless they end in one
+ * already (inside a closing quote, too). */
+function sentence(words: string): string {
+  return /[.!?][”’"')]*$/u.test(words) ? words : `${words}.`;
+}
+
+/**
+ * Where a note being written on an earlier version goes on the latest,
+ * `doc` at `revision`, and what its form says: as it was, when its part
+ * and words are there; on the whole part, when its words are gone; and
+ * when its part is gone (`lost`), on another the owner chooses from
+ * `choices`, under `title`. A part chosen under Which one? stays chosen
+ * while the latest has it; gone, nothing is chosen for them.
+ */
+export function noteOnLatest(
+  form: Pick<NoteForm, 'where' | 'chosen'>,
+  doc: BlueprintDocument,
+  revision: number,
+  title: string,
+  choices: readonly NoteChoice[],
+): { readonly where: NoteWhere; readonly notice: string; readonly lost: boolean } {
+  const moved = `${PLANNER_NAME} wrote version ${revision} while you were writing.`;
+  const where = form.where;
+  if ('target' in where) {
+    const place = formPlace(doc, where.target.part, where.target.key);
+    switch (noteOnVersion(doc, where.target)) {
+      case 'same':
+        return { where: { target: where.target, place }, notice: `${moved} Your note now goes on that version.`, lost: false };
+      case 'whole':
+        return { where: { target: { ...where.target, quote: null, occurrence: null }, place }, notice: `${moved} The words you selected are no longer in ${place}, so your note now goes on the whole of it.`, lost: false };
+      case 'gone':
+        return {
+          where: { choices, title },
+          notice: choices.length === 0
+            ? `${moved} It no longer has ${where.place}, and nothing under ${title} can take your note. Copy your words if you want them, then Cancel.`
+            : `${moved} ${sentence(`It no longer has ${where.place}`)} Your note can go on another one: choose which.`,
+          lost: true,
+        };
+    }
+  }
+  const chosen = form.chosen;
+  const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
+  return {
+    where: { choices, title },
+    notice: choices.length === 0
+      ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
+      : gone
+        ? `${moved} ${sentence(`It no longer has “${chosen.label}”`)} Your note can go on another one: choose which.`
+        : `${moved} Your note now goes on that version.`,
+    lost: false,
+  };
+}
+
+/** Add a note on `target` at `revision` through `add`: a version Margo
+ * wrote just as it was added is said in plain words, and the form keeps
+ * the owner's. */
+export async function addNoteAt(add: (text: string, on: PlanNoteOnJson) => Promise<void>, text: string, target: NoteTarget, revision: number): Promise<void> {
+  try {
+    await add(text, { ...target, revision });
+  } catch (error) {
+    if (error instanceof PlanClientError && error.code === 'blueprint_changed') {
+      throw new Error(`${PLANNER_NAME} wrote a new version just as you added this. Your words are kept: press Add to your notes again.`, { cause: error });
+    }
+    throw error;
+  }
+}
 
 let formIds = 0;
 

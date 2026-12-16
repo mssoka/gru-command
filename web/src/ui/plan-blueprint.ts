@@ -63,10 +63,10 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
-import { formPlace, noteOnVersion, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
+import { formPlace, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
 import { isComposing } from './plan-deck.js';
 import { drawBuildPlan } from './plan-build.js';
-import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
+import { addNoteAt, buildNoteChoices, holdNoteForm, markNoteWords, noteOnLatest, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 import { el } from './dom.js';
 
 /** What a part can do for the owner. Each write resolves once the write is
@@ -567,12 +567,6 @@ interface NoteDraft {
 
 const noteDrafts = new Map<string, Map<string, NoteDraft>>();
 
-/** Words ending a sentence: a full stop after them, unless they end in one
- * already (inside a closing quote, too). */
-function sentence(words: string): string {
-  return /[.!?][”’"')]*$/u.test(words) ? words : `${words}.`;
-}
-
 /** Where a note is begun, as its draft is named. */
 function draftKey(where: NoteWhere, block: BlueprintBlockKey): string {
   if (!('target' in where)) return `block:${block}`;
@@ -591,10 +585,7 @@ function blockChoices(doc: BlueprintDocument, block: BlueprintBlockKey): readonl
     case 'parked':
       return doc.ideas.map((idea) => ({ part: 'idea', key: idea.key, label: shortLine(idea.text) }));
     case 'build':
-      return doc.build === null ? [] : [
-        { part: 'build', key: PLAN_NOTE_BUILD_KEY, label: 'The whole build plan' },
-        ...doc.build.heists.map((heist): NoteChoice => ({ part: 'heist', key: heist.key, label: heist.title })),
-      ];
+      return buildNoteChoices(doc);
     case 'decisions':
       return [];
     default:
@@ -1435,6 +1426,16 @@ class SectionsPart implements BlueprintPartHandle {
     this.openNote({ choices: blockChoices(doc, key), title: BLUEPRINT_BLOCK_TITLES[key] }, key, null);
   }
 
+  /** A form opened elsewhere on the page (the build plan's waves): this
+   * one is kept as a draft. */
+  private letGoNote(form: NoteForm): void {
+    const open = this.noteForm;
+    if (open?.form !== form || this.disposed) return;
+    this.leaveNote(open);
+    this.noteForm = null;
+    this.draw();
+  }
+
   /** Open the form for one note, on the latest version, in place of the one
    * open, which is kept as a draft. A draft begun at `key` opens again with
    * its words, and follows Margo to her latest version. */
@@ -1457,6 +1458,7 @@ class SectionsPart implements BlueprintPartHandle {
       draft?.kept ?? null,
     );
     this.noteForm = { form, block, item: draft?.item ?? item, key };
+    holdNoteForm(form, () => { this.letGoNote(form); });
     this.follow(this.noteForm);
     this.draw();
     form.focus();
@@ -1472,39 +1474,9 @@ class SectionsPart implements BlueprintPartHandle {
     const latest = this.view?.blueprint;
     if (latest?.format !== 2 || open.form.revision >= latest.revision) return;
     const doc = latest.document;
-    const moved = `${PLANNER_NAME} wrote version ${latest.revision} while you were writing.`;
-    const where = open.form.where;
-    const title = BLUEPRINT_BLOCK_TITLES[open.block];
-    if ('target' in where) {
-      const place = formPlace(doc, where.target.part, where.target.key);
-      switch (noteOnVersion(doc, where.target)) {
-        case 'same':
-          open.form.moveTo(latest.revision, { target: where.target, place }, `${moved} Your note now goes on that version.`);
-          return;
-        case 'whole':
-          open.form.moveTo(latest.revision, { target: { ...where.target, quote: null, occurrence: null }, place }, `${moved} The words you selected are no longer in ${place}, so your note now goes on the whole of it.`);
-          return;
-        case 'gone': {
-          const was = where.place;
-          const choices = blockChoices(doc, open.block);
-          open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
-            ? `${moved} It no longer has ${was}, and nothing under ${title} can take your note. Copy your words if you want them, then Cancel.`
-            : `${moved} ${sentence(`It no longer has ${was}`)} Your note can go on another one: choose which.`);
-          this.noteForm = { ...open, item: null };
-          return;
-        }
-      }
-    }
-    // The one the owner chose stays chosen while the new version has it;
-    // gone, nothing is chosen for them, and the form says so.
-    const chosen = open.form.chosen;
-    const choices = blockChoices(doc, open.block);
-    const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
-    open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
-      ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
-      : gone
-        ? `${moved} ${sentence(`It no longer has “${chosen.label}”`)} Your note can go on another one: choose which.`
-        : `${moved} Your note now goes on that version.`);
+    const next = noteOnLatest(open.form, doc, latest.revision, BLUEPRINT_BLOCK_TITLES[open.block], blockChoices(doc, open.block));
+    open.form.moveTo(latest.revision, next.where, next.notice);
+    if (next.lost) this.noteForm = { ...open, item: null };
   }
 
   /** The form closes (added, or cancelled): its words go with it, and the
@@ -1521,14 +1493,7 @@ class SectionsPart implements BlueprintPartHandle {
   private async addNote(text: string, target: NoteTarget, revision: number): Promise<void> {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning') throw new Error('This plan is archived: it takes no more notes.');
-    try {
-      await view.actions.addNote(text, { ...target, revision });
-    } catch (error) {
-      if (error instanceof PlanClientError && error.code === 'blueprint_changed') {
-        throw new Error(`${PLANNER_NAME} wrote a new version just as you added this. Your words are kept: press Add to your notes again.`, { cause: error });
-      }
-      throw error;
-    }
+    await addNoteAt((words, on) => view.actions.addNote(words, on), text, target, revision);
   }
 
   /** A write about the notes, through the shown plan's actions. */

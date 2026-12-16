@@ -242,13 +242,25 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   await form.locator('.plan-note-form__add').click();
   expect(await moved).toEqual({ text: 'Our lodger too.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision: 2 } });
 
-  // The build plan's form names its heist, and the focus starts on Which one?.
-  await sections.locator('[data-block="build"] .plan-note-add').focus();
+  // The build plan's form, under its title in the waves, names its heist,
+  // and the focus starts on Which one?.
+  const waves = page.locator('#plan-build');
+  await waves.locator('[data-focus="addnote:build"]').focus();
   await page.keyboard.press('Enter');
-  const pick = sections.locator('[data-block="build"] .plan-note-form select');
+  const pick = waves.locator('.plan-note-form select');
   await expect(pick).toBeFocused();
   await expect(pick).toHaveValue('');
+  // One form at a time on the page: a section's leaves this one as a draft.
+  await waves.locator('.plan-note-form textarea').fill('The order looks right.');
+  await sections.locator('[data-block="what"] .plan-note-add').click();
+  await expect(waves.locator('.plan-note-form')).toHaveCount(0);
+  await expect(waves.locator('[data-focus="addnote:build"]')).toHaveText('Finish your note');
   await sections.locator('.plan-note-form__cancel').click();
+  await waves.locator('[data-focus="addnote:build"]').click();
+  await expect(waves.locator('.plan-note-form textarea')).toHaveValue('The order looks right.');
+  await expect(sections.locator('.plan-note-form')).toHaveCount(0);
+  await waves.locator('.plan-note-form__cancel').click();
+  await expect(waves.locator('[data-focus="addnote:build"]')).toBeFocused();
 
   // Three notes, then each write by keyboard.
   for (const key of ['what', 'scope']) {

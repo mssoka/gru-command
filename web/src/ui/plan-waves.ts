@@ -70,8 +70,10 @@ import {
   type WaveCard,
   type WaveTone,
 } from '../lib/plan-waves.js';
+import { formPlace } from '../lib/plan-notes.js';
 import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { el } from './dom.js';
+import { addNoteAt, buildNoteChoices, holdNoteForm, NoteForm, noteOnLatest, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 
 const PHONE = '(max-width: 640px)';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -103,15 +105,32 @@ interface Talk {
   readonly status: HTMLElement;
 }
 
+/** A note begun on the build plan and left with its words: under the
+ * title (`build`) or in a heist's panel (`heist:` and its key). */
+interface WavesNoteDraft {
+  readonly where: NoteWhere;
+  readonly revision: number;
+  readonly kept: NoteFormKept;
+}
+
 /** What the owner chose on one plan, kept while the page is open, as the
  * Notes drafts are: the ticks and what each heist read then, the copy, the
- * open panel, and what they wrote to Margo about each heist. */
+ * open panel, what they wrote to Margo about each heist, and the notes they
+ * began here. */
 interface PlanChoices {
   choice: OwnerChoice | null;
   copy: boolean | null;
   open: string | null;
   readonly drafts: Map<string, string>;
+  readonly notes: Map<string, WavesNoteDraft>;
 }
+
+/** The build plan's title, as the form names its block. */
+const WAVES_TITLE = 'Build plan';
+
+/** Where a note in the waves is begun, as its draft and its button are
+ * named: the build plan's title (null), or one heist's panel. */
+const noteSlot = (on: string | null): string => (on === null ? 'build' : `heist:${on}`);
 
 const choicesByPlan = new Map<string, PlanChoices>();
 
@@ -119,7 +138,7 @@ const choicesByPlan = new Map<string, PlanChoices>();
 function choicesFor(planId: string): PlanChoices {
   let kept = choicesByPlan.get(planId);
   if (kept === undefined) {
-    kept = { choice: null, copy: null, open: null, drafts: new Map() };
+    kept = { choice: null, copy: null, open: null, drafts: new Map(), notes: new Map() };
     choicesByPlan.set(planId, kept);
   }
   return kept;
@@ -192,6 +211,9 @@ class WavesView implements BlueprintPartHandle {
    * place stays). */
   private point: { readonly x: number; readonly y: number } | null = null;
   private talk: Talk | null = null;
+  /** A note being written here (#723): on the build plan or one of its
+   * heists, under the title (`on` null) or in that heist's panel. */
+  private note: { readonly form: NoteForm; readonly on: string | null } | null = null;
   private grid: HTMLElement | null = null;
   private svg: SVGSVGElement | null = null;
   private frame: HTMLElement | null = null;
@@ -247,6 +269,7 @@ class WavesView implements BlueprintPartHandle {
   dispose(): void {
     if (this.layer !== null) this.closeLarge(false);
     if (this.talk !== null) this.kept().drafts.set(this.talk.key, this.talk.box.value);
+    this.leaveNote();
     this.disposed = true;
     this.resize?.disconnect();
     this.resize = null;
@@ -333,7 +356,7 @@ class WavesView implements BlueprintPartHandle {
       return;
     }
     const active = document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement) ? document.activeElement : null;
-    const keep = active !== null && this.talk?.wrap.contains(active) === true ? active : null;
+    const keep = active !== null && (this.talk?.wrap.contains(active) === true || this.note?.form.root.contains(active) === true) ? active : null;
     const focusKey = keep === null ? active?.dataset['focus'] ?? null : null;
     const scrollLeft = this.frame?.scrollLeft ?? 0;
     const anchor = this.anchor(active);
@@ -341,6 +364,7 @@ class WavesView implements BlueprintPartHandle {
     const build = doc.build;
     const facts = this.facts(doc);
     const kept = this.kept();
+    this.followNote(doc);
     if (kept.open !== null && !build.heists.some((heist) => heist.key === kept.open)) this.closePanel(false);
     if (this.approved !== null) {
       const press = approvedStill(this.approved.press, facts.hasStatus ? stateMap(facts.status) : null, view.build === this.approved.read);
@@ -352,6 +376,7 @@ class WavesView implements BlueprintPartHandle {
     this.root.classList.toggle('is-large', this.layer !== null);
     this.root.classList.toggle('is-open', kept.open !== null);
     const nodes: HTMLElement[] = [this.drawHead(doc, view)];
+    if (this.note?.on === null && this.live()) nodes.push(this.note.form.root);
     if (view.buildError !== undefined && view.buildError !== null && this.live()) nodes.push(this.drawReadFailed(view.buildError));
     if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawCopyOnly(view.build!, doc, facts));
     else if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
@@ -412,7 +437,7 @@ class WavesView implements BlueprintPartHandle {
 
   private drawHead(doc: BlueprintDocument, view: BlueprintView): HTMLElement {
     const head = el('div', 'plan-waves__head');
-    const title = el('h3', 'plan-waves__title', 'Build plan');
+    const title = el('h3', 'plan-waves__title', WAVES_TITLE);
     title.id = 'plan-waves-title';
     title.tabIndex = -1;
     title.dataset['focus'] = 'head';
@@ -427,6 +452,7 @@ class WavesView implements BlueprintPartHandle {
     }
     else if (doc.shape === 'drafting') head.append(el('span', 'plan-waves__state', `A draft: ${PLANNER_NAME} can still change it until you agree the Blueprint.`));
     head.append(el('span', 'plan-waves__spacer'));
+    if (this.live()) head.append(this.noteButton(null, `Add a note on ${WAVES_TITLE}`));
     if (this.layer === null) {
       const large = button('plan-flow__btn plan-waves__large', '', 'large');
       large.append(el('span', 'plan-waves__glyph', '⤢'), ' See it large');
@@ -1080,6 +1106,7 @@ class WavesView implements BlueprintPartHandle {
     if (was === null) return;
     if (this.talk !== null) kept.drafts.set(this.talk.key, this.talk.box.value);
     this.talk = null;
+    if (this.note !== null && this.note.on === was) this.leaveNote();
     kept.open = null;
     if (!returnFocus) return;
     this.draw();
@@ -1096,7 +1123,8 @@ class WavesView implements BlueprintPartHandle {
     panel.dataset['open'] = 'true';
     panel.setAttribute('aria-labelledby', `${PANEL_ID}-title`);
     panel.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
+      // Escape in a note's form cancels the note, not the panel.
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
       this.closePanel(true);
@@ -1146,7 +1174,7 @@ class WavesView implements BlueprintPartHandle {
     }
     const after = waitingFor(doc.build, key);
     if (after.length > 0) inner.append(this.part('Waiting for it', this.heistLinks(after)));
-    if (this.live()) inner.append(this.talkFor(key, heist.title).wrap);
+    if (this.live()) inner.append(this.note?.on === key ? this.note.form.root : this.noteButton(key, `Add a note on ${heist.title}`), this.talkFor(key, heist.title).wrap);
     panel.append(inner);
     return panel;
   }
@@ -1187,6 +1215,98 @@ class WavesView implements BlueprintPartHandle {
       list.append(item);
     }
     return list;
+  }
+
+  // ── Notes (#723) ──
+
+  /** Add a note: on the build plan, under its title, where the owner
+   * chooses the whole of it or which heist; or on one heist, in its panel.
+   * Pressed while its form is open, it closes the form, the words kept. */
+  private noteButton(on: string | null, label: string): HTMLButtonElement {
+    const slot = noteSlot(on);
+    const open = this.note?.on === on;
+    const waiting = !open && this.kept().notes.has(slot);
+    const add = button(`pp-btn pp-btn--secondary plan-note-add plan-waves__note-add${on === null ? '' : ' plan-waves__note-add--heist'}`, waiting ? 'Finish your note' : on === null ? 'Add a note' : 'Add a note on this heist', `addnote:${slot}`);
+    add.setAttribute('aria-label', waiting ? label.replace(/^Add a note/u, 'Finish your note') : label);
+    add.setAttribute('aria-expanded', String(open));
+    add.addEventListener('click', () => this.openNote(on));
+    return add;
+  }
+
+  private openNote(on: string | null): void {
+    const doc = this.doc();
+    const view = this.view;
+    if (doc === null || view === null || !this.live()) return;
+    const slot = noteSlot(on);
+    if (this.note?.on === on) {
+      this.leaveNote();
+      this.draw();
+      this.root.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(slot)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    this.leaveNote();
+    const drafts = this.kept().notes;
+    const draft = drafts.get(slot);
+    drafts.delete(slot);
+    const where: NoteWhere = on === null
+      ? { choices: buildNoteChoices(doc), title: WAVES_TITLE }
+      : { target: { part: 'heist', key: on, quote: null, occurrence: null }, place: formPlace(doc, 'heist', on) };
+    const form: NoteForm = new NoteForm(
+      draft?.where ?? where,
+      draft?.revision ?? view.blueprint.revision,
+      (text, target, revision) => this.addNote(text, target, revision),
+      (end) => { this.closeNote(form, end); },
+      draft?.kept ?? null,
+    );
+    this.note = { form, on };
+    holdNoteForm(form, () => {
+      // A form opened elsewhere on the page: this one waits as a draft.
+      if (this.note?.form !== form || this.disposed) return;
+      this.leaveNote();
+      this.draw();
+    });
+    this.draw();
+    form.focus();
+  }
+
+  /** The open form goes, its words kept for when it opens again. */
+  private leaveNote(): void {
+    const open = this.note;
+    if (open === null) return;
+    this.note = null;
+    const drafts = this.kept().notes;
+    const slot = noteSlot(open.on);
+    if (open.form.text.trim() === '') drafts.delete(slot);
+    else drafts.set(slot, { where: open.form.where, revision: open.form.revision, kept: open.form.kept });
+  }
+
+  /** A note begun on an earlier version goes on the latest, as the
+   * Blueprint's notes do; a heist gone from it leaves the note to go on
+   * another, under the title. */
+  private followNote(doc: BlueprintDocument): void {
+    const open = this.note;
+    const revision = this.view?.blueprint.revision;
+    if (open === null || revision === undefined || open.form.revision >= revision) return;
+    const next = noteOnLatest(open.form, doc, revision, WAVES_TITLE, buildNoteChoices(doc));
+    open.form.moveTo(revision, next.where, next.notice);
+    if (next.lost) this.note = { ...open, on: null };
+  }
+
+  /** Added or cancelled: the form goes with its words, and the focus goes
+   * back to the button that opened it. */
+  private closeNote(form: NoteForm, end: NoteFormEnd): void {
+    const open = this.note;
+    if (open?.form !== form) return;
+    this.note = null;
+    this.kept().notes.delete(noteSlot(open.on));
+    this.draw();
+    if (end === 'added' || end === 'cancelled') this.root.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(noteSlot(open.on))}"]`)?.focus({ preventScroll: true });
+  }
+
+  private async addNote(text: string, target: NoteTarget, revision: number): Promise<void> {
+    const view = this.view;
+    if (view === null || view.plan.status !== 'planning') throw new Error('This plan is archived: it takes no more notes.');
+    await addNoteAt((words, on) => view.actions.addNote(words, on), text, target, revision);
   }
 
   /** Ask Margo about the heist: kept as it is from one draw to the next,

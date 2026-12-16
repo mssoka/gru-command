@@ -363,6 +363,10 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 
 /* On a phone the columns stand one under the other, read top to bottom:
    the "After … is merged" words carry what the lines say. */
+/* A note on the build plan or one heist (#723): Notes' own quiet button,
+   at its own width in the panel. */
+.plan-waves__note-add--heist { justify-self: start; }
+
 @media (max-width: 640px) {
   .plan-waves__large { display: none; }
   .plan-waves__frame { overflow: visible; padding: 0; margin: 0; }
@@ -375,6 +379,7 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
   .plan-waves__link, .plan-waves__more-reqs { display: inline-flex; align-items: center; min-height: 44px; }
   .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
   .plan-waves__p-links button { min-height: 44px; }
+  .pp-btn.plan-waves__note-add { min-height: 44px; }
   .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
   /* Below the button here: with nothing to say it takes no room, and the
      button stays where it is when it has. */

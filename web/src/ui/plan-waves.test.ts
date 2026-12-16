@@ -15,6 +15,7 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import type { BlueprintActions, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
+import { holdNoteForm, type NoteForm } from './plan-notes.js';
 import { forgetWavesChoices, wavesPart } from './plan-waves.js';
 
 /**
@@ -857,5 +858,120 @@ describe('a card', () => {
     expect([r.text('.plan-waves__col-head'), r.$('.plan-waves__grid').classList.contains('is-one')]).toEqual([['First5 at the same time'], true]);
     r.draw({ blueprint: revision(3, agreed) });
     expect(r.$('.plan-waves__grid').classList.contains('is-one')).toBe(false);
+  });
+});
+
+describe('notes on the build plan (#723)', () => {
+  const titles = agreed.build!.heists.map((heist) => heist.title);
+
+  it('takes a note under its title on the whole build plan or the heist the owner chooses, on the version shown', async () => {
+    const r = rig();
+    r.draw();
+    const add = r.$<HTMLButtonElement>('[data-focus="addnote:build"]');
+    expect([add.textContent, add.getAttribute('aria-label'), add.getAttribute('aria-expanded')]).toEqual(['Add a note', 'Add a note on Build plan', 'false']);
+    add.click();
+    const form = r.$('.plan-waves__head + .plan-note-form');
+    const pick = form.querySelector<HTMLSelectElement>('select')!;
+    // None chosen for the owner; the focus starts on Which one?.
+    expect([...pick.options].map((option) => option.textContent)).toEqual(['Choose one', 'The whole build plan', ...titles]);
+    expect(pick.value).toBe('');
+    expect(document.activeElement).toBe(pick);
+    expect(r.$('[data-focus="addnote:build"]').getAttribute('aria-expanded')).toBe('true');
+    pick.value = 'heist:quick-add';
+    form.querySelector('textarea')!.value = 'Typing should find things I bought before.';
+    form.querySelector<HTMLButtonElement>('.plan-note-form__add')!.click();
+    await r.settle();
+    expect(r.actions.addNote).toHaveBeenCalledWith('Typing should find things I bought before.', { part: 'heist', key: 'quick-add', quote: null, occurrence: null, revision: 3 });
+    // Added: the form goes, and the focus is back on Add a note.
+    expect(r.$$('.plan-waves .plan-note-form')).toHaveLength(0);
+    expect(document.activeElement).toBe(r.$('[data-focus="addnote:build"]'));
+  });
+
+  it("takes a note on one heist in its panel; Escape cancels the note and leaves the panel open", async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__card[data-key="live-updates"] .plan-waves__open').click();
+    const add = r.$<HTMLButtonElement>('[data-focus="addnote:heist:live-updates"]');
+    expect([add.textContent, add.getAttribute('aria-label')]).toEqual(['Add a note on this heist', 'Add a note on Live updates']);
+    add.click();
+    const form = r.$('#plan-waves-panel .plan-note-form');
+    expect(form.querySelector('.plan-note-form__on')?.textContent).toBe('On Build plan, “Live updates”, the whole part');
+    expect(document.activeElement).toBe(form.querySelector('textarea'));
+    form.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(r.$$('.plan-waves .plan-note-form')).toHaveLength(0);
+    expect(r.$$('#plan-waves-panel')).toHaveLength(1);
+    expect(document.activeElement).toBe(r.$('[data-focus="addnote:heist:live-updates"]'));
+    r.$('[data-focus="addnote:heist:live-updates"]').click();
+    r.$<HTMLTextAreaElement>('#plan-waves-panel .plan-note-form textarea').value = 'Both phones, no refresh.';
+    r.$<HTMLButtonElement>('#plan-waves-panel .plan-note-form__add').click();
+    await r.settle();
+    expect(r.actions.addNote).toHaveBeenCalledWith('Both phones, no refresh.', { part: 'heist', key: 'live-updates', quote: null, occurrence: null, revision: 3 });
+  });
+
+  it('keeps what the owner wrote when the panel closes, and offers to finish it', () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__card[data-key="quick-add"] .plan-waves__open').click();
+    r.$('[data-focus="addnote:heist:quick-add"]').click();
+    r.$<HTMLTextAreaElement>('#plan-waves-panel .plan-note-form textarea').value = 'Half a thought';
+    r.$('#plan-waves-panel .plan-flow__close').click();
+    r.$('.plan-waves__card[data-key="quick-add"] .plan-waves__open').click();
+    const again = r.$('[data-focus="addnote:heist:quick-add"]');
+    expect([again.textContent, again.getAttribute('aria-label')]).toEqual(['Finish your note', 'Finish your note on Quick add']);
+    again.click();
+    expect(r.$<HTMLTextAreaElement>('#plan-waves-panel .plan-note-form textarea').value).toBe('Half a thought');
+  });
+
+  it("follows Margo's new version: a heist that is gone leaves the note to go on another, under the title", () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__card[data-key="offline-ticks"] .plan-waves__open').click();
+    r.$('[data-focus="addnote:heist:offline-ticks"]').click();
+    r.$<HTMLTextAreaElement>('#plan-waves-panel .plan-note-form textarea').value = 'Ticks must not get lost.';
+    const fewer: BlueprintDocument = { ...agreed, build: { ...agreed.build!, heists: agreed.build!.heists.filter((heist) => heist.key !== 'offline-ticks') } };
+    r.draw({ blueprint: revision(4, fewer), build: null });
+    const form = r.$('.plan-waves__head + .plan-note-form');
+    expect(form.querySelector('[role="status"]')?.textContent).toBe('Margo wrote version 4 while you were writing. It no longer has Build plan, “Offline ticks”. Your note can go on another one: choose which.');
+    expect(form.querySelector('textarea')?.value).toBe('Ticks must not get lost.');
+    expect([...form.querySelectorAll('option')].map((option) => option.textContent)).toEqual(['Choose one', 'The whole build plan', ...titles.slice(0, 4)]);
+  });
+
+  it("follows Margo's new version: a heist still there keeps the note, in its panel", async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__card[data-key="quick-add"] .plan-waves__open').click();
+    r.$('[data-focus="addnote:heist:quick-add"]').click();
+    r.draw({ blueprint: revision(4, agreed), build: null });
+    expect(r.$('#plan-waves-panel .plan-note-form [role="status"]').textContent).toBe('Margo wrote version 4 while you were writing. Your note now goes on that version.');
+    r.$<HTMLTextAreaElement>('#plan-waves-panel .plan-note-form textarea').value = 'Fine.';
+    r.$<HTMLButtonElement>('#plan-waves-panel .plan-note-form__add').click();
+    await r.settle();
+    expect(r.actions.addNote).toHaveBeenCalledWith('Fine.', { part: 'heist', key: 'quick-add', quote: null, occurrence: null, revision: 4 });
+  });
+
+  it('is the one form open on the page: opening it leaves the other as a draft, and another opening leaves it', () => {
+    const r = rig();
+    r.draw();
+    // A form open elsewhere on the page (the Blueprint's sections).
+    const elsewhere = vi.fn();
+    holdNoteForm({} as NoteForm, elsewhere);
+    r.$('[data-focus="addnote:build"]').click();
+    expect(elsewhere).toHaveBeenCalledOnce();
+    r.$<HTMLTextAreaElement>('.plan-waves .plan-note-form textarea').value = 'Kept for later.';
+    holdNoteForm({} as NoteForm, vi.fn());
+    expect(r.$$('.plan-waves .plan-note-form')).toHaveLength(0);
+    expect(r.$('[data-focus="addnote:build"]').textContent).toBe('Finish your note');
+    r.$('[data-focus="addnote:build"]').click();
+    expect(r.$<HTMLTextAreaElement>('.plan-waves .plan-note-form textarea').value).toBe('Kept for later.');
+  });
+
+  it('takes no note on an earlier version, or on a plan no longer being planned', () => {
+    const r = rig();
+    r.draw({ latest: 4 });
+    expect(r.$$('.plan-waves .plan-note-add')).toHaveLength(0);
+    r.draw({ latest: undefined, plan: { ...plan, status: 'archived' } });
+    expect(r.$$('.plan-waves .plan-note-add')).toHaveLength(0);
+    r.draw({ plan });
+    expect(r.$$('.plan-waves .plan-note-add')).toHaveLength(1);
   });
 });

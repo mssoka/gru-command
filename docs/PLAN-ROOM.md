@@ -997,6 +997,16 @@ archived plan show none, and the tray shows only under the latest.
   was typed as a draft. It is quiet
   beside the plan's words (a thin muted line, muted ink, no shadow) and
   at full strength when pointed at, focused, pressed or open.
+  With the waves (phase 3) the build plan is drawn above How it works,
+  so its Add a note is beside the waves' title, with the form under it;
+  a heist's panel has **Add a note on this heist**, its form in the
+  panel ("On Build plan, “Quick add”, the whole part"), Escape there
+  cancelling the note and leaving the panel open. Each is the same form,
+  drafts and moves to a new version as the sections' (a heist gone from
+  the new version leaves the note under the title, to go on another);
+  one form is open at a time on the whole page, so opening one leaves
+  any other, in the sections or the waves, as a draft. A note on words
+  selected in a heist's card is not taken there: the whole heist is.
 - **Selected words.** Words selected in a section, a requirement, the
   build plan's order or a heist offer
   **Add a note on these words** in a small bar: with a mouse above the
