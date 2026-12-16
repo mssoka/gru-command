@@ -138,14 +138,15 @@ describe('prune-stale-dist', () => {
     // plan and the hand-off to intake (dist/plans/build-slice.js,
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
     // the build view gives (dist/plans/build-status-types.js, #693), and the
-    // running process's managed repositories (dist/repos/registry.js, #693).
+    // running process's managed repositories (dist/repos/registry.js, #693)
+    // and GC's one write to managed_repos (dist/config-managed-repos.js, #693).
     // Automatic merging of low-risk pull requests
     // (dist/dispatch/auto-merge.js and its classifier
     // dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5344);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5345);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('7ca8fee936a80c842a367f5bef6349ea5ed457f3cd6ae34672e5d9214bcf714f');
+      .toBe('df6f0caafedb746498e8703c6202b6ec6bcb06845be1c749db9f06d44a8bb5be');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
