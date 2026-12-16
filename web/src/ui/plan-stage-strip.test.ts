@@ -59,6 +59,7 @@ function documentRevision(shape: 'drafting' | 'agreed'): PlanBlueprintJson {
       assumptions: [],
       ideas: [],
       flow: null,
+      build: null,
     },
   } as unknown as PlanBlueprintJson;
 }

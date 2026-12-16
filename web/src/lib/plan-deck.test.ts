@@ -166,6 +166,52 @@ describe('deck order', () => {
   });
 });
 
+describe('opened at an answered card', () => {
+  it('opens to change it, filled in as answered, with the cards that wait after it', () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
+    const state = createDeck([answered, WEB, NEVER], {}, {}, 'data-storage');
+    expect(state.editing).toBe('data-storage');
+    expect(state.drafts['data-storage']).toMatchObject({ choice: 'local', note: 'no server' });
+    expect(deckScreen(state)).toMatchObject({ kind: 'card', mode: 'change', gone: null, question: { key: 'data-storage' } });
+    // Keep my answer: on to the first card that waits.
+    const kept = cancelChange(state);
+    expect(kept.editing).toBeNull();
+    expect(shownKey(kept)).toBe('web-app');
+    // Nothing waits: Keep my answer ends the sitting with no answers.
+    const alone = cancelChange(createDeck([answered], {}, {}, 'data-storage'));
+    expect(deckScreen(alone)).toEqual({ kind: 'end', answers: [] });
+  });
+
+  it('keeps what the owner changed in an earlier sitting on the card as it reads now, and drops the card\'s old line', () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
+    // Change my answer, pick another way and add a note, close the deck without Lock it in.
+    const first = setNote(chooseNumber(createDeck([answered, WEB], {}, {}, 'data-storage'), 1), 'ask my partner');
+    expect(first.drafts['data-storage']).toMatchObject({ choice: 'shared', note: 'ask my partner' });
+    // Change my answer again: the pick and the note are still there.
+    const again = createDeck([answered, WEB], first.drafts, { 'data-storage': { tone: 'info', text: 'Saved.', code: null, cardRevision: 1 } }, 'data-storage');
+    expect(again.drafts['data-storage']).toMatchObject({ choice: 'shared', note: 'ask my partner' });
+    expect(again.notices['data-storage']).toBeUndefined();
+    // Words typed when the card read otherwise give way to the answer as it stands.
+    const reworded = { ...answered, cardRevision: 2 };
+    expect(createDeck([reworded, WEB], first.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: 'no server', cardRevision: 2 });
+  });
+
+  it('drops a draft made before Margo recorded the answer, and opens filled in from the answer on record', () => {
+    // The owner picks a way on the card while it waits, and closes the deck.
+    const before = chooseNumber(createDeck([DATA, WEB]), 1);
+    expect(before.drafts['data-storage']).toMatchObject({ choice: 'shared' });
+    // Margo records "local" from the conversation; Change my answer opens on it, not on the stale pick.
+    const recorded = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'planner' as const, answeredAt: '2026-12-16T10:00:00.000Z', note: null };
+    expect(createDeck([recorded, WEB], before.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: '' });
+    // A change started on an answer that has since been recorded anew is dropped too.
+    const changing = chooseNumber(createDeck([recorded, WEB], {}, {}, 'data-storage'), 1);
+    const anew = { ...recorded, answer: { kind: 'option' as const, optionId: 'paper' }, answeredAt: '2026-12-16T11:00:00.000Z' };
+    expect(createDeck([anew, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'paper' });
+    // One made while changing this answer is kept.
+    expect(createDeck([recorded, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'shared' });
+  });
+});
+
 describe("Margo's pick is pre-selected", () => {
   it('on an options card her pick is the selection, and locking it in sends it', () => {
     const state = createDeck([DATA]);
@@ -368,6 +414,13 @@ describe('Change', () => {
     ]);
   });
 
+  it('keeps a change begun on the end screen when the deck opens again through Change my answer', () => {
+    const changing = chooseNumber(startChange(cleared(), 'data-storage'), 1);
+    expect(changing.drafts['data-storage']).toMatchObject({ choice: 'shared' });
+    const onRecord = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, answeredAt: '2026-12-16T10:00:00.000Z', note: 'cheap please' };
+    expect(createDeck([onRecord, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'shared', note: 'cheap please' });
+  });
+
   it('"Keep my answer" goes back without changing anything', () => {
     const before = cleared();
     const back = cancelChange(setNote(startChange(before, 'web-app'), 'changed my mind'));
@@ -392,7 +445,7 @@ describe('a sitting after an earlier one', () => {
     const typed = setNote(setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app'), 'ask me first');
     const again = createDeck([DATA, WEB], typed.drafts);
     expect(shownKey(again)).toBe('data-storage');
-    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', cardRevision: 1, choice: 'change', words: 'a phone app', note: 'ask me first' });
+    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', cardRevision: 1, choice: 'change', words: 'a phone app', note: 'ask me first', changing: null });
     expect(pendingAnswer(park(again))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'ask me first' });
   });
 

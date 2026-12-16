@@ -1,0 +1,73 @@
+/* ------------------------------------------------------------------ */
+/* The build plan (#693 phase 3): the last block of the Blueprint page */
+/* (web/src/ui/plan-build.ts). The order reads as sentences; coral is  */
+/* what waits on the owner, as everywhere in the Plan room. Nothing    */
+/* here moves.                                                         */
+/* ------------------------------------------------------------------ */
+
+.plan-build { display: grid; gap: 12px; min-width: 0; }
+
+.plan-build__state { margin: 0; color: var(--muted); font-size: 13.5px; font-style: italic; }
+
+/* ── What holds it: a question for the owner, in coral ── */
+.plan-build__holds {
+  display: grid;
+  gap: 6px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--alert);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  padding: 10px 12px;
+}
+.plan-build__holds-head { margin: 0; font-weight: 800; font-size: 14px; }
+.plan-build__hold-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.plan-build__hold { font-size: 14px; }
+.plan-build__hold-why { color: var(--muted); }
+
+/* ── The order, one line per wave ── */
+.plan-build__order {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  font-size: 14.5px;
+}
+.plan-build__line {
+  border-left: 4px solid var(--work);
+  padding: 2px 0 2px 10px;
+}
+.plan-build__lead { font-weight: 800; }
+/* A heist's name inside a line of the order: bold, so a title such as
+   "Search and filter" reads as one name. */
+.plan-build__name { font-weight: 700; }
+.plan-build__items { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.plan-build__note { margin: 0; color: var(--muted); font-size: 13px; }
+
+/* ── Each heist ── */
+.plan-build__heists { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; min-width: 0; }
+.plan-build__heist {
+  display: grid;
+  gap: 4px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  padding: 9px 12px;
+  min-width: 0;
+}
+.plan-build__heist-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.plan-build__heist-title { font-size: 15px; }
+.plan-build__covers {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.plan-build__waits { font-size: 11px; padding: 1px 8px; background: var(--alert); color: var(--on-state); }
+.plan-build__goal { font-size: 14px; }
+.plan-build__done { display: grid; gap: 2px; font-size: 13.5px; }
+.plan-build__done-label { font-weight: 800; font-size: 12px; color: var(--faint); }
+.plan-build__goal > :first-child,
+.plan-build__verify > :first-child { margin-top: 0; }
+.plan-build__goal > :last-child,
+.plan-build__verify > :last-child { margin-bottom: 0; }

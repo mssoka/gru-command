@@ -131,14 +131,16 @@ describe('prune-stale-dist', () => {
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
     // (dist/plans/blueprint-doc.js). Then what the machine was doing around
-    // an event-loop stall (dist/supervision/stall-context.js, #705), and a
-    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704).
-    // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
-    // and its classifier dist/dispatch/low-risk.js, #702).
+    // an event-loop stall (dist/supervision/stall-context.js, #705), a
+    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
+    // and the build plan's waves, words and holds (dist/plans/build-plan.js,
+    // #693). Automatic merging of low-risk pull requests
+    // (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5339);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5340);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('bdb017c0d556a3b0e3ecc6e4658f781e7ec34355de2aea8d1dd9436166b114fc');
+      .toBe('c99e84ac81978402451a88504208e683d36b3997a614eafb60342aae823600b8');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

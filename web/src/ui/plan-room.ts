@@ -25,6 +25,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { flowPart } from './plan-flow.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
@@ -47,8 +48,9 @@ export type PlanRoomClient = Pick<
 export const BLUEPRINT_PARTS: PlanBlueprintParts = {
   // The Blueprint page (#693 phase 2, step 2).
   sections: blueprintSections,
-
-  // flow: the flow diagram (#693 phase 2, step 3).
+  // How it works, the flow diagram (#693 phase 2, step 3): one page with the
+  // sections, showing the version they show.
+  flow: flowPart,
 };
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
@@ -997,10 +999,12 @@ export class PlanRoomView {
     if (planId === this.planId) await this.refresh();
   }
 
-  /** The deck's way to the diagram: close it and put "How it works" in
-   * view, with the focus on it. */
+  /** The deck's way to the diagram: close it and open "How it works" in
+   * its large view, with the focus in it. A diagram drawn with no large
+   * view is put in view under the top bar instead. */
   private showFlow(): void {
     this.closeDeck();
+    if (this.blueprint.showFlow()) return;
     const flow = this.blueprint.flowMount;
     if (flow.hidden) return;
     flow.tabIndex = -1;
