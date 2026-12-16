@@ -604,20 +604,13 @@ then.
 ### Proven: the long freezes came with a nearly empty battery
 
 The Mac's power log (`pmset -g log`) is kept for about a week. When this was
-first read it covered 2026-12-09 13:17 to 2026-12-16 13:17 (168 hours). Its
+first read, on 16 December, it covered the 168 hours before. Its
 battery warnings mark when the battery reached 10% (`Warning level: 2 …
 cap: 10`), nearly empty (`Warning level: 3`), and when the warning ended
 because the charger went in (`Warning level: 1`, with the charge then):
 
 ```sh
 pmset -g log | grep -E 'BatteryHealth.*Warning level'
-#  level 2 at 10%                  level 1 (charger in)        freezes
-#  2026-12-10 03:50:16             04:58:47, at 1%            yes (the Mac hibernated at 04:38)
-#  2026-12-10 16:33:12             16:41:11, at 4%            yes
-#  2026-12-12 12:33:53             12:41:14, at 4%            yes
-#  2026-12-13 13:26:56             13:34:24, at 5%            none
-#  2026-12-15 00:19:32             00:44:48, at 6%            none
-#  2026-12-15 19:52:14             none: level 3 at 20:10:09 (2%), then the Mac went to sleep   yes
 pmset -g log | grep -E 'Using (AC|Batt) ?\(Charge: ?[0-9]+'   # the charge, every few minutes
 ```
 
@@ -632,14 +625,14 @@ not asleep.
 
 ### 16 December: what other programs did while the service froze
 
-The battery reached 10% at 14:26:30 and 2% at 14:44:03; the charger went in
-at 14:44:15. The service's main thread was silent from 14:30:52 to 14:35:11
-and from 14:39:15 to 14:45:17, inside ledger reads (the board snapshot, the
-job list, the mailbox). Each stack request was served 18–115 s late, and the
-process used 3.4–3.8 s of CPU in each silence. Two silences of about 13 s
-followed, the last ending at 14:46:30. From 11:40, when the Mac woke from a
-sleep, to 14:30 there was no silence, although our test suites loaded the
-Mac from 13:41 to 14:25 on battery.
+The battery fell from 10% to 2% in about 18 minutes, and then the charger
+went in. In that time the service's main thread was silent twice, for 4 min
+19 s and 6 min 2 s, inside ledger reads (the board snapshot, the job list,
+the mailbox). Each stack request was served 18–115 s late, and the process
+used 3.4–3.8 s of CPU in each silence. Three silences of about 13 s
+followed, the last ending 2 min 15 s after the charger went in. In the nearly
+three hours before, there was no silence, although our test suites loaded
+the Mac on battery for 44 minutes of them.
 
 Programs in the normal class, the agents' sessions started from terminals,
 kept working through both silences: their transcripts grew by dozens of
@@ -649,14 +642,14 @@ between the command and its result in their transcripts:
 
 | When | Commands | Median | 90th percentile | Longest |
 | --- | --- | --- | --- | --- |
-| 10:00–14:20, battery above 10% | 217 | 0.04 s | 0.46 s | 4.6 s |
-| 14:26:30–14:44:15, battery at 10% or below | 21 | 2.9 s | 8.2 s | 27 s |
-| 14:44:15–15:30, charger in | 39 | 0.05 s | 0.91 s | 3.1 s |
+| The hours before, battery above 10% | 217 | 0.04 s | 0.46 s | 4.6 s |
+| Battery at 10% or below | 21 | 2.9 s | 8.2 s | 27 s |
+| The 45 minutes after, charger in | 39 | 0.05 s | 0.91 s | 3.1 s |
 
 `pmset -g batt` from a terminal took 0.5–2.3 s at 3%, against 14 ms at 84%.
 
 The load average was near 280 in that window, most of it our own test
-suites. That is a confounder: the load before 14:26 is not recorded, so its
+suites. That is a confounder: the load before that window is not recorded, so its
 share in the slowdown is not ruled out. What the numbers do show: near an
 empty battery every program slowed, by about seventy times for a short
 command, but programs in the normal class finished in seconds while the
