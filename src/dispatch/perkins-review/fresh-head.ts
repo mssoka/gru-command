@@ -150,12 +150,30 @@ export function parseGitHubPrIdentity(stdout: string, url: string): PrHeadIdenti
   return checkedPrHead(headRefName, headSha, url, rest.endsWith('\n') ? rest.slice(0, -1) : rest);
 }
 
+/** What `gh` left: execFile's error (null when it exited 0), stdout, stderr. */
+export interface GhResult {
+  readonly error: (Error & { readonly code?: unknown; readonly killed?: boolean; readonly signal?: unknown }) | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export type GhRunner = (args: readonly string[], timeoutMs: number) => Promise<GhResult>;
+
+/** Run `gh` off the event loop, killed at `timeoutMs`; never rejects. */
+export const runGh: GhRunner = (args, timeoutMs) =>
+  new Promise((resolve) => {
+    const child = execFile('gh', [...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) =>
+      resolve({ error, stdout, stderr }),
+    );
+    child.stdin?.end();
+  });
+
 /** GitHub head probe: the same `gh api` identity read the SHA-bound poster
  * performs at delivery (`--hostname` keeps GitHub Enterprise honest). The
  * same call carries the description, so the body costs no second request.
  * It runs off the event loop (#705): a `gh` that took 71 s once held the
  * whole service for that long. */
-async function githubPrHead(url: URL): Promise<PrHeadIdentity> {
+async function githubPrHead(url: URL, runGh: GhRunner): Promise<PrHeadIdentity> {
   const match = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/u.exec(url.pathname);
   if (match === null) {
     throw new PrHeadVerificationError('probe-failed', `not a GitHub pull request URL: ${url.href}`);
@@ -163,20 +181,9 @@ async function githubPrHead(url: URL): Promise<PrHeadIdentity> {
   const owner = match[1]!;
   const repo = match[2]!;
   const number = match[3]!;
-  const result = await new Promise<{
-    readonly error: (Error & { readonly code?: unknown; readonly killed?: boolean; readonly signal?: unknown }) | null;
-    readonly stdout: string;
-    readonly stderr: string;
-  }>(
-    (resolve) => {
-      const child = execFile(
-        'gh',
-        ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', GITHUB_PR_IDENTITY_JQ],
-        { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
-        (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-      );
-      child.stdin?.end();
-    },
+  const result = await runGh(
+    ['api', '--hostname', url.host, `repos/${owner}/${repo}/pulls/${number}`, '--jq', GITHUB_PR_IDENTITY_JQ],
+    PROBE_TIMEOUT_MS,
   );
   // gh ran and ended: a numeric code is its exit status, and one a signal
   // ended (not this timeout) has none, read as `null` as spawnSync did.
@@ -240,11 +247,14 @@ async function gitlabPrHead(url: URL): Promise<PrHeadIdentity> {
 }
 
 /** Production probe: dispatch by code host, fail closed on anything else. */
-export async function defaultPrHeadProbe(input: {
-  readonly prUrl: string;
-  readonly repoPath: string;
-  readonly branchRef: string;
-}): Promise<PrHeadIdentity> {
+export async function defaultPrHeadProbe(
+  input: {
+    readonly prUrl: string;
+    readonly repoPath: string;
+    readonly branchRef: string;
+  },
+  deps: { readonly runGh?: GhRunner } = {},
+): Promise<PrHeadIdentity> {
   let url: URL;
   try {
     url = new URL(input.prUrl.trim());
@@ -254,7 +264,7 @@ export async function defaultPrHeadProbe(input: {
   if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
     throw new PrHeadVerificationError('probe-failed', `pull request URL is not an https URL without credentials: ${input.prUrl}`);
   }
-  if (isGitHubRemote(url.host)) return githubPrHead(url);
+  if (isGitHubRemote(url.host)) return githubPrHead(url, deps.runGh ?? runGh);
   if (isGitLabRemote(url.host)) return gitlabPrHead(url);
   throw new PrHeadVerificationError(
     'probe-failed',

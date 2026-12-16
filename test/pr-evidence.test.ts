@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity } from '../src/dispatch/perkins-review/fresh-head.js';
+import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity, runGh } from '../src/dispatch/perkins-review/fresh-head.js';
 import { readGitHubCommitStatusCount, readGitHubPrBody } from '../src/dispatch/review-source.js';
 import type { CiEvidenceRecord } from '../src/review-inputs/ci-evidence.js';
 import {
@@ -315,6 +315,26 @@ describe('PR-body evidence (#635)', () => {
     } finally {
       process.env['PATH'] = previous;
     }
+  });
+
+  it('the GitHub head probe gives gh 30 s, ends one that does not answer, and says so (#705)', async () => {
+    const url = 'https://github.com/acme/app/pull/7';
+    const bounds: number[] = [];
+    const noAnswer = defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }, {
+      runGh: async (_args, timeoutMs) => {
+        bounds.push(timeoutMs);
+        return { error: Object.assign(new Error('Command failed: gh api'), { killed: true, code: null, signal: 'SIGTERM' }), stdout: '', stderr: '' };
+      },
+    });
+    await expect(noAnswer).rejects.toThrow('gh is unavailable (no answer within 30000 ms) — cannot verify the pull request head');
+    expect(bounds).toEqual([30_000]);
+    // The real runner ends a gh that never answers at the bound it is given
+    // (200 ms here, against a gh that would sleep 30 s).
+    const silent = temp('gru-silent-gh-');
+    writeFileSync(join(silent, 'gh'), '#!/bin/sh\nexec sleep 30\n');
+    chmodSync(join(silent, 'gh'), 0o755);
+    const ended = await withPath(silent, () => runGh(['api', 'repos/acme/app/pulls/7'], 200));
+    expect(ended.error?.killed).toBe(true);
   });
 
   it('the GitHub probes read the description through gh end to end: tabs, blank lines and CRLF survive', async () => {

@@ -82,6 +82,11 @@ export interface SilenceResourceUse {
   readonly blockReads: number | null;
 }
 
+/** The machine's one-minute load average (the first of `os.loadavg()`). */
+export function oneMinuteLoad(read: () => readonly number[] = loadavg): number {
+  return read()[0] ?? 0;
+}
+
 /** The counters' change between two readings; on macOS only the ones that
  * mean there what they mean on Linux. */
 export function silenceResourceUse(
@@ -423,7 +428,7 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
     // This module is `<root>/dist/supervision/…` (or `<root>/src/supervision/…`).
     this.installRoot = opts.installRoot ?? fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/u, '');
     this.resourceUsage = opts.resourceUsage ?? (() => process.resourceUsage());
-    this.loadAverage = opts.loadAverage ?? (() => loadavg()[0] ?? 0);
+    this.loadAverage = opts.loadAverage ?? (() => oneMinuteLoad());
     this.platform = opts.platform ?? process.platform;
     this.lastUsage = this.resourceUsage();
     const beat = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);

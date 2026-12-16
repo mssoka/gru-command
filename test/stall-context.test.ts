@@ -18,6 +18,7 @@ import {
   startStallContext,
   unitOwnedByInstaller,
   type ServiceClass,
+  type ServiceClassReadOptions,
 } from '../src/supervision/stall-context.js';
 
 /**
@@ -76,6 +77,8 @@ describe('the power the machine ran on', () => {
     expect(parsePmsetBatt(DESKTOP)).toEqual({ source: 'ac', percent: null, charging: null });
     expect(parsePmsetBatt("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n"))
       .toEqual({ source: 'ac', percent: 100, charging: false });
+    expect(parsePmsetBatt("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1234567)\t99%; finishing charge; 0:05 remaining present: true\n"))
+      .toEqual({ source: 'ac', percent: 99, charging: true });
     expect(parsePmsetBatt("Now drawing from 'UPS Power'\n")).toEqual({ source: 'other', percent: null, charging: null });
     expect(parsePmsetBatt('pmset: unknown option\n')).toBeNull();
     // The reading's record fields carry no id, name or path.
@@ -107,6 +110,22 @@ describe('the power the machine ran on', () => {
       AC: { type: 'Mains', online: '1' },
       hidpp_battery_0: { type: 'Battery', scope: 'Device', capacity: '5', status: 'Discharging' },
     }))).toEqual({ source: 'ac', percent: null, charging: null });
+    // A battery-only machine, discharging.
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      BAT1: { type: 'Battery', capacity: '40', status: 'Discharging' },
+    }))).toEqual({ source: 'battery', percent: 40, charging: false });
+    // A USB-C port counts as mains: unplugged, the battery is the source even
+    // when it does not say it discharges.
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      BAT0: { type: 'Battery', capacity: '55', status: 'Not charging' },
+      ucsi_source_psy_0: { type: 'USB', online: '0' },
+    }))).toEqual({ source: 'battery', percent: 55, charging: false });
+    // One supply online is enough: an idle port after it does not undo it.
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      AC: { type: 'Mains', online: '1' },
+      BAT0: { type: 'Battery', capacity: '80', status: 'Charging' },
+      ucsi_source_psy_1: { type: 'USB', online: '0' },
+    }))).toEqual({ source: 'ac', percent: 80, charging: true });
     // A battery that reports no capacity (only charge_now/charge_full), or an
     // empty one: the percent is not known, never 0.
     expect(await readLinuxPowerSupply(powerSupplyDir({
@@ -151,6 +170,14 @@ describe('the power the machine ran on', () => {
       },
     });
     expect(failed).toEqual({ state: null, note: 'power could not be read: ENOENT' });
+    // An error without a code keeps its first line, with any path taken out.
+    const withPath = await readPowerState({
+      platform: 'darwin',
+      run: async () => {
+        throw new Error('pmset at /usr/bin/pmset failed\nsecond line /private/var/x');
+      },
+    });
+    expect(withPath).toEqual({ state: null, note: 'power could not be read: pmset at … failed' });
     expect(await readPowerState({ platform: 'darwin', run: async () => 'garbage' }))
       .toEqual({ state: null, note: 'pmset -g batt did not name a power source' });
 
@@ -197,6 +224,8 @@ describe('the launchd class the service runs in', () => {
     expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('daemon'))).toEqual({ processType: 'standard', spawnType: 'daemon' });
     expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('interactive'))).toEqual({ processType: 'interactive', spawnType: 'interactive' });
     expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('background'))).toEqual({ processType: 'background', spawnType: 'background' });
+    expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('adaptive'))).toEqual({ processType: 'adaptive', spawnType: 'adaptive' });
+    expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('something-new'))).toEqual({ processType: 'unknown', spawnType: 'something-new' });
     expect(parseLaunchdSpawnType('no such service\n')).toBeNull();
     expect(parseLaunchdUnitPath(LAUNCHCTL_PRINT('daemon'))).toBe(UNIT_PATH);
 
@@ -222,6 +251,25 @@ describe('the launchd class the service runs in', () => {
     // A unit without the installer's marker: `gru update` would refuse it.
     expect(await readServiceClass({ ...base, run: async () => LAUNCHCTL_PRINT('daemon'), readUnit: async () => ({}) }))
       .toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: false });
+    // A unit that cannot be read, or no unit path from launchd: not proven
+    // the installer's, so never asked for `gru update`.
+    expect(await readServiceClass({
+      ...base,
+      run: async () => LAUNCHCTL_PRINT('daemon'),
+      readUnit: async () => {
+        throw new Error('EACCES');
+      },
+    })).toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: false });
+    let unitRead = false;
+    expect(await readServiceClass({
+      ...base,
+      run: async () => LAUNCHCTL_PRINT('daemon').replace(/^\tpath = .*\n/mu, ''),
+      readUnit: async () => {
+        unitRead = true;
+        return OWNED_UNIT;
+      },
+    })).toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: false });
+    expect(unitRead).toBe(false);
 
     // Not started by launchd: a terminal, a test runner, or not macOS.
     const never = async (): Promise<string> => {
@@ -229,8 +277,73 @@ describe('the launchd class the service runs in', () => {
     };
     expect(await readServiceClass({ ...base, parentPid: 4242, run: never })).toBeNull();
     expect(await readServiceClass({ ...base, env: { XPC_SERVICE_NAME: '0' }, run: never })).toBeNull();
+    // An app launchd started (its parent is launchd too) is not a job of ours.
+    expect(await readServiceClass({ ...base, env: { XPC_SERVICE_NAME: 'application.com.apple.Terminal.1234.5678' }, run: never })).toBeNull();
     expect(await readServiceClass({ ...base, env: {}, run: never })).toBeNull();
     expect(await readServiceClass({ ...base, platform: 'linux', run: never })).toBeNull();
+  });
+});
+
+describe('the source the supervisor is given', () => {
+  const darwinService = (spawnType: string): ServiceClassReadOptions => ({
+    platform: 'darwin',
+    env: { XPC_SERVICE_NAME: 'com.gru-command.service', GRU_COMMAND_HOME: INSTANCE },
+    uid: 501,
+    parentPid: 1,
+    home: HOME,
+    program: PROGRAM,
+    run: async () => LAUNCHCTL_PRINT(spawnType),
+    readUnit: async () => OWNED_UNIT,
+  });
+
+  it('logs the class once at boot, warns while macOS throttles it, and answers it once read; main.ts wires it (#705)', async () => {
+    const lines: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[] = [];
+    const log = (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>): void => {
+      lines.push({ level, msg, fields });
+    };
+
+    const standard = startStallContext({ log, serviceClass: darwinService('daemon'), power: { platform: 'darwin', run: async () => ON_BATTERY } });
+    expect(standard.platform).toBe('darwin');
+    expect(standard.serviceClass()).toBeNull();
+    await vi.waitFor(() => expect(standard.serviceClass()).not.toBeNull());
+    expect(standard.serviceClass()).toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: true });
+    expect(lines).toEqual([{
+      level: 'warn',
+      msg: 'service process class',
+      fields: { process_type: 'standard', launchd_spawn_type: 'daemon', throttled_by_macos: true, installed_by_gru: true },
+    }]);
+    expect(await standard.power()).toEqual({ state: { source: 'battery', percent: 4, charging: false }, note: null });
+
+    lines.length = 0;
+    const interactive = startStallContext({ log, serviceClass: darwinService('interactive') });
+    await vi.waitFor(() => expect(interactive.serviceClass()).not.toBeNull());
+    expect(lines).toEqual([{
+      level: 'info',
+      msg: 'service process class',
+      fields: { process_type: 'interactive', launchd_spawn_type: 'interactive', throttled_by_macos: false, installed_by_gru: true },
+    }]);
+
+    // A class that cannot be read is one warning, and stays unknown.
+    lines.length = 0;
+    const unread = startStallContext({
+      log,
+      serviceClass: {
+        ...darwinService('daemon'),
+        run: async () => {
+          throw Object.assign(new Error('spawn launchctl ENOENT'), { code: 'ENOENT' });
+        },
+      },
+    });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(lines[0]).toEqual({ level: 'warn', msg: 'service process class could not be read', fields: { error: 'ENOENT' } });
+    expect(unread.serviceClass()).toBeNull();
+
+    // The service builds this source beside the watchdog whenever
+    // supervision is on (the repo's assembly-alarm pattern).
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
+    expect(main).toMatch(
+      /new Supervisor\(\{[\s\S]*?\.\.\.\(config\.supervision\.enabled\s*\?\s*\{\s*stallEvidence: startLoopStallWatchdog\(\{ log: \(level, msg, fields\) => logger\.log\(level, msg, fields\) \}\),\s*stallContext: startStallContext\(\{ log: \(level, msg, fields\) => logger\.log\(level, msg, fields\) \}\),\s*\}/u,
+    );
   });
 });
 

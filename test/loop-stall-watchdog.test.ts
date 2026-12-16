@@ -18,6 +18,7 @@ import {
   formatStallFrame,
   silenceEvidence,
   startLoopStallWatchdog,
+  oneMinuteLoad,
   silenceResourceUse,
   stallEvidenceFields,
   unknownStallEvidence,
@@ -68,6 +69,8 @@ interface Harness {
   /** The wall clock the supervisor reads. */
   wallNow(): number;
   stallPayloads(): Record<string, unknown>[];
+  /** Dispose the supervisor only; the ledger stays open to be read. */
+  stopSupervisor(): void;
   dispose(): void;
 }
 
@@ -120,6 +123,7 @@ function bootSupervisor(
         .listEvents({ limit: 100 })
         .filter((event) => event.kind === 'supervision.loop-stall')
         .map((event) => event.payload as Record<string, unknown>),
+    stopSupervisor: () => supervisor.dispose(),
     dispose: () => {
       supervisor.dispose();
       db.close();
@@ -356,29 +360,53 @@ describe('event-loop stall attribution', () => {
 
   it('a silence carries what the kernel counted across it and the load when it ended (#705)', async () => {
     const logs: LogLine[] = [];
-    // The counters move only inside the blocked stretch below, so the
-    // silence's deltas are exactly what was added there.
-    const counters = { majorPageFault: 0, voluntaryContextSwitches: 0, involuntaryContextSwitches: 0, fsRead: 0 };
+    // The counters start high and move before the silence as well as inside
+    // it, so a total since the start differs from the silence's own change.
+    // CPU time is injected too (in µs), so cpu_ms is held the same way.
+    const counters = {
+      majorPageFault: 40,
+      voluntaryContextSwitches: 900,
+      involuntaryContextSwitches: 7_000,
+      fsRead: 60,
+      userCPUTime: 9_000_000,
+      systemCPUTime: 4_000_000,
+    };
+    let reads = 0;
     const watchdog = startLoopStallWatchdog({
       ...WATCHDOG_TEST_CADENCE,
       log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
-      resourceUsage: () => ({ ...process.resourceUsage(), ...counters }),
+      resourceUsage: () => {
+        reads += 1;
+        return { ...process.resourceUsage(), ...counters };
+      },
       loadAverage: () => 7.256,
       // The split counters mean what the record says on Linux; on macOS
       // they are null (see the record-field test).
       platform: 'linux',
     });
+    const add = (by: Partial<typeof counters>): void => {
+      for (const [key, value] of Object.entries(by)) counters[key as keyof typeof counters] += value;
+    };
     try {
+      // Before the silence: moved, then read by a heartbeat.
+      add({ majorPageFault: 7, voluntaryContextSwitches: 70, involuntaryContextSwitches: 700, fsRead: 7, userCPUTime: 300_000, systemCPUTime: 300_000 });
+      const readsBefore = reads;
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBefore), { timeout: 20_000 });
       await beatAndSync(watchdog);
+      const blockedFrom = Date.now();
       blockTheMainThreadInABusyLoop(150);
-      counters.majorPageFault += 3;
-      counters.voluntaryContextSwitches += 11;
-      counters.involuntaryContextSwitches += 250;
-      counters.fsRead += 5;
+      add({ majorPageFault: 3, voluntaryContextSwitches: 11, involuntaryContextSwitches: 250, fsRead: 5, userCPUTime: 1_500_000, systemCPUTime: 500_000 });
       blockTheMainThreadInABusyLoop(250);
-      await vi.waitFor(() => expect(logs.some((line) => line.msg === 'main thread went silent')).toBe(true), { timeout: 20_000 });
-      const silent = logs.find((line) => line.msg === 'main thread went silent')!.fields;
+      const blockedTo = Date.now();
+      // This test's own silence: it began before the block and ran past it.
+      const own = (line: LogLine): boolean =>
+        line.msg === 'main thread went silent' &&
+        Date.parse(String(line.fields['from'])) <= blockedFrom &&
+        Date.parse(String(line.fields['from'])) + Number(line.fields['silent_ms']) >= blockedTo - 5;
+      await vi.waitFor(() => expect(logs.some(own)).toBe(true), { timeout: 20_000 });
+      const silent = logs.find(own)!.fields;
       expect(silent).toMatchObject({
+        cpu_ms: 2_000,
         major_page_faults: 3,
         voluntary_context_switches: 11,
         involuntary_context_switches: 250,
@@ -473,10 +501,11 @@ describe('event-loop stall attribution', () => {
       evidence: async () => unknownStallEvidence('no stack: a test source'),
       dispose: () => {},
     };
+    let power: () => Promise<PowerReading> = () => new Promise<PowerReading>(() => {});
     const context: StallContextSource = {
       platform: 'darwin',
       waitMs: 300,
-      power: () => new Promise<PowerReading>(() => {}),
+      power: () => power(),
       serviceClass: () => null,
     };
     const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context);
@@ -490,6 +519,52 @@ describe('event-loop stall attribution', () => {
       expect(payload['power_read_ms']).toBeGreaterThanOrEqual(290);
       const fyi = h.api.listNotifications({ limit: 10 }).find((note) => note.kind === 'supervision.loop-stall');
       expect(fyi?.detail).toContain('What caused it is not known.');
+
+      // A source that throws anyway: the stall keeps its record, with why.
+      power = async () => {
+        throw new Error('boom');
+      };
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(2), { timeout: 10_000 });
+      expect(h.stallPayloads().find((row) => row['power_note'] !== 'the power reading did not come within 300 ms')).toMatchObject({
+        power: null,
+        power_note: 'power could not be read: Error: boom',
+      });
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('a supervisor disposed while the power is read records nothing for that stall (#705)', async () => {
+    const evidenceSource: LoopStallEvidenceSource = {
+      evidence: async () => unknownStallEvidence('no stack: a test source'),
+      dispose: () => {},
+    };
+    let release: (reading: PowerReading) => void = () => {};
+    let asked = 0;
+    const context: StallContextSource = {
+      platform: 'darwin',
+      waitMs: 60_000,
+      power: () => {
+        asked += 1;
+        return new Promise<PowerReading>((resolve) => {
+          release = resolve;
+        });
+      },
+      serviceClass: () => null,
+    };
+    const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context);
+    try {
+      h.tick();
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(asked).toBe(1), { timeout: 10_000 });
+      h.stopSupervisor();
+      release({ state: { source: 'battery', percent: 4, charging: false }, note: null });
+      for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(h.stallPayloads()).toHaveLength(0);
+      expect(h.api.listNotifications({ limit: 10 }).some((note) => note.kind === 'supervision.loop-stall')).toBe(false);
     } finally {
       h.dispose();
     }
@@ -848,6 +923,11 @@ describe('stall evidence helpers', () => {
     expect(silenceResourceUse(before, after, 'darwin')).toEqual({
       majorPageFaults: 3, voluntaryContextSwitches: null, involuntaryContextSwitches: null, blockReads: null,
     });
+    // The production load reader takes the one-minute figure.
+    expect(oneMinuteLoad(() => [1.5, 5, 15])).toBe(1.5);
+    expect(oneMinuteLoad(() => [])).toBe(0);
+    // Evidence the watchdog could not gather has no counters and no load.
+    expect(unknownStallEvidence('why')).toMatchObject({ resourceUse: null, load1m: null });
     // Not measured: every counter is null, never a made-up zero.
     expect(stallEvidenceFields({ ...base, resourceUse: null, load1m: null })).toMatchObject({
       major_page_faults: null,
