@@ -294,7 +294,7 @@ export function summaryOf(heists: readonly HeistStatus[], started: boolean): Bui
 export const UNREADABLE_STATUS: BuildStatus = {
   heists: [], requirements: [], steps: [],
   summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true },
-  lines: ['GC can\'t tell how this build stands: its log says why.'],
+  lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'],
 };
 
 /** In the lines, what each state's heists come in: what needs the owner,

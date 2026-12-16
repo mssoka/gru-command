@@ -430,7 +430,9 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
   `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer
   version reads it differently from the one it is built from, and `lines`,
   GC's own sentences about the build. `unreadable` means GC can't tell how
-  that build stands: say so, and that GC's log says why.
+  that build stands, and the owner is told to ask you: look in GC's service
+  log (`logs/service.log`) for "build status: GC can't tell how this plan's
+  build stands" with the plan's id, and tell the owner what it says.
 - **Answer from GC's lines.** "How far is Pantry Pal?" is answered by quoting
   `status.lines` ("3 of 8 heists merged; 1 ready for you to merge." then a
   sentence per heist), not by counting yourself. A heist ready for the owner

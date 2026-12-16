@@ -830,7 +830,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(summaries.get(bad)).toEqual({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true });
     reader.summaries(plans);
     expect(log.mock.calls).toEqual([['error', 'build status: GC can\'t tell how this plan\'s build stands', { plan_id: bad, plan_name: 'Broken plan', error: 'the review bytes are damaged' }]]);
-    expect(reader.status(plans.find((plan) => plan.id === bad)!)).toMatchObject({ heists: [], lines: ['GC can\'t tell how this build stands: its log says why.'] });
+    expect(reader.status(plans.find((plan) => plan.id === bad)!)).toMatchObject({ heists: [], lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'] });
     const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (list) => reader.board(list) }).snapshot();
     expect(snapshot.plans?.find((plan) => plan.id === bad)?.build).toMatchObject({ unreadable: true });
     expect(snapshot.plans?.find((plan) => plan.id === good)?.build).toMatchObject({ total: 5, unreadable: false });

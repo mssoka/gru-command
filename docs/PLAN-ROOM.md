@@ -1188,10 +1188,11 @@ numbers (`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`,
 nothing handed over).
 
 **A plan GC can't read.** One plan whose records GC can't read shows
-"GC can't tell how this build stands" (`unreadable`, no heists, that one
-line; the band's Build plan step says "GC can't tell how it stands" and
-FOR YOU offers nothing for it), and GC's log names the plan and the error,
-once until it changes. The other plans are read as ever.
+"GC can't tell how this build stands: ask Gru to look into it."
+(`unreadable`, no heists, that one line; the band's Build plan step says
+"GC can't tell how it stands" and FOR YOU offers nothing for it), and GC's
+service log names the plan and the error, once until it changes: Gru reads
+it there and tells the owner. The other plans are read as ever.
 
 **What a read costs.** A read of every plan is one query per kind of
 record, whatever the number of plans or heists: the approvals, the
