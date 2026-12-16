@@ -81,3 +81,35 @@ describe('a heist ready for the owner to merge', () => {
     expect(() => rule(WAVES, '.plan-waves__chip--done')).toThrow(LookTestError);
   });
 });
+
+describe('the ticks', () => {
+  const BOXES = '.plan-waves__tick-box, .plan-waves__copy-box';
+
+  it("are drawn from the house tokens, never the browser's own box: an ink outline on the card, ink with a card-coloured tick when ticked", () => {
+    const box = rule(WAVES, BOXES);
+    expect([declared(box, 'appearance'), declared(box, 'border'), declared(box, 'background')]).toEqual(['none', '2.5px solid var(--ink)', 'var(--card)']);
+    expect(declared(rule(WAVES, '.plan-waves__tick-box:checked, .plan-waves__copy-box:checked'), 'background')).toBe('var(--ink)');
+    expect(declared(rule(WAVES, '.plan-waves__tick-box::before, .plan-waves__copy-box::before'), 'background')).toBe('var(--card)');
+    expect(WAVES).not.toMatch(/accent-color/u);
+  });
+
+  it('read in both themes: the outline and the fill against the card at 3:1 or more', () => {
+    for (const at of [0, 1] as const) {
+      expect(contrast(token('ink')[at], token('card')[at])).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('keep their drawing in forced colours, in the system colours', () => {
+    const forced = /@media \(forced-colors: active\) \{([\s\S]*?)\n\}/u.exec(WAVES)?.[1];
+    if (forced === undefined) throw new LookTestError('no forced-colours block');
+    const inside = (selector: string): string => {
+      const match = new RegExp(`\\n\\s*${selector.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\s*\\{([^}]*)\\}`, 'u').exec(forced);
+      if (match === null) throw new LookTestError(`no "${selector}" rule in forced colours`);
+      return match[1]!;
+    };
+    const box = inside(BOXES);
+    expect([declared(box, 'forced-color-adjust'), declared(box, 'border-color'), declared(box, 'background')]).toEqual(['none', 'CanvasText', 'Canvas']);
+    expect(declared(inside('.plan-waves__tick-box:checked, .plan-waves__copy-box:checked'), 'background')).toBe('Highlight');
+    expect(declared(inside('.plan-waves__tick-box::before, .plan-waves__copy-box::before'), 'background')).toBe('HighlightText');
+  });
+});

@@ -261,8 +261,35 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__row > * { min-width: 0; max-width: 100%; }
 .plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
-.plan-waves__tick-box { width: 18px; height: 18px; margin: 0; accent-color: var(--line); cursor: pointer; }
-.plan-waves__tick-box:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* The ticks are drawn from the house tokens, never the browser's own grey
+   box: an ink outline on the card, filled with ink and a tick in the card's
+   colour when ticked. Both flip with the theme, and the ready box's own ink
+   and card carry them onto butter. */
+.plan-waves__tick-box, .plan-waves__copy-box {
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 2.5px solid var(--ink);
+  border-radius: 5px;
+  background: var(--card);
+  cursor: pointer;
+}
+.plan-waves__tick-box::before, .plan-waves__copy-box::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  background: var(--card);
+  visibility: hidden;
+}
+.plan-waves__tick-box:checked, .plan-waves__copy-box:checked { background: var(--ink); }
+.plan-waves__tick-box:checked::before, .plan-waves__copy-box:checked::before { visibility: visible; }
+.plan-waves__tick-box:disabled:not(:checked), .plan-waves__copy-box:disabled:not(:checked) { border-color: var(--muted); background: var(--soft); }
+.plan-waves__tick-box:focus-visible, .plan-waves__copy-box:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 /* What the heist is now: plain words, the card's stripe giving the colour;
    what needs the owner on coral, so it is never missed. */
 .plan-waves__chip {
@@ -337,4 +364,10 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
   .plan-waves__card:has(.plan-waves__open:focus-visible),
   .plan-waves__card.is-open { outline: 3px solid Highlight; outline-offset: 3px; }
   .plan-waves__go[aria-disabled='true'] { color: GrayText; border-color: GrayText; }
+  /* The ticks in the system's colours: kept as drawn, not flattened. */
+  .plan-waves__tick-box, .plan-waves__copy-box { forced-color-adjust: none; border-color: CanvasText; background: Canvas; }
+  .plan-waves__tick-box::before, .plan-waves__copy-box::before { background: HighlightText; }
+  .plan-waves__tick-box:checked, .plan-waves__copy-box:checked { border-color: Highlight; background: Highlight; }
+  .plan-waves__tick-box:disabled:not(:checked), .plan-waves__copy-box:disabled:not(:checked) { border-color: GrayText; background: Canvas; }
+  .plan-waves__tick-box:focus-visible, .plan-waves__copy-box:focus-visible { outline-color: Highlight; }
 }
