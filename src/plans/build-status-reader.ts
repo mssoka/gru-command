@@ -1,13 +1,13 @@
-import { ownerReadyRow, type OwnerPrView } from '../board/owner-actions.js';
+import { ownerReadyRow, readBranchEvidence, readOwnerEvidence } from '../board/owner-actions.js';
 import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
-import { canonical, digest } from '../intake/types.js';
+import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PlanBuildApproval, PlanRecord } from '../ledger/plans.js';
 import type { BlueprintDocument } from './blueprint-doc.js';
-import { buildStatus, type HandedOverHeist } from './build-status.js';
+import { buildStatus, UNREADABLE_STATUS, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import type { BuildStatus, BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planBuildCapture, planBuildIntakePlan } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from './build-slice.js';
 
 /**
  * Reads the records a plan's build status is computed from
@@ -16,25 +16,31 @@ import { BLUEPRINT_FILE_HEIST, planBuildCapture, planBuildIntakePlan } from './b
  *
  * - the build approvals of every plan asked about: one statement;
  * - which pipeline entry each approved heist became, and the heist as intake
- *   took it: read from intake's approvals once per new approval of the
- *   plan, then kept (approvals never change);
- * - the newest Blueprint version's document and its heists as intake would
- *   take them: read once per new version, then kept;
+ *   took it: each approval read from intake once, then kept (an approval
+ *   never changes), so a new approval reads only itself;
+ * - the newest Blueprint version's document and its heists' identities
+ *   (`planVersionIdentities`): read once per new version, then kept;
  * - the pipeline entries and their jobs: one statement each for every plan
  *   asked about;
- * - the owner-ready gate for each job in review: kept per job until the job
- *   records a newer event (one statement checks every job's newest seq) or
- *   its GitLab evidence ages out.
+ * - the owner-ready gate and the pull request's state for each job in
+ *   review: kept per job until the job records a newer event (one statement
+ *   checks every job's newest seq) or its GitLab evidence ages out.
  *
  * It also tells a plan's open page when a heist of the plan changes state
- * (`watch`): a ledger event about one of its heists' entries or jobs
- * recomputes the plan's status after the event, and a change of any heist's
- * state or words calls the page back. Nothing polls.
+ * (`watch`): a ledger event about one of its heists' entries or jobs, or
+ * about the plan, recomputes the plan's status after the event, and a
+ * change of any heist's state or words calls the page back. What only time
+ * changes (GitLab evidence ageing out, GC's merge request going unanswered)
+ * is heard by one timer, set at the earliest moment any watched answer can
+ * expire and set anew on each read; none when nothing can. Nothing polls.
+ *
+ * One plan GC can't read shows as `UNREADABLE_STATUS` and is logged with
+ * its name; the other plans are untouched.
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'listPlanBuildApprovalsOf' | 'listApprovedIntakeReviews' | 'getPlanBlueprint'
-  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs'
+  | 'listPlanBuildApprovalsOf' | 'approvedIntakeReviewTokens' | 'getIntakeReview' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
 
 /** A plan as the reader needs it. */
@@ -44,13 +50,17 @@ export interface BuildStatusReaderOptions {
   readonly ledger: BuildStatusLedger;
   /** The path of a managed repository, by its name; null when it is not one now. */
   readonly repoPath: (name: string) => string | null;
+  /** Where intake keeps the records of a repository GC no longer manages
+   * (`<workspace>/<name>`); null, or absent, when GC can't tell. */
+  readonly recordsPath?: (name: string) => string | null;
   /**
-   * Whether GC merges this head of this job by itself (automatic merging,
-   * #702): such a heist is `merging`, never "ready for you to merge". The
-   * seam for src/dispatch/auto-merge.ts's `autoMergeHasHead(ledger, jobId,
-   * sha, now)`; absent, GC merges nothing by itself.
+   * Until when GC merges this head of this job by itself (automatic merging,
+   * #702), or null when it does not: such a heist is `merging`, never "ready
+   * for you to merge". The seam for src/dispatch/auto-merge.ts's
+   * `autoMergeHeadUntil(ledger, jobId, sha, now)`, the answer FOR YOU's
+   * `autoMergeHasHead` gives; absent, GC merges nothing by itself.
    */
-  readonly mergesItself?: (jobId: string, sha: string) => boolean;
+  readonly mergesItself?: (jobId: string, sha: string, now: number) => number | null;
   readonly now?: () => number;
   /** The ledger's events: with it, `watch` hears a heist change state. */
   readonly bus?: Pick<EventBus, 'subscribe'>;
@@ -91,7 +101,8 @@ export interface BuildStatusReader {
 }
 
 interface Handed {
-  /** Approval ids, in order: a new approval reads the plan's intake again. */
+  /** Approval ids, repositories and whether GC manages each, in order: a
+   * new approval reads only itself from intake. */
   readonly signature: string;
   readonly heists: readonly HandedOverHeist[];
 }
@@ -106,11 +117,29 @@ interface Gate {
   readonly seq: number;
   /** When the evidence the answer rests on ages out (GitLab); Infinity otherwise. */
   readonly until: number;
-  readonly row: OwnerPrView | null;
+  /** The head the owner-ready gate passed, or null. */
+  readonly sha: string | null;
+  /** Where the pull request was closed without merging, or null. */
+  readonly closed: 'GitHub' | 'GitLab' | null;
 }
 
-/** The most jobs whose gate answer is kept; past it the cache starts again. */
+/** One plan's read: its status, the heists handed over, and the earliest
+ * moment an answer it rests on can expire (Infinity: none can). */
+interface PlanRead {
+  readonly status: BuildStatus | null;
+  readonly handed: readonly HandedOverHeist[];
+  readonly expires: number;
+}
+
+/** The most jobs (or entries) whose answer is kept; past it the cache starts again. */
 const GATE_CACHE_MAX = 2000;
+/** The longest a timer is set for (setTimeout's limit). */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+/** Who a `pipeline.held` names. */
+function holdActor(by: unknown): HoldActor {
+  return by === 'gru' || by === 'silas' || by === 'gc' ? by : 'owner';
+}
 
 /** A briefing's heist and plan, as the hand-off wrote them. */
 function briefingHeist(briefing: string, entryId: string): { readonly identity: string; readonly title: string; readonly covers: readonly string[]; readonly revision: number } {
@@ -123,7 +152,18 @@ function briefingHeist(briefing: string, entryId: string): { readonly identity: 
   }
   const covers = requirements.map((requirement) => (requirement as { readonly id?: unknown }).id);
   if (!covers.every((id): id is string => typeof id === 'string')) throw new Error(`build status: the briefing of pipeline entry "${entryId}" names a requirement without an id`);
-  return { identity: digest(canonical(heist)), title: heist.title, covers, revision: version };
+  return { identity: planEntryIdentity(briefing), title: heist.title, covers, revision: version };
+}
+
+/** The heists one approved intake review handed over (GC's own Blueprint
+ * heist left out), as `selected[i]` became `entries[i]`. */
+function reviewHeists(planId: string, review: IntakeReviewRecord): readonly HandedOverHeist[] {
+  return review.selected.flatMap((key, index): HandedOverHeist[] => {
+    if (key === BLUEPRINT_FILE_HEIST) return [];
+    const entry = review.entries[index];
+    if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${review.requestId} has no pipeline entry for ${key}`);
+    return [{ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId: review.requestId, unmanaged: null, unreadable: null }];
+  });
 }
 
 function summariesOf(plans: readonly BuildStatusPlan[], statuses: ReadonlyMap<string, { readonly status: BuildStatus | null }>): ReadonlyMap<string, BuildSummary | null> {
@@ -134,41 +174,54 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   const { ledger } = options;
   const now = options.now ?? Date.now;
   const handedCache = new Map<string, Handed>();
+  /** Each approved intake review read, by repository path and token. */
+  const reviewCache = new Map<string, readonly HandedOverHeist[]>();
   const versionCache = new Map<string, Version>();
   const gateCache = new Map<string, Gate>();
+  const holdCache = new Map<string, { readonly reason: string; readonly by: HoldActor }>();
+  /** The error each plan GC can't read last logged, so a poll logs it once. */
+  const failing = new Map<string, string>();
 
   /** Every heist the plan's approvals handed over, oldest first. */
   function handedOver(plan: BuildStatusPlan, approvals: readonly PlanBuildApproval[]): readonly HandedOverHeist[] {
-    const signature = approvals.map((approval) => `${approval.approvalId}@${approval.repo}`).join('\n');
+    const repos = [...new Set(approvals.map((approval) => approval.repo))];
+    const paths = new Map(repos.map((repo) => [repo, options.repoPath(repo)] as const));
+    const signature = approvals.map((approval) => `${approval.approvalId}@${approval.repo}:${paths.get(approval.repo) === null ? 'unmanaged' : 'managed'}`).join('\n');
     const cached = handedCache.get(plan.id);
     if (cached?.signature === signature) return cached.heists;
     const heists: HandedOverHeist[] = [];
-    for (const repo of [...new Set(approvals.map((approval) => approval.repo))]) {
-      const path = options.repoPath(repo);
-      if (path === null) {
-        // Its records are kept under the repository's path, which GC no
-        // longer knows: the heists are told, and said to be unreadable.
+    for (const repo of repos) {
+      const managed = paths.get(repo) ?? null;
+      const path = managed ?? options.recordsPath?.(repo) ?? null;
+      const tokens = path === null ? [] : ledger.approvedIntakeReviewTokens(path, plan.id);
+      if (path === null || (managed === null && tokens.length === 0)) {
+        // Its records are kept under the repository's path, which GC can't
+        // find now: the heists are told, and said to be unreadable.
         for (const approval of approvals.filter((candidate) => candidate.repo === repo)) {
           for (const key of approval.selected) {
-            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unreadable: `GC no longer manages ${repo}, so it cannot tell how this heist stands` });
+            if (key === BLUEPRINT_FILE_HEIST) continue;
+            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands` });
           }
         }
         continue;
       }
-      for (const review of ledger.listApprovedIntakeReviews(path, plan.id)) {
-        review.selected.forEach((key, index) => {
-          if (key === BLUEPRINT_FILE_HEIST) return;
-          const entry = review.entries[index];
-          if (entry === undefined) throw new Error(`build status: plan "${plan.id}"'s approval ${review.requestId} has no pipeline entry for ${key}`);
-          heists.push({ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId: review.requestId, unreadable: null });
-        });
+      for (const token of tokens) {
+        const cacheKey = `${path}\u0000${token}`;
+        let read = reviewCache.get(cacheKey);
+        if (read === undefined) {
+          const review = ledger.getIntakeReview(path, plan.id, token);
+          if (review === null) throw new Error(`build status: intake has no approved review ${token} of plan "${plan.id}"`);
+          read = reviewHeists(plan.id, review);
+          reviewCache.set(cacheKey, read);
+        }
+        for (const heist of read) heists.push(managed === null ? { ...heist, unmanaged: repo } : heist);
       }
     }
     handedCache.set(plan.id, { signature, heists });
     return heists;
   }
 
-  /** The newest version's document, and its heists as intake takes them. */
+  /** The newest version's document, and its heists' identities. */
   function version(plan: BuildStatusPlan): Version {
     const cached = versionCache.get(plan.id);
     if (cached?.revision === plan.blueprintRevision) return cached;
@@ -179,11 +232,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     }
     const identities = new Map<string, string>();
     if (document?.build != null) {
-      // Decisions reach only GC's Blueprint heist, never a build heist, so
-      // a version's heists read the same without them.
-      const source = { planId: plan.id, planName: plan.name, revision: plan.blueprintRevision, document, decisions: [] };
-      for (const heist of planBuildIntakePlan(source, planBuildCapture(source)).heists) {
-        if (heist.id !== BLUEPRINT_FILE_HEIST) identities.set(heist.id, digest(canonical(heist)));
+      // The same identities the hand-off compares: a heist reads the same
+      // exactly when a minion would get the same heist and slice.
+      for (const [key, identity] of planVersionIdentities(ledger.planBuildSource(plan.id, plan.blueprintRevision))) {
+        if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
       }
     }
     const read = { revision: plan.blueprintRevision, document, identities };
@@ -191,12 +243,14 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return read;
   }
 
-  /** The owner-ready gate's answer for each job in review, kept per job
-   * until it records a newer event. */
-  function gates(jobs: readonly JobSummary[]): ReadonlyMap<string, 'ready' | 'merging'> {
-    const inReview = jobs.filter((job) => job.status === 'in-review' && job.prUrl !== null);
-    const answers = new Map<string, 'ready' | 'merging'>();
-    if (inReview.length === 0) return answers;
+  /** The owner-ready gate's answer and the pull request's state for each
+   * job in review, kept per job until it records a newer event; and the
+   * earliest moment any answer can expire. */
+  function gates(jobs: readonly JobSummary[]): { readonly answers: ReadonlyMap<string, JobReview>; readonly expiry: ReadonlyMap<string, number> } {
+    const inReview = jobs.filter((job) => (job.status === 'in-review' || job.status === 'delivered') && job.prUrl !== null);
+    const answers = new Map<string, JobReview>();
+    const expiry = new Map<string, number>();
+    if (inReview.length === 0) return { answers, expiry };
     const seqs = ledger.latestJobEventSeqs(inReview.map((job) => job.id));
     const at = now();
     if (gateCache.size > GATE_CACHE_MAX) gateCache.clear();
@@ -206,46 +260,118 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       if (gate === undefined || gate.seq !== seq || at >= gate.until) {
         const rounds = ledger.listRounds(job.id).map((round) => ({ id: round.id, status: round.status, verdict: round.verdict, targetRef: round.targetRef }));
         const row = ownerReadyRow(ledger, { id: job.id, repo: job.repo, title: job.title, status: job.status, prUrl: job.prUrl, rounds }, at);
-        const until = row?.provider === 'gitlab' ? Date.parse(row.checkedAt) + GITLAB_EVIDENCE_MAX_AGE_MS : Number.POSITIVE_INFINITY;
-        gate = { seq, until, row };
+        const evidence = row === null ? readOwnerEvidence(ledger, job, at) : null;
+        const closed = evidence === null || evidence.open || evidence.merged ? null
+          : evidence.provider === 'gitlab' ? 'GitLab'
+            : readBranchEvidence(ledger, job.id)?.state.prOpen === false && evidence.changeUrl === job.prUrl ? 'GitHub' : null;
+        const observedAt = row?.provider === 'gitlab' ? Date.parse(row.checkedAt) : evidence?.provider === 'gitlab' ? Date.parse(evidence.observedAt) : Number.NaN;
+        const until = Number.isFinite(observedAt) ? observedAt + GITLAB_EVIDENCE_MAX_AGE_MS : Number.POSITIVE_INFINITY;
+        gate = { seq, until, sha: row?.sha ?? null, closed };
         gateCache.set(job.id, gate);
       }
-      if (gate.row !== null) answers.set(job.id, options.mergesItself?.(job.id, gate.row.sha) === true ? 'merging' : 'ready');
+      let expires = gate.until;
+      if (gate.sha !== null) {
+        const merging = options.mergesItself?.(job.id, gate.sha, at) ?? null;
+        if (merging !== null) expires = Math.min(expires, merging);
+        answers.set(job.id, { kind: merging === null ? 'ready' : 'merging' });
+      } else if (gate.closed !== null) {
+        answers.set(job.id, { kind: 'closed', host: gate.closed });
+      }
+      if (Number.isFinite(expires)) expiry.set(job.id, expires);
     }
-    return answers;
+    return { answers, expiry };
   }
 
-  /** Every plan's records in one pass, and each plan's status. */
-  function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, { readonly status: BuildStatus | null; readonly handed: readonly HandedOverHeist[] }> {
+  /** Who placed each held entry's hold, kept while its reason stands. */
+  function holds(entries: ReadonlyMap<string, { readonly holdReason: string | null }>): ReadonlyMap<string, HoldActor> {
+    const out = new Map<string, HoldActor>();
+    if (holdCache.size > GATE_CACHE_MAX) holdCache.clear();
+    for (const [id, entry] of entries) {
+      if (entry.holdReason === null || entry.holdReason.trim() === '') continue;
+      let known = holdCache.get(id);
+      if (known?.reason !== entry.holdReason) {
+        const event = ledger.latestEventByPayloadField('pipeline.held', 'entry_id', id);
+        known = { reason: entry.holdReason, by: holdActor((event?.payload as { by?: unknown } | null)?.by) };
+        holdCache.set(id, known);
+      }
+      out.set(id, known.by);
+    }
+    return out;
+  }
+
+  /** Every plan's records in one pass, and each plan's status. A plan GC
+   * can't read is told so, logged with its name, and leaves the others be. */
+  function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, PlanRead> {
     const approvals = ledger.listPlanBuildApprovalsOf(plans.map((plan) => plan.id));
-    const handed = new Map(plans.map((plan) => [plan.id, handedOver(plan, approvals.get(plan.id) ?? [])]));
-    const entryIds = [...handed.values()].flatMap((heists) => heists.flatMap((heist) => (heist.entryId === null ? [] : [heist.entryId])));
+    const handed = new Map<string, readonly HandedOverHeist[] | Error>();
+    for (const plan of plans) {
+      try { handed.set(plan.id, handedOver(plan, approvals.get(plan.id) ?? [])); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
+    }
+    const readable = [...handed.values()].flatMap((heists) => (heists instanceof Error ? [] : [heists]));
+    const entryIds = readable.flatMap((heists) => heists.flatMap((heist) => (heist.entryId === null ? [] : [heist.entryId])));
     const entries = entryIds.length === 0 ? new Map() : ledger.pipelineEntryStatuses(entryIds);
     const jobIds = [...entries.values()].flatMap((entry) => (entry.jobId === null ? [] : [entry.jobId]));
     const jobs = jobIds.length === 0 ? new Map<string, JobSummary>() : ledger.jobsByIds(jobIds);
     const review = gates([...jobs.values()]);
-    const out = new Map<string, { readonly status: BuildStatus | null; readonly handed: readonly HandedOverHeist[] }>();
+    const held = holds(entries);
+    const out = new Map<string, PlanRead>();
     for (const plan of plans) {
-      const newest = version(plan);
-      const mine = handed.get(plan.id) ?? [];
-      out.set(plan.id, {
-        status: buildStatus({
-          revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: mine,
-          newestApproval: approvals.get(plan.id)?.at(-1)?.approvalId ?? null, entries, jobs, review,
-        }),
-        handed: mine,
-      });
+      const mine = handed.get(plan.id);
+      try {
+        if (mine instanceof Error) throw mine;
+        const heists = mine ?? [];
+        const newest = version(plan);
+        const status = buildStatus({
+          revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
+          newestApproval: approvals.get(plan.id)?.at(-1)?.approvalId ?? null, entries, jobs, holds: held, review: review.answers,
+        });
+        let expires = Number.POSITIVE_INFINITY;
+        for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
+        failing.delete(plan.id);
+        out.set(plan.id, { status, handed: heists, expires });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (failing.get(plan.id) !== message) {
+          failing.set(plan.id, message);
+          options.log?.('error', 'build status: GC can\'t tell how this plan\'s build stands', { plan_id: plan.id, plan_name: plan.name, error: message });
+        }
+        out.set(plan.id, { status: UNREADABLE_STATUS, handed: mine instanceof Error || mine === undefined ? [] : mine, expires: Number.POSITIVE_INFINITY });
+      }
     }
     return out;
   }
 
   // ── Watching: a heist of a watched plan changes state ──────────────
-  const watchers = new Map<string, { plan: BuildStatusPlan; readonly listeners: Set<() => void>; ids: ReadonlySet<string>; seen: string }>();
+  interface Watched {
+    plan: BuildStatusPlan;
+    readonly listeners: Set<() => void>;
+    ids: ReadonlySet<string>;
+    seen: string;
+    /** The earliest moment an answer this plan's status rests on can expire. */
+    expires: number;
+  }
+  const watchers = new Map<string, Watched>();
   const dirty = new Set<string>();
   let flushing: NodeJS.Immediate | null = null;
+  let timer: NodeJS.Timeout | null = null;
 
   function fingerprint(status: BuildStatus | null): string {
-    return status === null ? '' : status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}`).join('\u0001');
+    return status === null ? '' : `${status.summary.unreadable}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
+  }
+  /** One timer, at the earliest moment any watched answer can expire; none
+   * when nothing can. Set anew after each read of a watched plan. */
+  function arm(): void {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    const earliest = Math.min(...[...watchers.values()].map((watched) => watched.expires));
+    if (!Number.isFinite(earliest)) return;
+    timer = setTimeout(() => {
+      timer = null;
+      const at = now();
+      for (const [id, watched] of watchers) if (watched.expires <= at) dirty.add(id);
+      flush();
+    }, Math.min(LONGEST_TIMER_MS, Math.max(0, earliest - now())));
+    timer.unref();
   }
   function refresh(planId: string): void {
     const watched = watchers.get(planId);
@@ -254,6 +380,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     watched.plan = ledger.listPlans().find((plan) => plan.id === planId) ?? watched.plan;
     const result = read([watched.plan]).get(planId)!;
     watched.ids = idsOf(result.handed, result.status);
+    watched.expires = result.expires;
     const seen = fingerprint(result.status);
     if (seen === watched.seen) return;
     watched.seen = seen;
@@ -273,6 +400,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       dirty.delete(planId);
       try { refresh(planId); } catch (error) { options.log?.('error', 'build status refresh failed', { plan_id: planId, error: String(error) }); }
     }
+    arm();
   }
   /** The entry or job ids an event is about. */
   function eventIds(event: BusEvent): readonly string[] {
@@ -307,7 +435,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const jobs = new Map<string, JobPlan>();
       for (const plan of plans) {
         const { status, handed } = statuses.get(plan.id)!;
-        const planned = new Map((version(plan).document?.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
+        const planned = new Map((versionCache.get(plan.id)?.document?.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
         for (const heist of status?.heists ?? []) {
           if (heist.jobId === null) continue;
           const title = planned.get(heist.key) ?? [...handed].reverse().find((candidate) => candidate.key === heist.key)?.title ?? heist.key;
@@ -320,8 +448,9 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       let watched = watchers.get(plan.id);
       if (watched === undefined) {
         const result = read([plan]).get(plan.id)!;
-        watched = { plan, listeners: new Set(), ids: idsOf(result.handed, result.status), seen: fingerprint(result.status) };
+        watched = { plan, listeners: new Set(), ids: idsOf(result.handed, result.status), seen: fingerprint(result.status), expires: result.expires };
         watchers.set(plan.id, watched);
+        arm();
       }
       watched.plan = plan;
       watched.listeners.add(listener);
@@ -329,7 +458,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const current = watchers.get(plan.id);
         if (current === undefined) return;
         current.listeners.delete(listener);
-        if (current.listeners.size === 0) watchers.delete(plan.id);
+        if (current.listeners.size === 0) {
+          watchers.delete(plan.id);
+          arm();
+        }
       };
     },
     dispose() {
@@ -338,6 +470,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       dirty.clear();
       if (flushing !== null) clearImmediate(flushing);
       flushing = null;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
     },
   };
 }

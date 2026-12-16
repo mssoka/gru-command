@@ -59,8 +59,9 @@ export interface HeistStatus {
   readonly waitingOn: readonly HeistWait[];
   /** `failed` and `held`: why, in plain words; null otherwise. */
   readonly reason: string | null;
-  /** `held`: who holds it; null otherwise. */
-  readonly heldBy: 'owner' | 'gc' | 'minion' | null;
+  /** `held`: who holds it, a hold by Gru or Silas named as theirs; null
+   * otherwise. */
+  readonly heldBy: 'owner' | 'gru' | 'silas' | 'gc' | 'minion' | null;
   /** Its job, once one is dispatched. */
   readonly jobId: string | null;
   /** Its pull or merge request, once one is on record; always set for
@@ -68,6 +69,12 @@ export interface HeistStatus {
   readonly prUrl: string | null;
   /** The Blueprint version it was handed over on; null while `planned`. */
   readonly revision: number | null;
+  /** A heist handed over keeps its state, words, job and pull request
+   * whatever a newer version says. When the newest version reads it
+   * differently, this says so beside them: "Being built as version 1 read
+   * it; version 2 changes it", "Merged as …", "Approved as …"; null
+   * otherwise. So `planned` means only never handed over. */
+  readonly changed: string | null;
 }
 
 /** A requirement (`R3`) or a step (its id): one state for its heists
@@ -89,11 +96,18 @@ export interface BuildSummary {
   readonly held: number;
   /** At least one heist was handed over. */
   readonly started: boolean;
+  /** GC can't read this plan's build: the page says "GC can't tell how this
+   * build stands", `heists` is [] and the lines say so; other plans are
+   * untouched. */
+  readonly unreadable: boolean;
 }
 
 /** `GET /api/plans/:id/build`'s `build.status`. */
 export interface BuildStatus {
-  /** Every heist of the newest version's build plan, in its order. */
+  /** Every heist of the newest version's build plan, in its order; then the
+   * heists the newest version dropped while their work goes on (they leave
+   * once merged or stopped). The summary counts only the newest version's
+   * heists. */
   readonly heists: readonly HeistStatus[];
   readonly requirements: readonly PartStatus[];
   readonly steps: readonly PartStatus[];

@@ -13444,9 +13444,16 @@ export class LedgerApi {
   /** Every approved decision of an intake, oldest first (#429): a heist an
    * earlier revision accepted satisfies a later revision's prerequisite. */
   listApprovedIntakeReviews(repoPath: string, intakeId: string): readonly IntakeReviewRecord[] {
+    return this.approvedIntakeReviewTokens(repoPath, intakeId).map((token) => this.getIntakeReview(repoPath, intakeId, token)!);
+  }
+
+  /** The tokens of an intake's approved reviews, oldest first, unread: a
+   * reader that keeps each review it read (an approved review never
+   * changes) reads only the new ones with `getIntakeReview`. */
+  approvedIntakeReviewTokens(repoPath: string, intakeId: string): readonly string[] {
     this.verifyIntakeHistoryBudget(repoPath, intakeId);
     const rows = this.db.prepare("SELECT token FROM intake_reviews WHERE repo_path = ? AND intake_id = ? AND status = 'approved' ORDER BY rowid").all(repoPath, intakeId) as { token: string }[];
-    return rows.map(({ token }) => this.getIntakeReview(repoPath, intakeId, token)!);
+    return rows.map(({ token }) => token);
   }
 
   getIntakeReview(repoPath: string, intakeId: string, token?: string): IntakeReviewRecord | null {

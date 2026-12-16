@@ -71,7 +71,7 @@ import {
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
 import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
-import { AutoMerger, autoMergeHasHead, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { AutoMerger, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
@@ -688,12 +688,15 @@ async function main(): Promise<number> {
   // How each plan's build stands (#693 phase 3): the PLANS band, the job
   // rows, the plan routes and the Plan room's stream read it. A head GC
   // merges by itself (#702) is "merging", never one for the owner: the same
-  // answer that keeps it off FOR YOU.
+  // answer that keeps it off FOR YOU (`autoMergeHasHead`), with the moment
+  // it can end. A repository GC no longer manages keeps its records under
+  // the workspace, where intake put them.
   const buildStatus = createBuildStatusReader({
     ledger,
     bus,
     repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
-    mergesItself: (jobId, sha) => autoMergeHasHead(ledger, jobId, sha, Date.now()),
+    recordsPath: (name) => managedRepoPathByName(config.workspaceRoot, [name], name),
+    mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const engine = new BoardEngine({
