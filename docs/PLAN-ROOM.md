@@ -1057,22 +1057,51 @@ once the limit resets.").
 
 - **Challenge it** shows only on the latest version of a plan still being
   planned. It opens the ask: who reads, what they read, what it costs,
-  **Start** and **Not now**. While readers read, a chip beside the title
-  says who reads ("The skeptic is reading", or "The skeptic waits for a
-  turn" until its turn comes) with **Stop**.
-- **One finding at a time**, over the Blueprint: its card says who found
-  it, how much it weighs, its words, and the line of the latest version
-  it is on with the words marked, cut at a word to a readable length
-  (or where it is: "About the section What done looks like as a whole.",
-  "About an assumption the latest version no longer has."). **Send to
-  Margo** (key 1) puts it in the tray as a note; **Not a problem** (key
-  2) drops it. The card is stamped ("With your notes, not sent yet", "Not
-  a problem": nothing goes to Margo before the owner sends the notes) and
-  moves away, and the next card has the focus. When the last is sorted,
-  the end screen says how they went ("1 with your notes, not sent yet ·
-  2 not a problem") and leads to them with **Go to your notes**, so
+  **Start** and **Not now**; Escape closes it as Not now does. While
+  readers read, a chip beside the title says who reads ("The skeptic is
+  reading", or "The skeptic waits for its turn behind Perkins's reviews"
+  until its turn comes) with **Stop**. Stop takes a moment, as readers
+  end their sessions: the button says "Stopping…" and is held until GC
+  records the run's end.
+- **One finding at a time**, over the Blueprint: its card's head says
+  how many are left ("Challenge · 5 to sort"), then who found it, how much
+  it weighs and its words; a long finding is set as a paragraph, not in
+  bold. Under them the card names the part it is on ("Requirement R4",
+  "What Margo assumed", "Build plan · Title") and gives that line of the
+  latest version with the words marked: a line of 160 characters or
+  fewer is shown whole, a longer one cut at a word 60 characters either
+  side of the words (or where it is: "About Requirement R1 as a whole:
+  “…”", "About an assumption the latest version no longer has."). The
+  card's name, for a screen reader, holds how many are left, the reader,
+  the weight and the words. **Send to Margo** (key 1) puts it in the tray
+  as a note; **Not a problem** (key 2) drops it. The card is stamped
+  ("With your notes, not sent yet", "Not a problem": nothing goes to
+  Margo before the owner sends the notes) and moves away, and the next
+  card has the focus. When the latest version no longer has the part,
+  there is no Send ("Key: 2 drops"). When the tray holds 20, or the plan
+  40 open notes, the card says so ("Your notes hold 20, as many as they
+  can: send them to Margo first.") and **Go to your notes** takes Send's
+  place.
+- **One pile.** Readers end one after the other, as their turns come. A
+  reader that ends puts its findings at the end of the pile, never in
+  front of the card that is open, and nothing on the screen moves under
+  the pointer or the finger: a card drawn again when the plan is read
+  does not come in again. With every finding sorted and a reader still
+  at work the line says "Sorted so far. Someone new is still reading."
+  and there is nothing to put away; a card that comes after it is held a
+  moment, so a press meant for the line does not sort it unseen.
+- **The end.** When the last reader has ended and the last finding is
+  sorted, the end screen says how they went ("1 with your notes, not sent
+  yet · 2 not a problem") and leads to them with **Go to your notes**, so
   nobody puts it away thinking it is done; with none sent on, **Put
-  away**.
+  away**. It counts from GC's record of the run, never from the presses
+  on this page, so a finding sorted in another window counts, and it
+  belongs to one plan and one run: another plan, or a new Challenge,
+  starts clean. What a reader ran into is said under it.
+- **Another window.** A card sorted in another window says so for a
+  moment, stamped with how it went and "sorted in another window", its
+  buttons held; then the next one comes, held a moment more, so the first
+  press after that never counts for a card the owner has not seen.
 - **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
   the Blueprint", and leads to the card. Its count is of what stands under
   it: each card, the notes' row and the Challenge's row ("4 for you" over
@@ -1085,11 +1114,23 @@ once the limit resets.").
 
 As for notes, a button whose write is under way is held
 (`aria-disabled`, so the focus stays on it) and a second press does
-nothing; after Start the focus goes to Stop, after Stop to Challenge it,
-after a sort to the next card, after Put away to the next card or
-Challenge it. A refusal reads in the page's words. On a phone every
-Challenge control is at least 44px tall; cards move by transform only,
-and not at all under reduced motion.
+nothing; after Start the focus goes to Stop, after a sort to the next
+card, after Put away to the next card or Challenge it. When a control
+goes, the focus goes to what took its place: when Stop goes, to the
+first card or the line that says how it ended; a read of the plan
+leaves it where it was. A live region says once what each reader that
+ends brought: "The skeptic found 3 things to sort.", "The skeptic found
+nothing that could sink it.", "The skeptic stopped when you pressed
+Stop.", or what it ran into. A refusal reads in the page's words, never
+an id: "This one was sorted already, in another window.", "A Challenge
+is still reading: wait for what it finds, or stop it." A reader that
+failed says what to do ("The person it is for could not finish.
+Challenge it again; if it fails again, GC's log says why."), and one
+that a restart of GC ended says so ("The skeptic stopped: GC restarted
+while it was reading. Challenge it again when you are ready."). On a
+phone every Challenge control is at least 44px tall, and **Waiting on
+you** brings the card up with its head clear of the bar on top; cards
+move by transform only, and not at all under reduced motion.
 
 **What GC holds to.**
 

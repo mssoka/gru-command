@@ -926,8 +926,9 @@ describe('plan routes', () => {
       '',
     ].join('\n'));
     // Challenge's readers: isolated sessions on Margo's runtime and model,
-    // review turns from the pacing gate, readers a restart left open closed
-    // before the routes serve.
+    // each on a place under the cap on sessions, review turns from the
+    // pacing gate, readers a restart left open closed before the routes
+    // serve.
     expect(main).toContain([
       '',
       '  const closedReaders = ledger.closeUnfinishedPlanHelpers();',
@@ -937,7 +938,8 @@ describe('plan routes', () => {
       '    workspaceRoot: config.workspaceRoot,',
       "    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),",
       '    spawnReader: async ({ policy, cwd, signal }) => {',
-      "      const handle = await registry.spawn('margo', { cwd, signal, isolatedReview: policy });",
+      '      const place = await registry.reserveResident(signal);',
+      "      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);",
       "      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });",
       '      return handle;',
       '    },',

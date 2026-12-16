@@ -40,7 +40,9 @@
  * work as a restart of GC does, and POST /__plan-challenge-three gives the
  * next new plan a stakes card answered for everyone (three readers).
  * /__reset clears it all through `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets
- * the wait between her words, GRU_MOCK_CHALLENGE_MS how long readers read.
+ * the wait between her words, GRU_MOCK_CHALLENGE_MS how long the first
+ * reader reads, GRU_MOCK_CHALLENGE_GAP_MS how long each next one reads on,
+ * and GRU_MOCK_CHALLENGE_STOP_MS how long readers take to end after Stop.
  * ───────────────────────────────────────────────────────────────────────────
  */
 

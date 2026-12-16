@@ -2166,7 +2166,9 @@ async function main(): Promise<number> {
   // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
   // isolated read-only session as Perkins's specialists and Vector are,
   // on review turns from the pacing gate. Only the owner starts one; a
-  // restart closes any left open.
+  // restart closes any left open. Margo's own session is exempt from the
+  // cap on sessions; her readers are not: each waits for a place, as
+  // Vector and Perkins's specialists do.
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
   const planHelpers = createPlanHelpers({
@@ -2174,9 +2176,6 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
     spawnReader: async ({ policy, cwd, signal }) => {
-      // Margo's own session is exempt from the cap on sessions; her readers
-      // are not: each waits for a place, as Vector and Perkins's
-      // specialists do.
       const place = await registry.reserveResident(signal);
       const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
       ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
