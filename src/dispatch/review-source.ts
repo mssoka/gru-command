@@ -933,7 +933,7 @@ export function carryAncestor(read: CarryRead, ancestor: string, commit: string)
 
 /** The one merge base of two commits, or null (none, several, or git
  * cannot say). */
-function soleMergeBase(read: CarryRead, one: string, other: string): string | null {
+export function soleMergeBase(read: CarryRead, one: string, other: string): string | null {
   const result = read(['merge-base', '--all', one, other]);
   const bases = result.stdout.toString('utf-8').split('\n').filter((line) => line !== '');
   return result.status === 0 && bases.length === 1 ? bases[0]! : null;

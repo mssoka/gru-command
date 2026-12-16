@@ -36,6 +36,7 @@ import {
   type GhCommandRunner,
   type GhHeadChecks,
   type GhIssueComment,
+  type GhMergeBase,
   type GhMergePort,
   type GhMergeResult,
   type GhPull,
@@ -66,6 +67,7 @@ const H2 = 'b'.repeat(40);
 const MERGE_BASE = 'c'.repeat(40);
 const LANE_BASE = 'd'.repeat(40);
 const MERGE_COMMIT = 'e'.repeat(40);
+const TARGET_TIP = 'f'.repeat(40);
 const REPO_PATH = '/repos/app';
 const OTHER_PATH = '/repos/site';
 const LOW_RISK: LowRiskJudgement = {
@@ -127,7 +129,7 @@ function passPerkins(ledger: LedgerApi, jobId: string, head: string, overrides: 
 function openPull(lane: TrackedLane, overrides: Partial<GhPull> = {}): GhPull {
   return {
     number: lane.prNumber!, headRef: lane.branch, headSha: H, state: 'open', merged: false, mergeableState: 'clean',
-    mergeCommitSha: null, url: lane.prUrl, draft: false, baseRef: 'main', ...overrides,
+    mergeCommitSha: null, url: lane.prUrl, draft: false, baseRef: 'main', defaultBranch: 'main', ...overrides,
   };
 }
 
@@ -156,10 +158,10 @@ class FakeHost implements GhMergePort {
     return this.reviews;
   }
 
-  async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<string> {
+  async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<GhMergeBase> {
     this.calls.push(`merge-base ${input.repo.repo} ${input.base}`);
     this.during.mergeBase?.();
-    return this.mergeBaseSha;
+    return { mergeBase: this.mergeBaseSha, targetTip: TARGET_TIP };
   }
 
   async mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult> {
@@ -256,9 +258,9 @@ describe('a low-risk pull request with every condition met', () => {
     const merger = r.merger();
     await consider(merger, lane, openPull(lane));
     expect(r.host.calls).toEqual(['checks app@aaaa', 'reviews app#7', 'merge-base app main', 'merge app#7@aaaa']);
-    expect(r.judged).toEqual([{ repoPath: REPO_PATH, base: MERGE_BASE, head: H, rulesAt: LANE_BASE }]);
+    expect(r.judged).toEqual([{ repoPath: REPO_PATH, base: MERGE_BASE, head: H, target: TARGET_TIP, rulesAt: LANE_BASE }]);
     expect(events(r.ledger, 'job-1', AUTO_MERGE_REQUESTED_EVENT)).toEqual([expect.objectContaining({
-      head: H, pr: 7, merge_base: MERGE_BASE, base_branch: 'main', file_count: 1, classes: { documentation: 1, test: 0, wording: 0 },
+      head: H, pr: 7, merge_base: MERGE_BASE, base_branch: 'main', file_count: 1, classes: { documentation: 1, test: 0 },
     })]);
     expect(events(r.ledger, 'job-1', AUTO_MERGE_MERGED_EVENT)).toEqual([expect.objectContaining({ head: H, pr: 7, merge_commit_sha: MERGE_COMMIT })]);
     const notice = r.ledger.listNotifications({ limit: 10 }).find((row) => row.kind === 'merge.auto-merged');
@@ -375,6 +377,20 @@ describe('each condition failing on its own leaves the pull request to the owner
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     await consider(r.merger(), lane, openPull(lane, { baseRef: 'release' }));
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['base_branch_differs']);
+  });
+
+  it("a pull request into a branch other than the repository's default, or a read that did not name the default", async () => {
+    const r = rig();
+    // A stacked lane: the work was given another lane's branch, and the pull request targets it.
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger(), lane, openPull(lane, { defaultBranch: 'trunk' }));
+    const other = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+    const unsaid = openPull(other);
+    delete (unsaid as { defaultBranch?: string | null }).defaultBranch;
+    await consider(r.merger(), other, unsaid);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'not_default_branch', base: 'main', default_branch: 'trunk' })]);
+    expect(leftReasons(r.ledger, 'job-2')).toEqual(['not_default_branch']);
+    expect(r.host.calls).toEqual([]);
   });
 
   it('no recorded base for the work', async () => {
@@ -504,9 +520,9 @@ describe('each condition failing on its own leaves the pull request to the owner
   it('a change that is not low-risk, with the first reason recorded', async () => {
     const r = rig();
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
-    await consider(r.merger({ judgement: { lowRisk: false, reason: 'outside_classes', path: 'src/app.ts' } }), lane, openPull(lane));
-    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'not_low_risk', why: 'it changes more than documentation, wording or tests' })]);
-    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)[0]).toMatchObject({ refusal: 'outside_classes', path: 'src/app.ts', merge_base: MERGE_BASE });
+    await consider(r.merger({ judgement: { lowRisk: false, reason: 'code_changed', path: 'src/app.ts' } }), lane, openPull(lane));
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'not_low_risk', why: 'it changes code' })]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)[0]).toMatchObject({ refusal: 'code_changed', path: 'src/app.ts', merge_base: MERGE_BASE, target: TARGET_TIP });
     expect(r.host.merges()).toEqual([]);
   });
 });
@@ -976,20 +992,24 @@ describe('the gh adapter for an automatic merge', () => {
       ok({ total_count: 1, check_runs: [{ name: 'test', status: 'completed', conclusion: 'success', details_url: null }] }),
       ok({ total_count: 2, statuses: [{ context: 'ci/a', state: 'success' }, { context: 'ci/b', state: 'pending' }] }),
       ok([{ id: 5, user: { login: 'reviewer-a' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T00:00:00Z' }]),
+      ok({ base_commit: { sha: TARGET_TIP }, merge_base_commit: { sha: MERGE_BASE } }),
       ok({ merge_base_commit: { sha: MERGE_BASE } }),
-      ok({ number: 7, head: { ref: 'gru/job-1', sha: H }, base: { ref: 'main' }, draft: false, state: 'open', merged_at: null, html_url: prUrl(REPO, 7) }),
+      ok({ number: 7, head: { ref: 'gru/job-1', sha: H }, base: { ref: 'main', repo: { default_branch: 'trunk' } }, draft: false, state: 'open', merged_at: null, html_url: prUrl(REPO, 7) }),
     ]);
     expect(await api.readHeadChecks({ repo: REPO, sha: H })).toEqual({
       checkRuns: [{ name: 'test', status: 'completed', conclusion: 'success', url: null }], checkRunTotal: 1,
       statuses: [{ context: 'ci/a', state: 'success' }, { context: 'ci/b', state: 'pending' }], statusTotal: 2,
     });
     expect(await api.listPullReviews({ repo: REPO, number: 7 })).toEqual([{ id: 5, user: 'reviewer-a', state: 'CHANGES_REQUESTED', submittedAt: '2026-12-01T00:00:00Z' }]);
-    expect(await api.mergeBase({ repo: REPO, base: 'main', head: H })).toBe(MERGE_BASE);
-    expect(await api.getPull({ repo: REPO, number: 7 })).toMatchObject({ draft: false, baseRef: 'main' });
+    expect(await api.mergeBase({ repo: REPO, base: 'main', head: H })).toEqual({ mergeBase: MERGE_BASE, targetTip: TARGET_TIP });
+    // An answer without the target's tip fails loud.
+    await expect(api.mergeBase({ repo: REPO, base: 'main', head: H })).rejects.toThrow(/names no base commit/);
+    expect(await api.getPull({ repo: REPO, number: 7 })).toMatchObject({ draft: false, baseRef: 'main', defaultBranch: 'trunk' });
     expect(calls.map((args) => args[3])).toEqual([
       `repos/acme/app/commits/${H}/check-runs?per_page=100&filter=latest`,
       `repos/acme/app/commits/${H}/status?per_page=100`,
       'repos/acme/app/pulls/7/reviews?per_page=100&page=1',
+      `repos/acme/app/compare/main...${H}?per_page=1`,
       `repos/acme/app/compare/main...${H}?per_page=1`,
       'repos/acme/app/pulls/7',
     ]);

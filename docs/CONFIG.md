@@ -779,7 +779,7 @@ max_concurrent_children = 2
 
 # [merge]
 # Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic
-# merging"): only documentation, wording or tests, on the exact head
+# merging"): only documentation or tests, on the exact head
 # Perkins passed and CI finished green, with GitHub's own merge rules
 # met. Everything else waits for you. "low-risk" (the default) or "off".
 # Writing this line yourself is your answer: no FOR YOU card, no first-day
@@ -1053,7 +1053,7 @@ seed data only.
 ### Automatic merging: low-risk pull requests
 
 `[merge]` is on for every GC user (owner ruling 2026-12-16): a pull request
-that only changes documentation, wording or tests is merged by GC itself, and
+that only changes documentation or tests is merged by GC itself, and
 everything else waits for you as before. GC decides it in code. No model
 decides that a change is low-risk, and every doubt leaves the merge to you.
 
@@ -1067,75 +1067,117 @@ my-site = "off"     # one repository's own setting, by its managed_repos name
 
 The setting lives in GC's own config, never in a repository, so a change
 under review cannot grant itself a merge. **Writing it is your answer.**
-Without it, GC asks you once on FOR YOU ("Leave it on" or "Turn it off"),
-and the first automatic merge waits until 24 hours after that card appeared,
-unless you answer first. The time comes from the card's own record, so a
-restart does not start the day again. A `[merge] auto` line you write
-yourself, or a repository's own line, means GC asks nothing and waits for
-nothing; an unanswered card is withdrawn once your lines cover every managed
-repository.
+Without it, GC asks you on FOR YOU ("Leave it on" or "Turn it off"), and the
+first automatic merge waits until 24 hours after you first saw that card,
+unless you answer first. Until the board has shown you the card, nothing
+merges by itself: it is on by default, never started behind your back. The
+time comes from the card's own display record, so a restart does not start
+the day again. A `[merge] auto` line you write yourself, or a repository's
+own line, means GC asks nothing and waits for nothing; an unanswered card is
+withdrawn once your lines cover every managed repository. A withdrawn card
+is a question never answered: when a repository without its own line comes
+back (a new managed repository, or a line you removed), GC asks again with a
+new card and a new day.
 
 **What counts.** Every file the pull request changes, from the merge base
-with its target branch to its head, must be in one of three classes:
+with its target branch to its head, must be in one of two classes:
 
+- **Tests**, by folder: a file in a test language under `test/`, `tests/` or
+  `spec/` at the top of the repository, under `src/test/` (Maven and Gradle),
+  or under a `__tests__/` folder anywhere; and any file under `fixtures/`,
+  `__fixtures__/`, `__snapshots__/` or `testdata/` inside one of those
+  folders. A folder of that name deeper in the path does not count
+  (`django/test/client.py` is shipped code), and neither does a name that
+  only ends like one (`api-spec/`, `ab-test/`). By name, anywhere: `*.test.*`
+  and `*.spec.*` in a test language, and Go's `*_test.go`. A `.go` file
+  counts by that name only, because any other Go file is compiled into its
+  package. Anything that steers how the tests run waits for you: a name
+  holding `setup`, `teardown`, `global` or `hooks`, a file under a `support/`
+  folder, and build and configuration files (`conftest.py`, `*.config.*`,
+  `setup*`, `package.json` and the like). Other helpers in a test folder
+  count.
 - **Documentation**: a file the repository's `[review] docs` globs name, read
   from `.gru-command/worktree.toml` at the commit the work started from
   ([WORKTREES.md](./WORKTREES.md); by default `docs/**` pages and images,
-  `README`, `CHANGELOG`). `docs = []` turns this class off.
-- **Tests**: a source file in a test folder (`test`, `tests`, `__tests__`,
-  `spec`, `specs`, or a name ending in one, such as `MyApp.Tests`), or with a
-  name only a test has (`*.test.*`, `*.spec.*`, `*_test.go`, `test_*.py`,
-  `*_test.py`, `*_spec.rb`), and fixtures (`fixtures` inside a test folder,
-  `testdata`, `__snapshots__`). Test configuration and setup (`conftest.py`,
-  `*.config.*`, `setup*`, `package.json` and other build files), scripts and
-  data files outside fixture folders are not tests.
-- **Wording**: a changed source file where only sentences inside `"…"` or
-  `'…'` quotes changed, line for line. The old and the new text must both
-  read as a sentence: a capital letter first, `.`, `!`, `?` or `…` last, at
-  least two words, and nothing but letters, digits, spaces and sentence
-  punctuation (so no placeholder, key, path or URL). The old sentence must not
-  appear anywhere else in the repository at the head: a test that still
-  expects it, or a key that uses it, makes the pull request wait.
+  `README`, `CHANGELOG`), that is a plain document or a picture: `.md`,
+  `.markdown`, `.txt`, `.rst`, `.adoc`, `.png`, `.jpg`, `.jpeg`, `.gif` or
+  `.webp`. MDX, HTML and SVG wait, and so does a document with a `<script`
+  in it, or a Markdown line starting with `import` or `export` outside a
+  fenced code block (site generators such as Docusaurus run those). Build and
+  configuration files and code of any kind are ruled out before the globs are
+  read, so `docs = ["docs/**"]` never makes `docs/package.json` or
+  `docs/build.mjs` documentation. `docs = []` turns this class off.
+
+Text inside code (a changed message in a source file) is not low-risk in
+this version: a change to code waits for you ("it changes code").
 
 Never low-risk, in any class: a **deleted file** (a rename reads as a
 deletion and an addition, so it waits too); a hidden file or folder (`.github/`
-and the like); an instruction file (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, …);
-an executable file, a symlink or a submodule; GC's own `.gru-command/` folder;
-more than 500 changed files.
+and the like); an instruction file (`AGENTS.md`, `AGENT.md`, `CLAUDE.md`,
+`SKILL.md`, …); an executable file, a symlink or a submodule; GC's own
+`.gru-command/` folder; more than 500 changed files.
 
 **When.** GC's GitHub poll considers a pull request once Perkins is READY
 on its exact head (a complete review of the whole change), and merges it only
 when every one of these holds; the first one that fails is recorded:
 
-- it is the pull request recorded for the work, not a draft, and targets the
-  branch the work was given;
+- the pull request is in the repository the work's own checkout comes from
+  (its `origin`: host, owner and name), is the pull request recorded for the
+  work, is not a draft, and targets the branch the work was given, which must
+  be the repository's default branch (a stacked lane waits for you);
 - GitHub reports it ready to merge (`mergeable_state` is `clean`; branch
   protection that blocks it keeps it waiting for you);
-- CI ran on that head (at least one check run or commit status), finished,
-  and nothing failed;
+- CI on that head finished, nothing failed, and at least one check run or
+  commit status passed (checks that were all skipped or neutral are no CI);
 - no reviewer's latest review asks for changes;
 - there is no hold on the work or the pull request, nothing open on the work,
-  no question about it waiting for you, and it is not being briefed again.
+  no question about it waiting for you, it is not being briefed again, and no
+  minion is working on it;
+- the change and its target branch have exactly one merge base. A change with
+  a merge commit in it is checked against the target branch's newest commit,
+  which must already be in the work's repository; otherwise it waits for you.
+
+GC reads checks, reviews and the merge base from GitHub, then checks every
+condition above again, with nothing in between, before it records the merge
+request: a hold, a Bin, a new review round or "Turn it off" that lands while
+GitHub is being read stops the merge. Once the request is recorded, GC sends
+it at once; a stop that arrives after that point cannot reach that request,
+and the feed tells you what GitHub did with it.
 
 GC merges with a merge commit and names the head in the request, so a push
 in between is refused by GitHub. It merges at most one pull request per
 repository per poll pass, so the next one is judged against the base the first
-one left. CI still running or GitHub still working out mergeability waits; an
-hour after Perkins passed it, the pull request is yours. Each head is decided
-once: the feed says what GC merged (with every file and its class) and why a
-pull request it judged low-risk still waits for you. A merge GitHub refused,
-or one whose answer GC never saw, is never asked again: after a restart GC
-records what GitHub then shows.
+one left. CI still running, GitHub still working out mergeability, or a minion
+still working waits; an hour after Perkins passed it, the pull request is
+yours. Each head is decided once: the feed says what GC merged (with every
+file and its class) and why a pull request it judged low-risk still waits for
+you. A merge GitHub refused, or one whose answer GC never saw, is never asked
+again: after a restart GC records what GitHub then shows. A throttled merge
+request was never taken: GC asks again on a later pass.
 
-**What still waits for you** (left out of this version): Perkins confirming
-a wording change, comments and docstrings, text in multi-line strings, text
-outside quotes (markup, templates), translation catalogs, squash and rebase
+FOR YOU offers no merge GC is already making: while GC's merge request for a
+head is out, or once GC merged it, that pull request's ready row is not shown.
+Before GC first looks at a newly passed head (at most one poll pass, about a
+minute) the row can show; if you merge it first, GC sees it merged and does
+nothing.
+
+**Checks that report late.** GC reads the checks on the head once, right
+before the merge. A check that only starts or posts its status after that read
+(a coverage bot, a slow app) is not seen, and without branch protection
+GitHub's merge does not wait for it either. Make the checks that matter
+**required** in the branch's protection rules: GitHub then reports the pull
+request as blocked (`mergeable_state` other than `clean`) until they pass,
+and GC leaves it to you.
+
+**What still waits for you** (left out of this version): text inside code
+(a changed message, which needs Perkins to confirm each changed string is only
+shown to people), comments and docstrings, translation catalogs, squash and rebase
 merges, and GitLab merge requests.
 
 To see how a change would be judged, run `node tools/check-low-risk.mjs
---repo <dir> <base> <head>` (after `npm run build`); `--merges-since
-<YYYY-MM-DD>` counts how many merged pull requests on `main` would have
-qualified.
+--repo <dir> [--target <tip>] <base> <head>` (after `npm run build`);
+`--merges-since <YYYY-MM-DD>` counts how many merged pull requests on `main`
+would have qualified.
 
 ### Vector's raids: `proposed` or `autonomous`
 

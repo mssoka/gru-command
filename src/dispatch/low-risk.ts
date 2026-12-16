@@ -15,6 +15,7 @@ import {
   isPlainFile,
   REVIEW_DELTA_MAX_PATHS,
   reviewRulesAt,
+  soleMergeBase,
   type CarryDeadline,
   type CarryRead,
   type CoverageDiffRecord,
@@ -22,30 +23,32 @@ import {
 
 /**
  * Low-risk changes (issue #702): the service decides, in code, from two
- * commits, whether a pull request only changes documentation, wording or
- * tests. Nothing a model says enters the judgement, and every doubt answers
- * "not low-risk": a wrong automatic merge is far worse than a missed one.
+ * commits, whether a pull request only changes documentation or tests.
+ * Nothing a model says enters the judgement, and every doubt answers "not
+ * low-risk": a wrong automatic merge is far worse than a missed one.
  *
- * The change is the two trees `base..head`, where `base` is the merge base
- * of the pull request's head with its base branch: exactly what a merge
- * brings in, with base merges netted out. It is read with the review
- * coverage carry's reader (docs/REVIEW-INPUTS.md §9): commits as they are,
- * nothing fetched, one deadline for every git call, output and path count
- * bounded. Every changed file must fall in a class; one file outside makes
- * the whole change wait for the owner. A deleted file never counts, in any
- * class (a rename reads as a deletion and an addition): deleting a test is
- * the easiest way to turn a red suite green.
+ * The change is the two trees `base..head`, where `base` is the one merge
+ * base of the pull request's head with its target branch: exactly what a
+ * merge brings in. It is read with the review coverage carry's reader
+ * (docs/REVIEW-INPUTS.md §9): commits as they are, nothing fetched, one
+ * deadline for every git call, output and path count bounded. Every changed
+ * file must fall in a class; one file outside makes the whole change wait
+ * for the owner. A deleted file never counts, in any class (a rename reads
+ * as a deletion and an addition): deleting a test is the easiest way to turn
+ * a red suite green.
  *
  * GC works on repositories in any language, so no rule assumes one: each
  * rule is a fixed list across many languages, and anything it does not
- * know is not low-risk.
+ * know is not low-risk. Text inside code is not a class: a
+ * character test cannot tell text shown to people from a query, a
+ * comparison, a key or an instruction to a model.
  */
 
-export const LOW_RISK_CLASSES = ['documentation', 'test', 'wording'] as const;
+export const LOW_RISK_CLASSES = ['documentation', 'test'] as const;
 export type LowRiskClass = (typeof LOW_RISK_CLASSES)[number];
 
-/** Why a change is not low-risk. The first group is about the two commits
- * and the repository; the rest names the first file that is outside every
+/** Why a change is not low-risk. The first group is about the commits and
+ * the repository; the rest names the first file that is outside every
  * class, in git's path order. */
 export type LowRiskRefusal =
   | 'repository_unavailable'
@@ -54,6 +57,8 @@ export type LowRiskRefusal =
   | 'base_unknown'
   | 'head_unknown'
   | 'not_ancestor'
+  | 'target_unknown'
+  | 'several_merge_bases'
   | 'no_change'
   | 'delta_unreadable'
   | 'delta_record_unreadable'
@@ -67,12 +72,43 @@ export type LowRiskRefusal =
   | 'instruction_file'
   | 'not_a_plain_file'
   | 'build_or_config_file'
-  | 'outside_classes'
-  | 'wording_unreadable'
-  | 'wording_lines_added_or_removed'
-  | 'wording_code_changed'
-  | 'wording_not_text'
-  | 'wording_text_elsewhere';
+  | 'test_setup_file'
+  | 'code_changed'
+  | 'documentation_format'
+  | 'documentation_unreadable'
+  | 'documentation_active_content'
+  | 'outside_classes';
+
+/** Each refusal in the words the owner and Gru read. */
+export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
+  repository_unavailable: 'GC could not read the repository',
+  shallow_repository: 'the repository is a shallow clone, so GC cannot see the whole change',
+  deadline_exceeded: 'reading the change took too long',
+  base_unknown: 'the commit the change starts from is not in the repository',
+  head_unknown: 'the commit Perkins passed is not in the repository',
+  not_ancestor: 'the change does not start from its target branch',
+  target_unknown: 'the target branch\'s newest commit is not in the repository, so GC cannot check the change\'s merge base',
+  several_merge_bases: 'the change and its target branch share more than one merge base',
+  no_change: 'it changes nothing',
+  delta_unreadable: 'GC could not read the change',
+  delta_record_unreadable: 'GC could not read the change',
+  delta_too_large: 'it changes too many files',
+  path_too_long: 'a file name is too long',
+  gru_command_changed: 'it changes GC\'s settings for the repository',
+  rules_unknown: 'GC could not read which folders hold documentation',
+  manifest_unreadable: 'GC could not read which folders hold documentation',
+  file_deleted: 'it deletes or renames a file',
+  hidden_path: 'it changes a hidden file or folder',
+  instruction_file: 'it changes a file agents read as instructions',
+  not_a_plain_file: 'it changes a file\'s type or makes it executable',
+  build_or_config_file: 'it changes how the project is built, configured or tested',
+  test_setup_file: 'it changes test setup that steers how the tests run',
+  code_changed: 'it changes code',
+  documentation_format: 'it changes a document in a format that can run code (only plain documents and pictures count)',
+  documentation_unreadable: 'GC could not read a changed document',
+  documentation_active_content: 'a changed document holds a script or an import',
+  outside_classes: 'it changes more than documentation or tests',
+};
 
 export interface LowRiskFile {
   readonly path: string;
@@ -93,9 +129,13 @@ export type LowRiskJudgement =
 export interface LowRiskInput {
   /** A repository holding both commits (the lane's repository). */
   readonly repoPath: string;
-  /** The merge base of the head with the pull request's base branch. */
+  /** The merge base of the head with the pull request's target branch. */
   readonly base: string;
   readonly head: string;
+  /** The newest commit of the target branch, as GitHub reported it with the
+   * merge base; null when unknown. Needed only when the change holds a merge
+   * commit, to prove `base` is the only merge base. */
+  readonly target: string | null;
   /** The commit whose manifest gives the documentation globs: the base the
    * lane was cut from, never the change itself. */
   readonly rulesAt: string;
@@ -103,8 +143,8 @@ export interface LowRiskInput {
   readonly now?: () => number;
 }
 
-/** A modified file larger than this is never read for wording. */
-export const WORDING_FILE_MAX_BYTES = 256 * 1024;
+/** A changed text document larger than this is never read, and waits. */
+export const DOCUMENT_READ_MAX_BYTES = 256 * 1024;
 
 // ------------------------------------------------------------------
 // File-name rules, across languages
@@ -120,16 +160,22 @@ export const TEST_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
   'gleam', 'hs', 'ml', 'mli', 'clj', 'cljs', 'cljc', 'lua', 'r', 'jl', 'zig', 'nim', 'cr', 'elm',
 ]);
 
-/** Source files whose quoted strings the wording rule can lex: `"…"` and
- * `'…'` are strings there. Left out on purpose: languages where `'` is an
- * operator or a symbol (Lisp family, MATLAB/Objective-C `.m`, Visual Basic
- * comments) or a quoted atom (Erlang), and build-script languages (Groovy,
- * Kotlin script). */
-export const WORDING_EXTENSIONS: ReadonlySet<string> = new Set([
-  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cs', 'fs', 'java', 'kt', 'scala', 'swift',
-  'go', 'rs', 'py', 'pyi', 'rb', 'php', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts',
-  'dart', 'ex', 'exs', 'gleam', 'hs', 'ml', 'mli', 'lua', 'r', 'jl', 'zig', 'nim', 'cr', 'elm',
+/** Code of any kind: the test languages above plus scripts, build
+ * languages, queries and components. Outside a test such a file is code,
+ * whatever folder holds it and whatever the documentation globs say. */
+export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...TEST_SOURCE_EXTENSIONS,
+  'sh', 'bash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh', 'ps1', 'psm1', 'psd1', 'bat', 'cmd', 'vbs', 'applescript',
+  'pl', 'pm', 'tcl', 'awk', 'sql', 'kts', 'gradle', 'bzl', 'cmake', 'mk', 'nix', 'vue', 'svelte', 'astro', 'wasm',
 ]);
+
+/** The documents and pictures that can count as documentation: plain text
+ * formats and raster pictures. MDX, HTML and SVG can run code, and wait. */
+export const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'md', 'markdown', 'txt', 'rst', 'adoc', 'png', 'jpg', 'jpeg', 'gif', 'webp',
+]);
+const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt', 'rst', 'adoc']);
+const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown']);
 
 /** File names (the part before the first dot, case folded) that build,
  * configure or run a project or its tests, in any language. */
@@ -142,15 +188,19 @@ const BUILD_STEMS: ReadonlySet<string> = new Set([
  * `karma.conf.js`, `jest.setup.ts`, `vitest.workspace.ts`. */
 const CONFIG_PARTS: ReadonlySet<string> = new Set(['config', 'conf', 'setup', 'workspace', 'rc']);
 
-/** Folders whose files are tests, compared case folded: `test`, `tests`,
- * `__tests__`, `spec`, `specs`, or a name ending in one after `.`, `_` or `-`
- * (`MyApp.Tests`, `unit_tests`, `integration-test`). */
-const TEST_FOLDERS: ReadonlySet<string> = new Set(['test', 'tests', '__tests__', 'spec', 'specs']);
-const TEST_FOLDER_SUFFIX = /[._-](?:test|tests|spec|specs)$/u;
-/** Fixture folders: anywhere (Go's `testdata`, Jest's `__snapshots__`), or
- * only inside a test folder. */
-const FIXTURE_FOLDERS_ANYWHERE: ReadonlySet<string> = new Set(['testdata', '__snapshots__']);
-const FIXTURE_FOLDERS_IN_TESTS: ReadonlySet<string> = new Set(['fixtures', '__fixtures__']);
+/** Test folders at the top of the repository only: deeper, a folder named
+ * `test` or `spec` can be shipped code (`django/test/client.py`). */
+const TOP_TEST_FOLDERS: ReadonlySet<string> = new Set(['test', 'tests', 'spec']);
+/** Fixture folders inside a test folder: their files count whatever their
+ * format. */
+const FIXTURE_FOLDERS: ReadonlySet<string> = new Set(['fixtures', '__fixtures__', '__snapshots__', 'testdata']);
+/** Words in a file name that mark test setup, which steers how every test
+ * runs (`globalSetup.ts`, `env-setup.ts`, `hooks.ts`). */
+const TEST_STEERING_WORDS: readonly string[] = ['setup', 'teardown', 'global', 'hooks'];
+
+/** Agent instruction names this classifier adds to the review carry's
+ * family (some agents read `AGENT.md`, singular). */
+const CLASSIFIER_INSTRUCTION_PREFIXES: readonly string[] = ['agent.'];
 
 function baseName(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1);
@@ -170,218 +220,141 @@ export function isBuildOrConfigName(path: string): boolean {
   return parts.slice(1, -1).some((part) => CONFIG_PARTS.has(part));
 }
 
-function isTestFolder(segment: string): boolean {
-  const folded = segment.toLowerCase();
-  return TEST_FOLDERS.has(folded) || TEST_FOLDER_SUFFIX.test(folded);
+/** Whether a file is an agent instruction file for this classifier: the
+ * review carry's family, plus `AGENT.md`. */
+export function isAgentInstructionFile(path: string): boolean {
+  if (isInstructionFile(path)) return true;
+  const name = baseName(path).normalize('NFKC').toLowerCase();
+  return CLASSIFIER_INSTRUCTION_PREFIXES.some((prefix) => name === prefix.slice(0, -1) || name.startsWith(prefix));
+}
+
+/** How many leading folders make the path's test folder: 1 for `test/`,
+ * `tests/` or `spec/` at the top, 2 for Maven's and Gradle's `src/test/`,
+ * up to and including `__tests__/` anywhere; -1 when there is none. */
+function testFolderDepth(folders: readonly string[]): number {
+  if (folders.length >= 1 && TOP_TEST_FOLDERS.has(folders[0]!)) return 1;
+  if (folders.length >= 2 && folders[0] === 'src' && folders[1] === 'test') return 2;
+  const jest = folders.indexOf('__tests__');
+  return jest >= 0 ? jest + 1 : -1;
 }
 
 /** A name only a test has, whatever folder it is in: `*.test.*` and
- * `*.spec.*`, Go's `*_test.go` (the compiler leaves it out of the build),
- * pytest's `test_*.py` and `*_test.py`, RSpec's `*_spec.rb`. Other
- * conventions (`FooTest.java`, `foo_test.exs`) live in a test folder, which
- * the folder rule reads: a name alone like `SplitTest.java` can be a
- * product class. */
+ * `*.spec.*` in a test language, and Go's `*_test.go` (the compiler leaves
+ * it out of the build). A `.go` file counts by this name only: any other Go
+ * file is compiled into its package, test folder or not. */
 function hasTestName(name: string): boolean {
   const extension = extensionOf(name);
+  if (!TEST_SOURCE_EXTENSIONS.has(extension)) return false;
   const stem = name.slice(0, name.length - extension.length - 1);
-  if (/\.(?:test|spec)$/u.test(stem)) return true;
   if (extension === 'go') return stem.endsWith('_test');
-  if (extension === 'py') return stem.startsWith('test_') || stem.endsWith('_test');
-  if (extension === 'rb') return stem.endsWith('_spec');
+  return /\.(?:test|spec)$/u.test(stem);
+}
+
+/**
+ * Whether a changed path is a test by its name and folders alone (the
+ * hidden-path, instruction-file, plain-file and build-name backstops are
+ * applied before this): `test`, a test file that steers how the tests run
+ * (`test_setup_file`), or null when it is no test.
+ */
+export function testStanding(path: string): 'test' | 'test_setup_file' | null {
+  const folders = path.split('/');
+  const name = folders.pop()!;
+  const extension = extensionOf(name);
+  const depth = testFolderDepth(folders);
+  const inFolder = depth >= 0 && extension !== 'go' &&
+    (TEST_SOURCE_EXTENSIONS.has(extension) || folders.slice(depth).some((folder) => FIXTURE_FOLDERS.has(folder)));
+  if (!inFolder && !hasTestName(name)) return null;
+  const folded = name.toLowerCase();
+  if (TEST_STEERING_WORDS.some((word) => folded.includes(word)) || folders.some((folder) => folder.toLowerCase() === 'support')) {
+    return 'test_setup_file';
+  }
+  return 'test';
+}
+
+/** Whether a path is a test (and not test setup). */
+export function isTestPath(path: string): boolean {
+  return !isBuildOrConfigName(path) && testStanding(path) === 'test';
+}
+
+// ------------------------------------------------------------------
+// Documentation content
+// ------------------------------------------------------------------
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
+const MODULE_LINE = /^\s*(?:import|export)\b/u;
+
+/**
+ * Whether a text document holds something a site generator may run: a
+ * `<script` anywhere, or, in Markdown, a line starting with `import` or
+ * `export` outside a fenced code block (MDX's module syntax, which
+ * Docusaurus applies to plain `.md` too).
+ */
+export function hasActiveContent(text: string, markdown: boolean): boolean {
+  if (/<script/iu.test(text)) return true;
+  if (!markdown) return false;
+  let fence: string | null = null;
+  for (const line of text.split('\n')) {
+    const marker = FENCE.exec(line)?.[1] ?? null;
+    if (fence !== null) {
+      if (marker !== null && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (marker !== null) {
+      fence = marker;
+      continue;
+    }
+    if (MODULE_LINE.test(line)) return true;
+  }
   return false;
 }
 
-/** Whether a changed path is a test by its name and folders alone (the
- * hidden-path, instruction-file and plain-file backstops are applied before
- * this). Test configuration and build files never are. */
-export function isTestPath(path: string): boolean {
-  const segments = path.split('/');
-  const name = segments.pop()!;
-  if (isBuildOrConfigName(name)) return false;
-  const folded = segments.map((segment) => segment.toLowerCase());
-  const testFolder = segments.findIndex(isTestFolder);
-  if (folded.some((segment) => FIXTURE_FOLDERS_ANYWHERE.has(segment))) return true;
-  if (testFolder >= 0 && folded.slice(testFolder + 1).some((segment) => FIXTURE_FOLDERS_IN_TESTS.has(segment))) return true;
-  if (!TEST_SOURCE_EXTENSIONS.has(extensionOf(name))) return false;
-  return testFolder >= 0 || hasTestName(name);
-}
-
-// ------------------------------------------------------------------
-// Wording: only text people read moved
-// ------------------------------------------------------------------
-
-interface LexedString {
-  readonly quote: '"' | "'";
-  readonly text: string;
-  /** The opening quote follows a letter, a digit or a sigil (`f"`, `b"`,
-   * `r"`, `@"`, `$"`, `:"`): a prefix that can make it a format, a byte
-   * string, a pattern or a symbol. Such a string never counts as wording. */
-  readonly prefixed: boolean;
-}
-
-interface LexedLine {
-  /** The text outside strings, split at each string. */
-  readonly outside: readonly string[];
-  readonly strings: readonly LexedString[];
-}
-
-const WORD_CHAR = /[\p{L}\p{N}_]/u;
-/** What may stand right before an opening quote of a string that can be
- * wording: the line's start, a space, an opening bracket, `,`, `=` or `+`. */
-const PLAIN_BEFORE_QUOTE = /[\s([{,=+]/u;
-
-/**
- * One line lexed on its own, from its start, with one generic lexer:
- * `"…"` and `'…'` with backslash escapes. A `'` after a letter or digit is
- * not a quote (an apostrophe, a prime, a lifetime). Null when a quote does
- * not close on the line, or a `'` string touches a letter or digit outside:
- * the line cannot be read, so it is not wording.
- */
-export function lexLine(line: string): LexedLine | null {
-  const outside: string[] = [];
-  const strings: LexedString[] = [];
-  let segment = '';
-  let index = 0;
-  while (index < line.length) {
-    const char = line[index]!;
-    const before = index === 0 ? '' : line[index - 1]!;
-    if (char !== '"' && char !== "'") {
-      segment += char;
-      index += 1;
-      continue;
-    }
-    if (char === "'" && before !== '' && WORD_CHAR.test(before)) {
-      segment += char;
-      index += 1;
-      continue;
-    }
-    let close = index + 1;
-    while (close < line.length && line[close] !== char) close += line[close] === '\\' ? 2 : 1;
-    if (close >= line.length) return null;
-    const after = line[close + 1] ?? '';
-    if (char === "'" && after !== '' && WORD_CHAR.test(after)) return null;
-    outside.push(segment);
-    segment = '';
-    strings.push({
-      quote: char,
-      text: line.slice(index + 1, close),
-      prefixed: (before !== '' && !PLAIN_BEFORE_QUOTE.test(before)) || (after !== '' && WORD_CHAR.test(after)),
-    });
-    index = close + 1;
-  }
-  outside.push(segment);
-  return { outside, strings };
-}
-
-/** Letters, marks, digits, spaces and plain sentence punctuation; nothing a
- * format, a path, a URL, a query, a pattern or a command needs. */
-const TEXT_CHARS = /^[\p{L}\p{M}\p{Nd} .,!?'"’‘“”\-–—…:]+$/u;
-const SENTENCE_START = /^[\p{Lu}\p{Lt}\p{Lo}]/u;
-const SENTENCE_END = /[.!?…]$/u;
-
-/**
- * Whether a string's contents read as a sentence a person reads: only the
- * characters above, a `:` only before a space, no space at either end, at
- * least two words, starting with a capital letter (or a letter of a script
- * without case) and ending with `.`, `!`, `?` or `…`. Every language's
- * interpolation marker (`$`, `{}`, `%`, `#{`, `@`, `\(`) and every escape
- * falls outside, and so do keys (`save_button`), commands (`vitest run`),
- * queries without end punctuation and URLs.
- */
-export function readsAsText(text: string): boolean {
-  if (!TEXT_CHARS.test(text) || text !== text.trim() || /:(?! )/u.test(text)) return false;
-  if (!SENTENCE_START.test(text) || !SENTENCE_END.test(text)) return false;
-  return text.split(/\s+/u).filter((word) => /\p{L}/u.test(word)).length >= 2;
-}
-
-/** The string pairs one changed line pair moved, or null when anything
- * outside a string moved, or a moved string does not read as text on both
- * sides. */
-function movedText(oldLine: string, newLine: string): readonly { readonly before: string; readonly after: string }[] | 'code' | 'not_text' {
-  const before = lexLine(oldLine);
-  const after = lexLine(newLine);
-  if (before === null || after === null) return 'code';
-  if (before.strings.length !== after.strings.length || before.outside.some((text, index) => text !== after.outside[index])) return 'code';
-  const moved: { before: string; after: string }[] = [];
-  for (const [index, old] of before.strings.entries()) {
-    const now = after.strings[index]!;
-    if (old.quote !== now.quote || old.prefixed !== now.prefixed) return 'code';
-    if (old.text === now.text) continue;
-    if (old.prefixed || !readsAsText(old.text) || !readsAsText(now.text)) return 'not_text';
-    moved.push({ before: old.text, after: now.text });
-  }
-  return moved.length === 0 ? 'code' : moved;
-}
-
-function decodeText(bytes: Buffer): string | null {
-  if (bytes.includes(0)) return null;
+/** A text document at `head`, read whole when it is small enough and is
+ * UTF-8; null otherwise (a missing blob in a partial clone included). */
+function readDocument(read: CarryRead, head: string, path: string): string | null {
+  const size = read(['cat-file', '-s', `${head}:${path}`]);
+  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= DOCUMENT_READ_MAX_BYTES)) return null;
+  const blob = read(['cat-file', 'blob', `${head}:${path}`]);
+  if (blob.status !== 0 || blob.overflow || blob.stdout.includes(0)) return null;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
   } catch {
     return null;
   }
-}
-
-/** One side of a modified file, read whole, when it is small enough to
- * judge and is UTF-8 text. */
-function readSide(read: CarryRead, commit: string, path: string): string | null {
-  const size = read(['cat-file', '-s', `${commit}:${path}`]);
-  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= WORDING_FILE_MAX_BYTES)) return null;
-  const blob = read(['cat-file', 'blob', `${commit}:${path}`]);
-  return blob.status === 0 && !blob.overflow ? decodeText(blob.stdout) : null;
-}
-
-/** The texts a modified source file's wording change replaced, or why it is
- * not a wording change. */
-function wordingChange(read: CarryRead, base: string, head: string, path: string, check: () => void): readonly string[] | LowRiskRefusal {
-  const before = readSide(read, base, path);
-  const after = readSide(read, head, path);
-  if (before === null || after === null) return 'wording_unreadable';
-  const oldLines = before.split('\n');
-  const newLines = after.split('\n');
-  if (oldLines.length !== newLines.length) return 'wording_lines_added_or_removed';
-  const replaced: string[] = [];
-  for (const [index, oldLine] of oldLines.entries()) {
-    check();
-    const newLine = newLines[index]!;
-    if (oldLine === newLine) continue;
-    const moved = movedText(oldLine, newLine);
-    if (moved === 'code') return 'wording_code_changed';
-    if (moved === 'not_text') return 'wording_not_text';
-    replaced.push(...moved.map((pair) => pair.before));
-  }
-  return replaced.length === 0 ? 'wording_code_changed' : replaced;
-}
-
-/** Whether any of `texts` still occurs anywhere in `head`'s tree: a text
- * also matched or used as a key elsewhere waits for the owner. Null when
- * git cannot say. */
-function occursAt(read: CarryRead, head: string, texts: readonly string[]): { readonly found: boolean; readonly path: string | null } | null {
-  const unique = [...new Set(texts)];
-  const result = read(['grep', '-F', '-I', '-l', '-z', '--no-color', '--no-textconv', ...unique.flatMap((text) => ['-e', text]), head, '--']);
-  if (result.status === 1 && !result.overflow) return { found: false, path: null };
-  if (result.status !== 0) return null;
-  const [first] = result.stdout.toString('utf-8').split('\0');
-  return { found: true, path: first === undefined || first === '' ? null : first.slice(head.length + 1) };
 }
 
 // ------------------------------------------------------------------
 // The judgement
 // ------------------------------------------------------------------
 
-function fileClass(
-  record: CoverageDiffRecord,
-  isDocs: (path: string) => boolean,
-): LowRiskClass | 'wording-candidate' | LowRiskRefusal {
+/**
+ * Whether `base` is the only merge base of the change. With no merge
+ * commit from `base` to `head` there can be only one; otherwise git must
+ * name exactly `base` as the merge bases of `head` and the target's tip,
+ * which must be present (a criss-cross history can hide a code change
+ * behind a merge base that only carries documentation).
+ */
+function oneMergeBase(read: CarryRead, base: string, head: string, target: string | null): true | LowRiskRefusal {
+  const merges = read(['rev-list', '--count', '--min-parents=2', `${base}..${head}`, '--']);
+  const count = merges.status === 0 && !merges.overflow ? Number(merges.stdout.toString('utf-8').trim()) : Number.NaN;
+  if (!Number.isInteger(count) || count < 0) return 'delta_unreadable';
+  if (count === 0) return true;
+  const tip = target === null ? null : carryCommit(read, target.trim().toLowerCase());
+  if (tip === null) return 'target_unknown';
+  return soleMergeBase(read, tip, head) === base ? true : 'several_merge_bases';
+}
+
+function fileClass(record: CoverageDiffRecord, isDocs: (path: string) => boolean): LowRiskClass | LowRiskRefusal {
   if (record.status === 'D') return 'file_deleted';
   if (isHiddenPath(record.path)) return 'hidden_path';
-  if (isInstructionFile(record.path)) return 'instruction_file';
+  if (isAgentInstructionFile(record.path)) return 'instruction_file';
   if (!isPlainFile(record)) return 'not_a_plain_file';
-  if (isDocs(record.path)) return 'documentation';
   if (isBuildOrConfigName(record.path)) return 'build_or_config_file';
-  if (isTestPath(record.path)) return 'test';
-  if (record.status === 'M' && WORDING_EXTENSIONS.has(extensionOf(baseName(record.path)))) return 'wording-candidate';
-  return 'outside_classes';
+  const test = testStanding(record.path);
+  if (test !== null) return test;
+  const extension = extensionOf(baseName(record.path));
+  if (CODE_EXTENSIONS.has(extension)) return 'code_changed';
+  if (!isDocs(record.path)) return 'outside_classes';
+  return DOCUMENT_EXTENSIONS.has(extension) ? 'documentation' : 'documentation_format';
 }
 
 function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): LowRiskJudgement {
@@ -392,6 +365,8 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
   if (head === null) return refuse('head_unknown');
   const descends = carryAncestor(read, base, head);
   if (descends !== true) return refuse(descends === false ? 'not_ancestor' : 'delta_unreadable');
+  const single = oneMergeBase(read, base, head, input.target);
+  if (single !== true) return refuse(single);
   const delta = carryDiff(read, base, head, deadline.check);
   if (typeof delta === 'string') return refuse(delta);
   if (delta.length === 0) return refuse('no_change');
@@ -407,25 +382,17 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
   const globs = rules.review.docs.map(compileCaptureGlob);
   const isDocs = (path: string): boolean => globs.length > 0 && isDocumentation(globs, path, deadline.check);
   const files: LowRiskFile[] = [];
-  const replaced: string[] = [];
   for (const record of delta) {
     deadline.check();
     const judged = fileClass(record, isDocs);
-    if (judged === 'wording-candidate') {
-      const texts = wordingChange(read, base, head, record.path, deadline.check);
-      if (typeof texts === 'string') return refuse(texts, record.path);
-      replaced.push(...texts);
-      files.push({ path: record.path, class: 'wording' });
-    } else if ((LOW_RISK_CLASSES as readonly string[]).includes(judged)) {
-      files.push({ path: record.path, class: judged as LowRiskClass });
-    } else {
-      return refuse(judged as LowRiskRefusal, record.path);
+    if (judged !== 'documentation' && judged !== 'test') return refuse(judged, record.path);
+    const extension = extensionOf(baseName(record.path));
+    if (judged === 'documentation' && TEXT_DOCUMENT_EXTENSIONS.has(extension)) {
+      const text = readDocument(read, head, record.path);
+      if (text === null) return refuse('documentation_unreadable', record.path);
+      if (hasActiveContent(text, MARKDOWN_EXTENSIONS.has(extension))) return refuse('documentation_active_content', record.path);
     }
-  }
-  if (replaced.length > 0) {
-    const elsewhere = occursAt(read, head, replaced);
-    if (elsewhere === null) return refuse('wording_unreadable');
-    if (elsewhere.found) return refuse('wording_text_elsewhere', elsewhere.path);
+    files.push({ path: record.path, class: judged });
   }
   return { lowRisk: true, base, head, files, manifestBlob: rules.manifestBlob };
 }
@@ -449,7 +416,7 @@ export function classifyLowRiskChange(input: LowRiskInput): LowRiskJudgement {
 
 /** Counts of a low-risk change's files per class, for records and notices. */
 export function classCounts(files: readonly LowRiskFile[]): Readonly<Record<LowRiskClass, number>> {
-  const counts = { documentation: 0, test: 0, wording: 0 };
+  const counts = { documentation: 0, test: 0 };
   for (const file of files) counts[file.class] += 1;
   return counts;
 }

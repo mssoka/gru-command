@@ -28,7 +28,7 @@ import {
   type RepoRef,
   type TrackedLane,
 } from './github-poll.js';
-import { classCounts, classifyLowRiskChange, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
+import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
 import { LANE_BASE_BRANCH_EVENT } from './worktree-port.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -36,7 +36,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
 /**
  * Automatic merging of low-risk pull requests (issue #702; owner ruling
  * 2026-12-16): on by default, per repository in GC's config, for changes
- * that only touch documentation, wording or tests. The SERVICE merges, in
+ * that only touch documentation or tests. The SERVICE merges, in
  * code; no model decides that a change is low-risk.
  *
  * It rides the GitHub signal poll: once Perkins is READY on a lane's exact
@@ -101,6 +101,7 @@ export type AutoMergeLeftReason =
   | 'pr_not_registered'
   | 'draft'
   | 'base_branch_differs'
+  | 'not_default_branch'
   | 'lane_unavailable'
   | 'lane_base_unrecorded'
   | 'not_mergeable'
@@ -125,6 +126,7 @@ export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string
   pr_not_registered: 'the pull request is not the one recorded for this work',
   draft: 'the pull request is a draft',
   base_branch_differs: 'the pull request targets another branch than the work was given',
+  not_default_branch: 'the pull request does not target the repository\'s default branch',
   lane_unavailable: 'GC cannot find the work\'s repository',
   lane_base_unrecorded: 'GC has no record of the commit the work started from',
   not_mergeable: 'GitHub does not report the pull request as ready to merge',
@@ -133,10 +135,10 @@ export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string
   open_obligation: 'the work still has something open',
   owner_question: 'a question about this work is waiting for you',
   checks_unreadable: 'GC could not read every check on this commit',
-  no_ci: 'no CI ran on this commit',
+  no_ci: 'no check ran and passed on this commit',
   ci_failed: 'a check failed on this commit',
   changes_requested: 'a reviewer asked for changes',
-  not_low_risk: 'it changes more than documentation, wording or tests',
+  not_low_risk: 'it changes more than documentation or tests',
   still_waiting: 'checks or GitHub were still not finished an hour after Perkins passed it',
   github_refused: 'GitHub refused the merge',
   outcome_unknown: 'GC asked GitHub to merge it but never saw the answer',
@@ -309,7 +311,7 @@ export function headCiStatus(sha: string, checks: GhHeadChecks): 'green' | 'pend
 
 function describeClasses(files: readonly LowRiskFile[]): string {
   const counts = classCounts(files);
-  const parts = (['documentation', 'wording', 'test'] as const)
+  const parts = (['documentation', 'test'] as const)
     .filter((name) => counts[name] > 0)
     .map((name) => (name === 'test' ? 'tests' : name));
   const listed = parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)!}`;
@@ -349,7 +351,7 @@ export function managedRepoNameResolver(workspaceRoot: string, names: () => read
 /** The card's typed decision: leave automatic merging on, or turn it off. */
 export function autoMergeOnDecision(): NotificationDecision {
   return {
-    question: 'Should GC merge pull requests that only change documentation, wording or tests by itself?',
+    question: 'Should GC merge pull requests that only change documentation or tests by itself?',
     context:
       'GC can now merge such a pull request by itself once Perkins approved it and its checks passed. ' +
       'Everything else still waits for you, and GC starts 24 hours after you first see this card unless you answer first.',
@@ -492,6 +494,10 @@ export class AutoMerger implements AutoMergeStep {
     if (baseRef === null || baseRef !== recorded.branch || (job.baseBranch !== null && job.baseBranch !== baseRef)) {
       return leave('base_branch_differs', { base: baseRef, given: job.baseBranch ?? recorded.branch });
     }
+    // Only into the repository's default branch: a stacked lane, whose
+    // target is another lane's branch, could bring its own rules.
+    const defaultBranch = pr.defaultBranch ?? null;
+    if (defaultBranch === null || baseRef !== defaultBranch) return leave('not_default_branch', { base: baseRef, default_branch: defaultBranch });
     if (pr.mergeableState === null || pr.mergeableState === 'unknown') return { kind: 'wait', why: 'GitHub has not worked out whether it can merge', readyAt };
     if (pr.mergeableState !== 'clean') return leave('not_mergeable', { mergeable_state: pr.mergeableState });
     const hold = this.ownerHold(lane, pr);
@@ -530,7 +536,7 @@ export class AutoMerger implements AutoMergeStep {
     if (ci === 'pending') throw new AutoMergeWait('CI has not finished');
     const reviews = await input.call(`reviews ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.listPullReviews({ repo: lane.repo, number: pr.number }));
     if (changesRequested(reviews)) return leave('changes_requested');
-    const mergeBase = await input.call(`merge base ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergeBase({ repo: lane.repo, base: first.baseRef, head }));
+    const { mergeBase, targetTip } = await input.call(`merge base ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergeBase({ repo: lane.repo, base: first.baseRef, head }));
     // The last read from GitHub is done: from here to the record of the
     // request nothing awaits, so the ledger cannot change in between.
     const final = this.standing(lane, pr, head);
@@ -538,8 +544,10 @@ export class AutoMerger implements AutoMergeStep {
       this.carryOut(final, lane, pr, head);
       return;
     }
-    const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, rulesAt: final.recorded.sha });
-    if (!judgement.lowRisk) return leave('not_low_risk', { merge_base: mergeBase, refusal: judgement.reason, path: judgement.path });
+    const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha });
+    if (!judgement.lowRisk) {
+      return leave('not_low_risk', { why: LOW_RISK_REFUSAL_TEXT[judgement.reason], merge_base: mergeBase, target: targetTip, refusal: judgement.reason, path: judgement.path });
+    }
     // The merge call is the one request that must not be cut off by the
     // budget after its record is written: without room for it, wait.
     if (input.callsLeft() < 1) throw new AutoMergeWait('the poll budget for this pass is spent');

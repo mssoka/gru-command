@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 /**
  * Judge whether a change is low-risk the way GC's automatic merge does
- * (issue #702; docs/CONFIG.md, "Automatic merging"): only documentation,
- * wording or tests. The rules live in src/dispatch/low-risk.ts.
+ * (issue #702; docs/CONFIG.md, "Automatic merging"): only documentation or
+ * tests. The rules live in src/dispatch/low-risk.ts.
  *
- * usage: node tools/check-low-risk.mjs [--repo <dir>] [--rules-at <commit>] <base> <head>
+ * usage: node tools/check-low-risk.mjs [--repo <dir>] [--rules-at <commit>] [--target <commit>] <base> <head>
  *   Judges base..head, the way a pull request whose head is <head> and whose
  *   merge base with its target is <base> is judged. --rules-at names the
  *   commit whose .gru-command/worktree.toml gives the documentation globs
- *   (GC uses the commit the work started from; default: <base>). Prints the
- *   judgement as JSON. Exit 0 = low-risk, 1 = not low-risk, 2 = usage error.
+ *   (GC uses the commit the work started from; default: <base>). --target
+ *   names the target branch's newest commit, which proves <base> is the only
+ *   merge base when the change holds a merge commit. Prints the judgement as
+ *   JSON. Exit 0 = low-risk, 1 = not low-risk, 2 = usage error.
  *
  * usage: node tools/check-low-risk.mjs [--repo <dir>] --merges-since <YYYY-MM-DD> [--branch <name>] [--json]
  *   Judges every merge commit on <branch>'s first-parent line since the date
  *   (default branch: main), each as merge-base(first parent, second parent)
- *   .. second parent, rules at that merge base. Prints counts only: how many
+ *   .. second parent, with the first parent as the target and the rules at
+ *   that merge base. Prints counts only: how many
  *   would qualify in each class and the most common first reasons for a
  *   refusal (--json adds one line per merge, with commit ids and the first
  *   path that waits). It reads local commits only and never fetches.
@@ -40,6 +43,7 @@ function fail(message, code) {
 const args = process.argv.slice(2);
 let repo = process.cwd();
 let rulesAt = null;
+let target = null;
 let since = null;
 let branch = 'main';
 let json = false;
@@ -48,7 +52,7 @@ for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
   if (arg === '-h' || arg === '--help') {
     process.stdout.write(
-      'usage: node tools/check-low-risk.mjs [--repo <dir>] [--rules-at <commit>] <base> <head>\n' +
+      'usage: node tools/check-low-risk.mjs [--repo <dir>] [--rules-at <commit>] [--target <commit>] <base> <head>\n' +
         '       node tools/check-low-risk.mjs [--repo <dir>] --merges-since <YYYY-MM-DD> [--branch <name>] [--json]\n',
     );
     process.exit(0);
@@ -61,12 +65,13 @@ for (let index = 0; index < args.length; index += 1) {
     commits.push(arg);
     continue;
   }
-  if (!['--repo', '--rules-at', '--merges-since', '--branch'].includes(arg)) fail(`unknown option: ${arg}`, 2);
+  if (!['--repo', '--rules-at', '--target', '--merges-since', '--branch'].includes(arg)) fail(`unknown option: ${arg}`, 2);
   const value = args[index + 1];
   if (value === undefined || value === '') fail(`${arg} requires a value`, 2);
   index += 1;
   if (arg === '--repo') repo = resolve(value);
   else if (arg === '--rules-at') rulesAt = value;
+  else if (arg === '--target') target = value;
   else if (arg === '--branch') branch = value;
   else {
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) fail('--merges-since requires a date as YYYY-MM-DD', 2);
@@ -75,7 +80,7 @@ for (let index = 0; index < args.length; index += 1) {
 }
 if (!existsSync(repo) || !statSync(repo).isDirectory()) fail(`--repo ${repo} is not a directory`, 2);
 if (since === null && commits.length !== 2) fail('give two commits, <base> <head>, or --merges-since <date>', 2);
-if (since !== null && (commits.length > 0 || rulesAt !== null)) fail('--merges-since takes no commits and no --rules-at', 2);
+if (since !== null && (commits.length > 0 || rulesAt !== null || target !== null)) fail('--merges-since takes no commits, no --rules-at and no --target', 2);
 
 const modulePath = join(here, '..', 'dist', 'dispatch', 'low-risk.js');
 if (!existsSync(modulePath)) fail('dist/dispatch/low-risk.js is missing — run npm run build first', 2);
@@ -89,27 +94,27 @@ function git(argv) {
   return result.stdout.trim();
 }
 
-function judge(base, head, rules) {
-  return classifyLowRiskChange({ repoPath: repo, base, head, rulesAt: rules, deadlineMs: DEADLINE_MS });
+function judge(base, head, rules, tip) {
+  return classifyLowRiskChange({ repoPath: repo, base, head, target: tip, rulesAt: rules, deadlineMs: DEADLINE_MS });
 }
 
 if (since === null) {
   const [base, head] = commits;
-  const judgement = judge(base, head, rulesAt ?? base);
+  const judgement = judge(base, head, rulesAt ?? base, target);
   process.stdout.write(`${JSON.stringify(judgement, null, 2)}\n`);
   process.exit(judgement.lowRisk ? 0 : 1);
 }
 
 const merges = git(['log', '--first-parent', '--merges', `--since=${since}T00:00:00`, '--format=%H %P', branch])
   .split('\n').filter((line) => line !== '').map((line) => line.split(' '));
-const qualify = { documentation: 0, wording: 0, test: 0, mixed: 0 };
+const qualify = { documentation: 0, test: 0, mixed: 0 };
 const reasons = new Map();
 let judged = 0;
 let lowRisk = 0;
 for (const [merge, first, second] of merges) {
   if (second === undefined) continue;
   const base = git(['merge-base', first, second]);
-  const judgement = judge(base, second, base);
+  const judgement = judge(base, second, base, first);
   judged += 1;
   if (judgement.lowRisk) {
     lowRisk += 1;

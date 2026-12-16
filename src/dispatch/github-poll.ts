@@ -133,6 +133,9 @@ export interface GhPull {
   /** The branch the pull request merges into (`base.ref`); absent or null
    * when the read did not say. */
   readonly baseRef?: string | null;
+  /** The target repository's default branch; absent when the read did not
+   * say. */
+  readonly defaultBranch?: string | null;
 }
 
 /** One check run as the poll consumes it. */
@@ -178,14 +181,20 @@ export interface GhMergeResult {
 
 /** The reads and the one write an automatic merge needs (#702; real
  * implementation: {@link GhCliApi}). */
+/** A merge base and the target branch tip it was computed against. */
+export interface GhMergeBase {
+  readonly mergeBase: string;
+  readonly targetTip: string;
+}
+
 export interface GhMergePort {
   /** Check runs and commit statuses on `sha`, with GitHub's totals. */
   readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks>;
   /** Every submitted review, oldest first. Fails loud past what it reads. */
   listPullReviews(input: { readonly repo: RepoRef; readonly number: number }): Promise<readonly GhPullReview[]>;
   /** The merge base of `head` with the tip of branch `base`, as GitHub
-   * computes it (the compare endpoint). */
-  mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<string>;
+   * computes it (the compare endpoint), and that tip. */
+  mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<GhMergeBase>;
   /** Merge the pull request with a merge commit, only while its head is
    * still `sha` (GitHub refuses it otherwise). */
   mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult>;
@@ -792,6 +801,8 @@ function mapPull(value: unknown): GhPull | null {
   if (number === null || headRef === null) return null;
   const base = record(raw['base']);
   const baseRef = base !== null ? strOrNull(base['ref']) : null;
+  const baseRepo = base !== null ? record(base['repo']) : null;
+  const defaultBranch = baseRepo !== null ? strOrNull(baseRepo['default_branch']) : null;
   return {
     number,
     headRef,
@@ -803,6 +814,7 @@ function mapPull(value: unknown): GhPull | null {
     url: strOrNull(raw['html_url']),
     ...(typeof raw['draft'] === 'boolean' ? { draft: raw['draft'] } : {}),
     ...(baseRef !== null ? { baseRef } : {}),
+    ...(defaultBranch !== null ? { defaultBranch } : {}),
   };
 }
 
@@ -929,14 +941,20 @@ export class GhCliApi implements GhApiPort, GhMergePort {
     throw new GhApiError(`${label}: more than ${GITHUB_COMMENT_PAGES * 100} reviews; the rest were not read`);
   }
 
-  async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<string> {
+  async mergeBase(input: { readonly repo: RepoRef; readonly base: string; readonly head: string }): Promise<GhMergeBase> {
     const label = `merge base ${repoFullName(input.repo)} ${input.base}...${input.head.slice(0, 12)}`;
     const parsed = record(await this.apiJson(label, input.repo,
       `repos/${input.repo.owner}/${input.repo.repo}/compare/${encodeURIComponent(input.base)}...${input.head}?per_page=1`));
-    const commit = parsed !== null ? record(parsed['merge_base_commit']) : null;
-    const sha = commit !== null ? strOrNull(commit['sha']) : null;
-    if (sha === null || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sha)) throw new GhApiError(`${label}: the answer names no merge base commit`);
-    return sha;
+    const shaOf = (field: string): string | null => {
+      const commit = parsed !== null ? record(parsed[field]) : null;
+      const sha = commit !== null ? strOrNull(commit['sha']) : null;
+      return sha !== null && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sha) ? sha : null;
+    };
+    const mergeBase = shaOf('merge_base_commit');
+    if (mergeBase === null) throw new GhApiError(`${label}: the answer names no merge base commit`);
+    const targetTip = shaOf('base_commit');
+    if (targetTip === null) throw new GhApiError(`${label}: the answer names no base commit`);
+    return { mergeBase, targetTip };
   }
 
   async mergePull(input: { readonly repo: RepoRef; readonly number: number; readonly sha: string }): Promise<GhMergeResult> {

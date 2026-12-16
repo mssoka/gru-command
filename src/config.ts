@@ -373,7 +373,7 @@ export const DEFAULT_PR_MEDIA_CONFIG: PrMediaConfig = {
 };
 
 /** `[merge] auto`: what GC merges by itself (issue #702). `low-risk`: a pull
- * request that only changes documentation, wording or tests, on every
+ * request that only changes documentation or tests, on every
  * condition docs/CONFIG.md names; `off`: the owner merges every pull request. */
 export const MERGE_AUTO_MODES = ['low-risk', 'off'] as const;
 export type MergeAutoMode = (typeof MERGE_AUTO_MODES)[number];
