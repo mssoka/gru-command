@@ -372,7 +372,7 @@ read:
 
 | Strip | Meaning | Where |
 | --- | --- | --- |
-| coral | a question only the owner can answer | an open decision or owner notice |
+| coral | a question only the owner can answer | an open decision or owner notice; a plan's waiting cards (one row per plan, **Open the deck**; [BOARD.md](./BOARD.md)) |
 | yellow | answered, Gru is on it | a decided card awaiting follow-through |
 | green | good news, one step from the owner | the ready PR/MR row |
 

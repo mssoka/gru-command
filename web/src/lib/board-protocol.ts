@@ -789,6 +789,24 @@ export interface BriefingReviewView {
   readonly stage: BriefingReviewStageName;
 }
 
+/** The two shapes a Blueprint document has (src/plans/blueprint-doc.ts). */
+export const PLAN_SHAPES = ['drafting', 'agreed'] as const;
+export type PlanShapeName = (typeof PLAN_SHAPES)[number];
+
+/** One plan on the PLANS band (#693 phase 2; server mirror of
+ * `PlanBoardView` in src/board/engine.ts). Archived plans are never sent. */
+export interface PlanBoardView {
+  readonly id: string;
+  readonly name: string;
+  /** Null while there is no Blueprint, and for a phase-1 Markdown one. */
+  readonly shape: PlanShapeName | null;
+  /** Cards waiting for the owner, parked ones included. */
+  readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  readonly updatedAt: string;
+}
+
 export interface BoardSnapshot {
   /** Absent means unavailable: eligibility must never be guessed by the browser. */
   readonly mailbox?: MailboxView | null;
@@ -850,6 +868,12 @@ export interface BoardSnapshot {
   /** Issue #161: tracker-wide child counters; absent on pre-upgrade
   * servers (the strip then renders no child numbers). */
   readonly children?: ChildWorkerCounts | null;
+  /** The PLANS band and FOR YOU's plan rows (#693 phase 2). Absent on a
+  * server from before the band (no band, no plan rows); null when the
+  * server could not read the plans (the band says so, never "no plans");
+  * a present list is validated strictly below — a malformed one refuses
+  * the snapshot, as any malformed block does. */
+  readonly plans?: readonly PlanBoardView[] | null;
 }
 
 export interface TranscriptInfo {
@@ -1616,6 +1640,32 @@ function isMailboxView(value: unknown): value is MailboxView {
   });
 }
 
+function isIsoStamp(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && Number.isFinite(Date.parse(value));
+}
+
+/** One plan of the PLANS band. Beyond the field types it holds GC's own
+ * rules, so a board never shows a stage the ledger cannot be in: a waiting
+ * count comes with the time the oldest card was asked (and only then), and
+ * an agreed Blueprint has no card waiting (GC refuses either). */
+export function isPlanBoardView(value: unknown): value is PlanBoardView {
+  if (!isRecord(value)) return false;
+  const { id, name, shape, openQuestions, oldestWaitingAt, updatedAt } = value;
+  if (typeof id !== 'string' || id.trim() === '' || typeof name !== 'string' || !hasVisibleCharacters(name)) return false;
+  if (shape !== null && !(typeof shape === 'string' && (PLAN_SHAPES as readonly string[]).includes(shape))) return false;
+  if (typeof openQuestions !== 'number' || !Number.isSafeInteger(openQuestions) || openQuestions < 0) return false;
+  if (oldestWaitingAt !== null && !isIsoStamp(oldestWaitingAt)) return false;
+  if (!isIsoStamp(updatedAt)) return false;
+  if ((openQuestions > 0) !== (oldestWaitingAt !== null)) return false;
+  return !(shape === 'agreed' && openQuestions > 0);
+}
+
+/** The PLANS list: every plan valid and each named once. */
+function isPlanBoardList(value: unknown): value is readonly PlanBoardView[] {
+  if (!Array.isArray(value) || !value.every(isPlanBoardView)) return false;
+  return new Set(value.map((plan) => plan.id)).size === value.length;
+}
+
 export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   if (!isRecord(value)) return false;
   if (!Array.isArray(value.repos) || !Array.isArray(value.agents) || !Array.isArray(value.notifications)) {
@@ -1655,6 +1705,9 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   // present block must match its shape — readiness is server authority.
   if (value.ownerPrs !== undefined && value.ownerPrs !== null && !Array.isArray(value.ownerPrs)) return false;
   if (Array.isArray(value.ownerPrs) && !value.ownerPrs.every(isOwnerPrView)) return false;
+  // The PLANS band (#693 phase 2): absent on a server from before it, null
+  // when the server could not read the plans; a present list is strict.
+  if (value.plans !== undefined && value.plans !== null && !isPlanBoardList(value.plans)) return false;
   // Managed repository overview: optional (pre-upgrade/not-yet-refreshed)
   // but strictly typed when present — a malformed row must never render a
   // guessed identity, count or link.

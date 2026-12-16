@@ -58,6 +58,14 @@ there, with or without a managed repository):
   answer and note, and a line when Margo recorded it from the
   conversation. An archived plan's open cards are listed without the
   coral "for you": nothing there can be answered.
+- **Where this stands**, at the top of that column (#693 phase 2): Shape,
+  Decide and Build plan, each with a dot (passed green, now yellow, ahead
+  empty) and a chip. The stage is the one the board shows
+  ([On the board](#on-the-board)). Shape says `drafting` while it is the
+  stage, then `drafted`, or `agreed` once the Blueprint is; Decide says
+  `N for you` in coral while cards wait (`N left open`, quiet, on an
+  archived plan), `N answered` once none waits, or `nothing yet`; Build
+  plan says `not yet`, since the hand-off to intake is not built.
 
 **Answer the deck** puts the question deck over the page on a solid
 backdrop; nothing outside it, the top bar included, takes the focus until
@@ -103,6 +111,40 @@ time:
 The page hands the deck every card of the plan, whatever its status, on
 opening and after every read: the deck decides what it shows, and reads a
 card missing from its list as taken back.
+
+**`/plan/<planId>?deck=1`** (the board's **Open the deck**) opens that
+plan's deck after its first read, once, when a card of it waits and the
+plan is not archived; otherwise the page opens as usual. The page takes
+`deck=1` out of the address as it starts (`history.replaceState`), so a
+reload or a copied link does not open the deck again. A bare
+`/plan?deck=1` names no plan and opens no deck, and the deck stays shut
+when the owner picks another plan before the named one is read.
+
+## On the board
+
+BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
+
+- **FOR YOU** carries one row per plan whose cards wait, never one per
+  card: `Margo has 4 questions on Pantry Pal`, and **Open the deck**,
+  which goes to `/plan/<planId>?deck=1`. It is a projection of the plan
+  list, not a notification: it rings nothing and goes when the last card
+  is answered.
+- **PLANS**, right after FOR YOU, lists up to five plans that are not
+  archived, with the stage each is at, then **All plans** (`/plan`).
+
+The stage comes from the plan list's `shape`, `openQuestions` and
+`oldestWaitingAt` (`GET /api/plans`; the board snapshot's `plans` carries
+the same fields), in `web/src/lib/plan-stage.ts`:
+
+| Stage | When |
+| --- | --- |
+| Decide | a card waits (`openQuestions > 0`, parked ones included) |
+| Build plan | none waits and the current Blueprint is `agreed` |
+| Shape | otherwise: Margo drafts, with no card waiting |
+
+A phase-1 plan's Blueprint is Markdown and has no shape, so it is Shape or
+Decide. GC refuses an agreed Blueprint while a card waits, so Decide and
+Build plan never meet.
 
 ## The planner
 

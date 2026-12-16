@@ -106,12 +106,17 @@ import {
   ownerWindow,
   recommendedOptionId,
   safePrUrl,
+  PLAN_ROW_CONSEQUENCE,
   type OwnerDecisionRow,
   type OwnerNoticeRow,
+  type OwnerPlanRow,
   type OwnerPrRow,
   type OwnerProposalRow,
 } from '../lib/owner-band.js';
-import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView } from '../lib/board-protocol.js';
+import { PLAN_ROOM_HREF, planRoomHref, planStage, planStageSteps, plansBand, questionCount } from '../lib/plan-stage.js';
+// The planner's working name lives in one place, the deck's state module.
+import { PLANNER_NAME } from '../lib/plan-deck.js';
+import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
 
 /** Detail text shown verbatim on the card face when it is short and
  * single-paragraph; anything longer lives behind the Details disclosure
@@ -258,6 +263,8 @@ export const CAPTURE_VIEWER_STALE_NOTICE = '📸 this card changed while you wer
 export class BoardView {
   private readonly mount: HTMLElement;
   private readonly ownerMount: HTMLElement;
+  /** The PLANS band (#693 phase 2), right after FOR YOU. */
+  private readonly plansMount: HTMLElement;
   private readonly boardNav: HTMLElement;
   /** Cockpit: the command bar's health pill and the KPI cards. */
   private readonly healthMount: HTMLElement;
@@ -420,6 +427,13 @@ export class BoardView {
   ) {
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
+    // The PLANS band sits right after FOR YOU; it is the board's own
+    // element, hidden until a snapshot carries a plan.
+    this.plansMount = el('section', 'board-band board-band--plans');
+    this.plansMount.id = 'board-plans';
+    this.plansMount.hidden = true;
+    this.plansMount.setAttribute('aria-labelledby', 'board-plans-head');
+    this.ownerMount.after(this.plansMount);
     this.boardNav = mustGet('board-nav');
     // Splitter drags and chat collapse change the strip's width WITHOUT a
     // window resize; a wrapping strip changes height while the sticky
@@ -603,6 +617,7 @@ export class BoardView {
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
     this.currentSections = null; // one fresh derivation per render
     this.renderOwnerActions(effective);
+    this.renderPlans(effective);
     this.syncLessonSheet();
     this.renderHealth(effective);
     this.renderKpis(effective);
@@ -869,6 +884,8 @@ export class BoardView {
           list.append(this.ownerNoticeRow(row, bandVisible));
         } else if (row.kind === 'proposal') {
           list.append(this.ownerProposalRow(row, bandVisible));
+        } else if (row.kind === 'plan') {
+          list.append(this.ownerPlanRow(row));
         } else {
           list.append(this.ownerPrRow(row));
         }
@@ -1632,6 +1649,128 @@ export class BoardView {
     }
     if (pr.media !== undefined && pr.media !== null) node.append(this.ownerPrMedia(pr.media, pr.provider, surface));
     return node;
+  }
+
+  /** A plan whose planner has cards waiting (#693 phase 2): one card per
+   * plan, never one per question, in look A — a coral strip (a question
+   * only the owner can answer) naming how many wait, what waiting means,
+   * and "Open the deck", which opens the plan's deck in the Plan room. */
+  private ownerPlanRow(row: OwnerPlanRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
+    const node = el('article', 'board-owner__row board-owner__row--plan');
+    node.dataset.planId = row.plan.id;
+    const strip = el('div', 'board-owner__plan-strip');
+    strip.append(
+      el('span', 'pp-chip board-owner__plan-kind', '🗺️ Plan'),
+      el('h3', 'board-owner__plan-headline', row.headline),
+      this.ageNode('lbl board-owner__plan-when', row.ts, 'waiting ', ''),
+    );
+    const body = el('div', 'board-owner__plan-body');
+    const open = el('a', 'pp-btn board-owner__plan-open', 'Open the deck');
+    open.href = row.deckHref;
+    open.title = `Opens ${row.plan.name} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    if (surface === 'band') open.dataset.actionId = row.actionId;
+    else open.dataset.focusKey = `bell:${row.actionId}`;
+    body.append(el('p', 'board-owner__plan-consequence', PLAN_ROW_CONSEQUENCE), open);
+    node.append(strip, body);
+    return node;
+  }
+
+  /** The PLANS band (#693 phase 2): after FOR YOU, up to five plans with the
+   * stage each is at, then "All plans". Hidden when there is no plan and
+   * when the server sends no plans block (one from before the band); a
+   * server that could not read the plans gets a dashed line saying so, so
+   * a plan with questions waiting is never silently missing. */
+  private renderPlans(snapshot: BoardSnapshot): void {
+    const mount = this.plansMount;
+    const plans = snapshot.plans;
+    const focusKey = document.activeElement instanceof HTMLElement && mount.contains(document.activeElement)
+      ? document.activeElement.dataset.focusKey ?? null
+      : null;
+    if (plans === undefined || (plans !== null && plans.length === 0)) {
+      mount.hidden = true;
+      mount.replaceChildren();
+      delete mount.dataset.state;
+      return;
+    }
+    mount.hidden = false;
+    const head = el('h2', 'board-band__head');
+    head.id = 'board-plans-head';
+    head.append(el('span', 'board-band__label', 'PLANS'));
+    const all = el('a', 'board-plans__all', 'All plans');
+    all.href = PLAN_ROOM_HREF;
+    all.dataset.focusKey = 'plans:all';
+    if (plans === null) {
+      mount.dataset.state = 'unreadable';
+      const line = el('div', 'board-plans__unreadable');
+      line.setAttribute('role', 'status');
+      line.append(el('span', '', `The plans could not be read, so questions from ${PLANNER_NAME} may be waiting. Open them in the Plan room.`), all);
+      mount.replaceChildren(head, line);
+      this.refocusPlans(focusKey);
+      return;
+    }
+    mount.dataset.state = 'listed';
+    const count = el('span', 'board-band__count lbl');
+    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(' in planning'));
+    head.append(count);
+    const band = plansBand(plans);
+    const rows = el('ul', 'board-plans__rows');
+    for (const plan of band.shown) rows.append(this.planBandRow(plan));
+    const foot = el('div', 'board-plans__foot');
+    foot.append(all);
+    if (band.more > 0) foot.append(el('span', 'lbl board-plans__more', `+${band.more} more`));
+    mount.replaceChildren(head, rows, foot);
+    this.refocusPlans(focusKey);
+  }
+
+  private refocusPlans(focusKey: string | null): void {
+    if (focusKey === null) return;
+    for (const node of this.plansMount.querySelectorAll<HTMLElement>('[data-focus-key]')) {
+      if (node.dataset.focusKey === focusKey) {
+        node.focus();
+        return;
+      }
+    }
+  }
+
+  /** One plan: its name (the whole row opens it in the Plan room) and its
+   * three stages — those before it ticked green, its own coloured (Shape
+   * yellow while Margo drafts, Decide coral with the cards that wait, Build
+   * plan yellow), the rest dashed. */
+  private planBandRow(plan: PlanBoardView): HTMLElement {
+    const stage = planStage(plan);
+    const row = el('li', 'board-plan');
+    row.dataset.planId = plan.id;
+    row.dataset.stage = stage;
+    const name = el('a', 'board-plan__name', plan.name);
+    name.href = planRoomHref(plan.id);
+    name.dataset.focusKey = `plans:${plan.id}`;
+    const stages = el('ol', 'board-plan__stages');
+    stages.setAttribute('aria-label', `Where ${plan.name} stands`);
+    for (const step of planStageSteps(stage)) {
+      const chip = el('li', `pp-chip board-plan__stage board-plan__stage--${step.state}`);
+      chip.dataset.step = step.id;
+      chip.append(step.label);
+      if (step.state === 'done') {
+        chip.append(el('span', 'board-plan__tick', ' ✓'));
+        chip.lastElementChild?.setAttribute('aria-hidden', 'true');
+        chip.append(el('span', 'board-plan__sr', ', done'));
+      } else if (step.state === 'now') {
+        chip.setAttribute('aria-current', 'step');
+        if (step.id === 'decide') {
+          chip.append(el('span', 'board-plan__waiting', ` · ${plan.openQuestions}`));
+          chip.lastElementChild?.setAttribute('aria-hidden', 'true');
+          chip.append(el('span', 'board-plan__sr', `, ${questionCount(plan.openQuestions)} for you`));
+          chip.title = `${questionCount(plan.openQuestions)} from ${PLANNER_NAME} wait for you`;
+        } else if (step.id === 'shape') {
+          chip.title = `${PLANNER_NAME} is drafting the Blueprint with you`;
+        } else {
+          chip.title = 'The Blueprint is agreed. Turning it into heists is not built yet.';
+        }
+      }
+      stages.append(chip);
+    }
+    row.append(name, stages);
+    return row;
   }
 
   /** The ready card's media block: the captures bound to its exact head
@@ -3454,7 +3593,9 @@ export class BoardView {
             ? this.notificationCard(row.notification)
             : row.kind === 'proposal'
               ? this.ownerProposalPointer(row)
-              : this.ownerPrRow(row, 'bell'),
+              : row.kind === 'plan'
+                ? this.ownerPlanRow(row, 'bell')
+                : this.ownerPrRow(row, 'bell'),
         );
       }
     }

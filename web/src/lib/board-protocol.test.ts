@@ -466,6 +466,63 @@ describe('board server-frame validator', () => {
     expect(isValidSnapshot({ ...snapshot(), ownerPrs: { not: 'an array' } } as unknown)).toBe(false);
   });
 
+  it('PLANS (#693): absent and null each pass as themselves, a well-formed list is taken, and a malformed one refuses the snapshot', () => {
+    // Absent: a server from before the band. Null: one that could not read
+    // the plans. Both are snapshots the board takes, and each keeps its own
+    // meaning (the band reads them apart: hidden, or "could not be read").
+    const absent = snapshot();
+    expect('plans' in absent).toBe(false);
+    expect(isValidSnapshot(absent)).toBe(true);
+    expect(parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), plans: null } })).toEqual({
+      type: 'board',
+      snapshot: { ...snapshot(), plans: null },
+    });
+    expect(isValidSnapshot({ ...snapshot(), plans: [] } as unknown)).toBe(true);
+
+    const waiting = {
+      id: 'plan-0123456789ab',
+      name: 'Pantry Pal',
+      shape: 'drafting',
+      openQuestions: 4,
+      oldestWaitingAt: '2026-12-16T09:00:00.000Z',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const agreed = { ...waiting, id: 'plan-ba9876543210', name: 'Invoice export', shape: 'agreed', openQuestions: 0, oldestWaitingAt: null };
+    const phaseOne = { ...waiting, id: 'plan-aaaaaaaaaaaa', shape: null, openQuestions: 0, oldestWaitingAt: null };
+    expect(isValidSnapshot({ ...snapshot(), plans: [waiting, agreed, phaseOne] } as unknown)).toBe(true);
+
+    // Malformed: a field of the wrong type, or a stage the ledger can never
+    // be in. Each refuses the whole frame, as any malformed block does.
+    for (const broken of [
+      { ...waiting, id: '' },
+      { ...waiting, id: 7 },
+      { ...waiting, name: '\u200b' },
+      { ...waiting, name: undefined },
+      { ...waiting, shape: 'settled' },
+      { ...waiting, shape: undefined },
+      { ...waiting, openQuestions: -1 },
+      { ...waiting, openQuestions: 1.5 },
+      { ...waiting, openQuestions: '4' },
+      { ...waiting, oldestWaitingAt: 'yesterday' },
+      { ...waiting, oldestWaitingAt: undefined },
+      { ...waiting, updatedAt: null },
+      // Cards wait, yet no card was asked; or one was asked and none waits.
+      { ...waiting, oldestWaitingAt: null },
+      { ...agreed, oldestWaitingAt: '2026-12-16T09:00:00.000Z' },
+      // GC refuses an agreed Blueprint while a card waits.
+      { ...waiting, shape: 'agreed' },
+      'Pantry Pal',
+      null,
+    ]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [broken] } as unknown), JSON.stringify(broken)).toBe(false);
+      expect(parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), plans: [waiting, broken] } }), JSON.stringify(broken)).toBeNull();
+    }
+    // The same plan twice, and a list that is not a list.
+    expect(isValidSnapshot({ ...snapshot(), plans: [waiting, { ...waiting, name: 'Again' }] } as unknown)).toBe(false);
+    expect(isValidSnapshot({ ...snapshot(), plans: { 'plan-0123456789ab': waiting } } as unknown)).toBe(false);
+    expect(isValidSnapshot({ ...snapshot(), plans: 'none' } as unknown)).toBe(false);
+  });
+
   it('FOR YOU ownerPrs media: absent/null tolerated, head-bound captures accepted, anything stale or guessed rejected', () => {
     const sha = 'a'.repeat(40);
     const ready = {

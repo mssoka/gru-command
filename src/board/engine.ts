@@ -37,6 +37,7 @@ import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { EventRecord } from '../ledger/api.js';
+import type { BlueprintShape } from '../plans/blueprint-doc.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -283,6 +284,22 @@ export interface ActiveDecisionView {
   readonly createdAt: string;
 }
 
+/** One plan on the PLANS band (#693 phase 2): what the band and the FOR YOU
+ * plan row need, read from the plan list. Archived plans are left out:
+ * they take no answers and have no stage left to show. */
+export interface PlanBoardView {
+  readonly id: string;
+  readonly name: string;
+  /** The current Blueprint's shape; null while there is none, and for a
+   * phase-1 Markdown revision, which has no shape. */
+  readonly shape: BlueprintShape | null;
+  /** Cards waiting for the owner, parked ones included. */
+  readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  readonly updatedAt: string;
+}
+
 export interface BoardSnapshot {
   readonly mailbox: MailboxSnapshot;
   readonly repos: readonly { readonly name: string; readonly jobs: readonly JobView[] }[];
@@ -359,6 +376,10 @@ export interface BoardSnapshot {
    * review round + clean mergeable state + green CI at the same sha.
    * Fail-closed: absent readiness renders no row, never a guess. */
   readonly ownerPrs: readonly OwnerPrView[];
+  /** The PLANS band and FOR YOU's plan rows (#693 phase 2): every plan that
+   * is not archived, newest change first. Null when the plans could not be
+   * read (logged): the board then says so instead of showing no plans. */
+  readonly plans: readonly PlanBoardView[] | null;
 }
 
 /** Agent-rail ordering: the standing crew first, workers after. */
@@ -936,7 +957,30 @@ export class BoardEngine {
       activeDecisions: this.activeDecisions(),
       activeDecisionCount: this.ledger.countDecisions({ activeOnly: true }),
       ownerPrs: this.ownerPrs(repos),
+      plans: this.plansView(),
     };
+  }
+
+  /** The PLANS band (#693 phase 2): the plans that are not archived, as the
+   * plan list gives them (newest change first). A failing read is logged
+   * and sent as `null`, never a broken snapshot and never an empty list. */
+  private plansView(): readonly PlanBoardView[] | null {
+    try {
+      return this.ledger
+        .listPlans()
+        .filter((plan) => plan.status !== 'archived')
+        .map((plan) => ({
+          id: plan.id,
+          name: plan.name,
+          shape: plan.shape,
+          openQuestions: plan.openQuestions,
+          oldestWaitingAt: plan.oldestWaitingAt,
+          updatedAt: plan.updatedAt,
+        }));
+    } catch (error) {
+      this.log('error', 'plans view read failed', { error: String(error) });
+      return null;
+    }
   }
 
   /** The disk row (#427 PR 3); a failing read is logged and shows no row,
