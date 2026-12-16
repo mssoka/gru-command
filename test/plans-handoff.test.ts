@@ -242,6 +242,22 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(briefingOf(h, 'shared-list').plan['sharedWith']).toEqual([]);
   });
 
+  it('gives an assumption about a requirement that no step names to the heists that build it, and only them', async () => {
+    const h = await fixture();
+    const doc = pantryPalAgreedDocument();
+    const flow = doc['flow'] as { lanes: unknown; steps: Record<string, unknown>[] };
+    const steps = flow.steps.map((step) => {
+      if (step['id'] !== 'see') return step;
+      const { decidedBy: _named, ...rest } = step;
+      return rest;
+    });
+    const planId = h.agreedPlan(REPO, { ...doc, flow: { ...flow, steps } });
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const speed = { assumed: 'Within a minute is fast enough; it need not be instant.' };
+    expect(briefingOf(h, 'live-updates').plan['decisions']).toContainEqual(speed);
+    for (const key of ['shared-list', 'barcode-scanning', 'quick-add', 'offline-ticks']) expect(briefingOf(h, key).plan['decisions']).not.toContainEqual(speed);
+  });
+
   it('puts the Blueprint in the repository through a heist that names no tool, language or host', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
