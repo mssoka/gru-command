@@ -582,7 +582,7 @@ describe('the size of a plan heist\'s briefing', () => {
     // Three bytes in UTF-8 for each unit the section limits count.
     const wide = (count: number): string => '中'.repeat(count);
     const briefing = (document: BlueprintDocument, heist: string): string => {
-      const source: PlanBuildSource = { planId: 'plan-big', planName: 'Big', revision: 1, document, decisions: [] };
+      const source: PlanBuildSource = { planId: 'plan-big', planName: 'Big', revision: 1, document, decisions: [], setUp: false };
       const capture = planBuildCapture(source);
       const plan = planBuildIntakePlan(source, capture);
       return planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: { id: 'w', sha256: 'f'.repeat(64) } as never }, heist: plan.heists.find((item) => item.id === heist)!, sourcePolicy: 'policy', approval: {} });

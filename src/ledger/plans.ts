@@ -175,6 +175,75 @@ export interface PlanBuildApproval {
   readonly approvedAt: string;
 }
 
+/**
+ * GC created the plan's repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
+ * without a repository"): a `plan.repo-created` event, written with
+ * `plans.repo` in one transaction, inside the owner's approval it names.
+ */
+export interface PlanRepoCreated {
+  readonly planId: string;
+  /** The approval the repository was created in. */
+  readonly approvalId: string;
+  readonly name: string;
+  /** The code host, as a hostname: `github.com`, `gitlab.com`, … */
+  readonly host: string;
+  /** The account it was created under. */
+  readonly account: string;
+  /** Its remote, as origin names it. */
+  readonly url: string;
+  /** The first commit, GC's README. */
+  readonly commit: string;
+  /** The previous config.toml's name, beside it; null when the name was
+   * listed already. */
+  readonly backup: string | null;
+  readonly createdAt: string;
+}
+
+/** Why GC could not create the plan's repository: a `plan.repo-failed`
+ * event. Nothing was handed over; the build view and FOR YOU show the newest
+ * one until a repository is created. */
+export interface PlanRepoFailed {
+  readonly planId: string;
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  /** The step that failed (src/plans/new-repo.ts). */
+  readonly step: string;
+  /** The owner's one line. */
+  readonly words: string;
+  readonly failedAt: string;
+}
+
+function eventRecord(payload: unknown, kind: string): Record<string, unknown> {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error(`a ${kind} event is malformed`);
+  return payload as Record<string, unknown>;
+}
+
+function eventText(raw: Record<string, unknown>, key: string, kind: string): string {
+  const value = raw[key];
+  if (typeof value !== 'string' || value === '') throw new Error(`a ${kind} event has no ${key}`);
+  return value;
+}
+
+export function planRepoCreatedOf(payload: unknown, ts: string): PlanRepoCreated {
+  const kind = 'plan.repo-created';
+  const raw = eventRecord(payload, kind);
+  const text = (key: string): string => eventText(raw, key, kind);
+  const backup = raw['backup'];
+  if (backup !== null && (typeof backup !== 'string' || backup === '')) throw new Error(`a ${kind} event's backup is malformed`);
+  return {
+    planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), account: text('account'),
+    url: text('url'), commit: text('commit'), backup, createdAt: ts,
+  };
+}
+
+export function planRepoFailedOf(payload: unknown, ts: string): PlanRepoFailed {
+  const kind = 'plan.repo-failed';
+  const raw = eventRecord(payload, kind);
+  const text = (key: string): string => eventText(raw, key, kind);
+  return { planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), step: text('step'), words: text('words'), failedAt: ts };
+}
+
 /** A stored approval event, read back: every field checked, since the build
  * view and the hand-off's replay trust it. */
 export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildApproval {

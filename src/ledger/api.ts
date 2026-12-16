@@ -296,6 +296,8 @@ import {
   type PlanBlueprint,
   type PlanBuildApproval,
   type PlanMark,
+  type PlanRepoCreated,
+  type PlanRepoFailed,
   type PlanMessage,
   type PlannerRead,
   type PlanQuestion,
@@ -303,6 +305,8 @@ import {
   type PlanSummary,
   type PlanView,
   planBuildApprovalOf,
+  planRepoCreatedOf,
+  planRepoFailedOf,
 } from './plans.js';
 import type { PlanBuildSource } from '../plans/build-slice.js';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
@@ -14810,7 +14814,7 @@ export class LedgerApi {
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id), setUpFirst: plan.repo === null || this.planRepoCreation(id) !== null });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
@@ -14853,7 +14857,60 @@ export class LedgerApi {
       const known = knew.answers[question.key];
       return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
     });
-    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions };
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, setUp: plan.repo === null || this.planRepoCreation(id) !== null };
+  }
+
+  /**
+   * GC created the plan's repository, inside the owner's approval
+   * `approvalId` (#693 phase 3): `plans.repo` and the `plan.repo-created`
+   * event together. The same name again is the record already made; a plan
+   * tied to another repository is refused.
+   */
+  recordPlanRepoCreated(input: Omit<PlanRepoCreated, 'createdAt'>, now = nowIso()): PlanRepoCreated {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(input.planId);
+      const before = this.planRepoCreation(input.planId);
+      if (plan.repo !== null) {
+        if (plan.repo === input.name && before !== null && before.name === input.name) return before;
+        throw new PlanError('plan_invalid', `plan "${plan.name}" is built in ${plan.repo} already`);
+      }
+      this.db.prepare('UPDATE plans SET repo = ?, updated_at = ? WHERE id = ?').run(input.name, now, input.planId);
+      const payload = {
+        planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account,
+        url: input.url, commit: input.commit, backup: input.backup,
+      };
+      const event = this.appendEvent({ kind: 'plan.repo-created', payload });
+      return planRepoCreatedOf(payload, event.ts);
+    });
+  }
+
+  /** The repository GC created for a plan, or null. */
+  planRepoCreation(id: string): PlanRepoCreated | null {
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoCreatedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+  }
+
+  /** GC could not create a plan's repository: nothing was handed over. */
+  recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt'>): PlanRepoFailed {
+    return this.transaction(() => {
+      this.requirePlan(input.planId);
+      const payload = { planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, step: input.step, words: input.words };
+      const event = this.appendEvent({ kind: 'plan.repo-failed', payload });
+      return planRepoFailedOf(payload, event.ts);
+    });
+  }
+
+  /** The newest failure to create a plan's repository, while the plan has
+   * none; null once one is created. */
+  latestPlanRepoFailure(id: string): PlanRepoFailed | null {
+    const plan = this.requirePlan(id);
+    if (plan.repo !== null) return null;
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-failed' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
   }
 
   /**

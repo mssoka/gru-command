@@ -19,6 +19,7 @@ import {
   planEntryIdentity,
   planVersionIdentities,
   renderPlanHeistBriefing,
+  setUpHeistKey,
   type PlanBuildSource,
 } from './build-slice.js';
 
@@ -121,7 +122,7 @@ export interface BuildDropped {
   readonly started: boolean;
 }
 
-export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval';
+export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval' | 'setup';
 
 /** Something too large to hand over, in words the owner and Margo read.
  * The approval refuses a ticked heist a limit names; `approval` holds
@@ -304,8 +305,28 @@ function heldWords(holds: readonly BuildHold[], limits: readonly BuildLimit[], t
  * the size of the real request ids. */
 const ENTRY_OVERHEAD_BYTES = 1024;
 
-/** What is too large to hand over in a version, the answers counted. */
+/** In a repository GC creates, one heist sets it up and every other heist
+ * waits on it: until the version says so, every heist is held. */
+function setUpLimit(source: PlanBuildSource): BuildLimit | null {
+  const heists = source.document.build?.heists ?? [];
+  if (!source.setUp || heists.length === 0 || setUpHeistKey(source) !== null) return null;
+  const first = heists.filter((heist) => heist.after.length === 0).map((heist) => heist.title);
+  return {
+    kind: 'setup',
+    heists: heists.map((heist) => heist.key),
+    words: `${source.planName}'s repository is new, so one heist sets it up first (how it is tested, a first test and CI) and every other heist waits on it: now ${joinNames(first)} wait on nothing.`,
+  };
+}
+
+/** What is too large to hand over in a version, the answers counted, and
+ * what holds a new repository's build back. */
 function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
+  const setUp = setUpLimit(source);
+  return setUp === null ? sizeLimitsOf(source) : [setUp, ...sizeLimitsOf(source)];
+}
+
+/** What is too large to hand over in a version, the answers counted. */
+function sizeLimitsOf(source: PlanBuildSource): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
   const plan = planBuildIntakePlan(source, capture);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
@@ -757,6 +778,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const names = joinNames(missing.map((key) => titles.get(key)!));
         throw new BuildHandoffError('build_selection', `${heist.title} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`, { heists: missing });
       }
+    }
+    // In a repository GC creates, the Blueprint's copy waits on the set-up too.
+    const setUp = setUpHeistKey(source);
+    if (planned.copy && setUp !== null && !going.has(setUp) && handover(setUp) !== 'handed-over') {
+      const name = titles.get(setUp)!;
+      throw new BuildHandoffError('build_selection', `The copy of the Blueprint waits on ${name}: tick ${name} too, or leave the copy out for now.`, { heists: [setUp] });
     }
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of

@@ -1,4 +1,5 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
+import { MANIFEST_PATH } from '../worktrees/manifest.js';
 import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
 
 /**
@@ -56,6 +57,11 @@ export interface PlanBuildSource {
   /** The answers this version was drawn from (what its writer knew), each
    * with its card's face: the plan's decisions. */
   readonly decisions: readonly BlueprintCard[];
+  /** True when the plan's repository is one GC creates for it, when the
+   * owner approves (it has none yet), or created: its first heist sets the
+   * repository up, and every other heist waits on it (docs/PLAN-ROOM.md, "A
+   * plan without a repository"). */
+  readonly setUp: boolean;
 }
 
 /** A plan is handed over in one piece: every snapshot of its capture is a
@@ -166,6 +172,25 @@ function requirementId(snapshot: Snapshot): Trace {
   return span(snapshot, [0, snapshot.text.indexOf(':')]);
 }
 
+/**
+ * The heist that sets up a repository GC creates for the plan (#693 phase
+ * 3, docs/PLAN-ROOM.md, "A plan without a repository"): the one heist that
+ * waits on nothing, which every other heist waits on, directly or not. Null
+ * when the plan is built in a repository it did not create, or when the
+ * version has more than one such heist (its build is held: see the `setup`
+ * limit in src/plans/build-handoff.ts).
+ */
+export function setUpHeistKey(source: Pick<PlanBuildSource, 'setUp' | 'document'>): string | null {
+  if (!source.setUp) return null;
+  const roots = (source.document.build?.heists ?? []).filter((heist) => heist.after.length === 0);
+  return roots.length === 1 ? roots[0]!.key : null;
+}
+
+/** GC's words to the minion of a set-up heist: what a new repository needs
+ * before the plan's other heists can be checked and become ready to merge. */
+export const SET_UP_SCOPE = `This repository is new: GC created it for this plan with one commit, a README. Set it up for every heist after this one: write ${MANIFEST_PATH} ([[setup]] entries for what a fresh clone needs, and [verify] full = the command that runs the tests), add a first test that command runs, and add the CI file for the repository's host (in .github/workflows/ on GitHub, .gitlab-ci.yml on GitLab) that runs the same command on every pull request. Use the language and tools the plan's "How it is built" chooses.`;
+export const SET_UP_VERIFICATION = 'Run the setup commands and the full verify command in your lane, and show that CI ran on this pull request and passed: until CI runs green on a pull request here, none can be ready to merge.';
+
 /** The intake plan of a version's build: one heist per build heist, in the
  * plan's order, and GC's Blueprint heist last. Requirements are all mapped
  * (the build plan covers every live one), so nothing is unmapped and no
@@ -179,6 +204,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
     if (found === undefined) throw new IntakeError('intake_invalid_plan', `the plan's capture has no part ${id}`);
     return found;
   };
+  const setUp = setUpHeistKey(source);
   const heists = build.heists.map((heist): Heist => {
     const own = part(PART.heist(heist.key));
     const spans = heistText(heist);
@@ -190,13 +216,17 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
       title: heist.title,
       goal: said(heist.goal, [span(own, spans.goal)]),
       // Each requirement in its words, traced to its part by id.
-      scope: covered.map((snapshot) => said(snapshot.text, [requirementId(snapshot)])),
+      scope: [
+        ...(heist.key === setUp ? [gc(SET_UP_SCOPE)] : []),
+        ...covered.map((snapshot) => said(snapshot.text, [requirementId(snapshot)])),
+      ],
       exclusions: [gc('The plan\'s other heists are separate heists: nothing outside the requirements this heist builds is in scope.')],
       acceptance: [{ ...said(heist.verify, [span(own, spans.verify), ...covered.map(requirementId)]), requirementIds: [...heist.covers] }],
       // GC's sentence holds no plan text; the plan's check follows it in the
       // plan's own words.
       verification: [
         gc('Show that this heist\'s acceptance holds, with tests in the repository\'s own language and tools where it has any; otherwise show what you checked.'),
+        ...(heist.key === setUp ? [gc(SET_UP_VERIFICATION)] : []),
         said(heist.verify, [span(own, spans.verify)]),
       ],
       milestones: ['delivered', 'merged'],
@@ -230,7 +260,9 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
     acceptance: [{ ...gc(`${path} holds exactly the Blueprint given, and it is the only file the change touches.`), requirementIds: [] }],
     verification: [gc(`Show that ${path} matches the Blueprint given, byte for byte.`)],
     milestones: ['delivered', 'merged'],
-    dependencies: [],
+    // In a repository GC created, the copy waits until it is set up, so its
+    // pull request runs the new checks too.
+    dependencies: setUp === null ? [] : [{ ...gc('The repository is set up first: this copy waits until that heist is merged, so its pull request runs the new checks.'), id: setUp, milestone: 'merged' as const }],
     unresolvedQuestions: [],
     splitMergeRationale: gc('GC\'s own heist in every approved build: the repository keeps the plan its heists are built from.'),
   };

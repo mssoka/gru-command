@@ -248,6 +248,17 @@ How you slice:
 - **Every requirement is built.** `covers` names the requirement ids a
   heist builds. Every requirement that still applies is in at least one
   heist; a dropped one is in none.
+- **A plan without a repository starts by setting one up.** When the owner
+  approves, GC creates a private repository holding only a README. Its first
+  heist sets it up: how the code is tested, a first test, and CI that runs
+  the tests on every pull request (GC tells that minion what a new
+  repository needs). Write it as the one heist that waits on nothing, and
+  title it "Set up" and the repository's name as GC suggests it, the plan's
+  name in lowercase with hyphens ("Set up pantry-pal"). It may cover no
+  requirement. Every other heist waits on it, directly or through another
+  heist, because each needs the repository set up with its tests and CI.
+  Until the build plan reads so, GC holds every heist and tells you why. A
+  plan whose repository GC created keeps its set-up heist first.
 - **Words the owner reads.** `title` is a name of a few words that reads
   inside a sentence ("Shared list", not "Implement the list feature"), with
   no punctuation at its end, each one different (GC takes two titles that
