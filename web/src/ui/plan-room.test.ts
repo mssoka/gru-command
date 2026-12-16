@@ -37,10 +37,11 @@ function deckDouble() {
   const destroy = vi.fn();
   const drafts = vi.fn(() => ({}));
   const notices = vi.fn(() => ({}));
+  const asked = vi.fn();
   const mount: PlanDeckMount = (root, options) => {
     mounts.push({ root, options });
     root.append(Object.assign(document.createElement('div'), { className: 'deck-double' }));
-    return { update, destroy, drafts, notices };
+    return { update, destroy, drafts, notices, asked };
   };
   return { mount, mounts, update, destroy };
 }
@@ -813,12 +814,82 @@ describe('the page follows the plan shown, and only it', () => {
     pantry.open(h.views.get(PLAN)!);
     await h.settle();
     expect(h.text('#plan-waiting-count')).toBe('1 for you');
-    // The slow first read lands, older than that read: it is dropped.
+    // The tab wakes meanwhile: that opens Invoice export's stream.
+    h.view.wake();
+    expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
+    // The slow first read lands, older than that read: it is dropped, and
+    // it opens no second stream.
     slow.open(invoice);
     await opening;
     await h.settle();
     expect(h.text('#plan-waiting-count')).toBe('1 for you');
     expect(h.$('#plan-deck-open').hidden).toBe(false);
+    const live = h.streams.filter((stream) => !stream.signal.aborted);
+    expect(live.map((stream) => stream.planId)).toEqual([OTHER]);
+    // So her words show once.
+    for (const stream of h.streams) {
+      stream.onEvent({ type: 'turn', state: 'thinking', partial: '' });
+      stream.onEvent({ type: 'delta', text: 'Hi.' });
+    }
+    expect(h.$('#plan-live').textContent).toBe('Hi.still thinking…');
+  });
+
+  it('a failed first read leaves the plan a later read painted on screen, and opens its stream', async () => {
+    const h = harness({ reconnectDelaysMs: [60_000] });
+    await h.view.start();
+    // A read of Pantry Pal is out, and a second `plan` event folds into it.
+    const pantry = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => pantry.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    // The owner switches to Invoice export; its first read is slow.
+    const invoice = h.views.get(OTHER)!;
+    const slow = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => slow.promise);
+    const opening = h.view.show(OTHER);
+    // The folded read reads Invoice export and paints it.
+    pantry.open(h.views.get(PLAN)!);
+    await h.settle();
+    expect(h.text('#plan-scope')).toContain('about Invoice export only');
+    // Then the first read fails: what the later read painted stays.
+    slow.fail(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
+    await opening;
+    await h.settle();
+    expect(h.$('.plan-room__panes').hidden).toBe(false);
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    const live = h.streams.filter((stream) => !stream.signal.aborted);
+    expect(live.map((stream) => stream.planId)).toEqual([OTHER]);
+    // Her card on it comes by that stream.
+    h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
+    live[0]!.onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.text('#plan-waiting-count')).toBe('1 for you');
+  });
+
+  it('a first read tried again paints the plan even when an older read painted it first', async () => {
+    const h = harness({ reconnectDelaysMs: [60_000] });
+    await h.view.start();
+    const pantry = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => pantry.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    // Invoice export's first read fails at once; the wait is long.
+    h.client.view.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
+    await h.view.show(OTHER);
+    expect(h.text('.plan-room__notice')).toBe('The plan could not be read. GC did not answer. Check the connection and try again. Trying again…');
+    // The folded read, begun after that one, paints Invoice export.
+    pantry.open(h.views.get(PLAN)!);
+    await h.settle();
+    expect(h.text('#plan-waiting-count')).toBe('nothing');
+    // Margo asks a card while no stream is open; the tab wakes, and the
+    // first read, tried again now, is the newest: it paints the card.
+    const invoice = h.views.get(OTHER)!;
+    h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
+    h.view.wake();
+    await h.settle();
+    expect(h.text('#plan-waiting-count')).toBe('1 for you');
+    expect(h.$('#plan-deck-open').hidden).toBe(false);
+    expect(h.$('.plan-room__panes').hidden).toBe(false);
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
   });
 
@@ -873,6 +944,17 @@ describe('the page follows the plan shown, and only it', () => {
     expect(woken.$('.plan-room__panes').hidden).toBe(false);
     expect(woken.$('.plan-room__notice').hidden).toBe(true);
     woken.view.stop();
+    document.body.replaceChildren();
+
+    // Read again, there are no plans yet: the line goes, the form is up.
+    const none = harness({ path: null });
+    none.client.list.mockRejectedValueOnce(offline).mockResolvedValueOnce([]);
+    await none.view.start();
+    expect(none.text('.plan-room__notice')).toBe('The plans could not be read. GC did not answer. Check the connection and try again. Trying again…');
+    await none.settle();
+    expect(none.$('.plan-room__notice').hidden).toBe(true);
+    expect(none.$('#plan-new-form').hidden).toBe(false);
+    none.view.stop();
   });
 
   it('drops a live connection that has said nothing for 60 s, cut without a word, and connects again', async () => {
@@ -1123,7 +1205,11 @@ describe('the deck on the Plan room page', () => {
           questions: view.questions.map((entry) => entry.key === 'data-storage' ? { ...entry, cardRevision: 2, card: { ...entry.card, question: REWORDED } } : entry),
         });
       };
-      return { h, layer, card, key, note, typeNote, press, open, notice, checked, reword };
+      /** What a screen reader says of the card on top of its name: the
+       * elements its aria-describedby names, in order. */
+      const description = (): string => (card().getAttribute('aria-describedby') ?? '').split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '').join(' | ');
+      return { h, layer, card, key, note, typeNote, press, open, notice, checked, reword, description };
     };
 
     it('a card Margo reworded while the deck was closed says so, shows her pick again and keeps only the note', async () => {
@@ -1137,7 +1223,12 @@ describe('the deck on the Plan room page', () => {
       await t.h.settle();
       t.open();
       expect(t.layer.querySelector('.plan-deck__question')!.textContent).toBe(REWORDED);
-      expect(t.notice()).toBe('Margo changed this card. Read it again before you answer.');
+      const line = "Margo changed this card, so your earlier pick was set back to Margo's. Read it again before you answer.";
+      expect(t.notice()).toBe(line);
+      // It is read out as the card comes up: the focus is on the card, and
+      // the line is part of what the card says.
+      expect(document.activeElement).toBe(t.card());
+      expect(t.description()).toBe(`${t.h.views.get(PLAN)!.questions[0]!.card.context} | ${line}`);
       expect(t.checked()).toBe('shared');
       expect(t.note().value).toBe('only if it stays on our phones');
       t.key(t.card(), 'Enter');
@@ -1159,7 +1250,10 @@ describe('the deck on the Plan room page', () => {
       await t.h.settle();
       t.open();
       expect(t.layer.querySelector('.plan-deck__question')!.textContent).toBe(REWORDED);
-      expect(t.notice()).toBe('Margo reworded this card while you were on it, so your answer was not saved. This is the new wording: answer it again.');
+      const line = "Margo reworded this card while you were on it, so your answer was not saved and your earlier pick was set back to Margo's. This is the new wording: answer it again.";
+      expect(t.notice()).toBe(line);
+      expect(document.activeElement).toBe(t.card());
+      expect(t.description()).toBe(`${t.h.views.get(PLAN)!.questions[0]!.card.context} | ${line}`);
       expect(t.checked()).toBe('shared');
     });
 
@@ -1181,6 +1275,45 @@ describe('the deck on the Plan room page', () => {
       await t.h.settle();
       expect(t.h.client.say).toHaveBeenCalledTimes(1);
       expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    });
+
+    it('a question sent with "Ask Margo first" leaves the box of a deck opened again before it got through', async () => {
+      const t = await setup();
+      const sending = gate<Awaited<ReturnType<typeof t.h.client.say>>>();
+      t.h.client.say.mockImplementationOnce(() => sending.promise);
+      t.open();
+      t.typeNote('Is a server expensive?');
+      t.press('Ask Margo first');
+      t.key(t.note(), 'Escape');
+      // Opened again while the question is still on its way: it starts with
+      // the words in the box, as the closed deck had them.
+      t.open();
+      expect(t.note().value).toBe('Is a server expensive?');
+      sending.open({ message: msg(10, 'owner', 'Is a server expensive?', 'data-storage'), turn: { state: 'thinking', partial: '' } });
+      await t.h.settle();
+      expect(t.note().value).toBe('');
+      expect(t.notice()).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
+      expect(t.layer.querySelector('.plan-deck__live')!.textContent).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
+      t.key(t.card(), 'Enter');
+      await t.h.settle();
+      expect(t.h.client.say).toHaveBeenCalledTimes(1);
+      expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    });
+
+    it('words typed over the question in the deck opened again stay when it gets through', async () => {
+      const t = await setup();
+      const sending = gate<Awaited<ReturnType<typeof t.h.client.say>>>();
+      t.h.client.say.mockImplementationOnce(() => sending.promise);
+      t.open();
+      t.typeNote('Is a server expensive?');
+      t.press('Ask Margo first');
+      t.key(t.note(), 'Escape');
+      t.open();
+      t.typeNote('only if it is cheap');
+      sending.open({ message: msg(10, 'owner', 'Is a server expensive?', 'data-storage'), turn: { state: 'thinking', partial: '' } });
+      await t.h.settle();
+      expect(t.note().value).toBe('only if it is cheap');
+      expect(t.notice()).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
     });
   });
 

@@ -567,13 +567,19 @@ Two section-truth rules keep the bands honest (2026-09-29):
 
 Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
 switch (under the title, beside the decorative "ONE GRU · ONE WINDOW"
-tagline where the bar holds both) names the two rooms. On BUILD the
-tagline shows from 1624px only: below that it would push the health pill
-off row 1 where main's bar holds everything on one, so there it keeps its
-width unseen under the switch and BUILD's bar lays out exactly as main's
-(a sweep of 360–1920px against main found no width where it is taller).
-On PLAN it shows wherever it fits without adding a row (not at 452px and
-below, nor at 904–1180px):
+tagline where the bar holds both) names the two rooms. Each room takes a
+tap 26px tall (6px above and below it), drawn and laid out as before. The
+tagline shows only where it costs the bar nothing: no height, and nothing
+else in the bar moves to another row, grows or shrinks (a button dropping
+to the health pill's row, or the pill cutting more of its readings, would
+leave the height alone). `web/src/ui/fit.ts` measures the bar with and
+without it in one pass, again on a resize, a change of the bar's size and
+any change inside it (the health pill, the wake chip, the plan names), and
+sets `data-fit` on `.command-bar__sub`. Hidden on BUILD from 561px, where
+main shows its tagline under the title, it keeps its width unseen on a
+line of no height, so BUILD's bar lays out exactly as main's (a sweep of
+360–1920px against main, on the mock's board and with a busy wake chip,
+found no width where it is taller); elsewhere, hidden, it takes no room.
 BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
 `web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
 link, so PLAN opens in a second tab or on a phone, and a plan's address
@@ -591,7 +597,10 @@ incremental parser that takes chunks split anywhere and skips the
 keep-alive comments. A stream silent for 60 s, keep-alives included (GC
 sends one every 25 s), was cut without a word: it is dropped and the page
 connects again. A failed first read of the plan list or of a plan is tried
-again after the reconnect waits, and at once when the tab wakes. The view is `web/src/ui/plan-room.ts`, styled by
+again after the reconnect waits, and at once when the tab wakes. Reads are
+numbered as they start: one that lands after a later-started read painted
+the plan is dropped, and a first read that fails after that leaves the
+plan on screen and only opens its stream. The view is `web/src/ui/plan-room.ts`, styled by
 `web/src/styles/plan-room.css`; the planner's name ("Margo", a working
 name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
 whose card types the client uses too.
@@ -693,7 +702,9 @@ whole screen.
   a test double, and a sitting through the real deck), `plan-deck.test.ts`
   in `lib/` (the deck's state) and `ui/` (the deck on screen), and
   `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
-  and reduced motion stops every deck animation), and
+  and reduced motion stops every deck animation; a reduce block narrowed
+  by a width counts only there), `fit.test.ts` (the tagline's
+  measurement), and
   `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
   release sent before its hold). The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply

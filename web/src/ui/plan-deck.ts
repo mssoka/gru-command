@@ -28,6 +28,7 @@ import {
   actionRefused,
   answerSaved,
   askSent,
+  askedBefore,
   beginAction,
   boxIsNote,
   cancelChange,
@@ -96,6 +97,10 @@ export interface PlanDeckHandle {
   drafts(): Readonly<Record<string, CardDraft>>;
   /** The lines on the cards, settled the same way (`PlanDeckOptions.notices`). */
   notices(): Readonly<Record<string, CardNotice>>;
+  /** A question an earlier, closed deck of this plan sent about a card got
+   * through after this one opened with its words: they leave the box if it
+   * still holds them, and the card says Margo was asked. */
+  asked(question: PlanQuestionJson, text: string): void;
   destroy(): void;
 }
 
@@ -152,6 +157,9 @@ interface CardParts {
   /** Shown only while it applies (a keep card's "what instead"). */
   readonly wordsWrap: HTMLElement | null;
   readonly notice: HTMLElement;
+  /** What the card says besides its name: the context (and why it takes
+   * no answer); the line on it joins while it shows. */
+  readonly describedBy: string;
   readonly talk: HTMLElement;
   readonly box: HTMLTextAreaElement;
   readonly toggle: HTMLButtonElement;
@@ -222,6 +230,17 @@ class PlanDeck implements PlanDeckHandle {
 
   notices(): Readonly<Record<string, CardNotice>> {
     return this.state.notices;
+  }
+
+  asked(question: PlanQuestionJson, text: string): void {
+    if (this.destroyed) return;
+    this.state = askedBefore(this.state, question, text);
+    const screen = deckScreen(this.state);
+    if (this.animating || screen.kind !== 'card' || screen.question.key !== question.key) return;
+    const note = draftFor(this.state, screen.question).note;
+    if (this.parts !== null && this.parts.box.value !== note) this.parts.box.value = note;
+    this.paint();
+    this.announce(this.state.notices[question.key]?.text ?? '');
   }
 
   destroy(): void {
@@ -328,6 +347,7 @@ class PlanDeck implements PlanDeckHandle {
     card.append(head, heading, context);
 
     const notice = el('p', 'plan-deck__notice');
+    notice.id = `${id}-notice`;
     const tiles = new Map<string, HTMLButtonElement>();
     let words: HTMLInputElement | HTMLTextAreaElement | null = null;
     let wordsWrap: HTMLElement | null = null;
@@ -433,7 +453,8 @@ class PlanDeck implements PlanDeckHandle {
     const row = el('div', 'plan-deck__acts');
     row.append(...actions);
     card.append(row);
-    return { card, tiles, words, wordsWrap, notice, talk: talk.wrap, box: talk.box, toggle, isNote, actions: [...actions, talk.ask] };
+    const describedBy = card.getAttribute('aria-describedby') ?? `${id}-context`;
+    return { card, tiles, words, wordsWrap, notice, describedBy, talk: talk.wrap, box: talk.box, toggle, isNote, actions: [...actions, talk.ask] };
   }
 
   private recommends(text: string): HTMLElement {
@@ -594,6 +615,9 @@ class PlanDeck implements PlanDeckHandle {
     parts.notice.hidden = notice === undefined;
     parts.notice.textContent = notice?.text ?? '';
     parts.notice.className = notice === undefined ? 'plan-deck__notice' : `plan-deck__notice plan-deck__notice--${notice.tone}`;
+    // A card that comes up with a line on it (Margo changed it, an answer
+    // was not saved) says it with the rest as the focus lands on it.
+    parts.card.setAttribute('aria-describedby', notice === undefined ? parts.describedBy : `${parts.describedBy} ${parts.notice.id}`);
   }
 
   private paintToggle(): void {
@@ -845,6 +869,7 @@ export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): Plan
     update: (questions) => deck.update(questions),
     drafts: () => deck.drafts(),
     notices: () => deck.notices(),
+    asked: (question, text) => deck.asked(question, text),
     destroy: () => deck.destroy(),
   };
 }

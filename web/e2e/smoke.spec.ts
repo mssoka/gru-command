@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WebSocket, type RawData } from 'ws';
+import { taglineFit } from './tagline-fit.js';
 
 /** The mock's token — same env knob the mock itself reads (GRU_MOCK_TOKEN, default 'dev-token'). */
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -1624,9 +1625,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // Direct tagline-suppression coverage: the decorative line is phone-off;
-    // the PLAN | BUILD switch (#693) stays, inside the brand.
-    await expect(page.locator('.command-bar__tagline')).toBeHidden();
+    // The decorative tagline shows only where it costs the bar nothing (#693); the
+    // PLAN | BUILD switch stays, inside the brand.
+    const fit = await taglineFit(page);
+    expect(fit.height, 'the bar as tall as with the tagline off').toBe(fit.off);
+    expect(fit.pieces, 'nothing else in the bar moved, grew or shrank').toBe(fit.piecesOff);
     await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
@@ -1704,9 +1707,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // BUILD shows the tagline only from 1624px, where its bar stays as
-    // tall as main's; the PLAN | BUILD switch sits in the brand at every width.
-    await expect(page.locator('.command-bar__tagline')).toBeHidden();
+    // BUILD shows the tagline only where it costs the bar nothing (#693); the
+    // PLAN | BUILD switch sits in the brand at every width.
+    const fit = await taglineFit(page);
+    expect(fit.height, 'the bar as tall as with the tagline off').toBe(fit.off);
+    expect(fit.pieces, 'nothing else in the bar moved, grew or shrank').toBe(fit.piecesOff);
     await expect(page.locator('.command-bar__brand .room-switch')).toBeVisible();
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);

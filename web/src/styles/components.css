@@ -202,7 +202,8 @@ body {
   white-space: nowrap;
 }
 
-/* Under the title: the decorative tagline with the rooms beside it. */
+/* Under the title: the PLAN | BUILD switch, with the decorative tagline
+   beside it while the bar holds both (#693). */
 .command-bar__sub {
   display: flex;
   align-items: center;
@@ -219,35 +220,30 @@ body {
   white-space: nowrap;
 }
 
-/* The tagline is decorative. On BUILD, beside the PLAN | BUILD switch, it
-   widens the brand by 118px, and measured against main (Chromium, the
-   mock's board) the bar with it is as tall as main's only from 1564px. So
-   BUILD shows it from one width, 1624px (60px kept for wider fonts on CI).
-   Below that, down to 561px where main shows its tagline, it keeps its
-   width unseen on a line of no height under the switch: the brand is then
-   exactly as wide as main's, and BUILD's bar lays out as main's does, never
-   taller (#693). Below 561px it goes, as on main (the phone chrome below).
-   The PLAN bar holds less:
-   there it shows wherever it fits without adding a row, measured with the
-   picker at its widest (320px): it adds one at 392px and below, and at
-   964–1120px; 60px kept on each side. Scoped to the tagline itself. */
-@media (min-width: 561px) and (max-width: 1623px) {
-  .command-bar:not(.plan-bar) .command-bar__sub {
+/* The tagline shows only where it costs the bar nothing, on both bars: no
+   height, and nothing else in the bar moves, grows or shrinks. ui/fit.ts
+   measures the bar with and without it and sets data-fit="shown" on
+   .command-bar__sub. Hidden, it takes no room. */
+.command-bar__sub:not([data-fit='shown']) .command-bar__tagline {
+  display: none;
+}
+
+/* Except on BUILD from 561px, where main shows its tagline under the
+   title: there, hidden, it keeps its width unseen on a line of no height
+   under the switch, so the brand is exactly as wide as main's and BUILD's
+   bar lays out as main's does. That is the bar it is measured against. */
+@media (min-width: 561px) {
+  .command-bar:not(.plan-bar) .command-bar__sub:not([data-fit='shown']) {
     display: grid;
     gap: 0;
   }
 
-  .command-bar:not(.plan-bar) .command-bar__tagline {
+  .command-bar:not(.plan-bar) .command-bar__sub:not([data-fit='shown']) .command-bar__tagline {
+    display: block;
     grid-row: 2;
     height: 0;
     overflow: hidden;
     visibility: hidden;
-  }
-}
-
-@media (max-width: 452px), (min-width: 904px) and (max-width: 1180px) {
-  .plan-bar .command-bar__tagline {
-    display: none;
   }
 }
 
@@ -258,7 +254,6 @@ body {
   justify-self: start;
   border: 2px solid var(--line);
   border-radius: 999px;
-  overflow: hidden;
   background: var(--card);
 }
 
@@ -266,6 +261,7 @@ body {
   /* 18px tall with the border, whatever the font: with the title and the
      names' gap above it (19.7px) the brand stays under the bar's 38px
      pieces (the logo and the buttons), so the bar keeps main's height. */
+  position: relative;
   padding: 2px 9px;
   font-size: 10px;
   font-weight: 800;
@@ -276,6 +272,17 @@ body {
   white-space: nowrap;
 }
 
+/* A finger needs more than the 14px each room is drawn: each takes taps
+   6px above and below it too (26px), drawing and moving nothing. Above is
+   the title, below the bar's edge; neither takes a tap. */
+.room-switch__room::after {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.room-switch__room:first-child { border-radius: 999px 0 0 999px; }
+.room-switch__room:last-child { border-radius: 0 999px 999px 0; }
 .room-switch__room + .room-switch__room { border-left: 2px solid var(--line); }
 .room-switch__room:hover { color: var(--ink); background: var(--soft); }
 .room-switch__room[aria-current='page'] { background: var(--work); color: var(--on-state); }
@@ -5821,8 +5828,8 @@ a.repo-row__name:hover {
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
 /* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the decorative tagline is gone (on BUILD it shows */
-/* from 1624px only; the PLAN | BUILD switch stays), the title         */
+/* socket is lost): the decorative tagline shows only where it costs   */
+/* the bar nothing (the PLAN | BUILD switch stays), the title          */
 /* shrinks and the icon controls compact (≤640px) so all four          */
 /* buttons share the brand's row down to 360px. flex-wrap is           */
 /* insurance: the bar grows rows instead of pushing sideways. It is    */
@@ -5843,12 +5850,6 @@ a.repo-row__name:hover {
 
   .command-bar__title {
     font-size: 15px;
-  }
-
-  /* The tagline is decorative; dropping it buys row 1 the control room,
-     as on main. The PLAN bar has its own rule (see the tagline above). */
-  .command-bar:not(.plan-bar) .command-bar__tagline {
-    display: none;
   }
 }
 

@@ -434,11 +434,38 @@ export function parkSaved(state: PlanDeckState, question: PlanQuestionJson): Pla
   return { ...next, current: nextCurrent(next) };
 }
 
+function askedLine(text: string): string {
+  return `You asked ${PLANNER_NAME}: “${text}” She answers in the conversation; this card stays open.`;
+}
+
+/**
+ * The line a handler leaves when it settles. Margo may have reworded the
+ * card while it ran: the card on screen kept the owner's choice and said it
+ * changed, so the line still says so, about the new wording (a line about
+ * the old one would go at the next read, and the choice made for it would
+ * be sent without a word).
+ */
+function settledNotice(state: PlanDeckState, question: PlanQuestionJson, notice: Omit<CardNotice, 'cardRevision'>): CardNotice {
+  const latest = find(state, question.key);
+  if (latest === undefined || latest.cardRevision <= question.cardRevision) return { ...notice, cardRevision: question.cardRevision };
+  return { ...notice, text: `${notice.text} ${PLANNER_NAME} changed this card meanwhile. Read it again before you answer.`, cardRevision: latest.cardRevision };
+}
+
 /** The words went to Margo as a question: the box empties, the card stays. */
 export function askSent(state: PlanDeckState, question: PlanQuestionJson, text: string): PlanDeckState {
   const drafted = withDraft({ ...state, busy: null }, question, { note: '' });
-  const line = `You asked ${PLANNER_NAME}: “${text}” She answers in the conversation; this card stays open.`;
-  return { ...drafted, notices: { ...drafted.notices, [question.key]: { tone: 'info', text: line, code: null, cardRevision: question.cardRevision } } };
+  const notice = settledNotice(drafted, question, { tone: 'info', text: askedLine(text), code: null });
+  return { ...drafted, notices: { ...drafted.notices, [question.key]: notice } };
+}
+
+/** A question an earlier sitting of this plan sent about this card reached
+ * Margo after this deck opened with its words: they leave the box if it
+ * still holds them, and the card says she was asked. */
+export function askedBefore(state: PlanDeckState, question: PlanQuestionJson, text: string): PlanDeckState {
+  const draft = state.drafts[question.key];
+  const drafts = draft !== undefined && draft.note.trim() === text ? { ...state.drafts, [question.key]: { ...draft, note: '' } } : state.drafts;
+  const notice = settledNotice(state, question, { tone: 'info', text: askedLine(text), code: null });
+  return { ...state, drafts, notices: { ...state.notices, [question.key]: notice } };
 }
 
 /** The refusal codes the routes give a deck action (docs/PLAN-ROOM.md). */
@@ -456,9 +483,10 @@ const NOT_SAVED: Readonly<Record<DeckAction, string>> = {
   ask: `your question did not reach ${PLANNER_NAME}`,
 };
 
-function rewordedLine(arrived: boolean): string {
+/** `dropped`: what the new wording set back (see `droppedFor`), said too. */
+function rewordedLine(arrived: boolean, dropped: string | null = null): string {
   return arrived
-    ? `${PLANNER_NAME} reworded this card while you were on it, so your answer was not saved. This is the new wording: answer it again.`
+    ? `${PLANNER_NAME} reworded this card while you were on it, so your answer was not saved${dropped === null ? '' : ` and ${dropped}`}. This is the new wording: answer it again.`
     : `${PLANNER_NAME} reworded this card while you were on it, so your answer was not saved. The new wording shows here as soon as it arrives.`;
 }
 
@@ -497,12 +525,9 @@ export function actionRefused(state: PlanDeckState, question: PlanQuestionJson, 
   // The new wording may have arrived while the handler ran.
   const latest = find(state, question.key);
   const arrived = code === 'question_changed' && latest !== undefined && latest.cardRevision > question.cardRevision;
-  const notice: CardNotice = {
-    tone: 'refused',
-    text: arrived ? rewordedLine(true) : refusalLine(action, error),
-    code,
-    cardRevision: arrived ? latest.cardRevision : question.cardRevision,
-  };
+  const notice: CardNotice = arrived
+    ? { tone: 'refused', text: rewordedLine(true), code, cardRevision: latest.cardRevision }
+    : settledNotice(state, question, { tone: 'refused', text: refusalLine(action, error), code });
   return { ...state, busy: null, notices: { ...state.notices, [question.key]: notice } };
 }
 
@@ -553,35 +578,52 @@ export function skipGone(state: PlanDeckState): PlanDeckState {
   return { ...next, current: nextCurrent(next) };
 }
 
-function changedNotice(question: PlanQuestionJson): CardNotice {
-  return { tone: 'info', text: `${PLANNER_NAME} changed this card. Read it again before you answer.`, code: null, cardRevision: question.cardRevision };
+/** What a newer wording set back of a draft made for an older one, in
+ * words for the card's line; null when the draft chose and wrote nothing
+ * (Margo's pick was already the one shown). */
+function droppedFor(question: PlanQuestionJson, draft: CardDraft): string | null {
+  if (draft.choice === null && draft.words.trim() === '') return null;
+  return question.card.kind === 'open' ? 'what you wrote was cleared' : `your earlier pick was set back to ${PLANNER_NAME}'s`;
+}
+
+function changedNotice(question: PlanQuestionJson, dropped: string | null = null): CardNotice {
+  const text = dropped === null
+    ? `${PLANNER_NAME} changed this card. Read it again before you answer.`
+    : `${PLANNER_NAME} changed this card, so ${dropped}. Read it again before you answer.`;
+  return { tone: 'info', text, code: null, cardRevision: question.cardRevision };
 }
 
 /**
  * Drafts and lines made for an older wording of their card (reworded, or
- * taken back and asked again under the same key). A refusal for a reworded
- * card says the new wording is here; any other line goes. A draft keeps its
- * note. On the card on screen it keeps its choice and words too, as the
- * owner reads the new wording there; on any other card they go, so Margo's
- * pick shows again, and the card says it changed.
+ * taken back and asked again under the same key). A draft keeps its note.
+ * On the card on screen it keeps its choice and words too, as the owner
+ * reads the new wording there; on any other card they go, so Margo's pick
+ * shows again, and the card says it changed and what was set back. A
+ * refusal for a reworded card says the new wording is here (and what was
+ * set back); any other line goes.
  */
 function catchUp(state: PlanDeckState, onScreen: string | null): Pick<PlanDeckState, 'drafts' | 'notices'> {
   const byKey = new Map(state.questions.map((question) => [question.key, question]));
+  let drafts = state.drafts;
+  const dropped = new Map<string, string | null>();
+  for (const [key, draft] of Object.entries(state.drafts)) {
+    const question = byKey.get(key);
+    if (question === undefined || question.cardRevision <= draft.cardRevision) continue;
+    const kept = key === onScreen;
+    drafts = { ...drafts, [key]: kept ? { ...draft, cardRevision: question.cardRevision } : { ...blankDraft(question), note: draft.note } };
+    dropped.set(key, kept ? null : droppedFor(question, draft));
+  }
   let notices = state.notices;
   for (const [key, notice] of Object.entries(state.notices)) {
     const question = byKey.get(key);
     if (question === undefined || question.cardRevision <= notice.cardRevision) continue;
     notices = notice.code === 'question_changed'
-      ? { ...notices, [key]: { ...notice, text: rewordedLine(true), cardRevision: question.cardRevision } }
+      ? { ...notices, [key]: { ...notice, text: rewordedLine(true, dropped.get(key) ?? null), cardRevision: question.cardRevision } }
       : without(notices, key);
   }
-  let drafts = state.drafts;
-  for (const [key, draft] of Object.entries(state.drafts)) {
+  for (const [key, lost] of dropped) {
     const question = byKey.get(key);
-    if (question === undefined || question.cardRevision <= draft.cardRevision) continue;
-    const kept = key === onScreen ? { ...draft, cardRevision: question.cardRevision } : { ...blankDraft(question), note: draft.note };
-    drafts = { ...drafts, [key]: kept };
-    if (notices[key] === undefined) notices = { ...notices, [key]: changedNotice(question) };
+    if (question !== undefined && notices[key] === undefined) notices = { ...notices, [key]: changedNotice(question, lost) };
   }
   return { drafts, notices };
 }

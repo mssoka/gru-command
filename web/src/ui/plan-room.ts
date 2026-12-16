@@ -188,6 +188,11 @@ export class PlanRoomView {
   private reconnectAttempt = 0;
   /** Bumped whenever another plan is shown: older work never paints. */
   private generation = 0;
+  /** Reads of the shown plan are numbered as they start; `paintedRead` is
+   * the number of the one whose plan is on screen. A read that lands after
+   * a later-started one painted is older than what is shown. */
+  private readsStarted = 0;
+  private paintedRead = 0;
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
   /** A read failed: it is tried again after the next of the reconnect waits. */
@@ -472,6 +477,7 @@ export class PlanRoomView {
     this.closeDeck();
     this.planId = planId;
     this.view = null;
+    this.paintedRead = 0;
     this.messages = [];
     this.readCursor = 0;
     this.messageNodes.clear();
@@ -489,12 +495,19 @@ export class PlanRoomView {
 
   /** The shown plan's first read; a failed one is tried again. */
   private async firstRead(planId: string, generation: number): Promise<void> {
+    const read = ++this.readsStarted;
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
     try {
       [view, conversation] = await Promise.all([this.client.view(planId), this.client.messages(planId)]);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
+      // A read that began after this one has the plan on screen: it stays,
+      // and only what this read would have opened is left to open.
+      if (this.paintedRead > read) {
+        this.opened(planId, generation);
+        return;
+      }
       this.panes.hidden = true;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
         this.say(this.notHere('This plan is not here.'));
@@ -505,16 +518,22 @@ export class PlanRoomView {
       return;
     }
     if (generation !== this.generation || this.stopped) return;
-    this.stopReread();
-    this.clearNotice();
-    this.storage.setItem(LAST_PLAN_KEY, planId);
     // A read of this plan that began after this one may have painted it
     // already (one folded into a read of the plan shown before): it is the
-    // newer, so this one is dropped.
-    if (this.view === null) {
+    // newer, so this one is dropped. One that began before is older.
+    if (read > this.paintedRead) {
+      this.paintedRead = read;
       this.view = view;
       this.mergeConversation(conversation);
     }
+    this.opened(planId, generation);
+  }
+
+  /** The shown plan is on screen: what its first read opens. */
+  private opened(planId: string, generation: number): void {
+    this.stopReread();
+    this.clearNotice();
+    this.storage.setItem(LAST_PLAN_KEY, planId);
     this.panes.hidden = false;
     this.renderAll();
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
@@ -549,6 +568,7 @@ export class PlanRoomView {
     const planId = this.planId;
     if (planId === null) return;
     const generation = this.generation;
+    const read = ++this.readsStarted;
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
     try {
@@ -558,7 +578,10 @@ export class PlanRoomView {
         this.client.list(),
       ]);
       if (generation !== this.generation) return;
-      this.view = view;
+      if (read > this.paintedRead) {
+        this.paintedRead = read;
+        this.view = view;
+      }
       this.plans = plans;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
@@ -856,7 +879,7 @@ export class PlanRoomView {
     this.deckLayer.hidden = false;
     document.body.classList.add('plan-deck-open');
     this.deckPlanId = planId;
-    this.deck = this.mountDeck(root, {
+    const deck = this.mountDeck(root, {
       planName: view.plan.name,
       // Every card, every status: the deck picks what it shows, and reads a
       // card missing from its list as taken back.
@@ -871,6 +894,9 @@ export class PlanRoomView {
       },
       onAsk: async (question, text) => {
         const sent = await this.client.say(planId, text, question.key);
+        // Closed and opened again while it was sent: the open deck began
+        // with these words in the box, and they reached her.
+        if (this.deck !== null && this.deck !== deck && this.deckPlanId === planId) this.deck.asked(question, text);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
@@ -878,6 +904,7 @@ export class PlanRoomView {
       },
       onClose: () => this.closeDeck(),
     });
+    this.deck = deck;
     this.behindDeck(true);
     // The deck's keys work where the focus is: put it on the card.
     root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });

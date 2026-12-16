@@ -52,9 +52,15 @@ it closes (Close, Done or Escape). What the owner typed and did not send
 is there again the next time the deck opens, with the lines left on its
 cards (an answer refused after the deck closed says it was not saved). A
 card Margo reworded or asked again since keeps only the note: its choice
-and words go, her pick is chosen again, and the card says it changed. The
-same goes within a sitting for a card that is not on screen. The deck
-shows one card at a time:
+and words go, her pick is chosen again, and the card says it changed and
+that the owner's earlier pick went back to hers. The same goes within a
+sitting for a card that is not on screen. Such a line is part of what the
+card says as the focus lands on it. The card on screen keeps the owner's
+choice when reworded, and keeps saying it changed when a question or a
+refusal sent for the old wording settles later. A question sent with Ask
+Margo first from a deck that was closed and opened again before it got
+through leaves the open deck's box too. The deck shows one card at a
+time:
 
 - **Margo's pick is chosen already** (on a `keep` card, Keep it), so
   agreeing is one tap on **Lock it in**. The card is stamped (Agreed,

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { resizeTo, taglineFit } from './tagline-fit.js';
 
 /**
  * The Plan room page (#693) against the mock's plan routes and scripted
@@ -176,6 +177,66 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
   expect(geometry.send.right).toBeLessThanOrEqual(390);
   expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.top);
   expect(geometry.rooms.bottom).toBeLessThanOrEqual(geometry.brand.bottom + 1);
+});
+
+/** Every 20px from 360 to 1920: the tagline costs the PLAN bar nothing. */
+async function sweepPlanBar(page: Page, label: string): Promise<void> {
+  let shown = 0;
+  for (let width = 360; width <= 1920; width += 20) {
+    await resizeTo(page, width, 900);
+    const fit = await taglineFit(page);
+    expect(fit.height, `${label}, ${width}px: the bar as tall as with the tagline off`).toBe(fit.off);
+    expect(fit.pieces, `${label}, ${width}px: nothing else in the bar moved, grew or shrank`).toBe(fit.piecesOff);
+    if (fit.shown) {
+      expect(fit.beside, `${label}, ${width}px: the tagline beside the switch`).toBe(true);
+      shown += 1;
+    }
+  }
+  // Where there is room, it shows.
+  expect(shown, `${label}: widths with the tagline`).toBeGreaterThan(0);
+}
+
+test('the tagline never adds a row to the PLAN bar, with one short plan name or one of 80 characters, at 360–1920px (#693)', async ({ page }) => {
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal');
+  await sweepPlanBar(page, 'one short name');
+
+  // The longest name a plan takes, with two cards waiting in the picker.
+  const long = 'Pantry Pal: one shared shopping list for two phones, and what is in the cupboard';
+  expect(long).toHaveLength(80);
+  await control(page, '/__reset');
+  await resizeTo(page, 1440, 900);
+  await page.goto('/plan');
+  await startPlan(page, long);
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 2 for you`);
+  await sweepPlanBar(page, '80 characters');
+});
+
+test('on a phone PLAN and BUILD each take a tap 24px tall or more, and the switch is drawn as before', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const address of ['/', '/plan']) {
+    await page.goto(address);
+    const rooms = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#command-bar .room-switch__room')].map((room) => {
+      const box = room.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      // Every pixel row through the middle of the room that a tap there reaches.
+      let taps = 0;
+      for (let y = Math.floor(box.top) - 20; y <= Math.ceil(box.bottom) + 20; y += 1) {
+        const hit = document.elementFromPoint(x, y + 0.5);
+        if (hit !== null && room.contains(hit)) taps += 1;
+      }
+      return { room: room.textContent, taps, drawn: box.height, switch: room.parentElement!.getBoundingClientRect().height };
+    }));
+    expect(rooms.map((room) => room.room), address).toEqual(['PLAN', 'BUILD']);
+    for (const room of rooms) {
+      expect(room.taps, `${address} ${room.room}: tap height`).toBeGreaterThanOrEqual(24);
+      expect({ drawn: room.drawn, switch: room.switch }, `${address} ${room.room}: drawn`).toEqual({ drawn: 14, switch: 18 });
+    }
+  }
 });
 
 test('the question deck: ask about a card, park it, change one, lock in her pick, then Change from the end screen', async ({ page }) => {

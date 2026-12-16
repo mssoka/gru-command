@@ -35,6 +35,8 @@ const DECK_SEE_THROUGH = new Set([
 interface Rule {
   /** The @media preludes the rule sits in, joined, or '' at the top level. */
   readonly media: string;
+  /** The @container preludes it sits in, joined, or ''. */
+  readonly container: string;
   readonly selectors: readonly string[];
   readonly body: string;
 }
@@ -60,7 +62,8 @@ function selectorList(prelude: string): readonly string[] {
  * in one still applies. @keyframes and the other at-rules are left out. */
 function rules(css: string): readonly Rule[] {
   const found: Rule[] = [];
-  const walk = (text: string, media: string): void => {
+  const join = (outer: string, inner: string): string => (outer === '' ? inner : `${outer} and ${inner}`);
+  const walk = (text: string, media: string, container: string): void => {
     let at = 0;
     for (let open = text.indexOf('{', at); open !== -1; open = text.indexOf('{', at)) {
       let depth = 1;
@@ -72,14 +75,25 @@ function rules(css: string): readonly Rule[] {
       // A statement before the block (`@layer a, b;`) is not its prelude.
       const prelude = text.slice(at, open).split(';').at(-1)!.trim();
       const body = text.slice(open + 1, end - 1);
-      if (/^@media\b/u.test(prelude)) walk(body, media === '' ? prelude : `${media} and ${prelude}`);
-      else if (/^@(supports|container|layer|scope)\b/u.test(prelude)) walk(body, media);
-      else if (!prelude.startsWith('@')) found.push({ media, selectors: selectorList(prelude), body });
+      if (/^@media\b/u.test(prelude)) walk(body, join(media, prelude), container);
+      else if (/^@container\b/u.test(prelude)) walk(body, media, join(container, prelude));
+      else if (/^@(supports|layer|scope)\b/u.test(prelude)) walk(body, media, container);
+      else if (!prelude.startsWith('@')) found.push({ media, container, selectors: selectorList(prelude), body });
       at = end;
     }
   };
-  walk(css, '');
+  walk(css, '', '');
   return found;
+}
+
+/** A rule that applies whenever the system asks for reduced motion, at
+ * every width: that is its only condition. One narrowed by another
+ * (`(min-width: 900px) and (prefers-reduced-motion: reduce)`, flat or
+ * nested, or inside a container query) leaves the other widths moving. */
+function underEveryReduce(rule: Rule): boolean {
+  if (rule.container !== '') return false;
+  const conditions = rule.media.split(/\s+and\s+|@media\s*/u).map((condition) => condition.trim()).filter((condition) => condition !== '');
+  return conditions.length > 0 && conditions.every((condition) => /^\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)$/u.test(condition));
 }
 
 function keyframes(css: string): readonly { readonly name: string; readonly body: string }[] {
@@ -141,7 +155,7 @@ function classesOf(compound: string): readonly string[] {
 /** Animated or transitioned selectors the reduced-motion block leaves moving. */
 function movingUnderReduce(css: string): { readonly moving: readonly string[]; readonly loose: readonly string[] } {
   const all = rules(css);
-  const reduce = all.filter((rule) => /prefers-reduced-motion\s*:\s*reduce/u.test(rule.media));
+  const reduce = all.filter(underEveryReduce);
   const stills = new Set(reduce
     .filter((rule) => /animation\s*:\s*none\s*!important/u.test(rule.body) && /transition\s*:\s*none\s*!important/u.test(rule.body))
     .flatMap((rule) => rule.selectors));
@@ -222,8 +236,26 @@ describe('the guards above read what they guard (#693)', () => {
     for (const group of ['@supports (display: grid)', '@container (min-width: 400px)', '@layer deck']) {
       expect(seeThrough(`@layer base, deck; ${group} { .plan-deck__pick { opacity: 0.5 } }`, new Set()), group).toEqual(['.plan-deck__pick is drawn at opacity 0.5']);
       expect(movingUnderReduce(`${group} { .plan-deck__card { animation: spin 1s } }`).loose, group).toEqual(['.plan-deck__card']);
+    }
+    // @supports and @layer narrow nothing by size: a still in one holds.
+    for (const group of ['@supports (display: grid)', '@layer deck']) {
       const stilled = `.plan-deck__card { animation: spin 1s } @media (prefers-reduced-motion: reduce) { ${group} { .plan-deck__card { animation: none !important; transition: none !important; } } }`;
       expect(movingUnderReduce(stilled).loose, group).toEqual([]);
+    }
+  });
+
+  it('count a reduce block narrowed by another condition as stilling only there, not at every width', () => {
+    const moving = '.plan-deck__card { animation: spin 1s } ';
+    const still = '.plan-deck__card { animation: none !important; transition: none !important; }';
+    expect(movingUnderReduce(`${moving}@media (prefers-reduced-motion: reduce) { ${still} }`).loose).toEqual([]);
+    for (const narrowed of [
+      `@media (min-width: 900px) and (prefers-reduced-motion: reduce) { ${still} }`,
+      `@media (min-width: 900px) { @media (prefers-reduced-motion: reduce) { ${still} } }`,
+      `@media (prefers-reduced-motion: reduce) { @media (min-width: 900px) { ${still} } }`,
+      `@media (prefers-reduced-motion: reduce) { @container (min-width: 400px) { ${still} } }`,
+      `@media (min-width: 900px) and (prefers-reduced-motion: reduce) { .plan-deck__card { display: none } }`,
+    ]) {
+      expect(movingUnderReduce(moving + narrowed).loose, narrowed).toEqual(['.plan-deck__card']);
     }
   });
 
