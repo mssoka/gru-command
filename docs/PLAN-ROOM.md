@@ -639,9 +639,10 @@ it existed reads as having none (`build: null`). How it is read is in
 server share.
 
 - **A heist** is `{key, title, goal, verify, covers, after?, because?}`.
-  `key` is a slug, unique. `title` is one line of at most 60 characters
-  that does not end in punctuation (`.`, `,`, `;`, `:`, `!`, `?`, `…`),
-  because the order puts it inside its sentences. Two titles are the same
+  `key` is a slug, unique. `title` is one line of at most 60 characters,
+  with a letter or a digit, that does not end in punctuation (`.`, `,`,
+  `;`, `:`, `!`, `?`, `…`, their CJK forms, and `؟` `،` `؛`), because the
+  order puts it inside its sentences. Two titles are the same
   name, refused, when they match with compatibility forms and case folded
   and the zero-width joiners left out, because the order names heists by
   their titles. `title`, `goal` and `because` are stored in NFC, with each
@@ -662,19 +663,23 @@ server share.
   build plan's text counts toward the Blueprint's 100 000 characters. An
   `agreed` Blueprint carries its build plan: one without is refused by
   name, with what to add (and, with no requirement that still applies, to
-  write the requirements first). A draft may leave it out.
+  write the requirements first). A draft may leave it out. A Blueprint
+  agreed before build plans existed still reads, without one; it gets its
+  build plan at its next revision.
+  `largestBuildDocument` in `web/mock/plan-examples.ts` is a document at
+  every one of these limits whose text fills that allowance exactly.
 - **Invisible and text-direction characters** are refused by name in
   every text Margo writes, the Blueprint's and her cards' alike: every
   format character (Unicode Cf: zero-width spaces, direction marks,
   embeddings, overrides and isolates, the tag characters that can hide
-  text) but the zero-width joiner and non-joiner that emoji and some
-  scripts need, as "has a zero-width space (U+200B): invisible and
-  text-direction characters change what the owner reads, so leave it out"
-  (`invisibleCharacterIn`, `src/notifications/owner-language.ts`). The
-  owner's own words (answers, notes, messages) are theirs and keep the
-  older rule.
-  `largestBuildDocument` in `web/mock/plan-examples.ts` is a document at
-  every one of these limits whose text fills that allowance exactly.
+  text) but what real text needs: the zero-width joiner and non-joiner of
+  emoji and some scripts, the Arabic number signs (U+0600 to U+0605,
+  U+06DD), and the tags of a flag (a black flag, tag letters, the cancel
+  tag). A soft hyphen is taken out, not refused. A refusal reads "has a
+  zero-width space (U+200B): invisible and text-direction characters
+  change what the owner reads, so leave it out" (`invisibleCharacterIn`,
+  `src/notifications/owner-language.ts`). The owner's own words (answers,
+  notes, messages) are theirs and keep the older rule.
 - **Waves.** A heist that waits on nothing is in the first wave; any other
   is one wave after the latest heist it waits on. Heists in one wave may
   run at the same time; how many do depends on how many minions are free.
@@ -686,8 +691,13 @@ server share.
   A heist that waits on exactly the whole wave above, of two or more, says
   "once both are merged" or "once all three are merged"; otherwise it names
   the heists. The last wave of three or more says "Last". Each heist's
-  title stands out, bold on the page and in the Markdown (its Markdown
-  marks escaped), so "Search and filter" reads as one name. Under the order:
+  title stands out, bold on the page and in the Markdown, so "Search and
+  filter" reads as one name. In the Markdown, titles and reasons have
+  Markdown's marks and `<`, `>` and `&` escaped (`markdownLiteral`), and
+  every reader of it (the page's renderer, Compare) reads the escapes back
+  (`markdownUnescape`): what was written shows as written, with no
+  backslash, and an escaped mark neither opens nor closes bold, italics or
+  code. Under the order:
   "Heists listed together may run at the same time; how many run at once
   depends on how many minions are free." The Markdown (`blueprintMarkdown`)
   ends with a `## Build plan` section: the order, that sentence, then each

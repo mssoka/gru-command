@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { BUILD_TOGETHER_NOTE, BuildPlanError, holdWords, type BuildHold } from '../../../src/plans/build-plan.js';
+import { BUILD_TOGETHER_NOTE, BuildPlanError, holdWords, markdownLiteral, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
+import { renderMarkdown } from '../lib/markdown.js';
 import { exampleDocument, PANTRY_AGREED, PANTRY_BUILD, PLAN_EXAMPLES, pantryPalDocument } from '../../mock/plan-examples.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import { BUILD_HOLDS_HEAD, drawBuildPlan } from './plan-build.js';
@@ -77,10 +78,11 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 const texts = (nodes: readonly Element[]): readonly string[] => nodes.map((node) => node.textContent ?? '');
 
 describe('the Blueprint page: the build plan', () => {
-  it('draws the build plan last: the order in words, what "at the same time" means, then each heist with what it builds and how it is checked', () => {
+  it('draws the build plan first, under How it works: the order in words, what "at the same time" means, then each heist with what it builds and how it is checked', () => {
     const r = rig();
     r.part.update(r.view());
-    const block = r.$$('.plan-bp__block').at(-1)!;
+    // Right under How it works, above the other sections.
+    const block = r.$$('.plan-bp__block')[0]!;
     expect([block.dataset['block'], block.querySelector('.plan-bp__title')?.textContent]).toEqual(['build', 'Build plan']);
     expect(texts(r.$$('.plan-build__line'))).toEqual([
       'First: Shared list and Barcode scanning, at the same time.',
@@ -195,6 +197,17 @@ describe('the build plan: holds in words', () => {
     const goal = root.querySelector('.plan-build__heist[data-key="search"] .plan-build__goal')!;
     expect(goal.querySelectorAll('h1, h2, h3, h4, h5, h6')).toHaveLength(0);
     expect(goal.textContent).toContain('## Decisions');
+  });
+
+  it('shows what the Blueprint\'s Markdown escapes as it was written, with no backslash, and lets no escaped mark open or close', () => {
+    const shown = (markdown: string): HTMLElement => renderMarkdown(markdown, document.createElement('div'));
+    // A goal line that would underline a heading, escaped.
+    const fine = shown(markdownWithoutHeadings('Fine\n==='));
+    expect([fine.textContent?.includes('==='), fine.textContent?.includes('\\'), fine.querySelectorAll('h1, h2').length]).toEqual([true, false, 0]);
+    for (const hard of ['C++ *beta*', 'Code `x`', '<b>x</b> & y']) {
+      const bold = shown(`**${markdownLiteral(hard)}** waits`);
+      expect([bold.querySelector('strong')?.textContent, bold.textContent, bold.querySelectorAll('code, em, b').length]).toEqual([hard, `${hard} waits`, 0]);
+    }
   });
 
   it('refuses by name to draw a build plan the document does not have', () => {
