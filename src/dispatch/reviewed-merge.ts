@@ -59,6 +59,8 @@ export const AUTO_MERGE_START_AGAIN = 'start-again';
 /** FEED notices: a repository now merges code by itself; an Undo's revert. */
 export const AUTO_MERGE_REVIEWED_ON_NOTICE = 'merge.reviewed-on';
 export const AUTO_MERGE_UNDO_NOTICE = 'merge.auto-undo';
+/** The FEED row that a red workflow holds merges no more (review M3). */
+export const AUTO_MERGE_RED_EXPIRED_NOTICE = 'merge.red-main-expired';
 /** The FEED row of an Undo GitHub did not carry out: no revert exists. */
 export const AUTO_MERGE_UNDO_FAILED_NOTICE = 'merge.auto-undo-missing';
 
@@ -156,23 +158,57 @@ export function stopLiftedAt(ledger: StopLedger, repo: RepoRef): number | null {
   return times.length === 0 ? null : Math.min(...times);
 }
 
-/** A red default-branch workflow of the repository (#446's newest cursor per
- * workflow), or null when none is red. */
+/** How long a red workflow with no newer run holds merges (review M3). */
+export const RED_MAIN_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A red workflow that holds merges no more: its last run is older than
+ * {@link RED_MAIN_LIMIT_MS} and nothing newer ran. */
+export interface ExpiredRedWorkflow {
+  readonly workflowId: string;
+  readonly runId: string;
+  readonly workflow: string;
+}
+
+/**
+ * The repository's red default-branch workflow, from #446's newest cursor per
+ * workflow (host, owner and repository compared with case folded), or null
+ * when none counts. Only a run a push started counts: a manual or scheduled
+ * run does not hold merges (a cursor from before #446 recorded the trigger
+ * still counts). A red workflow with no newer run counts for at most
+ * {@link RED_MAIN_LIMIT_MS}; `expired` names those that count no more.
+ */
 export function redMainWorkflow(
   ledger: Pick<LedgerApi, 'latestEventsPerPayloadGroup'>,
   repo: RepoRef,
-): { readonly workflow: string; readonly sha: string } | null {
-  const cursors = ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', repoFullName(repo), 'scope');
-  for (const cursor of cursors) {
+  now: number,
+): { readonly red: { readonly workflow: string; readonly sha: string } | null; readonly expired: readonly ExpiredRedWorkflow[] } {
+  // #446 groups by its scope, which keeps the origin URL's case: fold it
+  // here, so an older cursor under another case never outlives a newer one.
+  const newest = new Map<string, EventRecord>();
+  for (const cursor of ledger.latestEventsPerPayloadGroup(DEFAULT_BRANCH_CI_EVENT, 'repo', repoFullName(repo), 'scope')) {
     const payload = payloadOf(cursor);
-    if (payload === null || payload['verdict'] !== 'red') continue;
+    if (payload === null) continue;
     if (typeof payload['host'] === 'string' && payload['host'].toLowerCase() !== repo.host.toLowerCase()) continue;
-    return {
-      workflow: typeof payload['workflow'] === 'string' ? payload['workflow'].slice(0, 120) : 'a workflow',
-      sha: typeof payload['sha'] === 'string' ? payload['sha'] : '',
-    };
+    const key = String(payload['workflow_id'] ?? payload['scope']).toLowerCase();
+    const seen = newest.get(key);
+    if (seen === undefined || seen.seq < cursor.seq) newest.set(key, cursor);
   }
-  return null;
+  let red: { readonly workflow: string; readonly sha: string } | null = null;
+  const expired: ExpiredRedWorkflow[] = [];
+  for (const [key, cursor] of [...newest.entries()].sort(([, a], [, b]) => a.seq - b.seq)) {
+    const payload = payloadOf(cursor)!;
+    if (payload['verdict'] !== 'red') continue;
+    if (typeof payload['event'] === 'string' && payload['event'] !== 'push') continue;
+    const workflow = typeof payload['workflow'] === 'string' ? payload['workflow'].slice(0, 120) : 'a workflow';
+    const created = typeof payload['created_at'] === 'string' ? Date.parse(payload['created_at']) : Number.NaN;
+    const ranAt = Number.isFinite(created) ? created : Date.parse(cursor.ts);
+    if (now - ranAt >= RED_MAIN_LIMIT_MS) {
+      expired.push({ workflowId: key, runId: String(payload['run_id'] ?? cursor.seq), workflow });
+      continue;
+    }
+    red ??= { workflow, sha: typeof payload['sha'] === 'string' ? payload['sha'] : '' };
+  }
+  return { red, expired };
 }
 
 /** One automatic merge GC made, as its record says. */

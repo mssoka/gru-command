@@ -37,6 +37,7 @@ import {
   AUTO_MERGE_REVIEWED_ON_NOTICE,
   AUTO_MERGE_SETTING_EVENT,
   AUTO_MERGE_STOP_CARD,
+  AUTO_MERGE_RED_EXPIRED_NOTICE,
   AUTO_MERGE_UNDO_FAILED_EVENT,
   AUTO_MERGE_UNDO_FAILED_NOTICE,
   AUTO_MERGE_UNDO_NOTICE,
@@ -585,6 +586,7 @@ export class AutoMerger implements AutoMergeStep {
     // A stop whose card could not be posted gets it now (review M1).
     const stop = currentStop(this.ledger, lane.repo);
     if (stop !== null) postStopCard(this.ledger, this.notifications, stop);
+    this.noteExpiredRed(lane.repo);
     const repoKey = `${lane.repo.host}/${repoFullName(lane.repo)}`;
     await this.watchOncePerPass(pass, input, repoKey);
     const head = pull.headSha?.toLowerCase() ?? null;
@@ -687,7 +689,7 @@ export class AutoMerger implements AutoMergeStep {
     }
     // A red main branch pauses every automatic merge in the repository
     // (#712), whoever turned it red; green lifts the pause.
-    if (redMainWorkflow(this.ledger, lane.repo) !== null) return { kind: 'wait', why: 'the main branch is red', readyAt, reviewed };
+    if (redMainWorkflow(this.ledger, lane.repo, this.now()).red !== null) return { kind: 'wait', why: 'the main branch is red', readyAt, reviewed };
     if (mode === 'reviewed') {
       const previous = this.previousMergeUnsettled(lane.repo, repoName);
       if (previous !== null) return { kind: 'wait', why: previous, readyAt, reviewed };
@@ -1198,6 +1200,24 @@ export class AutoMerger implements AutoMergeStep {
   /** The newest merge request recorded for the job without an outcome. */
   private pendingRequest(jobId: string): Pending | null {
     return pendingAutoMerge(this.ledger, jobId);
+  }
+
+  /** Say once in the feed, per run, that a red workflow with no newer run for
+   * seven days holds merges no more (review M3). */
+  private noteExpiredRed(repo: RepoRef): void {
+    for (const expired of redMainWorkflow(this.ledger, repo, this.now()).expired) {
+      const id = `${AUTO_MERGE_RED_EXPIRED_NOTICE}:${repoKeyOf(repo)}:${expired.workflowId}:${expired.runId}`;
+      if (this.ledger.getNotification(id) !== null) continue;
+      this.notifications.post({
+        id,
+        kind: AUTO_MERGE_RED_EXPIRED_NOTICE,
+        routing: 'fyi',
+        severity: 'info',
+        title: `GC no longer waits for the workflow "${expired.workflow}" in ${repoFullName(repo)}`,
+        detail: 'It failed on the main branch more than 7 days ago and has not run there since, so it no longer holds '
+          + 'automatic merges. Once it runs again on the main branch, its newest result counts again.',
+      });
+    }
   }
 
   /** Record once per head and stop that the stop holds it, for its FOR YOU
