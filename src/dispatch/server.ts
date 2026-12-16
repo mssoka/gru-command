@@ -46,6 +46,7 @@ import {
   parseReviewDelta,
   REVIEW_INPUT_LENSES,
   ReviewDeltaError,
+  ReviewHeadFailingError,
   ReviewSourceUnavailableError,
   ReviewSourceUnwiredError,
   type ReviewRequiredInput,
@@ -1194,6 +1195,19 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           json(res, 400, { error: 'review_delta_invalid', detail: error.message, retry_authorized: false });
           return true;
         }
+        // #703: a first round on a head whose standing checks last failed.
+        if (error instanceof ReviewHeadFailingError) {
+          json(res, 409, {
+            error: 'review_head_failing',
+            detail: error.message,
+            target_sha: error.targetSha,
+            scopes: error.failures.map((failure) => ({
+              scope: failure.scope, run_id: failure.runId, exit_code: failure.exitCode, timed_out: failure.timedOut,
+            })),
+            retry_authorized: false,
+          });
+          return true;
+        }
         // The embedding wired no review-source preflight: nothing that names
         // a review's source can be proven here, so it is refused, not a 500.
         if (error instanceof ReviewSourceUnwiredError) {
@@ -1840,6 +1854,21 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       json(res, 200, options.dispatch.blindCoverage(jobId) as unknown as Record<string, unknown>);
+      return true;
+    }
+    // #703: a job's rounds and reviewer jobs, read from the ledger (an
+    // operations read: the instance token only).
+    const reviewRoundsMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/.exec(path);
+    if (req.method === 'GET' && reviewRoundsMatch !== null) {
+      const who = caller(req, res, path);
+      if (who === null) return true;
+      if (who.kind === 'job') return refuseJobScope(res, who.jobId, path, 'the review-rounds read takes the instance [auth] token');
+      const jobId = decodeURIComponent(reviewRoundsMatch[1] ?? '');
+      if (options.ledger.getJob(jobId) === null) {
+        json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+        return true;
+      }
+      json(res, 200, options.dispatch.reviewRounds(jobId) as unknown as Record<string, unknown>);
       return true;
     }
     // Issue #513: the commissioner releases the same-target coverage a

@@ -7,7 +7,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
 import { isGitHubRemote } from './review-path.js';
-import { RecordNotFound, type LedgerApi } from '../ledger/api.js';
+import { RecordNotFound, type LedgerApi, type StandingScopeFailure } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { isReportDeliverable } from '../ledger/obligations.js';
 import { hasLineUnsafe, lineSafeLiteral } from './line-safe.js';
@@ -397,6 +397,29 @@ export interface ReviewPriorFinding {
   readonly claim: string;
 }
 
+/** #703: what a review after the first is. A `round` is a full round: the
+ * lens reviews everything since the last head it covered (#636). A
+ * `fix-check` is a focused check of the one commit that fixes a round's
+ * findings, sent only to the lenses whose findings it answers; the coverage
+ * it gives is named `fix-check`, never a round's. */
+export const REVIEW_DELTA_KINDS = ['round', 'fix-check'] as const;
+export type ReviewDeltaKind = (typeof REVIEW_DELTA_KINDS)[number];
+
+/** #703: bounds on a fix-check's `outside_reviewed`, which is rendered into
+ * the brief. */
+export const REVIEW_OUTSIDE_REVIEWED_MAX = 64;
+export const REVIEW_OUTSIDE_REASON_MAX_LENGTH = 500;
+
+/** #703: a file a fix commit changes outside the change the round reviewed,
+ * named with the commissioner's reason why it changes no behaviour (a
+ * regression test, say). The lens judges the reason. */
+export interface ReviewOutsideReviewed {
+  /** Repo-relative path, exactly as git lists it. */
+  readonly path: string;
+  /** One line: why the file changes no behaviour. */
+  readonly reason: string;
+}
+
 /** A review round after the first (#636), as the commissioner names it. */
 export interface ReviewDelta {
   /** 2 or more: round 1 reviews the whole change and carries no delta. */
@@ -407,6 +430,25 @@ export interface ReviewDelta {
   /** The earlier findings to re-check; empty for none (always empty for a
    * blind lens, which never receives a prior assessment). */
   readonly priorFindings: readonly ReviewPriorFinding[];
+  /** #703: a full round (the default) or a focused check of one fix commit. */
+  readonly kind: ReviewDeltaKind;
+  /** #703: a fix-check's files outside the reviewed change; empty otherwise. */
+  readonly outsideReviewed: readonly ReviewOutsideReviewed[];
+}
+
+/** A review delta as a caller hands it in: `kind` defaults to a full round
+ * and `outsideReviewed` to none. */
+export type ReviewDeltaRequest = Omit<ReviewDelta, 'kind' | 'outsideReviewed'> & {
+  readonly kind?: ReviewDeltaKind;
+  readonly outsideReviewed?: readonly ReviewOutsideReviewed[];
+};
+
+/** #703: the fix-check's standing, as admission proved it: the head a full
+ * round reviewed that it stands on, and the carried receipt (#644) that
+ * brought that coverage to the head it starts from, if one did. */
+export interface ReviewFixCheckStanding {
+  readonly roundHead: string;
+  readonly carryReceipt: number | null;
 }
 
 /** A review delta bound to the verified object store: what the brief shows
@@ -421,6 +463,10 @@ export interface ReviewDeltaBinding {
   /** Exactly the paths `lastReviewedSha..targetSha` changes, sorted. */
   readonly deltaPaths: readonly string[];
   readonly priorFindings: readonly ReviewPriorFinding[];
+  readonly kind: ReviewDeltaKind;
+  readonly outsideReviewed: readonly ReviewOutsideReviewed[];
+  /** A fix-check's standing; null for a round. */
+  readonly fixCheck: ReviewFixCheckStanding | null;
 }
 
 /** The named boundary error for a malformed or unusable `review_delta`. */
@@ -490,8 +536,19 @@ export function checkReviewDelta(delta: {
   readonly round: unknown;
   readonly lastReviewedSha: unknown;
   readonly priorFindings: unknown;
+  /** Absent: a full round. */
+  readonly kind?: unknown;
+  /** Absent: none. */
+  readonly outsideReviewed?: unknown;
 }): ReviewDelta {
   const { round, lastReviewedSha, priorFindings } = delta;
+  const kind = delta.kind ?? 'round';
+  if (typeof kind !== 'string' || !(REVIEW_DELTA_KINDS as readonly string[]).includes(kind)) {
+    throw new ReviewDeltaError(
+      `review_delta.kind must be one of ${REVIEW_DELTA_KINDS.join('|')} (got ${JSON.stringify(kind)}) — ` +
+        '"round" reviews everything since the last head the lens covered; "fix-check" checks one fix commit against the findings it answers',
+    );
+  }
   if (typeof round !== 'number' || !Number.isInteger(round) || round < 2 || round > REVIEW_DELTA_MAX_ROUND) {
     throw new ReviewDeltaError(
       `review_delta.round must be an integer from 2 to ${REVIEW_DELTA_MAX_ROUND} (got ${JSON.stringify(round ?? null)}) — round 1 reviews the whole change and carries no review_delta`,
@@ -530,7 +587,57 @@ export function checkReviewDelta(delta: {
     if (hasLineUnsafe(claim)) throw new ReviewDeltaError(`${where}.claim must be one line with no control, separator or other line-unsafe character`);
     return { id, anchor, class: findingClass as ReviewFindingClass, claim: claim.trim() };
   });
-  return { round, lastReviewedSha: lastReviewedSha.trim(), priorFindings: findings };
+  return {
+    round, lastReviewedSha: lastReviewedSha.trim(), priorFindings: findings,
+    kind: kind as ReviewDeltaKind, outsideReviewed: checkOutsideReviewed(kind as ReviewDeltaKind, delta.outsideReviewed),
+  };
+}
+
+/** #703: a fix-check's `outside_reviewed`: at most
+ * {@link REVIEW_OUTSIDE_REVIEWED_MAX} entries, each a repo-relative path
+ * named once with a one-line reason. A round names none: it reviews
+ * everything since the lens's last head anyway. */
+function checkOutsideReviewed(kind: ReviewDeltaKind, raw: unknown): readonly ReviewOutsideReviewed[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ReviewDeltaError('review_delta.outside_reviewed must be an array');
+  if (raw.length === 0) return [];
+  if (kind !== 'fix-check') {
+    throw new ReviewDeltaError('review_delta.outside_reviewed applies to a fix-check only: a round reviews every file since the last head the lens covered');
+  }
+  if (raw.length > REVIEW_OUTSIDE_REVIEWED_MAX) {
+    throw new ReviewDeltaError(
+      `review_delta.outside_reviewed names ${raw.length} files; at most ${REVIEW_OUTSIDE_REVIEWED_MAX} are accepted — a fix that reaches that far earns a full round`,
+    );
+  }
+  const seen = new Set<string>();
+  return (raw as readonly unknown[]).map((entry, index): ReviewOutsideReviewed => {
+    const where = `review_delta.outside_reviewed[${index}]`;
+    if (!isRecord(entry)) throw new ReviewDeltaError(`${where} must be an object {path, reason}`);
+    const { path, reason } = entry;
+    if (typeof path !== 'string' || path === '') throw new ReviewDeltaError(`${where}.path must be a non-empty repo-relative path`);
+    const problem = outsidePathProblem(path);
+    if (problem !== null) throw new ReviewDeltaError(`${where}.path ${problem}`);
+    if (seen.has(path)) throw new ReviewDeltaError(`${where}.path "${path}" is named twice; name each file once`);
+    seen.add(path);
+    if (typeof reason !== 'string' || reason.trim() === '') {
+      throw new ReviewDeltaError(`${where}.reason must say why the file changes no behaviour (for example "regression test for R1-E1")`);
+    }
+    if (reason.length > REVIEW_OUTSIDE_REASON_MAX_LENGTH) throw new ReviewDeltaError(`${where}.reason is longer than ${REVIEW_OUTSIDE_REASON_MAX_LENGTH} characters`);
+    if (hasLineUnsafe(reason)) throw new ReviewDeltaError(`${where}.reason must be one line with no control, separator or other line-unsafe character`);
+    return { path, reason: reason.trim() };
+  });
+}
+
+/** A named file's problem, or null: a repo-relative path inside the
+ * repository, on one line, within the anchor length bound. */
+function outsidePathProblem(path: string): string | null {
+  if (path.length > REVIEW_FINDING_ANCHOR_MAX_LENGTH) return `is longer than ${REVIEW_FINDING_ANCHOR_MAX_LENGTH} characters`;
+  if (hasLineUnsafe(path)) return 'holds a control, separator or other line-unsafe character';
+  if (path.trim() !== path) return 'must not start or end with whitespace';
+  if (path.startsWith('/') || path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return `must be a repo-relative path inside the repository (got ${lineSafeLiteral(path)})`;
+  }
+  return null;
 }
 
 /** Parse the HTTP `review_delta` — `{round, last_reviewed_sha,
@@ -538,8 +645,14 @@ export function checkReviewDelta(delta: {
  * fields fail loud; an absent or empty `prior_findings` is none. */
 export function parseReviewDelta(raw: unknown): ReviewDelta {
   if (!isRecord(raw)) throw new ReviewDeltaError('review_delta must be an object {round, last_reviewed_sha, prior_findings?}');
-  const { round, last_reviewed_sha: lastReviewedSha, prior_findings: priorFindings, ...rest } = raw;
+  const { round, last_reviewed_sha: lastReviewedSha, prior_findings: priorFindings, kind, outside_reviewed: outsideReviewed, ...rest } = raw;
   refuseUnknown('review_delta', rest);
+  if (outsideReviewed !== undefined && Array.isArray(outsideReviewed)) {
+    outsideReviewed.forEach((entry: unknown, index) => {
+      if (!isRecord(entry)) return;
+      refuseUnknown(`review_delta.outside_reviewed[${index}]`, Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'path' && key !== 'reason')));
+    });
+  }
   if (priorFindings !== undefined && !Array.isArray(priorFindings)) {
     throw new ReviewDeltaError('review_delta.prior_findings must be an array when supplied');
   }
@@ -549,7 +662,11 @@ export function parseReviewDelta(raw: unknown): ReviewDelta {
     refuseUnknown(`review_delta.prior_findings[${index}]`, extra);
     return { id, anchor, class: findingClass, claim };
   });
-  return checkReviewDelta({ round, lastReviewedSha, priorFindings: findings });
+  return checkReviewDelta({
+    round, lastReviewedSha, priorFindings: findings,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(outsideReviewed !== undefined ? { outsideReviewed } : {}),
+  });
 }
 
 /** Refuse, before the preflight runs, a round whose new head is its last
@@ -612,6 +729,9 @@ export function bindReviewDelta(jobId: string, binding: ReviewSourceBinding, del
     rangeCommits: binding.rangeCommits,
     deltaPaths: [...changed].sort(),
     priorFindings: delta.priorFindings,
+    kind: delta.kind,
+    outsideReviewed: delta.outsideReviewed,
+    fixCheck: null,
   };
 }
 
@@ -624,6 +744,14 @@ export function reviewDeltaPayload(delta: ReviewDeltaBinding): Readonly<Record<s
     range_commits: delta.rangeCommits,
     delta_paths: delta.deltaPaths,
     prior_findings: delta.priorFindings.map(({ id, anchor, class: findingClass, claim }) => ({ id, anchor, class: findingClass, claim })),
+    // #703: what the round is, and for a fix-check what it stands on and
+    // the files it names outside the reviewed change.
+    kind: delta.kind,
+    ...(delta.fixCheck === null ? {} : {
+      round_head: delta.fixCheck.roundHead,
+      carry_receipt: delta.fixCheck.carryReceipt,
+      outside_reviewed: delta.outsideReviewed.map(({ path, reason }) => ({ path, reason })),
+    }),
   };
 }
 
@@ -636,13 +764,27 @@ export function reviewDeltaPayload(delta: ReviewDeltaBinding): Readonly<Record<s
 export function recordedReviewDelta(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string): ReviewDeltaBinding | null {
   const event = ledger.latestJobEvent(jobId, REVIEW_DELTA_EVENT);
   if (event === null) return null;
-  const payload = event.payload as Partial<Record<'round' | 'last_reviewed_sha' | 'target_sha' | 'range_commits' | 'delta_paths' | 'prior_findings', unknown>>;
+  const payload = event.payload as Partial<Record<
+    'round' | 'last_reviewed_sha' | 'target_sha' | 'range_commits' | 'delta_paths' | 'prior_findings' | 'kind' | 'round_head' | 'carry_receipt' | 'outside_reviewed',
+    unknown
+  >>;
   const strings = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
   const findings = Array.isArray(payload.prior_findings) ? payload.prior_findings as readonly unknown[] : null;
+  // #703: a record from before kinds existed is a round.
+  const kind = payload.kind ?? 'round';
+  const fixCheck = kind === 'fix-check';
+  const outside = fixCheck && Array.isArray(payload.outside_reviewed) ? payload.outside_reviewed as readonly unknown[] : null;
+  const malformed = (): ReviewSourceRecordError =>
+    new ReviewSourceRecordError(`job "${jobId}": its review delta record (event ${String(event.seq)}) is malformed — the reviewer's delta cannot be re-delivered`);
   if (typeof payload.round !== 'number' || typeof payload.last_reviewed_sha !== 'string' || typeof payload.target_sha !== 'string' ||
       typeof payload.range_commits !== 'number' || !strings(payload.delta_paths) || findings === null ||
       !findings.every((finding) => isRecord(finding) && ['id', 'anchor', 'class', 'claim'].every((key) => typeof finding[key] === 'string'))) {
-    throw new ReviewSourceRecordError(`job "${jobId}": its review delta record (event ${String(event.seq)}) is malformed — the reviewer's delta cannot be re-delivered`);
+    throw malformed();
+  }
+  if (typeof kind !== 'string' || !(REVIEW_DELTA_KINDS as readonly string[]).includes(kind)) throw malformed();
+  if (fixCheck && (typeof payload.round_head !== 'string' || (payload.carry_receipt !== null && typeof payload.carry_receipt !== 'number') || outside === null ||
+      !outside.every((entry) => isRecord(entry) && typeof entry['path'] === 'string' && typeof entry['reason'] === 'string'))) {
+    throw malformed();
   }
   return {
     round: payload.round,
@@ -653,6 +795,9 @@ export function recordedReviewDelta(ledger: Pick<LedgerApi, 'latestJobEvent'>, j
     priorFindings: (findings as readonly Record<string, string>[]).map((finding) => ({
       id: finding['id']!, anchor: finding['anchor']!, class: finding['class'] as ReviewFindingClass, claim: finding['claim']!,
     })),
+    kind: kind as ReviewDeltaKind,
+    outsideReviewed: ((outside ?? []) as readonly Record<string, string>[]).map((entry) => ({ path: entry['path']!, reason: entry['reason']! })),
+    fixCheck: fixCheck ? { roundHead: payload.round_head as string, carryReceipt: payload.carry_receipt as number | null } : null,
   };
 }
 
@@ -668,8 +813,22 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { rea
     return path === null ? 'a record outside the tree' : inDelta.has(path) ? 'changed in this delta' : 'outside the delta, still in scope';
   };
   const records = delta.priorFindings.some((finding) => anchorPath(finding.anchor) === null);
+  const fixCheck = delta.kind === 'fix-check';
+  // #703: a blind lens is told which files lie outside the reviewed change
+  // (a fact the host read from git), never the commissioner's reasons.
+  const outside = !fixCheck || delta.outsideReviewed.length === 0 ? [] : options.blind
+    ? [
+        `Files this commit changes outside the change the last full round reviewed (${delta.outsideReviewed.length}): say for each whether it changes behaviour; one that does is a finding.`,
+        ...delta.outsideReviewed.map((entry) => `- ${shown(entry.path)}`),
+      ]
+    : [
+        `Files this commit changes outside the change the last full round reviewed (${delta.outsideReviewed.length}), each with the commissioner's reason why it changes no behaviour: judge each reason; a file that does change behaviour is a finding.`,
+        ...delta.outsideReviewed.map((entry) => `- ${shown(entry.path)}: ${entry.reason}`),
+      ];
   return [
-    `REVIEW DELTA (round ${delta.round}: this round is incremental; the host read the delta from git):`,
+    fixCheck
+      ? `REVIEW DELTA (round ${delta.round}: a focused check of one commit, not a full round; the host read it from git):`
+      : `REVIEW DELTA (round ${delta.round}: this round is incremental; the host read the delta from git):`,
     `Last reviewed head: ${delta.lastReviewedSha}`,
     `New head: ${delta.targetSha}`,
     `Delta range: ${delta.lastReviewedSha}..${delta.targetSha} (${delta.rangeCommits} commits)`,
@@ -686,6 +845,7 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { rea
           'Read each anchor at the new head, inside the delta or not.',
           ...(records ? ['A record anchor names a record outside the tree (the PR body, the spec, the triage log): judge it from what your brief quotes of that record, or say it was not supplied.'] : []),
         ]),
+    ...outside,
     options.blind
       ? 'Your scope is the delta: every listed file in full, together with the callers, consumers and tests of anything it changes.'
       : 'Callers, consumers and tests of anything the delta changes stay in scope at the new head; only code unrelated to the delta may rely on the last review.',
@@ -1212,7 +1372,13 @@ function judgeCoverage(
  * qualifies (not released by the commissioner, not invalidated by observed
  * access; `GET /api/dispatch/jobs/<id>/blind-coverage`). */
 function hasDeliveredReview(ledger: LedgerApi, jobId: string, commit: string): boolean {
-  return ledger.listChildJobs(jobId).some((review) => {
+  return countedReviewsAt(ledger, jobId, commit).length > 0;
+}
+
+/** The review jobs `jobId` commissioned whose delivery on exactly `commit`
+ * still counts ({@link hasDeliveredReview}). */
+function countedReviewsAt(ledger: LedgerApi, jobId: string, commit: string): readonly { readonly id: string }[] {
+  return ledger.listChildJobs(jobId).filter((review) => {
     if (review.deliverable !== 'review' || review.targetSha === null) return false;
     // Exactly the full id: git resolves a branch named like a short one first.
     if (review.targetSha.trim().toLowerCase() !== commit) return false;
@@ -1501,6 +1667,199 @@ export function carryReviewCoverage(
     memory.remember(key, { reason: answer.reason, at: now(), refFile, laneHead });
   }
   return answer;
+}
+
+// ------------------------------------------------------------------
+// One full review, then a check of only the fixes (#703). A focused check
+// relaxes what a later review must cover, so it is admitted only on facts
+// the service reads itself: the head it starts from was reviewed by a full
+// round (or carries such a round's coverage, #644), the fix is one ordinary
+// commit, and every file it changes outside the reviewed change is named
+// with a reason the lens judges. Every doubt is a refusal that says a full
+// round is earned.
+// ------------------------------------------------------------------
+
+const FULL_ROUND_EARNED = 'a full round is earned: dispatch it with review_delta.kind "round"';
+
+/** #703: a first round asked for on a head where one of the repository's
+ * standing verify scopes last failed. Reviewers would spend a round on what
+ * the check already caught. */
+export class ReviewHeadFailingError extends Error {
+  constructor(jobId: string, readonly targetSha: string, readonly failures: readonly StandingScopeFailure[]) {
+    super(
+      `job "${jobId}": the repository's own checks failed on ${targetSha} ` +
+        `(${failures.map((failure) => `scope "${failure.scope}" run ${failure.runId}${failure.timedOut ? ' timed out' : ` exit ${String(failure.exitCode)}`}`).join('; ')}). ` +
+        'A first round starts on a head whose checks pass: fix the head, or run the scope again on it — a passing run clears this',
+    );
+    this.name = 'ReviewHeadFailingError';
+  }
+}
+
+/** The kind of review a review job's delivery gives: `round` for a first
+ * round or a full round (and every review from before kinds existed),
+ * `fix-check` for a focused check of one fix commit. */
+export function reviewKindOf(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: string): ReviewDeltaKind {
+  return recordedReviewDelta(ledger, jobId)?.kind ?? 'round';
+}
+
+/** Whether a full round of `jobId` reviewed exactly `commit` with coverage
+ * that still counts. A fix-check's delivery is not a round's. */
+function roundReviewed(ledger: LedgerApi, jobId: string, commit: string): boolean {
+  return countedReviewsAt(ledger, jobId, commit).some((review) => reviewKindOf(ledger, review.id) === 'round');
+}
+
+/** The carried receipts (#644) to be read when a fix-check starts from a
+ * carried head: far more than a lane's hourly answer budget can write. */
+const FIX_CHECK_CARRY_RECEIPTS_READ = 1_000;
+
+/**
+ * Admit a fix-check (#703), or refuse it naming why a full round is earned.
+ * `delta` is bound to the verified object store; `parentJobId` is the job
+ * whose change it checks and `lanes` that job's lanes. Returns the binding
+ * with the standing it proved. Throws ReviewDeltaError, before any job row.
+ */
+export function admitFixCheck(input: {
+  readonly ledger: LedgerApi;
+  readonly jobId: string;
+  readonly parentJobId: string | undefined;
+  readonly lanes: readonly WorktreeLane[];
+  readonly objectStore: string;
+  readonly delta: ReviewDeltaBinding;
+  readonly blind: boolean;
+}): ReviewDeltaBinding {
+  const { ledger, jobId, parentJobId, delta } = input;
+  const store = input.objectStore;
+  if (parentJobId === undefined) {
+    throw new ReviewDeltaError(`job "${jobId}": a fix-check is commissioned by the job whose change it checks: send parent_job_id`);
+  }
+  const start = delta.lastReviewedSha.toLowerCase();
+  const target = delta.targetSha.toLowerCase();
+  const lane = input.lanes.find((candidate) => candidate.kind === 'job' && candidate.id === parentJobId);
+  const laneBase = lane === undefined ? null : recordedLaneBase(ledger, parentJobId, lane.id);
+  if (lane === undefined || laneBase === null) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": job "${parentJobId}" has ${lane === undefined ? 'no lane' : 'no recorded base for its lane'}, so the change its round reviewed cannot be read — ${FULL_ROUND_EARNED}`,
+    );
+  }
+
+  // 1. The head it starts from: reviewed by a full round, or carried from
+  // such a head. Never a head only a fix-check reviewed, so a final head is
+  // at most one fix commit (plus carries) away from a full round.
+  let roundHead: string | null = roundReviewed(ledger, parentJobId, start) ? start : null;
+  let carryReceipt: number | null = null;
+  if (roundHead === null) {
+    for (const event of ledger.listJobEventsByKinds(parentJobId, [COVERAGE_CARRIED_EVENT], { limit: FIX_CHECK_CARRY_RECEIPTS_READ })) {
+      const payload = event.payload as { readonly target_sha?: unknown; readonly last_reviewed_sha?: unknown; readonly lane_base_sha?: unknown } | null;
+      const from = payload?.last_reviewed_sha;
+      if (payload?.target_sha !== start || typeof from !== 'string' || payload.lane_base_sha !== laneBase.sha) continue;
+      if (!roundReviewed(ledger, parentJobId, from)) continue;
+      roundHead = from;
+      carryReceipt = event.seq;
+      break;
+    }
+  }
+  if (roundHead === null) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": review_delta.last_reviewed_sha ${start} was not reviewed by a full round of job "${parentJobId}" ` +
+        '(only a fix-check, or no review that still counts, delivered there), and no carried receipt brings a full round\'s coverage to it. ' +
+        `A focused check starts only from a head a full round reviewed — ${FULL_ROUND_EARNED}`,
+    );
+  }
+
+  // 2. One commit with one parent: the fixes of a round land together.
+  const parents = git(store, ['rev-list', '--parents', '--max-count=1', target]);
+  const parentCount = parents.ok ? parents.out.split(/\s+/u).length - 1 : null;
+  if (delta.rangeCommits !== 1 || parentCount !== 1) {
+    const what = delta.rangeCommits !== 1 ? `${start}..${target} holds ${delta.rangeCommits} commits`
+      : parentCount === null ? `the parents of ${target} cannot be read` : `${target} is a merge commit`;
+    throw new ReviewDeltaError(`job "${jobId}": a fix-check checks one fix commit with one parent on the reviewed head, but ${what} — ${FULL_ROUND_EARNED}`);
+  }
+
+  // 3. A claims lens checks the findings the commit answers for it.
+  if (!input.blind && delta.priorFindings.length === 0) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": a fix-check answers the findings this lens raised — name them in review_delta.prior_findings; ` +
+        'a lens whose findings the commit does not answer is not commissioned for its check',
+    );
+  }
+
+  // 4. Files outside the change the round reviewed: each named, with why it
+  // changes no behaviour, or the fix reaches past what was reviewed.
+  const branchTip = git(store, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${laneBase.branch}`]);
+  const tip = branchTip.ok ? resolveCommit(store, branchTip.out) : null;
+  const bases = tip === null ? null : git(store, ['merge-base', '--all', roundHead, tip]);
+  const mergeBase = bases === null || !bases.ok ? null : bases.out.split('\n').filter((line) => line !== '');
+  const reviewed = mergeBase === null || mergeBase.length !== 1 ? null : changedPaths(store, mergeBase[0]!, roundHead);
+  if (reviewed === null) {
+    throw new ReviewDeltaError(
+      `job "${jobId}": the change the round reviewed at ${roundHead} cannot be read against origin/${laneBase.branch} ` +
+        `(${tip === null ? 'the base branch is not in the repository' : 'no single merge base, or the diff is unreadable'}) — ${FULL_ROUND_EARNED}`,
+    );
+  }
+  const fixPaths = new Set(delta.deltaPaths);
+  for (const { path } of delta.outsideReviewed) {
+    if (!fixPaths.has(path)) {
+      throw new ReviewDeltaError(`job "${jobId}": review_delta.outside_reviewed names ${lineSafeLiteral(path)}, which the fix commit does not change`);
+    }
+    if (reviewed.has(path)) {
+      throw new ReviewDeltaError(
+        `job "${jobId}": review_delta.outside_reviewed names ${lineSafeLiteral(path)}, which is inside the change the round reviewed: name only files outside it`,
+      );
+    }
+  }
+  const named = new Set(delta.outsideReviewed.map((entry) => entry.path));
+  const unnamed = delta.deltaPaths.filter((path) => !reviewed.has(path) && !named.has(path));
+  if (unnamed.length > 0) {
+    const shown = unnamed.slice(0, 10).map(lineSafeLiteral).join(', ');
+    throw new ReviewDeltaError(
+      `job "${jobId}": the fix commit changes ${unnamed.length} file(s) outside the change the round reviewed (${shown}${unnamed.length > 10 ? ', …' : ''}): ` +
+        `name each in review_delta.outside_reviewed with why it changes no behaviour, or, when it does change behaviour, ${FULL_ROUND_EARNED}`,
+    );
+  }
+  return { ...delta, fixCheck: { roundHead, carryReceipt } };
+}
+
+/** One reviewed head of a job (#703): the review jobs on it and the kind of
+ * review it had — `round` when any of them was a first or full round. */
+export interface ReviewRoundsHead {
+  readonly sha: string;
+  readonly kind: ReviewDeltaKind;
+  readonly jobs: readonly string[];
+}
+
+/** A job's reviews, counted (#703): every review job it commissioned, the
+ * heads full rounds reviewed and the heads only fix-checks reviewed. A job
+ * from before kinds existed reads as rounds only. */
+export interface ReviewRounds {
+  readonly job_id: string;
+  readonly reviewer_jobs: number;
+  readonly rounds: number;
+  readonly fix_checks: number;
+  readonly heads: readonly ReviewRoundsHead[];
+}
+
+/** Read a job's rounds and reviewer jobs from the ledger: its review jobs,
+ * grouped by the head each reviewed, in the order they were commissioned. */
+export function reviewRoundsOf(ledger: LedgerApi, jobId: string): ReviewRounds {
+  if (ledger.getJob(jobId) === null) throw new RecordNotFound(`job "${jobId}" not found`);
+  const reviews = ledger.listChildJobs(jobId).filter((review) => review.deliverable === 'review');
+  const heads = new Map<string, { kind: ReviewDeltaKind; jobs: string[] }>();
+  for (const review of reviews) {
+    const sha = (review.targetSha ?? '').trim().toLowerCase();
+    const kind = reviewKindOf(ledger, review.id);
+    const head = heads.get(sha) ?? { kind, jobs: [] };
+    if (kind === 'round') head.kind = 'round';
+    head.jobs.push(review.id);
+    heads.set(sha, head);
+  }
+  const list = [...heads].map(([sha, head]): ReviewRoundsHead => ({ sha, kind: head.kind, jobs: head.jobs }));
+  return {
+    job_id: jobId,
+    reviewer_jobs: reviews.length,
+    rounds: list.filter((head) => head.kind === 'round').length,
+    fix_checks: list.filter((head) => head.kind === 'fix-check').length,
+    heads: list,
+  };
 }
 
 // ------------------------------------------------------------------

@@ -29,7 +29,11 @@ import { BRIEFING_REVIEW_DISPATCHED } from '../briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
 import {
   assertLaneUsesBoundStore,
+  admitFixCheck,
   bindReviewDelta,
+  ReviewHeadFailingError,
+  recordedReviewDelta,
+  reviewRoundsOf,
   blobText,
   carryReviewCoverage,
   CoverageCarryMemory,
@@ -47,7 +51,8 @@ import {
   targetBlob,
   type CoverageCarryAnswer,
   type CoverageCarryRequest,
-  type ReviewDelta,
+  type ReviewDeltaRequest,
+  type ReviewRounds,
   type ReviewDeltaBinding,
   type ReviewRequiredInput,
   type ReviewSourceBinding,
@@ -675,7 +680,7 @@ export class DispatchService {
      * and the findings to re-check; the round reviews only the delta (plus
      * those findings' anchors). Review jobs only; never prior findings for a
      * blind lens. */
-    reviewDelta?: ReviewDelta;
+    reviewDelta?: ReviewDeltaRequest;
     /** The commissioning job: a minion dispatching a specialist
      * (megaminion) names its own job so the child nests under that heist. */
     parentJobId?: string;
@@ -924,6 +929,26 @@ export class DispatchService {
       priorFindings: reviewDelta?.priorFindings,
       ...(reviewSource !== null ? { bindPackage: bindBlindPackage(reviewSource) } : {}),
     });
+
+    // #703: a focused check of one fix commit is admitted only on what the
+    // service reads itself; a first round only on a head whose standing
+    // checks did not last fail. Both refuse before any job row exists.
+    if (reviewDeltaBinding !== null && reviewDeltaBinding.kind === 'fix-check' && reviewSource !== null) {
+      reviewDeltaBinding = admitFixCheck({
+        ledger: this.opts.ledger,
+        jobId: input.jobId,
+        parentJobId: input.parentJobId,
+        lanes: input.parentJobId === undefined ? [] : this.worktreesFor(input.parentJobId),
+        objectStore: reviewSource.objectStore,
+        delta: reviewDeltaBinding,
+        blind: blindAdmission?.payload.role === 'blind',
+      });
+    }
+    if (input.deliverable === 'review' && input.parentJobId !== undefined && reviewDelta === null &&
+        input.creationContinuation === undefined && recordedTargetSha !== undefined) {
+      const failures = this.opts.ledger.failingStandingScopes(input.parentJobId, recordedTargetSha.toLowerCase());
+      if (failures.length > 0) throw new ReviewHeadFailingError(input.jobId, recordedTargetSha, failures);
+    }
 
     // (1) The job row: the briefing IS the contract (recorded verbatim).
     // A continuation uses that exact existing row and never calls addJob.
@@ -1717,7 +1742,13 @@ export class DispatchService {
       live: this.reviewRequestStages.get(jobId),
       pool: this.opts.residency?.() ?? null,
       blindCoverage: (id) => this.blindCoverage(id),
+      reviewDelta: (id) => recordedReviewDelta(this.opts.ledger, id),
     });
+  }
+
+  /** #703: a job's rounds and reviewer jobs, read from the ledger. */
+  reviewRounds(jobId: string): ReviewRounds {
+    return reviewRoundsOf(this.opts.ledger, jobId);
   }
 
   /** Issue #513: release the same-target coverage a delivered blind report

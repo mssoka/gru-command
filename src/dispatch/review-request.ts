@@ -3,6 +3,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { canonicalJson } from '../property/freeze.js';
 import type { BlindCoverage } from './blind-review.js';
+import type { ReviewDeltaBinding, ReviewDeltaKind, ReviewOutsideReviewed } from './review-source.js';
 
 /**
  * Asynchronous review requests (#678). A lane that asks for a review with a
@@ -65,6 +66,13 @@ export interface ReviewRequestReadback {
    * stopped, failed or missing review. */
   readonly counts_as_coverage: boolean;
   readonly coverage_reason: string;
+  /** #703: the kind of coverage a delivery gives: `round` (a first or full
+   * round) or `fix-check` (a focused check of one fix commit, which covers
+   * that commit for the findings it answers, not a round). */
+  readonly coverage_kind: ReviewDeltaKind;
+  /** #703: a fix-check's files outside the reviewed change, each with the
+   * reason it was admitted on; empty for a round. */
+  readonly outside_reviewed: readonly ReviewOutsideReviewed[];
 }
 
 /** The identity a retry is matched by: the SHA-256 of the request body as
@@ -113,6 +121,8 @@ export function readReviewRequest(input: {
   readonly live: ReviewRequestStage | undefined;
   readonly pool: WorkerPoolOccupancy | null;
   readonly blindCoverage: (jobId: string) => BlindCoverage;
+  /** The review delta the job's dispatch bound (null: a first round). */
+  readonly reviewDelta: (jobId: string) => ReviewDeltaBinding | null;
 }): ReviewRequestReadback | null {
   const { ledger, jobId } = input;
   const job = ledger.getJob(jobId);
@@ -156,6 +166,8 @@ export function readReviewRequest(input: {
   let coverageReason = delivered !== null && state !== 'delivered'
     ? `a delivery is on the record, but it no longer counts (the review job is ${job.status})`
     : `no delivered report (the request is ${state})`;
+  const delta = input.reviewDelta(jobId);
+  const coverageKind = delta?.kind ?? 'round';
   if (state === 'delivered') {
     const coverage = input.blindCoverage(jobId);
     if (coverage.role === 'blind') {
@@ -166,6 +178,10 @@ export function readReviewRequest(input: {
     } else {
       countsAsCoverage = true;
       coverageReason = 'report delivered';
+    }
+    if (countsAsCoverage && coverageKind === 'fix-check') {
+      coverageReason += `; a fix-check: it covers the one fix commit ${delta!.lastReviewedSha}..${delta!.targetSha} for the findings it answers, ` +
+        'not a full round — the lenses not commissioned for it have not seen that commit';
     }
   }
 
@@ -183,5 +199,7 @@ export function readReviewRequest(input: {
     reason,
     counts_as_coverage: countsAsCoverage,
     coverage_reason: coverageReason,
+    coverage_kind: coverageKind,
+    outside_reviewed: delta?.outsideReviewed.map(({ path, reason }) => ({ path, reason })) ?? [],
   };
 }
