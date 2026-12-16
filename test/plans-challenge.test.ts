@@ -1,0 +1,291 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventBus, type BusEvent } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { PlanError } from '../src/ledger/plans.js';
+import { parseBlueprintDocument } from '../src/plans/blueprint-doc.js';
+import {
+  challengeCostWords,
+  challengeReaders,
+  checkFindings,
+  findingsToSort,
+  foldPlanHelpers,
+  PlanHelperEventError,
+  type FindingDraft,
+} from '../src/plans/challenge.js';
+import { foldPlanNotes, PLAN_NOTES_TRAY_MAX, PlanNoteEventError } from '../src/plans/notes.js';
+
+/**
+ * Challenge (#693 phase 4, docs/PLAN-ROOM.md "Challenge"): readers as many
+ * as the plan's stakes call for, what a reader may submit, the run's
+ * events, and the owner sorting each finding into the tray or away.
+ */
+
+const closes: (() => void)[] = [];
+afterEach(() => {
+  for (const close of closes.splice(0)) close();
+});
+
+const at = (minute: number): string => `2026-12-16T10:${String(minute).padStart(2, '0')}:00.000Z`;
+
+/** A Blueprint document: four sections, two requirements, an assumption and an idea. */
+function document(sections: Record<string, unknown> = {}, more: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    sections: { what: 'A shared list that syncs within a minute.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', ...sections },
+    requirements: [{ id: 'R1', text: 'Both phones show the same list.' }, { id: 'R2', text: 'A change shows within a minute.' }],
+    assumptions: [{ key: 'one-store', says: 'You shop at one store.' }],
+    ideas: [{ key: 'recipes', text: 'Recipes later.' }],
+    ...more,
+  };
+}
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-plans-challenge-'));
+  const db = new LedgerDb(dir);
+  const bus = new EventBus();
+  const events: BusEvent[] = [];
+  bus.subscribe((event) => { if (event.kind.startsWith('plan.helper.') || event.kind === 'plan.note.added') events.push(event); });
+  const ledger = new LedgerApi(db.handle, { bus });
+  closes.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const id = ledger.createPlan({ name: 'Pantry Pal' }, () => true).id;
+  const write = (sections: Record<string, unknown> = {}, more: Record<string, unknown> = {}): number =>
+    ledger.recordPlanBlueprint(id, { document: document(sections, more) }).revision;
+  const stakes = (option: string | null): void => {
+    ledger.askPlanQuestions(id, [{
+      key: 'stakes', kind: 'options', question: 'Who is it for?', context: 'It sets how deep the plan goes.', tag: null,
+      options: [
+        { id: 'hobby', label: 'Just us', consequence: 'A short plan.' },
+        { id: 'internal', label: 'Our team', consequence: 'Enough to maintain.' },
+        { id: 'launch', label: 'Everyone', consequence: 'Full requirements.' },
+      ],
+      recommendedOption: 'hobby', recommendation: 'Just us, for now.',
+    }]);
+    if (option !== null) ledger.answerPlanQuestion(id, 'stakes', { answer: { kind: 'option', optionId: option }, cardRevision: 1 });
+  };
+  const helpers = () => ledger.getPlanView(id).helpers;
+  return { ledger, events, id, write, stakes, helpers };
+}
+
+function refusal(run: () => unknown): PlanError {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof PlanError) return error;
+    throw error;
+  }
+  throw new Error('expected a PlanError, and nothing was refused');
+}
+
+const finding = (on: FindingDraft['on'], says = 'Nothing says whose tick wins.', weight: FindingDraft['weight'] = 'sink'): FindingDraft => ({ weight, says, on });
+const onWords = (quote: string | null, part: FindingDraft['on']['part'] = 'section', key = 'what'): FindingDraft['on'] =>
+  ({ part, key, quote, occurrence: quote === null ? null : 1 });
+
+describe('challenge: who reads', () => {
+  it('asks as many readers as the stakes card says: one for a hobby or when it is not answered, two for internal use, three for a launch', () => {
+    expect(challengeReaders(null)).toEqual(['skeptic']);
+    expect(challengeReaders('hobby')).toEqual(['skeptic']);
+    expect(challengeReaders('internal')).toEqual(['skeptic', 'newcomer']);
+    expect(challengeReaders('launch')).toEqual(['skeptic', 'newcomer', 'audience']);
+    expect(challengeReaders('something-else')).toEqual(['skeptic']);
+    expect([challengeCostWords(1), challengeCostWords(3)]).toEqual(['about as much as one Perkins reviewer', 'about as much as three Perkins reviewers']);
+    const f = fixture();
+    f.write();
+    expect(f.ledger.startPlanChallenge(f.id, at(1)).readers.map((reader) => reader.reader)).toEqual(['skeptic']);
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [] }, at(2));
+    f.stakes('launch');
+    expect(f.ledger.startPlanChallenge(f.id, at(3)).readers.map((reader) => reader.reader)).toEqual(['skeptic', 'newcomer', 'audience']);
+  });
+
+  it('takes a reader\'s findings only as the version it read has them, and lists every problem', () => {
+    const doc = parseBlueprintDocument(document(), { previous: null, cards: [] });
+    expect(checkFindings(doc, { findings: [] })).toEqual({ ok: true, findings: [] });
+    expect(checkFindings(doc, { findings: [
+      { weight: 'sink', says: '  Nothing says whose tick wins.  ', part: 'requirement', key: 'R2', quote: 'within a minute' },
+      { weight: 'look', says: 'Who keeps the list when one moves out?', part: 'section', key: 'scope' },
+    ] })).toEqual({ ok: true, findings: [
+      finding({ part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1 }),
+      finding(onWords(null, 'section', 'scope'), 'Who keeps the list when one moves out?', 'look'),
+    ] });
+    const check = checkFindings(doc, { findings: [
+      { weight: 'fatal', says: '', part: 'section', key: 'what' },
+      { weight: 'look', says: 'x'.repeat(601), part: 'page', key: 'what' },
+      { weight: 'look', says: 'Gone.', part: 'requirement', key: 'R9' },
+      { weight: 'look', says: 'Not there.', part: 'section', key: 'what', quote: 'within an hour' },
+      { weight: 'look', says: 'Twice?', part: 'section', key: 'what', quote: 'minute', occurrence: 2 },
+      { weight: 'look', says: 'Extra.', part: 'section', key: 'who', occurrence: 1, colour: 'red' },
+    ], more: true });
+    expect(check).toEqual({ ok: false, problems: [
+      'unknown fields "more": send only "findings"',
+      '6 findings: send the 4 that matter most',
+      'finding 1: weight must be "sink" (could sink the plan) or "look" (worth a look)',
+      'finding 1: says must be what you found, in plain words',
+      'finding 2: says is 601 characters; keep it to 600',
+      'finding 2: part must be one of section, requirement, assumption, idea, build, heist',
+      'finding 3: this version has no requirement R9',
+      'finding 4: the words "within an hour" are not in the section "What this is" as given: quote them exactly, or leave quote out for the part as a whole',
+    ] });
+    expect(checkFindings(doc, { findings: [{ weight: 'look', says: 'Twice?', part: 'section', key: 'what', quote: 'minute', occurrence: 2 }] }))
+      .toEqual({ ok: false, problems: ['finding 1: occurrence says which time the words show in the section "What this is", from 1 to 1'] });
+    expect(checkFindings(doc, { findings: [{ weight: 'look', says: 'Extra.', part: 'section', key: 'who', occurrence: 1, colour: 'red' }] }))
+      .toEqual({ ok: false, problems: ['finding 1 has unknown fields "colour"', 'finding 1: occurrence goes with quoted words, and this finding quotes none'] });
+    expect(checkFindings(doc, { findings: [{ weight: 'look', says: 'Spaced.', part: 'section', key: 'what', quote: ' minute' }] }).ok).toBe(false);
+    expect(checkFindings(doc, 'findings')).toEqual({ ok: false, problems: ['send {"findings": [...]}: a list of at most 4 findings, empty when you found nothing'] });
+  });
+});
+
+describe('challenge: a run', () => {
+  it('starts only on the latest Blueprint document of a plan still being planned, one Challenge at a time', () => {
+    const f = fixture();
+    expect(refusal(() => f.ledger.startPlanChallenge(f.id)).message).toBe('this plan has no Blueprint yet: Challenge reads one');
+    f.write();
+    const run = f.ledger.startPlanChallenge(f.id, at(1));
+    expect(run).toEqual({
+      id: 'H1', kind: 'challenge', revision: 1, startedAt: at(1), running: true, findings: [],
+      readers: [{ reader: 'skeptic', state: 'waiting', detail: null, endedAt: null }],
+    });
+    const busy = refusal(() => f.ledger.startPlanChallenge(f.id));
+    expect([busy.code, busy.status, busy.message]).toEqual(['helper_busy', 409, 'Challenge H1 is still reading version 1: stop it, or wait for its findings']);
+    f.ledger.recordPlanHelperReading(f.id, 'H1', 'skeptic', at(2));
+    expect(f.helpers()[0]?.readers[0]?.state).toBe('reading');
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'limit', detail: 'resets 3pm', findings: [] }, at(3));
+    expect(f.helpers()[0]).toMatchObject({ running: false, readers: [{ reader: 'skeptic', state: 'limit', detail: 'resets 3pm', endedAt: at(3) }] });
+    expect(f.ledger.startPlanChallenge(f.id, at(4)).id).toBe('H2');
+    expect(f.events.map((event) => event.kind)).toEqual(['plan.helper.started', 'plan.helper.reading', 'plan.helper.ended', 'plan.helper.started']);
+    f.ledger.archivePlan(f.id);
+    expect(refusal(() => f.ledger.startPlanChallenge(f.id)).code).toBe('plan_archived');
+  });
+
+  it('numbers findings for the plan across runs, ends a reader once, and still ends one after the plan is archived', () => {
+    const f = fixture();
+    f.write();
+    f.stakes('internal');
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'newcomer', { outcome: 'done', detail: null, findings: [finding(onWords('within a minute')), finding(onWords(null, 'section', 'scope'))] }, at(2));
+    const ended = refusal(() => f.ledger.endPlanHelperReader(f.id, 'H1', 'newcomer', { outcome: 'done', detail: null, findings: [] }));
+    expect([ended.code, ended.message]).toEqual(['helper_ended', 'the reader newcomer of H1 is done already']);
+    expect(refusal(() => f.ledger.endPlanHelperReader(f.id, 'H1', 'audience', { outcome: 'done', detail: null, findings: [] })).message)
+      .toBe('the reader audience of H1 is not in it already');
+    expect(refusal(() => f.ledger.recordPlanHelperReading(f.id, 'H1', 'newcomer')).code).toBe('helper_ended');
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [finding(onWords('R1', 'requirement', 'R1'))] }, at(3));
+    f.ledger.startPlanChallenge(f.id, at(4));
+    f.ledger.archivePlan(f.id);
+    f.ledger.endPlanHelperReader(f.id, 'H2', 'skeptic', { outcome: 'stopped', detail: null, findings: [finding(onWords(null, 'idea', 'recipes'))] }, at(5));
+    expect(f.helpers().map((run) => [run.id, run.running, run.findings.map((found) => `${found.id} ${found.reader}`)])).toEqual([
+      ['H1', false, ['F1 newcomer', 'F2 newcomer', 'F3 skeptic']],
+      ['H2', true, ['F4 skeptic']],
+    ]);
+    expect(findingsToSort(f.helpers()).map((found) => found.id)).toEqual(['F1', 'F2', 'F3', 'F4']);
+    expect(refusal(() => f.ledger.endPlanHelperReader(f.id, 'H9', 'skeptic', { outcome: 'done', detail: null, findings: [] })).code).toBe('helper_not_found');
+  });
+
+  it('closes the readers a restart left waiting or reading, and no others', () => {
+    const f = fixture();
+    f.write();
+    f.stakes('launch');
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.recordPlanHelperReading(f.id, 'H1', 'skeptic', at(2));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'newcomer', { outcome: 'done', detail: null, findings: [finding(onWords(null))] }, at(3));
+    expect(f.ledger.closeUnfinishedPlanHelpers(at(4))).toBe(2);
+    expect(f.helpers()[0]).toMatchObject({
+      running: false,
+      readers: [
+        { reader: 'skeptic', state: 'stopped', detail: 'GC restarted while it was reading', endedAt: at(4) },
+        { reader: 'newcomer', state: 'done', detail: null, endedAt: at(3) },
+        { reader: 'audience', state: 'stopped', detail: 'GC restarted while it was reading', endedAt: at(4) },
+      ],
+    });
+    expect(f.helpers()[0]?.findings.map((found) => found.id)).toEqual(['F1']);
+    expect(f.ledger.closeUnfinishedPlanHelpers(at(5))).toBe(0);
+  });
+});
+
+describe('challenge: the owner sorts each finding', () => {
+  it('sends one on as a note from the Challenge in the tray: on its words while they show, on the part when only it does', () => {
+    const f = fixture();
+    f.write();
+    f.stakes('internal');
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [
+      finding({ part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1 }),
+      finding(onWords('syncs within a minute'), 'Syncing needs signal.', 'look'),
+      finding(onWords(null, 'assumption', 'one-store'), 'Two stores, often.', 'look'),
+    ] }, at(2));
+    // Version 2 says "a few seconds" in What this is, and keeps R2.
+    f.write({ what: 'A shared list that syncs in a few seconds.' });
+    const sorted = f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
+    expect(sorted.note).toEqual({
+      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, text: 'Nothing says whose tick wins.',
+      on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1, revision: 2 },
+      status: 'draft', addedAt: at(3), sent: null, closing: null, earlier: [],
+    });
+    expect(sorted.run.findings[0]?.sorted).toEqual({ how: 'note', note: 'N1', at: at(3) });
+    // Its words are gone from What this is: the note is on the part as a whole.
+    expect(f.ledger.sortPlanFinding(f.id, 'F2', { how: 'note' }, at(4)).note?.on).toEqual({ part: 'section', key: 'what', quote: null, occurrence: null, revision: 2 });
+    expect(f.ledger.sortPlanFinding(f.id, 'F3', { how: 'dropped' }, at(5))).toMatchObject({ note: null, run: { findings: [{}, {}, { sorted: { how: 'dropped', note: null, at: at(5) } }] } });
+    expect(f.ledger.getPlanView(f.id).notes.map((note) => [note.id, note.from, note.status])).toEqual([['N1', 'challenge', 'draft'], ['N2', 'challenge', 'draft']]);
+    const again = refusal(() => f.ledger.sortPlanFinding(f.id, 'F1', { how: 'dropped' }));
+    expect([again.code, again.status, again.message]).toEqual(['finding_sorted', 409, 'finding F1 is sorted already: it is note N1']);
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F3', { how: 'note' })).message).toBe('finding F3 is sorted already: it was not a problem');
+    expect(f.events.filter((event) => event.kind !== 'plan.helper.started').map((event) => event.kind)).toEqual([
+      'plan.helper.ended', 'plan.note.added', 'plan.helper.sorted', 'plan.note.added', 'plan.helper.sorted', 'plan.helper.sorted',
+    ]);
+  });
+
+  it('refuses a finding whose part the latest version no longer has, one not found, a body it does not know, and a full tray', () => {
+    const f = fixture();
+    f.write();
+    f.ledger.startPlanChallenge(f.id, at(1));
+    f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'done', detail: null, findings: [
+      finding(onWords(null, 'idea', 'recipes')),
+      finding(onWords(null, 'section', 'who')),
+    ] }, at(2));
+    f.write({}, { ideas: [] });
+    const gone = refusal(() => f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }));
+    expect([gone.code, gone.status, gone.message]).toEqual(['finding_part_gone', 409, 'version 2 of the Blueprint no longer has the idea for later "recipes": say it in the conversation, or call it not a problem']);
+    expect(f.ledger.sortPlanFinding(f.id, 'F1', { how: 'dropped' }).run.findings[0]?.sorted?.how).toBe('dropped');
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F9', { how: 'note' })).code).toBe('finding_not_found');
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'N1', { how: 'note' })).message).toBe(`plan "${f.id}" has no finding by that id`);
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F2', { how: 'later' })).message).toBe('sort how must be "note" (send it to Margo as a note) or "dropped" (not a problem)');
+    for (let n = 0; n < PLAN_NOTES_TRAY_MAX; n += 1) f.ledger.addPlanNote(f.id, { text: `Note ${n}.`, on: { part: 'section', key: 'done', revision: 2 } });
+    expect(refusal(() => f.ledger.sortPlanFinding(f.id, 'F2', { how: 'note' })).code).toBe('notes_full');
+    expect(f.helpers()[0]?.findings[1]?.sorted).toBeNull();
+  });
+});
+
+describe('challenge: the events GC writes', () => {
+  it('folds only what GC writes: a run started twice, a reader not asked or ended twice, a finding sorted twice, an unknown kind', () => {
+    const started = { seq: 1, kind: 'plan.helper.started', payload: { planId: 'p', run: 'H1', at: at(1), kind: 'challenge', revision: 1, readers: ['skeptic'] } };
+    const ended = { seq: 3, kind: 'plan.helper.ended', payload: { planId: 'p', run: 'H1', at: at(2), reader: 'skeptic', outcome: 'done', detail: null, findings: [
+      { id: 'F1', weight: 'look', says: 'Hm.', on: { part: 'section', key: 'what', quote: null } },
+    ] } };
+    const sorted = { seq: 4, kind: 'plan.helper.sorted', payload: { planId: 'p', run: 'H1', at: at(3), finding: 'F1', how: 'dropped', note: null } };
+    expect(foldPlanHelpers([started, ended, sorted])[0]?.findings[0]?.sorted).toEqual({ how: 'dropped', note: null, at: at(3) });
+    const fails = (events: Parameters<typeof foldPlanHelpers>[0]): string => {
+      try {
+        foldPlanHelpers(events);
+      } catch (error) {
+        if (error instanceof PlanHelperEventError) return error.message;
+        throw error;
+      }
+      return 'folded';
+    };
+    expect(fails([started, { ...started, seq: 2 }])).toBe('plan helper event 2 starts run H1 again; the events table holds a helper run GC did not write');
+    expect(fails([started, { ...ended, payload: { ...ended.payload, reader: 'audience' } }])).toBe('plan helper event 3 names the reader audience, which run H1 did not ask; the events table holds a helper run GC did not write');
+    expect(fails([started, ended, { ...ended, seq: 5 }])).toBe('plan helper event 5 names the reader skeptic of run H1, which is done; the events table holds a helper run GC did not write');
+    expect(fails([started, ended, sorted, { ...sorted, seq: 6 }])).toBe('plan helper event 6 sorts finding F1 again; the events table holds a helper run GC did not write');
+    expect(fails([{ ...started, kind: 'plan.helper.paused' }])).toBe('plan helper event 1 is of the kind "plan.helper.paused", which is not a helper event; the events table holds a helper run GC did not write');
+    expect(fails([{ ...started, payload: { ...started.payload, readers: ['critic'] } }])).toBe('plan helper event 1 asks the reader "critic"; the events table holds a helper run GC did not write');
+  });
+
+  it('keeps a note from the Challenge with its finding, and the owner\'s own without one', () => {
+    const on = { part: 'section', key: 'what', quote: null, revision: 1 };
+    const added = (payload: Record<string, unknown>) => ({ seq: 1, kind: 'plan.note.added', payload: { planId: 'p', note: 'N1', at: at(1), text: 'Hm.', on, ...payload } });
+    expect(foldPlanNotes([added({ from: 'challenge', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])[0]?.finding).toEqual({ run: 'H1', id: 'F2', reader: 'newcomer' });
+    expect(foldPlanNotes([added({ from: 'owner' })])[0]?.finding).toBeNull();
+    expect(() => foldPlanNotes([added({ from: 'challenge' })])).toThrow(PlanNoteEventError);
+    expect(() => foldPlanNotes([added({ from: 'owner', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])).toThrow('is the owner\'s own note with a finding');
+  });
+});

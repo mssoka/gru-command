@@ -37,6 +37,8 @@ import {
 
 export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
 export type { PlanNote } from '../plans/notes.js';
+import { PLAN_HELPER_EVENT_KINDS, type PlanHelperEvent, type PlanHelperRun } from '../plans/challenge.js';
+export type { PlanHelperRun } from '../plans/challenge.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
@@ -121,7 +123,13 @@ export type PlanErrorCode =
   | 'note_not_closed'
   | 'note_unchanged'
   | 'notes_full'
-  | 'no_notes';
+  | 'no_notes'
+  | 'helper_busy'
+  | 'helper_not_found'
+  | 'helper_ended'
+  | 'finding_not_found'
+  | 'finding_sorted'
+  | 'finding_part_gone';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -145,6 +153,12 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   note_unchanged: 409,
   notes_full: 409,
   no_notes: 409,
+  helper_busy: 409,
+  helper_not_found: 404,
+  helper_ended: 409,
+  finding_not_found: 404,
+  finding_sorted: 409,
+  finding_part_gone: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -300,6 +314,10 @@ export interface PlanView {
    * the planner, or closed (src/plans/notes.ts). The planner's read leaves
    * out the tray. */
   readonly notes: readonly PlanNote[];
+  /** The helpers the owner asked for, oldest first: Challenge runs, their
+   * readers and their findings (src/plans/challenge.ts). The planner's read
+   * leaves them out: a finding reaches her only as a note the owner sent. */
+  readonly helpers: readonly PlanHelperRun[];
 }
 
 export interface PlanMessage {
@@ -1035,6 +1053,30 @@ export function selectNoteEvents(db: DatabaseSync, planId: string): readonly Pla
   return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
     .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
     .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: JSON.parse(text(row['payload'], 'events.payload')) as unknown }));
+}
+
+/** A plan's `plan.helper.*` events in order (src/plans/challenge.ts). */
+export function selectHelperEvents(db: DatabaseSync, planId: string): readonly PlanHelperEvent[] {
+  const kinds = PLAN_HELPER_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_HELPER_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: JSON.parse(text(row['payload'], 'events.payload')) as unknown }));
+}
+
+/** The plans with a helper run that has not ended: what a restart closes. */
+export function selectPlansWithHelperRuns(db: DatabaseSync): readonly string[] {
+  return (db.prepare(`SELECT DISTINCT json_extract(payload, '$.planId') AS plan FROM events WHERE kind = 'plan.helper.started' ORDER BY plan`).all() as Row[])
+    .map((row) => text(row['plan'], 'events.payload.planId'));
+}
+
+/** The sort route's body: `{how}`, `note` (sent on to Margo as a note in
+ * the tray) or `dropped` (not a problem). */
+export function parseFindingSort(value: unknown): 'note' | 'dropped' {
+  const raw = record(value, 'sort');
+  onlyKeys(raw, ['how'], 'sort');
+  const how = raw['how'];
+  if (how !== 'note' && how !== 'dropped') refuse('sort how must be "note" (send it to Margo as a note) or "dropped" (not a problem)');
+  return how;
 }
 
 /** How many notes a plan was ever given: the next one is numbered after them. */
