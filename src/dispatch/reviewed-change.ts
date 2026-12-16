@@ -1,6 +1,7 @@
 import { mergeWaitMatch } from '../config.js';
 import {
   CODE_EXTENSIONS,
+  foldedPath,
   instructionImportsAt,
   isBuildOrConfigName,
   LOW_RISK_REFUSAL_TEXT,
@@ -519,15 +520,11 @@ export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadlin
   // (#702's walk): only a change that passed every other rule pays for it.
   const imported = instructionImportsAt(read, base, deadline.check);
   if (imported === null) return refuse('instruction_imports_unreadable');
-  const instruction = delta.find((record) => imported.has(importFolded(record.path)));
+  const instruction = delta.find((record) => imported.has(foldedPath(record.path)));
   if (instruction !== undefined) return refuse('agent_instructions', instruction.path);
   return { mergeable: true, base, head, files: delta.map((record) => ({ path: record.path, status: record.status })) };
 }
 
-/** A path folded as #702's import walk folds the paths it returns. */
-function importFolded(path: string): string {
-  return path.normalize('NFKC').toLowerCase();
-}
 
 
 /**
