@@ -701,6 +701,26 @@ describe('a stop holds until the owner starts GC again', () => {
     expect(allEvents(r.ledger, AUTO_MERGE_SETTING_EVENT).map((payload) => payload['mode'])).toEqual(['reviewed', 'low-risk']);
   });
 
+  it('a stop never stands without its card: a refused name moves into the detail, and a missing card is posted on the next look', async () => {
+    const r = rig();
+    const merger = r.merger();
+    merger.beginPass();
+    const refusing = { post: (): never => { throw new Error('the post failed'); } };
+    expect(() => recordStop(r.ledger, refusing, { repo: REPO, repoName: 'dispatch', reason: 'undo', detail: { pull_request: prUrl(1) } })).toThrow('the post failed');
+    const stop = currentStop(r.ledger, REPO)!;
+    expect(r.ledger.getNotification(stopCardId(stop.seq))).toBeNull();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(merger, lane, openPull(lane));
+    const card = r.ledger.getNotification(stopCardId(stop.seq));
+    expect(card?.title).toBe('GC stopped merging by itself in this repository');
+    expect(card?.decision?.question).toBe('Should GC start merging by itself in this repository again?');
+    expect(card?.detail).toContain('Repository: dispatch (acme/app)');
+    expect(card?.detail).toContain('pull request: ' + prUrl(1));
+    expect(r.host.merges()).toEqual([]);
+    await consider(merger, lane, openPull(lane));
+    expect(r.ledger.listNotifications({ limit: 500 }).filter((row) => row.kind === 'merge.auto-stopped')).toHaveLength(1);
+  });
+
   it('settings go by the exact managed name: two names that differ only in case neither repeat nor lift a stop', () => {
     const r = rig();
     const config: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: { app: 'reviewed', App: 'low-risk' } };
