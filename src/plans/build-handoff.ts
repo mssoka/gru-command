@@ -1,7 +1,8 @@
-import { INTAKE_SOURCE_POLICY, type Accepted, type IntakeApprovalService, type PlanApprovalRecords } from '../intake/approval.js';
-import { INTAKE_MAX_OUTPUT_BYTES, type IntakeService } from '../intake/service.js';
+import { INTAKE_SOURCE_POLICY, freezeDecision, type Accepted, type IntakeApprovalService, type PlanApprovalRecords } from '../intake/approval.js';
+import { validatePlan } from '../intake/planner.js';
+import type { IntakeService } from '../intake/service.js';
 import { INTAKE_MAX_AGGREGATE_BYTES } from '../intake/sources.js';
-import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Snapshot } from '../intake/types.js';
+import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, type Snapshot } from '../intake/types.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
@@ -92,7 +93,7 @@ export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
     | 'listApprovedIntakeReviews' | 'getJob'>;
-  readonly intake: Pick<IntakeService, 'previewPlan'>;
+  readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
   /** The path of a managed repository, by its name; null when the name is
@@ -299,14 +300,24 @@ function heldWords(holds: readonly BuildHold[], limits: readonly BuildLimit[], t
   return { sentence: `${said.join(' ')}${rest}`, held: order };
 }
 
-/** The briefing of one entry handed over can be measured with stand-ins
- * the size of the real request ids. */
-const ENTRY_OVERHEAD_BYTES = 1024;
+/** Together, more than intake takes in one approval. */
+const APPROVAL_TOO_LARGE = 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.';
 
-/** What is too large to hand over in a version, the answers counted. */
-function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
+/** What a version's approval is measured with: the workflow every
+ * proposal names, and the repository's path (null while the plan has
+ * none, when only the press can measure the approval as a whole). */
+interface Measure {
+  readonly workflow: Proposal['workflow'];
+  readonly repoPath: string | null;
+}
+
+/** What is too large to hand over in a version, the answers counted. The
+ * approval of every heist that fits its own bound is measured by intake's
+ * own freezeDecision, on a proposal that differs from the press's only in
+ * ids of the same length: the press refuses exactly what this calls too
+ * large. */
+function limitsOf(source: PlanBuildSource, measure: Measure): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
-  const plan = planBuildIntakePlan(source, capture);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
   const titles = new Map((source.document.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
   const answers = 'The answers are too long for a minion to read whole: fold them into the Blueprint.';
@@ -317,23 +328,22 @@ function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
       ? { kind: 'answers', heists: keys, words: answers }
       : { kind: 'plan', heists: keys, words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' }];
   }
-  // Stand-ins as long as the real ids, and every heist ticked.
+  // As intake's preview reads it, with stand-ins as long as the real ids.
+  const plan = validatePlan(planBuildIntakePlan(source, capture), capture);
   const requestId = `v${source.revision}-${'0'.repeat(16)}`;
-  const approval = { intakeId: planIntakeId(source.planId, requestId), requestId, revisionId: '0'.repeat(64), selected: plan.heists.map((heist) => heist.id).sort() };
-  const workflow = { id: 'w'.repeat(64), sha256: '0'.repeat(64) } as never;
+  const intakeId = planIntakeId(source.planId, requestId);
+  const revisionId = '0'.repeat(64);
+  const approval = { intakeId, requestId, revisionId, selected: plan.heists.map((heist) => heist.id).sort() };
   const render = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): string =>
-    renderPlanHeistBriefing({ proposal: { snapshots: [...snapshots], workflow }, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval });
+    renderPlanHeistBriefing({ proposal: { snapshots: [...snapshots], workflow: measure.workflow }, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval });
   const bytes = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): number => Buffer.byteLength(render(snapshots, heist));
   const limits: BuildLimit[] = [];
   const byAnswers: string[] = [];
-  let total = 0;
+  const fit: string[] = [];
   for (const heist of plan.heists) {
-    const briefing = render(capture.snapshots, heist);
-    const size = Buffer.byteLength(briefing);
-    // Intake's record holds each briefing as a JSON string, escaped.
-    total += Buffer.byteLength(JSON.stringify(briefing)) + ENTRY_OVERHEAD_BYTES;
-    if (size <= PLAN_BRIEFING_MAX_BYTES) continue;
-    if (heist.id === BLUEPRINT_FILE_HEIST) {
+    if (bytes(capture.snapshots, heist) <= PLAN_BRIEFING_MAX_BYTES) {
+      fit.push(heist.id);
+    } else if (heist.id === BLUEPRINT_FILE_HEIST) {
       limits.push({ kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' });
     } else if (bytes(plain, heist) <= PLAN_BRIEFING_MAX_BYTES) {
       byAnswers.push(heist.id);
@@ -342,7 +352,20 @@ function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
     }
   }
   if (byAnswers.length > 0) limits.unshift({ kind: 'answers', heists: byAnswers, words: answers });
-  if (total > INTAKE_MAX_OUTPUT_BYTES) limits.push({ kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' });
+  if (measure.repoPath !== null && fit.length > 0) {
+    const proposal: Proposal = {
+      schemaVersion: 1, executable: false, projectKey: '0'.repeat(64), repoPath: measure.repoPath, intakeId, requestId, previousRequestId: null,
+      workflow: measure.workflow, ...capture, plan, revisionId,
+    };
+    // A heist that does not fit stays out: what it waits on is accepted.
+    const accepted: Accepted = new Map(plan.heists.filter((heist) => !fit.includes(heist.id)).map((heist) => [heist.id, { entryId: `intake-${revisionId}`, identity: revisionId }]));
+    try {
+      freezeDecision(proposal, { repoPath: measure.repoPath, intakeId, requestId, revisionId, expectedToken: revisionId, selected: fit }, 'approved', accepted);
+    } catch (error) {
+      if (!(error instanceof IntakeError && error.code === 'intake_output_bounds')) throw error;
+      limits.push({ kind: 'approval', heists: [], words: APPROVAL_TOO_LARGE });
+    }
+  }
   return limits;
 }
 
@@ -533,6 +556,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return path === null ? null : { name: plan.repo, path };
   }
 
+  function measureOf(planId: string): Measure {
+    return { workflow: options.intake.workflow(), repoPath: repoOf(planId)?.path ?? null };
+  }
+
   function view(planId: string): BuildView {
     const view = ledger.getPlanView(planId);
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
@@ -566,7 +593,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       .filter((item) => item.key !== BLUEPRINT_FILE_HEIST && !inPlan.has(item.key) && !item.dead)
       .map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, started: item.started }));
     return {
-      ...base, limits: limitsOf(source), heists, dropped,
+      ...base, limits: limitsOf(source, measureOf(planId)), heists, dropped,
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
   }
@@ -592,7 +619,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function limits(planId: string): readonly BuildLimit[] {
     const view = ledger.getPlanView(planId);
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
-    return limitsOf(ledger.planBuildSource(planId, view.blueprint.revision));
+    return limitsOf(ledger.planBuildSource(planId, view.blueprint.revision), measureOf(planId));
   }
 
   /** Heists an approval queued, with the pipeline's view of each. */
@@ -722,7 +749,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
     const holds = buildHolds(doc, cardsOf(view.questions));
-    const limits = limitsOf(source);
+    const limits = limitsOf(source, { workflow: options.intake.workflow(), repoPath: repo.path });
     const blocked = heldWords(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, view.questions, titles);
     const copyLimit = planned.copy ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
     if (blocked.held.length > 0 || copyLimit !== undefined) {
@@ -761,7 +788,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted);
       } catch (error) {
         if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
-          throw new BuildHandoffError('build_too_large', 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
+          throw new BuildHandoffError('build_too_large', APPROVAL_TOO_LARGE);
         }
         throw refused(error);
       }

@@ -9,7 +9,8 @@ import { PipelineService } from '../src/dispatch/pipeline.js';
 import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perkins-review/artifacts.js';
 import { EventBus } from '../src/events/bus.js';
 import { NotificationCenter } from '../src/notifications/center.js';
-import { IntakeApprovalService } from '../src/intake/approval.js';
+import { freezeDecision, IntakeApprovalService } from '../src/intake/approval.js';
+import { validatePlan } from '../src/intake/planner.js';
 import { IntakeService } from '../src/intake/service.js';
 import { IntakeSlicingService } from '../src/intake/slicing.js';
 import { IntakeError } from '../src/intake/types.js';
@@ -17,7 +18,7 @@ import type { Heist } from '../src/intake/types.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
+import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { buildPlanSha256, createBuildHandoff } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -743,7 +744,7 @@ describe('the size of a plan heist\'s briefing', () => {
     // Ticked all at once, it is refused in the owner's words, and nothing is
     // handed over.
     expect(await h.approve(planId, keys)).toMatchObject({
-      status: 413, body: { error: 'build_too_large', detail: 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.' },
+      status: 413, body: { error: 'build_too_large', detail: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' },
     });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
     // In two approvals, the first half first: each waits on earlier heists.
@@ -758,6 +759,56 @@ describe('the size of a plan heist\'s briefing', () => {
     const one = JSON.parse(entries.find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'heist-30')!.briefing) as { plan: { requirements: unknown[]; architecture: string } };
     expect(one.plan.requirements).toHaveLength(12);
     expect(one.plan.architecture).toHaveLength(BLUEPRINT_SECTION_MAX_CHARS);
+  });
+
+  it('measures an approval as intake does: a byte under its limit goes through, a byte over is refused, and the view says so before the press (#721)', async () => {
+    const h = await fixture();
+    const largest = largestBuildDocument() as { sections: Record<string, unknown>; build: { heists: { key: string }[] } };
+    const keys = largest.build.heists.map((heist) => heist.key);
+    // Thirty heists at their longest, How a little shorter (it reaches every
+    // briefing), and "who", which only the copy carries, a byte a letter.
+    const how = largest.sections['how'] as string;
+    const sized = (shorter: number, who: number): Record<string, unknown> =>
+      ({ ...largest, sections: { ...largest.sections, today: null, how: how.slice(0, how.length - shorter), who: 'A'.repeat(who) } });
+    const under = h.agreedPlan(REPO, sized(0, 1));
+    const over = h.agreedPlan(REPO, sized(0, 1));
+    // The edge, found with intake's own freezeDecision on the plan as the
+    // press will read it: the longest "who" whose approval intake takes.
+    const fits = (shorter: number, who: number): boolean => {
+      const source = { ...h.ledger.planBuildSource(under, 1), document: parseBlueprintDocument(sized(shorter, who), { previous: null, cards: [] }) };
+      const capture = planBuildCapture(source);
+      const plan = validatePlan(planBuildIntakePlan(source, capture), capture);
+      const requestId = `v2-${'0'.repeat(16)}`;
+      const intakeId = planIntakeId(under, requestId);
+      const zero = '0'.repeat(64);
+      const proposal = { schemaVersion: 1 as const, executable: false as const, projectKey: zero, repoPath: h.repoPath, intakeId, requestId, previousRequestId: null, workflow: h.intake.workflow(), ...capture, plan, revisionId: zero };
+      try {
+        freezeDecision(proposal, { repoPath: h.repoPath, intakeId, requestId, revisionId: zero, expectedToken: zero, selected: plan.heists.map((heist) => heist.id) }, 'approved', new Map());
+        return true;
+      } catch (error) {
+        if (error instanceof IntakeError && error.code === 'intake_output_bounds') return false;
+        throw error;
+      }
+    };
+    /** The edge between `fail` and `pass` of a test that passes up to it. */
+    const edge = (pass: number, fail: number, test: (value: number) => boolean): number => {
+      expect([test(pass), test(fail)]).toEqual([true, false]);
+      while (Math.abs(fail - pass) > 1) {
+        const middle = Math.floor((pass + fail) / 2);
+        if (test(middle)) pass = middle; else fail = middle;
+      }
+      return pass;
+    };
+    // The least How is shortened by, then the most "who" adds.
+    const shorter = edge(2_000, 0, (value) => fits(value, 1));
+    const who = edge(1, 200, (value) => fits(shorter, value));
+    h.ledger.recordPlanBlueprint(under, { document: sized(shorter, who) });
+    h.ledger.recordPlanBlueprint(over, { document: sized(shorter, who + 1) });
+    const limitsOf = async (planId: string): Promise<unknown> => (await h.buildView(planId))['limits'];
+    expect([await limitsOf(under), await limitsOf(over)]).toEqual([[], [{ kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' }]]);
+    expect(await h.approve(over, keys)).toMatchObject({ status: 413, body: { error: 'build_too_large', detail: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' } });
+    expect((await h.approve(under, keys)).status).toBe(200);
+    expect(liveEntries(h).size).toBe(keys.length + 1);
   });
 
   it('refuses in plain words a heist whose slice does not fit, and the Blueprint heist when the Blueprint does not', () => {
