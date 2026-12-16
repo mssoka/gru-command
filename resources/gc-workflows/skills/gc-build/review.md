@@ -6,6 +6,32 @@ Private review evidence: {{context.artifactRoot}}. Context: {{context.contextFil
 Capture the full canonical base and candidate head and complete diff, including
 new files. Review actual code and executed evidence, not the implementer's report.
 
+## Before the first round
+
+Run the repository's own checks on the exact candidate head first: lint,
+typecheck, build and the affected tests, and the declared full scope where
+`.gru-command/worktree.toml` sets `[gate] full = "local"`. Record the commands,
+exit codes and head in the spec. Reviewers do not spend a round on what a check
+would have caught. Then commission every lens the route requires together, on
+that one head. The service refuses a first round on a head where the newest
+clean run of one of the repository's standing scopes failed
+(`409 review_head_failing`, naming the scope, the run and the lane's merge base
+`merge_base_sha`): fix the head, or run the scope again on it; a passing run
+clears it. A job's own registered scopes never block it. When the change did
+not cause the failure, show that: with nothing uncommitted, switch the lane to
+the merge base the answer names (`git switch --detach <merge_base_sha>`), run
+the same scope there, wait for the run's finished receipt (when the wait ends
+first, ask its status until it has finished), then switch back to the lane's
+branch and ask again. A receipt with `lane_moved: true` is no evidence: the
+lane moved to another commit while the run went on, so run the base again. When the scope does
+not build for itself, build on the base before judging it: build output the
+head left behind makes the base fail the way the head does. If it
+failed there too, the round starts and the service records the failure as
+pre-existing: log it as pre-existing with both runs and name it in the handoff.
+If it passed there, the failure is this change's to fix. If the answer names no
+merge base, or the failure is neither this change's nor shown on the base,
+report blocked with the failing run rather than review a red head.
+
 ## Required reviewers
 
 For a GC-assigned job, launch fresh, context-free reviewers as service-tracked
@@ -14,7 +40,7 @@ terminal agents. Authenticate every service call in this step with this job's ow
 token, which GC puts in the lane's environment: `Authorization: Bearer $GRU_JOB_TOKEN`.
 Never read the instance `[auth]` token and never print the job token. It covers this
 job's reviews only (their dispatch, readback, blind coverage, release and disposition,
-this job's contract and its coverage carry); anything else is refused `403` with a
+this job's contract, its coverage carry and its review rounds); anything else is refused `403` with a
 named `job_token_*` error, and `401 job_token_invalid` after a GC restart means the
 next turn carries the current token. Use `POST /api/dispatch` with `deliverable: "review"`,
 `parent_job_id: "{{context.jobId}}"`, `target_ref` naming this job's ordinary PR and
@@ -47,6 +73,36 @@ and so is a delivered blind lens whose coverage does not qualify, under the blin
 rules below. Retain each reviewer
 job identity and its recorded findings handback/disposition using the shipped
 minion playbook.
+
+Wait for your reviewers with one call, never a loop of sleeps and readbacks of
+your own: `POST /api/dispatch/jobs/{{context.jobId}}/wait` with
+`{ "reviews": ["<review job id>", …], "wait_s": 540 }`, under the same job token,
+naming every review you are waiting for: a review the call does not name is not
+covered by its answer. Give the command a timeout longer than `wait_s` (on Claude
+Code, the Bash tool's `timeout` of 600000 ms; Pi's bash has none by default). Each
+review's row in the answer gives its `state`, `counts_as_coverage`, `resume` and,
+once delivered, `report`: the reviewer's session transcript, whose last message is
+its report. Then act on the answer's `outcome`:
+- `settled`: every named review has delivered. A row with
+  `counts_as_coverage: false` is not coverage until it is replaced under the blind
+  rules below. A row with `replaced_by` set is not uncovered: that review
+  replaced it, and it is the one to wait for.
+- `limit`: nothing settled within `wait_s` (at most 540, default 100): call it
+  again with the same body. A `stopped` row with `resume` set was stopped by its
+  provider's usage limit, and GC resumes it by itself: keep waiting for it. A
+  request still `queued` after a full 540 s wait is the nested-admission gap the
+  minion playbook says to report.
+- `review_failed`: the failed review's part is not covered. Replace it with a new
+  request and a new job id, then wait again naming the new job id in its place and
+  every other review that has not delivered.
+- `review_stopped`: a review stopped and GC does not resume it by itself, so its
+  part is not covered and you may not replace it. Report it, naming its request id
+  and state, and end your turn: operations resumes or bins it. Never name it in
+  another wait: that wait answers at once. A stop GC was to resume answers the
+  same way once GC has checked it 30 minutes or more after it was due and still
+  not resumed it, its row's `resume.overdue` true: treat it as stopped.
+- `service_stopping`: GC is restarting, and your turn resumes after it: then call
+  it again with the same body.
 
 Independent terminal sessions are permitted only for explicit owner-directed
 external development outside a GC job, with durable session/pane receipts; a GC
@@ -134,11 +190,19 @@ for independent review only, and each class shows no more than this:
 The repository's `.gru-command/worktree.toml`, as it stood at the base the lane
 was cut from, can narrow or turn off both (`[review]`).
 
+The service carries only to the current head of the lane's branch. So when the
+base branch is merged into the lane after a round and before its fixes are
+committed, ask for that merge's carry while the merge is the lane's head, before
+committing the fix; the fix is then checked from the carried head (below).
+
 - When it answers carried, write the receipt, class and both heads in the review
   triage log. The answer covers every lens whose counted coverage is at the head
   you asked from, the blind lens included: commission none of those for the new
   head. A lens last counted at an earlier head needs its own carry from that
-  head, or its round.
+  head, or its round. The one exception is a fix-checked head: ask from the fix
+  commit, and a carry from it keeps the new head fix-checked for every lens. The
+  round, the check and the carry together are the coverage, and the lenses that
+  did not check the fix commit are still named as not having seen it.
 - When it answers not carried, run the later round as below. Not carried is an
   ordinary answer, not a fault; treat any other response, an error included, the
   same way.
@@ -149,8 +213,11 @@ was cut from, can narrow or turn off both (`[review]`).
   has no counted coverage, and never replaces verification of the new head (CI,
   or the local full run where the repository uses one) or the final native
   Perkins review, which still judge the exact final head.
-- Do not ask, and run the round, when the new commits fix a `behaviour` or
-  `process` finding: a carry never shows that a fix works. Only a group whose
+- Do not ask, and check the fix as below, when the new commits fix a
+  `behaviour` or `process` finding: a carry never shows that a fix works. A fix
+  commit made on a head the carry reached from a head a full round reviewed is
+  checked the same way, from the carried head; a fix on a head carried from a
+  fix-checked head earns a full round. Only a group whose
   members are all `evidence`, none changed to `evidence` from `behaviour` or
   `process` in this same triage, may be closed across a carried commit: compare
   the corrected text against the code at the new head, and name the receipt in
@@ -158,7 +225,10 @@ was cut from, can narrow or turn off both (`[review]`).
 
 ## Rounds after the first
 
-The first round of each lens reviews the whole change. A later round of a lens
+The first round of each lens reviews the whole change. After it a review is one
+of two kinds, named by `review_delta.kind`: the focused check of the one commit
+that fixes a round's findings (`"fix-check"`, below), or a full round
+(`"round"`, the default), which a fix must earn. A later round of a lens
 whose earlier review counted is incremental: commission it with `target_base` set
 to the last head that lens reviewed with counted coverage (or omit `target_base`;
 the service then uses `last_reviewed_sha`) and a `review_delta` naming that head:
@@ -187,10 +257,10 @@ adds), when more than 64 findings qualify (never drop one), when the delta
 changes more than 500 files, or when the head does not descend from the last
 reviewed head (a rebase has no delta).
 
-Each claims lens gets every logged finding, from every lens (the blind lens's
-included), that was fixed since or is still open, and answers for each by id
-whether it is addressed and whether the surface it touched regressed, then
-reads everything new in the delta in full. A prior finding's anchor stays in
+In a full round, each claims lens gets every logged finding, from every lens
+(the blind lens's included), that was fixed since or is still open, and answers
+for each by id whether it is addressed and whether the surface it touched
+regressed, then reads everything new in the delta in full. A prior finding's anchor stays in
 scope even where the delta does not touch it, so no lens loses sight of a
 surface it flagged. Callers, consumers and tests of anything the delta changes
 stay in scope too; only code unrelated to the delta may rely on a lens's verdict
@@ -209,7 +279,14 @@ A failed lens is a reviewer job that ended without a report (crashed, cancelled,
 refused or stopped), reported its content missing or unreadable, or delivered a
 blind report that `blind-coverage` does not read `qualifying: true`. Record it,
 re-commission it or report the infrastructure failure as above, and treat that
-lens's coverage as missing until a replacement reports. A replacement or later
+lens's coverage as missing until a replacement reports. When the failed lens
+delivered a report (its content missing or unreadable), its replacement reviews
+the same head as the same kind of review and names it:
+`"replaces_review": { "job_id": "<failed review>", "reason": "<why it failed>" }`.
+The failed report stays on record and stops counting on that head, and
+`review-rounds` lists it as replaced; without the name the head counts both, and
+every later full round needs one lens more. Never replace a report that raised
+findings to set them aside: triage them. A replacement or later
 re-review of that lens covers from the last head where it had counted coverage (or
 the base): that head is its `target_base` and `review_delta.last_reviewed_sha`,
 never a later head it did not cover, and every surface it flagged stays in scope
@@ -297,35 +374,133 @@ verdict. Then:
   is corrected with its reason, never to drop work the approved intent or
   acceptance still requires. Log each correction as `corrected` (with the commit
   of any code fix) and name it in the handoff.
-- Fix all actionable in-scope defects — every other surviving group — and
-  add/run regressions.
+- Fix all actionable in-scope defects — every other surviving group — in one
+  commit on the reviewed head, with their regressions, and run them. That one
+  commit answers every finding of the round: never one commit per finding. Its
+  message names no finding, claim or reason (say `review fixes`): the blind lens
+  reads history, and that commit is its whole input. The triage log ties the
+  commit to the findings.
 
 Close each fixed group by its class. A group whose members are all `evidence`
 needs no new lens round only when its fix leaves the reviewed head unchanged —
 the PR body, the spec or this triage log, never a commit — and no member was
 changed to `evidence` from `behaviour` or `process` in this same triage (such a
-change is logged with its reason, and its group is re-reviewed this round). It
+change is logged with its reason, and its group lands in the round's one fix
+commit and is checked with it). It
 is closed by the deterministic evidence check (#635) passing, citing its output,
 once that check covers the record, or else by comparing the corrected record
 against the code at the reviewed head; the closure's row names the record and
 exactly what it was compared with. Any other fixed group — one with a
 `behaviour` or `process` member, or any fix that commits (a docs commit moves the
-head) — is re-reviewed on the new head by every lens its route requires, as a
-round after the first, so final-head coverage and blind coverage of the exact
-head hold. The one other way they hold is for a group whose members are all
+head) — lands in the round's one fix commit, which gets the focused check below.
+The one other way coverage holds at the new head is for a group whose members are all
 `evidence` (none reclassified in this triage) whose commits the coverage carry
 above answers carried for: the carried receipt stands for that coverage at the
-new head, for the lenses counted at the head it was asked from, and no round is
+new head, for the lenses counted at the head it was asked from, and no check is
 run for them.
+
+## After the fixes: the focused check
+
+Send the fix commit only to the lenses that raised a finding it answers, as a
+fix-check: `review_delta` with `"kind": "fix-check"`, `last_reviewed_sha` the head
+the round reviewed (or the head a carry from it reached), `target_base` that same
+head (or omit it), `target_sha` the fix commit, and `round` counted as for any
+later review:
+
+```json
+"review_delta": {
+  "round": 2,
+  "kind": "fix-check",
+  "last_reviewed_sha": "<head the round reviewed>",
+  "prior_findings": [
+    { "id": "R1-E1", "anchor": "src/limit.ts:12-14", "class": "behaviour", "claim": "the limit is off by one" }
+  ],
+  "outside_reviewed": [
+    { "path": "test/limit.test.ts", "reason": "regression test for R1-E1" }
+  ]
+}
+```
+
+- Each claims lens gets exactly the findings it raised that the commit answers,
+  answers each by id, and reads the whole commit in full.
+- The blind lens, when it raised findings, gets the commit and nothing else:
+  `review_role` `blind`, an `input_package` from the reviewed head to the fix
+  commit, and no `prior_findings`. Its findings are re-checked by id by the
+  verification lens, which joins the check for them alone, even on a route that
+  does not otherwise use it.
+- A lens whose findings the commit does not answer is not commissioned.
+- Every fix-check, the blind lens's included, carries `outside_reviewed`: every
+  file the commit changes outside the change the round reviewed, each with why
+  it changes no behaviour (a regression test, say). No lens reads the reasons:
+  the service shows every lens the paths only, and each lens judges for itself
+  whether a file changes behaviour. The reasons stay on the record and go into
+  the handoff, where the owner and Perkins read them. A file outside it that
+  does change behaviour earns a full round.
+
+The service admits a fix-check only from a head a full round reviewed, or one a
+carried receipt brings such a round's coverage to; only for one commit with
+one parent; only for a claims lens that names findings; and only when every
+file outside the reviewed change is named, and every name is such a file.
+Anything else is refused `400 review_delta_invalid`, saying a full round is
+earned. It never starts from a head only a fix-check reviewed, or one carried
+from such a head, so the final head is at most one fix commit, plus carries,
+from a full round. A full round needs as many lenses as the round before it:
+one lone round review never makes a head a full round's.
+
+Triage the check's findings as above. Then:
+
+- Nothing at `medium` or above: review ends. The check's `low` findings get no
+  commit: list each in the handoff as found and left, with its reason.
+- A `medium` or `high` finding, a fix that changes behaviour outside what the
+  round reviewed, or fixes that cannot land as one commit on the reviewed head:
+  a full round is earned. Fix it, with the check's lows, in one commit and run
+  a full round on that head: every lens the route requires, incremental from
+  its last counted head (`"kind": "round"`). When nothing needs fixing (the
+  change outside was intended), the full round runs on the fix commit itself,
+  and a lens whose last counted head is that commit (it fix-checked it) starts
+  from its last full-round head instead: a check of a commit is not a round of
+  it. Its findings are fixed in one commit and checked the same way.
+- Low findings alone never earn a full round. A round's lows are fixed in its
+  one fix commit or rejected with their reason, and listed in the handoff.
+
+What a fix-check is not: the lenses that raised nothing have not seen the fix
+commit. Its coverage reads `coverage_kind: "fix-check"` in the request's
+readback, never a round's, and the handoff names the fix commit, the lenses
+that checked it and the lenses that did not. A fix commit no claims lens
+checked is not covered at all: "checked by: none" never reads as covered.
+
+## A commit that answers no reviewer's finding
+
+A fix for a native Perkins blocker, a repair for a failed check (CI, or the
+local full run), or any other commit no lens raised a finding for is reviewed
+like a fix, never left unseen:
+
+- On a head a full round reviewed (directly, or through one carry): a
+  fix-check by two lenses, both required. The verification lens takes the
+  blocker or the failed check as its finding, by id and with its evidence — for
+  example `{ "id": "P1", "anchor": "src/limit.ts:12", "class": "behaviour", "claim": "Perkins blocker: the limit is not enforced on retry" }`,
+  or the failed check's name, run and first failing test as the claim — and
+  the blind lens reads the commit.
+- On a head only a fix-check reviewed (or one carried from it), or for a commit
+  that resolves a merge conflict: a full round. Fix-checks never chain, and a
+  merge is never fix-checked.
 
 Use [[gc-resource:skills/gc-build/references/claims-check.md]] to check evidence
 honesty and [[gc-resource:skills/gc-build/references/deletion-check.md]] for
 removals. Do not offload known required work into new backlog.
-Re-engage independent reviewers on the resulting changed head, each lens
+Re-engage independent reviewers on a changed head only as the focused check, an
+earned full round and a commit that answers no finding above say, each lens
 incrementally from the last head it reviewed with counted coverage; preserve
 previous receipts and record what changed. Re-run affected verification and
 confirm exact final-head coverage before concluding review. Exact final-head
-coverage is met by a counted review at the final head, or by a counted review at
-an earlier head plus a carried receipt from that head to the final one.
+coverage is met by a full round at the final head, or at an earlier head plus a
+carried receipt from that head to the final one: read the head in
+`GET /api/dispatch/jobs/{{context.jobId}}/review-rounds`, and it counts only
+with `"round_head": true`. Or it is
+fix-checked: a full round counted at the head the fix commit sits on (directly,
+or through one carry); a counted fix-check of that commit by at least one claims
+lens and by every lens whose findings it answers, none of which earned a full
+round; and a final head that is the fix commit or is reached from it by one
+carry. A fix-check never stands in for a full round it earned.
 
 Continue to [[gc-resource:skills/gc-build/present.md]].

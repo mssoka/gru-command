@@ -20,6 +20,7 @@ import {
   type RecoveryWakePort,
   type SlotReArmPort,
 } from '../src/provider-recovery/sensor.js';
+import { providerStopOverdue, PROVIDER_OVERDUE_MS } from '../src/dispatch/review-wait.js';
 import { claudeSnapshot, composeMetadataReaders, type NativeCommandPort } from '../src/provider-recovery/composition.js';
 import { CLAUDE_METADATA_ENDPOINT, type MetadataFetchPort } from '../src/provider-recovery/metadata.js';
 import type { ProbeOutcome, ProviderProbePort, ProbeRoute } from '../src/provider-recovery/probe.js';
@@ -346,6 +347,47 @@ describe('wait establishment (acceptance 1) — explicit evidence only', () => {
     });
     expect(wait?.waiterKind).toBe('silas-slot');
     expect(wait?.slotId).toBe('silas-ops');
+  });
+});
+
+describe('when the sensor last looked (#704)', () => {
+  it('says it has not looked until its first pass since the start, then that pass\'s start, so a check due 31 minutes ago is overdue only once a pass has looked late and left it', async () => {
+    const h = new Harness();
+    h.makeJob('job-1');
+    expect(h.sensor.lastLookedAt).toBeNull();
+    await h.establishMinionWait();
+    // The pass starts now; its check takes a minute.
+    const started = h.now;
+    h.probe.onProbeStart = () => h.advance(60_000);
+    await h.sensor.tick();
+    expect(h.sensor.lastLookedAt).toBe(new Date(started).toISOString());
+    const routeKey = `zai-coding-cn/glm-5.3@${h.probe.fingerprint}`;
+    const due = h.ledger.getProviderRoute(routeKey)?.nextCheckAt ?? '';
+    expect(providerStopOverdue(due, h.sensor.lastLookedAt)).toBe(false);
+    // A sleep or a downtime: the next check is now 31 minutes past.
+    h.advance(Date.parse(due) - h.now + PROVIDER_OVERDUE_MS + 60_000);
+    // After a restart the sensor has not looked yet: not overdue.
+    const restarted = new ProviderRecoverySensor({
+      config: { ...DEFAULT_PROVIDER_RECOVERY_CONFIG, enabled: true, glmGenerationFallback: true },
+      ledger: h.ledger, probe: h.probe, notifications: h.notifications, wake: h.wakePort(), slotReArm: h.reArmPort(),
+      silasHosted: () => true, now: () => h.now,
+    });
+    expect(restarted.lastLookedAt).toBeNull();
+    expect(providerStopOverdue(due, restarted.lastLookedAt)).toBe(false);
+    // One pass checks it and moves the next check on: still not overdue.
+    const looked = h.now;
+    await restarted.tick();
+    expect(restarted.lastLookedAt).toBe(new Date(looked).toISOString());
+    const next = h.ledger.getProviderRoute(routeKey)?.nextCheckAt ?? '';
+    expect(Date.parse(next)).toBeGreaterThan(looked);
+    expect(providerStopOverdue(next, restarted.lastLookedAt)).toBe(false);
+    // Had the pass looked late and left the old time, it would be overdue.
+    expect(providerStopOverdue(due, restarted.lastLookedAt)).toBe(true);
+    expect(providerStopOverdue(due, new Date(Date.parse(due) + PROVIDER_OVERDUE_MS - 1).toISOString())).toBe(false);
+    // A sensor switched off never looks.
+    const off = new Harness({ enabled: false, claudeNative: false });
+    await off.sensor.tick();
+    expect(off.sensor.lastLookedAt).toBeNull();
   });
 });
 

@@ -14,9 +14,14 @@
   flex: 0 1 auto;
 }
 
+/* 320px, not a share of the picker: the bar's line breaking reads the
+   picker at its widest, and a share of a width not yet known would let a
+   long plan name claim its full length there and push the picker (and the
+   theme toggle after it) off the tabs' row. Below 1024px the picker has a
+   row of its own, wider than this; on a phone the select takes the row. */
 .plan-picker__select {
   min-width: 0;
-  max-width: min(100%, 320px);
+  max-width: 320px;
   padding: 7px 12px;
   font-weight: 800;
 }
@@ -389,9 +394,15 @@
 
 body.plan-deck-open { overflow: hidden; }
 
+/* Below 1024px the brand, the tabs, a picker with the longest plan name
+   and the theme toggle cannot share a row: the picker takes its own row
+   and the toggle keeps the brand's (the tabs stay where BUILD has them). */
+@media (max-width: 1023px) {
+  .plan-bar__picker { order: 3; flex: 1 1 100%; }
+}
+
 @media (max-width: 640px) {
   .plan-main { padding: 12px 10px 40px; }
-  .plan-bar__picker { order: 3; flex: 1 1 100%; }
   .plan-picker__select { flex: 1 1 auto; max-width: none; }
   .plan-pane { padding: 12px; }
   .plan-deck-layer { padding: 0; place-items: stretch; }

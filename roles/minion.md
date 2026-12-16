@@ -150,12 +150,36 @@ a changed body, and that refusal names the review that exists — read it
 back, never make a new one for it. A review counts as coverage only when
 its readback says `counts_as_coverage: true` — never while it is queued,
 stopped, failed or missing, and not once its delivery stops counting.
+Wait for your reviews with one call, never a loop of sleeps and
+readbacks: `POST /api/dispatch/jobs/<your job id>/wait` with
+`{ "reviews": ["<review job id>", …], "wait_s": 540 }` (add
+`"ci_sha": "<full head sha>"` to wait for that head's CI too), naming
+every review you are waiting for; a review it does not name is not
+covered by its answer. `wait_s` is at most 540 seconds, default 100.
+Give the command a timeout longer than `wait_s`. Each review's row gives
+its state, whether it counts as coverage and, once delivered, the session
+transcript whose last message is its report. By outcome: `settled` means
+every named review delivered (a row that does not count as coverage is
+still uncovered); `limit` means nothing settled in that time: call it
+again with the same body, and keep waiting for a `stopped` row with `resume` set, which GC
+resumes by itself once its provider's usage limit lifts; `review_failed`
+means that review's part is uncovered: replace it as below and wait
+again naming the new job id in its place and every other review not yet
+delivered; `review_stopped` means a review stopped that GC does not resume
+by itself (or one GC has checked long after it was due and still not
+resumed, whose `resume.overdue` is true), so its part is uncovered and may not be
+replaced: report it as below and never name it in another wait, which would
+answer at once;
+`ci_failed` means fix it and wait on the new head (after a re-run on the
+same head, add `"ci_after_seq"` set to the answer's `ci.observed_seq`);
+`service_stopping` means GC is restarting and your turn resumes after
+it: call it again then.
 Reviewer jobs draw on the same worker budget your lane holds, so a request
-may wait `queued`: do not block waiting past a bounded client wait, never
-send it again or commission a duplicate, and never raise or bypass the
-configured worker limits. If it is still queued or `stopped` when that
-wait ends, stop and report the nested-admission capability gap loudly,
-naming each request id and its state: ending your turn frees your own
+may wait `queued`: never send it again or commission a duplicate, and
+never raise or bypass the configured worker limits. If a wait of the full
+540 s ends at its limit with a request still queued, or a wait answers
+`review_stopped`, stop and report the nested-admission capability gap loudly,
+naming each request id and its state. Ending your turn frees your own
 slot, queued reviews stay queued and start without you, and the
 operations layer resumes or bins a stopped one and schedules the rest.
 Only a `failed` request is replaced — by you, the lane that commissioned

@@ -1363,6 +1363,52 @@ async function crashedProofSlot(config: ReturnType<typeof loadConfig>, recorded?
   return orphan.pid!;
 }
 
+/** A crashed run's proof slot whose verify (`sleep 30`, alone in its own
+ * group) is the child of a holder that never waits for it: once it ends it
+ * stays a zombie, ended and not reaped, as long as the holder lives (as an
+ * orphan does under a busy or non-reaping parent). Returns its pid and a
+ * shell test that is true once that pid is a zombie. */
+async function heldProofSlot(config: ReturnType<typeof loadConfig>): Promise<{ readonly pid: number; readonly ended: string }> {
+  const crashed = new VerificationScheduler({ storageDir: join(config.dataDir, 'verify'), limits: { maxConcurrent: 1, workerBudget: 1, lockWaitTimeoutMs: 1_000, runTimeoutMs: 60_000 } });
+  closers.push(() => crashed.dispose());
+  const lease = await crashed.acquire({ jobId: JOB, scope: ONBOARDING_PROOF_SCOPE, command: 'make test', cwd: config.dataDir, head: H1 });
+  // The child tells its pid once it leads its own group; the holder sleeps and never reaps it.
+  const holder = spawn('perl', ['-e', '$| = 1; my $pid = fork() // die "fork: $!"; if ($pid == 0) { setpgrp(0, 0); print "$$\\n"; exec "sleep", "30" or die "exec: $!"; } sleep 60;'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const pid = Number(await new Promise<string>((resolve) => { holder.stdout!.once('data', (chunk: Buffer) => resolve(chunk.toString('utf8').trim())); }));
+  closers.push(() => {
+    for (const group of [-pid, -holder.pid!]) {
+      try { process.kill(group, 'SIGKILL'); } catch { /* already ended */ }
+    }
+  });
+  holder.stdout!.destroy();
+  holder.unref();
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  crashed.bindPid(lease, pid, 'sleep 30');
+  const realPs = spawnSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
+  return { pid, ended: `${realPs} -o stat= -p ${String(pid)} | grep -q '^ *Z'` };
+}
+
+/** A `ps` first on PATH that, asked by the judge for the verify's command
+ * line (`ps -ww …`), ends the verify's group and waits, bounded, until the
+ * verify shows ended (`ended`), then runs `then`; any other call is the
+ * real `ps`. Returns the folder to put first on PATH. */
+function psThatEndsTheVerify(pid: number, ended: string, then: string): string {
+  const realPs = spawnSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
+  const fakeBin = temp('gru-onboarding-proof-ps-');
+  writeFileSync(join(fakeBin, 'ps'), [
+    '#!/bin/sh',
+    'if [ "$1" = "-ww" ]; then',
+    `  kill -s KILL -- -${String(pid)}`,
+    '  i=0',
+    `  until ${ended}; do i=$((i + 1)); [ "$i" -gt 500 ] && break; sleep 0.01; done`,
+    `  ${then}`,
+    'fi',
+    `exec ${realPs} "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return fakeBin;
+}
+
 /** A verify's process group whose leader exited: its shell, run in `cwd`,
  * backgrounds a member that lives on, then exits (and is reaped). */
 async function groupWithLostLeader(cwd: string): Promise<{ readonly leader: number; readonly member: number; readonly argv: string }> {
@@ -1636,15 +1682,16 @@ describe('the proof\'s budget slot across a restart', () => {
 
   it('a verify that ends while ps reads it is judged again, found gone, and its slot released with no error', async () => {
     const config = verifyConfig();
-    const pid = await crashedProofSlot(config);
+    const { pid, ended } = await heldProofSlot(config);
     const { ledger } = bootLedger();
     const server = createVerificationServer({ config, ledger, worktrees: new InMemoryWorktreePort(temp('gru-onboarding-proof-wt-'), ledger) });
     closers.push(() => server.dispose());
     expect(server.view()).toMatchObject({ lockInUse: true });
-    const realPs = spawnSync('/bin/sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).stdout.trim();
-    const fakeBin = temp('gru-onboarding-proof-ps-');
-    // The judge's read of the verify (`ps -ww …`): its group ends meanwhile, and that read fails.
-    writeFileSync(join(fakeBin, 'ps'), `#!/bin/sh\nif [ "$1" = "-ww" ]; then kill -s KILL -- -${String(pid)}; exit 1; fi\nexec ${realPs} "$@"\n`, { mode: 0o755 });
+    // The judge's read of the verify (`ps -ww …`) fails once the verify has
+    // ended, as a real ps fails only for a pid that is no longer there: a
+    // SIGKILL lands when the killed process next runs, which on a busy
+    // machine is after the kill returns. Held unreaped, it stays a zombie.
+    const fakeBin = psThatEndsTheVerify(pid, ended, 'exit 1');
     const path = process.env['PATH'];
     process.env['PATH'] = `${fakeBin}:${path ?? ''}`;
     const logs: { readonly level: string; readonly msg: string }[] = [];
@@ -1653,9 +1700,33 @@ describe('the proof\'s budget slot across a restart', () => {
     } finally {
       process.env['PATH'] = path;
     }
-    await expectGone(pid);
+    expect(spawnSync('/bin/sh', ['-c', ended]).status).toBe(0);
     expect(server.view()).toMatchObject({ lockInUse: false });
     expect(logs).toContainEqual({ level: 'warn', msg: expect.stringContaining('a budget slot an earlier run left was released; its verify is gone') });
+    expect(logs.filter((entry) => entry.level === 'error')).toEqual([]);
+  });
+
+  it('a verify that has ended but is not reaped yet when ps reads it (ps lists it as <defunct>) is found gone and its slot released, never taken for another process', async () => {
+    const config = verifyConfig();
+    const { pid, ended } = await heldProofSlot(config);
+    const { ledger } = bootLedger();
+    const server = createVerificationServer({ config, ledger, worktrees: new InMemoryWorktreePort(temp('gru-onboarding-proof-wt-'), ledger) });
+    closers.push(() => server.dispose());
+    // It ends between the judge's first look and its read of the command
+    // line, and its parent has not waited for it: the real ps reads a zombie.
+    const fakeBin = psThatEndsTheVerify(pid, ended, '');
+    const path = process.env['PATH'];
+    process.env['PATH'] = `${fakeBin}:${path ?? ''}`;
+    const logs: { readonly level: string; readonly msg: string }[] = [];
+    try {
+      await endOrphanedProofVerifies(() => server.budget(), temp('gru-onboarding-proof-probes-'), (level, msg) => { logs.push({ level, msg }); });
+    } finally {
+      process.env['PATH'] = path;
+    }
+    expect(spawnSync('/bin/sh', ['-c', ended]).status).toBe(0);
+    expect(server.view()).toMatchObject({ lockInUse: false });
+    expect(logs).toContainEqual({ level: 'warn', msg: expect.stringContaining('a budget slot an earlier run left was released; its verify is gone') });
+    expect(logs.filter((entry) => entry.msg.includes('names a live pid that is not its verify'))).toEqual([]);
     expect(logs.filter((entry) => entry.level === 'error')).toEqual([]);
   });
 

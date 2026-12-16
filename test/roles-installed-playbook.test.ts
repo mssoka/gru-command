@@ -271,8 +271,7 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     // The nested-admission constraint and the loud-stop rule must travel
     // into the installed prompt.
     expect(flat).toContain('nested-admission capability gap');
-    expect(flat).toContain('do not block waiting');
-    expect(flat).toContain('bounded client wait');
+    expect(flat).toContain('Ending your turn frees your own slot, queued reviews stay queued and start without you');
     expect(flat).toContain('never raise or bypass the configured worker limits');
     // #678: a review request answers at acceptance and is read back; a
     // queued one is never sent again, and only counted coverage counts.
@@ -312,6 +311,16 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('`Authorization: Bearer $GRU_JOB_TOKEN`');
     expect(flat).toContain('never read the `[auth]` token from the service\'s instance config');
     expect(flat).not.toContain('Authenticate local service calls with the `[auth]` token');
+    // #704: one call waits for reviews and CI; no bounded client wait of its own.
+    expect(flat).toContain('Wait for your reviews with one call, never a loop of sleeps and readbacks: `POST /api/dispatch/jobs/<your job id>/wait`');
+    expect(flat).toContain('If a wait of the full 540 s ends at its limit with a request still queued');
+    expect(flat).not.toContain('bounded client wait');
+    // #704 round 1: each outcome says what comes next; a stop GC resumes is waited for.
+    expect(flat).toContain('keep waiting for a `stopped` row with `resume` set, which GC resumes by itself once its provider\'s usage limit lifts');
+    expect(flat).toContain('wait again naming the new job id in its place and every other review not yet delivered');
+    expect(flat).toContain('never name it in another wait, which would answer at once');
+    expect(flat).toContain('a review stopped that GC does not resume by itself (or one GC has checked long after it was due and still not resumed, whose `resume.overdue` is true)');
+    expect(flat).toContain('or a wait answers `review_stopped`, stop and report the nested-admission capability gap loudly');
     // Owner clarification j-761: never a fixed skill-name dependency —
     // not just the retired `bmad-build` literal.
     expect(staged.minion).not.toMatch(/bmad-[a-z][a-z-]*/u);
