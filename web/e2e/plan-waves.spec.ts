@@ -90,7 +90,7 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__approved')).toHaveText('Approved: Shared list, Barcode scanning and Quick add are with the minions now. Each card says how its heist goes.');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the rest of the build plan');
   await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText('Waiting for a free minion');
-  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for Shared list and Barcode scanning to be merged');
+  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting on Shared list and Barcode scanning');
   // Said whole in the narrow column, not cut off.
   const cut = await card(page, 'quick-add').locator('.plan-waves__row > *').evaluate((node) => node.scrollHeight > node.clientHeight + 1);
   expect(cut).toBe(false);
@@ -101,7 +101,7 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
   const pr = card(page, 'shared-list').getByRole('link', { name: 'Ready for you to merge: open the pull request for Shared list' });
   await expect(pr).toHaveAttribute('href', 'https://example.com/pantry-pal/pull/1');
-  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list');
+  await expect(card(page, 'quick-add').locator('.plan-waves__row')).toHaveText('Waiting for you to merge Shared list, and on Barcode scanning');
   await expect(card(page, 'shared-list')).toHaveAttribute('data-tone', 'you');
   expect(await card(page, 'offline-ticks').boundingBox()).toEqual(before);
 
@@ -193,7 +193,7 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   await approve.locator('.plan-waves__go').click();
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.');
   await expect(page.locator('#plan-build .plan-waves__dropped')).toHaveCount(0);
-  await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText('Waiting for Shared list to be merged');
+  await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText('Waiting on Shared list');
 });
 
 test('on a phone the waves are one column read top to bottom, nothing scrolls sideways, every control is 44px tall, and a card opens as a sheet', async ({ page }) => {

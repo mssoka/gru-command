@@ -48,7 +48,7 @@ function card(key: string, question: string, status: 'open' | 'answered'): PlanV
 /** What each heist is now, as the status function words it. */
 function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
   const words: Readonly<Record<HeistState, string>> = {
-    planned: 'Not approved yet', waiting: 'Waiting for Shared list to be merged', queued: 'Waiting for a free minion', working: 'A minion is building it',
+    planned: 'Not approved yet', waiting: 'Waiting on Shared list', queued: 'Waiting for a free minion', working: 'A minion is building it',
     'with-perkins': 'Perkins is checking it', 'ready-to-merge': 'Ready for you to merge', merging: 'Merging', merged: 'Merged', failed: 'It stopped', held: 'Held by you',
   };
   const heists = KEYS.map((key) => {
@@ -310,7 +310,7 @@ describe('after approving', () => {
     });
     expect(rows()).toEqual([1, 1, 1, 1, 1]);
     expect(r.$$('.plan-waves__approve')).toHaveLength(0);
-    expect(r.text('.plan-waves__row')).toEqual(['Ready for you to merge ↗', 'A minion is building it', 'Waiting for Shared list to be merged', 'Perkins is checking it', 'Perkins is checking it']);
+    expect(r.text('.plan-waves__row')).toEqual(['Ready for you to merge ↗', 'A minion is building it', 'Waiting on Shared list', 'Perkins is checking it', 'Perkins is checking it']);
     expect(r.$$('.plan-waves__card').map((node) => node.dataset['tone'])).toEqual(['you', 'work', 'quiet', 'perkins', 'perkins']);
     const link = r.$<HTMLAnchorElement>('.plan-waves__pr');
     expect([link.href, link.getAttribute('aria-label')]).toEqual(['https://example.com/pantry-pal/pull/1', 'Ready for you to merge: open the pull request for Shared list']);

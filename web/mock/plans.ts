@@ -687,9 +687,15 @@ function stateWords(state: HeistState, waitsOn: readonly { readonly title: strin
   switch (state) {
     case 'planned': return 'Not approved yet';
     case 'waiting': {
-      const yours = waitsOn.filter((other) => other.state === 'ready-to-merge').map((other) => other.title);
-      if (yours.length > 0) return `Waiting for you to merge ${joinNames(yours)}`;
-      return `Waiting for ${joinNames(waitsOn.filter((other) => other.state !== 'merged').map((other) => other.title))} to be merged`;
+      // As GC's status function says it (src/plans/build-status.ts).
+      const open = waitsOn.filter((other) => other.state !== 'merged');
+      const yours = open.filter((other) => other.state === 'ready-to-merge').map((other) => other.title);
+      const rest = open.filter((other) => other.state !== 'ready-to-merge').map((other) => other.title);
+      const failed = open.filter((other) => other.state === 'failed').map((other) => other.title);
+      const base = yours.length > 0
+        ? `Waiting for you to merge ${joinNames(yours)}${rest.length > 0 ? `, and on ${joinNames(rest)}` : ''}`
+        : `Waiting on ${joinNames(rest)}`;
+      return failed.length === 0 ? base : `${base}: ${joinNames(failed)} ${failed.length === 1 ? 'has' : 'have'} failed`;
     }
     case 'queued': return 'Waiting for a free minion';
     case 'working': return 'A minion is building it';
