@@ -5,7 +5,7 @@ import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PlanBuildApproval, PlanRecord } from '../ledger/plans.js';
 import type { BlueprintDocument } from './blueprint-doc.js';
-import { buildStatus, UNREADABLE_STATUS, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
+import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import type { BuildStatus, BuildSummary } from './build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from './build-slice.js';
 
@@ -32,7 +32,11 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from '
  * change of any heist's state or words calls the page back. What only time
  * changes (GitLab evidence ageing out, GC's merge request going unanswered)
  * is heard by one timer, set at the earliest moment any watched answer can
- * expire and set anew on each read; none when nothing can. Nothing polls.
+ * expire and set anew on each read; none when nothing can. It is never set
+ * for more than ten minutes (a timer's clock stops while the computer
+ * sleeps): when it fires and nothing has run out, it sets itself again. A
+ * refresh that fails is tried again later, longer each time, and logged a
+ * few times only; a good read starts afresh. Nothing polls.
  *
  * One plan GC can't read shows as `UNREADABLE_STATUS` and is logged with
  * its name; the other plans are untouched.
@@ -123,18 +127,25 @@ interface Gate {
   readonly closed: 'GitHub' | 'GitLab' | null;
 }
 
-/** One plan's read: its status, the heists handed over, and the earliest
+/** One plan's read: its status, the heists handed over, the job each of
+ * their entries became (by job id: the heist's key), and the earliest
  * moment an answer it rests on can expire (Infinity: none can). */
 interface PlanRead {
   readonly status: BuildStatus | null;
   readonly handed: readonly HandedOverHeist[];
+  readonly jobs: ReadonlyMap<string, string>;
   readonly expires: number;
 }
 
 /** The most jobs (or entries) whose answer is kept; past it the cache starts again. */
 const GATE_CACHE_MAX = 2000;
-/** The longest a timer is set for (setTimeout's limit). */
-const LONGEST_TIMER_MS = 2 ** 31 - 1;
+/** The longest a timer is set for: a timer's clock stops while the
+ * computer sleeps, so a long one would fire late by the time it slept. */
+export const LONGEST_TIMER_MS = 10 * 60_000;
+/** After a refresh that failed: the first wait, doubled each time up to
+ * the longest timer; past this many failures it is no longer logged. */
+const RETRY_FIRST_MS = 1_000;
+export const REFRESH_FAILURES_LOGGED = 3;
 
 /** Who a `pipeline.held` names. */
 function holdActor(by: unknown): HoldActor {
@@ -201,7 +212,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         for (const approval of approvals.filter((candidate) => candidate.repo === repo)) {
           for (const key of approval.selected) {
             if (key === BLUEPRINT_FILE_HEIST) continue;
-            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands` });
+            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands: ${UNMANAGED_REMEDY}` });
           }
         }
         continue;
@@ -316,6 +327,15 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const review = gates([...jobs.values()]);
     const held = holds(entries);
     const out = new Map<string, PlanRead>();
+    /** The job each entry of these heists became: whichever approval made it. */
+    const jobsOf = (heists: readonly HandedOverHeist[]): ReadonlyMap<string, string> => {
+      const found = new Map<string, string>();
+      for (const heist of heists) {
+        const jobId = heist.entryId === null ? null : entries.get(heist.entryId)?.jobId ?? null;
+        if (jobId !== null) found.set(jobId, heist.key);
+      }
+      return found;
+    };
     for (const plan of plans) {
       const mine = handed.get(plan.id);
       try {
@@ -329,14 +349,15 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
         failing.delete(plan.id);
-        out.set(plan.id, { status, handed: heists, expires });
+        out.set(plan.id, { status, handed: heists, jobs: jobsOf(heists), expires });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (failing.get(plan.id) !== message) {
           failing.set(plan.id, message);
           options.log?.('error', 'build status: GC can\'t tell how this plan\'s build stands', { plan_id: plan.id, plan_name: plan.name, error: message });
         }
-        out.set(plan.id, { status: UNREADABLE_STATUS, handed: mine instanceof Error || mine === undefined ? [] : mine, expires: Number.POSITIVE_INFINITY });
+        const heists = mine instanceof Error || mine === undefined ? [] : mine;
+        out.set(plan.id, { status: UNREADABLE_STATUS, handed: heists, jobs: jobsOf(heists), expires: Number.POSITIVE_INFINITY });
       }
     }
     return out;
@@ -348,8 +369,11 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     readonly listeners: Set<() => void>;
     ids: ReadonlySet<string>;
     seen: string;
-    /** The earliest moment an answer this plan's status rests on can expire. */
+    /** The earliest moment an answer this plan's status rests on can expire,
+     * or, after a refresh that failed, when to try again. */
     expires: number;
+    /** Refreshes that failed in a row. */
+    failures: number;
   }
   const watchers = new Map<string, Watched>();
   const dirty = new Set<string>();
@@ -380,6 +404,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     // Margo may have written a version since: read the plan as it is now.
     watched.plan = ledger.listPlans().find((plan) => plan.id === planId) ?? watched.plan;
     const result = read([watched.plan]).get(planId)!;
+    watched.failures = 0;
     watched.ids = idsOf(result.handed, result.status);
     watched.expires = result.expires;
     const seen = fingerprint(result.status);
@@ -399,9 +424,19 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     flushing = null;
     for (const planId of [...dirty]) {
       dirty.delete(planId);
-      try { refresh(planId); } catch (error) { options.log?.('error', 'build status refresh failed', { plan_id: planId, error: String(error) }); }
+      try { refresh(planId); } catch (error) { refreshFailed(planId, error); }
     }
     arm();
+  }
+  /** Try again later, longer each time; log the first few only. */
+  function refreshFailed(planId: string, error: unknown): void {
+    const watched = watchers.get(planId);
+    if (watched === undefined) return;
+    watched.failures += 1;
+    watched.expires = now() + Math.min(LONGEST_TIMER_MS, RETRY_FIRST_MS * 2 ** (watched.failures - 1));
+    if (watched.failures > REFRESH_FAILURES_LOGGED) return;
+    const last = watched.failures === REFRESH_FAILURES_LOGGED;
+    options.log?.('error', last ? 'build status refresh failed again: GC keeps trying, and logs it again once a read works and fails anew' : 'build status refresh failed', { plan_id: planId, error: String(error), failures: watched.failures });
   }
   /** The entry or job ids an event is about. */
   function eventIds(event: BusEvent): readonly string[] {
@@ -435,12 +470,15 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const statuses = read(plans);
       const jobs = new Map<string, JobPlan>();
       for (const plan of plans) {
-        const { status, handed } = statuses.get(plan.id)!;
+        const { status, handed, jobs: keys } = statuses.get(plan.id)!;
         const planned = new Map((versionCache.get(plan.id)?.document?.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
-        for (const heist of status?.heists ?? []) {
-          if (heist.jobId === null) continue;
-          const title = planned.get(heist.key) ?? [...handed].reverse().find((candidate) => candidate.key === heist.key)?.title ?? heist.key;
-          jobs.set(heist.jobId, { planId: plan.id, planName: plan.name, key: heist.key, title, requirements: heist.requirements });
+        // Each job finds its plan through its own entry, whichever approval
+        // made it: the work as approved and a change beside it alike.
+        for (const [jobId, key] of keys) {
+          const last = [...handed].reverse().find((candidate) => candidate.key === key);
+          const title = planned.get(key) ?? last?.title ?? key;
+          const requirements = status?.heists.find((heist) => heist.key === key)?.requirements ?? last?.covers ?? [];
+          jobs.set(jobId, { planId: plan.id, planName: plan.name, key, title, requirements });
         }
       }
       return { summaries: summariesOf(plans, statuses), jobs };
@@ -449,7 +487,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       let watched = watchers.get(plan.id);
       if (watched === undefined) {
         const result = read([plan]).get(plan.id)!;
-        watched = { plan, listeners: new Set(), ids: idsOf(result.handed, result.status), seen: fingerprint(result.status), expires: result.expires };
+        watched = { plan, listeners: new Set(), ids: idsOf(result.handed, result.status), seen: fingerprint(result.status), expires: result.expires, failures: 0 };
         watchers.set(plan.id, watched);
         arm();
       }
