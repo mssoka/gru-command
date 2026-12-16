@@ -424,6 +424,26 @@ describe('plan routes', () => {
       if (detail !== '') expect(String(reply.body['detail'])).toContain(detail);
     }
 
+    // The cards and the Blueprint stay in step: redraw first, then withdraw or ask.
+    const other = await newPlan();
+    const flow = (unsure: string | null) => ({ lanes: [{ id: 'you', name: 'You' }], steps: [
+      { id: 'start', lane: 'you', kind: 'start', title: 'Start', next: 'add' },
+      { id: 'add', lane: 'you', kind: 'step', title: 'Add', next: 'end', ...(unsure === null ? {} : { unsure }) },
+      { id: 'end', lane: 'you', kind: 'end', title: 'End' },
+    ] });
+    await call('POST', `/api/plans/${other}/questions`, { questions: [openCard('c')] });
+    await call('POST', `/api/plans/${other}/blueprint`, { document: doc('one', { flow: flow('c') }) });
+    const resting = await call('POST', `/api/plans/${other}/questions/c/withdraw`);
+    expect([resting.status, resting.body['error'], resting.body['detail']]).toEqual([409, 'card_in_blueprint',
+      'the Blueprint\'s step "add" rests on the card "c": write the Blueprint without it first, then withdraw the card']);
+    await call('POST', `/api/plans/${other}/questions/c/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect((await call('POST', `/api/plans/${other}/blueprint`, { document: doc('one', { flow: flow(null), shape: 'agreed' }) })).status).toBe(200);
+    const agreed = await call('POST', `/api/plans/${other}/questions`, { questions: [openCard('late')] });
+    expect([agreed.status, agreed.body['error'], String(agreed.body['detail'])]).toEqual([409, 'blueprint_agreed',
+      'the Blueprint is agreed, and an agreed Blueprint has no card waiting: write the Blueprint back to drafting first ("shape": "drafting"), then ask']);
+    const listed = (await call('GET', '/api/plans')).body['plans'] as { id: string; shape: string | null; oldestWaitingAt: string | null }[];
+    expect(listed.find((plan) => plan.id === other)).toMatchObject({ shape: 'agreed', oldestWaitingAt: null });
+
     const nine = Array.from({ length: 9 }, (_, index) => openCard(`q${index}`));
     expect(await call('POST', `/api/plans/${id}/questions`, { questions: nine })).toMatchObject({ status: 409, body: { error: 'deck_full' } });
     expect((await call('POST', `/api/plans/${id}/questions`, { questions: nine.slice(0, 7) })).status).toBe(201);

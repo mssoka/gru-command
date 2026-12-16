@@ -118,7 +118,7 @@ describe('the mock planner (#693)', () => {
     expect([first.blueprint.format, first.marks]).toEqual([2, []]);
     // What the mock wrote is what the real parser keeps, unchanged.
     expect(parseBlueprintDocument(first.blueprint.document, { previous: null, cards: first.questions })).toEqual(first.blueprint.document);
-    expect(first.blueprint.document.flow?.steps.find((step) => step.unsure !== null)?.unsure).toBe('data-storage');
+    expect(first.blueprint.document.flow?.steps.filter((step) => step.unsure !== null).map((step) => step.unsure)).toEqual(['sign-in', 'data-storage']);
     expect(first.blueprint.document.sections.what).toContain('A household app that knows what is in the pantry.');
 
     const kept = await call<{ mark: { kind: string; text: string } }>('POST', `/api/plans/${planId}/assumptions/sync-speed/keep`, { revision: 1 });
@@ -143,6 +143,28 @@ describe('the mock planner (#693)', () => {
     expect(await refused('GET', `/api/plans/${planId}/blueprint/3`)).toEqual([404, 'blueprint_not_found']);
     expect(await refused('POST', `/api/plans/${planId}/assumptions/nothing/keep`, { revision: 2 })).toEqual([400, 'plan_invalid']);
     expect(await refused('POST', `/api/plans/${planId}/ideas/nothing/star`, { starred: true })).toEqual([409, 'blueprint_changed']);
+  });
+
+  it('says which answers changed since the revision was drawn, lists each plan\'s shape and longest wait, and lapses a keep her rewording ends, as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    type View = { questions: readonly { key: string; changedSinceBlueprint: boolean; askedAt: string }[]; marks: readonly { key: string }[]; blueprint: { revision: number } };
+    const changed = async (): Promise<[string, boolean][]> =>
+      (await call<View>('GET', `/api/plans/${planId}`)).questions.map((question) => [question.key, question.changedSinceBlueprint]);
+    expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
+    const { plans } = await call<{ plans: readonly { id: string; shape: string | null; oldestWaitingAt: string | null }[] }>('GET', '/api/plans');
+    const asked = (await call<View>('GET', `/api/plans/${planId}`)).questions[0]!.askedAt;
+    expect(plans.find((plan) => plan.id === planId)).toMatchObject({ shape: 'drafting', oldestWaitingAt: asked });
+    // She drew revision 1 before the owner answered: the answer is news to it.
+    await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
+    expect(await changed()).toEqual([['data-storage', true], ['sign-in', false]]);
+    await call('POST', `/api/plans/${planId}/assumptions/sync-speed/keep`, { revision: 1 });
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Ten seconds at most.', about: { kind: 'assumption', key: 'sync-speed', intent: 'change', revision: 1 } });
+    await expect.poll(async () => (await call<View>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(2);
+    // Her next revision read the answer, and reworded the kept assumption: the keep lapsed.
+    expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
+    expect((await call<View>('GET', `/api/plans/${planId}`)).marks).toEqual([]);
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {

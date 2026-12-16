@@ -153,6 +153,15 @@ describe('deck order', () => {
   it('shows the end screen when nothing is open', () => {
     expect(deckScreen(createDeck([])).kind).toBe('end');
   });
+
+  it('opens at the card it is asked to (a step\'s card in the Blueprint), waiting or answered, and refuses a key that is no card', () => {
+    const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const };
+    expect(shownKey(createDeck([NEVER, WEB, DATA], {}, {}, 'never'))).toBe('never');
+    const atAnswered = createDeck([answered, WEB, NEVER], {}, {}, 'data-storage');
+    expect(shownKey(atAnswered)).toBe('data-storage');
+    expect(deckScreen(atAnswered).kind).toBe('card');
+    expect(() => createDeck([NEVER], {}, {}, 'nothing')).toThrow('createDeck: startAt "nothing" is not one of the plan\'s cards');
+  });
 });
 
 describe("Margo's pick is pre-selected", () => {

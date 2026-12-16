@@ -33,7 +33,9 @@ import type {
   PlanQuestionJson,
   PlanRecordJson,
   PlanStreamEventJson,
+  PlanSummaryJson,
   PlanTurnJson,
+  PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { pantryPalDocument } from './plan-examples.js';
 
@@ -52,6 +54,11 @@ interface MockPlan {
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
+  /** Each answered card's answer and note, as JSON, as her newest turn read
+   * them (GC's planner read); null before her first turn. */
+  turnRead: Record<string, string> | null;
+  /** The same, as the current revision's writer knew them (GC's `knew`). */
+  knew: Record<string, string>;
   readonly streams: Set<(event: PlanStreamEventJson) => void>;
 }
 
@@ -146,6 +153,24 @@ function record(entry: MockPlan, author: PlanMessageJson['author'], body: string
   return message;
 }
 
+/** Every answered card's answer and note, as GC compares them. */
+function answersOf(entry: MockPlan): Record<string, string> {
+  return Object.fromEntries(entry.questions
+    .filter((question) => question.status === 'answered')
+    .map((question) => [question.key, JSON.stringify({ answer: question.answer, note: question.note })]));
+}
+
+/** The view's cards, each saying whether its answer changed since the
+ * current revision was drawn, as GC decides it. */
+function viewQuestions(entry: MockPlan): readonly PlanViewQuestionJson[] {
+  const document = entry.blueprint?.format === 2;
+  return entry.questions.map((question) => ({
+    ...question,
+    changedSinceBlueprint: document && question.status === 'answered' &&
+      entry.knew[question.key] !== JSON.stringify({ answer: question.answer, note: question.note }),
+  }));
+}
+
 function currentDocument(entry: MockPlan): BlueprintDocument | null {
   return entry.blueprint?.format === 2 ? entry.blueprint.document : null;
 }
@@ -160,6 +185,9 @@ function writeBlueprint(entry: MockPlan, sent: unknown): void {
     if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
     throw error;
   }
+  // What she knew when she wrote it: her turn's read (GC's planner read).
+  entry.knew = entry.turnRead ?? answersOf(entry);
+  if (JSON.stringify(currentDocument(entry)) === JSON.stringify(document)) return;
   const revision = (entry.blueprint?.revision ?? 0) + 1;
   entry.blueprint = { planId: entry.record.id, revision, createdAt: now(), format: 2, document };
   entry.revisions.push(entry.blueprint);
@@ -231,6 +259,7 @@ async function runTurn(id: string, mine: number): Promise<boolean> {
   const entry = plans.get(id);
   if (entry === undefined) return false;
   entry.partial = '';
+  entry.turnRead = answersOf(entry);
   emit(entry, { type: 'turn', state: 'thinking', partial: '' });
   await say(entry, mine, 'Reading the plan first. ');
   if (mine !== generation) return false;
@@ -262,7 +291,16 @@ async function runTurn(id: string, mine: number): Promise<boolean> {
     writeBlueprint(entry, pantryPalDocument(last?.body ?? null));
   } else if (current !== null) {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
-    writeBlueprint(entry, { ...current, sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` } });
+    // An assumption the owner asked to change takes their words, as she
+    // would reword it: a keep on its old words lapses.
+    const reworded = new Map(heard
+      .filter((message) => message.about?.kind === 'assumption' && message.about.intent === 'change')
+      .map((message) => [message.about!.key, message.body.split('\n')[0]!.slice(0, 300)]));
+    writeBlueprint(entry, {
+      ...current,
+      sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
+      assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
+    });
   }
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
@@ -362,7 +400,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   if (segments.length === 0) {
     if (method === 'GET') {
       const list = [...plans.values()]
-        .map((entry) => ({ ...entry.record, openQuestions: entry.record.status === 'archived' ? 0 : entry.questions.filter((question) => question.status === 'open').length }))
+        .map((entry): PlanSummaryJson => {
+          const waiting = entry.record.status === 'archived' ? [] : entry.questions.filter((question) => question.status === 'open');
+          return {
+            ...entry.record,
+            openQuestions: waiting.length,
+            oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
+            shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
+          };
+        })
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
       json(res, 200, { plans: list });
       return;
@@ -376,14 +422,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: entry.questions, marks: entry.marks });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {

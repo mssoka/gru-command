@@ -34,7 +34,8 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 
 export type PlanRoomClient = Pick<
   PlanClient,
-  'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'retry' | 'repositories' | 'stream'
+  | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'retry' | 'repositories' | 'stream'
 >;
 
 /**
@@ -443,13 +444,15 @@ export class PlanRoomView {
     await this.show(pick.id);
   }
 
-  /** Stop the stream and close the deck (the page is going away). */
+  /** Stop the stream, close the deck and let the Blueprint's parts go (the
+   * page is going away). */
   stop(): void {
     this.stopped = true;
     this.generation += 1;
     this.endStream();
     this.stopReread();
     this.closeDeck();
+    this.blueprint.showEmpty();
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -506,6 +509,9 @@ export class PlanRoomView {
     this.closeNewForm();
     this.clearNotice();
     this.renderPicker();
+    // The last plan's Blueprint parts are let go; this plan's are made
+    // when it is read.
+    this.renderBlueprint();
     await this.firstRead(planId, generation);
   }
 
@@ -873,7 +879,7 @@ export class PlanRoomView {
     try {
       const plan = await this.client.create({ name, repo: this.newRepo.value === '' ? null : this.newRepo.value });
       this.newName.value = '';
-      this.plans = [{ ...plan, openQuestions: 0 }, ...this.plans.filter((known) => known.id !== plan.id)];
+      this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
       this.router.go(plan.id, false);
       await this.show(plan.id);
       this.composeInput.focus();
@@ -889,7 +895,9 @@ export class PlanRoomView {
   // The deck
   // ------------------------------------------------------------------
 
-  private openDeck(): void {
+  /** Put the deck up, at `startAt` when a card is named (the Blueprint
+   * opens it at a step's card) and at the first that waits otherwise. */
+  private openDeck(startAt: string | null = null): void {
     const view = this.view;
     if (this.deck !== null || view === null || view.plan.status !== 'planning') return;
     const planId = view.plan.id;
@@ -905,6 +913,7 @@ export class PlanRoomView {
       questions: view.questions,
       drafts: this.closedDecks.get(planId)?.drafts() ?? {},
       notices: this.closedDecks.get(planId)?.notices() ?? {},
+      ...(startAt === null ? {} : { startAt }),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -1121,17 +1130,27 @@ export class PlanRoomView {
   }
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping and
-   * starring start no turn; writing about a step or an assumption does. */
+   * starring start no turn; writing about a step or an assumption does.
+   * Each write reads the plan again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
       star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
-      say: async (text, about) => {
+      say: (text, about) => this.cardWrite(planId, async () => {
         const sent = await this.client.sayAbout(planId, text, about);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
+      }),
+      revisions: () => this.client.revisions(planId),
+      revision: (revision) => this.client.blueprint(planId, revision),
+      openDeckAt: (cardKey) => {
+        if (planId !== this.planId) return;
+        if (!(this.view?.questions ?? []).some((question) => question.key === cardKey)) {
+          throw new Error(`openDeckAt: "${cardKey}" is not a card of the plan shown`);
+        }
+        this.openDeck(cardKey);
       },
     };
   }

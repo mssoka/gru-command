@@ -1797,7 +1797,13 @@ export const MIGRATIONS: readonly Migration[] = [
     // planner's next revision cannot erase it; one row per (plan, kind,
     // key), and a keep lapses (its row goes) when the assumption's words
     // change. plan_messages.about is the step or assumption an owner
-    // message was sent from, as JSON.
+    // message was sent from, as JSON. plans.planner_read is what the plan's
+    // newest planner turn read of it (answers and marks, plus the answers
+    // she recorded in that turn) and plans.planner_dealt the same for the
+    // newest turn that ended well; plan_blueprints.knew is what a revision's
+    // writer knew of the answers, so the view can say which answers changed
+    // since the revision was drawn. All three are JSON; the Markdown rows of
+    // phase 1 have no knew.
     // LANDING COLLISION: renumber only this unshipped migration if main takes
     // id 47 first.
     id: 47,
@@ -1813,6 +1819,9 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (plan_id, kind, key)
       );
       ALTER TABLE plan_messages ADD COLUMN about TEXT;
+      ALTER TABLE plan_blueprints ADD COLUMN knew TEXT;
+      ALTER TABLE plans ADD COLUMN planner_read TEXT;
+      ALTER TABLE plans ADD COLUMN planner_dealt TEXT;
     `,
   },
 ];

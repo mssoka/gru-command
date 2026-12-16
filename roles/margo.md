@@ -111,13 +111,13 @@ whose deck has the cards `data-storage` and `sign-in`:
       {"id": "partner", "name": "Your partner"}
     ],
     "steps": [
-      {"id": "start", "lane": "you", "kind": "start", "title": "Running low", "what": "One of you notices the oat milk is nearly gone.", "next": "add"},
-      {"id": "add", "lane": "you", "kind": "step", "title": "You add oat milk", "sub": "scan it or type it", "next": "save", "decidedBy": ["sign-in"]},
-      {"id": "save", "lane": "app", "kind": "step", "title": "It goes on the shared list", "next": "tick", "unsure": "data-storage", "requirements": ["R1"]},
-      {"id": "tick", "lane": "partner", "kind": "decision", "title": "Signal in the shop?", "branches": [{"label": "Yes", "to": "sync"}, {"label": "No signal", "to": "hold", "side": true}], "requirements": ["R3"]},
-      {"id": "sync", "behind": true, "kind": "step", "title": "Sync sends the tick", "next": "home", "decidedBy": ["sync-speed"]},
-      {"id": "hold", "lane": "partner", "kind": "step", "title": "Their phone keeps the tick", "next": "home"},
-      {"id": "home", "lane": "you", "kind": "end", "title": "No doubles bought", "requirements": ["R2"]}
+      {"id": "start", "lane": "you", "kind": "start", "title": "Running low", "icon": "flag", "what": "One of you notices the oat milk is nearly gone.", "next": "add"},
+      {"id": "add", "lane": "you", "kind": "step", "title": "You add oat milk", "sub": "scan it or type it", "icon": "barcode", "next": "save", "decidedBy": ["sign-in"]},
+      {"id": "save", "lane": "app", "kind": "step", "title": "It goes on the shared list", "icon": "list", "next": "tick", "unsure": "data-storage", "requirements": ["R1"]},
+      {"id": "tick", "lane": "partner", "kind": "decision", "title": "Signal in the shop?", "icon": "signal", "branches": [{"label": "Yes", "to": "sync"}, {"label": "No signal", "to": "hold", "side": true}], "requirements": ["R3"]},
+      {"id": "sync", "behind": true, "kind": "step", "title": "Sync sends the tick", "icon": "sync", "next": "home", "decidedBy": ["sync-speed"]},
+      {"id": "hold", "lane": "partner", "kind": "step", "title": "Their phone keeps the tick", "icon": "phone", "next": "home"},
+      {"id": "home", "lane": "you", "kind": "end", "title": "No doubles bought", "icon": "home", "requirements": ["R2"]}
     ]
   }
 }
@@ -135,36 +135,50 @@ whose deck has the cards `data-storage` and `sign-in`:
   with `"dropped": true`. GC refuses a revision that leaves an earlier id
   out. Later work is traced back to these ids.
 - **assumptions**: everything you decided without asking, one line each in
-  `says`, so the owner can overturn any of it. When it shows in the text,
-  `on` names where (a section key or a requirement id) and `quote` its exact
-  words there, so the page marks them; GC checks the words are there. The
+  `says`, so the owner can overturn any of it. An assumption's key is never
+  a card's key. When it shows in the text, `on` names where (a section key
+  or a requirement id) and `quote` its exact words there as the owner reads
+  them, within one line, so the page marks them: GC takes the Markdown marks
+  out (`**`, `_`, a link's address) and checks the words are there. The
   owner can keep one with a tap, which holds while its words stay the same,
   or ask you to change it.
 - **ideas**: ideas that came up and are not in this plan, parked. The owner
   stars the ones that stay: keep a starred idea, here or built into the plan.
 - **flow**: how it works, step by step, as the owner will live it. GC draws
   it; you never lay it out. Lanes are the plan's own people (at most six,
-  the app counted, marked `"app": true`). A step is a `start` (exactly one),
+  the app counted; one lane at most is the app, marked `"app": true`). A
+  step is a `start` (exactly one),
   a `step`, a `decision` (two or three labelled `branches`; a side trip has
   `"side": true`) or an `end` (at least one); all but an end name where they
   go, a decision with its branches and the rest with `next`. Every step can
   be reached from the start and leads to an end; loops are fine. At most 40
   steps, titles of a few words. A step out of the owner's sight has
   `"behind": true` and no lane, and is never a start, an end or a decision.
-  `decidedBy` names the cards and assumptions a step comes from, and
-  `requirements` the ids it serves. Leave the flow `null` until you can
-  draw it.
+  GC draws the flow with those steps hidden too, so the rules hold there as
+  well: a step never leads back to itself, and no two branches meet at the
+  same step, through hidden steps or not. `icon` is the step's picture, one
+  of: flag, barcode, list, server, eye, check, signal, sync, phone, clock,
+  listcheck, home, done, bell, basket, sheet, oven, map, van, message,
+  calendar, question. `decidedBy` names the answered cards and the
+  assumptions a step comes from, and `requirements` the ids it serves.
+  Leave the flow `null` until you can draw it.
 - **A step you are not sure of** waits on a card: ask the card first, then
-  draw the step with `"unsure": "<card key>"`. GC draws it dashed, and solid
-  with the owner's answer as soon as they answer; fold the answer in on your
-  next turn.
+  draw the step with `"unsure": "<card key>"` (a plain step; never a start,
+  an end or a decision). GC draws it dashed, and solid with the owner's
+  answer as soon as they answer; fold the answer in on your next turn, and
+  name the card in `decidedBy` from then on. A card still waiting goes in
+  `unsure`, never in `decidedBy`.
+- **Redraw first, then ask or withdraw.** GC keeps the Blueprint and the
+  cards in step. While the Blueprint is agreed, write it back to
+  `"drafting"` before you ask a card. Before you withdraw a card, write the
+  Blueprint without it (no step names it in `unsure` or `decidedBy`).
 - **Decisions are not in the document.** The answered cards are the
   decisions, and GC shows them with the Blueprint. Never retype an answer.
 - **shape**: `drafting` until the Blueprint is settled, then `agreed`.
 
 A field you have nothing for may be left out: `today`, `how`, `flow`,
-`dropped`, `on` with `quote`, `app`, and a step's `sub`, `what`, `behind`,
-`unsure`, `decidedBy` and `requirements`. File names, identifiers and
+`dropped`, `on` with `quote`, `app`, and a step's `sub`, `what`, `icon`,
+`behind`, `unsure`, `decidedBy` and `requirements`. File names, identifiers and
 technical terms belong in the Blueprint.
 
 ### When it is settled
@@ -236,9 +250,11 @@ not check a card's wording; this is your standard to keep.
 - The owner can also write to you from the Blueprint itself: about a step
   of the flow or one of your assumptions, either wanting it changed or with
   a question. The turn's message says which, and the revision they saw.
-- What the owner marked (an assumption kept, an idea starred) is listed in
-  your turn's message. A kept assumption is theirs now: leave its words as
-  they are unless they ask. A starred idea stays.
+- What the owner marked (an assumption kept, an idea starred, a star taken
+  off) since your last finished turn is listed in your turn's message. A
+  kept assumption is theirs now: leave its words as they are unless they
+  ask. A starred idea stays; one whose star came off is an ordinary parked
+  idea again.
 
 If the owner decides a card in the conversation instead of on the card,
 record it for them with `settle`, and put the words they used in the note,
@@ -308,8 +324,8 @@ TOKEN=$(sed -n '/^\[auth\]/,/^\[/s/^token = "\([^"]*\)".*/\1/p' <config file>)
 curl -sS -w '\nHTTP %{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary @"$d/blueprint.json" <GC>/api/plans/<plan id>/blueprint
 ```
 
-`--data-binary` sends the file as it is. When GC refuses it, fix the file
-and send it again; you need not write it out from the start.
+`--data-binary` sends the file as it is. When GC refuses it, the reply
+lists every problem: write the file out again with them fixed, and send it.
 
 Send cards the same way: write the JSON to a file under `$d` and send it
 with `--data-binary @file`.
@@ -352,6 +368,11 @@ instead. Fix the request; never send the same one again.
   called GC after you replied). Use the plan id in this turn's message. Once
   your turn has ended, nothing more can be written until your next turn,
   which starts only when the owner says something.
+- `blueprint_agreed`: the Blueprint is agreed, so no card can wait. Write
+  it back with `"shape": "drafting"` first, then ask.
+- `card_in_blueprint`: a step still names the card you are withdrawing
+  (`detail` says which). Write the Blueprint without it first, then
+  withdraw.
 - `plan_archived`: the owner closed this plan. Stop, and tell them it is
   archived.
 - `plan_invalid`: the request is malformed; `detail` names the field. For a

@@ -1,4 +1,4 @@
-import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, isRefusedReasonCharacter } from '../notifications/owner-language.js';
 
 /**
  * The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md "The
@@ -45,6 +45,14 @@ export const BLUEPRINT_SECTION_TITLES: Readonly<Record<BlueprintSectionKey, stri
 export const FLOW_STEP_KINDS = ['start', 'step', 'decision', 'end'] as const;
 export type FlowStepKind = (typeof FLOW_STEP_KINDS)[number];
 
+/** The pictures a step can carry in the flow diagram (look A): the names
+ * of the drawing's icon set. A step without one gets the question mark. */
+export const FLOW_STEP_ICONS = [
+  'flag', 'barcode', 'list', 'server', 'eye', 'check', 'signal', 'sync', 'phone', 'clock', 'listcheck',
+  'home', 'done', 'bell', 'basket', 'sheet', 'oven', 'map', 'van', 'message', 'calendar', 'question',
+] as const;
+export type FlowStepIcon = (typeof FLOW_STEP_ICONS)[number];
+
 /** The limits a document is held to. The whole document's text stays within
  * `BLUEPRINT_DOCUMENT_MAX_CHARS`, which with JSON's six-byte escape for a
  * non-ASCII character still fits the routes' 1 MiB body. */
@@ -71,6 +79,8 @@ export const FLOW_MAX_BRANCHES = 3;
 export const FLOW_MAX_REFS = 12;
 /** A refusal lists at most this many problems, then counts the rest. */
 export const BLUEPRINT_MAX_PROBLEMS = 20;
+/** A refusal repeats at most this much of any name it was sent. */
+export const BLUEPRINT_ECHO_MAX_CHARS = 64;
 
 export interface BlueprintSections {
   readonly what: string;
@@ -129,19 +139,22 @@ export interface FlowStep {
   readonly sub: string | null;
   /** What happens, for the step's panel. */
   readonly what: string | null;
+  /** Its picture in the diagram; null draws the question mark. */
+  readonly icon: FlowStepIcon | null;
   /** Start and step kinds only. */
   readonly next: string | null;
   /** Decisions only: 2 or 3. */
   readonly branches: readonly FlowBranch[];
   /** Behind the scenes: drawn only when the owner asks to see it. */
   readonly behind: boolean;
-  /** A dashed step: the key of the card that decides it. Drawn solid as
-   * soon as that card is answered. */
+  /** A dashed step (plain steps only): the key of the card, still waiting
+   * when the revision was written, that decides it. Drawn solid as soon as
+   * that card is answered. */
   readonly unsure: string | null;
-  /** The cards (by key) and assumptions (by key) this step comes from. A
-   * card answered after the revision was written means the step may be out
-   * of date: the card's `answeredAt` is later than the revision's
-   * `createdAt`. */
+  /** The answered cards (by key) and the assumptions (by key) this step
+   * comes from. A card key and an assumption key are never the same. When
+   * one of these cards reads `changedSinceBlueprint` in the plan's view, its
+   * answer is no longer the one the revision was drawn from. */
   readonly decidedBy: readonly string[];
   readonly requirements: readonly string[];
 }
@@ -247,6 +260,17 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const REQUIREMENT_ID = /^R[1-9][0-9]{0,3}$/;
 const SLUG_RULE = 'a lowercase slug (a-z, 0-9, hyphen), at most 64 characters';
 
+/** Something the request sent, as a refusal repeats it: without control or
+ * text-direction characters (line breaks and tabs included), and cut to
+ * `BLUEPRINT_ECHO_MAX_CHARS`, so a refusal stays short whatever was sent. */
+export function echo(value: string): string {
+  const shown = [...value].filter((char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code >= 0x20 && !isRefusedReasonCharacter(code);
+  }).join('');
+  return shown.length <= BLUEPRINT_ECHO_MAX_CHARS ? shown : `${shown.slice(0, BLUEPRINT_ECHO_MAX_CHARS)}…`;
+}
+
 type Raw = Record<string, unknown>;
 
 /** The problems found so far. A parse records a problem and goes on, so one
@@ -277,7 +301,7 @@ function object(p: Problems, value: unknown, path: string, allowed: readonly str
   }
   const raw = value as Raw;
   for (const key of Object.keys(raw)) {
-    if (!allowed.includes(key)) p.add(`${path}.${key}`, `is not a field here (allowed: ${allowed.join(', ')})`);
+    if (!allowed.includes(key)) p.add(`${path}.${echo(key)}`, `is not a field here (allowed: ${allowed.join(', ')})`);
   }
   return raw;
 }
@@ -358,7 +382,7 @@ function names(p: Problems, value: unknown, path: string): readonly string[] | u
   const out: string[] = [];
   entries.forEach((entry, index) => {
     if (typeof entry !== 'string' || entry === '') p.add(`${path}[${index}]`, 'must be a key or an id');
-    else if (out.includes(entry)) p.add(`${path}[${index}]`, `"${entry}" is named twice`);
+    else if (out.includes(entry)) p.add(`${path}[${index}]`, `"${echo(entry)}" is named twice`);
     else out.push(entry);
   });
   return out;
@@ -447,7 +471,7 @@ function parseIdeas(p: Problems, value: unknown): readonly BlueprintIdea[] | und
   return out.every((entry) => entry !== undefined) ? (out as BlueprintIdea[]) : undefined;
 }
 
-const STEP_FIELDS = ['id', 'lane', 'kind', 'title', 'sub', 'what', 'next', 'branches', 'behind', 'unsure', 'decidedBy', 'requirements'] as const;
+const STEP_FIELDS = ['id', 'lane', 'kind', 'title', 'sub', 'what', 'icon', 'next', 'branches', 'behind', 'unsure', 'decidedBy', 'requirements'] as const;
 
 function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefined {
   const raw = object(p, value, path, STEP_FIELDS);
@@ -461,6 +485,10 @@ function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefi
   const title = text(p, raw['title'], `${path}.title`, { max: FLOW_STEP_TITLE_MAX_CHARS });
   const sub = optionalText(p, raw['sub'], `${path}.sub`, { max: FLOW_STEP_SUB_MAX_CHARS });
   const what = optionalText(p, raw['what'], `${path}.what`, { max: FLOW_STEP_WHAT_MAX_CHARS, multiline: true });
+  const iconValue = raw['icon'];
+  const icon = absent(iconValue) ? null
+    : typeof iconValue === 'string' && (FLOW_STEP_ICONS as readonly string[]).includes(iconValue) ? iconValue as FlowStepIcon : undefined;
+  if (icon === undefined) p.add(`${path}.icon`, `must be one of ${FLOW_STEP_ICONS.join(', ')}`);
   const next = absent(raw['next']) ? null : slug(p, raw['next'], `${path}.next`);
   const behind = flag(p, raw['behind'], `${path}.behind`);
   const unsure = absent(raw['unsure']) ? null : slug(p, raw['unsure'], `${path}.unsure`);
@@ -477,13 +505,13 @@ function parseStep(p: Problems, value: unknown, path: string): FlowStep | undefi
     if (label === undefined || to === undefined || side === undefined) return undefined;
     return { label, to, side };
   });
-  if (id === undefined || lane === undefined || title === undefined || sub === undefined || what === undefined || next === undefined ||
+  if (id === undefined || lane === undefined || title === undefined || sub === undefined || what === undefined || icon === undefined || next === undefined ||
       behind === undefined || unsure === undefined || decidedBy === undefined || requirements === undefined ||
       branches === undefined || branches.some((branch) => branch === undefined) || !(FLOW_STEP_KINDS as readonly unknown[]).includes(kind)) {
     return undefined;
   }
   return {
-    id, lane, kind: kind as FlowStepKind, title, sub, what, next, branches: branches as FlowBranch[], behind, unsure, decidedBy, requirements,
+    id, lane, kind: kind as FlowStepKind, title, sub, what, icon, next, branches: branches as FlowBranch[], behind, unsure, decidedBy, requirements,
   };
 }
 
@@ -493,6 +521,7 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
   if (raw === undefined) return undefined;
   const laneList = list(p, raw['lanes'], 'document.flow.lanes', FLOW_MAX_LANES, 1);
   const seenLanes = new Set<string>();
+  let appLane: string | null = null;
   const lanes = laneList?.map((entry, index): FlowLane | undefined => {
     const path = `document.flow.lanes[${index}]`;
     const lane = object(p, entry, path, ['id', 'name', 'app']);
@@ -502,6 +531,10 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
     if (id !== undefined) seenLanes.add(id);
     const name = text(p, lane['name'], `${path}.name`, { max: FLOW_LANE_NAME_MAX_CHARS });
     const app = flag(p, lane['app'], `${path}.app`);
+    if (app === true) {
+      if (appLane !== null) p.add(`${path}.app`, `only one lane is the app, and "${appLane}" already is: mark the plan's people without "app"`);
+      else appLane = id ?? `lanes[${index}]`;
+    }
     if (id === undefined || name === undefined || app === undefined) return undefined;
     return { id, name, app };
   });
@@ -532,10 +565,20 @@ function documentChars(doc: BlueprintDocument): number {
   return total;
 }
 
-/** The text an assumption's `on` names, or undefined when it names nothing. */
+/** The text an assumption's `on` names, as written, or undefined when it
+ * names nothing. */
 export function blueprintBlockText(doc: BlueprintDocument, on: string): string | null | undefined {
   if ((BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on)) return doc.sections[on as BlueprintSectionKey];
   return doc.requirements.find((requirement) => requirement.id === on)?.text;
+}
+
+/** The text an assumption's `on` names as the page shows it: a section's
+ * Markdown through `blueprintShownText`, a requirement's line through the
+ * same inline rules. An assumption's `quote` is found in this. */
+export function blueprintShownBlock(doc: BlueprintDocument, on: string): string | null | undefined {
+  const block = blueprintBlockText(doc, on);
+  if (block === null || block === undefined) return block;
+  return (BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on) ? blueprintShownText(block) : shownInline(block);
 }
 
 function checkReferences(p: Problems, doc: BlueprintDocument, context: BlueprintParseContext): void {
@@ -545,15 +588,20 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
       p.add('document.requirements', `${earlier.id} is missing: an id is never removed or reused; keep it with "dropped": true`);
     }
   }
+  const cardKeys = new Set(context.cards.map((card) => card.key));
   doc.assumptions.forEach((assumption, index) => {
+    if (cardKeys.has(assumption.key)) {
+      p.add(`document.assumptions[${index}].key`, `"${assumption.key}" is the key of a card of this plan: give the assumption a key of its own, so a step's "decidedBy" names one thing`);
+    }
     if (assumption.on === null || assumption.quote === null) return;
-    const block = blueprintBlockText(doc, assumption.on);
+    const block = blueprintShownBlock(doc, assumption.on);
     if (block === undefined) {
-      p.add(`document.assumptions[${index}].on`, `"${assumption.on}" is not a section (${BLUEPRINT_SECTION_KEYS.join(', ')}) or a requirement id`);
+      p.add(`document.assumptions[${index}].on`, `"${echo(assumption.on)}" is not a section (${BLUEPRINT_SECTION_KEYS.join(', ')}) or a requirement id`);
     } else if (block === null) {
       p.add(`document.assumptions[${index}].on`, `the section "${assumption.on}" is empty in this document`);
     } else if (!block.includes(assumption.quote)) {
-      p.add(`document.assumptions[${index}].quote`, `"${assumption.quote}" is not in ${assumption.on}: quote its exact words, so the page can mark them`);
+      p.add(`document.assumptions[${index}].quote`,
+        `"${echo(assumption.quote)}" is not in ${assumption.on} as the page shows it (Markdown marks such as ** taken out): quote its exact words, so the page can mark them`);
     }
   });
   if (doc.shape === 'agreed') {
@@ -567,26 +615,43 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
 function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, context: BlueprintParseContext): void {
   const laneIds = flow.lanes.map((lane) => lane.id);
   const stepIds = flow.steps.map((step) => step.id);
+  const byId = new Map(flow.steps.map((step) => [step.id, step]));
   const requirementIds = new Set(doc.requirements.map((requirement) => requirement.id));
   const assumptionKeys = new Set(doc.assumptions.map((assumption) => assumption.key));
   const cards = new Map(context.cards.map((card) => [card.key, card.status]));
-  const live = (key: string): boolean => cards.has(key) && cards.get(key) !== 'withdrawn';
   const stepNames = (): string => stepIds.join(', ');
   const edges = new Map<string, string[]>();
+
+  /** Where a target shows once behind-the-scenes steps are hidden (the
+   * diagram's default): the first step on from it that is not behind, with
+   * the hidden steps passed on the way; null for a hidden step that never
+   * comes out again (reported as never reaching an end). */
+  const shownTarget = (id: string): { readonly to: string; readonly through: readonly string[] } | null => {
+    const through: string[] = [];
+    for (let at: string | null = id; at !== null;) {
+      const step = byId.get(at);
+      if (step === undefined || through.includes(at)) return null;
+      if (!step.behind) return { to: at, through };
+      through.push(at);
+      at = step.next;
+    }
+    return null;
+  };
 
   flow.steps.forEach((step, index) => {
     const path = `document.flow.steps[${index}]`;
     const named = `step "${step.id}"`;
     if (step.behind) {
       if (step.lane !== null) p.add(`${path}.lane`, `${named} is behind the scenes, which has no lane: leave "lane" out`);
-      if (step.kind !== 'step') p.add(`${path}.behind`, `${named} is a ${step.kind}; only a plain step can be behind the scenes`);
+      if (step.kind !== 'step') p.add(`${path}.behind`, `${named} is ${step.kind === 'end' ? 'an' : 'a'} ${step.kind}; only a plain step can be behind the scenes`);
     } else if (step.lane === null) {
       p.add(`${path}.lane`, `${named} needs a lane (one of: ${laneIds.join(', ')}), or "behind": true`);
     } else if (!laneIds.includes(step.lane)) {
       p.add(`${path}.lane`, `"${step.lane}" is not a lane (lanes: ${laneIds.join(', ')})`);
     }
 
-    const targets: string[] = [];
+    // Each way on, with the path that names it: `next`, or a branch by its place.
+    const ways: { readonly to: string; readonly where: string }[] = [];
     if (step.kind === 'end') {
       if (step.next !== null) p.add(`${path}.next`, `${named} is an end and leads nowhere: leave "next" out`);
       if (step.branches.length > 0) p.add(`${path}.branches`, `${named} is an end and leads nowhere: leave "branches" out`);
@@ -599,35 +664,61 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
       step.branches.forEach((branch, at) => {
         if (labels.has(branch.label)) p.add(`${path}.branches[${at}].label`, `"${branch.label}" is used twice in ${named}`);
         labels.add(branch.label);
-        if (targets.includes(branch.to)) p.add(`${path}.branches[${at}].to`, `two branches of ${named} go to "${branch.to}"`);
-        targets.push(branch.to);
+        if (ways.some((way) => way.to === branch.to)) p.add(`${path}.branches[${at}].to`, `two branches of ${named} go to "${branch.to}"`);
+        else ways.push({ to: branch.to, where: `${path}.branches[${at}].to` });
       });
     } else {
       if (step.next === null) p.add(`${path}.next`, `${named} is a ${step.kind} and needs "next"`);
-      else targets.push(step.next);
+      else ways.push({ to: step.next, where: `${path}.next` });
       if (step.branches.length > 0) p.add(`${path}.branches`, `${named} is a ${step.kind}; only a decision has branches`);
     }
     const valid: string[] = [];
-    targets.forEach((target) => {
-      const where = step.kind === 'decision' ? `${path}.branches[${step.branches.findIndex((branch) => branch.to === target)}].to` : `${path}.next`;
-      if (target === step.id) p.add(where, `${named} cannot lead to itself`);
-      else if (!stepIds.includes(target)) p.add(where, `"${target}" is not a step (steps: ${stepNames()})`);
-      else valid.push(target);
-    });
+    const shown = new Map<string, readonly string[]>();
+    for (const way of ways) {
+      if (way.to === step.id) {
+        p.add(way.where, `${named} cannot lead to itself`);
+        continue;
+      }
+      if (!byId.has(way.to)) {
+        p.add(way.where, `"${way.to}" is not a step (steps: ${stepNames()})`);
+        continue;
+      }
+      valid.push(way.to);
+      // The same two rules hold in the diagram as drawn, hidden steps
+      // hidden: a way into them shows where it comes out. A direct way to
+      // itself or a direct repeat was refused above, so any clash here
+      // passes through hidden steps.
+      const target = step.behind ? null : shownTarget(way.to);
+      if (target === null) continue;
+      const earlier = shown.get(target.to);
+      if (target.to === step.id) {
+        p.add(way.where, `${named} leads back to itself once the behind-the-scenes steps (${target.through.join(', ')}) are hidden: lead it on to another step`);
+      } else if (earlier !== undefined) {
+        const hidden = [...earlier, ...target.through].join(', ');
+        p.add(way.where, `two branches of ${named} reach "${target.to}" once the behind-the-scenes steps (${hidden}) are hidden: lead them to different steps`);
+      } else {
+        shown.set(target.to, target.through);
+      }
+    }
     edges.set(step.id, valid);
 
     if (step.unsure !== null) {
-      if (!cards.has(step.unsure)) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
-      else if (!live(step.unsure)) p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
-      if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
+      const status = cards.get(step.unsure);
+      if (status === undefined) p.add(`${path}.unsure`, `"${step.unsure}" is not a card of this plan: ask the card first, then draw the step that waits on it`);
+      else if (status === 'withdrawn') p.add(`${path}.unsure`, `the card "${step.unsure}" was withdrawn: ask it again or draw the step as decided`);
+      if (step.kind !== 'step') p.add(`${path}.unsure`, `${named} is ${step.kind === 'end' ? 'an' : 'a'} ${step.kind}; only a plain step waits on a card`);
+      else if (step.behind) p.add(`${path}.unsure`, `${named} waits on the owner's answer, so it cannot be behind the scenes`);
     }
     step.decidedBy.forEach((name, at) => {
-      if (!live(name) && !assumptionKeys.has(name)) {
-        p.add(`${path}.decidedBy[${at}]`, `"${name}" is neither a card of this plan (withdrawn ones aside) nor an assumption in this document`);
+      const status = cards.get(name);
+      if (status === 'open') {
+        p.add(`${path}.decidedBy[${at}]`, `the card "${name}" still waits for the owner: a step that waits on it names it in "unsure"; "decidedBy" names answered cards and assumptions`);
+      } else if (status !== 'answered' && !assumptionKeys.has(name)) {
+        p.add(`${path}.decidedBy[${at}]`, `"${echo(name)}" is neither an answered card of this plan nor an assumption in this document`);
       }
     });
     step.requirements.forEach((id, at) => {
-      if (!requirementIds.has(id)) p.add(`${path}.requirements[${at}]`, `${id} is not a requirement in this document`);
+      if (!requirementIds.has(id)) p.add(`${path}.requirements[${at}]`, `${echo(id)} is not a requirement in this document`);
     });
   });
 
@@ -659,6 +750,223 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
     if (!reached.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" cannot be reached from the start "${starts[0]!.id}"`);
     else if (!finishes.has(step.id)) p.add(`document.flow.steps[${index}]`, `step "${step.id}" never reaches an end`);
   });
+}
+
+// ---------------------------------------------------------------------
+// The text a section shows. The page draws a section's Markdown with
+// web/src/lib/markdown.ts; these are its rules, as text, so a quote is
+// checked against what the owner reads, not against the markup. The rules
+// are kept in step by web/src/ui/plan-blueprint.test.ts, which renders a
+// set of samples both ways and compares them.
+// ---------------------------------------------------------------------
+
+const MD_FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const MD_HEADING = /^(#{1,6})\s+(.*)$/;
+const MD_HR = /^\s{0,3}([-*_])[ \t]*\1[ \t]*\1[ \t*\-_]*$/;
+const MD_QUOTE = /^\s{0,3}>\s?/;
+const MD_ROW = /^\s{0,3}\|/;
+const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+const MD_SEPARATOR_CELL = /^:?-+:?$/;
+const MD_CODE_SPAN = /(`+)([\s\S]*?[^`])\1(?!`)/;
+const MD_LINK = /!?\[([^\]]*)\]\((\S*?)(?:\s+"[^"]*")?\)/;
+
+/** The inline marks in the renderer's order: the earliest match wins. */
+const MD_INLINE: readonly { readonly re: RegExp; readonly text: (match: RegExpExecArray) => string }[] = [
+  {
+    re: MD_LINK,
+    text: (match) => {
+      // A link the page will not make shows its syntax as written.
+      if (shownHref(match[2] ?? '') === null) return match[0];
+      return shownInline(match[0].startsWith('!') ? `🖼 ${match[1] ?? 'image'}` : (match[1] ?? ''));
+    },
+  },
+  { re: /(?<!\\)\*\*(?=\S)([\s\S]*?\S)\*\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)__(?=\S)([\s\S]*?\S)__/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)~~(?=\S)([\s\S]*?\S)~~/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)\*(?=\S)([\s\S]*?\S)\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<![\w\\])_(?=\S)([\s\S]*?\S)_(?!\w)/, text: (match) => shownInline(match[1] ?? '') },
+];
+
+function shownHref(href: string): string | null {
+  const trimmed = href.trim();
+  if (/^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('#')) return trimmed;
+  return null;
+}
+
+function shownUnescaped(text: string): string {
+  return text.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, '$1');
+}
+
+function shownFormatted(text: string): string {
+  let out = '';
+  let rest = text;
+  for (;;) {
+    let hit: { readonly at: number; readonly text: (match: RegExpExecArray) => string; readonly match: RegExpExecArray } | null = null;
+    for (const pattern of MD_INLINE) {
+      const match = pattern.re.exec(rest);
+      if (match !== null && (hit === null || match.index < hit.at)) hit = { at: match.index, text: pattern.text, match };
+    }
+    if (hit === null) break;
+    out += shownUnescaped(rest.slice(0, hit.at)) + hit.text(hit.match);
+    rest = rest.slice(hit.at + hit.match[0].length);
+  }
+  return out + shownUnescaped(rest);
+}
+
+/** One line of inline Markdown as the page shows it. */
+function shownInline(text: string): string {
+  let out = '';
+  let rest = text;
+  for (let code = MD_CODE_SPAN.exec(rest); code !== null; code = MD_CODE_SPAN.exec(rest)) {
+    out += shownFormatted(rest.slice(0, code.index));
+    let payload = code[2] ?? '';
+    if (payload.startsWith(' ') && payload.endsWith(' ') && payload.trim() !== '') payload = payload.slice(1, -1);
+    out += payload.replace(/\n/g, ' ');
+    rest = rest.slice(code.index + code[0].length);
+  }
+  return out + shownFormatted(rest);
+}
+
+function shownOpensBlock(line: string): boolean {
+  return MD_FENCE.test(line) || MD_HEADING.test(line) || MD_HR.test(line) || MD_QUOTE.test(line) || MD_ROW.test(line) || MD_LIST.test(line);
+}
+
+function shownRow(line: string): string[] {
+  const escaped = '';
+  const stripped = line.replace(/^\s{0,3}\|/, '').replace(/\|\s*$/, '').replace(/\\\|/g, escaped);
+  return stripped.split('|').map((cell) => cell.replaceAll(escaped, '|').trim());
+}
+
+function shownIsSeparator(line: string): boolean {
+  if (!/^[\s|:-]+$/.test(line) || !line.includes('-')) return false;
+  return shownRow(line).every((cell) => MD_SEPARATOR_CELL.test(cell));
+}
+
+function shownTable(lines: readonly string[], start: number, out: string[]): number {
+  const rows: string[] = [];
+  let i = start;
+  while (i < lines.length && MD_ROW.test(lines[i] ?? '')) {
+    rows.push(lines[i] ?? '');
+    i += 1;
+  }
+  const [header, ...rest] = rows;
+  if (header === undefined) return i;
+  const cells = shownRow(header);
+  for (const cell of cells) out.push(shownInline(cell));
+  let separated = false;
+  for (const line of rest) {
+    if (!separated && shownIsSeparator(line)) {
+      separated = true;
+      continue;
+    }
+    const row = shownRow(line);
+    for (let column = 0; column < cells.length; column += 1) out.push(shownInline(row[column] ?? ''));
+  }
+  return i;
+}
+
+function shownList(lines: readonly string[], start: number, out: string[]): number {
+  const first = MD_LIST.exec(lines[start] ?? '');
+  if (first === null) return start + 1;
+  const baseIndent = (first[1] ?? '').length;
+  const orderedMarker = (marker: string): boolean => /\d/.test(marker[0] ?? '');
+  const ordered = orderedMarker(first[2] ?? '-');
+  let i = start;
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    if (line.trim() === '') break;
+    const item = MD_LIST.exec(line);
+    if (item === null || (item[1] ?? '').length > baseIndent + 1 || orderedMarker(item[2] ?? '-') !== ordered) break;
+    const itemLines = [item[3] ?? ''];
+    const contentIndent = baseIndent + (item[2] ?? '').length + 1;
+    i += 1;
+    while (i < lines.length) {
+      const next = lines[i] ?? '';
+      if (next.trim() === '') break;
+      const deeper = MD_LIST.exec(next);
+      const indented = /^\s{2,}\S/.test(next) && next.length - next.trimStart().length >= contentIndent;
+      if ((deeper !== null && (deeper[1] ?? '').length >= contentIndent) || indented) {
+        itemLines.push(next.slice(Math.min(contentIndent, next.length)));
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    shownBlocks(itemLines, out);
+  }
+  return i;
+}
+
+function shownBlocks(lines: readonly string[], out: string[]): void {
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    if (line.trim() === '') {
+      i += 1;
+      continue;
+    }
+    const fence = MD_FENCE.exec(line);
+    if (fence !== null) {
+      const marker = fence[1] ?? '```';
+      const lang = (fence[2] ?? '').trim().split(/\s+/)[0] ?? '';
+      const close = new RegExp(`^\\s{0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}\\s*$`);
+      const body: string[] = [];
+      i += 1;
+      while (i < lines.length) {
+        const inner = lines[i] ?? '';
+        i += 1;
+        if (close.test(inner)) break;
+        body.push(inner);
+      }
+      if (lang !== '') out.push(lang);
+      out.push(body.join('\n').replace(/\n$/, ''));
+      continue;
+    }
+    const heading = MD_HEADING.exec(line);
+    if (heading !== null) {
+      out.push(shownInline((heading[2] ?? '').replace(/\s+#+\s*$/, '')));
+      i += 1;
+      continue;
+    }
+    if (MD_HR.test(line)) {
+      i += 1;
+      continue;
+    }
+    if (MD_QUOTE.test(line)) {
+      const inner: string[] = [];
+      while (i < lines.length && MD_QUOTE.test(lines[i] ?? '')) {
+        inner.push((lines[i] ?? '').replace(MD_QUOTE, ''));
+        i += 1;
+      }
+      shownBlocks(inner, out);
+      continue;
+    }
+    if (MD_ROW.test(line)) {
+      i = shownTable(lines, i, out);
+      continue;
+    }
+    if (MD_LIST.test(line)) {
+      i = shownList(lines, i, out);
+      continue;
+    }
+    // A paragraph: each line shows on its own line.
+    while (i < lines.length && (lines[i] ?? '').trim() !== '' && !shownOpensBlock(lines[i] ?? '')) {
+      out.push(shownInline(lines[i] ?? ''));
+      i += 1;
+    }
+  }
+}
+
+/**
+ * Markdown as the page shows it, as text: marks (`**`, `_`, `` ` ``, link
+ * syntax, list and heading markers, table pipes) taken out by the page's own
+ * rules, with a line break between lines, blocks and table cells. A quote
+ * must be found in this, within one line.
+ */
+export function blueprintShownText(markdown: string): string {
+  const out: string[] = [];
+  shownBlocks(markdown.split('\n'), out);
+  return out.join('\n');
 }
 
 /**

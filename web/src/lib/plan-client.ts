@@ -20,6 +20,7 @@
 import type {
   BlueprintRevision,
   BlueprintRevisionInfo,
+  BlueprintShape,
   PlanMark,
   PlanMessageAbout,
 } from '../../../src/plans/blueprint-doc.js';
@@ -35,6 +36,7 @@ export type {
   FlowBranch,
   FlowLane,
   FlowStep,
+  FlowStepIcon,
 } from '../../../src/plans/blueprint-doc.js';
 
 /** The wire shapes, as the routes send them (they mirror src/ledger/plans.ts
@@ -53,6 +55,10 @@ export interface PlanRecordJson {
 
 export interface PlanSummaryJson extends PlanRecordJson {
   readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  /** The current Blueprint's shape; null without one, or for phase 1's. */
+  readonly shape: BlueprintShape | null;
 }
 
 /** One revision: phase 1's Markdown (`format: 1`, `body`) or a document
@@ -70,10 +76,18 @@ export type PlanMessageAboutJson = PlanMessageAbout;
  * which mirror `PlanQuestion` in src/ledger/plans.ts. */
 export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
 
+/** A card as the plan's view gives it. */
+export interface PlanViewQuestionJson extends PlanQuestionJson {
+  /** Its answer is not the one the current revision was drawn from: a step
+   * the card decides may be out of date ("You changed this since"). GC
+   * decides it; the page only reads it. */
+  readonly changedSinceBlueprint: boolean;
+}
+
 export interface PlanViewJson {
   readonly plan: PlanRecordJson;
   readonly blueprint: PlanBlueprintJson | null;
-  readonly questions: readonly PlanQuestionJson[];
+  readonly questions: readonly PlanViewQuestionJson[];
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMarkJson[];

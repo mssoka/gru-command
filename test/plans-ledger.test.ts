@@ -105,7 +105,7 @@ describe('plans: the plan and its Blueprint', () => {
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
     expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [] });
-    expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0 }]);
+    expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
     ]);
@@ -853,8 +853,8 @@ describe('plans: the Blueprint document', () => {
     expect(pantry.flow?.lanes.map((lane) => [lane.id, lane.app])).toEqual([['you', false], ['app', true], ['partner', false]]);
     expect(pantry.flow?.steps.find((step) => step.id === 'server')).toEqual({
       id: 'server', lane: null, kind: 'step', title: 'A small server keeps the list', sub: 'a coffee a month',
-      what: 'The list lives on a small server, not on either phone, so both phones show the same thing.', next: 'buzz',
-      branches: [], behind: true, unsure: null, decidedBy: ['data-storage'], requirements: [],
+      what: 'The list lives on a small server, not on either phone, so both phones show the same thing.', icon: 'server', next: 'buzz',
+      branches: [], behind: true, unsure: null, decidedBy: [], requirements: [],
     });
     expect(pantry.flow?.steps.find((step) => step.id === 'signal')?.branches).toEqual([{ label: 'Yes', to: 'sync', side: false }, { label: 'No signal', to: 'hold', side: true }]);
     expect(pantry.assumptions.find((assumption) => assumption.key === 'quiet-buzz')).toMatchObject({ on: null, quote: null });
@@ -943,7 +943,7 @@ describe('plans: the Blueprint document', () => {
       { key: 'phones', says: 'x', on: 'R9', quote: 'other phone' },
       { key: 'later', says: 'x', on: 'how', quote: 'later' },
     ) }))).toEqual([
-      { path: 'document.assumptions[0].quote', detail: '"Within A Minute" is not in what: quote its exact words, so the page can mark them' },
+      { path: 'document.assumptions[0].quote', detail: '"Within A Minute" is not in what as the page shows it (Markdown marks such as ** taken out): quote its exact words, so the page can mark them' },
       { path: 'document.assumptions[1].on', detail: '"R9" is not a section (what, who, done, scope, today, how) or a requirement id' },
       { path: 'document.assumptions[2].on', detail: 'the section "how" is empty in this document' },
     ]);
@@ -1003,7 +1003,7 @@ describe('plans: the Blueprint document', () => {
         { path: 'document.flow.steps[3].lane', detail: 'step "nolane" needs a lane (one of: you, app), or "behind": true' },
         { path: 'document.flow.steps[4].lane', detail: '"them" is not a lane (lanes: you, app)' },
         { path: 'document.flow.steps[5].lane', detail: 'step "hidden" is behind the scenes, which has no lane: leave "lane" out' },
-        { path: 'document.flow.steps[5].behind', detail: 'step "hidden" is a end; only a plain step can be behind the scenes' },
+        { path: 'document.flow.steps[5].behind', detail: 'step "hidden" is an end; only a plain step can be behind the scenes' },
         { path: 'document.flow.steps[5]', detail: 'step "hidden" cannot be reached from the start "start"' },
       ]],
     ];
@@ -1028,15 +1028,15 @@ describe('plans: the Blueprint document', () => {
       assumptions: [{ key: 'quiet', says: 'Quietly.' }],
       ...more,
     });
-    const dashed = ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz', decidedBy: ['sync', 'quiet'], requirements: ['R1'] }) });
-    expect(dashed.format === 2 && dashed.document.flow?.steps[1]).toMatchObject({ unsure: 'buzz', decidedBy: ['sync', 'quiet'], requirements: ['R1'] });
+    const dashed = ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz', decidedBy: ['quiet'], requirements: ['R1'] }) });
+    expect(dashed.format === 2 && dashed.document.flow?.steps[1]).toMatchObject({ unsure: 'buzz', decidedBy: ['quiet'], requirements: ['R1'] });
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'missing', decidedBy: ['gone', 'nothing', 'quiet', 'quiet'], requirements: ['R2'] }) }))).toEqual([
       { path: 'document.flow.steps[1].decidedBy[3]', detail: '"quiet" is named twice' },
     ]);
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'missing', decidedBy: ['gone', 'nothing'], requirements: ['R2'] }) }))).toEqual([
       { path: 'document.flow.steps[1].unsure', detail: '"missing" is not a card of this plan: ask the card first, then draw the step that waits on it' },
-      { path: 'document.flow.steps[1].decidedBy[0]', detail: '"gone" is neither a card of this plan (withdrawn ones aside) nor an assumption in this document' },
-      { path: 'document.flow.steps[1].decidedBy[1]', detail: '"nothing" is neither a card of this plan (withdrawn ones aside) nor an assumption in this document' },
+      { path: 'document.flow.steps[1].decidedBy[0]', detail: '"gone" is neither an answered card of this plan nor an assumption in this document' },
+      { path: 'document.flow.steps[1].decidedBy[1]', detail: '"nothing" is neither an answered card of this plan nor an assumption in this document' },
       { path: 'document.flow.steps[1].requirements[0]', detail: 'R2 is not a requirement in this document' },
     ]);
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'gone', behind: true, lane: null }) }))).toEqual([
@@ -1143,7 +1143,7 @@ describe('plans: the Blueprint document', () => {
   });
 
   it('takes an owner message about a step or an assumption of the revision it names', () => {
-    const { ledger, events, start } = fixture();
+    const { db, ledger, events, start } = fixture();
     const id = start();
     ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { assumptions: [{ key: 'speed', says: 'A minute.' }] }) });
     ledger.recordPlanBlueprint(id, { document: doc('No flow any more.') });
@@ -1170,6 +1170,12 @@ describe('plans: the Blueprint document', () => {
     }
     const both = refusal(() => ledger.addPlanOwnerMessage(id, { text: 'Hi.', questionKey: 'q', about }));
     expect(both.message).toBe('a message is about one card (questionKey) or one part of the Blueprint (about), not both');
+    // Phase 1's Markdown revision is a revision, but no document: nothing in it to be about.
+    const old = start('Old');
+    db.handle.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, body) VALUES (?, 1, ?, ?)').run(old, at(1), '# Old\n\n- **R1** One list.');
+    db.handle.prepare('UPDATE plans SET blueprint_revision = 1 WHERE id = ?').run(old);
+    const markdown = refusal(() => ledger.addPlanOwnerMessage(old, { text: 'Hi.', about: { ...about, revision: 1 } }));
+    expect([markdown.code, markdown.message]).toEqual(['plan_invalid', 'message about.revision 1 is not a Blueprint document of this plan']);
   });
 
   it('writes a document as Markdown in the Blueprint\'s order, with the decisions read from the answered cards', () => {
@@ -1205,6 +1211,245 @@ describe('plans: the Blueprint document', () => {
     expect(blueprintMarkdown(dropped, [])).toContain('- ~~**R6** Cafés pay online when they order.~~ (dropped)');
   });
 
+  it('refuses each text past its length, each list past its size, and a name used twice, with the path of each', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const x = (length: number): string => 'x'.repeat(length);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc('A list.', {
+      requirements: [{ id: 'R1', text: x(501) }],
+      assumptions: [{ key: 'a', says: x(301), on: 'R1', quote: x(201) }, { key: 'b', says: 'B.', on: 7, quote: 'q' }],
+      ideas: [{ key: 'i', text: x(301) }, { key: 'i', text: 'Again.' }],
+      flow: { lanes: [{ id: 'you', name: x(41) }, { id: 'you', name: 'Again' }], steps: [
+        { id: 'start', lane: 'you', kind: 'start', title: x(61), sub: x(61), what: x(601), next: 'd', colour: 'red' },
+        { id: 'd', lane: 'you', kind: 'decision', title: 'D?', branches: [{ label: x(31), to: 'e' }, { label: 'b', to: 'e' }, { label: 'c', to: 'e' }, { label: 'd', to: 'e' }] },
+        { id: 'e', lane: 'you', kind: 'end', title: 'E' },
+      ] },
+    }) }))).toEqual([
+      { path: 'document.requirements[0].text', detail: 'must be at most 500 characters (it has 501)' },
+      { path: 'document.assumptions[0].says', detail: 'must be at most 300 characters (it has 301)' },
+      { path: 'document.assumptions[0].quote', detail: 'must be at most 200 characters (it has 201)' },
+      { path: 'document.assumptions[1].on', detail: 'must be a section key or a requirement id' },
+      { path: 'document.ideas[0].text', detail: 'must be at most 300 characters (it has 301)' },
+      { path: 'document.ideas[1].key', detail: '"i" is used twice' },
+      { path: 'document.flow.lanes[0].name', detail: 'must be at most 40 characters (it has 41)' },
+      { path: 'document.flow.lanes[1].id', detail: '"you" is used twice' },
+      { path: 'document.flow.steps[0].colour', detail: 'is not a field here (allowed: id, lane, kind, title, sub, what, icon, next, branches, behind, unsure, decidedBy, requirements)' },
+      { path: 'document.flow.steps[0].title', detail: 'must be at most 60 characters (it has 61)' },
+      { path: 'document.flow.steps[0].sub', detail: 'must be at most 60 characters (it has 61)' },
+      { path: 'document.flow.steps[0].what', detail: 'must be at most 600 characters (it has 601)' },
+      { path: 'document.flow.steps[1].branches', detail: 'has 4; at most 3 are allowed' },
+      { path: 'document.flow.steps[1].branches[0].label', detail: 'must be at most 30 characters (it has 31)' },
+    ]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc('A list.', {
+      requirements: Array.from({ length: 201 }, (_, index) => ({ id: `R${index + 1}`, text: 'One.' })),
+      assumptions: Array.from({ length: 101 }, (_, index) => ({ key: `a${index}`, says: 'One.' })),
+      ideas: Array.from({ length: 101 }, (_, index) => ({ key: `i${index}`, text: 'One.' })),
+    }) }))).toEqual([
+      { path: 'document.requirements', detail: 'has 201; at most 200 are allowed' },
+      { path: 'document.assumptions', detail: 'has 101; at most 100 are allowed' },
+      { path: 'document.ideas', detail: 'has 101; at most 100 are allowed' },
+    ]);
+    const thirteen = (prefix: string): string[] => Array.from({ length: 13 }, (_, index) => `${prefix}${index + 1}`);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: thirteen('k'), requirements: thirteen('R') } : step))) }))).toEqual([
+      { path: 'document.flow.steps[1].decidedBy', detail: 'has 13; at most 12 are allowed' },
+      { path: 'document.flow.steps[1].requirements', detail: 'has 13; at most 12 are allowed' },
+    ]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps({ id: 'add', lane: 'you', kind: 'step', title: 'Again', next: 'end' })) }))).toEqual([
+      { path: 'document.flow.steps[3].id', detail: '"add" is used twice' },
+    ]);
+    expect(ledger.getPlanView(id).plan.blueprintRevision).toBe(0);
+  });
+
+  it('repeats at most 64 characters of any name it was sent, without control or text-direction characters, and names a branch by its place', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const x = (length: number): string => 'x'.repeat(length);
+    const cut = (name: string): string => `${name.slice(0, 64)}…`;
+    const refused = refusal(() => ledger.recordPlanBlueprint(id, { document: doc('A list.', {
+      sections: { what: 'A list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', [`k‮\n${x(200_000)}`]: 'x' },
+    }) }));
+    expect(refused.problems).toEqual([{ path: `document.sections.${cut(`k${x(200)}`)}`, detail: 'is not a field here (allowed: what, who, done, scope, today, how)' }]);
+    expect(refused.message.length).toBeLessThan(300);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: [`k‮${x(100)}`], requirements: [`R1${x(100)}`] } : step)), {
+      requirements: [{ id: 'R1', text: 'One.' }],
+      assumptions: [{ key: 'a', says: 'A.', on: `R‮${x(100)}`, quote: 'q' }, { key: 'b', says: 'B.', on: 'R1', quote: x(150) }],
+    }) }))).toEqual([
+      { path: 'document.assumptions[0].on', detail: `"${cut(`R${x(100)}`)}" is not a section (what, who, done, scope, today, how) or a requirement id` },
+      { path: 'document.assumptions[1].quote', detail: `"${cut(x(150))}" is not in R1 as the page shows it (Markdown marks such as ** taken out): quote its exact words, so the page can mark them` },
+      { path: 'document.flow.steps[1].decidedBy[0]', detail: `"${cut(`k${x(100)}`)}" is neither an answered card of this plan nor an assumption in this document` },
+      { path: 'document.flow.steps[1].requirements[0]', detail: `${cut(`R1${x(100)}`)} is not a requirement in this document` },
+    ]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: [x(100), x(100)] } : step))) }))).toEqual([
+      { path: 'document.flow.steps[1].decidedBy[1]', detail: `"${cut(x(100))}" is named twice` },
+    ]);
+    // Each branch is named by its own place in the list.
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow([
+      { id: 'start', lane: 'you', kind: 'start', title: 'S', next: 'd' },
+      { id: 'd', lane: 'you', kind: 'decision', title: 'D?', branches: [{ label: 'A', to: 'end' }, { label: 'B', to: 'nope' }, { label: 'C', to: 'nope' }] },
+      { id: 'end', lane: 'app', kind: 'end', title: 'E' },
+    ]) }))).toEqual([
+      { path: 'document.flow.steps[1].branches[2].to', detail: 'two branches of step "d" go to "nope"' },
+      { path: 'document.flow.steps[1].branches[1].to', detail: '"nope" is not a step (steps: start, d, end)' },
+    ]);
+  });
+
+  it('finds a quote in the words the page shows, Markdown marks taken out, and not in the marks themselves', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const quoted = (quote: string, on = 'what') => doc('Both phones agree **within** a minute, on [the shared list](https://example.com).\n\n- one `fast` sync', {
+      requirements: [{ id: 'R1', text: 'A change shows on the _other_ phone.' }],
+      assumptions: [{ key: 'speed', says: 'A minute is fast enough.', on, quote }],
+    });
+    for (const [quote, on] of [['agree within a minute', 'what'], ['on the shared list', 'what'], ['one fast sync', 'what'], ['on the other phone', 'R1']] as const) {
+      expect(ledger.recordPlanBlueprint(id, { document: quoted(quote, on) }).format, quote).toBe(2);
+    }
+    for (const [quote, on] of [['**within**', 'what'], ['(https://example.com)', 'what'], ['- one', 'what'], ['_other_', 'R1'], ['a minute, on the shared list.\none', 'what']] as const) {
+      expect(problems(() => ledger.recordPlanBlueprint(id, { document: quoted(quote, on) })).map((problem) => problem.path), quote).toEqual(['document.assumptions[0].quote']);
+    }
+  });
+
+  it('gives a step a picture from the drawing\'s set, none when it is left out, and refuses a name outside the set', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    const written = ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, icon: 'barcode' } : step))) });
+    expect(written.format === 2 && written.document.flow?.steps.map((step) => step.icon)).toEqual([null, 'barcode', null]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, icon: 'rocket' } : step['id'] === 'end' ? { ...step, icon: 7 } : step))) }))).toEqual([
+      { path: 'document.flow.steps[1].icon', detail: 'must be one of flag, barcode, list, server, eye, check, signal, sync, phone, clock, listcheck, home, done, bell, basket, sheet, oven, map, van, message, calendar, question' },
+      { path: 'document.flow.steps[2].icon', detail: 'must be one of flag, barcode, list, server, eye, check, signal, sync, phone, clock, listcheck, home, done, bell, basket, sheet, oven, map, van, message, calendar, question' },
+    ]);
+    expect(PLAN_EXAMPLES.every((example) => exampleDocument(example).flow?.steps.every((step) => step.icon !== null))).toBe(true);
+  });
+
+  it('holds the flow\'s rules in the diagram as drawn, behind-the-scenes steps hidden: one app lane, and a dashed step only where a plain step is', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('c')]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc('A list.', { flow: { lanes: [...lanes, { id: 'app2', name: 'Second app', app: true }], steps: steps() } }) }))).toEqual([
+      { path: 'document.flow.lanes[2].app', detail: 'only one lane is the app, and "app" already is: mark the plan\'s people without "app"' },
+    ]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow([
+      { id: 'start', lane: 'you', kind: 'start', title: 'S', next: 'ask', unsure: 'c' },
+      { id: 'ask', lane: 'you', kind: 'decision', title: 'A?', branches: [{ label: 'Round', to: 'h1' }, { label: 'On', to: 'h2' }, { label: 'Direct', to: 'end' }], unsure: 'c' },
+      { id: 'h1', behind: true, kind: 'step', title: 'H1', next: 'ask' },
+      { id: 'h2', behind: true, kind: 'step', title: 'H2', next: 'h3' },
+      { id: 'h3', behind: true, kind: 'step', title: 'H3', next: 'end' },
+      { id: 'end', lane: 'app', kind: 'end', title: 'E', unsure: 'c' },
+    ]) }))).toEqual([
+      { path: 'document.flow.steps[0].unsure', detail: 'step "start" is a start; only a plain step waits on a card' },
+      { path: 'document.flow.steps[1].branches[0].to', detail: 'step "ask" leads back to itself once the behind-the-scenes steps (h1) are hidden: lead it on to another step' },
+      { path: 'document.flow.steps[1].branches[2].to', detail: 'two branches of step "ask" reach "end" once the behind-the-scenes steps (h2, h3) are hidden: lead them to different steps' },
+      { path: 'document.flow.steps[1].unsure', detail: 'step "ask" is a decision; only a plain step waits on a card' },
+      { path: 'document.flow.steps[5].unsure', detail: 'step "end" is an end; only a plain step waits on a card' },
+    ]);
+    // Through hidden steps that meet different steps, and a hidden loop that comes out: both fine.
+    expect(ledger.recordPlanBlueprint(id, { document: withFlow([
+      { id: 'start', lane: 'you', kind: 'start', title: 'S', next: 'ask' },
+      { id: 'ask', lane: 'you', kind: 'decision', title: 'A?', branches: [{ label: 'Round', to: 'h1' }, { label: 'On', to: 'add' }] },
+      { id: 'h1', behind: true, kind: 'step', title: 'H1', next: 'end' },
+      { id: 'add', lane: 'you', kind: 'step', title: 'Add', next: 'end', unsure: 'c' },
+      { id: 'end', lane: 'app', kind: 'end', title: 'E' },
+    ]) }).revision).toBe(1);
+  });
+
+  it('keeps card keys and assumption keys apart, and names in decidedBy only answered cards: a waiting card belongs in unsure', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('buzz'), openCard('sync')]);
+    ledger.answerPlanQuestion(id, 'sync', { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: ['sync', 'buzz'] } : step)), {
+      assumptions: [{ key: 'sync', says: 'Sync is quick.' }],
+    }) }))).toEqual([
+      { path: 'document.assumptions[0].key', detail: '"sync" is the key of a card of this plan: give the assumption a key of its own, so a step\'s "decidedBy" names one thing' },
+      { path: 'document.flow.steps[1].decidedBy[1]', detail: 'the card "buzz" still waits for the owner: a step that waits on it names it in "unsure"; "decidedBy" names answered cards and assumptions' },
+    ]);
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, decidedBy: ['sync', 'quick'], unsure: 'buzz' } : step)), {
+      assumptions: [{ key: 'quick', says: 'Sync is quick.' }],
+    }) });
+    // Nor may a card take an assumption's key.
+    const taken = refusal(() => ledger.askPlanQuestions(id, [openCard('quick')]));
+    expect([taken.code, taken.status, taken.message]).toEqual(['plan_invalid', 400,
+      'card key "quick" is the key of an assumption in the Blueprint: give the card a key of its own, so a step\'s "decidedBy" names one thing']);
+    expect(ledger.getPlanView(id).questions.map((question) => question.key)).toEqual(['buzz', 'sync']);
+  });
+
+  it('keeps the cards and the Blueprint in step: no card is asked while it is agreed, none withdrawn while a step rests on it, so the Blueprint is redrawn first', () => {
+    const { ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('buzz')]);
+    const resting = (more: Record<string, unknown> = {}) => withFlow(steps(
+      { id: 'also', lane: 'you', kind: 'step', title: 'Also', next: 'end', unsure: 'buzz' },
+    ).map((step) => (step['id'] === 'add' ? { ...step, next: 'also', unsure: 'buzz' } : step)), more);
+    ledger.recordPlanBlueprint(id, { document: resting() });
+    const withdrawn = refusal(() => ledger.withdrawPlanQuestion(id, 'buzz'));
+    expect([withdrawn.code, withdrawn.status, withdrawn.message]).toEqual(['card_in_blueprint', 409,
+      'the Blueprint\'s steps "add", "also" rest on the card "buzz": write the Blueprint without it first, then withdraw the card']);
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps()) });
+    ledger.withdrawPlanQuestion(id, 'buzz');
+    expect(ledger.getPlanView(id).questions[0]?.status).toBe('withdrawn');
+
+    // Agreed: a new card, a reworded one or one asked again waits for the Blueprint back in drafting.
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { shape: 'agreed' }) });
+    const before = events.length;
+    for (const card of [openCard('late'), openCard('buzz')]) {
+      const agreed = refusal(() => ledger.askPlanQuestions(id, [card]));
+      expect([agreed.code, agreed.status, agreed.message]).toEqual(['blueprint_agreed', 409,
+        'the Blueprint is agreed, and an agreed Blueprint has no card waiting: write the Blueprint back to drafting first ("shape": "drafting"), then ask']);
+    }
+    expect([events.length, ledger.getPlanView(id).questions.map((question) => question.status)]).toEqual([before, ['withdrawn']]);
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { shape: 'drafting' }) });
+    expect(ledger.askPlanQuestions(id, [openCard('late')]).map((question) => question.key)).toEqual(['late']);
+  });
+
+  it('lists each plan with the shape of its current Blueprint, read only from a document, and when its longest-waiting card was asked', () => {
+    const { db, ledger, start } = fixture();
+    const markdown = start('Markdown', at(0));
+    db.handle.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, body) VALUES (?, 1, ?, ?)').run(markdown, at(1), '# Not JSON {');
+    db.handle.prepare('UPDATE plans SET blueprint_revision = 1, updated_at = ? WHERE id = ?').run(at(1), markdown);
+    const drafting = start('Drafting', at(2));
+    ledger.askPlanQuestions(drafting, [openCard('first')], at(3));
+    ledger.askPlanQuestions(drafting, [openCard('second')], at(4));
+    ledger.parkPlanQuestion(drafting, 'first', at(5));
+    ledger.recordPlanBlueprint(drafting, { document: doc() }, at(6));
+    const agreed = start('Agreed', at(7));
+    ledger.askPlanQuestions(agreed, [openCard('answered')], at(8));
+    ledger.answerPlanQuestion(agreed, 'answered', { answer: { kind: 'your-call' }, cardRevision: 1 }, 'owner', at(9));
+    ledger.recordPlanBlueprint(agreed, { document: doc('A list.', { shape: 'agreed' }) }, at(10));
+    const archived = start('Archived', at(11));
+    ledger.askPlanQuestions(archived, [openCard('left')], at(12));
+    ledger.archivePlan(archived, at(13));
+    const none = start('None', at(14));
+    const summary = (id: string) => {
+      const plan = ledger.listPlans().find((entry) => entry.id === id)!;
+      return [plan.name, plan.shape, plan.openQuestions, plan.oldestWaitingAt];
+    };
+    expect([markdown, drafting, agreed, archived, none].map(summary)).toEqual([
+      ['Markdown', null, 0, null],
+      ['Drafting', 'drafting', 2, at(3)],
+      ['Agreed', 'agreed', 0, null],
+      ['Archived', null, 0, null],
+      ['None', null, 0, null],
+    ]);
+  });
+
+  it('writes a dashed step with its card\'s question while the card waits, and says "kept by you" only while the assumption reads as it was kept', () => {
+    const { ledger, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [openCard('buzz')]);
+    const written = ledger.recordPlanBlueprint(id, { document: withFlow(steps().map((step) => (step['id'] === 'add' ? { ...step, unsure: 'buzz' } : step)), {
+      assumptions: [{ key: 'speed', says: 'A minute is fast enough.' }],
+    }) });
+    if (written.format !== 2) throw new Error('expected a document');
+    const kept = ledger.keepPlanAssumption(id, 'speed', { revision: 1 });
+    const markdown = blueprintMarkdown(written.document, ledger.getPlanView(id).questions, { marks: [kept] });
+    expect(markdown).toContain('2. **You add it** (You). Waiting on your answer: Is there anything this must never do? Then: On the list.');
+    expect(markdown).toContain('- A minute is fast enough. (kept by you)');
+    // An older revision's words, or a mark on other words: no "kept by you".
+    const reworded = { ...written.document, assumptions: [{ ...written.document.assumptions[0]!, says: 'Ten seconds at most.' }] };
+    const older = blueprintMarkdown(reworded, ledger.getPlanView(id).questions, { marks: [kept] });
+    expect(older.split('\n')).toContain('- Ten seconds at most.');
+    expect(older).not.toContain('kept by you');
+  });
+
   it('takes the example in roles/margo.md as it is written there', () => {
     const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
     const example = /```json\n([\s\S]*?)\n```/u.exec(role)?.[1];
@@ -1212,5 +1457,98 @@ describe('plans: the Blueprint document', () => {
     const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }] });
     expect(parsed.flow?.steps.map((step) => step.kind)).toEqual(['start', 'step', 'step', 'decision', 'step', 'step', 'end']);
     expect(parsed.requirements.map((requirement) => requirement.id)).toEqual(['R1', 'R2', 'R3']);
+  });
+});
+
+describe('plans: what the Blueprint was drawn from', () => {
+  /** A plan with one card, `speed`, and the owner's words a settle can quote. */
+  function speedPlan(f: ReturnType<typeof fixture>): string {
+    const id = f.start('Pantry Pal', at(0));
+    f.ledger.askPlanQuestions(id, [optionsCard('speed')], at(0));
+    f.ledger.addPlanOwnerMessage(id, { text: 'Put it on a shared account.' }, at(0));
+    return id;
+  }
+  const choose = (f: ReturnType<typeof fixture>, id: string, optionId: string, minute: number, note: string | null = null) =>
+    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId }, note, cardRevision: 1 }, 'owner', at(minute));
+  const changed = (f: ReturnType<typeof fixture>, id: string): boolean | undefined =>
+    f.ledger.getPlanView(id).questions.find((question) => question.key === 'speed')?.changedSinceBlueprint;
+
+  it('an answer changed and changed back reads as the one the revision was drawn from', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    choose(f, id, 'on-phone', 1);
+    // No Blueprint yet: nothing to be out of date with.
+    expect(changed(f, id)).toBe(false);
+    f.ledger.beginPlannerTurn(id);
+    f.ledger.recordPlanBlueprint(id, { document: doc() }, at(2));
+    expect(changed(f, id)).toBe(false);
+    choose(f, id, 'shared-account', 3);
+    expect(changed(f, id)).toBe(true);
+    choose(f, id, 'on-phone', 4);
+    expect(changed(f, id)).toBe(false);
+    // The note is part of the answer.
+    choose(f, id, 'on-phone', 5, 'only if it stays cheap');
+    expect(changed(f, id)).toBe(true);
+  });
+
+  it('a turn that read the new answer and sent the same document again brings the revision up to date', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    choose(f, id, 'on-phone', 1);
+    f.ledger.beginPlannerTurn(id);
+    const first = f.ledger.recordPlanBlueprint(id, { document: doc() }, at(2));
+    choose(f, id, 'shared-account', 3);
+    expect(changed(f, id)).toBe(true);
+    // Sent again before a turn read the change: it still knows the old answer.
+    expect(f.ledger.recordPlanBlueprint(id, { document: doc() }, at(4))).toEqual(first);
+    expect(changed(f, id)).toBe(true);
+    const before = f.events.length;
+    f.ledger.beginPlannerTurn(id);
+    expect(f.ledger.recordPlanBlueprint(id, { document: doc() }, at(5))).toEqual(first);
+    expect([changed(f, id), f.ledger.getPlanView(id).plan.blueprintRevision]).toEqual([false, 1]);
+    expect(f.events.slice(before).map((event) => [event.kind, event.payload])).toEqual([['plan.blueprint.read', { planId: id, revision: 1 }]]);
+    // Once more: nothing new to record, no event.
+    f.ledger.recordPlanBlueprint(id, { document: doc() }, at(6));
+    expect(f.events.length).toBe(before + 1);
+  });
+
+  it('an answer she settled herself in the turn that wrote the revision is one it knew', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    f.ledger.beginPlannerTurn(id);
+    f.ledger.recordPlanBlueprint(id, { document: doc() }, at(1));
+    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'shared-account' }, note: 'a shared account', cardRevision: 1 }, 'planner', at(2));
+    expect(changed(f, id)).toBe(false);
+    // A later turn's settle is news to a revision an earlier turn wrote.
+    const other = speedPlan(f);
+    f.ledger.beginPlannerTurn(other);
+    f.ledger.recordPlanBlueprint(other, { document: doc() }, at(1));
+    f.ledger.beginPlannerTurn(other);
+    f.ledger.answerPlanQuestion(other, 'speed', { answer: { kind: 'option', optionId: 'shared-account' }, note: 'a shared account', cardRevision: 1 }, 'planner', at(2));
+    expect(changed(f, other)).toBe(true);
+  });
+
+  it('an owner answer given while her turn ran, after it read the plan, is one the revision it wrote did not know', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    f.ledger.beginPlannerTurn(id);
+    choose(f, id, 'on-phone', 1);
+    // Her revision is written after the answer: the clock would call it known.
+    f.ledger.recordPlanBlueprint(id, { document: doc() }, at(2));
+    expect(changed(f, id)).toBe(true);
+  });
+
+  it('a card answered twice, the second time while her turn ran, reads as changed', () => {
+    const f = fixture();
+    const id = speedPlan(f);
+    choose(f, id, 'on-phone', 1);
+    f.ledger.beginPlannerTurn(id);
+    choose(f, id, 'shared-account', 2);
+    f.ledger.recordPlanBlueprint(id, { document: doc() }, at(3));
+    expect(changed(f, id)).toBe(true);
+    // A phase-1 Markdown revision records nothing: no card reads as changed against it.
+    f.db.handle.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, body) VALUES (?, 2, ?, ?)').run(id, at(4), '# Old');
+    f.db.handle.prepare('UPDATE plans SET blueprint_revision = 2 WHERE id = ?').run(id);
+    expect(changed(f, id)).toBe(false);
   });
 });

@@ -76,6 +76,8 @@ export interface PlanDeckOptions {
   /** The lines an earlier sitting left on its cards, from
    * `PlanDeckHandle.notices()`: an answer refused after it closed says so. */
   readonly notices?: Readonly<Record<string, CardNotice>>;
+  /** The card to open on, by key, in place of the first that waits. */
+  readonly startAt?: string;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -193,7 +195,7 @@ class PlanDeck implements PlanDeckHandle {
     if (root.querySelector(':scope > .plan-deck') !== null) {
       throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
     }
-    this.state = createDeck(options.questions, options.drafts, options.notices);
+    this.state = createDeck(options.questions, options.drafts, options.notices, options.startAt ?? null);
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
     this.dots.setAttribute('aria-hidden', 'true');
     this.live.setAttribute('role', 'status');

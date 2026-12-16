@@ -10,6 +10,7 @@ import {
   type PlanStreamEventJson,
   type PlanSummaryJson,
   type PlanViewJson,
+  type PlanViewQuestionJson,
   PLAN_STREAM_QUIET_MS,
   PlanClient,
 } from '../lib/plan-client.js';
@@ -52,10 +53,13 @@ const PLAN = 'plan-0000000000a1';
 const OTHER = 'plan-0000000000b2';
 
 function summary(id: string, name: string, openQuestions = 0): PlanSummaryJson {
-  return { id, name, repo: null, status: 'planning', blueprintRevision: 0, createdAt: '2026-12-15T10:00:00.000Z', updatedAt: '2026-12-15T10:00:00.000Z', openQuestions };
+  return {
+    id, name, repo: null, status: 'planning', blueprintRevision: 0, createdAt: '2026-12-15T10:00:00.000Z', updatedAt: '2026-12-15T10:00:00.000Z',
+    openQuestions, oldestWaitingAt: null, shape: null,
+  };
 }
 
-function card(key: string, seq: number, extra: Partial<PlanQuestionJson> = {}): PlanQuestionJson {
+function card(key: string, seq: number, extra: Partial<PlanViewQuestionJson> = {}): PlanViewQuestionJson {
   return {
     planId: PLAN,
     key,
@@ -81,6 +85,7 @@ function card(key: string, seq: number, extra: Partial<PlanQuestionJson> = {}): 
     askedAt: '2026-12-15T10:00:00.000Z',
     answeredAt: null,
     parkedAt: null,
+    changedSinceBlueprint: false,
     ...extra,
   };
 }
@@ -137,7 +142,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
     [OTHER, []],
   ]);
-  const record = (planId: string, key: string, change: (question: PlanQuestionJson) => PlanQuestionJson): PlanQuestionJson => {
+  const record = (planId: string, key: string, change: (question: PlanViewQuestionJson) => PlanViewQuestionJson): PlanViewQuestionJson => {
     const view = views.get(planId)!;
     const questions = view.questions.map((question) => (question.key === key ? change(question) : question));
     views.set(planId, { ...view, questions });
@@ -145,6 +150,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   };
   let owed = 0;
   let nextId = 10;
+  // Her turn as the messages route reports it: a message about the
+  // Blueprint starts one, as GC does.
+  let turnState: 'idle' | 'thinking' = 'idle';
   const streams: OpenStream[] = [];
   const client = {
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
@@ -161,7 +169,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     }),
     messages: vi.fn(async (planId: string, after?: number): Promise<PlanConversationJson> => ({
       messages: (conversations.get(planId) ?? []).filter((message) => message.id > (after ?? 0)),
-      turn: { state: 'idle', partial: '' },
+      turn: { state: turnState, partial: '' },
       owed,
     })),
     say: vi.fn(async (planId: string, text: string, questionKey?: string | null) => {
@@ -190,8 +198,12 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     sayAbout: vi.fn(async (planId: string, text: string, about: PlanMessageAboutJson) => {
       const message = { ...msg(nextId++, 'owner', text), planId, about };
       conversations.get(planId)!.push(message);
+      turnState = 'thinking';
+      owed = 1;
       return { message, turn: { state: 'thinking' as const, partial: '' } };
     }),
+    revisions: vi.fn(async (_planId: string) => [{ planId: PLAN, revision: 3, createdAt: 't', format: 1 as const, shape: null, chars: 60 }]),
+    blueprint: vi.fn(async (planId: string, revision: number) => ({ ...views.get(planId)!.blueprint!, revision })),
     repositories: vi.fn(async () => [{ name: 'shop', displayName: 'Shop app' }]),
     stream: vi.fn((planId: string, onEvent: (event: PlanStreamEventJson) => void, signal: AbortSignal) =>
       new Promise<void>((resolve, reject) => {
@@ -1161,9 +1173,16 @@ describe('the deck on the Plan room page', () => {
 
   it('gives the Blueprint\'s parts the shown revision and the owner\'s actions: keep and star read the plan again with no turn, writing about a part starts one', async () => {
     const drawn: BlueprintView[] = [];
-    const sections = vi.fn((mount: HTMLElement, view: BlueprintView) => {
-      drawn.push(view);
-      mount.append(Object.assign(document.createElement('p'), { className: 'part', textContent: `revision ${view.blueprint.revision}, ${view.marks.length} marks` }));
+    const sections = vi.fn((mount: HTMLElement) => {
+      const line = Object.assign(document.createElement('p'), { className: 'part' });
+      mount.append(line);
+      return {
+        update: (view: BlueprintView) => {
+          drawn.push(view);
+          line.textContent = `revision ${view.blueprint.revision}, ${view.marks.length} marks`;
+        },
+        dispose: vi.fn(),
+      };
     });
     const flow = vi.fn();
     const h = harness({ blueprintParts: { sections, flow } });
@@ -1171,22 +1190,38 @@ describe('the deck on the Plan room page', () => {
     // A Markdown revision has no flow to draw: the flow mount stays empty and hidden.
     expect([h.text('#plan-sections'), h.$('#plan-flow').hidden, flow.mock.calls.length]).toEqual(['revision 3, 0 marks', true, 0]);
     const { actions } = drawn.at(-1)!;
-    const reads = h.client.view.mock.calls.length;
+    let reads = h.client.view.mock.calls.length;
     await actions.keep('speed', 3);
     expect(h.client.keep).toHaveBeenCalledWith(PLAN, 'speed', 3);
     expect(h.client.view.mock.calls.length).toBe(reads + 1);
     expect(h.root.querySelectorAll('#plan-sections .part')).toHaveLength(1);
     expect(h.text('#plan-sections')).toBe('revision 3, 1 marks');
+    // Starring reads the plan again too, and the part shows the star, then its going.
+    reads = h.client.view.mock.calls.length;
     await actions.star('recipes', true);
+    expect([h.client.view.mock.calls.length, h.text('#plan-sections')]).toEqual([reads + 1, 'revision 3, 2 marks']);
     await actions.star('recipes', false);
+    expect([h.client.view.mock.calls.length, h.text('#plan-sections')]).toEqual([reads + 2, 'revision 3, 1 marks']);
     expect(h.client.star.mock.calls).toEqual([[PLAN, 'recipes', true], [PLAN, 'recipes', false]]);
     expect(h.client.say).not.toHaveBeenCalled();
     expect(h.client.retry).not.toHaveBeenCalled();
+    expect(h.text('#plan-turn')).toBe('ready');
 
+    // Writing about a step: the message shows, her turn is under way, and the plan is read again.
     const about = { kind: 'step', key: 'add', intent: 'change', revision: 3 } as const;
-    await actions.say('Scan it instead.', about);
+    reads = h.client.view.mock.calls.length;
+    // The page shows the message and her turn from the route's answer, before the plan is read again.
+    const reread = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => reread.promise);
+    const saying = actions.say('Scan it instead.', about);
+    await h.settle();
     expect(h.client.sayAbout).toHaveBeenCalledWith(PLAN, 'Scan it instead.', about);
     expect(h.said().at(-1)).toContain('Scan it instead.');
+    expect([h.text('#plan-turn'), h.text('#plan-live'), h.client.view.mock.calls.length]).toEqual(['thinking', `${PLANNER_NAME} is thinking…`, reads + 1]);
+    reread.open(h.views.get(PLAN)!);
+    await saying;
+    expect(h.text('#plan-turn')).toBe('thinking');
+    expect(h.said().filter((bubble) => bubble.includes('Scan it instead.'))).toHaveLength(1);
 
     // A refused keep rejects with its code after reading the plan again.
     h.client.keep.mockRejectedValueOnce(new PlanClientError('blueprint_changed', 'the planner reworded it', 409));
@@ -1198,6 +1233,88 @@ describe('the deck on the Plan room page', () => {
     await h.view.show(OTHER);
     expect(h.text('#plan-sections')).toBe(BLUEPRINT_EMPTY_TEXT);
     expect(h.$('#plan-flow').hidden).toBe(true);
+  });
+
+  it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {
+    const disposed = vi.fn();
+    const sections = (mount: HTMLElement) => {
+      const input = Object.assign(document.createElement('input'), { className: 'part-input' });
+      const seen = Object.assign(document.createElement('p'), { className: 'part-seen' });
+      mount.append(input, seen);
+      return {
+        update: (view: BlueprintView) => { seen.textContent = `${view.questions.length} cards`; },
+        dispose: disposed,
+      };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    await h.view.start();
+    const input = h.$<HTMLInputElement>('#plan-sections .part-input');
+    input.focus();
+    input.value = 'Ask about the shop';
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [...h.views.get(PLAN)!.questions, card('late', 6)] });
+    const reads = h.client.view.mock.calls.length;
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    expect(h.text('#plan-sections .part-seen')).toBe('6 cards');
+    expect([h.$('#plan-sections .part-input'), input.value, document.activeElement]).toEqual([input, 'Ask about the shop', input]);
+    expect(disposed).not.toHaveBeenCalled();
+    // Another plan, then leaving the page: let go once, then nothing left to let go.
+    await h.view.show(OTHER);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    await h.view.show(PLAN);
+    h.view.stop();
+    expect(disposed).toHaveBeenCalledTimes(2);
+    expect(h.text('#plan-sections')).toBe(BLUEPRINT_EMPTY_TEXT);
+  });
+
+  it('reads the plan again after a refused message about the Blueprint, and a message whose plan was left while it was sent stays out of the plan now shown', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => ({ update: (view: BlueprintView) => { drawn.push(view); mount.textContent = `revision ${view.blueprint.revision}`; }, dispose: () => undefined });
+    const h = harness({ blueprintParts: { sections } });
+    await h.view.start();
+    const { actions } = drawn.at(-1)!;
+    const about = { kind: 'assumption', key: 'sync-speed', intent: 'ask', revision: 3 } as const;
+    h.client.sayAbout.mockRejectedValueOnce(new PlanClientError('blueprint_changed', 'revision 3 is no longer the current one', 409));
+    const reads = h.client.view.mock.calls.length;
+    await expect(actions.say('Why a minute?', about)).rejects.toMatchObject({ code: 'blueprint_changed' });
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    expect(h.said().some((bubble) => bubble.includes('Why a minute?'))).toBe(false);
+    expect(h.text('#plan-turn')).toBe('ready');
+
+    // Sent, but the owner moved to another plan before the answer came.
+    const slow = gate<Awaited<ReturnType<typeof h.client.sayAbout>>>();
+    h.client.sayAbout.mockImplementationOnce(async () => slow.promise);
+    const sending = actions.say('Why a minute?', about);
+    await h.view.show(OTHER);
+    const otherReads = h.client.view.mock.calls.length;
+    slow.open({ message: { ...msg(40, 'owner', 'Why a minute?'), about }, turn: { state: 'thinking', partial: '' } });
+    await sending;
+    await h.settle();
+    expect(h.view.shownPlanId).toBe(OTHER);
+    expect([h.said(), h.text('#plan-turn'), h.client.view.mock.calls.length]).toEqual([[], 'ready', otherReads]);
+  });
+
+  it('hands the parts the revision list, a revision, and the deck opened at a step\'s card', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => ({ update: (view: BlueprintView) => { drawn.push(view); mount.textContent = 'drawn'; }, dispose: () => undefined });
+    const deck = deckDouble();
+    const h = harness({ blueprintParts: { sections }, mountDeck: deck.mount });
+    await h.view.start();
+    const { actions } = drawn.at(-1)!;
+    expect(await actions.revisions()).toEqual([{ planId: PLAN, revision: 3, createdAt: 't', format: 1, shape: null, chars: 60 }]);
+    expect((await actions.revision(2)).revision).toBe(2);
+    expect([h.client.revisions.mock.calls, h.client.blueprint.mock.calls]).toEqual([[[PLAN]], [[PLAN, 2]]]);
+    expect(() => actions.openDeckAt('no-such-card')).toThrow('"no-such-card" is not a card of the plan shown');
+    expect(deck.mounts).toHaveLength(0);
+    // The answered card, to see it: the deck opens there, not at the first that waits.
+    actions.openDeckAt('done');
+    expect(deck.mounts.map((mount) => mount.options.startAt)).toEqual(['done']);
+    expect(h.$('#plan-deck-layer').hidden).toBe(false);
+    // The deck button opens it where it always did.
+    deck.mounts[0]!.options.onClose();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    expect(deck.mounts.map((mount) => mount.options.startAt)).toEqual(['done', undefined]);
   });
 
   it('closes the deck when another plan is shown', async () => {
@@ -1337,7 +1454,7 @@ describe('the deck on the Plan room page', () => {
 
     it('an answer refused for a reworded card after the deck closed says in the next sitting that it was not saved', async () => {
       const t = await setup();
-      const refusal = gate<PlanQuestionJson>();
+      const refusal = gate<PlanViewQuestionJson>();
       t.h.client.answer.mockImplementationOnce(() => refusal.promise);
       t.open();
       t.layer.querySelector<HTMLButtonElement>('[data-choice="local"]')!.click();

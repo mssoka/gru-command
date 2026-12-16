@@ -43,9 +43,16 @@ there, with or without a managed repository):
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, empty and hidden until it is drawn) and
-  the sections (`#plan-sections`). Until the sections are drawn as their
-  own part, a document revision shows as the Markdown `blueprintMarkdown`
-  writes, without the flow; a phase-1 revision shows as it was written.
+  the sections (`#plan-sections`). Each is drawn by a part, made once for
+  the plan shown and kept from one read to the next (`update` on every
+  read, `dispose` when the owner moves to another plan or leaves), so what
+  the owner typed in it and the focus survive a read. Until the sections
+  have their own part, a document revision shows as the Markdown
+  `blueprintMarkdown` writes, without the flow; a phase-1 revision shows as
+  it was written. A part acts through the page: keep, star, write about a
+  step or assumption (each followed by a read of the plan, refused or
+  not), the revision list and one revision, and the deck opened at a
+  step's card.
 - **Waiting on you**: the unanswered cards with her pick or assumption,
   **Answer the deck**, and **Decided**: every answered card with its
   answer and note, and a line when Margo recorded it from the
@@ -183,7 +190,7 @@ Blueprint's shape") shows her a whole example.
   "ideas": [{ "key": "expiry-reminders", "text": "…" }],
   "flow": {
     "lanes": [{ "id": "you", "name": "You", "app": false }],
-    "steps": [{ "id": "start", "lane": "you", "kind": "start", "title": "…", "sub": "…", "what": "…",
+    "steps": [{ "id": "start", "lane": "you", "kind": "start", "title": "…", "sub": "…", "what": "…", "icon": "flag",
                 "next": "add", "branches": [], "behind": false, "unsure": null, "decidedBy": [], "requirements": [] }]
   }
 }
@@ -195,42 +202,87 @@ Blueprint's shape") shows her a whole example.
 - **Requirements** have ids `R1`, `R2`, …, unique. An id is never removed
   or reused: every id of the plan's previous document must be there again,
   `"dropped": true` when it no longer applies.
-- **Assumptions** are what the planner assumed without a card. `on` and
-  `quote` go together: `on` names a section or a requirement id, and
-  `quote` must be words found in it exactly, so the page can mark them.
+- **Assumptions** are what the planner assumed without a card. An
+  assumption's key is never a card's key (a card asked with an
+  assumption's key is refused too), so `decidedBy` names one thing. `on`
+  and `quote` go together: `on` names a section or a requirement id, and
+  `quote` must be words found in it exactly as the page shows them, within
+  one line: the page's own Markdown rules take the marks out first
+  (`blueprintShownText`), so `agree within a minute` is found in `agree
+  **within** a minute` and `**within**` is not.
 - **Ideas** are parked ideas, kept out of the plan for now.
-- **The flow** has at most 6 lanes and 40 steps, exactly one `start` and
-  at least one `end`; every step is reached from the start and reaches an
-  end, and loops are fine. A `step` has `next`; a `decision` has 2 or 3
-  labelled `branches` (`side: true` draws a branch as the side way); an
-  `end` has neither. `next` and branch targets name steps, never the step
-  itself. `behind: true` (behind the scenes) is for a plain step and takes
-  no lane. `unsure` names a card of this plan that is not withdrawn: the
-  step waits on the owner's answer and is drawn dashed until it is
-  answered. `decidedBy` names cards or assumptions that decided the step,
-  so the page can say "You changed this since" when one of those answers
-  is newer than the revision; `requirements` names requirement ids.
+- **The flow** has at most 6 lanes, one of them at most the app (`app:
+  true`), and 40 steps, exactly one `start` and at least one `end`; every
+  step is reached from the start and reaches an end, and loops are fine. A
+  `step` has `next`; a `decision` has 2 or 3 labelled `branches` (`side:
+  true` draws a branch as the side way); an `end` has neither. `next` and
+  branch targets name steps, never the step itself, and no two branches go
+  to the same step. `behind: true` (behind the scenes) is for a plain step
+  and takes no lane. The diagram hides those steps by default, so the same
+  two rules hold there: a target is followed through hidden steps to the
+  first one shown, and a step that comes back to itself that way, or two
+  branches that meet that way, are refused. `icon` is the step's picture,
+  one of `FLOW_STEP_ICONS` (the drawing's set: flag, barcode, list, server,
+  eye, check, signal, sync, phone, clock, listcheck, home, done, bell,
+  basket, sheet, oven, map, van, message, calendar, question); left out, the
+  diagram draws the question mark. `unsure` (a plain step only) names a card
+  of this plan that is not withdrawn: the step waits on the owner's answer
+  and is drawn dashed until it is answered. `decidedBy` names the answered
+  cards and the assumptions that decided the step; a card still waiting
+  belongs in `unsure` and is refused here. `requirements` names requirement
+  ids.
 - **`shape`** is `drafting` (the default) or `agreed`; `agreed` is refused
   while a card waits for the owner, parked ones included.
 - **A refusal** is `plan_invalid` with every problem at once (twenty at
   most, then a count): the message lists them, and the route's answer
   carries `problems: [{path, detail}]`, each `path` naming the field, e.g.
-  `document.flow.steps[3].next`. A request with `body` (the phase-1 form)
-  is refused with a pointer to roles/margo.md.
+  `document.flow.steps[3].next` (a branch by its place in the list). A
+  name the request sent is repeated without control or text-direction
+  characters and cut to 64 characters with "…", so a refusal stays short
+  whatever was sent. A request with `body` (the phase-1 form) is refused
+  with a pointer to roles/margo.md.
+
+**The cards and the Blueprint stay in step.** GC refuses a write that would
+leave the stored Blueprint contradicting its own rules, rather than reading
+around it: while the current Blueprint is `agreed`, asking, rewording or
+re-asking a card is `409 blueprint_agreed` (write the Blueprint back to
+`drafting` first), and withdrawing a card a step names in `unsure` or
+`decidedBy` is `409 card_in_blueprint`, naming the steps (write the
+Blueprint without it first). The planner redraws first, then asks or
+withdraws.
 
 **The owner's marks** sit outside the revisions and start no turn. Keeping
 an assumption (`kept`) records its words as the owner saw them in a named
 revision; when a later revision rewords it or takes it back, the keep
 lapses (`plan.mark` with `lapsed: true`). Starring a parked idea
 (`starred`) means it stays; a new revision cannot erase a star. The plan's
-view carries `marks: [{kind, key, text, markedAt}]`, and the next turn's
-message lists the marks made since the owner's newest message she dealt
-with.
+view carries `marks: [{kind, key, text, markedAt}]`.
+
+**What her turn read.** Each planner turn records what it was given when it
+began (`LedgerApi.beginPlannerTurn`): every answered card's answer and
+note, the kept assumptions and the starred ideas. Answers she records
+herself during the turn (`settle`) are added to it. A turn that ends well
+makes that read the one she has dealt with, and the next turn's message
+lists what differs from it: each card whose answer or note is not the one
+she read (answered since, answered again, or answered while that turn ran),
+each keep and star made since, and each star taken off ("took the star off
+`<key>`"). A turn that fails deals with nothing, so the next one lists it
+all again. Clocks play no part.
 
 **Changing an answer never starts a turn.** A dashed step whose card is
-answered draws solid at once, from the card. A step whose `decidedBy`
-card was answered after the revision was written says "You changed this
-since; Margo redraws it when you next write."
+answered draws solid at once, from the card. Whether an answer is newer
+than the drawing is decided by GC, comparing answers, not clocks: each
+document revision records what its writer knew of every card's answer and
+note (the read of the turn that wrote it, with her own settles in that
+turn; a write outside a turn, which only GC's own tools and tests make,
+records the answers as they stand). Sending the current document again
+unchanged refreshes that record from the turn's read (event
+`plan.blueprint.read`) and makes no revision. The view gives each card
+`changedSinceBlueprint`: true when it is answered and its answer or note
+differs from what the current revision's writer knew; false while it
+waits, and while the Blueprint is absent or phase 1's Markdown. The page
+only reads it: a step any of whose `decidedBy` cards has it says "You
+changed this since; Margo redraws it when you next write."
 
 **Compare** across formats reads both sides as Markdown: a phase-1
 revision as it was written, a document through `blueprintMarkdown`.
@@ -319,19 +371,19 @@ objects of at most 1 MiB.
 
 | Route | Who | Body | Result |
 |---|---|---|---|
-| `GET /api/plans` | page | | `{plans}` with `openQuestions` per plan |
+| `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
 | `GET /api/plans/:id/blueprint/:n` | page | | `{blueprint}`, revision `n` as it was written |
 | `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
 | `POST /api/plans/:id/ideas/:key/star` | page | `{starred}` | `{mark}`, null once unstarred; no turn; starring an idea the current revision lacks is `blueprint_changed` |
-| `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}` |
+| `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}`; `blueprint_agreed` while the Blueprint is agreed |
 | `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}` |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
-| `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}` |
+| `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
 | `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
@@ -405,8 +457,8 @@ archived plan is the answer whatever the body holds. A refused plan request is
 `{error, detail}`, where `detail` says what to do instead (and a refused
 Blueprint document adds `problems`): `plan_invalid` (400), `plan_not_found`, `question_not_found`
 and `blueprint_not_found` (404), `plan_archived`, `question_answered`, `question_changed`,
-`question_withdrawn`, `deck_full`, `nothing_owed`, `not_your_turn` and
-`blueprint_changed` (409),
+`question_withdrawn`, `deck_full`, `nothing_owed`, `not_your_turn`,
+`blueprint_changed`, `blueprint_agreed` and `card_in_blueprint` (409),
 `body_too_large` (413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path

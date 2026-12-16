@@ -293,6 +293,7 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `gitlab.mr-merged` | the GitLab signal poll's merge map (#568): host, project, mr_iid, url, sha (the observed head), merge_commit_sha and `applied`; a refused or no-effect observation adds `reason` (`job is binned`, or the transition error). The lane walks `in-review → merged` (through the `in-review` hop when it is legal) exactly as `github.pr-merged` does, one row per merge; no notification is posted |
 | `job.execution-stop` | `requested` before any effect, then `stopped` only when every live producer has positive cessation evidence AND at least one target was proven; otherwise `unproven` with per-agent/child/review detail and the outstanding residue (unsettled verification, in-flight admission). A job's scheduled verification is a producer too (issue #559): the pass cancels it through the scheduler, and only a cancel PROVEN gone (`process_group_gone: 1`) settles the run and drops that residue; an unproven cancel stays named with the scheduler's own reason (a live group, or a holder this process cannot signal). A proven-gone cancel is itself a proven target: a lane whose only live producer was its verification still reaches `stopped`, and the proof is the `verification.cancelled` row written after the hold's fence — so the boot re-proof credits it too instead of falling back to registry absence. An empty target set never proves a stop: the residue names `parked before stop events existed; registry absence is not evidence` (the lane has no `job.execution-stop` yet, so the phrase names the record condition, not when the feature shipped) or `no stop target exists — registry absence is not evidence of cessation`. A review stop is proven by a superseded round, or by a `job.review-supersession-confirmed` written after the start of the current hold (the later of the lane's newest `job.status` park and its prior stop event; only a lane with no park event at all fences against the pass's own `requested` write). A receipt written after the current hold's park proves cessation for that hold even when an interrupted pass of the same hold wrote it — the boot re-proof honours it; a receipt from before the hold proves nothing. A boot re-proof of a legacy parked lane writes `requested` → `unproven`, never `stopped`. An unproven stop also opens one `needs-owner` `job-stop-unproven:<jobId>` incident (issue #455), refreshed on later passes and resolved when a pass proves the stop or, after the owner resumes or closes the job, at the next boot's stop reconcile |
 | `plan.created` / `plan.archived` / `plan.blueprint` | the Plan room (#693, [PLAN-ROOM.md](./PLAN-ROOM.md)): `planId` with name and repo / `planId` / `planId`, `revision`, `format` (2, a document), `shape` (`drafting` or `agreed`) and `chars` (the stored document's length) |
+| `plan.blueprint.read` | the planner sent the current Blueprint document again unchanged after her turn read answers it did not know: `planId`, `revision`; that revision now records her turn's read (no new revision) |
 | `plan.mark` | the owner kept an assumption or starred a parked idea, or took the mark off: `planId`, `kind` (`kept` or `starred`), `key`, `marked`; a keep adds the `revision` it was made on, and a keep a new revision ended adds `lapsed: true` |
 | `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key`; asked (also a withdrawn key asked again) and revised add the card `kind` and its `cardRevision`; an answer adds `cardRevision`, `answer`, `note`, `by` (`owner` or `planner`), `says` (the answer in words) and `changed` (true when it replaces an earlier answer) |
 | `plan.message` | a message in a plan's conversation: `planId`, `messageId`, `author` (`owner`, `planner` or `notice`), `questionKey`, `about` (the step or assumption an owner message is about, or null) |
@@ -1498,6 +1499,18 @@ Migration 47 (`plan-blueprint-documents`) is additive
   changed or removed, in the same transaction.
 - `plan_messages.about`: JSON naming the step or assumption, and the
   revision, an owner message was sent from; null otherwise.
+- `plans.planner_read`: JSON, what the plan's newest planner turn read of
+  it when it began (`{turn, answers, kept, starred}`: every answered card's
+  answer and note by key, the kept assumptions' and starred ideas' words),
+  with the answers she recorded herself in that turn added.
+  `plans.planner_dealt` is the same for the newest turn that ended well,
+  copied when its reply is recorded; the next turn's message lists what
+  differs from it. Both are null before the plan's first turn.
+- `plan_blueprints.knew`: JSON, what a document revision's writer knew of
+  the answers (`{turn, answers}`), from `planner_read` (or the answers as
+  they stood, `turn` null, for a write outside any turn). Sending the same
+  document again refreshes it in place. The plan's view compares each
+  answered card with it (`changedSinceBlueprint`). Markdown rows have none.
 
 **Rolling back.** A build without migration 47 refuses this ledger when it opens
 it (`ledger schema version 47 is applied but unknown to this build`), so it does
