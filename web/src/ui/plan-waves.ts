@@ -155,6 +155,11 @@ class WavesView implements BlueprintPartHandle {
   private refusal: Refusal | null = null;
   /** "Approved: …", with what was pressed, until it no longer holds. */
   private approved: { readonly words: string; readonly press: ApprovedPress } | null = null;
+  /** The height "Approved: …" left when it went while the pointer was on
+   * the build plan: kept empty until the pointer leaves or the owner acts,
+   * so a status that changes moves nothing under the pointer. */
+  private gap: number | null = null;
+  private pointerInside = false;
   private open: string | null = null;
   private talk: Talk | null = null;
   private readonly drafts = new Map<string, string>();
@@ -172,6 +177,15 @@ class WavesView implements BlueprintPartHandle {
   constructor(private readonly mount: HTMLElement) {
     mount.replaceChildren(this.root);
     this.media?.addEventListener?.('change', this.onMedia);
+    this.root.addEventListener('pointerenter', () => {
+      this.pointerInside = true;
+    });
+    this.root.addEventListener('pointerleave', () => {
+      this.pointerInside = false;
+      if (this.gap === null) return;
+      this.gap = null;
+      this.draw();
+    });
   }
 
   update(view: BlueprintView): void {
@@ -240,6 +254,7 @@ class WavesView implements BlueprintPartHandle {
     const buildView = this.view?.build;
     this.ticks = ticks;
     this.copyChoice = copy;
+    this.gap = null;
     this.choiceFor = buildView === null || buildView === undefined ? null : choiceKey(buildView);
     this.refusal = null;
     this.draw();
@@ -265,6 +280,7 @@ class WavesView implements BlueprintPartHandle {
     if (this.open !== null && !build.heists.some((heist) => heist.key === this.open)) this.closePanel(false);
     if (this.approved !== null) {
       const press = approvedStill(this.approved.press, stateMap(facts.status));
+      if (press === null && this.pointerInside) this.gap = this.root.querySelector<HTMLElement>('.plan-waves__approved')?.getBoundingClientRect().height ?? 0;
       this.approved = press === null ? null : { words: this.approved.words, press };
     }
 
@@ -273,6 +289,7 @@ class WavesView implements BlueprintPartHandle {
     const nodes: HTMLElement[] = [this.drawHead(doc, view)];
     if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
     else if (this.approved !== null) nodes.push(this.drawApproved());
+    else if (this.gap !== null) nodes.push(this.drawGap());
     nodes.push(this.drawWaves(doc, facts));
     if (this.live() && (view.build?.dropped.length ?? 0) > 0) nodes.push(this.drawDropped(view.build!, facts));
     nodes.push(el('p', 'plan-waves__note', WAVES_TOGETHER_NOTE));
@@ -344,6 +361,7 @@ class WavesView implements BlueprintPartHandle {
     box.append(lead);
     // Some heists went: what happened, said where Approve is.
     if (this.approved !== null) box.append(this.drawApproved());
+    else if (this.gap !== null) box.append(this.drawGap());
     const holds = this.drawHolds(f.holds, f.limits, build);
     if (holds !== null) box.append(holds);
     if (!f.copyCurrent) box.append(this.drawCopy(buildView, f));
@@ -508,6 +526,13 @@ class WavesView implements BlueprintPartHandle {
     }
   }
 
+  private drawGap(): HTMLElement {
+    const gap = el('div', 'plan-waves__approved-gap');
+    gap.setAttribute('aria-hidden', 'true');
+    gap.style.height = `${this.gap ?? 0}px`;
+    return gap;
+  }
+
   private drawApproved(): HTMLElement {
     const done = el('p', 'plan-waves__approved', this.approved!.words);
     done.setAttribute('role', 'status');
@@ -658,6 +683,7 @@ class WavesView implements BlueprintPartHandle {
     this.approving = true;
     this.refusal = null;
     this.approved = null;
+    this.gap = null;
     this.draw();
     try {
       const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });

@@ -361,9 +361,22 @@ describe('after approving', () => {
     after(queued);
     expect(r.text('.plan-waves__approved')).toEqual(words);
     after({ ...queued, 'shared-list': 'working' });
-    expect(r.$$('.plan-waves__approved')).toHaveLength(0);
+    expect([r.$$('.plan-waves__approved').length, r.$$('.plan-waves__approved-gap').length]).toEqual([0, 0]);
     after(queued);
     expect(r.$$('.plan-waves__approved')).toHaveLength(0);
+  });
+
+  it('keeps the place "Approved" leaves empty while the pointer is on the build plan, so nothing moves under it, until the pointer leaves', async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    const root = r.$('.plan-waves');
+    root.dispatchEvent(new Event('pointerenter'));
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({ 'shared-list': 'working' }) }, handedAll) });
+    expect([r.$$('.plan-waves__approved').length, r.$$('.plan-waves__approved-gap').length, r.$('.plan-waves__approved-gap').getAttribute('aria-hidden')]).toEqual([0, 1, 'true']);
+    root.dispatchEvent(new Event('pointerleave'));
+    expect(r.$$('.plan-waves__approved-gap')).toHaveLength(0);
   });
 
   it('drops "Approved" once a heist has stopped, and then says only what can be done', async () => {

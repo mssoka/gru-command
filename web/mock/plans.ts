@@ -683,6 +683,33 @@ function droppedOf(entry: MockPlan, doc: Doc): readonly PlanBuildDroppedJson[] {
   return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))];
 }
 
+/** A state the test asked for that no build can be in. */
+export class MockBuildStateError extends Error {
+  override readonly name = 'MockBuildStateError';
+}
+
+/** Only what all it waits for is merged has started (or stopped); queued
+ * means nothing it waits for is left, waiting that something is; merged
+ * stays merged. Checked on every plan whose build plan has the heist, so a
+ * picture taken from the mock is one a build can be in. */
+function checkState(key: string, state: HeistState): void {
+  for (const entry of plans.values()) {
+    const doc = currentDocument(entry);
+    if (doc === null || doc.build === null) continue;
+    const full = doc as Doc;
+    const heist = full.build.heists.find((each) => each.key === key);
+    if (heist === undefined) continue;
+    const states = heistStates(entry, full);
+    const open = heist.after.filter((other) => states.get(other) !== 'merged');
+    const title = (other: string): string => full.build.heists.find((each) => each.key === other)?.title ?? other;
+    if (states.get(key) === 'merged' && state !== 'merged') throw new MockBuildStateError(`${heist.title} is merged: it stays merged`);
+    if ((STARTED.has(state) || state === 'failed' || state === 'queued') && open.length > 0) {
+      throw new MockBuildStateError(`${heist.title} can't be ${state}: it waits for ${joinNames(open.map(title))}, not merged yet`);
+    }
+    if (state === 'waiting' && open.length === 0) throw new MockBuildStateError(`${heist.title} can't be waiting: all it waits for is merged`);
+  }
+}
+
 function stateWords(state: HeistState, waitsOn: readonly { readonly title: string; readonly state: HeistState }[]): string {
   switch (state) {
     case 'planned': return 'Not approved yet';
@@ -1016,7 +1043,8 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
  * for the build (#693 phase 3): `/__plan-build-repo?name=` (every plan
  * builds there), `/__plan-build-size?heists=1|5|30` (her build plan from
  * the next version on), `/__plan-build-state?key=&state=` (what a heist is
- * now; every plan hears it), `/__plan-build-refuse?code=` (the next
+ * now; every plan hears it; one no build can be in is refused with 409 and
+ * why), `/__plan-build-refuse?code=` (the next
  * approval is refused so), `/__plan-build-handover?key=&handover=` (how a
  * heist stands against what was handed over), `/__plan-build-drop?key=&title=&started=1`
  * (a heist a newer version dropped) and `/__plan-build-limit?kind=&heists=a,b`
@@ -1037,6 +1065,7 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     const key = query.get('key');
     const state = query.get('state');
     if (key === null || state === null || !(HEIST_STATES as readonly string[]).includes(state)) return false;
+    checkState(key, state as HeistState);
     buildStates.set(key, state as HeistState);
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
