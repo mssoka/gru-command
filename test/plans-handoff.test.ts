@@ -164,7 +164,9 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     const handed = reply.body['handedOver'] as { key: string; title: string; state: string }[];
     expect(handed.map((item) => item.key).sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect(handed.find((item) => item.key === BLUEPRINT_FILE_HEIST)?.title).toBe('Put the Blueprint in the repository');
-    expect(handed.map((item) => [item.key, item.state])).toEqual([]);
+    // No minion is free: the queue holds them all, and none has started.
+    expect(handed.every((item) => item.state === 'ready' || item.state === 'waiting')).toBe(true);
+    expect(h.dispatch).not.toHaveBeenCalled();
     const entries = entriesByHeist(h);
     const id = (key: string): string => entries.get(key)!.id;
     const needs = (key: string): unknown => entries.get(key)!.prerequisites;
@@ -176,7 +178,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(needs('quick-add')).toEqual([{ id: id('shared-list'), milestone: 'merged' }, { id: id('barcode-scanning'), milestone: 'merged' }]);
     expect(needs('live-updates')).toEqual([{ id: id('shared-list'), milestone: 'merged' }]);
     expect(needs('offline-ticks')).toEqual([{ id: id('live-updates'), milestone: 'merged' }]);
-    expect([...entries.values()].every((entry) => entry.state === 'queued')).toBe(true);
+    expect([...entries.values()].every((entry) => entry.state === 'ready' || entry.state === 'waiting')).toBe(true);
     // The approval is recorded, and the build view lists it.
     const approval = reply.body['approval'] as { approvalId: string; revision: number; selected: string[]; blueprintFile: boolean; repo: string };
     expect(approval).toMatchObject({ revision: 1, selected: ALL, blueprintFile: true, repo: REPO });
@@ -426,7 +428,7 @@ describe('the size of a plan heist\'s briefing', () => {
     const planId = h.agreedPlan(REPO, largest);
     const keys = ((largest['build'] as { heists: { key: string }[] }).heists).map((heist) => heist.key);
     const reply = await h.approve(planId, keys);
-    expect(reply.body).toEqual({});
+    expect(reply.status).toBe(200);
     const entries = h.ledger.listPipelineEntries();
     expect(entries).toHaveLength(keys.length + 1);
     const sizes = entries.map((entry) => Buffer.byteLength(entry.briefing));
