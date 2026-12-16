@@ -3273,7 +3273,8 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     ledgerJob(h, 'job-vanished', repo);
     const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-vanished' });
     shim([
-      `"worktree remove"*) '${REAL_GIT}' -C '${repo.path}' branch -D '${lane.branch!}' >/dev/null ;;`,
+      // The tree goes first: git refuses to delete a branch a worktree has checked out.
+      `"worktree remove"*) '${REAL_GIT}' "$@" && '${REAL_GIT}' -C '${repo.path}' branch -D '${lane.branch!}' >/dev/null; exit $? ;;`,
       '"rev-parse --verify --quiet refs/heads/"*) echo "warning: a setting this git does not know" >&2 ;;',
     ].join('\n'));
 

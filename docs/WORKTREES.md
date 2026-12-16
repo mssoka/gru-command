@@ -807,6 +807,33 @@ carries it, and so does everything that session starts
      when GC took one before the removal (a release of GC's that stopped
      part way); a removal the owner ran by hand, outside GC, took no
      snapshot, and such a file is not copied.
+   - **A removal cut off (#707).** Right before `git worktree remove`, every
+     release (the disk budget's too) records
+     `worktree.removal-started { id, path, preserved, snapshot, discarded }`:
+     the preserve copy and the snapshot that removal rests on. git stopped
+     part way, or a service that stopped while it ran, leaves the lane in one
+     of three states: the folder with its `.git` file and its git folder (git
+     had deleted only files of the tree), the folder without its `.git` file
+     but with the git folder, or the git folder gone (the state above). A
+     later release that finds that record with no `worktree.swept`,
+     `worktree.reconciled` or `worktree.sweep-tail-failed` after it takes the
+     part-way path in all three: it deletes what is left of the tree, prunes
+     (which deletes the lane's git folder when it still stands), records the
+     `stage: "remove"` failure, and tells the owner the copy and the snapshot
+     on that record. It takes no new snapshot and copies nothing: what stands
+     is no longer the lane's work, and a snapshot of it would record git's
+     deletions as the lane's own. Only a tree that is whole takes an ordinary
+     release, which reuses that copy and that snapshot while they are
+     unchanged. Whole means: the folder, its `.git` file and the git folder
+     it names all stand; `git status` finds no tracked file missing from the
+     folder; and every path of the preserve copy stands in it. git's removal
+     only deletes, so a removal that deleted none of these left nothing the
+     copy and the snapshot do not hold. A tracked file the minion deleted
+     before the release makes the tree count as not whole; the snapshot
+     already holds that deletion, so the part-way path loses nothing.
+     Expiry never proposes the ref or the copy such a record names: it
+     considers swept lanes only, and the lane stays active until its removal
+     is finished.
 
    - **Before the removal, a release refuses; after it, it completes.** Every
      check that can refuse runs before `git worktree remove`: the custody and
@@ -1016,10 +1043,17 @@ carries it, and so does everything that session starts
    the branch judgement, and the removal. Each call is bounded: a call to
    origin by the fetch bound, any other by 120 s. A check past its bound
    refuses the release by name (`LaneGitTimeoutError`), with the tree
-   retained; a judgement read past it keeps the branch. The removal has no
-   bound: git stopped part way could leave part of the tree deleted with its
-   git folder still there, and the next release would save the missing files
-   as the lane's own deletions. From the end of the removal to the row's
+   retained; a judgement read past it keeps the branch. A call past its
+   bound gets SIGTERM (its whole process group), so git can drop its lock
+   files on the way out, and SIGKILL 2 seconds later. A branch that vanished
+   is told by git's exit code (1 from `rev-parse --verify --quiet`), never
+   by an empty stderr, so a git that warns on every command still reads it
+   right. The removal has no bound: stopped part way, it only leaves work
+   for the next release (**A removal cut off** above). It is not silent
+   either: it logs `lane tree removal started`, warns past 2 minutes, and
+   past 10 tells Gru once (an action-required row naming the repository it
+   holds up, since no lane of that repository is created or released
+   meanwhile), a row closed when the removal ends. From the end of the removal to the row's
    flip nothing waits: the proof of what stands, the branch delete and the
    flip run in one stretch. So no other release, slim, restore or reap (they
    take the lane's lock), no turn, continuation or verification (they take
@@ -1029,7 +1063,22 @@ carries it, and so does everything that session starts
    before the removal has touched nothing, and the next release starts over,
    reusing the copy and the snapshot; one that stops during the removal
    leaves a tree git finished removing (the next release reconciles it as
-   above) or one git left part way (the part-way path above). What still runs
+   above) or one git left part way, in any of three states, which the next
+   release finishes without saving it again (**A removal cut off** above).
+
+   **The order before the removal (#707).** A release judges the lane's
+   branch first (the fetch above), then runs step 0's checks again (an
+   operation in progress, a sparse checkout, submodule work), then lists
+   the lane's processes (steps 3 and 4), then takes the snapshot and removes
+   the tree. The listing comes last, so a process that started while the
+   judgement or the checks waited (each can take up to its bound) is in it.
+   A turn readied before the release took the lane's lock that has not yet
+   started its CLI finds the tree gone and fails before it does anything,
+   so no work of its is lost. The disk budget's listing runs off the event
+   loop, so a turn could start its CLI while it runs: that release then
+   refuses (`LaneSessionBusyError`, tried again later) when a session GC
+   runs in the lane is busy after the listing, though the listing found
+   nothing. What still runs
    on the event loop is listed in
    [EVENT-LOOP-STALLS.md](EVENT-LOOP-STALLS.md#707-lane-cleanup-off-the-event-loop).
 6. **Return the fresh head** — follow-on work starts from now. It is the

@@ -5626,14 +5626,13 @@ export class WorktreeManager {
 
   /** Finish a removal git left part way (#427, #707): delete what is left
    * of the lane's tree (read-only folders made writable first, a link
-   * removed as a link), then the lane's own git folder when it stands (a
-   * removal cut off before git reached it), and prune the repository's
-   * worktree records. When either cannot be deleted, refuses by name with
-   * what is left in place. */
+   * removed as a link) and prune the repository's worktree records, which
+   * also deletes the lane's own git folder when a removal cut off before git
+   * reached it left it standing. When the tree cannot be deleted, refuses by
+   * name with what is left in place. */
   private removeLaneRemains(row: WorktreeRecord): void {
     try {
       removeTreeSync(row.path);
-      for (const admin of laneAdministrationsStanding(row)) removeTreeSync(admin);
     } catch (error) {
       throw new Error(
         `sweep refused: a removal of ${row.path} stopped part way, and GC could not delete the rest ` +
@@ -6143,8 +6142,7 @@ export class WorktreeManager {
   private async branchStands(row: WorktreeRecord): Promise<boolean> {
     if ((row.kind !== 'job' && row.kind !== 'child') || row.branch === null) return false;
     try {
-      // Only git's "no such ref" (exit 1) says the branch is gone (#707).
-      return (await this.boundedGit(row).spawn(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}`])).status !== 1;
+      return (await this.boundedGit(row).spawn(row.repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${row.branch}`])).status === 0;
     } catch (error) {
       if (error instanceof LaneGitTimeoutError) return true;
       throw error;
@@ -6218,11 +6216,7 @@ export class WorktreeManager {
     try {
       // Already gone (a healed retry, a prior disposal): disposal is
       // idempotent, never a misleading 'retained' for a missing branch.
-      // Git's exit code says so (#707: 1 is a ref that does not exist), not
-      // what it printed; any other failure leaves the branch unjudged.
-      const present = await git.spawn(at, ['rev-parse', '--verify', '--quiet', laneRef]);
-      if (present.status === 1) return { kind: 'gone' };
-      if (present.status !== 0) return { kind: 'keep', why: 'unjudged', detail: `git rev-parse --verify ${laneRef} failed (exit ${String(present.status)}): ${present.stderr.trim() || present.error || 'no output'}` };
+      if ((await git.spawn(at, ['rev-parse', '--verify', '--quiet', laneRef])).status !== 0) return { kind: 'gone' };
       if (proof.keepBranch !== null) return { kind: 'keep', why: 'unjudged', detail: proof.keepBranch };
       const branchTip = await git.spawn(at, ['rev-parse', `${laneRef}^{commit}`]);
       const tip = branchTip.stdout.trim();
