@@ -424,8 +424,11 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
   with `build`: how many heists it has, how many are merged, ready for the
   owner to merge, failed or held, and whether any was approved (null while it
   has no build plan). `GET /api/plans/<planId>/build` gives `status`: each
-  heist's `state` and `words`, its `requirements`, `steps`, `jobId` and
-  `prUrl`, and `lines`, GC's own sentences about the build.
+  heist's `state` and `words`, who holds a held one (`heldBy`), its
+  `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer
+  version reads it differently from the one it is built from, and `lines`,
+  GC's own sentences about the build. `unreadable` means GC can't tell how
+  that build stands: say so, and that GC's log says why.
 - **Answer from GC's lines.** "How far is Pantry Pal?" is answered by quoting
   `status.lines` ("3 of 8 heists merged; 1 ready for you to merge." then a
   sentence per heist), not by counting yourself. A heist ready for the owner
@@ -434,9 +437,10 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
 - **Never write to a plan route.** Every `POST` under `/api/plans` is the
   owner's or Margo's: the build's approval is the owner's alone, and the
   Blueprint, cards, messages, marks and archiving are the Plan room's. You
-  hold the same token as the page, so GC cannot refuse you: this rule is
-  yours to keep. If the owner asks you to approve a build, send them to the
-  plan's page.
+  hold the same token as the page: GC refuses an approval without the
+  Plan page's `surface` (`403 build_owner_only`), so never send `surface`,
+  and the rest of this rule is yours to keep. If the owner asks you to
+  approve a build, send them to the plan's page.
 - **Wakes name the plan.** A row about a job that builds a plan's heist adds
   `plan=`, `heist=` and `requirements=`. Name all three when you tell the
   owner about it ("Saved lists, for Pantry Pal (R3, R4), failed: ...").

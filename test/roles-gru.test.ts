@@ -16,7 +16,7 @@ import { HEIST_STATES, type HeistStatus } from '../src/plans/build-status-types.
 
 /** Every field of a heist's status, as the type has it: a field the role
  * names and the type lost fails here. */
-const HEIST_STATUS_FIELDS: readonly (keyof HeistStatus)[] = ['key', 'state', 'requirements', 'steps', 'words', 'waitingOn', 'reason', 'heldBy', 'jobId', 'prUrl', 'revision'];
+const HEIST_STATUS_FIELDS: readonly (keyof HeistStatus)[] = ['key', 'state', 'requirements', 'steps', 'words', 'waitingOn', 'reason', 'heldBy', 'jobId', 'prUrl', 'revision', 'changed'];
 
 /**
  * The Gru role definition (EPICS E4 story 2): product-native and
@@ -475,7 +475,9 @@ describe('gru role definition', () => {
       'send them to the Plan room: `/plan` for every plan, `/plan/<planId>` for one',
       '`GET /api/plans` lists every plan, each with `build`',
       '`GET /api/plans/<planId>/build` gives `status`',
-      'each heist\'s `state` and `words`, its `requirements`, `steps`, `jobId` and `prUrl`, and `lines`',
+      'each heist\'s `state` and `words`, who holds a held one (`heldBy`), its `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer version reads it differently',
+      '`unreadable` means GC can\'t tell how that build stands',
+      'GC refuses an approval without the Plan page\'s `surface` (`403 build_owner_only`), so never send `surface`',
       'is answered by quoting `status.lines`',
       'named with its pull request\'s link',
       'A heist GC merges by itself is `merging`, never one for the owner.',
@@ -484,8 +486,10 @@ describe('gru role definition', () => {
       'adds `plan=`, `heist=` and `requirements=`',
       'never edit the plan',
     ]) expect(section).toContain(clause);
+    // GC does refuse an approval without the page's surface (#721).
+    expect(section).not.toContain('GC cannot refuse you');
     // The fields it names are the status the route sends.
-    for (const field of ['state', 'words', 'requirements', 'steps', 'jobId', 'prUrl']) {
+    for (const field of ['state', 'words', 'heldBy', 'requirements', 'steps', 'jobId', 'prUrl', 'changed']) {
       expect(HEIST_STATUS_FIELDS).toContain(field);
     }
     expect(HEIST_STATES).toContain('merging');
