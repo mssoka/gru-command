@@ -709,6 +709,7 @@ describe('new defaults for an existing config: telling the owner', () => {
         { version: 1, key: 'silas.autopilot.default_mode', old: 'dry-run', new: 'enforce' },
       ],
       skipped: [],
+      added: [],
       backup: BACKUP,
     }]);
     expect(rig.lines).toHaveLength(1);
@@ -927,9 +928,8 @@ describe('the first default upgrade: the autopilot is on by default', () => {
   /** `text` with the stamp line added after the last top-level key. */
   const stamped = (text: string): string => text.replace(/^data_dir = [^\n]*\n/mu, (line) => `${line}${STAMP_LINE}\n`);
 
-  it('ships exactly the one upgrade', () => {
-    expect(DEFAULT_UPGRADES).toEqual([AUTOPILOT]);
-    expect(latestDefaultsVersion()).toBe(1);
+  it('ships it as the first entry, unchanged', () => {
+    expect(DEFAULT_UPGRADES[0]).toEqual(AUTOPILOT);
   });
 
   it('rewrites the old generated block to the two new values, every comment byte for byte, and enforces seven rules', () => {
@@ -937,7 +937,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     expect(before).not.toContain('defaults_version');
     expect(before).toContain(OLD_BLOCK);
     const at = instance(before);
-    const outcome = runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW });
+    const outcome = runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW });
     expect(applied(outcome).changes.map(({ key, oldValue, newValue }) => [key, oldValue, newValue])).toEqual([
       ['silas.autopilot.enabled', false, true],
       ['silas.autopilot.default_mode', 'dry-run', 'enforce'],
@@ -978,7 +978,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     };
     for (const [name, { before, after }] of Object.entries(forms)) {
       const at = instance(before);
-      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
       expect(report.changes.map((change) => change.key), name).toEqual(['silas.autopilot.enabled', 'silas.autopilot.default_mode']);
       expect(report.skipped, name).toEqual([]);
       // The line itself stays, byte for byte.
@@ -992,14 +992,14 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     const theirs = rerendered.replace('\nverification-repair = "off"\n', '\nsweep-ack = "off"\nverification-repair = "off"\n');
     expect(theirs).not.toBe(rerendered);
     const at = instance(theirs);
-    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
     expect(report.changes).toEqual([]);
     expect(report.skipped).toMatchObject([{ reason: 'left as it is because you had changed silas.autopilot.rules' }]);
     expect(readFileSync(at.file, 'utf-8')).toBe(theirs.replace('\ndefaults_version = 0\n', '\ndefaults_version = 1\n'));
   });
 
-  it('changes nothing after a wizard re-run on a config that is already at stamp 1', () => {
-    // At stamp 1 the owner went back to exactly the old values: the hardest
+  it('changes nothing after a wizard re-run on a config that is already at the latest stamp', () => {
+    // At the latest stamp the owner went back to exactly the old values: the hardest
     // case, since every `when` condition would hold if it were looked at.
     const fresh = renderReferenceConfig(values);
     const from = fresh.indexOf('[silas.autopilot]\n');
@@ -1008,7 +1008,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       .replace('\ndefault_mode = "enforce"\n', '\ndefault_mode = "dry-run"\n');
     for (const text of [fresh, optedOut]) {
       const rerendered = renderReferenceConfig(values, loadConfig(instance(text).env, '/home/tester'));
-      expect(rerendered).toContain('\ndefaults_version = 1\n');
+      expect(rerendered).toContain(`\ndefaults_version = ${String(latestDefaultsVersion())}\n`);
       const at = instance(rerendered);
       expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
       expectUntouched(at, rerendered);
@@ -1032,7 +1032,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       expect(before, name).not.toBe(oldGeneratedFile());
       const at = instance(before);
       const chosen = loadConfig(at.env, '/home/tester').silas.autopilot;
-      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
       expect(report.changes, name).toEqual([]);
       expect(report.skipped, name).toMatchObject([{ version: 1, byHand: [] }]);
       expect(readFileSync(at.file, 'utf-8'), name).toBe(stamped(before));
@@ -1050,8 +1050,8 @@ describe('the defaults_version stamp', () => {
   it('generates a fresh config at the latest version, which the shipped step leaves alone', () => {
     const text = renderReferenceConfig(values);
     expect(parse(text)['defaults_version']).toBe(latestDefaultsVersion());
-    // A new install is stamped past the first upgrade, so it is never "upgraded".
-    expect(parse(text)['defaults_version']).toBe(1);
+    // A new install is stamped past every upgrade, so it is never "upgraded".
+    expect(parse(text)['defaults_version']).toBe(2);
     const at = instance(text);
     expect(runConfigDefaultsStep({ upgrades: DEFAULT_UPGRADES, env: at.env, home: '/home/tester' })).toEqual({ status: 'nothing-to-do' });
     expectUntouched(at, text);

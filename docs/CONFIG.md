@@ -292,7 +292,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 1
+defaults_version = 2
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
