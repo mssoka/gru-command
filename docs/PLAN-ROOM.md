@@ -825,9 +825,13 @@ of a send's notes still waits for her, the turn tells her there is
 nothing of them to close.
 
 While a note she was sent is open, an agreed Blueprint is refused
-(`document.shape`), as it is while a card waits. Notes in the tray are the
+(`document.shape`), as it is while a card waits, and so is an approval of
+its build ("From the plan to the build"). Notes in the tray are the
 owner's: her read (`?for=planner`) leaves them out, and closing one is
-`note_not_found`.
+`note_not_found`. A note is never part of what the build hands over: a
+heist's briefing, the repository's copy and the spec Perkins reviews
+against are drawn from the Blueprint version and the answered cards
+only.
 
 The tray holds 20 notes and a plan 40 open ones (tray and sent together):
 one more is `notes_full`. Notes are `plan.note.*` events
@@ -1112,7 +1116,12 @@ said):
    you read: Shared list changed; Live updates is new. Read version 4, then
    approve it." (`build_stale`, with `revision` and `changes`).
 6. The version is agreed and has a build plan (`build_not_ready`), and the
-   sha256 is that version's build plan (`build_changed`).
+   sha256 is that version's build plan (`build_changed`). No note the
+   owner sent waits for Margo (`build_not_ready`, with `notes`): "Margo
+   has not closed your note N1 on the heist "shared-list" of the build
+   plan yet: approve once she has, so the plan you approve takes it in."
+   The view lists them in `notesWaiting`; a note still in the tray holds
+   nothing.
 7. The ticks name heists of the version (`400 plan_invalid`), none already
    handed over as it reads now, and every heist a ticked or moving one
    waits on is ticked too or handed over as it reads now
@@ -1138,8 +1147,11 @@ Then GC reads, renders and measures everything first: intake previews the
 version as a `plan` source and freezes its records of the approval, every
 briefing in them, and what the plan keeps of each heist. Then it writes
 it all in one ledger transaction, with no pipeline pass inside it
-(`PipelineService.atomically`): it checks the queue again (the same
-refusal as in 10, or "Quick add changed in the queue a moment ago: read
+(`PipelineService.atomically`): it checks again that no turn of Margo's
+runs, that the version is still the newest ("Margo wrote version 4 a
+moment ago: read it, then approve it.", `build_stale`) and that no note
+waits for her, and it checks the queue again (the same refusal as in 10,
+or "Quick add changed in the queue a moment ago: read
 the plan again, then approve.", `build_stale`), then records intake's
 review and approval, queues the ticked and moving heists (with the copy
 when it is wanted and not current), cancels the not-started entries they
