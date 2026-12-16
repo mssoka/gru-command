@@ -29,7 +29,6 @@ import { initPairing, showPairingError } from './ui/pairing.js';
 import { initSettings, THEME_EVENT } from './ui/settings.js';
 import { DecisionStatusCard } from './ui/decisions-status.js';
 import { OwnerChime } from './ui/owner-chime.js';
-import { showWhileItFits } from './ui/fit.js';
 
 const TOKEN_KEY = PAIRING_TOKEN_KEY;
 
@@ -146,10 +145,6 @@ function measureChrome(): void {
     document.documentElement.style.setProperty('--chrome-h', `${barHeight}px`);
   }
 }
-// The tagline beside PLAN | BUILD shows only where it costs the bar
-// nothing (#693). Set up first, so the chrome is measured after it on a
-// resize.
-showWhileItFits(mustGet('command-bar'), mustGet('command-bar-sub'));
 measureChrome();
 if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measureChrome).observe(mustGet('command-bar'));
 

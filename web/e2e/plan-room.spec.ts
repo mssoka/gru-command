@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { resizeTo, taglineFit } from './tagline-fit.js';
+import { barFootprint } from './bar-footprint.js';
 
 /**
  * The Plan room page (#693) against the mock's plan routes and scripted
@@ -179,24 +179,18 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
   expect(geometry.rooms.bottom).toBeLessThanOrEqual(geometry.brand.bottom + 1);
 });
 
-/** Every 20px from 360 to 1920: the tagline costs the PLAN bar nothing. */
+/** Every 20px from 360 to 1920: no tagline, and the PLAN | BUILD switch in
+ * its place adds no row to the PLAN bar (#693). */
 async function sweepPlanBar(page: Page, label: string): Promise<void> {
-  let shown = 0;
   for (let width = 360; width <= 1920; width += 20) {
-    await resizeTo(page, width, 900);
-    const fit = await taglineFit(page);
-    expect(fit.height, `${label}, ${width}px: the bar as tall as with the tagline off`).toBe(fit.off);
-    expect(fit.pieces, `${label}, ${width}px: nothing else in the bar moved, grew or shrank`).toBe(fit.piecesOff);
-    if (fit.shown) {
-      expect(fit.beside, `${label}, ${width}px: the tagline beside the switch`).toBe(true);
-      shown += 1;
-    }
+    await page.setViewportSize({ width, height: 900 });
+    const bar = await barFootprint(page);
+    expect(bar.tagline, `${label}, ${width}px: no tagline`).toBe(false);
+    expect(bar.height, `${label}, ${width}px: no row added to the bar with main's brand`).toBeLessThanOrEqual(bar.main);
   }
-  // Where there is room, it shows.
-  expect(shown, `${label}: widths with the tagline`).toBeGreaterThan(0);
 }
 
-test('the tagline never adds a row to the PLAN bar, with one short plan name or one of 80 characters, at 360–1920px (#693)', async ({ page }) => {
+test('the PLAN | BUILD switch never adds a row to the PLAN bar, with one short plan name or one of 80 characters, at 360–1920px (#693)', async ({ page }) => {
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
@@ -207,7 +201,7 @@ test('the tagline never adds a row to the PLAN bar, with one short plan name or 
   const long = 'Pantry Pal: one shared shopping list for two phones, and what is in the cupboard';
   expect(long).toHaveLength(80);
   await control(page, '/__reset');
-  await resizeTo(page, 1440, 900);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/plan');
   await startPlan(page, long);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
@@ -216,10 +210,10 @@ test('the tagline never adds a row to the PLAN bar, with one short plan name or 
   await sweepPlanBar(page, '80 characters');
 });
 
-test('resizing the paired BUILD window from 360 to 1920px and back raises no window error: each fit of the tagline ends on the layout it leaves (#693)', async ({ page }) => {
-  // A fit that ended on the other state's layout handed the bar's next
-  // ResizeObserver a size that is not drawn, and Chrome reported a
-  // "ResizeObserver loop" as a window error event.
+test('resizing the paired BUILD window from 360 to 1920px and back raises no window error from what observes the bar (#693)', async ({ page }) => {
+  // The chrome height and the board's nav both re-measure from a
+  // ResizeObserver; one that changed the layout it was handed would make
+  // Chrome report a "ResizeObserver loop" as a window error event.
   await page.addInitScript(() => {
     const seen: string[] = [];
     (window as unknown as { windowErrors: string[] }).windowErrors = seen;
@@ -229,23 +223,19 @@ test('resizing the paired BUILD window from 360 to 1920px and back raises no win
   await pair(page);
   await expect(page.locator('#command-health')).toBeVisible();
   const frame = (): Promise<void> => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  let shown = 0;
   for (const widths of [[360, 1920, 4], [1920, 360, -4]] as const) {
     const [from, to, step] = widths;
     for (let width = from; step > 0 ? width <= to : width >= to; width += step) {
       await page.setViewportSize({ width, height: 900 });
       if (width % 40 === 0) {
         await frame();
-        if ((await taglineFit(page)).shown) shown += 1;
+        expect((await barFootprint(page)).tagline, `${width}px: no tagline`).toBe(false);
       }
     }
   }
   // The last frames drawn, and any error they raise delivered.
   await frame();
   await frame();
-  // The sweep went through widths where the tagline shows and where it hides.
-  expect(shown, 'widths with the tagline shown').toBeGreaterThan(0);
-  expect(shown, 'widths with the tagline hidden').toBeLessThan(80);
   expect(await page.evaluate(() => (window as unknown as { windowErrors: string[] }).windowErrors)).toEqual([]);
 });
 

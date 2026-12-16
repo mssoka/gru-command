@@ -566,20 +566,18 @@ Two section-truth rules keep the bands honest (2026-09-29):
 ## The Plan room page
 
 Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
-switch (under the title, beside the decorative "ONE GRU · ONE WINDOW"
-tagline where the bar holds both) names the two rooms. Each room takes a
-tap 26px tall (6px above and below it), drawn and laid out as before. The
-tagline shows only where it costs the bar nothing: no height, and nothing
-else in the bar moves to another row, grows or shrinks (a button dropping
-to the health pill's row, or the pill cutting more of its readings, would
-leave the height alone). `web/src/ui/fit.ts` measures the bar with and
-without it in one pass, again on a resize, a change of the bar's size and
-any change inside it (the health pill, the wake chip, the plan names), and
-sets `data-fit` on `.command-bar__sub`. Hidden on BUILD from 561px, where
-main shows its tagline under the title, it keeps its width unseen on a
-line of no height, so BUILD's bar lays out exactly as main's (a sweep of
-360–1920px against main, on the mock's board and with a busy wake chip,
-found no width where it is taller); elsewhere, hidden, it takes no room.
+switch, under the title on both bars, names the two rooms; it takes the
+place of main's decorative tagline, which is gone. Each room takes a tap
+26px tall (6px above and below it), drawn and laid out as before. The bar
+is laid out by the stylesheet alone, so it never changes as the window is
+resized. The title and the 18px switch fit inside the logo's 38px, so the
+brand is as tall as main's. From 561px it is narrower than main's (the
+tagline was wider than the switch), so BUILD's bar can come out a row
+shorter than main's. A sweep of 360–1920px every 4px against main's build
+(324d4b20), on the mock's board and with a busy wake chip, found BUILD
+taller at 1100–1104px only, by 4px: there the health pill shares the
+brand's row and, with the brand's spare width, wraps its readings onto
+taller lines.
 BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
 `web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
 link, so PLAN opens in a second tab or on a phone, and a plan's address
@@ -703,8 +701,7 @@ whole screen.
   in `lib/` (the deck's state) and `ui/` (the deck on screen), and
   `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
   and reduced motion stops every deck animation; a reduce block narrowed
-  by a width counts only there), `fit.test.ts` (the tagline's
-  measurement), and
+  by a width counts only there), and
   `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
   release sent before its hold). The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply

@@ -7,7 +7,7 @@
   <meta name="description" content="One window into the whole operation — chat with the single Gru.">
 </head>
 <body>
-  <!-- Global command bar (cockpit rework 2026-10-17): logo badge, tagline
+  <!-- Global command bar (cockpit rework 2026-10-17): logo badge, title
        and the PLAN | BUILD switch | RADAR +
        ROUND pills | the health pill (system checks, Jev, Gru wakes) | chime,
        bell, theme, settings. The only sticky chrome above the board. -->
@@ -17,14 +17,11 @@
       <span class="command-bar__names">
         <span class="command-bar__title">Gru Command</span>
         <!-- The rooms (#693): PLAN is the Plan room at its own address;
-             BUILD is this cockpit. The switch sits beside the tagline. -->
-        <span class="command-bar__sub" id="command-bar-sub">
-          <span class="command-bar__tagline">ONE GRU · ONE WINDOW</span>
-          <nav class="room-switch" aria-label="Rooms">
-            <a class="room-switch__room" href="/plan" data-room="plan">PLAN</a>
-            <a class="room-switch__room" href="/" data-room="build" aria-current="page">BUILD</a>
-          </nav>
-        </span>
+             BUILD is this cockpit. The switch sits under the title. -->
+        <nav class="room-switch" aria-label="Rooms">
+          <a class="room-switch__room" href="/plan" data-room="plan">PLAN</a>
+          <a class="room-switch__room" href="/" data-room="build" aria-current="page">BUILD</a>
+        </nav>
       </span>
     </div>
     <div class="command-bar__ticker" id="command-ticker" role="status" aria-live="polite" data-board-lost="false">

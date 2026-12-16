@@ -202,53 +202,9 @@ body {
   white-space: nowrap;
 }
 
-/* Under the title: the PLAN | BUILD switch, with the decorative tagline
-   beside it while the bar holds both (#693). */
-.command-bar__sub {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.command-bar__tagline {
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--faint);
-  white-space: nowrap;
-}
-
-/* The tagline shows only where it costs the bar nothing, on both bars: no
-   height, and nothing else in the bar moves, grows or shrinks. ui/fit.ts
-   measures the bar with and without it and sets data-fit="shown" on
-   .command-bar__sub. Hidden, it takes no room. */
-.command-bar__sub:not([data-fit='shown']) .command-bar__tagline {
-  display: none;
-}
-
-/* Except on BUILD from 561px, where main shows its tagline under the
-   title: there, hidden, it keeps its width unseen on a line of no height
-   under the switch, so the brand is exactly as wide as main's and BUILD's
-   bar lays out as main's does. That is the bar it is measured against. */
-@media (min-width: 561px) {
-  .command-bar:not(.plan-bar) .command-bar__sub:not([data-fit='shown']) {
-    display: grid;
-    gap: 0;
-  }
-
-  .command-bar:not(.plan-bar) .command-bar__sub:not([data-fit='shown']) .command-bar__tagline {
-    display: block;
-    grid-row: 2;
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-  }
-}
-
-/* The rooms (#693): PLAN | BUILD under the title, beside the tagline. Each
-   room is a plain link to its own address; the current one is filled. */
+/* The rooms (#693): PLAN | BUILD under the title, where main had its
+   tagline. Each room is a plain link to its own address; the current one
+   is filled. */
 .room-switch {
   display: inline-flex;
   justify-self: start;
@@ -5828,10 +5784,9 @@ a.repo-row__name:hover {
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
 /* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the decorative tagline shows only where it costs   */
-/* the bar nothing (the PLAN | BUILD switch stays), the title          */
-/* shrinks and the icon controls compact (≤640px) so all four          */
-/* buttons share the brand's row down to 360px. flex-wrap is           */
+/* socket is lost): the PLAN | BUILD switch stays under the title,     */
+/* the title shrinks and the icon controls compact (≤640px) so all     */
+/* four buttons share the brand's row down to 360px. flex-wrap is      */
 /* insurance: the bar grows rows instead of pushing sideways. It is    */
 /* layout, not a CSS overflow guarantee — the e2e is the guarantee     */
 /* (scrollWidth <= clientWidth on chat + board at 390px and 561px, and */

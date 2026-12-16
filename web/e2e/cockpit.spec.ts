@@ -1,7 +1,7 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
 import { isValidSnapshot, type BoardSnapshot } from '../src/lib/board-protocol.js';
 import { settleTransitions } from './settle-transitions.js';
-import { resizeTo, taglineFit, type TaglineFit } from './tagline-fit.js';
+import { barFootprint } from './bar-footprint.js';
 
 /**
  * Cockpit — synthetic geometry + truth suite (owner-approved rework
@@ -1529,14 +1529,12 @@ test('the RADAR and ROUND pills keep one width through every word, every round s
   expect(slack.num, 'a two-digit round inside its slot').toBeGreaterThanOrEqual(0.5);
 });
 
-/** The tagline costs the bar nothing (#693): no height, and nothing else in
- * it moves, grows or shrinks. Where it shows it sits beside the switch. */
-async function expectTaglineFits(page: Page, label: string): Promise<TaglineFit> {
-  const fit = await taglineFit(page);
-  expect(fit.height, `${label}: the bar as tall as with the tagline off`).toBe(fit.off);
-  expect(fit.pieces, `${label}: nothing else moved, grew or shrank`).toBe(fit.piecesOff);
-  if (fit.shown) expect(fit.beside, `${label}: the tagline beside the switch`).toBe(true);
-  return fit;
+/** No tagline (#693): the PLAN | BUILD switch takes its place, and the bar
+ * is never taller than main's with its tagline. */
+async function expectNoTallerThanMain(page: Page, label: string): Promise<void> {
+  const bar = await barFootprint(page);
+  expect(bar.tagline, `${label}: no tagline`).toBe(false);
+  expect(bar.height, `${label}: the bar no taller than main's`).toBeLessThanOrEqual(bar.main);
 }
 
 async function healthOnRowOne(page: Page): Promise<boolean> {
@@ -1559,11 +1557,10 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     return bar.getBoundingClientRect().right - pad - document.getElementById('settings-toggle')!.getBoundingClientRect().right;
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
-  // Where the bar has room, the tagline shows beside the switch (#693).
-  expect((await expectTaglineFits(page, '1440px before the first snapshot')).shown, 'the tagline shows').toBe(true);
+  await expectNoTallerThanMain(page, '1440px before the first snapshot');
   const send = await harness(page, makeSnapshot(familyA(9)));
   for (const width of [800, 1000, 1280, 1440, 1512, 1624, 1920]) {
-    await resizeTo(page, width, 900);
+    await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
     const rows = await page.evaluate(() => {
       const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
@@ -1573,21 +1570,20 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     });
     // ROUND is back from 800px, on row 1 with the brand, RADAR and buttons.
     expect(rows, `${width}px`).toEqual([true, true, true, true, true]);
-    // The tagline beside the PLAN | BUILD switch (#693) shows only where it
-    // adds no height: the bar is exactly as tall as with it off (laid out as
-    // main's), and where it shows it sits on the switch's line.
-    await expectTaglineFits(page, `${width}px`);
+    // The PLAN | BUILD switch in the tagline's place (#693) never makes the
+    // bar taller than main's.
+    await expectNoTallerThanMain(page, `${width}px`);
     // From 1512px (the MacBook Pro 14" default) main's bar is one row.
     if (width >= 1512) expect(await healthOnRowOne(page), `${width}px: the health pill on row 1, one row as on main`).toBe(true);
   }
   // A busier wake chip (1284 wakes, the last 3h ago, 37 deferred) leaves
-  // the tagline less room than any fixed width allows for.
+  // the brand less room than any fixed width allows for.
   await send(makeSnapshot({ ...familyA(9), wakes: 1284, gruWakeAgeMs: 3 * 3_600_000, deferredCount: 37 }));
   await expect(page.locator('.board-wakes__deferred')).toHaveText('37');
   for (const width of [1624, 1640, 1652, 1920]) {
-    await resizeTo(page, width, 900);
+    await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
-    await expectTaglineFits(page, `${width}px, busy wake chip`);
+    await expectNoTallerThanMain(page, `${width}px, busy wake chip`);
   }
   // A small tablet (641–799px): ROUND steps aside (the REVIEWS card names
   // the round), so the brand, RADAR and the buttons share row 1 in every
@@ -1606,7 +1602,7 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     await send(snapshot);
     await expect(page.locator('#command-round-label')).toHaveText(state === 'none' ? 'NO ROUND' : state === 'live' ? /LIVE$/u : /PENDING$/u);
     for (const width of [641, 700, 744, 767, 799]) {
-      await resizeTo(page, width, 900);
+      await page.setViewportSize({ width, height: 900 });
       await settleTransitions(page);
       const small = await page.evaluate(() => {
         const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
@@ -1625,28 +1621,18 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
   }
 });
 
-test('the brand is as tall as the logo with the tagline shown or hidden, so the PLAN | BUILD switch never makes the bar taller (#693)', async ({ page }) => {
+test('the brand is as tall as the logo, so the PLAN | BUILD switch never makes the bar taller (#693)', async ({ page }) => {
   await harness(page, makeSnapshot(familyA(9)));
   for (const width of [600, 1000, 1512]) {
-    await resizeTo(page, width, 900);
+    await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
-    // Both states, whichever the bar shows at this width: hidden, the
-    // tagline sits on a line of no height; the switch is 18px tall.
-    const heights = await page.evaluate(() => {
-      const sub = document.getElementById('command-bar-sub')!;
-      const brand = document.querySelector('.command-bar__brand')!;
-      const kept = sub.dataset.fit;
-      const read = (fit: string): number => {
-        sub.dataset.fit = fit;
-        return brand.getBoundingClientRect().height;
-      };
-      const result = { logo: document.querySelector('.command-bar__logo')!.getBoundingClientRect().height, hidden: read('hidden'), shown: read('shown') };
-      if (kept === undefined) delete sub.dataset.fit;
-      else sub.dataset.fit = kept;
-      return result;
-    });
-    expect(heights.logo, `${width}px: the logo`).toBe(38);
-    expect(heights, `${width}px`).toEqual({ logo: 38, hidden: 38, shown: 38 });
+    // The title and the switch (18px tall) stay inside the logo's 38px.
+    const heights = await page.evaluate(() => ({
+      logo: document.querySelector('.command-bar__logo')!.getBoundingClientRect().height,
+      brand: document.querySelector('.command-bar__brand')!.getBoundingClientRect().height,
+    }));
+    expect(heights, `${width}px`).toEqual({ logo: 38, brand: 38 });
+    await expectNoTallerThanMain(page, `${width}px`);
   }
 });
 

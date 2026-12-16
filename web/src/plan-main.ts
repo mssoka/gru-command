@@ -13,16 +13,11 @@ import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { mustGet } from './ui/dom.js';
-import { showWhileItFits } from './ui/fit.js';
 import { mountPlanDeck } from './ui/plan-deck.js';
 import { PlanRoomView, planIdFromPath, planPath, type PlanRoomRouter } from './ui/plan-room.js';
 
 const storage = safeStorage(() => window.localStorage);
 applyTheme(document, getTheme(storage));
-
-// The tagline beside PLAN | BUILD shows only where it costs the bar
-// nothing: the plan names in the picker change the room it has.
-showWhileItFits(mustGet('command-bar'), mustGet('command-bar-sub'));
 
 const themeToggle = mustGet<HTMLButtonElement>('theme-toggle');
 const paintThemeToggle = (): void => {
