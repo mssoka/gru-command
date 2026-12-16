@@ -85,6 +85,27 @@ unavailable directory stays selected and is shown as unavailable rather than
 being replaced by another workspace child. Existing jobs and history are not
 removed when the overview list changes.
 
+### Settings GC writes
+
+GC writes `config.toml` itself in one case: when the owner approves the
+build of a plan that has no repository, GC creates it and adds its name to
+`managed_repos` ([PLAN-ROOM.md](./PLAN-ROOM.md), "A plan without a
+repository"). That approval is the owner's choice of the name. The running
+service takes the name at once, without `gru restart`.
+
+The edit changes only `managed_repos`, a list on one line or over several,
+with its comments; every other byte of the file stays as it was. The
+previous file is kept beside it first, as
+`config.toml.before-repo-<name>-<time>`, and the new one replaces it
+through a temporary file. GC loads the edited file before writing it and
+writes it only when it changes nothing but that list and lists the name. A
+name already listed writes nothing, so the step can run again. GC checks
+before the press that the edit can be made and, when it can't, says so
+instead of creating anything: "GC can't add pantry-pal to managed_repos in
+config.toml safely (managed_repos is not a list of names). Write
+managed_repos as one list of names, then check again." A symlinked
+`config.toml` keeps its link: the file it points at is replaced.
+
 The overview reads GitHub origins through the `gh` login and GitLab origins
 (`gitlab.com`, or a self-hosted host whose first label is `gitlab`) through the
 `glab` login; GC never reads or handles a GitLab token. Run `glab auth login`
