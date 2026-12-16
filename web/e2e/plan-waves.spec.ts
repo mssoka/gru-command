@@ -79,7 +79,7 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the build plan');
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal.');
   await expect(approve.locator('.plan-waves__copy-box')).toBeChecked();
-  await expect(approve.locator('.plan-waves__path')).toHaveText(`at ${COPY}, for the minions and for you to read there.`);
+  await expect(approve.locator('.plan-waves__path')).toHaveText(`at ${COPY}, for the minions and for you to read there. Anyone who can see the repository can read it.`);
 
   // Leaving one out leaves out what waits on it, said before the owner presses.
   await card(page, 'live-updates').getByRole('checkbox').uncheck();

@@ -783,7 +783,8 @@ in the repository, cancels a heist this version no longer has.
   pressed: "Live updates waits for a later approval, and so does Offline
   ticks: it waits for it." The button then says "Approve 3 of 5".
 - **The Blueprint in the repository**: "Put the Blueprint in pantry-pal
-  too", ticked by default, with where it goes. When GC says the Blueprint
+  too", ticked by default, with where it goes and "Anyone who can see the
+  repository can read it.". When GC says the Blueprint
   is too large to put there, the box is off and says why.
 - **What holds heists**: each card that holds some, in coral, with
   **Answer it**; each limit GC names, with **Ask Margo about it**. A held

@@ -167,7 +167,7 @@ describe('Approve', () => {
     expect(r.$$('.plan-waves__tick-box').map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, true, true]);
     // The Blueprint's copy goes in too, on by default, its place shown.
     expect([r.$<HTMLInputElement>('.plan-waves__copy-box').checked, r.$('.plan-waves__copy-tick').textContent, r.$('.plan-waves__path').textContent])
-      .toEqual([true, 'Put the Blueprint in pantry-pal too', `at ${COPY}, for the minions and for you to read there.`]);
+      .toEqual([true, 'Put the Blueprint in pantry-pal too', `at ${COPY}, for the minions and for you to read there. Anyone who can see the repository can read it.`]);
     expect(r.$('.plan-waves__approve').classList.contains('is-ready')).toBe(true);
     const go = r.$<HTMLButtonElement>('.plan-waves__go');
     expect([go.textContent, go.getAttribute('aria-disabled')]).toEqual(['Approve', null]);

@@ -386,7 +386,8 @@ class WavesView implements BlueprintPartHandle {
     label.append(box, el('span', '', `Put the Blueprint in ${buildView.repo ?? 'the repository'} too`));
     const path = el('p', 'plan-waves__path');
     path.id = 'plan-waves-copy-path';
-    path.append('at ', el('code', '', buildView.blueprintFile.path), ', for the minions and for you to read there.');
+    // Who can read it, said before it goes in.
+    path.append('at ', el('code', '', buildView.blueprintFile.path), ', for the minions and for you to read there. Anyone who can see the repository can read it.');
     box.setAttribute('aria-describedby', f.copyLimit === null ? path.id : `${path.id} plan-waves-copy-limit`);
     wrap.append(label, path);
     if (f.copyLimit !== null) {
