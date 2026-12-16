@@ -62,7 +62,7 @@ import {
 } from '../src/dispatch/reviewed-merge.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
 import { EventBus } from '../src/events/bus.js';
-import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerApi, NotificationDecisionRefusal } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { DEFAULT_BRANCH_CI_EVENT } from '../src/repos/default-branch-ci.js';
@@ -560,6 +560,9 @@ describe('a red main branch pauses every automatic merge, and green lifts the pa
     await consider(merger, lane, openPull(lane));
     expect(r.host.merges()).toEqual(['merge #7']);
     expect(notices(r.ledger, 'merge.red-main-expired').map((row) => row.title)).toEqual(['GC no longer waits for the workflow "Release" in acme/app']);
+    // Another host's repository of the same name holds nothing here.
+    cursor('acme/app:6', { workflow_id: 6, verdict: 'red', event: 'push', run_id: 60, created_at: daysAgo(0), host: 'git.example.org' });
+    expect(redMainWorkflow(r.ledger, REPO, Date.now()).red).toBeNull();
     // A push's failure six days ago still holds.
     cursor('acme/app:5', { workflow_id: 5, verdict: 'red', event: 'push', run_id: 50, created_at: daysAgo(6), workflow: 'CI' });
     expect(redMainWorkflow(r.ledger, REPO, Date.now()).red).toEqual({ workflow: 'CI', sha: TIP });
@@ -814,6 +817,42 @@ describe('a stop holds until the owner starts GC again', () => {
     expect(r.host.merges()).toEqual(['merge #7']);
   });
 
+  it('a stop holds a low-risk merge too, until "Start again"', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const config: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: {} };
+    const merger = new AutoMerger({
+      ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
+      repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/guide.md', class: 'documentation' }], manifestBlob: null }),
+    });
+    merger.beginPass();
+    const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', 'merge.auto-held')).toHaveLength(1);
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge #7']);
+  });
+
+  it('a decided card that could not be closed never lifts a newer stop', () => {
+    const r = rig();
+    const merger = r.merger();
+    merger.beginPass();
+    const first = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });
+    vi.spyOn(r.ledger, 'resolveOwnerDecision').mockImplementation(() => { throw new NotificationDecisionRefusal('undecided', 'the card could not be closed'); });
+    r.ledger.recordNotificationDecision(stopCardId(first.seq), AUTO_MERGE_START_AGAIN, 'web');
+    merger.beginPass();
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    const second = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'reverted', detail: { pull_request: prUrl(2) } });
+    merger.beginPass();
+    merger.beginPass();
+    expect(currentStop(r.ledger, REPO)?.seq).toBe(second.seq);
+    expect(allEvents(r.ledger, AUTO_MERGE_STARTED_EVENT)).toHaveLength(1);
+  });
+
   it('a new setting for the repository lifts it and closes its question', () => {
     const r = rig();
     r.merger().beginPass();
@@ -969,6 +1008,23 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     await consider(second.merger, second.second, openPull(second.second, { headSha: H2 }));
     expect(currentStop(dropped.ledger, REPO)?.payload).toMatchObject({ reason: 'merge_dropped', merge_commit: MERGE_COMMIT, pull_request: prUrl(7) });
     expect(dropped.host.merges()).toEqual(['merge #7']);
+  });
+
+  it('only merges since the repository\'s setting are looked for: a revert of an older one stops nothing', async () => {
+    const r = rig();
+    r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+    const { merger, second } = await afterOneMerge(r);
+    r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'low-risk' } } }).beginPass();
+    merger.beginPass();
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+    // #8 is the first merge since the setting; a revert of #7 lands after it.
+    r.host.branchCommits = [{ sha: NEW_TIP, message: 'Revert "x"\n\nReverts acme/app#7' }];
+    const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+    await consider(merger, third, openPull(third, { headSha: '4'.repeat(40) }));
+    expect(r.host.calls).toContain(`commits since ${MERGE_COMMIT_2.slice(0, 4)} on main`);
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8', 'merge #9']);
   });
 
   it('a revert scan GitHub does not answer holds the merge, and it is tried again', async () => {
