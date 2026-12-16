@@ -1,0 +1,291 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventBus } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { PlanError } from '../src/ledger/plans.js';
+import { planKey, planPicturesDir } from '../src/plans/picture-store.js';
+import { PICTURES_PER_TURN_MAX, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX } from '../src/plans/pictures.js';
+import { createPlanServer } from '../src/plans/server.js';
+import { minimalPng, minimalWebm } from './helpers/images.js';
+
+/**
+ * Pictures in a plan (#693 phase 5, docs/PLAN-ROOM.md "Pictures"): Margo's
+ * routes, the store's folders and files, its limits, what is served, and how
+ * a card, a section and a reply name pictures, pinned to their versions.
+ */
+
+const TOKEN = 'plans-pictures-token';
+const closes: (() => void)[] = [];
+afterEach(() => {
+  for (const close of closes.splice(0)) close();
+});
+
+const DRAWING = (title = 'Pantry Pal home', body = '<rect x="0" y="0" width="390" height="844" fill="paper"/><text x="24" y="72" font-size="28">Our pantry</text>'): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844"><title>${title}</title><desc>What the two of you have.</desc>${body}</svg>`;
+
+const DOCUMENT = {
+  sections: { what: 'A shared pantry list.', who: 'Two adults who shop.', done: 'Both phones agree.', scope: 'In: the list.', how: 'A web app.' },
+  requirements: [{ id: 'R1', text: 'Both people see the same list.' }],
+};
+
+async function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-plans-pictures-'));
+  const data = join(dir, 'data');
+  mkdirSync(data);
+  const db = new LedgerDb(dir);
+  const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+  let thinking = true;
+  const plans = createPlanServer({
+    config: { auth: { token: TOKEN }, managedRepos: [], dataDir: data },
+    ledger,
+    planner: {
+      say: () => { throw new Error('not in these tests'); },
+      sendNotes: () => { throw new Error('not in these tests'); },
+      retry: () => {},
+      turnOf: () => ({ state: thinking ? 'thinking' : 'idle', partial: '' }),
+      subscribe: () => () => {},
+    },
+  });
+  const server: Server = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    req.resume();
+    if (plans.requestHook(req, res, path)) return;
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  closes.push(() => { plans.dispose(); server.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const send = async (path: string, body: string, type: string) => {
+    const response = await fetch(`${base}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': type }, body });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  const get = async (path: string) => {
+    const response = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
+  };
+  const id = ledger.createPlan({ name: 'Pantry Pal' }, () => true).id;
+  ledger.beginPlannerTurn(id);
+  const draw = (key: string, svg = DRAWING()) => send(`/api/plans/${id}/pictures/${key}`, svg, 'image/svg+xml');
+  const file = (key: string, bytes: Buffer, title = 'The shop shelf', description = 'Where the oat milk sits.') =>
+    send(`/api/plans/${id}/pictures/${key}`, JSON.stringify({ title, description, content_base64: bytes.toString('base64') }), 'application/json');
+  return { dir, data, ledger, id, draw, file, send, get, idle: () => { thinking = false; } };
+}
+
+function refusal(run: () => unknown): PlanError {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof PlanError) return error;
+    throw error;
+  }
+  throw new Error('expected a refusal');
+}
+
+describe('Margo posts pictures', () => {
+  it('keeps a drawing as GC read it and serves GC\'s own SVG for each theme, a new version on each redraw', async () => {
+    const { draw, get, id, ledger } = await fixture();
+    const first = await draw('home', DRAWING('Pantry Pal home', '<rect x="0" y="0" width="390" height="844" fill="paper"/><!-- a note --><text x="24" y="72" font-size="28">Our   pantry</text>'));
+    expect(first.status).toBe(201);
+    expect(first.body['picture']).toMatchObject({ key: 'home', version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: 'Pantry Pal home', reads: ['Our pantry'], width: 390, height: 844 });
+    expect(first.body['hints']).toEqual([]);
+    const light = await get(`/api/plans/${id}/pictures/home/1`);
+    expect(light.status).toBe(200);
+    expect(light.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8');
+    expect(light.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(light.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(light.headers.get('cache-control')).toBe('private, no-store');
+    const svg = light.bytes.toString('utf-8');
+    expect(svg).not.toContain('a note');
+    expect(svg).toContain('fill="#faf6ef"');
+    expect(svg).toMatch(/<tspan textLength="[\d.]+" lengthAdjust="spacingAndGlyphs">Our pantry<\/tspan>/);
+    const dark = (await get(`/api/plans/${id}/pictures/home/1?theme=dark`)).bytes.toString('utf-8');
+    expect(dark).toContain('fill="#141a2b"');
+    expect((await get(`/api/plans/${id}/pictures/home/1?theme=sepia`)).status).toBe(400);
+    const again = await draw('home');
+    expect(again.body['picture']).toMatchObject({ key: 'home', version: 2 });
+    expect(ledger.getPlanView(id).pictures.map((picture) => [picture.key, picture.version])).toEqual([['home', 1], ['home', 2]]);
+    expect((await get(`/api/plans/${id}/pictures/home/3`)).status).toBe(404);
+  });
+
+  it('refuses a drawing with every problem, and says what may be meant as hints', async () => {
+    const { draw, data, id } = await fixture();
+    const refused = await draw('bad', DRAWING('t', '<script>alert(1)</script><rect width="9" height="9" onclick="x()"/>'));
+    expect(refused.status).toBe(400);
+    expect(refused.body['error']).toBe('picture_invalid');
+    expect((refused.body['problems'] as { detail: string }[]).map((problem) => problem.detail)).toEqual([
+      '<script> is not allowed: it runs code',
+      'in <rect>, onclick is not allowed: event handlers run code',
+    ]);
+    // Nothing written for a refusal.
+    expect(() => readdirSync(planPicturesDir(data, id))).toThrow();
+    const hinted = await draw('cut', DRAWING('Cut', '<circle cx="390" cy="40" r="30" fill="blue"/>'));
+    expect(hinted.status).toBe(201);
+    expect(hinted.body['hints']).toEqual([{ path: 'line 1 <circle>', detail: 'runs past the edge of the view and is cut off there' }]);
+    expect((await draw('Not A Key')).body['error']).toBe('picture_invalid');
+    expect((await draw('..%2F..%2Fescape')).status).toBe(400);
+  });
+
+  it('takes a picture or a clip by its magic number, and refuses anything else', async () => {
+    const { file, send, get, id } = await fixture();
+    const png = minimalPng();
+    const still = await file('shelf', png);
+    expect(still.status).toBe(201);
+    expect(still.body['picture']).toMatchObject({ key: 'shelf', version: 1, kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null, bytes: png.length });
+    const served = await get(`/api/plans/${id}/pictures/shelf/1`);
+    expect(served.headers.get('content-type')).toBe('image/png');
+    expect(served.bytes.equals(png)).toBe(true);
+    expect((await file('clip', minimalWebm(390, 844))).body['picture']).toMatchObject({ kind: 'clip', mediaType: 'video/webm' });
+    expect((await file('text', Buffer.from('<svg/>'))).body).toMatchObject({ error: 'picture_unsupported' });
+    expect((await file('zip', Buffer.from('PK\u0003\u0004not a picture'))).body).toMatchObject({ error: 'picture_unsupported' });
+    expect((await file('big', Buffer.alloc(10_000_001, 1))).status).toBe(413);
+    expect((await send(`/api/plans/${id}/pictures/form`, 'title=x', 'application/x-www-form-urlencoded')).body).toMatchObject({ error: 'picture_unsupported' });
+    expect((await file('words', png, 'Two\nlines')).body).toMatchObject({ error: 'plan_invalid' });
+  });
+
+  it('takes pictures only during her turn, never on an archived plan', async () => {
+    const { draw, idle, ledger, id } = await fixture();
+    idle();
+    expect((await draw('home')).body['error']).toBe('not_your_turn');
+    ledger.archivePlan(id);
+    expect((await draw('home')).body['error']).toBe('plan_archived');
+  });
+});
+
+describe('the store', () => {
+  it('keeps files under a folder named by a hash, private, each named by GC', async () => {
+    const { draw, data, id } = await fixture();
+    await draw('home');
+    const folder = planPicturesDir(data, id);
+    expect(folder).toBe(join(data, 'plans', planKey(id), 'pictures'));
+    expect(planKey(id)).toMatch(/^[0-9a-f]{32}$/);
+    for (const path of [join(data, 'plans'), join(data, 'plans', planKey(id)), folder]) expect(lstatSync(path).mode & 0o777).toBe(0o700);
+    const files = readdirSync(folder);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^p-[0-9a-f-]{36}\.json$/);
+    expect(lstatSync(join(folder, files[0]!)).mode & 0o777).toBe(0o600);
+  });
+
+  it('never serves a file that changed, went missing or became a link', async () => {
+    const { draw, file, get, data, id } = await fixture();
+    await draw('home');
+    await file('shelf', minimalPng());
+    const folder = planPicturesDir(data, id);
+    const [drawing, still] = readdirSync(folder).sort((a, b) => (a.endsWith('.json') ? -1 : b.endsWith('.json') ? 1 : 0));
+    const stored = readFileSync(join(folder, drawing!));
+    chmodSync(join(folder, drawing!), 0o600);
+    writeFileSync(join(folder, drawing!), stored.toString('utf-8').replace('paper', 'green'));
+    const altered = await get(`/api/plans/${id}/pictures/home/1`);
+    expect(altered.status).toBe(410);
+    unlinkSync(join(folder, still!));
+    symlinkSync(join(folder, drawing!), join(folder, still!));
+    expect((await get(`/api/plans/${id}/pictures/shelf/1`)).status).toBe(410);
+    unlinkSync(join(folder, still!));
+    expect((await get(`/api/plans/${id}/pictures/shelf/1`)).status).toBe(410);
+  });
+
+  it('holds a plan to its limits: versions, bytes, and pictures a turn', async () => {
+    const { ledger, id } = await fixture();
+    const input = { kind: 'picture' as const, mediaType: 'image/png' as const, title: 'A', description: 'B', reads: [], width: null, height: null, bytes: 10 };
+    let written = 0;
+    const write = () => ({ file: `p-00000000-0000-4000-8000-${String(written++).padStart(12, '0')}.png`, sha256: 'a'.repeat(64) });
+    for (let at = 0; at < PICTURES_PER_TURN_MAX; at += 1) ledger.addPlanPicture(id, `p${at}`, input, write);
+    expect(refusal(() => ledger.addPlanPicture(id, 'one-more', input, write)).code).toBe('pictures_full');
+    expect(written).toBe(PICTURES_PER_TURN_MAX);
+    // A later turn has room again, up to the plan's limits.
+    for (let turn = 0; written < PLAN_PICTURES_MAX; turn += 1) {
+      ledger.beginPlannerTurn(id);
+      for (let at = 0; at < PICTURES_PER_TURN_MAX && written < PLAN_PICTURES_MAX; at += 1) ledger.addPlanPicture(id, `t${turn}-${at}`, input, write);
+    }
+    ledger.beginPlannerTurn(id);
+    expect(refusal(() => ledger.addPlanPicture(id, 'sixty-one', input, write)).message).toMatch(/holds 60 pictures/);
+    const other = ledger.createPlan({ name: 'Clinic' }, () => true).id;
+    ledger.beginPlannerTurn(other);
+    ledger.addPlanPicture(other, 'big', { ...input, bytes: PLAN_PICTURE_BYTES_MAX - 5 }, write);
+    expect(refusal(() => ledger.addPlanPicture(other, 'over', input, write)).message).toMatch(/past 200000000/);
+  });
+});
+
+describe('where pictures are shown', () => {
+  it('pins a card\'s and an option\'s pictures, so a redraw is new wording', async () => {
+    const { draw, ledger, id } = await fixture();
+    await draw('list');
+    await draw('grid');
+    const card = {
+      key: 'layout', kind: 'options', question: 'How should the list look?', context: 'Two ways to show the pantry.', pictures: ['list'],
+      options: [
+        { id: 'list', label: 'A list', consequence: 'One item a row.', pictures: ['list'] },
+        { id: 'grid', label: 'A grid', consequence: 'Pictures of each item.', pictures: ['grid@1'] },
+      ],
+      recommendedOption: 'list', recommendation: 'A list reads fastest in the shop.',
+    };
+    const [asked] = ledger.askPlanQuestions(id, [card]);
+    expect(asked?.card.pictures).toEqual(['list@1']);
+    expect(asked?.card.options.map((option) => option.pictures)).toEqual([['list@1'], ['grid@1']]);
+    expect(ledger.askPlanQuestions(id, [card])[0]?.cardRevision).toBe(1);
+    await draw('list');
+    expect(ledger.askPlanQuestions(id, [card])[0]?.card.pictures).toEqual(['list@2']);
+    expect(ledger.getPlanView(id).questions[0]?.cardRevision).toBe(2);
+    expect(refusal(() => ledger.askPlanQuestions(id, [{ ...card, pictures: ['nowhere'] }])).message)
+      .toMatch(/question "layout" pictures names "nowhere", which is no picture of this plan: post it first/);
+    // A card without pictures is stored as it always was.
+    const [plain] = ledger.askPlanQuestions(id, [{ ...card, key: 'plain', pictures: [], options: card.options.map(({ pictures: _, ...option }) => option) }]);
+    expect(plain?.card).not.toHaveProperty('pictures');
+    expect(plain?.card.options[0]).not.toHaveProperty('pictures');
+  });
+
+  it('keeps a clip alone and a flip-through to six', async () => {
+    const { draw, file, ledger, id } = await fixture();
+    await file('walk', minimalWebm(390, 844));
+    for (const key of ['a', 'b', 'c', 'd', 'e', 'f']) await draw(key);
+    const base = { key: 'k', kind: 'open', question: 'Which?', context: 'Look.' };
+    expect(refusal(() => ledger.askPlanQuestions(id, [{ ...base, pictures: ['walk', 'a'] }])).message).toMatch(/a clip is shown alone/);
+    expect(ledger.askPlanQuestions(id, [{ ...base, pictures: ['a', 'b', 'c', 'd', 'e', 'f'] }])[0]?.card.pictures).toHaveLength(6);
+    expect(refusal(() => ledger.askPlanQuestions(id, [{ ...base, key: 'k2', pictures: ['a', 'b', 'c', 'd', 'e', 'f', 'walk'] }])).message).toMatch(/1 to 6 picture keys/);
+    expect(refusal(() => ledger.askPlanQuestions(id, [{ ...base, key: 'k3', pictures: ['a', 'a@1'] }])).message).toMatch(/names "a" twice/);
+  });
+
+  it('pins a section\'s pictures, and a redraw makes the same document a new version', async () => {
+    const { draw, ledger, id } = await fixture();
+    await draw('home');
+    const first = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } });
+    expect(first.format === 2 && first.document.pictures).toEqual({ how: ['home@1'] });
+    expect(ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } }).revision).toBe(1);
+    await draw('home');
+    const second = ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { how: ['home'] } } });
+    expect(second.revision).toBe(2);
+    expect(second.format === 2 && second.document.pictures).toEqual({ how: ['home@2'] });
+    expect(ledger.getPlanBlueprint(id, 1)).toMatchObject({ document: { pictures: { how: ['home@1'] } } });
+    const missing = refusal(() => ledger.recordPlanBlueprint(id, { document: { ...DOCUMENT, pictures: { today: ['home'], how: ['ghost'] } } }));
+    expect(missing.problems).toEqual([
+      { path: 'document.pictures.today', detail: 'names pictures for “What is there today”, which this document leaves out: write the section, or show them in another' },
+      { path: 'document.pictures.how', detail: 'names "ghost", which is no picture of this plan: post it first' },
+    ]);
+    // A document without pictures is stored as it always was.
+    const plain = ledger.recordPlanBlueprint(id, { document: DOCUMENT });
+    expect(plain.format === 2 && 'pictures' in plain.document).toBe(false);
+  });
+
+  it('shows the pictures she named under her reply, as they were then', async () => {
+    const { draw, send, ledger, id } = await fixture();
+    await draw('home');
+    await draw('list');
+    const message = ledger.addPlanOwnerMessage(id, { text: 'Show me the screens.' });
+    const shown = await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['home'] }), 'application/json');
+    expect(shown.body).toEqual({ pictures: ['home@1'] });
+    expect((await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['list', 'home'] }), 'application/json')).body).toEqual({ pictures: ['home@1', 'list@1'] });
+    await draw('home');
+    const reply = ledger.recordPlannerReply(id, { text: 'Here are the two screens.', throughMessageId: message.id });
+    expect(reply?.pictures).toEqual(['home@1', 'list@1']);
+    expect(ledger.listPlanMessages(id).map((each) => each.pictures ?? null)).toEqual([null, ['home@1', 'list@1']]);
+    // The next turn starts with nothing to show.
+    ledger.beginPlannerTurn(id);
+    const next = ledger.addPlanOwnerMessage(id, { text: 'Thanks.' });
+    expect(ledger.recordPlannerReply(id, { text: 'Glad it helps.', throughMessageId: next.id })?.pictures).toBeUndefined();
+  });
+});

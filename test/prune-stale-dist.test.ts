@@ -140,11 +140,15 @@ describe('prune-stale-dist', () => {
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then the Plan room's
+    // pictures: Margo's drawings, read and written by GC
+    // (dist/plans/drawing.js, its type widths dist/plans/drawing-type.js),
+    // what a plan holds (dist/plans/pictures.js) and where its files are
+    // kept (dist/plans/picture-store.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5343);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5347);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('3dcdfdcaa08777c40cdf6200cf725017b33f1d9aa2bd584e9e13eb7bc7086304');
+      .toBe('c76f3f5f585121a07e8c9df2c2350b48feb065987326af0c45356726b2cb328f');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
