@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import {
   BLUEPRINT_DOCUMENT_MAX_CHARS,
+  BLUEPRINT_QUOTE_MAX_CHARS,
   BLUEPRINT_FORMAT_DOCUMENT,
   BLUEPRINT_FORMAT_MARKDOWN,
   BLUEPRINT_SHAPES,
@@ -19,9 +20,23 @@ import {
   type PlanMark,
   type PlanMarkKind,
   type PlanMessageAbout,
+  type PlanPartAbout,
 } from '../plans/blueprint-doc.js';
+import {
+  PLAN_NOTE_CLOSINGS,
+  PLAN_NOTE_EVENT_KINDS,
+  PLAN_NOTE_ID,
+  PLAN_NOTE_PARTS,
+  PLAN_NOTE_REPLY_MAX_CHARS,
+  PLAN_NOTE_TEXT_MAX_CHARS,
+  type PlanNote,
+  type PlanNoteClosingKind,
+  type PlanNoteEvent,
+  type PlanNotePart,
+} from '../plans/notes.js';
 
-export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout } from '../plans/blueprint-doc.js';
+export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
+export type { PlanNote } from '../plans/notes.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
@@ -100,7 +115,14 @@ export type PlanErrorCode =
   | 'blueprint_changed'
   | 'blueprint_agreed'
   | 'card_in_blueprint'
-  | 'build_approved_since';
+  | 'build_approved_since'
+  | 'note_not_found'
+  | 'note_sent'
+  | 'note_closed'
+  | 'note_not_closed'
+  | 'note_unchanged'
+  | 'notes_full'
+  | 'no_notes';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -118,6 +140,13 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   blueprint_agreed: 409,
   card_in_blueprint: 409,
   build_approved_since: 409,
+  note_not_found: 404,
+  note_sent: 409,
+  note_closed: 409,
+  note_not_closed: 409,
+  note_unchanged: 409,
+  notes_full: 409,
+  no_notes: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -369,6 +398,13 @@ export interface PlanView {
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMark[];
+  /** The owner's notes on the Blueprint, oldest first: in the tray, with
+   * the planner, or closed (src/plans/notes.ts). The planner's read leaves
+   * out the tray. */
+  readonly notes: readonly PlanNote[];
+  /** Notes an event this version of GC cannot read left out (one a later
+   * version wrote, say): the page says so in the tray; the log names each. */
+  readonly unreadableNotes: number;
 }
 
 export interface PlanMessage {
@@ -379,7 +415,8 @@ export interface PlanMessage {
   /** The card a message is about: an owner message sent from one, or the
    * planner's reply to a turn that answered only that card's question. */
   readonly questionKey: string | null;
-  /** An owner message sent from a step or an assumption of the Blueprint. */
+  /** An owner message sent from a step or an assumption of the Blueprint,
+   * or the one that sent the tray's notes. */
   readonly about: PlanMessageAbout | null;
   readonly createdAt: string;
   /** Owner messages only: when a planner turn that read it replied. */
@@ -602,7 +639,7 @@ export interface PlanMessageInput {
   readonly about?: PlanMessageAbout | null;
 }
 
-function parseAbout(value: unknown): PlanMessageAbout {
+function parseAbout(value: unknown): PlanPartAbout {
   const raw = record(value, 'message about');
   onlyKeys(raw, ['kind', 'key', 'intent', 'revision'], 'message about');
   const { kind, key, intent, revision } = raw;
@@ -610,13 +647,13 @@ function parseAbout(value: unknown): PlanMessageAbout {
   if (typeof key !== 'string' || !SLUG.test(key)) refuse('message about.key must be the id of a step or the key of an assumption');
   if (typeof intent !== 'string' || !(PLAN_ABOUT_INTENTS as readonly string[]).includes(intent)) refuse(`message about.intent must be one of ${PLAN_ABOUT_INTENTS.join(', ')}`);
   if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('message about.revision must be the Blueprint revision that was shown');
-  return { kind: kind as PlanMessageAbout['kind'], key, intent: intent as PlanMessageAbout['intent'], revision };
+  return { kind: kind as PlanPartAbout['kind'], key, intent: intent as PlanPartAbout['intent'], revision };
 }
 
 /** An owner message at the boundary: `{text, questionKey?, about?}`. A
  * message is about one card or one part of the Blueprint, not both. Whether
  * `about` names something in its revision is the ledger's check. */
-export function parsePlanMessage(value: unknown): PlanMessageInput {
+export function parsePlanMessage(value: unknown): PlanMessageInput & { readonly about: PlanPartAbout | null } {
   const raw = record(value, 'message');
   onlyKeys(raw, ['text', 'questionKey', 'about'], 'message');
   const text = plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
@@ -682,6 +719,104 @@ export function parseStarBody(value: unknown): boolean {
   onlyKeys(raw, ['starred'], 'star');
   if (typeof raw['starred'] !== 'boolean') refuse('starred must be true or false');
   return raw['starred'];
+}
+
+/** A note the owner adds, at the boundary. Whether `on` names words of that
+ * version is the ledger's check. */
+export interface PlanNoteInput {
+  readonly text: string;
+  readonly on: {
+    readonly part: PlanNotePart;
+    readonly key: string;
+    readonly quote: string | null;
+    readonly occurrence: number | null;
+    readonly revision: number;
+  };
+}
+
+/** A part's key as a note names it: a section key, a requirement id, or an
+ * assumption's or idea's key. Which one it must be is the ledger's check. */
+const NOTE_PART_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+/** Ten thousand times is more than any part holds words. */
+const NOTE_MAX_OCCURRENCE = 10_000;
+
+/** The add route's body: `{text, on: {part, key, quote?, occurrence?,
+ * revision}}`. Words (`quote`, with the `occurrence` that says which time
+ * they show) or none, for a note on the part as a whole. */
+export function parseNoteAdd(value: unknown): PlanNoteInput {
+  const raw = record(value, 'note');
+  onlyKeys(raw, ['text', 'on'], 'note');
+  const text = plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+  const on = record(raw['on'], 'note on');
+  onlyKeys(on, ['part', 'key', 'quote', 'occurrence', 'revision'], 'note on');
+  const { part, key, revision } = on;
+  if (typeof part !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(part)) refuse(`note on.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+  if (typeof key !== 'string' || !NOTE_PART_KEY.test(key)) refuse('note on.key must name the part: a section key, a requirement id, or the key of an assumption or an idea');
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('note on.revision must be the Blueprint version that was shown');
+  const at = { part: part as PlanNotePart, key, revision };
+  if (on['quote'] === undefined || on['quote'] === null) {
+    if (on['occurrence'] !== undefined && on['occurrence'] !== null) refuse('note on.occurrence says which time the words show, and this note quotes no words');
+    return { text, on: { ...at, quote: null, occurrence: null } };
+  }
+  const quote = plainText(on['quote'], 'note on.quote', BLUEPRINT_QUOTE_MAX_CHARS);
+  if (quote !== on['quote']) refuse('note on.quote must be the words as they show, with no space or line break before or after them');
+  const occurrence = on['occurrence'];
+  if (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1 || occurrence > NOTE_MAX_OCCURRENCE) {
+    refuse('note on.occurrence must say which time the words show in the part, from 1');
+  }
+  return { text, on: { ...at, quote, occurrence } };
+}
+
+/** The change route's body: `{text}`, the note's new words. */
+export function parseNoteChange(value: unknown): string {
+  const raw = record(value, 'note');
+  onlyKeys(raw, ['text'], 'note');
+  return plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+}
+
+/** The send route's body: `{text?}`, what the owner says with the notes. */
+export function parseNoteSend(value: unknown): string | null {
+  const raw = record(value, 'send');
+  onlyKeys(raw, ['text'], 'send');
+  return optionalText(raw['text'], 'send text', PLAN_MESSAGE_MAX_CHARS, true);
+}
+
+/** A body that must carry nothing: withdraw and reopen. */
+export function parseNoteEmpty(value: unknown, what: string): void {
+  onlyKeys(record(value, what), [], what);
+}
+
+/** How the planner closes a note, at the boundary. Whether its key names
+ * something of the plan, and whether a version changed the part, is the
+ * ledger's check. */
+export interface PlanNoteClosingInput {
+  readonly how: PlanNoteClosingKind;
+  readonly key: string | null;
+  readonly reply: string;
+}
+
+/** The resolve route's body: `{how, key?, reply}`. A card, an assumption
+ * and an idea name their key; a version and a reply name none. */
+export function parseNoteResolve(value: unknown): PlanNoteClosingInput {
+  const raw = record(value, 'resolve');
+  onlyKeys(raw, ['how', 'key', 'reply'], 'resolve');
+  const how = raw['how'];
+  if (typeof how !== 'string' || !(PLAN_NOTE_CLOSINGS as readonly string[]).includes(how)) refuse(`resolve how must be one of ${PLAN_NOTE_CLOSINGS.join(', ')}`);
+  // Her line, read by the owner beside the note: checked as her other words are.
+  const reply = plannerText(raw['reply'], 'resolve reply', PLAN_NOTE_REPLY_MAX_CHARS);
+  const named = how === 'card' || how === 'assumption' || how === 'idea';
+  const key = raw['key'];
+  if (!named) {
+    if (key !== undefined && key !== null) refuse(`resolve key names a card, an assumption or an idea; "${how}" takes none`);
+    return { how: how as PlanNoteClosingKind, key: null, reply };
+  }
+  if (typeof key !== 'string' || !SLUG.test(key)) refuse(`resolve key must be the key of the ${how} that closes the note`);
+  return { how: how as PlanNoteClosingKind, key, reply };
+}
+
+/** Whether `id` reads as a note id; an id that does not is not found. */
+export function isPlanNoteId(id: string): boolean {
+  return PLAN_NOTE_ID.test(id);
 }
 
 function text(value: unknown, column: string): string {
@@ -997,6 +1132,31 @@ export function selectMessages(db: DatabaseSync, planId: string, afterId = 0): r
 export function selectUndeliveredMessages(db: DatabaseSync, planId: string): readonly PlanMessage[] {
   return (db.prepare(`SELECT * FROM plan_messages WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NULL ORDER BY id`)
     .all(planId) as Row[]).map(messageFromRow);
+}
+
+/** A plan's `plan.note.*` events, oldest first: src/plans/notes.ts folds
+ * them into its notes. */
+export function selectNoteEvents(db: DatabaseSync, planId: string): readonly PlanNoteEvent[] {
+  const kinds = PLAN_NOTE_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** An event's payload, or null when it is not JSON: the fold then names
+ * the event as one it cannot read, and only its note is lost. */
+function parsedOrNull(payload: string): unknown {
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** How many notes a plan was ever given: the next one is numbered after them. */
+export function countNotesAdded(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.note.added' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
 }
 
 export function markMessagesDelivered(db: DatabaseSync, planId: string, throughId: number, now: string): void {

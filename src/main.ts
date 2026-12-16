@@ -549,7 +549,7 @@ async function main(): Promise<number> {
   const bus = new EventBus({
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
-  const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
   // Restart forensics: a previous process whose shutdown began and never
   // reached a terminal record left its session lock behind and died without a
   // trace. Say so once — one log line and one durable service event naming the

@@ -133,6 +133,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     ledger: options.ledger === undefined ? real : options.ledger(real),
     planner: {
       say: (id, value) => planner.say(id, value),
+      sendNotes: (id, value) => planner.sendNotes(id, value),
       retry: (id) => { planner.retry(id); },
       turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
       subscribe: (id, listener) => {
@@ -646,6 +647,45 @@ describe('plan routes', () => {
     expect((await call('GET', `/api/plans/${a}`)).body['questions']).toMatchObject([{ key: 'data', changedSinceBlueprint: false }]);
   });
 
+  it('carries notes: the owner fills the tray and sends it, she closes each one only during her turn, and her read leaves out the tray', async () => {
+    const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
+    const id = await newPlan();
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs in a few minutes.') });
+    const on = { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 };
+    const added = await call('POST', `/api/plans/${id}/notes`, { text: 'Seconds.', on });
+    expect([added.status, added.body['note']]).toMatchObject([201, { id: 'N1', status: 'draft', on }]);
+    expect((await call('POST', `/api/plans/${id}/notes`, { text: 'Who else?', on: { part: 'section', key: 'who', revision: 1 } })).body['note']).toMatchObject({ id: 'N2' });
+    expect((await call('POST', `/api/plans/${id}/notes/N1/change`, { text: 'Seconds, please.' })).body['note']).toMatchObject({ text: 'Seconds, please.' });
+    expect((await call('POST', `/api/plans/${id}/notes/N2/withdraw`)).body).toEqual({ withdrawn: 'N2' });
+    const unknown = await call('POST', `/api/plans/${id}/notes/N9/change`, { text: 'x' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'note_not_found']);
+    const outside = await call('POST', `/api/plans/${id}/notes/N1/resolve`, { how: 'reply', reply: 'Seen.' });
+    expect([outside.status, outside.body['error']]).toEqual([409, 'not_your_turn']);
+
+    const inTurn: unknown[] = [];
+    session.script = async (stub) => {
+      // The owner adds another note while she works: it stays in the tray, out of her read.
+      await call('POST', `/api/plans/${id}/notes`, { text: 'Later.', on: { part: 'section', key: 'who', revision: 1 } });
+      inTurn.push(((await call('GET', `/api/plans/${id}?for=planner`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status]));
+      // A note with her comes back only once her turn ends.
+      const back = await call('POST', `/api/plans/${id}/notes/N1/withdraw`);
+      inTurn.push([back.status, back.body['error']]);
+      const closed = await call('POST', `/api/plans/${id}/notes/N1/resolve`, { how: 'reply', reply: 'Minutes is what the phones can do.' });
+      inTurn.push([closed.status, (closed.body['note'] as { status: string }).status]);
+      stub.say('Done.');
+      return { ok: true, error: null };
+    };
+    const sent = await call('POST', `/api/plans/${id}/notes/send`, {});
+    expect([sent.status, (sent.body['message'] as { body: string }).body, (sent.body['notes'] as { id: string }[]).map((note) => note.id)]).toEqual([202, 'Here is a note on the Blueprint.', ['N1']]);
+    await planner.idle();
+    expect(inTurn).toEqual([[['N1', 'sent']], [409, 'note_sent'], [200, 'replied']]);
+    expect(session.prompts[0]).toContain('- N1, on the section "What this is" as version 1 has it, where these words show the first time:\n> a few minutes\n  The owner\'s note:\n> Seconds, please.');
+    expect((await call('POST', `/api/plans/${id}/notes/N1/reopen`)).body['note']).toMatchObject({ id: 'N1', status: 'draft', earlier: [{ reply: 'Minutes is what the phones can do.' }] });
+    expect(((await call('GET', `/api/plans/${id}`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status])).toEqual([['N1', 'draft'], ['N3', 'draft']]);
+    const empty = await call('POST', `/api/plans/${id}/notes/send`, { words: 'x' });
+    expect([empty.status, empty.body['error']]).toEqual([400, 'plan_invalid']);
+  });
+
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
     const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
     const a = await newPlan();
@@ -877,5 +917,10 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+    addPlanNote: (id, value) => ledger.addPlanNote(id, value),
+    changePlanNote: (id, note, value) => ledger.changePlanNote(id, note, value),
+    withdrawPlanNote: (id, note, value) => { ledger.withdrawPlanNote(id, note, value); },
+    resolvePlanNote: (id, note, value) => ledger.resolvePlanNote(id, note, value),
+    reopenPlanNote: (id, note, value) => ledger.reopenPlanNote(id, note, value),
   };
 }
