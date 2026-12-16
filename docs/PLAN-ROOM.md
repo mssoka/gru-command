@@ -210,16 +210,18 @@ open, and to change a step.
   typed on any step when the plan is archived, its box open or not, and
   the focus goes to the note if it was in the box. Words the owner typed
   are never gone without a trace.
-- **You changed your answer since** marks a step (a pen badge, and a line
-  in its panel) while a card in its `decidedBy` reads
-  `changedSinceBlueprint`: "You changed your answer since Margo drew this;
-  she redraws it when you next write to her", or on an archived plan only
-  the first half.
+- **Your answer is newer** marks a step (a pen badge, and a line in its
+  panel) while a card in its `decidedBy` reads `changedSinceBlueprint`, in
+  the build plan's one sentence: "Your answer to “…” is newer than this
+  version. “…” was drawn without it, so Margo redraws it when you next
+  write to her", or on an archived plan without the last clause. The
+  step's name for a screen reader ends "Your answer is newer than this
+  version".
 - **Show what happens behind the scenes** is off by default. Switched on,
   the `behind` steps get a dashed lane of their own after the app's, and
   the roads around them reroute. While it is off, a changed answer that
-  only hidden steps rest on shows beside it ("You changed 1 answer behind
-  the scenes"). The switch is a `role="switch"`.
+  only hidden steps rest on shows beside it ("1 newer answer behind the
+  scenes"). The switch is a `role="switch"`.
 - **Play** walks the usual way, one step at a time (**Next step**, or Play
   to keep going). At a decision it waits, and the owner picks the way on;
   a branch's words on the road take a tap too, while Play waits there or
@@ -531,11 +533,11 @@ it differs (event `plan.blueprint.read`) and makes no revision. The view gives e
 `changedSinceBlueprint`: true when it is answered and its answer or note
 differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
-only reads it: a step any of whose `decidedBy` cards has it says "You
-changed your answer since Margo drew this; she redraws it when you next
-write to her." On an archived plan, where no one writes again, the view
-still gives the true flag and the step says only "You changed your answer
-since Margo drew this", with no promise of a redraw.
+only reads it: a step any of whose `decidedBy` cards has it says "Your
+answer to “…” is newer than this version. “…” was drawn without it, so
+Margo redraws it when you next write to her." On an archived plan, where
+no one writes again, the view still gives the true flag and the step says
+it without the last clause, with no promise of a redraw.
 
 **The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a

@@ -442,7 +442,7 @@ describe("a step's panel", () => {
     expect(panelText()).toContain('Decided by');
     expect(panelText()).toContain('✓ You chose: Pick B for data-storage');
     expect(panelText()).toContain('Your answer to “Question about data-storage?”');
-    expect(panelText()).not.toContain('You changed your answer since');
+    expect(panelText()).not.toContain('Your answer is newer');
     buttonIn('.plan-flow__panel', 'Change my answer').click();
     expect(actions.openDeckAt).toHaveBeenCalledWith('data-storage');
     expect(actions.say).not.toHaveBeenCalled();
@@ -456,15 +456,15 @@ describe("a step's panel", () => {
     expect(document.querySelectorAll('.plan-flow__panel .plan-flow__reason button')).toHaveLength(0);
   });
 
-  it('"You changed your answer since Margo drew this": she redraws it when you next write to her; archived, only that it changed', () => {
+  it('says an answer is newer than the drawing in the build plan\'s one sentence: Margo redraws it when you next write to her; archived, only that it is newer', () => {
     openLarge(redrawn(), [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in')]);
     expect(node('save').classList.contains('is-changed')).toBe(true);
-    expect(step('save').getAttribute('aria-label')).toContain('You changed your answer since Margo drew this.');
+    expect(step('save').getAttribute('aria-label')).toContain('Your answer is newer than this version.');
     step('save').click();
-    expect(panelText()).toContain('You changed your answer since Margo drew this; she redraws it when you next write to her.');
-    expect($('.plan-flow__key').textContent).toContain('you changed your answer since Margo drew it');
+    expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it, so Margo redraws it when you next write to her.');
+    expect($('.plan-flow__key').textContent).toContain('your answer is newer than this version');
     part.update(view(redrawn(), [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in')], { plan: { ...plan, status: 'archived' } }));
-    expect(panelText()).toContain('You changed your answer since Margo drew this.');
+    expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it.');
     expect(panelText()).not.toContain('redraws');
     // Archived: nothing to change and no one to write to.
     expect(document.querySelector('.plan-flow__talk')).toBeNull();
@@ -575,7 +575,7 @@ describe("a step's panel", () => {
     type(box, 'Half typed');
     box.focus();
     part.update(view(redrawn(), [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in')]));
-    expect(panelText()).toContain('You changed your answer since Margo drew this');
+    expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it');
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe('Half typed');
   });
@@ -647,7 +647,7 @@ describe('behind the scenes', () => {
     expect([toggle.checked, toggle.getAttribute('role'), toggle.type]).toEqual([false, 'switch', 'checkbox']);
     expect(document.querySelector('.plan-flow__step[data-step="retry"]')).toBeNull();
     expect($('.plan-flow__behind-note').hidden).toBe(false);
-    expect($('.plan-flow__behind-note').textContent).toBe('You changed 1 answer behind the scenes');
+    expect($('.plan-flow__behind-note').textContent).toBe('1 newer answer behind the scenes');
     expect(toggle.getAttribute('aria-describedby')).toBe($('.plan-flow__behind-note').id);
     toggle.checked = true;
     toggle.dispatchEvent(new Event('change'));
@@ -979,10 +979,10 @@ describe('one page with the Blueprint (the merge with the Blueprint page)', () =
     expect($('.plan-flow__alt').textContent).toMatch(/^Version 1 of 3\. It can't be changed\. How Pantry Pal works/u);
     $<HTMLButtonElement>('.plan-flow__large').click();
     expect([$('.plan-flow__heading').textContent, document.querySelector('.plan-flow__version')]).toEqual(['How Pantry Pal works · version 1 of 3', null]);
-    expect([node('save').classList.contains('is-changed'), $('.plan-flow__key').textContent?.includes('you changed your answer since')]).toEqual([false, false]);
+    expect([node('save').classList.contains('is-changed'), $('.plan-flow__key').textContent?.includes('your answer is newer')]).toEqual([false, false]);
     step('save').click();
     expect(panelText()).toContain("You're reading version 1 of 3. It can't be changed.");
-    expect(panelText()).not.toContain('You changed your answer since');
+    expect(panelText()).not.toContain('Your answer is newer');
     expect([...document.querySelectorAll('.plan-flow__panel button')].map((button) => button.textContent)).not.toContain('Change my answer');
     expect(document.querySelector('.plan-flow__talk-box')).toBeNull();
     step('add').click();
