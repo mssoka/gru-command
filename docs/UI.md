@@ -678,7 +678,30 @@ whose card types the client uses too.
   Change it, Ask Margo), the ideas for later with stars, a version picker
   (the heading names an earlier version shown, "version 1 of 3") and
   What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"). A
-  phase-1 revision is rendered with the chat's markdown module.
+  phase-1 revision is rendered with the chat's markdown module. A
+  document revision with a flow opens with **How it
+  works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+  `web/src/lib/plan-flow-layout.ts`, styled by
+  `web/src/styles/plan-flow.css`): a lane per person and one for the app.
+  In the column it is a picture of the whole road with **⤢ See it large**
+  on the heading's line (under the picture on a phone); a tap on the
+  picture or the button moves the same diagram into a large view, a
+  modal layer over the window (Escape or **✕ Close** puts it back); a
+  road wider than the view scrolls, with **‹** and **›** buttons. There
+  the steps are buttons in reading order, a 340 px panel says what decided
+  a step (with **Change my answer**, **Answer it** for a dashed step, and
+  **Change this step** / **Ask Margo about this step**), Play has a pick
+  at each decision, and **Show what happens behind the scenes** is off by
+  default. The deck's end screen opens the large view with **See how
+  <plan> works** (at the latest version). It is one page with the
+  sections: an earlier version picked draws that version's flow to read
+  only ("Version 1 of 3 · can't be changed", no box), What changed? sets
+  the drawing aside and says so, a step Margo assumed leads to **Open it
+  in What Margo assumed**, and its rings are the page's ink. See
+  [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works). Under it (or first, with
+  no flow) comes the build plan: the order in words, each heist, and on
+  the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
+  "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.
@@ -754,20 +777,24 @@ and on a phone the deck takes the whole screen.
   `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
   and reduced motion stops every deck animation; a reduce block narrowed
   by a width counts only there), and
-  `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
-  release sent before its hold), and the Blueprint page's
+  `mock-plans.test.ts` (the mock planner writes mid-turn, keeps a
+  release sent before its hold, drafts the build plan and agrees only once
+  no card waits), and the Blueprint page's
   `plan-blueprint.test.ts` in `lib/` (the order, the counter, where a
   quote sits, Compare in both formats, block by block between two
   documents, paragraph by paragraph past the word-diff limit),
   `plan-blueprint-page.test.ts` in `ui/` (the sections, the panel's Keep,
   Change and Ask and one message at a time, stars, the picker and
-  Compare, names, keys and focus), `plan-blueprint-motion.test.ts` (the
+  Compare, names, keys and focus), `plan-build.test.ts` in `ui/` (the
+  build plan's order, heists and what holds them, on the latest version
+  only, drawn again when a hold changes), `plan-blueprint-motion.test.ts` (the
   deck's reduced-motion rule, and the panel moving in once) and
   `plan-blueprint-look.test.ts` (ink rings, underlined new words, no text
   under 11px, 44px controls on a phone). The `plan-blueprint` e2e project
   keeps an assumption through a reload, sends Change with its `about`,
   shows her next version in What changed?, stars an idea through a reload,
-  and checks the phone width and 44px controls. The
+  shows the build plan and what holds it until the cards are answered,
+  redrawn from and agreed, and checks the phone width and 44px controls. The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from

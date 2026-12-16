@@ -917,8 +917,8 @@ describe('the planner\'s turns', () => {
     f.session().script = (session) => {
       f.ledger.plannerReadsPlan(id);
       // Turn 1 draws "check" dashed while "store" waits, then records what
-      // the owner said in words: the revision knew her settle, so "store"
-      // is not changed since, yet "check" still waits on it.
+      // the owner said in words: her settle is newer than the revision, and
+      // "check" still waits on it.
       if (f.session().prompts.length === 1) {
         f.ledger.recordPlanBlueprint(id, { document: drawn() });
         f.ledger.answerPlanQuestion(id, 'store', { answer: { kind: 'text', text: 'The corner shop' }, note: 'The corner shop', cardRevision: 1 }, 'planner');

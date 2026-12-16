@@ -116,7 +116,7 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   documentation_format: 'it changes a document in a format GC does not check (only Markdown, plain text and pictures count)',
   documentation_unreadable: 'GC could not read a changed document',
   documentation_html: 'it changes a page with HTML in it',
-  documentation_active_content: 'a changed document gains front matter, an expression, a directive, an include, a script link or an import',
+  documentation_active_content: 'a changed document gains front matter, an expression, a directive, an include, a script link or an import, or is a page whose code blocks may run',
   outside_classes: 'it changes more than documentation or tests',
 };
 
@@ -185,7 +185,8 @@ export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
 export const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
   'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp',
 ]);
-const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
+/** The document extensions GC reads as text (the rest are pictures). */
+export const TEXT_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt']);
 
 /** File names (the part before the first dot, case folded) that build,
  * configure or run a project or its tests, in any language. */
@@ -351,11 +352,20 @@ export function goTestRefusal(text: string): 'test_directive' | 'test_setup_file
  * active, since a renderer may read it as a fence where GC does not. */
 const PLAIN_FENCE = /^(`{3,}|~{3,})([A-Za-z0-9+_.#-]*)$/u;
 const THREE_MARKS = /`{3}|~{3}/u;
+/** The marks a Markdown line can sit behind: blanks, quote marks (`>`)
+ * and list marks (`-`, `*`, `+`, `1.`, `1)`), any number of each. */
+const CONTAINER_PREFIX = '^(?:\\s*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=\\s)))*\\s*';
 /** What a site generator runs or pulls in, line by line: an expression
- * (`{`, MDX and templates), a module line (`import`, `export`, MDX), a
- * directive (`:::note`, `::name`), and the build-time includes of
- * VitePress (`<<< @/path`) and pymdownx snippets (`--8<--`). */
-const ACTIVE_TEXT = /\{|^\s*(?:import|export)\b|^\s*::|^\s*<<<|--8<--/u;
+ * (`{`, MDX and templates), a numeric character reference (`&#`, which a
+ * browser decodes in a link), the pymdownx include `--8<--`, and, behind
+ * any quote or list marks, a module line (`import`, `export`, MDX), a
+ * directive (`:::note`, `::name`) or VitePress's include (`<<< @/path`). */
+const ACTIVE_TEXT = new RegExp(`\\{|&#|--8<--|${CONTAINER_PREFIX}(?:(?:import|export)\\b|::|<<<)`, 'u');
+/** A fence line anywhere, behind any quote or list marks, and its info
+ * string. */
+const ANY_FENCE = new RegExp(`${CONTAINER_PREFIX}(?:\`{3,}|~{3,})(.*)$`, 'u');
+/** An info string that names at most a language. */
+const PLAIN_INFO = /^[A-Za-z0-9+_.#-]*$/u;
 /** Raw HTML: `<` before a letter (a tag), `/` (a closing tag), `!` (a
  * comment or declaration) or `?` (an instruction). */
 const RAW_HTML = /<[A-Za-z/!?]/u;
@@ -387,18 +397,21 @@ function documentLines(text: string): { readonly lines: readonly DocumentLine[];
   const texts = text.split('\n').map((raw) => (raw.endsWith('\r') ? raw.slice(0, -1) : raw));
   // Renderers drop a byte order mark and trailing blanks before they look
   // for the front matter's `---` or `+++`; so does GC, for both lines.
-  const delimiter = (line: string): string => line.replace(/[ \t]+$/u, '');
-  const opening = delimiter((texts[0] ?? '').replace(/^\uFEFF+/u, ''));
+  // Some (Hugo) also skip blank lines before it.
+  const delimiter = (line: string): string => line.replace(/^\uFEFF+/u, '').replace(/[ \t]+$/u, '');
+  let matterStart = 0;
+  while (matterStart < texts.length && delimiter(texts[matterStart]!).trim() === '') matterStart += 1;
+  const opening = delimiter(texts[matterStart] ?? '');
   let matterEnd = -1;
   if (opening === '---' || opening === '+++') {
-    const close = texts.findIndex((line, index) => index > 0 && delimiter(line) === opening);
+    const close = texts.findIndex((line, index) => index > matterStart && delimiter(line) === opening);
     matterEnd = close < 0 ? texts.length - 1 : close;
   }
   const lines: DocumentLine[] = [];
   let open: { readonly mark: string; readonly length: number; readonly line: string } | null = null;
   let trusted = true;
   for (const [index, line] of texts.entries()) {
-    if (index <= matterEnd) {
+    if (index >= matterStart && index <= matterEnd) {
       lines.push({ text: line, code: false, frontMatter: true });
       continue;
     }
@@ -416,6 +429,20 @@ function documentLines(text: string): { readonly lines: readonly DocumentLine[];
 }
 
 /**
+ * Whether a document has a fence that says more than a language: a fence
+ * line anywhere (indented, quoted, in a list, inside other code) whose info
+ * string is not empty or one plain word. Generators run such blocks, at
+ * build time (`python exec="on"`, `{python}`) or in readers' browsers
+ * (`jsx live`), so a change to any code on the page waits.
+ */
+export function hasRunnableFence(text: string): boolean {
+  return text.split('\n').some((raw) => {
+    const fence = ANY_FENCE.exec(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
+    return fence !== null && !PLAIN_INFO.test(fence[1]!.trim());
+  });
+}
+
+/**
  * Whether a document holds raw HTML outside fenced code: a tag, closing
  * tag, comment or instruction anywhere in a line (inline code does not
  * excuse it), autolinks aside. Such a page waits whatever the change: an
@@ -428,14 +455,11 @@ export function hasRawHtml(text: string): boolean {
   return documentLines(text).lines.some((line) => !line.code && RAW_HTML.test(line.text.replace(AUTOLINK, '')));
 }
 
-/** A line with HTML character references decoded, as a browser reads an
- * attribute: numeric references, and the named ones that spell a URL
- * scheme's separator or hide a character in it. */
+/** A line with the named character references decoded that spell a URL
+ * scheme's separator or hide a character in it. A numeric reference makes
+ * its line active by itself ({@link ACTIVE_TEXT}), so none is decoded. */
 function decodedForSchemes(line: string): string {
-  const point = (code: number): string => (Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '');
   return line
-    .replace(/&#x([0-9a-f]{1,8});?/giu, (_match, hex: string) => point(Number.parseInt(hex, 16)))
-    .replace(/&#([0-9]{1,10});?/gu, (_match, decimal: string) => point(Number.parseInt(decimal, 10)))
     .replace(/&colon;/giu, ':')
     .replace(/&(?:tab|newline);/giu, '');
 }
@@ -490,7 +514,7 @@ export function newActiveLine(before: string, after: string): string | null {
 /** A text file at `commit`, read whole when it is small enough and is
  * UTF-8 without a NUL; null otherwise (a missing blob in a partial clone
  * included). */
-function readText(read: CarryRead, commit: string, path: string): string | null {
+export function readText(read: CarryRead, commit: string, path: string): string | null {
   return readBlobText(read, `${commit}:${path}`);
 }
 
@@ -516,7 +540,7 @@ export const INSTRUCTION_IMPORT_MAX_DEPTH = 8;
 export const INSTRUCTION_IMPORT_MAX_FILES = 200;
 
 /** A repository path as a case-folding filesystem may match it. */
-function foldedPath(path: string): string {
+export function foldedPath(path: string): string {
   return path.normalize('NFKC').toLowerCase();
 }
 
@@ -714,6 +738,7 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
       const before = record.status === 'A' ? '' : readText(read, base, record.path);
       if (after === null || before === null) return refuse('documentation_unreadable', record.path);
       if (hasRawHtml(before) || hasRawHtml(after)) return refuse('documentation_html', record.path);
+      if (hasRunnableFence(before) || hasRunnableFence(after)) return refuse('documentation_active_content', record.path);
       if (newActiveLine(before, after) !== null) return refuse('documentation_active_content', record.path);
     }
     files.push({ path: record.path, class: judged });

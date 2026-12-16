@@ -1089,7 +1089,11 @@ under review cannot grant itself a merge. **Writing it is your answer.**
 Without it, GC asks you on FOR YOU ("Leave it on" or "Turn it off"), and the
 first automatic merge waits until 24 hours after the board first showed you
 that card (on FOR YOU, in the notification panel or as a toast), unless you
-answer first. Until the board has shown you the card, nothing merges by
+answer first. "Showed" means drawn on a page that is in view: the board
+records a card only while its tab is visible and the card is on the page,
+not that you read it. A card drawn below the part of the board you have
+scrolled to, or in the notification panel while you look further down it,
+still counts as shown. Until the board has shown you the card, nothing merges by
 itself: it is on by default, never started behind your back. The notice the
 card also leaves in Gru's chat does not count, because it is recorded when
 the chat log is written, whether or not anyone reads it. The time comes from
@@ -1144,12 +1148,20 @@ with its target branch to its head, must be in one of two classes:
   the whole file before and after (a new document with an empty one), and
   the change waits when the file afterwards has an active line it did not
   have before, counting repeats. Active lines are every line of front
-  matter (`---` or `+++` at the top), and, outside a fenced code block, a
-  line holding a `{` (an MDX or template expression), a `javascript:` link
-  in any case or spelled with character references, an include
-  (VitePress's `<<<`, pymdownx's `--8<--`), or starting with `import`,
-  `export` (site generators such as Docusaurus run those) or `::` (a
-  directive). Inline code does not excuse a line. A fence counts only in
+  matter (`---` or `+++` at the top, after any blank lines, a byte order
+  mark or trailing blanks), and, outside a fenced code block, a line
+  holding a `{` (an MDX or template expression), a numeric character
+  reference (`&#`, which a browser decodes in a link, so GC does not try),
+  a `javascript:` link in any case or spelled with named references
+  (`&colon;`), pymdownx's include `--8<--`, or starting, behind any quote or
+  list marks, with `import`, `export` (site generators such as Docusaurus
+  run those), `::` (a directive) or VitePress's include `<<<`. Inline code
+  does not excuse a line. **A page whose code blocks may run waits**,
+  whatever the change: when the old or the new version has a fence line,
+  anywhere (indented, quoted, in a list), whose info string is more than
+  one plain word (`python exec="on"`, `jsx live`, `{python}`,
+  `js {1,3}`), because generators run such blocks at build time or in
+  readers' browsers, and the code inside needs nothing active to change. A fence counts only in
   its plain form: three or more backticks or tildes at the start of a line,
   then at most one word. Any other line with three of them is active, and
   then no fence on that page excuses anything; a fence that is never closed

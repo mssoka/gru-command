@@ -1,4 +1,5 @@
-import { hasRefusedReasonChars, isRefusedReasonCharacter } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter, SOFT_HYPHEN } from '../notifications/owner-language.js';
+import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownUnescape, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
 
 /**
  * The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md "The
@@ -77,6 +78,18 @@ export const FLOW_MIN_BRANCHES = 2;
 export const FLOW_MAX_BRANCHES = 3;
 /** Names in one step's `decidedBy` or `requirements`. */
 export const FLOW_MAX_REFS = 12;
+/** The build plan's limits (#693 phase 3). A heist is one pull request, so
+ * it covers a handful of requirements and waits on a few others; its words
+ * are a short name, a paragraph of what it delivers, and how it is checked. */
+export const BUILD_MAX_HEISTS = 30;
+export const BUILD_HEIST_TITLE_MAX_CHARS = 60;
+export const BUILD_HEIST_GOAL_MAX_CHARS = 1_000;
+export const BUILD_HEIST_VERIFY_MAX_CHARS = 1_000;
+export const BUILD_HEIST_BECAUSE_MAX_CHARS = 200;
+/** Requirement ids one heist covers. */
+export const BUILD_MAX_COVERS = 12;
+/** Heists one heist waits on. */
+export const BUILD_MAX_AFTER = 8;
 /** A refusal lists at most this many problems, then counts the rest. */
 export const BLUEPRINT_MAX_PROBLEMS = 20;
 /** A refusal repeats at most this much of any name it was sent. */
@@ -164,6 +177,33 @@ export interface BlueprintFlow {
   readonly steps: readonly FlowStep[];
 }
 
+/** One heist of the build plan: one pull request's worth of the plan. */
+export interface BuildHeist {
+  /** A slug, unique in the plan; what `after` names. */
+  readonly key: string;
+  /** A short name that reads inside a sentence ("Shared list"), unique in
+   * the plan. */
+  readonly title: string;
+  /** What it delivers, in plain words. */
+  readonly goal: string;
+  /** How anyone can tell it works ("Done when"). */
+  readonly verify: string;
+  /** The requirement ids it builds: at least one, none dropped. */
+  readonly covers: readonly string[];
+  /** The heists that must be merged before it starts. */
+  readonly after: readonly string[];
+  /** Why it waits, a clause that follows "because"; null exactly when
+   * `after` is empty. */
+  readonly because: string | null;
+}
+
+/** How the plan is built (#693 phase 3): the heists, each covering
+ * requirements, and what waits for what. GC orders them into waves
+ * (src/plans/build-plan.ts); every live requirement is covered. */
+export interface BuildPlan {
+  readonly heists: readonly BuildHeist[];
+}
+
 /** Format 2: what the planner writes, as GC stores it (every field present). */
 export interface BlueprintDocument {
   readonly shape: BlueprintShape;
@@ -173,6 +213,9 @@ export interface BlueprintDocument {
   readonly ideas: readonly BlueprintIdea[];
   /** "How it works"; null until the planner draws it. */
   readonly flow: BlueprintFlow | null;
+  /** The build plan; null until the planner writes one. A revision stored
+   * before the build plan existed reads as null (src/ledger/plans.ts). */
+  readonly build: BuildPlan | null;
 }
 
 interface BlueprintRevisionBase {
@@ -323,17 +366,32 @@ function list(p: Problems, value: unknown, path: string, max: number, min = 0): 
 interface TextRule {
   readonly max: number;
   readonly multiline?: boolean;
+  /** Stored in NFC, with each run of blanks in a line as one space: a
+   * heist's title, goal and reason, which the order puts side by side. */
+  readonly tidy?: boolean;
 }
 
-/** Owner-readable text: a string, CRLF read as LF, no control, line-separator
- * or text-direction characters, trimmed, non-blank and bounded. The same
- * rule as every other plan text (src/ledger/plans.ts). */
+/** NFC, and each run of blanks (spaces of any width, tabs) in a line as one
+ * space, with none at a line's end. */
+export function tidyPlanText(value: string): string {
+  return value.normalize('NFC').split('\n').map((line) => line.replace(/[\t\p{Zs}]+/gu, ' ').trimEnd()).join('\n');
+}
+
+/** Owner-readable text: a string, CRLF read as LF, no control, line-separator,
+ * invisible or text-direction characters (an invisible one is named:
+ * `invisibleCharacterIn`), trimmed, non-blank and bounded. The same rule as
+ * every other text the planner writes (src/ledger/plans.ts). */
 function text(p: Problems, value: unknown, path: string, rule: TextRule): string | undefined {
   if (typeof value !== 'string') {
     p.add(path, 'must be a string');
     return undefined;
   }
-  const normal = value.replaceAll('\r\n', '\n');
+  const normal = value.replaceAll('\r\n', '\n').replaceAll(SOFT_HYPHEN, '');
+  const invisible = invisibleCharacterIn(normal);
+  if (invisible !== null) {
+    p.add(path, `has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
+    return undefined;
+  }
   if (hasRefusedReasonChars(normal)) {
     p.add(path, 'must not contain control or text-direction characters');
     return undefined;
@@ -342,7 +400,7 @@ function text(p: Problems, value: unknown, path: string, rule: TextRule): string
     p.add(path, 'must be a single line');
     return undefined;
   }
-  const trimmed = normal.trim();
+  const trimmed = rule.tidy === true ? tidyPlanText(normal).trim() : normal.trim();
   if (trimmed === '') {
     p.add(path, 'must not be blank');
     return undefined;
@@ -376,8 +434,8 @@ function slug(p: Problems, value: unknown, path: string): string | undefined {
   return value;
 }
 
-function names(p: Problems, value: unknown, path: string): readonly string[] | undefined {
-  const entries = list(p, value, path, FLOW_MAX_REFS);
+function names(p: Problems, value: unknown, path: string, max = FLOW_MAX_REFS): readonly string[] | undefined {
+  const entries = list(p, value, path, max);
   if (entries === undefined) return undefined;
   const out: string[] = [];
   entries.forEach((entry, index) => {
@@ -550,6 +608,53 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
   return { lanes: lanes as FlowLane[], steps: steps as FlowStep[] };
 }
 
+const HEIST_FIELDS = ['key', 'title', 'goal', 'verify', 'covers', 'after', 'because'] as const;
+
+/** Punctuation a heist's title may not end in: the order puts titles inside
+ * its sentences ("once Accounts is merged"). */
+const TITLE_END = /[.,;:!?…。、，！？；：؟،؛]$/u;
+
+/** Two titles are the same name when they match like this: compatibility
+ * forms folded (NFKC), case folded, and the zero-width joiners some scripts
+ * and emoji need left out. */
+function titleKey(title: string): string {
+  return title.normalize('NFKC').replace(/[\u200c\u200d]/gu, '').toUpperCase().toLowerCase();
+}
+
+function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | undefined {
+  const raw = object(p, value, path, HEIST_FIELDS);
+  if (raw === undefined) return undefined;
+  const key = slug(p, raw['key'], `${path}.key`);
+  const title = text(p, raw['title'], `${path}.title`, { max: BUILD_HEIST_TITLE_MAX_CHARS, tidy: true });
+  if (title !== undefined && !/[\p{L}\p{N}]/u.test(title)) {
+    p.add(`${path}.title`, 'has no letter or digit: a title is a name the owner reads in the order');
+  } else if (title !== undefined && TITLE_END.test(title)) {
+    p.add(`${path}.title`, `ends in "${[...title].at(-1)!}": a title is a name, not a sentence, so leave it off`);
+  }
+  const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true, tidy: true });
+  const verify = text(p, raw['verify'], `${path}.verify`, { max: BUILD_HEIST_VERIFY_MAX_CHARS, multiline: true });
+  const covers = names(p, raw['covers'], `${path}.covers`, BUILD_MAX_COVERS);
+  if (covers !== undefined && covers.length === 0) p.add(`${path}.covers`, 'names no requirement: every heist builds at least one (R1, R2, …)');
+  const after = names(p, raw['after'], `${path}.after`, BUILD_MAX_AFTER);
+  const because = optionalText(p, raw['because'], `${path}.because`, { max: BUILD_HEIST_BECAUSE_MAX_CHARS, tidy: true });
+  if (typeof because === 'string' && /^because\b/iu.test(because)) {
+    p.add(`${path}.because`, 'starts with "because": GC writes that word, so give only the reason ("lists belong to an account")');
+  }
+  if (key === undefined || title === undefined || goal === undefined || verify === undefined || covers === undefined || after === undefined || because === undefined) return undefined;
+  return { key, title, goal, verify, covers, after, because };
+}
+
+function parseBuild(p: Problems, value: unknown): BuildPlan | null | undefined {
+  if (absent(value)) return null;
+  const raw = object(p, value, 'document.build', ['heists']);
+  if (raw === undefined) return undefined;
+  const entries = list(p, raw['heists'], 'document.build.heists', BUILD_MAX_HEISTS, 1);
+  if (entries === undefined) return undefined;
+  const heists = entries.map((entry, index) => parseHeist(p, entry, `document.build.heists[${index}]`));
+  if (heists.some((heist) => heist === undefined)) return undefined;
+  return { heists: heists as BuildHeist[] };
+}
+
 function documentChars(doc: BlueprintDocument): number {
   let total = 0;
   const add = (value: string | null): void => { total += value?.length ?? 0; };
@@ -561,6 +666,9 @@ function documentChars(doc: BlueprintDocument): number {
   for (const step of doc.flow?.steps ?? []) {
     add(step.title); add(step.sub); add(step.what);
     for (const branch of step.branches) add(branch.label);
+  }
+  for (const heist of doc.build?.heists ?? []) {
+    add(heist.title); add(heist.goal); add(heist.verify); add(heist.because);
   }
   return total;
 }
@@ -608,6 +716,10 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    }
+    if (doc.build === null) {
+      const live = doc.requirements.some((requirement) => !requirement.dropped);
+      p.add('document.build', `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")`);
     }
   }
 }
@@ -755,6 +867,58 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
   });
 }
 
+/** The build plan against the document: what it covers is there and still
+ * applies, every requirement that still applies is built, the waits name
+ * heists and say why, and no heists wait on each other in a circle. */
+function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void {
+  const requirements = new Map(doc.requirements.map((requirement) => [requirement.id, requirement]));
+  const keys = build.heists.map((heist) => heist.key);
+  const covered = new Set<string>();
+  const firstKey = new Map<string, number>();
+  const firstTitle = new Map<string, number>();
+  let refsKnown = true;
+  build.heists.forEach((heist, index) => {
+    const path = `document.build.heists[${index}]`;
+    const named = `heist "${heist.key}"`;
+    const sameKey = firstKey.get(heist.key);
+    if (sameKey !== undefined) p.add(`${path}.key`, `"${heist.key}" is the key of heists[${sameKey}] too: every heist has its own key`);
+    else firstKey.set(heist.key, index);
+    const title = titleKey(heist.title);
+    const sameTitle = firstTitle.get(title);
+    if (sameTitle !== undefined) p.add(`${path}.title`, `"${echo(heist.title)}" is the title of heists[${sameTitle}] too: every heist has its own name, so the order can say which waits for which`);
+    else firstTitle.set(title, index);
+    heist.covers.forEach((id, at) => {
+      const requirement = requirements.get(id);
+      if (requirement === undefined) p.add(`${path}.covers[${at}]`, `${echo(id)} is not a requirement in this document`);
+      else if (requirement.dropped) p.add(`${path}.covers[${at}]`, `${id} is dropped: a heist builds only requirements that still apply`);
+      else covered.add(id);
+    });
+    heist.after.forEach((key, at) => {
+      if (key === heist.key) {
+        p.add(`${path}.after[${at}]`, `${named} cannot wait on itself`);
+        refsKnown = false;
+      } else if (!keys.includes(key)) {
+        p.add(`${path}.after[${at}]`, `"${echo(key)}" is not a heist of this build plan (heists: ${keys.join(', ')})`);
+        refsKnown = false;
+      }
+    });
+    if (heist.after.length > 0 && heist.because === null) {
+      p.add(`${path}.because`, `${named} waits on ${heist.after.join(', ')}: say why in a few plain words, as the rest of a sentence after "because"`);
+    } else if (heist.after.length === 0 && heist.because !== null) {
+      p.add(`${path}.because`, `${named} waits on nothing: leave "because" out`);
+    }
+  });
+  const uncovered = doc.requirements.filter((requirement) => !requirement.dropped && !covered.has(requirement.id)).map((requirement) => requirement.id);
+  if (uncovered.length > 0) {
+    p.add('document.build.heists', `${uncovered.join(', ')} ${uncovered.length === 1 ? 'is' : 'are'} in no heist: every requirement that still applies is built by at least one heist ("covers")`);
+  }
+  if (!refsKnown) return;
+  const cycle = buildCycle(build.heists);
+  if (cycle !== null) {
+    p.add('document.build.heists', `heists wait on each other in a circle (${cycle.join(' → ')}): one of them must go first`);
+  }
+}
+
 // ---------------------------------------------------------------------
 // The text a section shows. The page draws a section's Markdown with
 // web/src/lib/markdown.ts; these are its rules, as text, so a quote is
@@ -770,7 +934,7 @@ const MD_QUOTE = /^\s{0,3}>\s?/;
 const MD_ROW = /^\s{0,3}\|/;
 const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
 const MD_SEPARATOR_CELL = /^:?-+:?$/;
-const MD_CODE_SPAN = /(`+)([\s\S]*?[^`])\1(?!`)/;
+const MD_CODE_SPAN = /(?<!\\)(`+)([\s\S]*?[^`])\1(?!`)/;
 const MD_LINK = /!?\[([^\]]*)\]\((\S*?)(?:\s+"[^"]*")?\)/;
 
 /** The inline marks in the renderer's order: the earliest match wins. */
@@ -783,11 +947,12 @@ const MD_INLINE: readonly { readonly re: RegExp; readonly text: (match: RegExpEx
       return shownInline(match[0].startsWith('!') ? `🖼 ${match[1] ?? 'image'}` : (match[1] ?? ''));
     },
   },
-  { re: /(?<!\\)\*\*(?=\S)([\s\S]*?\S)\*\*/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)__(?=\S)([\s\S]*?\S)__/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)~~(?=\S)([\s\S]*?\S)~~/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)\*(?=\S)([\s\S]*?\S)\*/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<![\w\\])_(?=\S)([\s\S]*?\S)_(?!\w)/, text: (match) => shownInline(match[1] ?? '') },
+  // An escaped mark (`\*`) neither opens nor closes, as on the page.
+  { re: /(?<!\\)\*\*(?=\S)([\s\S]*?\S)(?<!\\)\*\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)__(?=\S)([\s\S]*?\S)(?<!\\)__/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)~~(?=\S)([\s\S]*?\S)(?<!\\)~~/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)\*(?=\S)([\s\S]*?\S)(?<!\\)\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<![\w\\])_(?=\S)([\s\S]*?\S)(?<!\\)_(?!\w)/, text: (match) => shownInline(match[1] ?? '') },
 ];
 
 function shownHref(href: string): string | null {
@@ -797,7 +962,7 @@ function shownHref(href: string): string | null {
 }
 
 function shownUnescaped(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, '$1');
+  return markdownUnescape(text);
 }
 
 function shownFormatted(text: string): string {
@@ -980,7 +1145,7 @@ export function blueprintShownText(markdown: string): string {
  */
 export function parseBlueprintDocument(value: unknown, context: BlueprintParseContext): BlueprintDocument {
   const p = new Problems();
-  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow']);
+  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build']);
   if (raw === undefined) p.throwIfAny();
   const shape = absent(raw!['shape']) ? 'drafting' : raw!['shape'];
   if (typeof shape !== 'string' || !(BLUEPRINT_SHAPES as readonly string[]).includes(shape)) {
@@ -991,9 +1156,10 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   const assumptions = parseAssumptions(p, raw!['assumptions']);
   const ideas = parseIdeas(p, raw!['ideas']);
   const flow = parseFlow(p, raw!['flow']);
+  const build = parseBuild(p, raw!['build']);
   p.throwIfAny();
   const doc: BlueprintDocument = {
-    shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!,
+    shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!, build: build!,
   };
   const chars = documentChars(doc);
   if (chars > BLUEPRINT_DOCUMENT_MAX_CHARS) {
@@ -1001,6 +1167,7 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   }
   checkReferences(p, doc, context);
   if (doc.flow !== null) checkFlow(p, doc, doc.flow, context);
+  if (doc.build !== null) checkBuild(p, doc, doc.build);
   p.throwIfAny();
   return doc;
 }
@@ -1084,10 +1251,31 @@ function stepLine(step: FlowStep, flow: BlueprintFlow, cards: readonly Blueprint
   return parts.join(' ');
 }
 
+/** The build plan's heading, in the Blueprint and on its page. */
+export const BUILD_PLAN_TITLE = 'Build plan';
+
+/** The build plan as Markdown: the order, one line per wave, what "at the
+ * same time" means, then each heist with what it builds and how it is
+ * checked. */
+export function buildPlanMarkdown(build: BuildPlan): string {
+  const order = buildOrderLines(build).flatMap((line) => (line.said === ''
+    ? [`- **${line.lead}, at the same time:**`, ...line.items.map((item) => `  - ${orderPartsMarkdown(item.parts)}`)]
+    : [`- **${line.lead}:** ${orderPartsMarkdown(line.saidParts)}`]));
+  const heists = build.heists.flatMap((heist) => [
+    `**${markdownLiteral(heist.title)}** · builds ${heist.covers.join(', ')}`,
+    '',
+    markdownWithoutHeadings(heist.goal),
+    '',
+    `Done when: ${markdownWithoutHeadings(heist.verify)}`,
+    '',
+  ]);
+  return [...order, '', BUILD_TOGETHER_NOTE, '', ...heists].join('\n').trimEnd();
+}
+
 /**
  * A format-2 document as Markdown, in the Blueprint's order: How it works,
  * the sections, the requirements, the decisions (the plan's answered cards,
- * in asking order), the assumptions and the parked ideas.
+ * in asking order), the assumptions, the parked ideas and the build plan.
  */
 export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly BlueprintCard[], options: BlueprintMarkdownOptions = {}): string {
   const out: string[] = [];
@@ -1122,6 +1310,7 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   if (doc.ideas.length > 0) {
     section('Parked', doc.ideas.map((idea) => `- ${idea.text}${marked('starred', idea.key, idea.text) ? ' ★ (starred: it stays)' : ''}`).join('\n'));
   }
+  if (doc.build !== null) section(BUILD_PLAN_TITLE, buildPlanMarkdown(doc.build));
   return out.join('\n').trimEnd();
 }
 

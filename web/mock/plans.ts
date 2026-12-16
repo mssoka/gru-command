@@ -6,7 +6,9 @@
  * working talk, a tool call, then she writes through her routes while she
  * is still thinking (the first turn of a plan asks two questions and writes
  * the Blueprint, Pantry Pal's document from web/mock/plan-examples.ts with
- * the demo's flow; every later one adds to it), each write sending `plan`;
+ * the demo's flow; every later one adds to it and drafts Pantry Pal's build
+ * plan, and once no card waits, an owner message with the word "agree" has
+ * her write it agreed), each write sending `plan`;
  * then her reply word by word, recorded at the end of the turn. Every
  * document she writes goes through the real parser
  * (src/plans/blueprint-doc.ts), as GC's would. The owner's keep and star
@@ -38,7 +40,7 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
-import { pantryPalDocument } from './plan-examples.js';
+import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -314,9 +316,14 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const heard = owed(entry);
   const last = heard.at(-1);
   const first = entry.blueprint === null;
+  // Agreed only when no card waits and the owner says they agree, as she
+  // asks them to before she calls it settled.
+  const agrees = !first && !entry.questions.some((question) => question.status === 'open') && heard.some((message) => /\bagree/iu.test(message.body));
   const reply = first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
-    : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
+    : agrees
+      ? `Agreed, then: the Blueprint is settled (version ${(entry.blueprint?.revision ?? 0) + 1}), with its build plan.`
+      : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
   // planner does: the page hears `plan` mid-turn. The cards first: a dashed
   // step names the card it waits on.
@@ -338,6 +345,10 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     const answered = answersOf(entry);
     writeBlueprint(entry, {
       ...current,
+      shape: agrees ? 'agreed' : current.shape,
+      // Her build plan, drafted from her second turn on (roles/margo.md,
+      // "The build plan").
+      build: current.build ?? PANTRY_BUILD,
       sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: current.flow === null ? null : {

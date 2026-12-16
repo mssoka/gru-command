@@ -15175,17 +15175,15 @@ export class LedgerApi {
     return knew;
   }
 
-  /** The planner recorded an answer herself: her turn knows it, and so does
-   * a revision that turn wrote. */
+  /** The planner recorded an answer herself: her turn knows it, so a
+   * revision she writes after it was drawn from it. */
   private plannerKnows(id: string, key: string, known: KnownAnswer): void {
     const { read } = selectPlannerReads(this.db, id);
     if (read?.running !== true) return;
     updatePlannerRead(this.db, id, { ...read, answers: { ...read.answers, [key]: known } });
-    const plan = this.requirePlan(id);
-    const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
-    if (current?.format !== 2) return;
-    const knew = this.blueprintKnowledge(id, current.revision);
-    if (knew.turn === read.turn) updateBlueprintKnowledge(this.db, id, current.revision, { ...knew, answers: { ...knew.answers, [key]: known } });
+    // A revision already written keeps what it knew: an answer she records
+    // after it is newer than its drawing, whichever turn or message it came
+    // from, so its steps hold their heists until she draws them again.
   }
 
   /** The current revision's document, or null while it is Markdown or absent. */

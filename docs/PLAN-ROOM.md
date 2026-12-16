@@ -20,8 +20,9 @@ with her own conversation per plan.
 ## What exists today
 
 This page describes what is built: the storage, the routes, the planner and
-the Plan room page below. The hand-off to intake is a later step of #693
-and is not built yet.
+the Plan room page below, and the build plan inside the Blueprint ("The
+build plan"). The hand-off to intake, where the owner approves the build
+plan and its heists start, is a later step of #693 and is not built yet.
 
 ## The Plan room page
 
@@ -43,13 +44,15 @@ there, with or without a managed repository):
   this plan only; factory alerts and the Gru chat stay in BUILD.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
-  (`#plan-flow`, the flow diagram, empty and hidden until it is drawn) and
-  the sections (`#plan-sections`). Each is drawn by a part, made once for
+  (`#plan-flow`, the flow diagram, below; hidden while the revision has no
+  flow) and the sections (`#plan-sections`). Each is drawn by a part, made once for
   the plan shown and kept from one read to the next (`update` on every
   read, `dispose` when the owner moves to another plan or leaves), so what
   the owner typed in it and the focus survive a read. The sections are the
   Blueprint page (below, "The Blueprint page"); a phase-1 revision shows
-  as it was written. A part acts through the page: keep, star, write about a
+  as it was written. The two are one page: How it works shows the version
+  the sections show, and steps aside for What changed? ("One page with
+  the Blueprint", under How it works). A part acts through the page: keep, star, write about a
   step or assumption (each followed by a read of the plan, refused or
   not), the revision list and one revision, and the deck opened at a
   step's card.
@@ -96,6 +99,12 @@ time:
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers start
   no turn: Margo works from them the next time the owner writes to her.
+  While the Blueprint has a flow, **See how <plan> works** leads the end
+  screen (Done steps back to a quiet button): the deck closes and the
+  diagram opens straight in its large view, with the focus on Play.
+- **Opened at a card** (a step of the flow): a card that waits opens to
+  be answered; an answered one opens to be changed, filled in as it was
+  answered, and **Keep my answer** goes on to the cards that wait.
 - **A refusal leaves the card where it is**, with a line saying what
   happened, and the owner's words stay. An answer names the `cardRevision`
   the owner saw; after `question_changed` the page reads the plan again and
@@ -116,6 +125,150 @@ plan is not archived; otherwise the page opens as usual. The page takes
 reload or a copied link does not open the deck again. A bare
 `/plan?deck=1` names no plan and opens no deck, and the deck stays shut
 when the owner picks another plan before the named one is read.
+
+### How it works
+
+The flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+`web/src/lib/plan-flow-layout.ts`, Play in `web/src/lib/plan-flow-play.ts`,
+styled by `web/src/styles/plan-flow.css`) is the top of the Blueprint and
+the one place the flow is drawn; the deck's end screen leads to it. It is
+the journey path of the 2026-12-16 ruling (look A of
+`.lavish/plan-flow.html`): a lane for each of the plan's people and one
+for the app, the steps along one road with their icons, the usual way left
+to right and side trips beside it, and a loop drawn as a road going back.
+Its three jobs are to check that Margo understood, to show what is still
+open, and to change a step.
+
+- **Two places, one diagram.** In the Blueprint column it is a picture of
+  the whole road, fitted to the column's width (as small as it takes),
+  with **⤢ See it large** on the heading's line, on the right (on a phone
+  under the picture, full width; never on the drawing): a tap anywhere on
+  the picture, or the button (its one keyboard stop), opens the large
+  view. The steps there are not separate
+  targets. The large view moves the same diagram, not a copy, into a
+  layer over the whole window: a modal dialog ("How <plan> works"), the
+  page behind inert, the focus held inside, and Escape or **✕ Close** puts
+  it back, with the focus on whatever opened it. Play, the switch and the
+  panel live there; the panel opens beside the road (340 px) without
+  moving the road or the bar. A road wider than the view (the drawing
+  never shrinks below its floor) scrolls sideways: **‹** and **›** under
+  it are buttons ("Back along the road", "On along the road") that move it
+  by most of a view and are off at their ends, and a step comes into view
+  when its panel opens or Play reaches it; the mouse wheel stays the
+  page's. On a phone the large view fills the screen, the road swipes
+  sideways and the panel rises from the bottom. Reads of the plan reach
+  the diagram in either place, and nothing is rebuilt when it moves. After
+  the deck, closing the large view brings See it large into view with the
+  focus on it.
+- **The roads.** No road runs through a step that is not its own end or
+  over its own step's caption or dashed tag; two roads never read as one:
+  not side by side (judged by the road's width with its casing), and not
+  where two cross with the way in on one running nearly straight on into
+  the way out on the other (a clear crossing at a wide angle is fine). A
+  branch's words get room on its road, the start's caption stays clear of
+  the next card, and each loop goes back in a corridor of its own on the
+  side nearer to it, outside the lanes. Roads keep off the lane names where
+  they can; where one cannot, the name is drawn over it on a solid backing
+  in the lane's colour (the app lane's tint made solid over the card), so
+  the name reads in full and the road shows on
+  both sides. A property test (`web/src/ui/plan-flow-drawn.test.ts`) checks
+  all of this with its own reading of the drawing, never the layout's
+  boxes: the demo flows, the review's hard cases, the 162 flows of the
+  crossing shape, and chosen seeded generated flows (every shape, and the
+  seeds that caught known faults).
+- **Tap a step** in the large view (each is a real button, in reading
+  order; one Tab stop for the group, the arrow keys, Home and End move
+  between them) to open its panel: what happens there, and what decided
+  it. A step reached from the keyboard comes into view as it takes the
+  focus; a pressed one only once its panel opens, so the road never moves
+  from under a tap (a touch sends its pointerup before the focus it gives:
+  the press holds until that focus, its click or a key). A step left open
+  shows its panel again when the large view opens again, as a sheet on a
+  phone. A step's name gives its place, lane and title, "The start" or "The
+  end", where Play is, the ways on from a decision ("It goes one of two
+  ways: Yes, or No signal.") and the way picked. An answered step shows
+  the answer alone under its title; the panel reads "✓ You chose: …" and
+  "Your answer to …" with **Change my answer**, which opens the deck at
+  that card to change it. An assumption reads "Margo's call: …", says to
+  keep it or change it under What Margo assumed in the Blueprint, and
+  **Open it in What Margo assumed** puts the large view away and opens its
+  panel there (Keep it, Change it, Ask Margo) with the focus in it.
+- **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
+  yet", her pick, and **Answer it**, which opens the deck at that card. As
+  soon as the card is answered the step is drawn solid with "You chose: …";
+  Margo draws it into the plan when the owner next writes.
+- **Change this step** and **Ask Margo about this step** send what the
+  owner typed in the panel as a message about the step (`about: {kind:
+  'step', key, intent, revision}`), which starts her turn; "Sent" says
+  she answers in the conversation, and to close the view to read it.
+  Changing an answer from a step starts none. While it sends, both buttons wait; words
+  typed meanwhile stay, and the draft is let go only if it still holds
+  what was sent. A read of the plan never takes the focus out of the box.
+  A failure says why in the panel, or, with the panel gone, in a note
+  above the diagram. When Margo takes a step out, its box goes with it and
+  the words typed on it stay in such a note, with **Put away**; so do words
+  typed on any step when the plan is archived, its box open or not, and
+  the focus goes to the note if it was in the box. Words the owner typed
+  are never gone without a trace.
+- **Your answer is newer** marks a step (a pen badge, and a line in its
+  panel) while a card in its `decidedBy` reads `changedSinceBlueprint`, in
+  the build plan's one sentence: "Your answer to “…” is newer than this
+  version. “…” was drawn without it, so Margo redraws it when you next
+  write to her", or on an archived plan without the last clause. The
+  step's name for a screen reader ends "Your answer is newer than this
+  version".
+- **Show what happens behind the scenes** is off by default. Switched on,
+  the `behind` steps get a dashed lane of their own after the app's, and
+  the roads around them reroute. While it is off, a changed answer that
+  only hidden steps rest on shows beside it ("1 newer answer behind the
+  scenes"). The switch is a `role="switch"`.
+- **Play** walks the usual way, one step at a time (**Next step**, or Play
+  to keep going). At a decision it waits, and the owner picks the way on;
+  a branch's words on the road take a tap too, while Play waits there or
+  ahead of time. A way picked ahead is kept to the end of the walk, through
+  a move (also one leaving that decision), across a read while it is still
+  a way on, and across the switch, before Play starts or when it starts
+  over.
+- **One page with the Blueprint.** The diagram shows the version the
+  sections below show (they tell the host, `BLUEPRINT_READING_EVENT`).
+  An earlier version draws that version's own flow, to read only: a chip
+  says "Version 1 of 3 · can't be changed" (the large view's heading,
+  "How <plan> works · version 1 of 3"), a step's panel says "You're
+  reading version 1 of 3. It can't be changed." and has no box, no
+  Change my answer and no Answer it (a card that still waits "still waits
+  in your deck"), and nothing reads as changed since, which GC says of
+  the latest. Words typed on the latest stay for it, even on a step that
+  version lacks, and that step's panel shows them, "kept there for you".
+  Until the earlier version is read the diagram keeps its place, unseen,
+  so nothing below it jumps; for one with no flow it steps aside. While What changed? is up the diagram
+  steps aside too, so one version's drawing never stands over another
+  version's words; the comparison says "The drawing of How it works is
+  set aside while you compare: it is compared here as words. Done brings
+  it back.", only when the version Done returns to has a drawing. A
+  latest version with no flow takes the diagram away: what was typed in
+  it and not sent, and its notes, stay above the sections under "Version
+  N has no drawing of How it works.", with **Put away**, and the focus
+  goes there if it was in the diagram or its large view. The deck's **See how <plan> works** goes back to the latest
+  first, from an earlier version or What changed?.
+- **It keeps its place.** The part keeps its elements across reads of the
+  plan: the open panel, typed words, Play's position and the switch stay.
+  A new revision glides from the old layout to the new one: steps move and
+  grow or shrink in place by transform and the roads follow them; nothing
+  fades. Play's marker moves by transform too. With reduced motion asked
+  for, everything is simply there. Its focus rings are the Blueprint
+  page's: ink on every button, step and line the focus is moved to, and
+  the text box its one yellow ring.
+- **Size.** In the large view the diagram is drawn full size where it
+  fits and down to three quarters (four fifths on a phone), then scrolls
+  sideways, with a small hint under the road where more of it is. A title
+  cut to fit the drawing (two lines at most) is whole in the panel and in
+  the step's name. The layout is the same every time for the same flow.
+- **For a screen reader** the drawing is hidden and a description stands
+  for it: the lanes by name, where it starts and ends, each decision's
+  ways, counted from the flow, and how many steps wait on the owner. In
+  the Blueprint it ends with "See it large to play it through and open
+  each step"; in the large view the steps follow as buttons, and Escape
+  closes a panel before it closes the view.
 
 ## On the board
 
@@ -258,6 +411,10 @@ Blueprint's shape") shows her a whole example.
     "lanes": [{ "id": "you", "name": "You", "app": false }],
     "steps": [{ "id": "start", "lane": "you", "kind": "start", "title": "…", "sub": "…", "what": "…", "icon": "flag",
                 "next": "add", "branches": [], "behind": false, "unsure": null, "decidedBy": [], "requirements": [] }]
+  },
+  "build": {
+    "heists": [{ "key": "quick-add", "title": "Quick add", "goal": "…", "verify": "…", "covers": ["R3"],
+                 "after": ["shared-list", "barcode-scanning"], "because": "it puts what you scan on the shared list" }]
   }
 }
 ```
@@ -301,6 +458,8 @@ Blueprint's shape") shows her a whole example.
   cards and the assumptions that decided the step; a card still waiting
   belongs in `unsure` and is refused here. `requirements` names requirement
   ids.
+- **`build`**, the build plan, slices the plan into heists; left out or
+  `null` there is none. Below, "The build plan".
 - **`shape`** is `drafting` (the default) or `agreed`; `agreed` is refused
   while a card waits for the owner, parked ones included.
 - **A refusal** is `plan_invalid` with every problem at once (twenty at
@@ -351,7 +510,8 @@ turn delivered count as dealt with. Clocks play no part otherwise.
 `changedSinceBlueprint` (below), every turn's message names it, its answer
 now, and the steps whose `decidedBy` names it: "these steps were drawn from
 an older answer: redraw them, or send the Blueprint again unchanged if they
-still hold". That includes an answer she recorded herself after she drew.
+still hold". That includes an answer she recorded herself after she drew,
+in the same turn and from the same message too.
 Either write records the answers she read as the ones the revision is
 drawn from, and the list empties. Every turn's message also names each
 dashed step whose card is answered, whether or not the revision knew the
@@ -364,24 +524,28 @@ answered draws solid at once, from the card. Whether an answer is newer
 than the drawing is decided by GC, comparing answers, not clocks: each
 document revision records what its writer knew of every card's answer and
 note (the read of the running turn that wrote it, with her own settles in
-that turn; a write outside a running turn, which only GC's own tools and
-tests make, records the answers as they stand). Sending the current
+that turn before the write; a settle after the write is newer than it,
+whoever wrote it down and from whichever message; a write outside a
+running turn, which only GC's own tools and tests make, records the
+answers as they stand). Sending the current
 document again unchanged refreshes that record from the turn's read when
 it differs (event `plan.blueprint.read`) and makes no revision. The view gives each card
 `changedSinceBlueprint`: true when it is answered and its answer or note
 differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
-only reads it: a step any of whose `decidedBy` cards has it says "You
-changed this since; Margo redraws it when you next write." On an archived
-plan, where no one writes again, the view still gives the true flag and the
-step says only "You changed this since", with no promise of a redraw.
+only reads it: a step any of whose `decidedBy` cards has it says "Your
+answer to “…” is newer than this version. “…” was drawn without it, so
+Margo redraws it when you next write to her." On an archived plan, where
+no one writes again, the view still gives the true flag and the step says
+it without the last clause, with no promise of a redraw.
 
 **The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
 document in its fixed order: what it is, who it is for, what done looks
 like, in and out, what is there today, the requirements, how it is built,
-the decisions (the answered cards), "What Margo assumed" and "Ideas for
-later". The page says "version" where GC says revision, and Margo does too
+the decisions (the answered cards), "What Margo assumed", "Ideas for
+later" and the build plan (`web/src/ui/plan-build.ts`, below). The page
+says "version" where GC says revision, and Margo does too
 (`roles/margo.md`). Each requirement has its id beside it, quietly, and is
 drawn by the inline rules, as GC reads it (a line that starts with `#` or
 `>` is still a requirement); a dropped one is struck through in its place,
@@ -424,7 +588,9 @@ never renumbered.
   "Blueprint · version 1 of 3". Nothing on an earlier version, on an
   archived plan or in Compare can be kept, starred or written about. A
   version that fails to open says so only while the owner still looks at
-  it.
+  it. How it works above shows the same version (see "One page with the
+  Blueprint" under How it works), and an assumption's panel opens from a
+  step's panel there too.
 - **What changed?** (Compare) sets the version shown against the one
   before it, or any earlier one the owner picks. A version Margo writes
   while it is up does not swap what is read: a line says "Margo has
@@ -458,6 +624,116 @@ never renumbered.
 File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a
 one-line field (a requirement, a step's title) refuses line breaks too.
+
+### The build plan
+
+The Blueprint's last part, `build`, is the plan sliced into **heists**, the
+pieces minions build, one pull request each (#693 phase 3). Margo writes it
+when the requirements and how it works are clear enough to slice, at the
+latest in the revision she writes `agreed`; she may draft it earlier, and it
+is hers to change until the owner agrees the Blueprint (roles/margo.md, "The
+build plan", says how she slices). It is part of the document, so it is
+versioned, compared and refused like the rest, and a revision stored before
+it existed reads as having none (`build: null`). How it is read is in
+`src/plans/build-plan.ts`, pure, which the page, `blueprintMarkdown` and the
+server share.
+
+- **A heist** is `{key, title, goal, verify, covers, after?, because?}`.
+  `key` is a slug, unique. `title` is one line of at most 60 characters,
+  with a letter or a digit, that does not end in punctuation (`.`, `,`,
+  `;`, `:`, `!`, `?`, `…`, their CJK forms, and `؟` `،` `؛`), because the
+  order puts it inside its sentences. Two titles are the same
+  name, refused, when they match with compatibility forms and case folded
+  and the zero-width joiners left out, because the order names heists by
+  their titles. `title`, `goal` and `because` are stored in NFC, with each
+  run of blanks in a line as one space. `goal`
+  (what it delivers) and `verify` (how anyone can tell it works) may span
+  lines, at most 1 000 characters each. `covers` names 1 to 12 requirement
+  ids it builds. `after` names at most 8 heists it waits on: each must be
+  merged before it starts. `because` is one line of at most 200
+  characters, the reason it waits written as the rest of a sentence after
+  "because", without the word ("it puts what you scan on the shared
+  list"); a `because` that starts with it is refused.
+- **The checks.** At most 30 heists, at least one. Every requirement that
+  still applies is covered by at least one heist, and none covers a dropped
+  or unknown id. `after` names other heists of the plan, never the heist
+  itself, and no heists wait on each other in a circle (refused as `a → b
+  → a`). A heist with `after` has `because`; one without has none. Every
+  problem is named by its path, as for the rest of the document, and the
+  build plan's text counts toward the Blueprint's 100 000 characters. An
+  `agreed` Blueprint carries its build plan: one without is refused by
+  name, with what to add (and, with no requirement that still applies, to
+  write the requirements first). A draft may leave it out. A Blueprint
+  agreed before build plans existed still reads, without one; it gets its
+  build plan at its next revision.
+  `largestBuildDocument` in `web/mock/plan-examples.ts` is a document at
+  every one of these limits whose text fills that allowance exactly.
+- **Invisible and text-direction characters** are refused by name in
+  every text Margo writes, the Blueprint's and her cards' alike: every
+  format character (Unicode Cf: zero-width spaces, direction marks,
+  embeddings, overrides and isolates, the tag characters that can hide
+  text) but what real text needs: the zero-width joiner and non-joiner of
+  emoji and some scripts, the Arabic number signs (U+0600 to U+0605,
+  U+06DD), and the tags of a flag (a black flag, tag letters, the cancel
+  tag). A soft hyphen is taken out, not refused. A refusal reads "has a
+  zero-width space (U+200B): invisible and text-direction characters
+  change what the owner reads, so leave it out" (`invisibleCharacterIn`,
+  `src/notifications/owner-language.ts`). The owner's own words (answers,
+  notes, messages) are theirs and keep the older rule.
+- **Waves.** A heist that waits on nothing is in the first wave; any other
+  is one wave after the latest heist it waits on. Heists in one wave may
+  run at the same time; how many do depends on how many minions are free.
+- **The order in words** (`buildOrderLines`), one line per wave, for an
+  owner who is not technical: "First: Shared list and Barcode scanning, at
+  the same time." A later wave of one heist reads "Then: Live updates, once
+  Shared list is merged, because it sends each change to the list both
+  phones share."; of several, "Then, at the same time:" with one line each.
+  A heist that waits on exactly the whole wave above, of two or more, says
+  "once both are merged" or "once all three are merged"; otherwise it names
+  the heists. The last wave of three or more says "Last". Each heist's
+  title stands out, bold on the page and in the Markdown, so "Search and
+  filter" reads as one name. In the Markdown, titles and reasons have
+  Markdown's marks and `<`, `>` and `&` escaped (`markdownLiteral`), and
+  every reader of it (the page's renderer, Compare) reads the escapes back
+  (`markdownUnescape`): what was written shows as written, with no
+  backslash, and an escaped mark neither opens nor closes bold, italics or
+  code. Under the order:
+  "Heists listed together may run at the same time; how many run at once
+  depends on how many minions are free." The Markdown (`blueprintMarkdown`)
+  ends with a `## Build plan` section: the order, that sentence, then each
+  heist with what it builds, its goal and "Done when: …". No line of a goal
+  or check opens a heading there or on the page: one that would
+  (`## Decisions`, or `===` or `---` under a line) is escaped.
+- **What holds a heist** (`buildHolds`), which is what will block approving
+  it. A card holds heists when it waits for the owner (open or parked), or
+  when its answer is newer than this version (`changedSinceBlueprint`:
+  given or changed after it was written, by the owner or written down by
+  Margo, in any turn and from any message); a withdrawn card, and an
+  answered one the version was drawn from, hold nothing. Such a card holds a heist when a
+  step resting on it (dashed on it in `unsure`, or drawn from it in
+  `decidedBy`) names a requirement the heist covers. When no step rests on
+  it, or one that does names no requirement, nothing says what it decides,
+  so it holds every heist. Since an `agreed` Blueprint has no waiting card
+  and no dashed step, a step Margo is unsure of never reaches a minion as if
+  it were settled.
+- **On the page** the build plan is the last block, "Build plan": "A
+  draft: Margo can still change it until you agree the Blueprint." while
+  the Blueprint is drafting, then the order, the sentence under it, and each
+  heist with "Builds R1, R3", its goal and "Done when:". On the latest
+  version of a plan still being planned (not an earlier version, Compare or
+  an archived plan, none of which is built from), a coral box headed
+  "Waiting on you before it can be built" names each card that holds
+  heists, which and why: "“Where does the list live?” waits for your
+  answer. Margo isn't sure yet how “It goes on the shared list” works, so it
+  holds Shared list."; for a newer answer, one sentence whoever gave it and
+  however, so it is never wrong: "Your answer to “Where does the list
+  live?” is newer than this version. “It goes on the shared list” was drawn
+  without it, so it holds Shared list until Margo redraws it."; and, for a
+  card with no step to go by, "… so it holds every heist" (until Margo
+  writes the Blueprint again, for a newer answer). These are `holdWords`
+  in `src/plans/build-plan.ts`, the words the approval uses too. Each heist held wears a coral "Waits on you" chip.
+  Compare reads the block as its Markdown. There is nothing to press: the
+  approval comes with the hand-off.
 
 ## The question deck
 
