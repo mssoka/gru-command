@@ -10,7 +10,7 @@ import { join } from 'node:path';
  */
 
 /** The git every shim runs, found before any shim is on PATH. */
-const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+export const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
 
 export interface GitShim {
   /** The arguments of each git call made through the shim, in order. */

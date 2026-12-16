@@ -9,7 +9,7 @@ import { parseNotificationDecision, type NotificationDecision } from '../ledger/
 import { isJobTerminal } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
-import { PRESERVED_REF_PREFIX, preservedRefComponent } from '../worktrees/manager.js';
+import { PRESERVED_REF_PREFIX, preservedRefComponent, spawnGitAsync } from '../worktrees/manager.js';
 import { removeTree, treeBytes } from '../worktrees/reclaim.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -68,6 +68,10 @@ export const PRESERVE_EXPIRY_MS = 30 * DAY_MS;
 export const PRESERVE_REPROPOSE_MS = 30 * DAY_MS;
 /** Expiry runs at start and then every hour. */
 export const EXPIRY_RECONCILE_INTERVAL_MS = 60 * 60_000;
+
+/** How long each git call that lists or measures the snapshot refs may take
+ * before it is stopped (#707); it runs off the event loop. */
+export const EXPIRY_GIT_TIMEOUT_MS = 120_000;
 
 /** The owner's Accept/Decline on deleting a repository's expired saved work. */
 export const PRESERVE_EXPIRY_KIND = 'worktree.preserve-expiry';
@@ -161,6 +165,10 @@ export interface ExpiryServiceOptions {
   readonly onReconcile?: () => Promise<void> | void;
   /** Clock seam (default Date.now). */
   readonly now?: () => number;
+  /** #707: how long each git call listing the snapshot refs, or measuring
+   * one, may take (default {@link EXPIRY_GIT_TIMEOUT_MS}); it runs off the
+   * event loop, and past this it is stopped. */
+  readonly gitTimeoutMs?: number;
   readonly log?: Log;
   readonly setInterval?: typeof setInterval;
   readonly clearInterval?: typeof clearInterval;
@@ -413,19 +421,24 @@ export class ExpiryService {
           copies.push({ lane: lane.id, path, bytes: await treeBytes(path) });
         }
       }
-      const refs = this.expiredRefs(repoPath, new Map(lanes.map((lane) => [preservedRefComponent(lane.id), lane.id])));
+      const refs = await this.expiredRefs(repoPath, new Map(lanes.map((lane) => [preservedRefComponent(lane.id), lane.id])));
       if (copies.length + refs.length > 0) expired.push({ repoPath, repoName: lanes[0]!.repoName, copies, refs });
     }
     return expired;
   }
 
   /** The snapshot refs of the given lanes (by their ref component) in one
-   * repository. A repository that is gone, or git failing, lists none. */
-  private expiredRefs(repoPath: string, lanes: ReadonlyMap<string, string>): ExpiredRef[] {
+   * repository. A repository that is gone, or git failing, lists none. Its
+   * git runs off the event loop, each call bounded (#707): a listing past
+   * its bound lists none (they are proposed at a later pass), and a ref
+   * whose measuring is past it has no size. */
+  private async expiredRefs(repoPath: string, lanes: ReadonlyMap<string, string>): Promise<ExpiredRef[]> {
     if (!existsSync(repoPath)) return [];
-    const listing = git(repoPath, ['for-each-ref', '--format=%(objectname) %(refname)', `${PRESERVED_REF_PREFIX}/`]);
+    const timeoutMs = this.opts.gitTimeoutMs ?? EXPIRY_GIT_TIMEOUT_MS;
+    const git = (args: readonly string[]): ReturnType<typeof spawnGitAsync> => spawnGitAsync(repoPath, args, { timeoutMs, noPrompt: true });
+    const listing = await git(['for-each-ref', '--format=%(objectname) %(refname)', `${PRESERVED_REF_PREFIX}/`]);
     if (listing.status !== 0) {
-      this.log('warn', 'the snapshot refs of a repository could not be listed; none of them is proposed now', { repo_path: repoPath, error: listing.stderr.trim() });
+      this.log('warn', 'the snapshot refs of a repository could not be listed; none of them is proposed now', { repo_path: repoPath, error: listing.stderr.trim() || listing.error });
       return [];
     }
     const refs: ExpiredRef[] = [];
@@ -438,7 +451,8 @@ export class ExpiryService {
       const lane = parts.length === 2 ? lanes.get(parts[0]!) : undefined;
       if (lane === undefined) continue;
       // What only this ref keeps: its objects no other ref reaches.
-      const usage = git(repoPath, ['rev-list', '--objects', '--disk-usage', sha, '--not', `--exclude=${ref}`, '--all']);
+      const usage = await git(['rev-list', '--objects', '--disk-usage', sha, '--not', `--exclude=${ref}`, '--all']);
+      if (usage.timedOut) this.log('warn', 'measuring what a snapshot ref keeps took too long; it is proposed without a size', { repo_path: repoPath, ref, error: usage.error });
       const bytes = usage.status === 0 ? Number(usage.stdout.trim()) : Number.NaN;
       refs.push({ lane, ref, sha, bytes: Number.isSafeInteger(bytes) ? bytes : null });
     }

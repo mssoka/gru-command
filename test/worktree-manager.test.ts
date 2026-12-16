@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { LedgerDb } from '../src/ledger/db.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { EventBus } from '../src/events/bus.js';
-import { commandReferencesTree, LaneLiveProcessError, LaneRemoteTimeoutError, processTableAsync, psEnumerator, WorktreeManager, type PausedProcess, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
+import { commandReferencesTree, LaneGitTimeoutError, LaneLiveProcessError, LaneRemoteTimeoutError, processTableAsync, psEnumerator, WorktreeManager, type PausedProcess, type TreeProcess, type WorktreeManagerOptions } from '../src/worktrees/manager.js';
 import { redactCredentials, REDACTION_PLACEHOLDER } from '../src/redaction.js';
 import { createHash } from 'node:crypto';
 import { laneProvenanceFromLedger } from '../src/worktrees/lane-provenance.js';
@@ -15,7 +15,7 @@ import { RuntimeRegistry } from '../src/runtime/registry.js';
 import type { AgentRuntime, AgentState, SpawnOptions } from '../src/runtime/types.js';
 import type { SessionStore } from '../src/sessions/store.js';
 import { attachBareOrigin, makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
-import { installGitShim, ticking } from './helpers/slow-git.js';
+import { installGitShim, REAL_GIT, ticking } from './helpers/slow-git.js';
 import { runWorktreePortContract } from './helpers/worktree-port-contract.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
 
@@ -2765,7 +2765,9 @@ describe('a disk budget release disposes of the lane\'s branch under the same co
       expect(longest, row.id).toBeLessThan(3_000);
       expect(branchList(repo, row.branch!), row.id).toBe('');
     }
-    expect(asked()).toHaveLength(6);
+    // The release asks three times (#707): its proof's ls-remote and fetch,
+    // and the fetch that judges the branch just before the removal.
+    expect(asked()).toHaveLength(7);
     expect(recorded(h, 'worktree.reconciled')).toEqual([{ id: 'job-gone', branch: 'deleted' }]);
     expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-live', branch: 'deleted' }]);
   });
@@ -2783,6 +2785,277 @@ describe('a disk budget release disposes of the lane\'s branch under the same co
     expect(branchList(repo, row.branch!)).toContain(row.branch!);
     expect(recorded(h, 'worktree.swept')).toEqual([{ id: 'job-locked', branch: 'retained-budget' }]);
     expect(eventsOf(h, 'worktree.sweep-tail-failed')).toHaveLength(1);
+  });
+});
+
+/**
+ * #707: every release, not only the disk budget's, keeps git off the event
+ * loop: its proof asks origin off the loop (a call past the fetch bound falls
+ * back to the local HEAD and keeps the branch), its checks and the branch
+ * judgement run off it, each call bounded, and its removal runs off it. From
+ * the removal's end to the flip nothing is awaited.
+ */
+describe('a release keeps git off the event loop, and nothing runs between its removal and its flip (#707)', () => {
+  const eventsOf = (h: Harness, kind: string) => h.ledger.listEvents({ limit: 500 }).filter((event) => event.kind === kind);
+  const branchList = (repo: FixtureRepo, branch: string) => repo.git(['branch', '--list', branch]);
+  async function lane(h: Harness, repo: FixtureRepo, jobId: string) {
+    ledgerJob(h, jobId, repo);
+    return h.manager.createJobWorktree({ repoPath: repo.path, jobId });
+  }
+  /** A lane on each path a release takes: there, its tree gone under a live
+   * row (a crash between removal and flip), and its row swept with the
+   * branch left. Local main holds each branch. */
+  async function onEveryPath(h: Harness, repo: FixtureRepo) {
+    const live = await lane(h, repo, 'job-live');
+    const gone = await lane(h, repo, 'job-gone');
+    const healed = await lane(h, repo, 'job-healed');
+    repo.git(['worktree', 'remove', '--force', gone.path]);
+    repo.git(['worktree', 'remove', '--force', healed.path]);
+    h.ledger.setWorktreeStatus('job-healed', 'swept');
+    return { live, gone, healed };
+  }
+  /** A shim whose `case "$*"` arms run before the real git. */
+  function shim(arms: string) {
+    const installed = installGitShim(`case "$*" in\n${arms}\nesac`);
+    onTestFinished(installed.restore);
+    return installed;
+  }
+  const originCalls = (calls: readonly string[]) => calls.filter((call) => /^(?:ls-remote|fetch) /u.test(call));
+
+  it('an ordinary release, the missing-tree reconcile and the swept-row heal ask origin off the event loop: with each call to origin taking 3 s, a timer keeps firing and each contained branch is deleted', async () => {
+    const h = harness();
+    const { repo } = originBacked(h, 'fixture-707-slow-origin');
+    const rows = await onEveryPath(h, repo);
+    const git = shim('ls-remote*|fetch*) sleep 3 ;;');
+
+    for (const row of [rows.live, rows.gone, rows.healed]) {
+      const { took, longest } = await ticking(async () => {
+        expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'deleted' });
+      });
+      // At least ls-remote and fetch, 3 s each: on the event loop they would hold the timer that long.
+      expect(took, row.id).toBeGreaterThanOrEqual(5_900);
+      expect(longest, row.id).toBeLessThan(2_000);
+      expect(branchList(repo, row.branch!), row.id).toBe('');
+    }
+    // The release asks three times (its proof, and the fetch that judges the
+    // branch just before the removal); the reconcile and the heal twice.
+    expect(originCalls(git.calls())).toHaveLength(7);
+    expect(h.ledger.getWorktree('job-live')?.status).toBe('swept');
+    expect(h.ledger.getWorktree('job-gone')?.status).toBe('swept');
+  });
+
+  it('origin silent past the fetch bound: an ordinary or unattended release falls back to the local HEAD, removes the lane and keeps its branch, even one local main holds; origin is asked once per release', async () => {
+    const bound = 1_000;
+    const h = harness(false, { fetchTimeoutMs: bound });
+    const { repo } = originBacked(h, 'fixture-707-silent');
+    const rows = await onEveryPath(h, repo);
+    const unattended = await lane(h, repo, 'job-unattended');
+    const head = repo.head();
+    const git = shim('ls-remote*|fetch*) sleep 6 ;;');
+
+    const { longest } = await ticking(async () => {
+      for (const row of [rows.live, rows.gone, rows.healed]) {
+        expect(await h.manager.release({ worktreeId: row.id }), row.id).toMatchObject({ status: 'swept', branch: 'retained', freshHead: head });
+      }
+      expect(await h.manager.release({ worktreeId: unattended.id, requireReleaseProofs: true })).toMatchObject({ status: 'swept', branch: 'retained', freshHead: head });
+    });
+
+    expect(longest).toBeLessThan(bound);
+    // One call each: once origin was silent, the fetch is not asked to wait again.
+    expect(originCalls(git.calls())).toEqual(Array.from({ length: 4 }, () => 'ls-remote --symref origin HEAD'));
+    for (const row of [rows.live, rows.gone, rows.healed, unattended]) {
+      expect(branchList(repo, row.branch!), row.id).toContain(row.branch!);
+      expect(h.ledger.getWorktree(row.id)?.status, row.id).toBe('swept');
+    }
+    expect(existsSync(rows.live.path)).toBe(false);
+    expect(h.logs.filter((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')).toHaveLength(4);
+  });
+
+  it('runs each of its checks, the branch judgement and the removal off the event loop: with each of those git calls taking 2 s, a timer keeps firing', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-slow-local');
+    const row = await lane(h, repo, 'job-slow-local');
+    const git = shim([
+      '"rev-parse --git-path MERGE_HEAD"*) sleep 2 ;;',
+      '"config --bool --get core.sparseCheckout") sleep 2 ;;',
+      '"config --file .gitmodules"*) sleep 2 ;;',
+      '"merge-base --is-ancestor"*) sleep 2 ;;',
+      '"worktree remove"*) sleep 2 ;;',
+    ].join('\n'));
+
+    const { took, longest } = await ticking(async () => {
+      expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'deleted' });
+    });
+
+    const slow = git.calls().filter((call) => /^(?:rev-parse --git-path MERGE_HEAD|config --bool --get core\.sparseCheckout|config --file \.gitmodules|merge-base --is-ancestor|worktree remove)/u.test(call));
+    // The operation check three times (before the locks, before the copy,
+    // before the removal), the sparse check and the submodule scan twice,
+    // the judgement and the removal once.
+    expect(slow.map((call) => call.split(' ').slice(0, 2).join(' ')).sort()).toEqual([
+      'config --bool', 'config --bool', 'config --file', 'config --file',
+      'merge-base --is-ancestor', 'rev-parse --git-path', 'rev-parse --git-path', 'rev-parse --git-path', 'worktree remove',
+    ]);
+    expect(took).toBeGreaterThanOrEqual(9 * 2_000 - 200);
+    expect(longest).toBeLessThan(1_000);
+    expect(branchList(repo, row.branch!)).toBe('');
+  });
+
+  it('a read past the local bound: one that judges the branch keeps it and the lane is still removed; a check past it refuses the release by name with the tree retained', async () => {
+    const h = harness(false, { localGitTimeoutMs: 1_000 });
+    const repo = h.make('fixture-707-local-bound');
+    const judged = await lane(h, repo, 'job-judged');
+    const checked = await lane(h, repo, 'job-checked');
+
+    const slowJudge = shim('"merge-base --is-ancestor"*) sleep 4 ;;');
+    expect(await h.manager.release({ worktreeId: judged.id })).toMatchObject({ status: 'swept', branch: 'retained' });
+    slowJudge.restore();
+    expect(existsSync(judged.path)).toBe(false);
+    expect(branchList(repo, judged.branch!)).toContain(judged.branch!);
+    expect(h.logs.find((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')?.fields['reason']).toMatch(/^git merge-base --is-ancestor \S+ refs\/heads\/main did not finish within 1000 ms/u);
+
+    shim('"rev-parse --git-path MERGE_HEAD"*) sleep 4 ;;');
+    const refused = await h.manager.release({ worktreeId: checked.id }).then(() => null, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(LaneGitTimeoutError);
+    expect((refused as LaneGitTimeoutError).message).toMatch(/^sweep refused: git rev-parse --git-path MERGE_HEAD .* did not finish within 1000 ms for .* — the tree is retained/u);
+    expect(h.ledger.getWorktree(checked.id)?.status).toBe('active');
+    expect(existsSync(checked.path)).toBe(true);
+  });
+
+  it('nothing is awaited between the removal and the flip: the branch is deleted and the row flipped before the event loop turns again, for an ordinary and a disk budget release', async () => {
+    const order: string[] = [];
+    const h = harness(false, { log: (_level, msg) => { if (msg === 'lane tree removed') order.push('removed'); } });
+    const repo = h.make('fixture-707-no-gap');
+    const ordinary = await lane(h, repo, 'job-ordinary');
+    const budget = await lane(h, repo, 'job-budget');
+    const flip = h.ledger.setWorktreeStatus.bind(h.ledger);
+    vi.spyOn(h.ledger, 'setWorktreeStatus').mockImplementation((id, status, note) => {
+      if (status === 'swept') {
+        const row = h.ledger.getWorktree(id)!;
+        order.push(`flip ${id} (branch ${branchList(repo, row.branch!) === '' ? 'gone' : 'there'})`);
+      }
+      return flip(id, status, note);
+    });
+    // One entry per turn of the event loop while the releases run.
+    let spinning = true;
+    const turn = (): void => {
+      order.push('turn');
+      if (spinning) setImmediate(turn);
+    };
+    setImmediate(turn);
+    try {
+      expect(await h.manager.release({ worktreeId: ordinary.id })).toMatchObject({ status: 'swept', branch: 'deleted' });
+      expect(await h.manager.release({ worktreeId: budget.id, requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true })).toMatchObject({ status: 'swept', branch: 'deleted' });
+    } finally {
+      spinning = false;
+    }
+
+    const stretches = order.flatMap((entry, index) => (entry === 'removed' ? [order.slice(index, index + 2)] : []));
+    expect(stretches).toEqual([
+      ['removed', 'flip job-ordinary (branch gone)'],
+      ['removed', 'flip job-budget (branch gone)'],
+    ]);
+    // The loop did turn while each release waited on git.
+    expect(order.indexOf('turn')).toBeLessThan(order.indexOf('removed'));
+    expect(order.slice(order.indexOf('flip job-ordinary (branch gone)'), order.lastIndexOf('removed'))).toContain('turn');
+  });
+
+  it('while a removal runs, a lane creation in the repository, a second release of the lane and a turn\'s restore wait for it, and then find the row swept', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-claims');
+    const row = await lane(h, repo, 'job-claimed');
+    ledgerJob(h, 'job-next', repo);
+    const marker = join(mkdtempSync(join(tmpdir(), 'gru-707-marker-')), 'removing');
+    onTestFinished(() => rmSync(dirname(marker), { recursive: true, force: true }));
+    shim(`"worktree remove"*) : > '${marker}'; sleep 2 ;;`);
+    const order: string[] = [];
+    const flip = h.ledger.setWorktreeStatus.bind(h.ledger);
+    vi.spyOn(h.ledger, 'setWorktreeStatus').mockImplementation((id, status, note) => {
+      if (status === 'swept') order.push(`flip ${id}`);
+      return flip(id, status, note);
+    });
+
+    const release = h.manager.release({ worktreeId: row.id }).then((result) => { order.push('release'); return result; });
+    while (!existsSync(marker)) await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    expect(h.ledger.getWorktree(row.id)?.status).toBe('active');
+    const claims = await Promise.all([
+      h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-next' }).then((created) => { order.push('creation'); return created; }),
+      h.manager.release({ worktreeId: row.id }).then((result) => { order.push('second release'); return result; }),
+      h.manager.ensureReady(row.jobId!).then((restored) => { order.push('restore'); return restored; }),
+    ]);
+
+    expect(await release).toMatchObject({ status: 'swept', branch: 'deleted' });
+    expect(order[0]).toBe('flip job-claimed');
+    expect(order.slice(1).sort()).toEqual(['creation', 'release', 'restore', 'second release']);
+    const [created, second, restored] = claims;
+    expect(created.status).toBe('active');
+    expect(second).toMatchObject({ status: 'swept', branch: 'none' });
+    expect(restored).toEqual([{ id: row.id, status: 'ready' }]);
+  });
+
+  it('a branch whose tip moved after it was judged is kept, and the lane is still removed', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-moved');
+    const row = await lane(h, repo, 'job-moved');
+    const elsewhere = repo.git([...GIT_IDENTITY, 'commit-tree', '-m', 'elsewhere', `${repo.head()}^{tree}`]);
+    // Just before the removal, after the judgement: something moves the branch.
+    shim(`"worktree remove"*) '${REAL_GIT}' -C '${repo.path}' update-ref 'refs/heads/${row.branch!}' '${elsewhere}' ;;`);
+
+    expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    expect(existsSync(row.path)).toBe(false);
+    expect(repo.git(['rev-parse', `refs/heads/${row.branch!}`])).toBe(elsewhere);
+    expect(h.logs.find((log) => log.msg === 'a lane\'s branch is retained: it could not be judged')?.fields['reason']).toBe(`the branch moved from ${row.sha} to ${elsewhere} after it was judged`);
+  });
+
+  it('judges the branch on origin as it is just before the removal: a default branch rewritten on origin after the release\'s proof no longer witnesses the lane\'s commits, so the branch is kept', async () => {
+    const h = harness();
+    const { repo, origin } = originBacked(h, 'fixture-707-rewritten');
+    const base = repo.head();
+    const tips = new Map<string, string>();
+    for (const jobId of ['job-rewritten', 'job-rewritten-budget']) {
+      const row = await lane(h, repo, jobId);
+      writeFileSync(join(row.path, `${jobId}.txt`), 'lane work\n');
+      repo.git(['add', `${jobId}.txt`], row.path);
+      repo.git([...GIT_IDENTITY, 'commit', '-m', 'lane work'], row.path);
+      tips.set(jobId, repo.git(['rev-parse', 'HEAD'], row.path));
+    }
+    const rewrite = (jobId: string) => {
+      // Merged into origin's main: the proof's fetch sees the lane's commit there.
+      repo.git(['push', '--quiet', 'origin', `refs/heads/gru/${jobId}:refs/heads/main`]);
+      // While the release handles the lane's processes (after its proof), origin's main is rewritten without it.
+      h.enumerator.mockImplementationOnce(() => {
+        execFileSync('git', ['-C', origin, 'update-ref', 'refs/heads/main', base], { stdio: 'ignore' });
+        return [];
+      });
+    };
+
+    rewrite('job-rewritten');
+    expect(await h.manager.release({ worktreeId: 'job-rewritten' })).toMatchObject({ status: 'swept', branch: 'retained' });
+    rewrite('job-rewritten-budget');
+    expect(await h.manager.release({ worktreeId: 'job-rewritten-budget', requireReleaseProofs: true, onLiveProcess: 'refuse', diskBudget: true })).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    for (const jobId of tips.keys()) {
+      expect(repo.git(['rev-parse', `refs/heads/gru/${jobId}`]), jobId).toBe(tips.get(jobId));
+    }
+    expect(eventsOf(h, 'worktree.branch-retained').map((event) => (event.payload as { readonly id: string }).id).sort()).toEqual(['job-rewritten', 'job-rewritten-budget']);
+  });
+
+  it('the branch delete between the removal and the flip has 2 s in all: past it git is stopped, the branch kept, the failure recorded, and the row still flips', async () => {
+    const h = harness();
+    const repo = h.make('fixture-707-slow-delete');
+    const row = await lane(h, repo, 'job-slow-delete');
+    shim('"branch -D"*) sleep 6 >/dev/null 2>&1 </dev/null ;;');
+
+    const started = Date.now();
+    expect(await h.manager.release({ worktreeId: row.id })).toMatchObject({ status: 'swept', branch: 'retained' });
+
+    expect(Date.now() - started).toBeLessThan(5_500);
+    expect(h.ledger.getWorktree(row.id)?.status).toBe('swept');
+    expect(existsSync(row.path)).toBe(false);
+    expect(branchList(repo, row.branch!)).toContain(row.branch!);
+    expect(eventsOf(h, 'worktree.sweep-tail-failed').map((event) => (event.payload as { readonly error: string }).error)).toEqual([
+      `deleting branch ${row.branch!} took more than 2000 ms; git was stopped and the branch kept`,
+    ]);
   });
 });
 
