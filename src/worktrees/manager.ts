@@ -4887,7 +4887,11 @@ export class WorktreeManager {
     }
     let snapshot: SweepSnapshot | null = null;
     try {
-      snapshot = built === null ? null : this.reusableSnapshot(row, built, attempt.aborted) ?? this.saveSnapshot(row, built);
+      // A save after a cut-off (#707) reuses that removal's snapshot only
+      // with its copy: beside a new copy it takes its own ref, so its notice
+      // (whose id is the ref) is its own and names the new copy.
+      const reuse = attempt.cutOff === null || attempt.preserveReused;
+      snapshot = built === null ? null : (reuse ? this.reusableSnapshot(row, built, attempt.aborted) : null) ?? this.saveSnapshot(row, built);
       let started: number | null = null;
       try {
         // The removal's cost grows with the tree: it runs off the event loop
