@@ -163,7 +163,11 @@ async function githubPrHead(url: URL): Promise<PrHeadIdentity> {
   const owner = match[1]!;
   const repo = match[2]!;
   const number = match[3]!;
-  const result = await new Promise<{ readonly error: (Error & { readonly code?: unknown; readonly killed?: boolean }) | null; readonly stdout: string; readonly stderr: string }>(
+  const result = await new Promise<{
+    readonly error: (Error & { readonly code?: unknown; readonly killed?: boolean; readonly signal?: unknown }) | null;
+    readonly stdout: string;
+    readonly stderr: string;
+  }>(
     (resolve) => {
       const child = execFile(
         'gh',
@@ -174,10 +178,15 @@ async function githubPrHead(url: URL): Promise<PrHeadIdentity> {
       child.stdin?.end();
     },
   );
-  // A numeric code is gh's exit status; anything else (not found, killed at
-  // the timeout, too much output) means gh could not answer.
-  if (result.error !== null && typeof result.error.code !== 'number') {
-    const why = result.error.killed === true ? `no answer within ${PROBE_TIMEOUT_MS} ms` : String(result.error);
+  // gh ran and ended: a numeric code is its exit status, and one a signal
+  // ended (not this timeout) has none, read as `null` as spawnSync did.
+  // Anything else (not found, killed at the timeout, too much output)
+  // means gh could not answer.
+  const ended =
+    result.error !== null &&
+    (typeof result.error.code === 'number' || (result.error.code === null && typeof result.error.signal === 'string' && result.error.killed !== true));
+  if (result.error !== null && !ended) {
+    const why = result.error.killed === true ? `no answer within ${PROBE_TIMEOUT_MS} ms` : String(result.error).split('\n')[0]!.slice(0, 300);
     throw new PrHeadVerificationError('probe-failed', `gh is unavailable (${why}) — cannot verify the pull request head`);
   }
   if (result.error !== null) {

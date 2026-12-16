@@ -298,6 +298,15 @@ describe('PR-body evidence (#635)', () => {
     chmodSync(join(failing, 'gh'), 0o755);
     await expect(withPath(failing, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' })))
       .rejects.toThrow('gh api pull identity exited 4: HTTP 404: Not Found');
+    // A gh a signal ended keeps the message it had, its stderr cut at 300.
+    const killed = temp('gru-killed-gh-');
+    writeFileSync(join(killed, 'gh'), `#!/bin/sh\nprintf 'x%.0s' $(seq 1 400) >&2\nkill -9 $$\n`);
+    chmodSync(join(killed, 'gh'), 0o755);
+    const signalled = await withPath(killed, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' })).then(
+      () => null,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(signalled).toBe(`gh api pull identity exited null: ${'x'.repeat(300)}`);
     const previous = process.env['PATH'];
     process.env['PATH'] = temp('gru-no-gh-');
     try {
