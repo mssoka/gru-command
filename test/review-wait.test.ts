@@ -498,7 +498,9 @@ describe('waiting for reviews and CI (#704)', () => {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{"reviews": [',
     });
     expect(garbled.status).toBe(400);
-    expect(await garbled.json()).toMatchObject({ error: 'invalid_request', correction: expect.stringContaining('"wait_s" defaults to 100.') });
+    expect(await garbled.json()).toMatchObject({
+      error: 'invalid_request', detail: expect.stringContaining('request body is not valid JSON'), correction: expect.stringContaining('"wait_s" defaults to 100.'),
+    });
     h.watch = { watched: false, reason: 'this lane has neither.' };
     expect(await startWait(h, token, { ci_sha: HEAD })).toMatchObject({
       status: 409, json: { error: 'ci_not_watched', job_id: 'parent', ci_sha: HEAD, retry_authorized: false, detail: 'GC cannot wait for CI on this lane: this lane has neither.' },

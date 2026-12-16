@@ -204,6 +204,8 @@ describe('GC-owned workflow resources', () => {
     expect(flatPresent).toContain('`{ "ci_sha": "<full final head>", "wait_s": 540 }`');
     expect(flatPresent).toContain('a wait refused `409 ci_not_watched`');
     expect(flatPresent).toContain('wait again adding `"ci_after_seq"` set to the answer\'s `ci.observed_seq`, so the old result is not read again.');
+    expect(flatPresent).toContain('A wait whose `ci.unseen` is `no-pull-request` means GC found no pull request for the lane\'s branch, and it reads CI only on one: '
+      + 'publish the head on its pull request and call it again; if it is published and a full 540 s wait still says so, run the full checks and say why in the handoff.');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.
     expect(bullet('adversarial')).toContain('"review_role": "blind"');
     for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {
