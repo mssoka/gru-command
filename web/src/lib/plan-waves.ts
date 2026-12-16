@@ -281,7 +281,10 @@ export function leftOutWords(facts: BuildFacts, ticked: ReadonlySet<string>, ski
   const out = new Set(open.filter((heist) => !ticked.has(heist.key)).map((heist) => heist.key));
   const blocked = blockedTicks(facts);
   // Approved before, not ticked, and tickable: what the owner can tick.
-  const behind = (key: string): boolean => skip.has(key) && !ticked.has(key) && !blocked.has(key) && tickKind(facts, key) !== null;
+  const behind = (key: string): boolean => {
+    const kind = tickKind(facts, key);
+    return skip.has(key) && !ticked.has(key) && !blocked.has(key) && (kind === 'new-version' || kind === 'again');
+  };
   const whyBehind = (key: string): string => (tickKind(facts, key) === 'again' ? 'which stopped' : 'which changed since you approved it');
   // A heist left out because something it waits for is left out is said
   // with that one; the others are each a sentence of their own.
