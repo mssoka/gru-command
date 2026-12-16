@@ -59,7 +59,7 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
-import { buildFactsOf } from '../src/lib/plan-waves.js';
+import { approvableNow, buildFactsOf, type BuildViewFacts } from '../src/lib/plan-waves.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
 
@@ -738,15 +738,28 @@ function stateWords(state: HeistState, waitsOn: readonly { readonly title: strin
         : `Waiting on ${joinNames(rest)}`;
       return failed.length === 0 ? base : `${base}: ${joinNames(failed)} ${failed.length === 1 ? 'has' : 'have'} failed`;
     }
-    case 'queued': return 'Waiting for a free minion';
+    // As GC's status function says them (src/plans/build-status.ts).
+    case 'queued': return 'Queued for the next free minion';
     case 'working': return 'A minion is building it';
-    case 'with-perkins': return 'Perkins is checking it';
+    case 'with-perkins': return 'With Perkins';
     case 'ready-to-merge': return 'Ready for you to merge';
-    case 'merging': return 'Merging';
+    case 'merging': return 'Passed: GC is merging it';
     case 'merged': return 'Merged';
-    case 'failed': return 'It stopped: GC could not finish it';
-    case 'held': return 'Held by you';
+    case 'failed': return `Failed: ${FAILED_REASON}`;
+    case 'held': return `Held: ${HELD_REASON}`;
   }
+}
+
+/** Why a heist failed or is held, in the words GC's status function uses
+ * for a job that ended without a pull request, and one Gru parked. */
+const FAILED_REASON = 'it ended without a pull request to merge';
+const HELD_REASON = 'Gru parked it: ask Gru why, or to start it again';
+
+/** How a heist handed over stands against the version it was approved on,
+ * as GC's status function says it. */
+function movedWords(state: HeistState, revision: number): string {
+  const how = state === 'merged' ? 'Merged' : STARTED.has(state) ? 'Being built' : 'Approved';
+  return `${how} as version ${revision} read it`;
 }
 
 function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
@@ -754,6 +767,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
   const states = heistStates(entry, doc);
   const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
     const state = states.get(heist.key)!;
+    const approvedAs = entry.handed.get(heist.key)?.revision ?? latestOf(entry);
     const waitingOn = heist.after.map((key) => ({ key, title: titles.get(key)!, state: states.get(key)! }));
     return {
       key: heist.key,
@@ -762,20 +776,23 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
       words: stateWords(state, waitingOn),
       waitingOn,
-      reason: state === 'failed' ? 'The checks failed three times; GC stopped it so you can look.' : null,
-      heldBy: state === 'held' ? 'owner' : null,
+      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null,
+      heldBy: state === 'held' ? 'gru' : null,
       jobId: state === 'planned' ? null : `job-${index + 1}`,
-      prUrl: state === 'ready-to-merge' || state === 'merging' || state === 'merged' ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
-      revision: state === 'planned' ? null : entry.handed.get(heist.key)?.revision ?? entry.blueprint?.revision ?? null,
-      changed: null,
+      prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
+      revision: state === 'planned' ? null : approvedAs,
+      changed: changedWords(entry, heist, state, approvedAs),
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.
   const dropped = droppedOf(entry, doc).map((heist): HeistStatus => {
     const state = buildStates.get(heist.key) ?? (heist.started ? 'working' : 'queued');
+    const approvedAs = entry.handed.get(heist.key)?.revision ?? null;
     return {
-      key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [], reason: null, heldBy: null,
-      jobId: `job-${heist.key}`, prUrl: null, revision: entry.handed.get(heist.key)?.revision ?? null, changed: null,
+      key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [],
+      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null, heldBy: state === 'held' ? 'gru' : null,
+      jobId: `job-${heist.key}`, prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${heist.key}` : null, revision: approvedAs,
+      changed: `${movedWords(state, approvedAs ?? latestOf(entry))}; version ${latestOf(entry)} drops it`,
     };
   });
   const part = (id: string, keys: readonly string[]): { id: string; state: HeistState; heists: readonly string[] } =>
@@ -785,9 +802,64 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     heists: [...heists, ...dropped],
     requirements: doc.requirements.map((requirement) => part(requirement.id, doc.build.heists.filter((heist) => heist.covers.includes(requirement.id)).map((heist) => heist.key))),
     steps: (doc.flow?.steps ?? []).map((step) => part(step.id, doc.build.heists.filter((heist) => heist.covers.some((id) => step.requirements.includes(id))).map((heist) => heist.key))),
-    summary: { total: heists.length, merged: of('merged'), ready: of('ready-to-merge'), failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false },
+    // Ready counts every pull request of the plan waiting for the owner, a
+    // dropped heist's too, as FOR YOU offers them.
+    summary: {
+      total: heists.length, merged: of('merged'), ready: [...heists, ...dropped].filter((heist) => heist.state === 'ready-to-merge').length,
+      failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false,
+      approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry), blueprintFile: { current: entry.copyFor === sha256(doc.build) } }),
+    },
     lines: [],
   };
+}
+
+/** The states a heist has a pull request in. */
+const PR_STATES: ReadonlySet<HeistState> = new Set<HeistState>(['ready-to-merge', 'merging', 'merged']);
+
+function latestOf(entry: MockPlan): number {
+  return entry.blueprint?.revision ?? 0;
+}
+
+/** A heist approved before that this version reads differently, as GC's
+ * status function says it: ticking it queues the change, unless its work
+ * has started (until step 6 it is built as approved). */
+function changedWords(entry: MockPlan, heist: Heist, state: HeistState, approvedAs: number): string | null {
+  const handover = handoverOf(entry, heist);
+  if (handover !== 'changed' && handover !== 'started') return null;
+  const changes = handover === 'started' ? `version ${latestOf(entry)} changes it` : `version ${latestOf(entry)} changes it: ticking it queues the change`;
+  return `${movedWords(state, approvedAs)}; ${changes}`;
+}
+
+/** What the shared rules read from the build view (`buildFactsOf`). */
+function viewFacts(entry: MockPlan, doc: Doc): BuildViewFacts {
+  return {
+    heists: heistViews(entry, doc),
+    dropped: droppedOf(entry, doc).map((heist) => ({ ...heist, moves: droppedMoves(entry, doc, heist.key) })),
+    holds: buildHolds(doc, viewQuestions(entry)),
+    limits: limitsOf(doc),
+    approvals: entry.approvals,
+  };
+}
+
+/** Each heist as GC's build view lists it. */
+function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
+  const states = heistStates(entry, doc);
+  return doc.build.heists.map((heist) => {
+    const handover = handoverOf(entry, heist);
+    const was = entry.handed.get(heist.key);
+    return {
+      key: heist.key,
+      title: heist.title,
+      handover,
+      entry: handover === 'new' ? null : {
+        id: was?.entryId ?? `entry-${heist.key}`,
+        state: entryState(states.get(heist.key)),
+        job: states.get(heist.key) === 'merged' ? 'merged' : null,
+        ...(was === undefined ? {} : { version: was.revision }),
+      },
+      moves: movesOf(entry, doc, heist.key),
+    };
+  });
 }
 
 /** The heists whose entries, not started, wait on `key`'s, near or far. */
@@ -862,7 +934,6 @@ function buildView(entry: MockPlan): PlanBuildJson {
   const doc = currentDocument(entry);
   const build = doc?.build ?? null;
   const full = doc === null || build === null ? null : (doc as Doc);
-  const states = full === null ? new Map<string, HeistState>() : heistStates(entry, full);
   return {
     planId: entry.record.id,
     revision: entry.blueprint?.revision ?? 0,
@@ -871,21 +942,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     repo: repoOf(entry),
     holds: doc === null ? [] : buildHolds(doc, viewQuestions(entry)),
     limits: full === null ? [] : limitsOf(full),
-    heists: full === null ? [] : full.build.heists.map((heist) => {
-      const handover = handoverOf(entry, heist);
-      return {
-        key: heist.key,
-        title: heist.title,
-        handover,
-        entry: handover === 'new' ? null : {
-          id: entry.handed.get(heist.key)?.entryId ?? `entry-${heist.key}`,
-          state: entryState(states.get(heist.key)),
-          job: states.get(heist.key) === 'merged' ? 'merged' : null,
-          ...(entry.handed.get(heist.key)?.revision === undefined ? {} : { version: entry.handed.get(heist.key)!.revision }),
-        },
-        moves: movesOf(entry, full, heist.key),
-      };
-    }),
+    heists: full === null ? [] : heistViews(entry, full),
     dropped: full === null ? [] : droppedOf(entry, full).map((heist) => ({ ...heist, moves: droppedMoves(entry, full, heist.key) })),
     mergedBy: buildMergedBy,
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },

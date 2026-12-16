@@ -22,6 +22,7 @@ import { buildOrderLines, joinNames, type BuildHold } from '../../../src/plans/b
 import {
   BUILD_HANDOVERS,
   blockedTicks,
+  canApprove,
   firstTicks,
   heldHeists,
   settleTicks,
@@ -161,6 +162,21 @@ export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live
     dropped: view.dropped.map((heist) => ({ key: heist.key, title: heist.title, started: heist.started, moves: heist.moves ?? [] })),
     held: live ? heldHeists(view.holds, view.limits) : new Map(),
   };
+}
+
+/** Whether the owner can approve something of this version now, by the
+ * shared rules (`canApprove`): what the plans list's `approvable` says,
+ * worked out the same way. */
+export function approvableNow(
+  doc: { readonly shape: string; readonly build: BuildPlan | null },
+  view: BuildViewFacts & { readonly repo: string | null; readonly blueprintFile: { readonly current: boolean } },
+): boolean {
+  if (doc.build === null || unknownHandovers(view).size > 0) return false;
+  return canApprove(buildFactsOf(doc.build, view, true), {
+    agreed: doc.shape === 'agreed',
+    repo: view.repo !== null,
+    copyOpen: !view.blueprintFile.current && !view.limits.some((limit) => limit.kind === 'blueprint'),
+  });
 }
 
 /** The heists whose handover this page doesn't know. */

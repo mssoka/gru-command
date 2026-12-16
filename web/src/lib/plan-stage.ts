@@ -6,6 +6,7 @@
  * Plan room's strip read one rule.
  */
 
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { PlanShapeName } from './board-protocol.js';
 import { hasVisibleCharacters } from './visible-text.js';
 
@@ -36,6 +37,9 @@ export interface PlanStageFacts {
 export interface PlanStepFacts extends PlanStageFacts {
   readonly blueprintRevision: number;
   readonly planning: boolean;
+  /** The build in a few numbers (#693 phase 3): null or absent while the
+   * newest Blueprint has no build plan, or from a server older than it. */
+  readonly build?: BuildSummary | null;
 }
 
 /**
@@ -90,10 +94,41 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
     if (facts.openQuestions > 0) return { state: 'now', tone: 'alert', word: `${facts.openQuestions} for you` };
     return agreed ? { state: 'done', tone: 'done', word: 'none waiting' } : { state: 'next', tone: 'dash', word: 'none waiting' };
   })();
-  const build: StepLook = agreed
-    ? { state: 'now', tone: 'work', word: 'next up' }
-    : { state: 'next', tone: 'dash', word: 'not yet' };
-  return steps(shape, decide, build);
+  return steps(shape, decide, buildStep(facts, agreed, stage === 'build'));
+}
+
+/**
+ * The Build plan step (#693 phase 3). Once heists are handed over it counts
+ * what is merged ("2 of 8 merged"; "all 8 merged", passed, once every heist
+ * is), whatever the Blueprint's shape, since the work goes on while Margo
+ * drafts a change. Before that, an agreed Blueprint whose build plan GC has
+ * read with no card waiting is "ready for you" to approve; an agreed one
+ * without build numbers is "next up"; otherwise "not yet".
+ */
+function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): StepLook {
+  const build = facts.build ?? null;
+  // GC can't read this build (its log says why; Gru looks): say so.
+  if (build?.unreadable === true) return { state: current ? 'now' : 'going', tone: 'dash', word: 'GC can\'t tell how it stands' };
+  if (build !== null && build.started) {
+    if (build.total > 0 && build.merged === build.total) return { state: 'done', tone: 'done', word: `all ${build.total} merged` };
+    // While Margo drafts a change or a card waits, the build goes on beside
+    // the step that is the stage.
+    return { state: current ? 'now' : 'going', tone: 'work', word: `${build.merged} of ${build.total} merged` };
+  }
+  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
+  // A card that waits on an agreed plan is the stage: the build is next.
+  if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
+  // "ready for you" only when Approve can hand something over: the same
+  // rules as the route's (src/plans/build-rules.ts, `approvable`).
+  if (build !== null && build.approvable) return { state: 'now', tone: 'work', word: 'ready for you' };
+  return { state: 'now', tone: 'work', word: 'next up' };
+}
+
+/** "1 ready for you to merge" when a heist of the build waits for the
+ * owner's merge, null otherwise: the band shows it in green under the plan. */
+export function buildReadyWords(build: BuildSummary | null | undefined): string | null {
+  if (build === null || build === undefined || build.ready === 0) return null;
+  return `${build.ready} ready for you to merge`;
 }
 
 type StepLook = Pick<PlanStepView, 'state' | 'tone' | 'word'>;

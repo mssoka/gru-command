@@ -166,6 +166,12 @@ export interface BlueprintPartHandle {
    * assumed, with the focus in it; false when the version shown has no such
    * assumption, or What changed? is up. */
   showAssumption?(key: string): boolean;
+  /** The build part: Approve in view, with the focus on it; false when it
+   * is not drawn (nothing to approve, or an earlier version shown). */
+  showApprove?(): boolean;
+  /** The build part: open this heist's panel, in view, with the focus in
+   * it; false when the build plan shown has no such heist. */
+  showHeist?(key: string): boolean;
   /** The flow part only, before it goes because the latest version has no
    * flow: what the owner typed in it and did not send, and the notes on
    * show, for the page to keep on show; and whether the focus was in it. */
@@ -206,6 +212,12 @@ export interface PlanBlueprintHost {
   showFlow(): boolean;
   /** Margo's turn changed: the build part says whether Approve waits. */
   setTurn(turn: BlueprintTurn): void;
+  /** "Waiting on you"'s way to Approve, at the latest version: false when
+   * there is nothing to approve. */
+  showApprove(): boolean;
+  /** "Waiting on you"'s way to a heist that stopped, at the latest version:
+   * false when the build plan has no such heist. */
+  showHeist(key: string): boolean;
 }
 
 /** What the sections show, as they tell the host (`BLUEPRINT_READING_EVENT`),
@@ -420,6 +432,14 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       drawFlow();
       drawBuild();
       sectionsPart.update(view);
+    },
+    showApprove(): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return buildPart?.showApprove?.() ?? false;
+    },
+    showHeist(key): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return buildPart?.showHeist?.(key) ?? false;
     },
     setTurn(turn): void {
       if (last === null || last.turn === turn) return;

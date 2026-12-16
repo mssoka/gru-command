@@ -224,6 +224,22 @@ class WavesView implements BlueprintPartHandle {
     this.draw();
   }
 
+  /** "Waiting on you" leads here: Approve in view, with the focus on it. */
+  showApprove(): boolean {
+    const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
+    if (go === null) return false;
+    go.closest<HTMLElement>('.plan-waves__approve')?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    go.focus({ preventScroll: true });
+    return true;
+  }
+
+  /** "Waiting on you" leads here: a heist's panel, open, with the focus in it. */
+  showHeist(key: string): boolean {
+    if (this.doc()?.build.heists.some((heist) => heist.key === key) !== true) return false;
+    this.openPanel(key, true);
+    return true;
+  }
+
   dispose(): void {
     if (this.layer !== null) this.closeLarge(false);
     if (this.talk !== null) this.kept().drafts.set(this.talk.key, this.talk.box.value);
