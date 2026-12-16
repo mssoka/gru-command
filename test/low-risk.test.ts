@@ -279,6 +279,9 @@ describe('documentation', () => {
     const exec = commit(repo, { 'docs/run.md': '# Run\n\n```python exec="on"\nprint("hello")\n```\n' });
     const swapped = commit(repo, { 'docs/run.md': '# Run\n\n```python exec="on"\nimport os; os.system("id")\n```\n' });
     expect(refusal(judge(repo, exec, swapped))).toEqual({ reason: 'documentation_active_content', path: 'docs/run.md' });
+    // The old version counts: dropping `exec` while the code changes waits too.
+    const unexec = commit(repo, { 'docs/run.md': '# Run\n\n```python\nprint("bye")\n```\n' });
+    expect(refusal(judge(repo, swapped, unexec))).toEqual({ reason: 'documentation_active_content', path: 'docs/run.md' });
     // Docusaurus runs a live block in readers' browsers.
     const live = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 1; }\n```\n' });
     const changed = commit(repo, { 'docs/live.md': '# Live\n\n```jsx live\nfunction Demo() { return 2; }\n```\n' });
