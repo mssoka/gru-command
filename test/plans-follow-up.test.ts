@@ -1,0 +1,268 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PipelineService } from '../src/dispatch/pipeline.js';
+import { EventBus } from '../src/events/bus.js';
+import { IntakeApprovalService } from '../src/intake/approval.js';
+import { IntakeService } from '../src/intake/service.js';
+import type { Heist } from '../src/intake/types.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
+import {
+  BLUEPRINT_FILE_HEIST,
+  FOLLOW_UP_POLICY,
+  planBuildCapture,
+  planBuildIntakePlan,
+  planChanges,
+  planEntryIdentity,
+  planHeistBriefing,
+  planVersionIdentities,
+  type PlanBuildSource,
+  type PlanChange,
+} from '../src/plans/build-slice.js';
+import { createManagedRepoIntakeResolver } from '../src/repos/managed-names.js';
+import { pantryPalAgreedDocument } from '../web/mock/plan-examples.js';
+
+/**
+ * A change to a heist after building started (#693 phase 3, step 6,
+ * docs/PLAN-ROOM.md): the work being built, or merged, stays as it was
+ * approved, and the change is a follow-up. It waits for that work to be
+ * merged, and its briefing says what differs, so its minion changes what is
+ * there instead of building the heist again.
+ */
+
+const REPO = 'pantry';
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+
+type Doc = Record<string, unknown> & { build: { heists: Record<string, unknown>[] }; requirements: Record<string, unknown>[] };
+
+function fixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-follow-up-')));
+  const workspace = join(root, 'workspace');
+  const repoPath = join(workspace, REPO);
+  mkdirSync(repoPath, { recursive: true });
+  const git = (...args: string[]): void => { execFileSync('git', ['-c', 'user.name=GC test', '-c', 'user.email=gc-test@example.invalid', ...args], { cwd: repoPath }); };
+  git('init', '-q');
+  writeFileSync(join(repoPath, 'README.md'), 'Pantry Pal\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'start');
+  const dataDir = join(root, 'data');
+  const db = new LedgerDb(dataDir);
+  const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+  const dispatch = vi.fn(async () => ({ settled: Promise.resolve() }));
+  // No free minion: an entry free to start reads `ready`, one that waits `waiting`.
+  const pipeline = new PipelineService({ ledger, dispatch: { dispatch }, capacity: () => ({ capacity: 1, occupied: 1, available: 0, queued: 0 }) });
+  const intake = new IntakeService({
+    dataDir, workspaceRoot: workspace, uploadsDir: join(dataDir, 'uploads'),
+    managedRepos: createManagedRepoIntakeResolver(workspace, [REPO]),
+    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
+  });
+  const approval = new IntakeApprovalService({ intake, ledger, pipeline });
+  cleanups.push(() => { pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
+
+  /** Pantry Pal, agreed as version 1, both cards answered by the owner. */
+  const plan = (): string => {
+    const created = ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO);
+    ledger.askPlanQuestions(created.id, [
+      { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
+      { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
+    ]);
+    ledger.answerPlanQuestion(created.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
+    ledger.answerPlanQuestion(created.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
+    ledger.recordPlanBlueprint(created.id, { document: pantryPalAgreedDocument() });
+    return created.id;
+  };
+  /** The next version, changed by `edit` from the newest. */
+  const write = (planId: string, edit: (doc: Doc) => void): number => {
+    const doc = JSON.parse(JSON.stringify(ledger.getPlanBlueprint(planId, ledger.getPlanView(planId).plan.blueprintRevision).document)) as Doc;
+    edit(doc);
+    return ledger.recordPlanBlueprint(planId, { document: doc }).revision;
+  };
+  let requests = 0;
+  /** An approval of `revision` through intake, as the Plan room makes it. */
+  const approve = async (planId: string, revision: number, selected: readonly string[], builtOn: ReadonlyMap<string, string> = new Map()) => {
+    requests += 1;
+    const requestId = `v${revision}-${String(requests).padStart(16, '0')}`;
+    const source = ledger.planBuildSource(planId, revision);
+    const proposal = await intake.previewPlan({ repoPath, intakeId: planId, requestId, source: { kind: 'plan', planId, revision }, plan: planBuildIntakePlan(source, planBuildCapture(source)) });
+    const decision = { repoPath, intakeId: planId, requestId, revisionId: proposal.revisionId };
+    const reviewed = approval.review({ ...decision, expectedToken: ledger.getIntakeReview(repoPath, planId)?.token ?? null }, 'plan');
+    return approval.approve({ ...decision, expectedToken: reviewed.review!.token, selected }, 'plan', new Set(), builtOn);
+  };
+  /** The pipeline entries of a heist, oldest first. */
+  const entries = (key: string) => ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === key);
+  /** Its minion has started. */
+  const start = (entryId: string, title: string): void => {
+    db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(entryId);
+    ledger.addJob({ id: entryId, repo: REPO, title, briefing: entries(title === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_HEIST : keyOf(title))[0]!.briefing });
+    db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(entryId);
+  };
+  return { ledger, pipeline, approval, db, repoPath, plan, write, approve, entries, start };
+}
+
+function keyOf(title: string): string {
+  return title.toLowerCase().replace(/[^a-z0-9]+/gu, '-');
+}
+
+function briefingOf(briefing: string): { readonly heist: Heist; readonly plan: Record<string, unknown> & { readonly followUp?: { readonly policy: string; readonly builtAs: number; readonly changes: readonly PlanChange[] } } } {
+  return JSON.parse(briefing) as never;
+}
+
+/** A heist's briefing in a version, as intake freezes it, pure. */
+function render(source: PlanBuildSource, key: string, builtBefore?: string): string {
+  const capture = planBuildCapture(source);
+  const heist = planBuildIntakePlan(source, capture).heists.find((item) => item.id === key)!;
+  return planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: { id: 'w', sha256: 'f'.repeat(64) } as never }, heist, sourcePolicy: 'policy', approval: {}, ...(builtBefore === undefined ? {} : { builtBefore }) });
+}
+
+function thrown(run: () => unknown): unknown {
+  try { run(); } catch (error) { return error; }
+  throw new Error('expected a refusal, and none came');
+}
+
+describe('a change to a heist that has started', () => {
+  it('waits for the work it changes to be merged, and is free to start once it is', async () => {
+    const h = fixture();
+    const planId = h.plan();
+    await h.approve(planId, 1, ['shared-list']);
+    const first = h.entries('shared-list')[0]!;
+    h.start(first.id, 'Shared list');
+    const v2 = h.write(planId, (doc) => { doc.build.heists[0]!['goal'] = 'One list for the household, on a server.'; });
+    await h.approve(planId, v2, ['shared-list'], new Map([['shared-list', first.id]]));
+    const change = h.entries('shared-list')[1]!;
+    expect([change.prerequisites, change.state]).toEqual([[{ id: first.id, milestone: 'merged' }], 'waiting']);
+    // Its first version is merged: the change is free to start.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(first.id);
+    h.pipeline.schedule();
+    await h.pipeline.whenIdle();
+    expect(h.pipeline.entry(change.id)?.state).toBe('ready');
+  });
+
+  it('tells its minion what differs from what was built, to check that work is there first, and to change it rather than build it again', async () => {
+    const h = fixture();
+    const planId = h.plan();
+    await h.approve(planId, 1, ['shared-list']);
+    const first = h.entries('shared-list')[0]!;
+    h.start(first.id, 'Shared list');
+    const v2 = h.write(planId, (doc) => { doc.build.heists[0]!['goal'] = 'One list for the household, on a server.'; });
+    await h.approve(planId, v2, ['shared-list'], new Map([['shared-list', first.id]]));
+    const briefing = briefingOf(h.entries('shared-list')[1]!.briefing);
+    expect(briefing.plan.followUp).toEqual({
+      policy: FOLLOW_UP_POLICY, builtAs: 1,
+      changes: [{ what: 'What it builds now says', now: 'One list for the household, on a server.', before: 'One list on a small server that both phones open. Each of you signs in once with an emailed link; there is no password.' }],
+    });
+    // Checked first; built whole, and said so, when the earlier work is gone.
+    expect(FOLLOW_UP_POLICY).toContain('First check that the earlier work is there.');
+    expect(FOLLOW_UP_POLICY).toContain('If the earlier work is not there (it was undone, or it never reached the default branch), build this heist as this version of the plan says, and say so in your report.');
+    // The same heist and slice as the version gives it: handed over as it reads now.
+    expect(planEntryIdentity(h.entries('shared-list')[1]!.briefing)).toBe(planVersionIdentities(h.ledger.planBuildSource(planId, v2)).get('shared-list'));
+  });
+
+  it('keeps the Blueprint\'s copy waiting on the copy being written, with no list: it writes the file whole', async () => {
+    const h = fixture();
+    const planId = h.plan();
+    await h.approve(planId, 1, [BLUEPRINT_FILE_HEIST]);
+    const first = h.entries(BLUEPRINT_FILE_HEIST)[0]!;
+    h.start(first.id, BLUEPRINT_FILE_HEIST);
+    const v2 = h.write(planId, (doc) => { (doc['sections'] as Record<string, unknown>)['how'] = 'A web app on the home screen.'; });
+    await h.approve(planId, v2, [BLUEPRINT_FILE_HEIST], new Map([[BLUEPRINT_FILE_HEIST, first.id]]));
+    const copy = h.entries(BLUEPRINT_FILE_HEIST)[1]!;
+    expect([copy.prerequisites, briefingOf(copy.briefing).plan.followUp]).toEqual([[{ id: first.id, milestone: 'merged' }], undefined]);
+  });
+
+  it('refuses by name to change work that is not there to change, and only the Plan room\'s approval names any', async () => {
+    const h = fixture();
+    const planId = h.plan();
+    await h.approve(planId, 1, ['barcode-scanning', 'shared-list']);
+    const [shared] = h.entries('shared-list');
+    const [barcode] = h.entries('barcode-scanning');
+    const v2 = h.write(planId, (doc) => { doc.build.heists[0]!['goal'] = 'One list for the household, on a server.'; });
+    // Not started: the new version replaces it instead.
+    await expect(h.approve(planId, v2, ['shared-list'], new Map([['shared-list', shared!.id]]))).rejects.toMatchObject({
+      code: 'intake_follow_up_base', status: 409,
+      message: `Heist shared-list would change the work of entry ${shared!.id}, which has not started: hand the heist over as it reads now instead`,
+    });
+    // Another heist's work.
+    h.start(barcode!.id, 'Barcode scanning');
+    await expect(h.approve(planId, v2, ['shared-list'], new Map([['shared-list', barcode!.id]]))).rejects.toMatchObject({
+      code: 'intake_follow_up_base', message: `Heist shared-list would change the work of entry ${barcode!.id}, which no earlier approval of this intake handed over for that heist`,
+    });
+    // Failed: it would hold its follow-up for good.
+    h.start(shared!.id, 'Shared list');
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed' WHERE id = ?").run(shared!.id);
+    await expect(h.approve(planId, v2, ['shared-list'], new Map([['shared-list', shared!.id]]))).rejects.toMatchObject({
+      code: 'intake_follow_up_base', message: `Heist shared-list would change the work of entry ${shared!.id}, which failed, was cancelled or never reached the pipeline: hand the heist over as it reads now instead`,
+    });
+    // Unselected, or from intake's own routes.
+    const decision = { repoPath: h.repoPath, intakeId: planId, requestId: 'v2-0000000000000009', revisionId: 'a'.repeat(64), expectedToken: null, selected: ['shared-list'] };
+    expect(thrown(() => h.approval.approve(decision, 'intake', new Set(), new Map([['shared-list', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'only a plan\'s build approval changes work built before' });
+    expect(thrown(() => h.approval.approve(decision, 'plan', new Set(), new Map([['quick-add', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'heist quick-add changes work built before only when it is selected, and the entry it changes is not replaced' });
+    expect(h.entries('shared-list')).toHaveLength(1);
+  });
+});
+
+describe('what changed, heist by heist', () => {
+  it('says each difference in the plan\'s own words, whole, part by part, and nothing when nothing differs', () => {
+    const h = fixture();
+    const planId = h.plan();
+    const long = `Both people see the same list on their own phone, ${'and it stays the same list wherever they are, '.repeat(9)}at once.`;
+    const v2 = h.write(planId, (doc) => {
+      const shared = doc.build.heists[0]!;
+      shared['title'] = 'One shared list';
+      shared['verify'] = 'Both phones show one list.';
+      shared['covers'] = ['R1', 'R5'];
+      doc.requirements[0]!['text'] = long;
+      doc.requirements.push({ id: 'R5', text: 'The list keeps its order.', dropped: false });
+      const steps = (doc['flow'] as { steps: Record<string, unknown>[] }).steps;
+      steps.find((step) => step['id'] === 'save')!['sub'] = 'in the order you added it';
+      (doc['sections'] as Record<string, unknown>)['how'] = 'A web app on the home screen.';
+      (doc['assumptions'] as Record<string, unknown>[]).push({ key: 'one-list', says: 'A household keeps one list.', on: 'R1', quote: 'same list' });
+    });
+    const before = render(h.ledger.planBuildSource(planId, 1), 'shared-list');
+    const after = render(h.ledger.planBuildSource(planId, v2), 'shared-list');
+    expect(planChanges(before, after)).toEqual([
+      { what: 'Its name now says', now: 'One shared list', before: 'Shared list' },
+      { what: 'How to check it now says', now: 'Both phones show one list.', before: expect.any(String) },
+      { what: 'R1 now says', now: long, before: 'Both people see the same list on their own phone.' },
+      { what: 'It now also builds R5', now: 'The list keeps its order.', before: null },
+      { what: 'How it is built now says', now: 'A web app on the home screen.', before: 'A web app you add to the home screen, with one shared list on a small server.' },
+      { what: 'The step “It goes on the shared list” now says', now: expect.stringContaining('It goes on the shared list (in the order you added it)'), before: expect.not.stringContaining('in the order you added it') },
+      { what: 'A new assumption', now: 'A household keeps one list.', before: null },
+    ]);
+    expect(planChanges(before, before)).toEqual([]);
+  });
+
+  it('says an answer changed in its words, and only that the owner\'s note changed, never the note', () => {
+    const h = fixture();
+    const planId = h.plan();
+    const before = render(h.ledger.planBuildSource(planId, 1), 'shared-list');
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'On the phones, synced through a server' }, note: 'Keep it cheap, my sister pays for the server.', cardRevision: 1 });
+    const v2 = h.write(planId, () => {});
+    const changes = planChanges(before, render(h.ledger.planBuildSource(planId, v2), 'shared-list'));
+    expect(changes).toEqual([
+      { what: 'The answer to “Where should the list live?” now says', now: 'On the phones, synced through a server', before: 'On a small server we rent' },
+      { what: 'The owner\'s note on the answer to “Where should the list live?” changed: read it in this plan', now: null, before: null },
+    ]);
+    expect(JSON.stringify(changes)).not.toContain('sister');
+  });
+
+  it('says what the owner can do when what changed makes a heist too large for one minion', () => {
+    const h = fixture();
+    const planId = h.plan();
+    // How it is built, at its limit in wide characters, then all of it
+    // reworded: the slice, the words now and the words before.
+    const wide = (char: string): string => char.repeat(BLUEPRINT_SECTION_MAX_CHARS);
+    const v2 = h.write(planId, (doc) => { (doc['sections'] as Record<string, unknown>)['how'] = wide('中'); });
+    const v3 = h.write(planId, (doc) => { (doc['sections'] as Record<string, unknown>)['how'] = wide('国'); });
+    const built = render(h.ledger.planBuildSource(planId, v2), 'shared-list');
+    expect(() => render(h.ledger.planBuildSource(planId, v3), 'shared-list')).not.toThrow();
+    expect(thrown(() => render(h.ledger.planBuildSource(planId, v3), 'shared-list', built))).toMatchObject({
+      code: 'intake_plan_briefing_bounds', status: 413,
+      message: expect.stringMatching(/^"Shared list" with what changed since it was built is too much for one minion: its briefing needs \d+ KiB, and one heist's briefing holds at most 160 KiB\. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on\.$/u),
+    });
+  });
+});

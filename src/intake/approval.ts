@@ -149,7 +149,29 @@ export class IntakeApprovalService {
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
     return this.decide(input, 'rejected', request, origin);
   }
-  private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope, origin: IntakeDecisionOrigin, replacing: ReadonlySet<string> = new Set()): IntakeReadback {
+  /** The entry a plan heist was built from before (`builtOn`, by heist): an
+   * entry of an earlier approval of this intake, of the same heist, started
+   * and neither failed, cancelled nor binned. Its frozen briefing is what the
+   * new hand-over changes. Refused by name otherwise: an entry that never
+   * comes would hold its follow-up for good. */
+  private builtBefore(input: Decision, heistId: string, entryId: string): FrozenIntakeEntry {
+    for (const review of this.options.ledger.listApprovedIntakeReviews(input.repoPath, input.intakeId)) {
+      if (review.revisionId === input.revisionId) continue;
+      const index = review.entries.findIndex((entry) => entry.id === entryId);
+      if (index < 0) continue;
+      if (review.selected[index] !== heistId) break;
+      const entry = review.entries[index]!;
+      const row = this.options.pipeline.entry(entry.id);
+      const dead = row === null || row.state === 'failed' || row.state === 'cancelled' || this.options.ledger.getJob(row.jobId ?? entry.id)?.status === 'binned';
+      if (dead || (row.state !== 'admitting' && row.state !== 'admitted')) {
+        throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which ${dead ? 'failed, was cancelled or never reached the pipeline' : 'has not started'}: hand the heist over as it reads now instead`, 409);
+      }
+      return entry;
+    }
+    throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which no earlier approval of this intake handed over for that heist`, 409);
+  }
+
+  private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope, origin: IntakeDecisionOrigin, replacing: ReadonlySet<string> = new Set(), builtOn: ReadonlyMap<string, string> = new Map()): IntakeReadback {
     const proposal = this.proposal(input, request, origin);
     const plan = isPlanCapture(proposal);
     // Bound both each standalone briefing and the aggregate retained allocation
@@ -164,14 +186,19 @@ export class IntakeApprovalService {
       const heist = proposal.plan.heists.find((heist) => heist.id === id)!;
       const entryId = (target: string): string => `intake-${digest(canonical([proposal.projectKey, input.intakeId, input.revisionId, target]))}`;
       const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
+      // A heist built before changes that work: it starts once that work is
+      // merged, and its briefing says what differs (#693 phase 3, step 6).
+      const baseId = builtOn.get(id);
+      const base = baseId === undefined ? undefined : this.builtBefore(input, id, baseId);
       // A plan heist carries only its slice of the plan, each within its own
       // bound (#693 phase 3); every other heist carries its whole capture.
       const briefing = plan
-        ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval })
+        ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval, ...(base === undefined ? {} : { builtBefore: base.briefing }) })
         : boundedCanonical({ sourcePolicy: INTAKE_SOURCE_POLICY, ...binding, approval, heist, provenance: { workflow: proposal.workflow, snapshots: proposal.snapshots } }, briefingBudget);
       if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
       briefingBudget -= Buffer.byteLength(briefing);
-      return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone })) };
+      const prerequisites = heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone }));
+      return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: base === undefined ? prerequisites : [...prerequisites, { id: base.id, milestone: 'merged' as const }] };
     });
     const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
     const record: IntakeReviewRecord = { ...body, token: digest(boundedCanonical(body, INTAKE_MAX_OUTPUT_BYTES)) };
@@ -183,10 +210,13 @@ export class IntakeApprovalService {
   }
   /** `replacing`: entries of earlier approvals the Plan room's approval
    * cancels as it hands their heists over again (src/plans/build-handoff.ts);
-   * only a plan's approval names any. */
-  approve(value: unknown, origin: IntakeDecisionOrigin = 'intake', replacing: ReadonlySet<string> = new Set()): IntakeReadback {
+   * `builtOn`: by selected heist, the started entry whose work it changes.
+   * Only a plan's approval names any. */
+  approve(value: unknown, origin: IntakeDecisionOrigin = 'intake', replacing: ReadonlySet<string> = new Set(), builtOn: ReadonlyMap<string, string> = new Map()): IntakeReadback {
     const input = parse(value, true);
     if (origin !== 'plan' && replacing.size > 0) invalid('only a plan\'s build approval replaces accepted entries');
+    if (origin !== 'plan' && builtOn.size > 0) invalid('only a plan\'s build approval changes work built before');
+    for (const [heistId, entryId] of builtOn) if (!input.selected.includes(heistId) || replacing.has(entryId)) invalid(`heist ${heistId} changes work built before only when it is selected, and the entry it changes is not replaced`);
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
     const proposal = this.proposal(input, request, origin);
     // A recorded approval is the frozen authority: its identical retry
@@ -198,7 +228,7 @@ export class IntakeApprovalService {
     const replay = recorded !== null && recorded.requestId === input.requestId && recorded.previousToken === input.expectedToken && canonical(recorded.selected) === canonical(input.selected);
     if (!replay) concrete(proposal, input.selected, acceptedHeists(this.options.ledger, this.options.pipeline, input, replacing));
     // Readback verifies committed pipeline evidence before any enqueue.
-    const review = (replay ? this.readWithRequest(input.repoPath, input.intakeId, recorded.token, request) : this.decide(input, 'approved', request, origin, replacing)).review!;
+    const review = (replay ? this.readWithRequest(input.repoPath, input.intakeId, recorded.token, request) : this.decide(input, 'approved', request, origin, replacing, builtOn)).review!;
     try {
       // Identical enqueue replay checks the pipeline's complete immutable
       // payload, including entries committed before a lost response.

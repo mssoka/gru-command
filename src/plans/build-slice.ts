@@ -335,10 +335,120 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
 }
 
 /** What makes two hand-overs of a heist the same: the heist and its slice
- * of the plan, without the version number and GC's policy. */
+ * of the plan, without the version number, GC's policy, and how it was
+ * handed over (a follow-up of a version built before is the same heist and
+ * slice handed over another way). */
 function identityOf(heist: unknown, plan: Readonly<Record<string, unknown>>): string {
-  const { version: _version, policy: _policy, ...rest } = plan;
+  const { version: _version, policy: _policy, followUp: _followUp, ...rest } = plan;
   return digest(canonical({ heist, plan: rest }));
+}
+
+/** One difference between what a heist was built from and what the plan
+ * says now. `what` is GC's words, naming the part; `now` and `before` are the
+ * plan's own words, whole (null where there is none: something new, or
+ * something gone). An owner's note on an answer is never in one: only that
+ * it changed. */
+export interface PlanChange {
+  readonly what: string;
+  readonly now: string | null;
+  readonly before: string | null;
+}
+
+/** What a follow-up's briefing says about the work built before. */
+export const FOLLOW_UP_POLICY = 'A minion built this heist before, as an earlier version of the plan read it (version builtAs), and this heist starts only once that work has been merged into the default branch. First check that the earlier work is there. If it is, change it so it does what this version of the plan says: changes lists what differs from what was built, and the rest of this plan is the whole of what this version says. Do not build the heist again, and keep working what other heists built on it. Where a change says the heist no longer builds something, take out what was built only for that. If the earlier work is not there (it was undone, or it never reached the default branch), build this heist as this version of the plan says, and say so in your report.';
+
+/** A plan heist's briefing, as far as its changes need it. */
+interface BriefingParts {
+  readonly heist: Heist;
+  readonly plan: PlanSlice;
+}
+
+function briefingParts(briefing: string): BriefingParts {
+  const parsed = JSON.parse(briefing) as { readonly heist?: Heist; readonly plan?: PlanSlice };
+  if (parsed.heist === undefined || parsed.plan === undefined || !Array.isArray(parsed.plan.requirements)) throw new IntakeError('intake_invalid_plan', 'this briefing is not a build heist\'s');
+  return { heist: parsed.heist, plan: parsed.plan };
+}
+
+/** A step as the owner reads it in Where this stands: who, what, and why. */
+function stepWords(step: PlanSlice['steps'][number]): string {
+  return `${step.who === null ? '' : `${step.who}: `}${step.title}${step.sub === null ? '' : ` (${step.sub})`}${step.what === null ? '' : `. ${step.what}`}`;
+}
+
+/** Differences in a list of parts keyed by name: changed ones say "now",
+ * new ones and gone ones say so. */
+function listChanges(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>, words: { readonly changed: (name: string) => string; readonly added: (name: string) => string; readonly gone: (name: string) => string }): PlanChange[] {
+  const changes: PlanChange[] = [];
+  for (const [name, now] of after) {
+    const was = before.get(name);
+    if (was === undefined) changes.push({ what: words.added(name), now, before: null });
+    else if (was !== now) changes.push({ what: words.changed(name), now, before: was });
+  }
+  for (const [name, was] of before) if (!after.has(name)) changes.push({ what: words.gone(name), now: null, before: was });
+  return changes;
+}
+
+/** What differs, part by part, between two hand-overs of one heist (frozen
+ * briefings): what it is called, builds and is checked by, its requirements,
+ * How it is built, its steps, the answers and assumptions behind them, what
+ * it waits on and why, and which part of its work other heists build. In the
+ * plan's order of parts; nothing when they say the same. Pure. */
+export function planChanges(beforeBriefing: string, afterBriefing: string): readonly PlanChange[] {
+  return sliceChanges(briefingParts(beforeBriefing), briefingParts(afterBriefing));
+}
+
+function sliceChanges(before: BriefingParts, after: BriefingParts): readonly PlanChange[] {
+  const changes: PlanChange[] = [];
+  const text = (what: string, now: string | null, was: string | null): void => {
+    if (now !== was) changes.push({ what, now, before: was });
+  };
+  text('Its name now says', after.heist.title, before.heist.title);
+  text('What it builds now says', after.heist.goal.text, before.heist.goal.text);
+  text('How to check it now says', after.heist.acceptance[0]?.text ?? null, before.heist.acceptance[0]?.text ?? null);
+  const requirements = (parts: BriefingParts): ReadonlyMap<string, string> => new Map(parts.plan.requirements.map((requirement) => [requirement.id, requirement.text]));
+  changes.push(...listChanges(requirements(before), requirements(after), {
+    changed: (id) => `${id} now says`, added: (id) => `It now also builds ${id}`, gone: (id) => `It no longer builds ${id}`,
+  }));
+  if (after.plan.architecture !== before.plan.architecture) {
+    changes.push({ what: after.plan.architecture === null ? 'How it is built no longer says anything' : 'How it is built now says', now: after.plan.architecture, before: before.plan.architecture });
+  }
+  const steps = (parts: BriefingParts): ReadonlyMap<string, string> => new Map(parts.plan.steps.map((step) => [step.title, stepWords(step)]));
+  changes.push(...listChanges(steps(before), steps(after), {
+    changed: (title) => `The step “${title}” now says`, added: (title) => `A new step: “${title}”`, gone: (title) => `The step “${title}” is no longer part of it`,
+  }));
+  // Answers by question; an owner's note is never quoted, only that it changed.
+  type Answer = { readonly question: string; readonly answer: string; readonly note: string | null };
+  const answers = (parts: BriefingParts): ReadonlyMap<string, Answer> => new Map(parts.plan.decisions.flatMap((decision) => ('question' in decision ? [[decision.question, decision] as const] : [])));
+  const was = answers(before);
+  const now = answers(after);
+  changes.push(...listChanges(new Map([...was].map(([question, { answer }]) => [question, answer])), new Map([...now].map(([question, { answer }]) => [question, answer])), {
+    changed: (question) => `The answer to “${question}” now says`, added: (question) => `A new answer it builds on: “${question}”`, gone: (question) => `It no longer builds on the answer to “${question}”`,
+  }));
+  for (const [question, answer] of now) {
+    const earlier = was.get(question);
+    if (earlier !== undefined && earlier.note !== answer.note) changes.push({ what: `The owner's note on the answer to “${question}” changed: read it in this plan`, now: null, before: null });
+  }
+  const assumed = (parts: BriefingParts): ReadonlySet<string> => new Set(parts.plan.decisions.flatMap((decision) => ('assumed' in decision ? [decision.assumed] : [])));
+  const assumedBefore = assumed(before);
+  const assumedNow = assumed(after);
+  for (const says of assumedNow) if (!assumedBefore.has(says)) changes.push({ what: 'A new assumption', now: says, before: null });
+  for (const says of assumedBefore) if (!assumedNow.has(says)) changes.push({ what: 'No longer assumed', now: null, before: says });
+  const waits = (parts: BriefingParts): ReadonlySet<string> => new Set(parts.plan.waitsFor.map((wait) => wait.title));
+  const waitsBefore = waits(before);
+  const waitsNow = waits(after);
+  for (const title of waitsNow) if (!waitsBefore.has(title)) changes.push({ what: `It now waits on “${title}”`, now: null, before: null });
+  for (const title of waitsBefore) if (!waitsNow.has(title)) changes.push({ what: `It no longer waits on “${title}”`, now: null, before: null });
+  const because = (parts: BriefingParts): string | null => parts.plan.waitsFor[0]?.because || null;
+  if (waitsNow.size > 0 && waitsBefore.size > 0) text('Why it waits now says', because(after), because(before));
+  // Which part of its work another heist builds: shared requirements, and
+  // its steps by name.
+  const shared = (parts: BriefingParts): ReadonlyMap<string, string> => new Map(parts.plan.sharedWith.map((other) => [other.title, [
+    ...other.requirements,
+    ...other.steps.flatMap((index) => { const step = parts.plan.steps[index]; return step === undefined ? [] : [`“${step.title}”`]; }),
+  ].join(', ')]));
+  changes.push(...listChanges(shared(before), shared(after), {
+    changed: (title) => `What it shares with “${title}” now is`, added: (title) => `It now shares part of its work with “${title}”`, gone: (title) => `It no longer shares work with “${title}”`,
+  }));
+  return changes;
 }
 
 /** The identity of a frozen plan heist's briefing (an intake entry's): the
@@ -371,15 +481,24 @@ export interface PlanHeistBriefingInput {
   readonly heist: Heist;
   readonly sourcePolicy: string;
   readonly approval: Readonly<Record<string, unknown>>;
+  /** A heist built before (its frozen briefing): this hand-over changes
+   * that work instead of building the heist again. GC's Blueprint heist
+   * writes its file whole either way, so it never carries one. */
+  readonly builtBefore?: string;
 }
 
 /** A plan heist's briefing as it would read, with no bound: what the
  * build view measures to tell what is too large before the owner approves. */
 export function renderPlanHeistBriefing(input: PlanHeistBriefingInput): string {
   const { slice, used } = sliceOf(input.proposal, input.heist.id);
+  let followUp: Readonly<Record<string, unknown>> = {};
+  if (input.builtBefore !== undefined && input.heist.id !== BLUEPRINT_FILE_HEIST) {
+    const before = briefingParts(input.builtBefore);
+    followUp = { followUp: { policy: FOLLOW_UP_POLICY, builtAs: before.plan.version, changes: sliceChanges(before, { heist: input.heist, plan: slice as unknown as PlanSlice }) } };
+  }
   return canonical({
     sourcePolicy: input.sourcePolicy,
-    plan: { policy: PLAN_POLICY, ...slice },
+    plan: { policy: PLAN_POLICY, ...slice, ...followUp },
     approval: input.approval,
     heist: input.heist,
     provenance: {
@@ -398,9 +517,13 @@ export function planHeistBriefing(input: PlanHeistBriefingInput): string {
   const bytes = Buffer.byteLength(briefing);
   if (bytes > PLAN_BRIEFING_MAX_BYTES) {
     const kib = (count: number): string => `${Math.ceil(count / 1024)} KiB`;
+    const holds = `its briefing needs ${kib(bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}`;
     throw new IntakeError('intake_plan_briefing_bounds', input.heist.id === BLUEPRINT_FILE_HEIST
       ? `The Blueprint is too long to hand to one minion as a file: it needs ${kib(bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}. Ask Margo to shorten it.`
-      : `"${input.heist.title}" carries too much of the plan for one minion: its briefing needs ${kib(bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}. Ask Margo to split it into smaller heists, or to shorten what it builds on.`, 413);
+      // A change of a heist built before carries what changed, beside the plan.
+      : input.builtBefore !== undefined
+        ? `"${input.heist.title}" with what changed since it was built is too much for one minion: ${holds}. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on.`
+        : `"${input.heist.title}" carries too much of the plan for one minion: ${holds}. Ask Margo to split it into smaller heists, or to shorten what it builds on.`, 413);
   }
   return briefing;
 }
