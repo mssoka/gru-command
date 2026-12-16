@@ -130,13 +130,16 @@ describe('prune-stale-dist', () => {
     // The Plan room's storage and routes (dist/ledger/plans.js,
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
-    // (dist/plans/blueprint-doc.js).
+    // (dist/plans/blueprint-doc.js). Then what the machine was doing around
+    // an event-loop stall (dist/supervision/stall-context.js, #705).
     // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
     // and its classifier dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5337);
-    expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('ef8dd628363defb5ca5b617c8bdc62be755740e403db46daf5be2411659faf49');
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5338);
+    expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('
+')}
+`).digest('hex'))
+      .toBe('dcb55932b138f2490e62fa420f402815a9181a4794b4a4ae71b2d79f6e0671a3');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

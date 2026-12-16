@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity } from '../src/dispatch/perkins-review/fresh-head.js';
+import { defaultPrHeadProbe, GITHUB_PR_IDENTITY_JQ, parseGitHubPrIdentity, runGh } from '../src/dispatch/perkins-review/fresh-head.js';
 import { readGitHubCommitStatusCount, readGitHubPrBody } from '../src/dispatch/review-source.js';
 import type { CiEvidenceRecord } from '../src/review-inputs/ci-evidence.js';
 import {
@@ -273,6 +273,68 @@ describe('PR-body evidence (#635)', () => {
     expect(run(body.replace(PR_EVIDENCE_OPT_OUT, '<!--gru-command:  evidence-checks   OFF-->')).optedOut).toBe(true);
     const refused = run(body.replace(PR_EVIDENCE_OPT_OUT, ''));
     expect(refused.findings.map((finding) => [finding.check, finding.line])).toEqual([['pr-body-ci-count', 1], ['pr-body-cited-test', 3]]);
+  });
+
+  it('the GitHub head probe leaves the event loop free while gh answers, and keeps its failures (#705)', async () => {
+    const url = 'https://github.com/acme/app/pull/7';
+    const slow = temp('gru-slow-gh-');
+    writeFileSync(join(slow, 'gh'), `#!/bin/sh\nsleep 0.4\nexec '${join(fakeGh('the body'), 'gh')}' "$@"\n`);
+    chmodSync(join(slow, 'gh'), 0o755);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    try {
+      const identity = await withPath(slow, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }));
+      expect(identity).toEqual({ headRefName: 'feature/x', headSha: 'c'.repeat(40), body: 'the body' });
+    } finally {
+      clearInterval(timer);
+    }
+    // A synchronous gh would have held every timer until it returned.
+    expect(ticks).toBeGreaterThan(0);
+
+    const failing = temp('gru-failing-gh-');
+    writeFileSync(join(failing, 'gh'), '#!/bin/sh\necho "HTTP 404: Not Found" >&2\nexit 4\n');
+    chmodSync(join(failing, 'gh'), 0o755);
+    await expect(withPath(failing, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' })))
+      .rejects.toThrow('gh api pull identity exited 4: HTTP 404: Not Found');
+    // A gh a signal ended keeps the message it had, its stderr cut at 300.
+    const killed = temp('gru-killed-gh-');
+    writeFileSync(join(killed, 'gh'), `#!/bin/sh\nprintf 'x%.0s' $(seq 1 400) >&2\nkill -9 $$\n`);
+    chmodSync(join(killed, 'gh'), 0o755);
+    const signalled = await withPath(killed, () => defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' })).then(
+      () => null,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(signalled).toBe(`gh api pull identity exited null: ${'x'.repeat(300)}`);
+    const previous = process.env['PATH'];
+    process.env['PATH'] = temp('gru-no-gh-');
+    try {
+      await expect(defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }))
+        .rejects.toThrow(/^gh is unavailable \(Error: spawn gh ENOENT\) — cannot verify the pull request head$/u);
+    } finally {
+      process.env['PATH'] = previous;
+    }
+  });
+
+  it('the GitHub head probe gives gh 30 s, ends one that does not answer, and says so (#705)', async () => {
+    const url = 'https://github.com/acme/app/pull/7';
+    const bounds: number[] = [];
+    const noAnswer = defaultPrHeadProbe({ prUrl: url, repoPath: '', branchRef: '' }, {
+      runGh: async (_args, timeoutMs) => {
+        bounds.push(timeoutMs);
+        return { error: Object.assign(new Error('Command failed: gh api'), { killed: true, code: null, signal: 'SIGTERM' }), stdout: '', stderr: '' };
+      },
+    });
+    await expect(noAnswer).rejects.toThrow('gh is unavailable (no answer within 30000 ms) — cannot verify the pull request head');
+    expect(bounds).toEqual([30_000]);
+    // The real runner ends a gh that never answers at the bound it is given
+    // (200 ms here, against a gh that would sleep 30 s).
+    const silent = temp('gru-silent-gh-');
+    writeFileSync(join(silent, 'gh'), '#!/bin/sh\nexec sleep 30\n');
+    chmodSync(join(silent, 'gh'), 0o755);
+    const ended = await withPath(silent, () => runGh(['api', 'repos/acme/app/pulls/7'], 200));
+    expect(ended.error?.killed).toBe(true);
   });
 
   it('the GitHub probes read the description through gh end to end: tabs, blank lines and CRLF survive', async () => {

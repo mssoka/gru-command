@@ -14,7 +14,11 @@
  *   - proposal rows: a pending Book of Lessons proposal, decided with
  *     Accept/Reject after reviewing it (never a plain Ack);
  *   - PR rows: the server-computed, evidence-bound `ownerPrs` projection
- *     (the browser never re-derives merge readiness).
+ *     (the browser never re-derives merge readiness);
+ *   - plan rows: one per plan whose planner has cards waiting (#693 phase
+ *     2), never one per card. Like PR rows they are a projection, not a
+ *     notification: the row goes when the last card is answered, and it
+ *     rings no bell.
  *
  * Ordering is deterministic (what still needs the owner first, then
  * answers awaiting follow-through; newest first and action id tiebreak
@@ -25,7 +29,10 @@
  */
 
 import { OWNER_NO_RECOMMENDATION_PREFIX, ownerNoticeGuidance, type OwnerNoticeGuidance } from '../../../src/notifications/owner-language.js';
-import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionView, type NotificationView, type OwnerPrView } from './board-protocol.js';
+import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionView, type NotificationView, type OwnerPrView, type PlanBoardView } from './board-protocol.js';
+// The planner's working name lives in one place, the deck's state module.
+import { PLANNER_NAME } from './plan-deck.js';
+import { planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -117,7 +124,42 @@ export interface OwnerProposalRow {
   readonly consequence: string;
 }
 
-export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow;
+/** A plan whose planner has cards waiting (#693 phase 2): ONE row per
+ * plan, however many cards wait, opening the plan's question deck. */
+export interface OwnerPlanRow {
+  readonly kind: 'plan';
+  readonly actionId: string;
+  /** When the plan's oldest waiting card was asked: the row's place in the
+   * band's newest-first order. */
+  readonly ts: string;
+  readonly plan: PlanBoardView;
+  /** "Margo has 4 questions on Pantry Pal". */
+  readonly headline: string;
+  /** The plan's page with its deck open (`/plan/<id>?deck=1`). */
+  readonly deckHref: string;
+}
+
+/** What waiting cards mean for the owner — static copy, as on the mock. */
+export const PLAN_ROW_CONSEQUENCE = `Planning carries on with ${PLANNER_NAME}'s picks. The build plan waits for your answers.`;
+
+export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
+
+/** The plan rows of a snapshot: one per plan with a card waiting. A server
+ * that sends no plans (or could not read them) gives none. */
+export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined): readonly OwnerPlanRow[] {
+  return (plans ?? []).flatMap((plan): OwnerPlanRow[] =>
+    plan.openQuestions > 0 && plan.oldestWaitingAt !== null
+      ? [{
+          kind: 'plan',
+          actionId: `owner-plan:${plan.id}`,
+          ts: plan.oldestWaitingAt,
+          plan,
+          headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
+          deckHref: planRoomHref(plan.id, true),
+        }]
+      : [],
+  );
+}
 
 /** Pending owner obligations, newest first (id tiebreak). The snapshot's
  * notification list already carries EVERY unacked needs-owner row — the
@@ -162,6 +204,7 @@ export function ownerRows(snapshot: BoardSnapshot): readonly OwnerRow[] {
   for (const pr of snapshot.ownerPrs ?? []) {
     rows.push({ kind: 'pr', actionId: pr.id, ts: pr.checkedAt, pr });
   }
+  rows.push(...ownerPlanRows(snapshot.plans));
   // What still needs the owner comes first, newest first; answers Gru is
   // carrying out follow, newest first. The band shows a window of the first
   // rows, so an open question can never sit behind answered cards while the
@@ -205,8 +248,8 @@ export function ownerHiddenLabel(hidden: readonly OwnerRow[]): string {
 }
 
 export interface OwnerCounts {
-  /** Rows that still need the owner: open decisions, notices, proposals
-   * and ready PRs/MRs. */
+  /** Rows that still need the owner: open decisions, notices, proposals,
+   * ready PRs/MRs, and plans with cards waiting (one each, not per card). */
   readonly needsYou: number;
   /** Answered decisions Gru is carrying out. */
   readonly answered: number;
@@ -229,7 +272,8 @@ export function ownerPendingCount(snapshot: BoardSnapshot): number {
 
 /** What the FOR YOU pill says is waiting (owner look 2026-11-20):
  *   - `question`: something only the owner can answer or do — an open
- *     decision, an owner notice, or a lesson proposal;
+ *     decision, an owner notice, a lesson proposal, or a plan's waiting
+ *     cards;
  *   - `ready`: only good news is waiting — ready PRs/MRs (and, at most,
  *     answers Gru is already carrying out);
  *   - `answered`: only answers awaiting Gru's follow-through;

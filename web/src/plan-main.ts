@@ -11,6 +11,7 @@ import './styles/plan-room.css';
 import { safeStorage } from './lib/chat-storage.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
+import { deckAsked, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { mustGet } from './ui/dom.js';
 import { mountPlanDeck } from './ui/plan-deck.js';
@@ -53,6 +54,15 @@ const token = storage.getItem(PAIRING_TOKEN_KEY);
 if (token === null || token === '') {
   showPairing('This browser is not paired yet. Pair it in BUILD; the Plan room uses the same pairing.');
 } else {
+  // The board's "Open the deck" lands at /plan/<id>?deck=1: the deck opens
+  // after the plan's first read, and the query leaves the address so a
+  // reload or a link copied later does not open it again.
+  const openDeck = deckAsked(location.search);
+  if (openDeck) {
+    const address = new URL(location.href);
+    address.searchParams.delete(PLAN_DECK_PARAM);
+    history.replaceState(history.state, '', `${address.pathname}${address.search}${address.hash}`);
+  }
   const view = new PlanRoomView({
     root: mustGet('plan-room'),
     pickerRoot: mustGet('plan-picker-mount'),
@@ -61,6 +71,7 @@ if (token === null || token === '') {
     storage,
     mountDeck: mountPlanDeck,
     onUnauthorized: showPairing,
+    deckAsked: openDeck,
   });
   void view.start();
   // A slept tab may hold a stream that died without a word: open it again.

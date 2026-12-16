@@ -12,6 +12,7 @@ import {
   proposalHeadline,
   thingsToCheck,
   wordDiff,
+  wordDiffAligns,
   type DiffSegment,
 } from './lesson-review.js';
 
@@ -75,6 +76,16 @@ describe('wordDiff', () => {
     expect(sides(diff.segments)).toEqual({ before, after });
     // One change covering everything between the shared edges (here the trailing space).
     expect(diff.segments.filter((segment) => segment.kind === 'change')).toHaveLength(1);
+  });
+
+  it('says whether it aligns two texts word by word, by the words between their shared edges', () => {
+    expect(wordDiffAligns('word '.repeat(3000), 'other '.repeat(3000))).toBe(false);
+    // The same length, but changed only at one end: the middle is small.
+    expect(wordDiffAligns(`a ${'word '.repeat(3000)}`, `b ${'word '.repeat(3000)}`)).toBe(true);
+    expect(wordDiffAligns('one two', 'one three')).toBe(true);
+    // Just under and just past the limit: 2000 by 2000 words and spaces.
+    expect(wordDiffAligns('a '.repeat(1000), 'b '.repeat(1000))).toBe(true);
+    expect(wordDiffAligns('a '.repeat(1001), 'b '.repeat(1001))).toBe(false);
   });
 });
 
