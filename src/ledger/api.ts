@@ -14905,12 +14905,6 @@ export class LedgerApi {
     return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions };
   }
 
-  /**
-   * Record that the owner approved a plan's build (`plan.build-approved`),
-   * once intake holds the approval (src/plans/build-handoff.ts checked the
-   * version before handing it over). The same approval again (same
-   * `approvalId`) is the one already recorded.
-   */
   /** Record an approval of a plan's build with the hand-overs it leaves
    * (#693). It follows the newest approval (`after`), or it is refused: two
    * approvals never both build on the same one. The same approval again is

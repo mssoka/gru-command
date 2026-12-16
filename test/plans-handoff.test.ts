@@ -20,6 +20,7 @@ import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, type BlueprintDocument 
 import { buildPlanSha256, createBuildHandoff } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
+  BLUEPRINT_FILE_TITLE,
   blueprintFilePath,
   OWNER_NOTE_WITHHELD,
   PLAN_BRIEFING_MAX_BYTES,
@@ -431,14 +432,68 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     });
     setState(h, first.get('quick-add')!.id, 'waiting');
     expect(written(h, planId)).toEqual(before);
+    // A turn of Margo's that starts meanwhile, or a version she writes, holds it too.
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.turn.busy = planId;
+      return proposal;
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'planner_working', detail: 'Margo is working on Pantry Pal right now. Approve once she has finished, so the plan you approve is the one you read.' } });
+    h.turn.busy = null;
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the list.' })) }));
+      return proposal;
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'Margo wrote version 3 a moment ago: read it, then approve it.', revision: 3 } });
+    expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
+    writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' })) }));
     // A preview that never answers is given up, and the next approval of
     // the plan is not held behind it.
     vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(() => new Promise(() => {}));
     expect(await h.approve(planId, ['quick-add'])).toMatchObject({
       status: 503, body: { error: 'build_interrupted', detail: 'GC took too long to read Pantry Pal\'s plan for the hand-over, and nothing changed: approve again.' },
     });
-    expect(written(h, planId)).toEqual(before);
+    expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
     expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+  });
+
+  it('refuses an approval while a note the owner sent waits for Margo, before the preview and again at the write; no note reaches a briefing, the copy or Perkins\'s spec (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const revision = h.ledger.getPlanView(planId).plan.blueprintRevision;
+    h.ledger.addPlanNote(planId, { text: 'Call it Basket.', on: { revision, part: 'heist', key: 'shared-list' } });
+    h.ledger.sendPlanNotes(planId, {});
+    // A note still in the tray waits for the owner, not for her.
+    h.ledger.addPlanNote(planId, { text: 'Basket again.', on: { revision, part: 'section', key: 'what' } });
+    const waiting = { status: 409, body: { error: 'build_not_ready', detail: 'Margo has not closed your note N1 on the heist "shared-list" of the build plan yet: approve once she has, so the plan you approve takes it in.', notes: ['N1'] } };
+    const previews = vi.spyOn(h.intake, 'previewPlan');
+    expect(await h.approve(planId, ALL)).toMatchObject(waiting);
+    expect(previews).not.toHaveBeenCalled();
+    expect((await h.buildView(planId))['notesWaiting']).toEqual([{ id: 'N1', on: 'the heist "shared-list" of the build plan' }]);
+    h.ledger.resolvePlanNote(planId, 'N1', { how: 'reply', reply: 'Kept the name: Basket is taken.' });
+    // One sent while intake reads the plan holds it at the write.
+    const before = written(h, planId);
+    const preview = h.intake.previewPlan.bind(h.intake);
+    previews.mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.ledger.addPlanNote(planId, { text: 'Basket, really.', on: { revision, part: 'build', key: 'build' } });
+      h.ledger.sendPlanNotes(planId, {});
+      return proposal;
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Margo has not closed your notes N2 and N3 yet: approve once she has, so the plan you approve takes them in.', notes: ['N2', 'N3'] } });
+    // Nothing changed but the notes' own events.
+    expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
+    expect(planEvents(h)).toBe(0);
+    for (const note of ['N2', 'N3']) h.ledger.resolvePlanNote(planId, note, { how: 'reply', reply: 'Basket is taken.' });
+    expect((await h.buildView(planId))['notesWaiting']).toEqual([]);
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    // What the minions, the repository's copy and Perkins read holds no note.
+    for (const entry of h.ledger.listPipelineEntries()) {
+      h.ledger.addJob({ id: `${entry.id}-job`, repo: REPO, title: entry.title, briefing: entry.briefing });
+      expect([entry.briefing, h.ledger.effectiveContract(`${entry.id}-job`)!.text].join('\n'), entry.title).not.toMatch(/Basket/u);
+    }
+    expect(h.ledger.listPipelineEntries().map((entry) => entry.title)).toContain(BLUEPRINT_FILE_TITLE);
   });
 
   it('lets no pass in between: with a minion free, the entry an approval replaces is cancelled, never started beside its replacement (#721)', async () => {

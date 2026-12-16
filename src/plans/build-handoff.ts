@@ -7,6 +7,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
+import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -159,6 +160,9 @@ export interface BuildView {
    * copy handed over already reads as this version. */
   readonly blueprintFile: { readonly path: string; readonly current: boolean };
   readonly approvals: readonly PlanBuildApproval[];
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, nothing of the plan is approved. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
 }
 
 /** A heist the approval handed over, with its pipeline entry. */
@@ -195,6 +199,12 @@ export interface BuildHandoff {
    * hand-over and the newest one that had started before it; any other
    * entry, or one of another heist or plan, gives null. */
   handedOverEntry(planId: string, key: string, entryId: string): { readonly entry: FrozenIntakeEntry; readonly row: PipelineEntryRecord } | null;
+}
+
+/** The notes the owner sent that Margo has not closed. A draft waits for
+ * the owner, not for her. */
+function waitingNotes(notes: readonly PlanNote[]): readonly PlanNote[] {
+  return notes.filter((note) => note.status === 'sent');
 }
 
 /** sha256 of a build plan as GC stores it: what an approval binds to. */
@@ -535,6 +545,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       repo: view.plan.repo,
       holds: doc === null ? [] : buildHolds(doc, cardsOf(view.questions)),
       approvals: ledger.listPlanBuildApprovals(planId),
+      notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) })),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
@@ -558,6 +569,24 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       ...base, limits: limitsOf(source), heists, dropped,
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
+  }
+
+  /** Refuses while the plan is not as the owner read it: Margo's turn
+   * runs, a newer version was written, or a note the owner sent waits for
+   * her. Checked before the preview and again inside the transaction. */
+  function stillAsRead(planId: string, revision: number): void {
+    notBusy();
+    const view = ledger.getPlanView(planId);
+    const latest = view.blueprint?.revision ?? 0;
+    if (latest !== revision) {
+      throw new BuildHandoffError('build_stale', `Margo wrote version ${latest} a moment ago: read it, then approve it.`, { revision: latest, changes: [] });
+    }
+    const waiting = waitingNotes(view.notes);
+    if (waiting.length > 0) {
+      const ids = joinNames(waiting.map((note) => note.id));
+      const which = waiting.length === 1 ? `your note ${ids} on ${notePartName(waiting[0]!.on.part, waiting[0]!.on.key)}` : `your notes ${ids}`;
+      throw new BuildHandoffError('build_not_ready', `Margo has not closed ${which} yet: approve once she has, so the plan you approve takes ${waiting.length === 1 ? 'it' : 'them'} in.`, { notes: waiting.map((note) => note.id) });
+    }
   }
 
   function limits(planId: string): readonly BuildLimit[] {
@@ -615,13 +644,17 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (queues.get(planId) === run) queues.delete(planId);
     }
   }
-  async function approveNow(planId: string, input: ApproveBody, seen: string | null): Promise<BuildApproved> {
+  /** No planner turn runs, for any plan: Margo holds the page's token. */
+  function notBusy(): void {
     const busy = options.busy();
-    if (busy !== null) {
-      let name = 'a plan';
-      try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
-      throw new BuildHandoffError('planner_working', `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
-    }
+    if (busy === null) return;
+    let name = 'a plan';
+    try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
+    throw new BuildHandoffError('planner_working', `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
+  }
+
+  async function approveNow(planId: string, input: ApproveBody, seen: string | null): Promise<BuildApproved> {
+    notBusy();
     const view = ledger.getPlanView(planId);
     const { plan } = view;
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
@@ -658,6 +691,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // An agreed version carries its build plan; one agreed before GC kept
     // build plans has none.
     if (doc.build === null) throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`);
+    stillAsRead(planId, latest);
     if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
     const heists = doc.build.heists;
     const keys = heists.map((heist) => heist.key);
@@ -747,6 +781,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // Then write it all at once, with no pipeline pass in between: what it
     // cancels cannot start meanwhile, and what it queues waits for the commit.
     return options.pipeline.atomically((): BuildApproved => {
+      stillAsRead(planId, latest);
       const now = stateOf(planId);
       if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
       startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
