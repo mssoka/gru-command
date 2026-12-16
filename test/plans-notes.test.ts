@@ -308,8 +308,8 @@ describe('notes: Margo closes them', () => {
     // an assumption or an idea that reads as it did then.
     const before: [Record<string, unknown>, string][] = [
       [{ how: 'card', key: 'kids', reply: 'I asked you on a card.' }, 'the card "kids" was asked before the owner sent note N1, and not reworded since: ask a card about it, or close the note another way'],
-      [{ how: 'assumption', key: 'one-store', reply: 'Assumed.' }, 'the assumption "one-store" reads as it did in version 1, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way'],
-      [{ how: 'idea', key: 'recipes', reply: 'Parked.' }, 'the idea for later "recipes" reads as it did in version 1, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way'],
+      [{ how: 'assumption', key: 'one-store', reply: 'Assumed.' }, 'the words of the assumption "one-store" were in version 1 already, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way'],
+      [{ how: 'idea', key: 'recipes', reply: 'Parked.' }, 'the words of the idea for later "recipes" were in version 1 already, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way'],
     ];
     for (const [body, message] of before) {
       const refused = refusal(() => f.ledger.resolvePlanNote(f.id, 'N1', body));
@@ -353,6 +353,45 @@ describe('notes: Margo closes them', () => {
     // Version 4 changes nothing of it: the one that changed it is still 3.
     f.write({ assumptions: [{ key: 'one-store', says: 'You shop at one store.', on: 'who', quote: 'Two people' }], ideas: [{ key: 'cooking', text: 'Recipes later.' }] }, { who: 'Two people, and the kids.' });
     expect(f.ledger.resolvePlanNote(f.id, 'N3', { how: 'version', reply: 'Moved.' }).closing?.revision).toBe(3);
+  });
+
+  it('closes with an assumption or an idea only when its words are new to that list: under a new key or respaced it is the one the owner had; a card asked between a first send and a resend came before the resend', () => {
+    const f = fixture();
+    f.write();
+    for (let n = 0; n < 3; n += 1) f.add({ part: 'section', key: 'who' });
+    f.ledger.sendPlanNotes(f.id, {});
+    f.write({
+      assumptions: [{ key: 'single-store', says: 'You shop at one store.' }],
+      ideas: [{ key: 'recipes', text: 'Recipes  later. ' }, { key: 'store', text: 'You shop at one store.' }],
+    });
+    const old = (body: Record<string, unknown>): string => refusal(() => f.ledger.resolvePlanNote(f.id, 'N1', { reply: 'Done.', ...body })).message;
+    expect([old({ how: 'assumption', key: 'single-store' }), old({ how: 'idea', key: 'recipes' })]).toEqual([
+      'the words of the assumption "single-store" were in version 1 already, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way',
+      'the words of the idea for later "recipes" were in version 1 already, which the owner sent note N1 on: add or reword it in a new version first, or close the note another way',
+    ]);
+    // An idea in words only an assumption had is new to the ideas: whether
+    // it fits the note GC cannot tell, so the page names it to the owner.
+    expect(f.ledger.resolvePlanNote(f.id, 'N1', { how: 'idea', key: 'store', reply: 'An idea now.' }).closing).toMatchObject({ how: 'idea', key: 'store' });
+    f.ledger.askPlanQuestions(f.id, [{ key: 'kids', kind: 'open', question: 'Do the kids add things?', context: 'One line.' }]);
+    f.ledger.resolvePlanNote(f.id, 'N2', { how: 'reply', reply: 'Later.' });
+    f.ledger.reopenPlanNote(f.id, 'N2', {});
+    f.ledger.sendPlanNotes(f.id, {});
+    expect(refusal(() => f.ledger.resolvePlanNote(f.id, 'N2', { how: 'card', key: 'kids', reply: 'Asked.' })).code).toBe('note_unchanged');
+    expect(f.ledger.resolvePlanNote(f.id, 'N3', { how: 'card', key: 'kids', reply: 'Asked.' }).status).toBe('done');
+  });
+
+  it('closes a note on a heist with a version that changes only what it waits on, or why', () => {
+    const f = fixture();
+    f.write();
+    f.add({ part: 'heist', key: 'offline' });
+    f.add({ part: 'heist', key: 'offline' });
+    f.ledger.sendPlanNotes(f.id, {});
+    const heists = document().build as { heists: Record<string, unknown>[] };
+    const [list, offline] = heists.heists;
+    f.write({ build: { heists: [list, { ...offline, because: 'its ticks go to the shared list' }] } });
+    expect(f.ledger.resolvePlanNote(f.id, 'N1', { how: 'version', reply: 'Said why.' }).closing?.revision).toBe(2);
+    f.write({ build: { heists: [list, { ...offline, after: [], because: undefined }] } });
+    expect(f.ledger.resolvePlanNote(f.id, 'N2', { how: 'version', reply: 'It waits on nothing now.' }).closing?.revision).toBe(3);
   });
 
   it('never closes a note still in the tray: it is not hers to see', () => {
@@ -421,7 +460,7 @@ describe('notes: what her turn is told', () => {
       '  Version 2, the latest, no longer has the idea for later "recipes".',
       `Close each note once you have dealt with it: POST http://127.0.0.1:7665/api/plans/${f.id}/notes/<note>/resolve, as roles/margo.md says under "Notes from the owner". What you write in "reply" is what the owner reads on the note.`,
       '',
-      'The owner sent you the notes N1, N2, N3, N4 on version 1 of the Blueprint (the notes you have not closed are listed above), and says:',
+      'The owner sent you the notes N1, N2, N3 on version 1 of the Blueprint (the notes you have not closed are listed above), and says:',
       '> My notes.',
     ]);
   });
@@ -449,6 +488,25 @@ describe('notes: what her turn is told', () => {
       '> Minutes is fine.',
     ].join('\n'));
     expect(prompt).toContain('The owner sent you the note N1 on version 1 of the Blueprint (the notes you have not closed are listed above), and says:\n> Here is a note on the Blueprint.');
+  });
+
+  it('names to her only the sent notes that still wait: one the owner took back before her turn is not named, and with none left the turn says so', () => {
+    const f = fixture();
+    f.write();
+    f.add(words('a few minutes'));
+    f.add({ part: 'requirement', key: 'R2' });
+    const { message } = f.ledger.sendPlanNotes(f.id, {});
+    const told = (): readonly string[] => {
+      const view = f.ledger.getPlanView(f.id);
+      return buildPlannerPrompt({ plan: view.plan, ops: OPS, owed: [message], recap: [], answered: [], questions: [], notes: openNotes(view) }).split('\n').slice(-2);
+    };
+    f.ledger.withdrawPlanNote(f.id, 'N1', {});
+    expect(told()).toEqual(['The owner sent you the note N2 on version 1 of the Blueprint (the notes you have not closed are listed above), and says:', '> Here are 2 notes on the Blueprint.']);
+    f.ledger.withdrawPlanNote(f.id, 'N2', {});
+    expect(told()).toEqual([
+      'The owner sent you 2 notes on version 1 of the Blueprint; none of them waits for you now (the owner took them back, or you closed them already), so there is nothing to close. With them the owner said:',
+      '> Here are 2 notes on the Blueprint.',
+    ]);
   });
 
   it('says nothing of notes when none waits', () => {
@@ -481,6 +539,7 @@ describe('notes: their events', () => {
     // A later version's change to N1 (its words in a new shape), and a sent
     // event SQLite reads (JSON5) and JavaScript does not.
     insert.run('2026-12-16T10:00:00.000Z', 'plan.note.changed', JSON.stringify({ planId: id, note: 'N1', at: '2026-12-16T10:00:00.000Z', text: { words: 'One, firmly.' } }));
+    insert.run('2026-12-16T10:00:00.000Z', 'plan.note.withdrawn', JSON.stringify({ planId: id, note: 'N1', at: '2026-12-16T10:00:00.000Z' }));
     insert.run('2026-12-16T10:00:00.000Z', 'plan.note.sent', `{planId: "${id}", notes: ["N2"]}`);
     ledger.addPlanNote(id, { text: 'Three.', on });
     const view = ledger.getPlanView(id);

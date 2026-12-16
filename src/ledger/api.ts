@@ -317,6 +317,7 @@ import {
   notePartChanged,
   notePartName,
   notePartText,
+  partWordsIn,
   PLAN_NOTES_OPEN_MAX,
   PLAN_NOTES_TRAY_MAX,
   quoteStarts,
@@ -15260,8 +15261,11 @@ export class LedgerApi {
    *   reads it (`notePartChanged`); the closing names the newest version
    *   that changed it.
    * - `card`: the card was asked, asked anew or reworded after the send.
-   * - `assumption`, `idea`: the latest version has it, and it is new or
-   *   reworded since the version the owner sent the note on.
+   * - `assumption`, `idea`: the latest version has it, and its words, as
+   *   the owner reads them, were in no assumption (no idea) of the version
+   *   the owner sent the note on, under any key (`partWordsIn`). Whether
+   *   it fits the note GC cannot tell: the page names it, and the owner
+   *   judges.
    * Returns the version the closing names; refuses with what to do instead.
    */
   private closingHolds(plan: PlanRecord, note: PlanNote, how: 'version' | 'card' | 'assumption' | 'idea', key: string): number {
@@ -15299,16 +15303,12 @@ export class LedgerApi {
       return latest;
     }
     const kind = how === 'assumption' ? 'assumption' : 'idea for later';
-    const wordsOf = (doc: BlueprintDocument | null): string | undefined => (how === 'assumption'
-      ? doc?.assumptions.find((assumption) => assumption.key === key)?.says
-      : doc?.ideas.find((idea) => idea.key === key)?.text);
-    const now = wordsOf(current);
-    if (now === undefined) {
+    const now = current === null ? undefined : notePartText(current, how, key);
+    if (now === undefined || now === null) {
       throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${kind} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
     }
-    const then = wordsOf(before);
-    if (then !== undefined && then.replace(/\s+/gu, ' ').trim() === now.replace(/\s+/gu, ' ').trim()) {
-      throw new PlanError('note_unchanged', `the ${kind} "${key}" reads as it did in version ${sentAt}, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
+    if (before !== null && partWordsIn(before, how, now)) {
+      throw new PlanError('note_unchanged', `the words of the ${kind} "${key}" were in version ${sentAt} already, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
     }
     return latest;
   }
