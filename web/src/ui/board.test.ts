@@ -6611,3 +6611,64 @@ describe('crew rail — show all (owner pick 2026-11-20)', () => {
   });
 });
 
+
+describe('#712: Undo on a merge GC made, and why a ready pull request waits', () => {
+  beforeEach(mountBoardDom);
+  const merged = `merge.auto-merged:job-1:${'a'.repeat(40)}`;
+
+  function undoClient(undoAutoMerge: ReturnType<typeof vi.fn>): BoardClient {
+    return { ackNotification: vi.fn(() => Promise.resolve()), markNotificationShown: vi.fn(() => Promise.resolve()), undoAutoMerge } as unknown as BoardClient;
+  }
+
+  it('the first press says what happens, the second has GitHub open the revert, and its link replaces the button', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.resolve({ revertNumber: 99, revertUrl: 'https://github.com/acme/app/pull/99', already: false }));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    expect(button.textContent).toBe('Undo');
+    button.click();
+    expect(undoAutoMerge).not.toHaveBeenCalled();
+    expect(button.textContent).toBe('Open a revert pull request');
+    expect(document.querySelector('.board-notification__undo-note')?.textContent).toContain('you merge it');
+    button.click();
+    expect(undoAutoMerge).toHaveBeenCalledWith(merged);
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note a')?.textContent).toBe('Revert pull request #99'));
+    expect(document.querySelector<HTMLAnchorElement>('.board-notification__undo-note a')?.href).toBe('https://github.com/acme/app/pull/99');
+    expect(document.querySelector('.board-notification__undo-button')).toBeNull();
+  });
+
+  it('a refusal shows the server\'s words and the button can be pressed again', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.reject(new BoardApiError('/api/merge/undo', 502, 'github_failed', 'GitHub did not open the revert: down. GC stays stopped in this repository.')));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('GitHub did not open the revert: down. GC stays stopped in this repository.'));
+    expect(button.disabled).toBe(false);
+  });
+
+  it('only an open notice of a merge GC made offers Undo', () => {
+    const view = new BoardView(() => {}, undoClient(vi.fn()));
+    view.render(snapshot({
+      notifications: [
+        notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info', resolvedAt: '2026-01-01T00:01:00.000Z', resolvedBy: 'undo' }),
+        notification('merge.auto-left:job-2:b', { kind: 'merge.auto-left', routing: 'fyi', severity: 'info' }),
+      ],
+    }));
+    expect(document.querySelector('.board-notification__undo-button')).toBeNull();
+  });
+
+  it('a ready row in a repository where GC merges code says what it waits for', () => {
+    const view = new BoardView(() => {});
+    const ready = {
+      id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Heist job-ready', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+      sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+    };
+    view.render(snapshot({ ownerPrs: [{ ...ready, autoMergeNote: 'Waits for its branch to be updated: the main branch moved on since Perkins passed it.' }] }));
+    expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')?.textContent)
+      .toBe('Waits for its branch to be updated: the main branch moved on since Perkins passed it.');
+    view.render(snapshot({ ownerPrs: [ready] }));
+    expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
+  });
+});

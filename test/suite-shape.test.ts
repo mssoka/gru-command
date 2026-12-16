@@ -221,7 +221,7 @@ const PINS: Record<string, number> = {
   'board-engine.test.ts': 60,
   'board-frames.test.ts': 5,
   'board-pipeline-view.test.ts': 2,
-  'board-server.test.ts': 71,
+  'board-server.test.ts': 72,
   'bob-state-service.test.ts': 1,
   'bob-scheduler.test.ts': 19,
   'branch-idle-guard.test.ts': 48,

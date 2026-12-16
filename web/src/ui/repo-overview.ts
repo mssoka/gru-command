@@ -236,6 +236,13 @@ export class RepoOverviewPanel {
     const context = repoRunContextTitle(row);
     if (context !== null) ciNode.title = context;
     meta.append(ciNode);
+    // #712: GC merges code here by itself, or has stopped doing so.
+    if (row.merge !== undefined && row.merge !== null) {
+      const merge = el('span', `repo-row__merge repo-row__merge--${row.merge.state}`, row.merge.label);
+      merge.title = row.merge.detail;
+      merge.dataset.mergeState = row.merge.state;
+      meta.append(merge);
+    }
 
     const age = el('span', 'repo-row__age');
     for (const part of repoAgeParts(row)) {

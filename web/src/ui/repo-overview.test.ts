@@ -427,3 +427,23 @@ describe('managed repository overview panel', () => {
     expect(mount.querySelector('.repo-overview__sub')?.textContent).not.toMatch(/Actions/u);
   });
 });
+
+describe('#712: whether GC merges code in a repository by itself', () => {
+  it('the row says so, or says GC stopped, and a row without it says nothing', () => {
+    const { mount, view } = panel();
+    view.render({
+      rows: [
+        row({ key: 'alpha', merge: { state: 'reviewed', label: 'Merges code Perkins passed by itself', detail: 'Code that Perkins passed reaches your main branch without you reading it first.' } }),
+        row({ key: 'beta', displayName: 'beta', merge: { state: 'stopped', label: 'Automatic merges stopped', detail: 'GC stopped: you pressed Undo.' } }),
+        row({ key: 'gamma', displayName: 'gamma' }),
+      ],
+    });
+    const labels = [...mount.querySelectorAll<HTMLElement>('.repo-row')].map((article) => article.querySelector<HTMLElement>('.repo-row__merge'));
+    expect(labels[0]?.textContent).toBe('Merges code Perkins passed by itself');
+    expect(labels[0]?.dataset.mergeState).toBe('reviewed');
+    expect(labels[0]?.title).toBe('Code that Perkins passed reaches your main branch without you reading it first.');
+    expect(labels[1]?.textContent).toBe('Automatic merges stopped');
+    expect(labels[1]?.classList.contains('repo-row__merge--stopped')).toBe(true);
+    expect(labels[2]).toBeNull();
+  });
+});
