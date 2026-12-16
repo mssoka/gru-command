@@ -567,6 +567,21 @@ describe('board server-frame validator', () => {
     }
   });
 
+  it('the plan a job builds a heist of (#693 phase 3): absent from an older server, null for none, otherwise its id and name', () => {
+    const withPlan = (plan: unknown): unknown => {
+      const base = snapshot();
+      const [repo] = base.repos;
+      return { ...base, repos: [{ ...repo!, jobs: [{ ...repo!.jobs[0]!, plan }] }] };
+    };
+    expect(isValidSnapshot(snapshot())).toBe(true);
+    for (const accepted of [null, { id: 'plan-0123456789ab', name: 'Pantry Pal' }, { id: 'plan-0123456789ab', name: '' }]) {
+      expect(isValidSnapshot(withPlan(accepted)), JSON.stringify(accepted)).toBe(true);
+    }
+    for (const broken of [{ id: '', name: 'Pantry Pal' }, { id: ' ', name: 'Pantry Pal' }, { id: 'plan-1' }, { name: 'Pantry Pal' }, { id: 7, name: 'x' }, 'Pantry Pal', []]) {
+      expect(isValidSnapshot(withPlan(broken)), JSON.stringify(broken)).toBe(false);
+    }
+  });
+
   it('FOR YOU ownerPrs media: absent/null tolerated, head-bound captures accepted, anything stale or guessed rejected', () => {
     const sha = 'a'.repeat(40);
     const ready = {
