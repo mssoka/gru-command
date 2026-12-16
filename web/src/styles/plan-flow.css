@@ -40,7 +40,7 @@
   position: fixed;
   inset: 0;
   z-index: 60;
-  padding: 16px;
+  padding: 12px;
   background: var(--paper);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -48,7 +48,7 @@
 .plan-flow-layer__box {
   min-height: 100%;
   box-sizing: border-box;
-  padding: 18px 20px;
+  padding: 18px 16px;
   border: var(--outline);
   border-radius: var(--radius-lg);
   background: var(--card);
@@ -59,9 +59,10 @@
 body.plan-flow-open { overflow: hidden; }
 .plan-flow-layer .plan-flow { margin: 0; padding: 0; border: 0; }
 .plan-flow.is-large { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'notes' 'bar' 'frame' 'foot'; }
-/* The panel spans every row; the last row, flexible, takes whatever height
- * it has over the rest, so the bar and the road stay where they were. */
-.plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto auto auto auto 1fr; grid-template-areas: 'head panel' 'notes panel' 'bar panel' 'frame panel' 'foot panel' '. panel'; column-gap: 18px; align-items: start; }
+/* The heading and the bar keep the whole width, so a step opening never
+ * wraps them; the panel takes the rows from the road down, the last one
+ * flexible: the bar and the road stay where they were. */
+.plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto auto auto auto 1fr; grid-template-areas: 'head head' 'notes notes' 'bar bar' 'frame panel' 'foot panel' '. panel'; column-gap: 18px; align-items: start; }
 .plan-flow.is-large > .plan-flow__head { grid-area: head; }
 .plan-flow.is-large > .plan-flow__notes { grid-area: notes; }
 .plan-flow.is-large > .plan-flow__bar { grid-area: bar; }
@@ -79,16 +80,16 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__close-large { margin-left: auto; }
 .plan-flow__glyph { display: inline-block; }
 
-/* ── In the Blueprint: the whole road as a picture; a tap opens it large ── */
+/* ── In the Blueprint: the whole road as a picture; a tap opens it large.
+   "See it large" sits on the heading's line, on the right; on a phone,
+   under the picture, full width. Never on the drawing. ── */
+.plan-flow:not(.is-large) { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.plan-flow:not(.is-large) > * { grid-column: 1 / -1; }
+.plan-flow:not(.is-large) > .plan-flow__head { grid-column: 1; }
+.plan-flow:not(.is-large) > .plan-flow__large { grid-column: 2; }
 .plan-flow:not(.is-large) .plan-flow__frame { cursor: zoom-in; }
 .plan-flow:not(.is-large) .plan-flow__canvas { pointer-events: none; }
-.plan-flow__large {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  font-size: 14px;
-  padding: 9px 16px;
-}
+.plan-flow__large { font-size: 14px; padding: 9px 16px; }
 .plan-flow__large[hidden] { display: none; }
 
 /* ── Notes: words on a step Margo took out, a write that went unseen ── */
@@ -193,24 +194,28 @@ body.plan-flow-open { overflow: hidden; }
 
 /* ── The diagram ── */
 .plan-flow__frame { position: relative; min-width: 0; }
-/* More of the road is a swipe away: a small chip in the strip under the
-   drawing, never over a step's words. */
+/* More of the road is a swipe away, or a press of ‹ or ›: buttons in the
+   strip under the drawing, never over a step's words; off at their ends. */
 .plan-flow__more {
   position: absolute;
-  bottom: 5px;
-  width: 30px;
-  height: 18px;
-  pointer-events: none;
+  bottom: 3px;
+  width: 40px;
+  height: 26px;
+  padding: 0;
   display: grid;
   place-items: center;
   border: var(--outline-thin);
   border-radius: 999px;
   background: var(--card);
   color: var(--ink);
+  font: inherit;
   font-weight: 800;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1;
+  cursor: pointer;
 }
+.plan-flow__more:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__more:disabled { background: var(--soft); color: var(--muted); cursor: default; }
 .plan-flow__more[hidden] { display: none; }
 .plan-flow__more--left { left: 10px; }
 .plan-flow__more--right { right: 10px; }
@@ -227,7 +232,7 @@ body.plan-flow-open { overflow: hidden; }
   border-radius: var(--radius-md);
   background: var(--card);
 }
-.plan-flow__view.is-wide { padding-bottom: 28px; }
+.plan-flow__view.is-wide { padding-bottom: 34px; }
 .plan-flow__canvas { position: relative; margin: 0 auto; }
 .plan-flow__svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
 .plan-flow__svg text { font-family: var(--font-body); }
@@ -265,6 +270,11 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__lane--app .plan-flow__lane-bg { fill: var(--pf-lane-app); }
 .plan-flow__lane--behind .plan-flow__lane-bg { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 6 6; }
 .plan-flow__lane-name { fill: var(--faint); font-size: 11px; font-weight: 800; letter-spacing: 0.18em; }
+/* A lane's name sits over the roads on its lane's own colour, so a road that
+   must pass under it shows on both sides and never hides a letter. */
+.plan-flow__lane-name-back { fill: var(--soft); }
+.plan-flow__lane--app .plan-flow__lane-name-back { fill: var(--pf-lane-app); }
+.plan-flow__lane--behind .plan-flow__lane-name-back { fill: var(--card); }
 /* On the dark app band --faint falls under 4.5:1; --muted keeps AA. */
 .dark .plan-flow__lane-name { fill: var(--muted); }
 
@@ -451,7 +461,8 @@ body.plan-flow-open { overflow: hidden; }
   .plan-flow.is-large .plan-flow__heading { flex: 1 1 0; min-width: 0; }
   .plan-flow.is-large .plan-flow__close-large { order: 1; }
   .plan-flow.is-large .plan-flow__head-note { order: 2; flex-basis: 100%; }
-  .plan-flow__large { right: 8px; bottom: 8px; font-size: 13px; padding: 7px 12px; }
+  .plan-flow:not(.is-large) { grid-template-columns: minmax(0, 1fr); }
+  .plan-flow:not(.is-large) > .plan-flow__large { grid-column: 1; order: 1; }
   .plan-flow__bar .plan-flow__spacer { display: none; }
   .plan-flow__panel {
     position: fixed;

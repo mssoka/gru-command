@@ -195,6 +195,21 @@ describe('opened at an answered card', () => {
     const reworded = { ...answered, cardRevision: 2 };
     expect(createDeck([reworded, WEB], first.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: 'no server', cardRevision: 2 });
   });
+
+  it('drops a draft made before Margo recorded the answer, and opens filled in from the answer on record', () => {
+    // The owner picks a way on the card while it waits, and closes the deck.
+    const before = chooseNumber(createDeck([DATA, WEB]), 1);
+    expect(before.drafts['data-storage']).toMatchObject({ choice: 'shared' });
+    // Margo records "local" from the conversation; Change my answer opens on it, not on the stale pick.
+    const recorded = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'planner' as const, answeredAt: '2026-12-16T10:00:00.000Z', note: null };
+    expect(createDeck([recorded, WEB], before.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'local', note: '' });
+    // A change started on an answer that has since been recorded anew is dropped too.
+    const changing = chooseNumber(createDeck([recorded, WEB], {}, {}, 'data-storage'), 1);
+    const anew = { ...recorded, answer: { kind: 'option' as const, optionId: 'paper' }, answeredAt: '2026-12-16T11:00:00.000Z' };
+    expect(createDeck([anew, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'paper' });
+    // One made while changing this answer is kept.
+    expect(createDeck([recorded, WEB], changing.drafts, {}, 'data-storage').drafts['data-storage']).toMatchObject({ choice: 'shared' });
+  });
 });
 
 describe("Margo's pick is pre-selected", () => {
@@ -423,7 +438,7 @@ describe('a sitting after an earlier one', () => {
     const typed = setNote(setWords(chooseNumber(createDeck([WEB]), 2), 'a phone app'), 'ask me first');
     const again = createDeck([DATA, WEB], typed.drafts);
     expect(shownKey(again)).toBe('data-storage');
-    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', cardRevision: 1, choice: 'change', words: 'a phone app', note: 'ask me first' });
+    expect(draftFor(again, WEB)).toEqual({ kind: 'keep', cardRevision: 1, choice: 'change', words: 'a phone app', note: 'ask me first', changing: null });
     expect(pendingAnswer(park(again))).toEqual({ ok: true, answer: { kind: 'change', text: 'a phone app' }, note: 'ask me first' });
   });
 

@@ -91,8 +91,11 @@ export const ROAD_WIDTH = 24;
 const ROAD_CLEAR = ROAD_WIDTH / 2 + 2;
 /** Two roads side by side keep their centre lines this far apart. */
 const ROAD_APART = ROAD_WIDTH + 2;
-/** Roads that meet at a step may run together this close to it. */
-const JOIN = 30;
+/** Roads that meet at a step may run together this close to it (a little
+ * less than the drawing is held to, so what is chosen also reads so). */
+const JOIN = 24;
+/** A way into a step and a way out of it keep apart this close to it. */
+const PASS = 6;
 /** Side by side for longer than this, two roads read as one. */
 const RUN_MAX = 24;
 /** A road leaves or reaches a step up or down at its middle, or this far
@@ -197,6 +200,8 @@ export type FlowTrack =
  * or reaches it going up or down.
  * - `line`: straight, within a lane.
  * - `curve`: a soft curve between lanes.
+ * - `ease`: level out of its step for `out` and into the next for `into`
+ *   (past a caption or the dashed tag), with a soft curve between.
  * - `turn`: out of a decision's top or bottom corner, then a curve.
  * - `run`: on along the start's lane, then down or up into the target.
  * - `early`: up or down at once, then along the target's lane.
@@ -205,6 +210,7 @@ export type FlowTrack =
 export type FlowRoute =
   | { readonly kind: 'line' }
   | { readonly kind: 'curve' }
+  | { readonly kind: 'ease'; readonly out: number; readonly into: number }
   | { readonly kind: 'turn' }
   | { readonly kind: 'run'; readonly enter: number }
   | { readonly kind: 'early'; readonly exit: number }
@@ -600,17 +606,32 @@ export function laneNameWidth(name: string): number {
   return textWidth(upper, LANE_NAME_SIZE) + [...upper].length * LANE_NAME_SIZE * LANE_NAME_SPACING;
 }
 
+/** A lane's name with its backing, at the lane's `top`: drawn over the
+ * roads, so a road that must pass under it never hides a letter. */
+export function laneNameBox(name: string, top: number): FlowBounds {
+  return { left: LANE_NAME_X - 5, right: LANE_NAME_X + laneNameWidth(name) * 1.06 + 5, top: top + 5, bottom: top + 22 };
+}
+
 function laneNameBounds(band: FlowLaneBand): FlowBounds {
-  return { left: LANE_NAME_X - 2, right: LANE_NAME_X + laneNameWidth(band.name) * 1.06 + 4, top: band.top + 5, bottom: band.top + 22 };
+  return laneNameBox(band.name, band.top);
 }
 
 // ── Where the steps go ──
 
 /** Each step after the one before along the road; never on top of a step in
- * its own lane; room for a start's caption and for a branch's words. */
-function sweepX(graph: FlowGraph): ReadonlyMap<string, number> {
+ * its own lane, or of its lane's name; room for a start's caption and for a
+ * branch's words. */
+function sweepX(graph: FlowGraph, bands: readonly FlowLaneBand[], room: ReadonlyMap<string, number>): ReadonlyMap<string, number> {
   const step = (id: string): FlowStep => graph.steps.get(id)!;
   const far = (id: string): number => reach(step(id));
+  // A step that reaches up into its lane's name (a diamond's tip) starts right of it.
+  const clearOfName = (id: string): number => {
+    const band = bands.find((candidate) => candidate.id === laneOf(step(id)));
+    if (band === undefined) return 0;
+    const name = laneNameBox(band.name, 0);
+    const y = step(id).behind ? BEHIND_STEP_Y : STEP_Y;
+    return Math.max(0, ...stepBoxes(step(id)).filter((box) => y + box.top < name.bottom + PILL_CLEARANCE).map((box) => name.right + PILL_CLEARANCE - box.left));
+  };
   const labelOf = (from: string, to: string): string | null => (graph.out.get(from) ?? []).find((way) => way.to === to)?.label ?? null;
   // The room a decision keeps after it in its lane: look A's, or its widest branch's words.
   const labelRoom = (id: string): number => {
@@ -622,7 +643,7 @@ function sweepX(graph: FlowGraph): ReadonlyMap<string, number> {
   let previous: string | null = null;
   for (const id of graph.order) {
     const lane = laneOf(step(id));
-    let at = Math.max(LEFT + (step(id).kind === 'start' ? START_RADIUS : 0), EDGE + far(id));
+    let at = Math.max(LEFT + (step(id).kind === 'start' ? START_RADIUS : 0), EDGE + far(id), clearOfName(id));
     if (previous !== null) at = Math.max(at, x.get(previous)! + (laneOf(step(previous)) === lane ? 0 : CROSS));
     for (const before of graph.preds.get(id) ?? []) {
       if (graph.back.has(edgeKey(before, id)) || !x.has(before)) continue;
@@ -644,7 +665,7 @@ function sweepX(graph: FlowGraph): ReadonlyMap<string, number> {
       const room = step(last).kind === 'decision' ? labelRoom(last) : sibling !== undefined ? labelRoom(sibling) : 0;
       at = Math.max(at, x.get(last)! + far(last) + far(id) + GAP + room);
     }
-    x.set(id, at);
+    x.set(id, at + (room.get(id) ?? 0));
     lastInLane.set(lane, id);
     previous = id;
   }
@@ -743,6 +764,14 @@ export function routePath(route: FlowRoute, a: FlowPlace, b: FlowPlace, at: Flow
       const pull = Math.max(34, Math.abs(b.x - a.x) * 0.55);
       return { from: [a.x, a.y], segments: [{ kind: 'C', c1: [a.x + pull, a.y], c2: [b.x - pull, b.y], to: [b.x, b.y] }] };
     }
+    case 'ease': {
+      const [sx, ex] = [a.x + route.out, b.x - route.into];
+      const pull = Math.max(34, Math.abs(ex - sx) * 0.55);
+      return {
+        from: [a.x, a.y],
+        segments: [{ kind: 'L', to: [sx, a.y] }, { kind: 'C', c1: [sx + pull, a.y], c2: [ex - pull, b.y], to: [ex, b.y] }, { kind: 'L', to: [b.x, b.y] }],
+      };
+    }
     case 'turn': {
       // A fork: the other way leaves from the diamond's top or bottom corner.
       const sy = a.y + (b.y > a.y ? DIAMOND : -DIAMOND);
@@ -783,8 +812,12 @@ export function pathPoints(path: FlowPath): readonly FlowPoint[] {
   for (const segment of path.segments) {
     if (segment.kind === 'L') points.push(segment.to);
     else {
-      for (let step = 1; step <= 16; step += 1) {
-        const t = step / 16;
+      // Chords at most about 8 long, so a long curve is read where it is drawn.
+      const controls = segment.kind === 'Q' ? [from, segment.c, segment.to] : [from, segment.c1, segment.c2, segment.to];
+      const reach = controls.slice(1).reduce((sum, point, index) => sum + Math.hypot(point[0] - controls[index]![0], point[1] - controls[index]![1]), 0);
+      const parts = Math.max(16, Math.ceil(reach / 8));
+      for (let step = 1; step <= parts; step += 1) {
+        const t = step / parts;
         const u = 1 - t;
         points.push(segment.kind === 'Q'
           ? [u * u * from[0] + 2 * u * t * segment.c[0] + t * t * segment.to[0], u * u * from[1] + 2 * u * t * segment.c[1] + t * t * segment.to[1]]
@@ -835,9 +868,11 @@ interface Line {
   readonly box: FlowBounds;
 }
 
-/** A road that is drawn, its points by cell. */
+/** A road that is drawn, its points by cell; and the cells within one of
+ * them, where another road may come within a cell of it. */
 interface IndexedLine extends Line {
   readonly cells: ReadonlyMap<number, readonly number[]>;
+  readonly reach: ReadonlySet<number>;
 }
 
 const SAMPLE = 6;
@@ -848,7 +883,24 @@ const cellKey = (cx: number, cy: number): number => (cx + 4096) * 8192 + (cy + 4
 function nearPoints(line: IndexedLine, [x, y]: FlowPoint): readonly number[] {
   const [cx, cy] = [Math.floor(x / CELL), Math.floor(y / CELL)];
   const found: number[] = [];
-  for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) found.push(...(line.cells.get(cellKey(cx + dx, cy + dy)) ?? []));
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      const cell = line.cells.get(cellKey(cx + dx, cy + dy));
+      if (cell !== undefined) for (const k of cell) found.push(k);
+    }
+  }
+  return found;
+}
+
+/** The indexes of `line`'s points that may lie within `margin` of `box` (a cell's give). */
+function pointsNear(line: IndexedLine, box: FlowBounds, margin: number): readonly number[] {
+  const found: number[] = [];
+  for (let cx = Math.floor((box.left - margin) / CELL); cx <= Math.floor((box.right + margin) / CELL); cx += 1) {
+    for (let cy = Math.floor((box.top - margin) / CELL); cy <= Math.floor((box.bottom + margin) / CELL); cy += 1) {
+      const cell = line.cells.get(cellKey(cx, cy));
+      if (cell !== undefined) for (const k of cell) found.push(k);
+    }
+  }
   return found;
 }
 
@@ -872,14 +924,29 @@ function lineOf(path: FlowPath): Line {
 
 function indexed(line: Line): IndexedLine {
   const cells = new Map<number, number[]>();
-  line.points.forEach(([px, py], index) => {
-    const key = cellKey(Math.floor(px / CELL), Math.floor(py / CELL));
+  const reach = new Set<number>();
+  for (let index = 0; index < line.points.length; index += 1) {
+    const point = line.points[index]!;
+    const cx = Math.floor(point[0] / CELL);
+    const cy = Math.floor(point[1] / CELL);
+    const key = cellKey(cx, cy);
     const list = cells.get(key);
-    if (list === undefined) cells.set(key, [index]);
-    else list.push(index);
-  });
-  return { ...line, cells };
+    if (list !== undefined) {
+      list.push(index);
+      continue;
+    }
+    cells.set(key, [index]);
+    for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) reach.add(cellKey(cx + dx, cy + dy));
+  }
+  return { ...line, cells, reach };
 }
+
+/** Whether any point of `line` may be within a cell of `other`. */
+function touches(line: IndexedLine, other: IndexedLine): boolean {
+  for (const key of line.cells.keys()) if (other.reach.has(key)) return true;
+  return false;
+}
+
 
 function lineAt(line: Line, t: number): FlowPlace {
   const total = line.along.at(-1)!;
@@ -919,35 +986,115 @@ interface Placed {
 }
 
 /** Whether a shape fits; how many lesser faults it has (it crosses its own
- * step's words, or its words sit on another road); and, judged in full, how
- * badly one that does not fit fails. */
+ * step's words, passes under a lane's name, or its words sit on another
+ * road); and, judged in full, how badly one that does not fit fails, with
+ * the roads already placed that it runs beside or straight on into. */
 interface Verdict {
   readonly fits: boolean;
   readonly faults: number;
   readonly trouble: number;
   readonly labelAt: number | null;
+  readonly blockers: readonly string[];
+  /** It crosses its own step's words: a caption, the dashed tag. */
+  readonly ownWords: boolean;
 }
 
-/** True when `line` runs beside `other` for longer than `RUN_MAX`, away from the steps they share. */
-function runsAlong(line: Line, other: IndexedLine, shared: readonly FlowBounds[]): boolean {
-  if (!overlaps(line.box, other.box, ROAD_APART)) return false;
+/** True near a step two roads share, where they may meet: within `margin` of
+ * its shape (a diamond as drawn, not its boxes). */
+type NearShared = (point: FlowPoint) => boolean;
+
+function nearShared(context: RouteContext, ids: readonly string[], margin: number): NearShared {
+  const tests = ids.map((id): NearShared => {
+    const step = context.graph.steps.get(id)!;
+    if (step.kind === 'decision') {
+      const { x, y } = context.places.get(id)!;
+      return ([px, py]) => (Math.abs(px - x) + Math.abs(py - y) - DIAMOND) / Math.SQRT2 < margin;
+    }
+    const boxes = context.obstacles.filter((obstacle) => obstacle.id === id && !obstacle.words).map((obstacle) => obstacle.box);
+    return (point) => boxes.some((box) => distanceTo(box, point) < margin);
+  });
+  return (point) => tests.some((test) => test(point));
+}
+
+/** Two stretches of road closer to one heading than this (32 degrees: the
+ * oracle reads 25 over longer arms) run side by side. */
+const SIDE_BY_SIDE = Math.cos((32 * Math.PI) / 180);
+
+/** The index of `other`'s point nearest `p` within a cell of it, away from
+ * the steps they share; -1 when there is none. The hot loop of the router:
+ * squared distances, nothing made. */
+function nearestPoint(other: IndexedLine, p: FlowPoint, shared: NearShared): number {
+  const cx = Math.floor(p[0] / CELL);
+  const cy = Math.floor(p[1] / CELL);
+  let best = Infinity;
+  let at = -1;
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) {
+      const cell = other.cells.get(cellKey(cx + dx, cy + dy));
+      if (cell === undefined) continue;
+      for (let n = 0; n < cell.length; n += 1) {
+        const k = cell[n]!;
+        const q = other.points[k]!;
+        const ex = q[0] - p[0];
+        const ey = q[1] - p[1];
+        const d = ex * ex + ey * ey;
+        if (d < best && !shared(q)) {
+          best = d;
+          at = k;
+        }
+      }
+    }
+  }
+  return at;
+}
+
+/** The squared distance from `p` to the stretch of `line` from point `k` to the next. */
+function toStretch2(line: Line, p: FlowPoint, k: number): number {
+  const q = line.points[k]!;
+  const r = line.points[k + 1];
+  if (r === undefined) return (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
+  const dx = r[0] - q[0];
+  const dy = r[1] - q[1];
+  const f = Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / (dx * dx + dy * dy || 1)));
+  const ex = q[0] + dx * f - p[0];
+  const ey = q[1] + dy * f - p[1];
+  return ex * ex + ey * ey;
+}
+
+/** True when `line` runs beside `other` for longer than `RUN_MAX`, away
+ * from the steps they share, measured along either of them. */
+function runsAlong(line: IndexedLine, other: IndexedLine, shared: NearShared, near: Contact): boolean {
+  return runsAlongOf(line, other, shared, near.mine) || runsAlongOf(other, line, shared, near.theirs);
+}
+
+/** Where two roads come within a cell of each other: the indexes of each
+ * one's points there, in order. Every check of a pair reads only these. */
+interface Contact {
+  readonly mine: readonly number[];
+  readonly theirs: readonly number[];
+}
+
+function contactOf(line: IndexedLine, other: IndexedLine): readonly number[] {
+  const found: number[] = [];
+  for (const [key, indexes] of line.cells) if (other.reach.has(key)) for (const k of indexes) found.push(k);
+  return found.sort((a, b) => a - b);
+}
+
+function runsAlongOf(line: Line, other: IndexedLine, shared: NearShared, near: readonly number[]): boolean {
   let run = 0;
-  for (let index = 1; index < line.points.length; index += 1) {
+  let last = -2;
+  for (const index of near) {
+    // A point out of reach between two in reach breaks the run.
+    if (index !== last + 1) run = 0;
+    last = index;
+    if (index === 0) continue;
     const p = line.points[index]!;
-    if (shared.some((box) => inside(box, p, JOIN)) || !inside(other.box, p, ROAD_APART)) {
+    if (shared(p)) {
       run = 0;
       continue;
     }
-    let best = Infinity;
-    let at = -1;
-    for (const k of nearPoints(other, p)) {
-      const q = other.points[k]!;
-      const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
-      if (d < best) {
-        best = d;
-        at = k;
-      }
-    }
+    const at = nearestPoint(other, p, shared);
+    const best = at < 0 ? Infinity : Math.hypot(other.points[at]![0] - p[0], other.points[at]![1] - p[1]);
     if (best >= ROAD_APART) {
       run = 0;
       continue;
@@ -958,12 +1105,122 @@ function runsAlong(line: Line, other: IndexedLine, shared: readonly FlowBounds[]
     const [vx, vy] = [q1[0] - q0[0], q1[1] - q0[1]];
     const cos = Math.abs(ux * vx + uy * vy) / (Math.hypot(ux, uy) * Math.hypot(vx, vy) || 1);
     // Side by side, or on top of each other whichever way they head.
-    if (cos < 0.9 && best >= SAMPLE) {
+    if (cos < SIDE_BY_SIDE && best >= SAMPLE) {
       run = 0;
       continue;
     }
     run += Math.hypot(ux, uy);
     if (run > RUN_MAX) return true;
+  }
+  return false;
+}
+
+/** How far along each road its arms are read at a junction. */
+const ARM = 30;
+/** An arm shorter than this (the road ends in a step there) is not read. */
+const ARM_MIN = 12;
+/** And their roads that near one line, across. */
+const IN_LINE = ROAD_WIDTH / 2;
+/** Two arms closer to one line than this many degrees read as one road. */
+const STRAIGHT_ON_DEGREES = 30;
+const STRAIGHT_ON = Math.cos((STRAIGHT_ON_DEGREES * Math.PI) / 180);
+
+/** The way `line` goes from its point `index`, `ARM` along it forwards or
+ * back; null where it ends sooner. */
+function armOf(line: Line, index: number, forward: boolean): FlowPoint | null {
+  const total = line.along.at(-1)!;
+  const from = line.along[index]!;
+  const to = Math.min(total, Math.max(0, forward ? from + ARM : from - ARM));
+  if (Math.abs(to - from) < ARM_MIN || total === 0) return null;
+  // Walk from the point itself: a few samples, not the whole road.
+  let k = index;
+  if (forward) while (k < line.points.length - 1 && line.along[k + 1]! < to) k += 1;
+  else while (k > 0 && line.along[k - 1]! > to) k -= 1;
+  const [a, b] = forward ? [line.points[k]!, line.points[Math.min(k + 1, line.points.length - 1)]!] : [line.points[k]!, line.points[Math.max(k - 1, 0)]!];
+  const [da, db] = forward ? [line.along[k]!, line.along[Math.min(k + 1, line.points.length - 1)]!] : [line.along[k]!, line.along[Math.max(k - 1, 0)]!];
+  const f = db === da ? 0 : (to - da) / (db - da);
+  const p = line.points[index]!;
+  return [a[0] + (b[0] - a[0]) * f - p[0], a[1] + (b[1] - a[1]) * f - p[1]];
+}
+
+/**
+ * True when `line` meets `other` (crosses it, or comes within a road's
+ * width) where one's way in runs straight on into the other's way out, in
+ * line with it: the casings fill the meeting in, and the eye reads one road
+ * neither is. Roads that cross clearly, at a wide angle, pass; so do two
+ * roads a level apart (side by side is `runsAlong`'s), and two ways into
+ * one step, or out of one, which may meet near it. Near a step they share
+ * is left out.
+ */
+function meetsStraightOn(line: Line, other: IndexedLine, shared: NearShared, near: readonly number[]): boolean {
+  // To the other road's stretches, not just its points, so the sampling
+  // never lets a meeting slip: the point whose stretches come nearest.
+  const apart2 = ROAD_WIDTH * ROAD_WIDTH;
+  const nearest = (p: FlowPoint): number => {
+    const cx = Math.floor(p[0] / CELL);
+    const cy = Math.floor(p[1] / CELL);
+    let best = apart2;
+    let at = -1;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const cell = other.cells.get(cellKey(cx + dx, cy + dy));
+        if (cell === undefined) continue;
+        for (let n = 0; n < cell.length; n += 1) {
+          const k = cell[n]!;
+          const d = Math.min(toStretch2(other, p, k), k > 0 ? toStretch2(other, p, k - 1) : Infinity);
+          if (d < best && !shared(other.points[k]!)) {
+            best = d;
+            at = k;
+          }
+        }
+      }
+    }
+    return at;
+  };
+  // Each meeting stretch (where the two come within a road's width): its
+  // closest point, where it begins and where it ends. A corner the two
+  // share reads straight on at its ends, not where they touch.
+  const picks: [number, number][] = [];
+  let stretch: [number, number][] = [];
+  let best = -1;
+  let bestD = Infinity;
+  let last = -2;
+  const flush = (): void => {
+    if (stretch.length > 0) picks.push(stretch[0]!, stretch[best]!, stretch.at(-1)!);
+    stretch = [];
+    best = -1;
+    bestD = Infinity;
+  };
+  for (const i of near) {
+    if (i !== last + 1) flush();
+    last = i;
+    const p = line.points[i]!;
+    const at = shared(p) ? -1 : nearest(p);
+    if (at < 0) {
+      flush();
+      continue;
+    }
+    const q = other.points[at]!;
+    const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2;
+    if (d < bestD) [best, bestD] = [stretch.length, d];
+    stretch.push([i, at]);
+  }
+  flush();
+  for (const [i, at] of picks) {
+    const p = line.points[i]!;
+    const q = other.points[at]!;
+    const mine = [armOf(line, i, false), armOf(line, i, true)];
+    const theirs = [armOf(other, at, false), armOf(other, at, true)];
+    for (const a of mine) {
+      for (const b of theirs) {
+        if (a === null || b === null) continue;
+        const length = Math.hypot(...a);
+        // In line, not merely side by side: the other road's point sits on
+        // this arm's line (two roads a level apart are beside, not on).
+        const off = Math.abs((q[0] - p[0]) * a[1] - (q[1] - p[1]) * a[0]) / length;
+        if (off < IN_LINE && (a[0] * b[0] + a[1] * b[1]) / (length * Math.hypot(...b)) < -STRAIGHT_ON) return true;
+      }
+    }
   }
   return false;
 }
@@ -978,6 +1235,12 @@ interface RouteContext {
   readonly pills: FlowBounds[];
   /** Each corridor level's taken stretches, by side. */
   readonly corridors: Record<'top' | 'bottom', { readonly left: number; readonly right: number }[][]>;
+  /** What `judge` found of a shape against the steps, and of two shapes side
+   * by side: neither changes while the steps stay put. */
+  readonly memo: {
+    readonly steps: Map<IndexedLine, { readonly crossed: number; readonly ownWords: boolean; readonly underName: boolean }>;
+    readonly pairs: Map<IndexedLine, Map<IndexedLine, boolean>>;
+  };
 }
 
 /** Where along `line` a branch's words sit clear of every step, lane name and
@@ -1008,39 +1271,84 @@ function pillSpot(context: RouteContext, label: string, line: Line, self: string
   return loose === null ? null : { t: loose, onRoad: true };
 }
 
-/** How a road's shape does. `full`: count every way it fails (to pick the
- * least bad when none fits), not just stop at the first. */
-function judge(context: RouteContext, edge: FlowEdge, line: Line, full: boolean): Verdict {
-  const fail = { fits: false, faults: 0, trouble: 1, labelAt: null } as const;
-  let trouble = 0;
-  const near = context.obstacles.filter((obstacle) => overlaps(obstacle.box, line.box, ROAD_CLEAR));
+/** A shape against the steps: how many it runs through (or too near), whether
+ * over its own step's words, whether under a lane's name. */
+function againstSteps(context: RouteContext, edge: FlowEdge, mine: IndexedLine): { readonly crossed: number; readonly ownWords: boolean; readonly underName: boolean } {
+  const near = context.obstacles.filter((obstacle) => overlaps(obstacle.box, mine.box, ROAD_CLEAR));
   const ownShapes = near.filter((obstacle) => !obstacle.words && (obstacle.id === edge.from || obstacle.id === edge.to)).map((obstacle) => obstacle.box);
   const crossed = new Set<string>();
-  let wordsCrossed = false;
-  for (const point of line.points) {
-    if (ownShapes.some((box) => inside(box, point))) continue;
-    for (const obstacle of near) {
-      if (distanceTo(obstacle.box, point) >= ROAD_CLEAR) continue;
-      if (obstacle.id !== edge.from && obstacle.id !== edge.to) {
-        if (!full) return fail;
-        crossed.add(obstacle.id);
-      } else if (obstacle.words && inside(obstacle.box, point)) wordsCrossed = true;
-    }
+  let ownWords = false;
+  // Each step part against the road's points near it (by cell), not every point.
+  for (const obstacle of near) {
+    const own = obstacle.id === edge.from || obstacle.id === edge.to;
+    if ((own && (!obstacle.words || ownWords)) || crossed.has(obstacle.id)) continue;
+    const meets = pointsNear(mine, obstacle.box, ROAD_CLEAR).some((k) => {
+      const point = mine.points[k]!;
+      return distanceTo(obstacle.box, point) < ROAD_CLEAR && !ownShapes.some((box) => inside(box, point));
+    });
+    if (!meets) continue;
+    if (own) ownWords = true;
+    else crossed.add(obstacle.id);
   }
-  trouble += crossed.size * 10;
-  for (const placed of context.placed) {
-    const shared = [edge.from, edge.to].filter((id) => id === placed.edge.from || id === placed.edge.to)
-      .flatMap((id) => context.obstacles.filter((obstacle) => obstacle.id === id && !obstacle.words).map((obstacle) => obstacle.box));
-    if (runsAlong(line, placed.line, shared)) {
-      if (!full) return fail;
+  const underName = context.laneNames.some((name) => overlaps(name, mine.box, ROAD_WIDTH / 2) && mine.points.some((point) => distanceTo(name, point) < ROAD_WIDTH / 2));
+  return { crossed: crossed.size, ownWords, underName };
+}
+
+/** Whether a shape and a road drawn already read as one: side by side, or
+ * one running straight on into the other where they cross. */
+function clashes(context: RouteContext, edge: FlowEdge, mine: IndexedLine, placed: Placed): boolean {
+  const near: Contact = { mine: contactOf(mine, placed.line), theirs: contactOf(placed.line, mine) };
+  // Two ways into one step, or out of one, may meet near it; a way in and
+  // a way out meet only at the step itself, or they read as one road past it.
+  const fork = edge.from === placed.edge.from || edge.to === placed.edge.to;
+  const shared = nearShared(context, [edge.from, edge.to].filter((id) => id === placed.edge.from || id === placed.edge.to), fork ? JOIN : PASS);
+  return runsAlong(mine, placed.line, shared, near) || (!fork && (meetsStraightOn(mine, placed.line, shared, near.mine) || meetsStraightOn(placed.line, mine, shared, near.theirs)));
+}
+
+/** How a road's shape does: counting how badly it fails (to pick the least
+ * bad when none fits, or the road to move) until that is past `limit`, when
+ * it stops; 0 asks only whether it fits. */
+function judge(context: RouteContext, edge: FlowEdge, mine: IndexedLine, limit: number, first: string | null): Verdict {
+  const line: Line = mine;
+  const fail = (trouble: number, blockers: readonly string[] = []): Verdict => ({ fits: false, faults: 0, trouble, labelAt: null, blockers, ownWords: false });
+  let steps = context.memo.steps.get(mine);
+  if (steps === undefined) {
+    steps = againstSteps(context, edge, mine);
+    context.memo.steps.set(mine, steps);
+  }
+  let trouble = steps.crossed * 10;
+  if (trouble > limit) return fail(trouble);
+  let pairs = context.memo.pairs.get(mine);
+  if (pairs === undefined) {
+    pairs = new Map();
+    context.memo.pairs.set(mine, pairs);
+  }
+  const blockers: string[] = [];
+  // The road that stopped the shape before first: the next shape of a road
+  // mostly runs into it too. The order changes nothing but how soon it stops.
+  const lead = first === null ? -1 : context.placed.findIndex((placed) => placed.edge.key === first);
+  const order = lead < 0 ? context.placed : [context.placed[lead]!, ...context.placed.slice(0, lead), ...context.placed.slice(lead + 1)];
+  for (const placed of order) {
+    if (!overlaps(line.box, placed.line.box, ROAD_APART) || !touches(mine, placed.line)) continue;
+    let clash = pairs.get(placed.line);
+    if (clash === undefined) {
+      clash = clashes(context, edge, mine, placed);
+      pairs.set(placed.line, clash);
+    }
+    if (clash) {
       trouble += 5;
+      blockers.push(placed.edge.key);
+      if (trouble > limit) return fail(trouble, blockers);
     }
   }
-  const faults = wordsCrossed ? 1 : 0;
-  if (edge.label === null) return { fits: trouble === 0, faults, trouble, labelAt: null };
+  // Lesser faults: over its own step's words (the worst of them), under a
+  // lane's name (drawn over the road, on its own backing, where nothing fits).
+  const faults = (steps.ownWords ? 2 : 0) + (steps.underName ? 1 : 0);
+  const ownWords = steps.ownWords;
+  if (edge.label === null) return { fits: trouble === 0, faults, trouble, labelAt: null, blockers, ownWords };
   const spot = pillSpot(context, edge.label, line, edge.key);
-  if (spot === null) return { fits: false, faults, trouble: trouble + 3, labelAt: null };
-  return { fits: trouble === 0, faults: faults + (spot.onRoad ? 1 : 0), trouble, labelAt: spot.t };
+  if (spot === null) return { fits: false, faults, trouble: trouble + 3, labelAt: null, blockers, ownWords };
+  return { fits: trouble === 0, faults: faults + (spot.onRoad ? 1 : 0), trouble, labelAt: spot.t, blockers, ownWords };
 }
 
 /** The corridor level a road from `left` to `right` runs in: the nearest
@@ -1059,8 +1367,16 @@ function candidates(context: RouteContext, edge: FlowEdge, bands: readonly FlowL
   const from = graph.steps.get(edge.from)!;
   const to = graph.steps.get(edge.to)!;
   const [a, b] = [places.get(edge.from)!, places.get(edge.to)!];
-  const exits = [...SLOTS];
-  const enters = [...SLOTS];
+  // How far a road runs level out of its step, or into it, to pass its words (a caption, the dashed tag).
+  const words = (id: string): readonly FlowBounds[] => context.obstacles.filter((obstacle) => obstacle.id === id && obstacle.words).map((obstacle) => obstacle.box);
+  const [fromWords, toWords] = [words(edge.from), words(edge.to)];
+  const out = fromWords.length === 0 ? 0 : Math.max(0, ...fromWords.map((box) => box.right - a.x + ROAD_CLEAR));
+  const into = toWords.length === 0 ? 0 : Math.max(0, ...toWords.map((box) => b.x - box.left + ROAD_CLEAR));
+  const ease: FlowRoute | null = out + into > 0 && b.x - into - (a.x + out) >= ROAD_WIDTH ? { kind: 'ease', out, into } : null;
+  // A detour turning up or down past the words: its rounded corner cuts in by a quarter of its radius.
+  const cut = Math.max(LOOP_CORNER, DETOUR_CORNER, 64) / 4;
+  const exits = [...SLOTS, ...(out > 0 ? [out + cut, -(out + cut)] : [])];
+  const enters = [...SLOTS, ...(into > 0 ? [-(into + cut), into + cut] : [])];
   const shown = bands.filter((band) => band.height > 0);
   const ia = shown.findIndex((band) => band.id === laneOf(from));
   const ib = shown.findIndex((band) => band.id === laneOf(to));
@@ -1073,6 +1389,8 @@ function candidates(context: RouteContext, edge: FlowEdge, bands: readonly FlowL
       for (const shape of [natural, ...others]) {
         if (shape === 'run') for (const enter of enters) routes.push({ kind: 'run', enter });
         else routes.push({ kind: shape });
+        // Past a caption or the dashed tag: level out of the one step and into the other.
+        if (shape === natural && ease !== null) routes.push(ease);
       }
       for (const exit of exits) routes.push({ kind: 'early', exit });
     }
@@ -1114,8 +1432,24 @@ function candidates(context: RouteContext, edge: FlowEdge, bands: readonly FlowL
   return routes;
 }
 
+/** A road as placed: its shape and line, its words' box, its corridor stretch. */
+interface Taken {
+  readonly route: FlowRoute;
+  readonly line: IndexedLine;
+  readonly faults: number;
+  readonly labelAt: number | null;
+  readonly ownWords: boolean;
+}
+
+/** How much room a road over its own step's words gets on each side of that step each time, and how many times. */
+const WIDEN = 40;
+const WIDEN_ROUNDS = 3;
+
+/** At most this many shapes of a road that fits nowhere are tried by moving the one road in its way. */
+const MOVES_TRIED = 16;
+
 /** Every road's shape, and where its words go. */
-function routeRoads(context: RouteContext, flow: BlueprintFlow, bands: readonly FlowLaneBand[]): ReadonlyMap<string, { readonly route: FlowRoute; readonly labelAt: number | null }> {
+function routeRoads(context: RouteContext, flow: BlueprintFlow, bands: readonly FlowLaneBand[]): ReadonlyMap<string, { readonly route: FlowRoute; readonly labelAt: number | null; readonly ownWords: boolean }> {
   const { graph, places } = context;
   const mainEdges = new Set(graph.main.slice(1).map((to, index) => edgeKey(graph.main[index]!, to)));
   const span = (edge: FlowEdge): number => Math.abs(places.get(edge.from)!.x - places.get(edge.to)!.x);
@@ -1128,45 +1462,110 @@ function routeRoads(context: RouteContext, flow: BlueprintFlow, bands: readonly 
     ...graph.edges.filter((edge) => edge.back).map((edge, index) => ({ edge, index }))
       .sort((x, y) => span(x.edge) - span(y.edge) || x.index - y.index).map(({ edge }) => edge),
   ];
-  const chosen = new Map<string, { readonly route: FlowRoute; readonly labelAt: number | null }>();
-  for (const edge of queue) {
-    const a = places.get(edge.from)!;
-    const b = places.get(edge.to)!;
-    let best: { readonly route: FlowRoute; readonly line: Line; readonly faults: number; readonly labelAt: number | null } | null = null;
-    const tried = candidates(context, edge, bands, edge.back ? loopSide(flow, graph, edge) : 'top');
-    for (const route of tried) {
-      const line = lineOf(routePath(route, a, b, context.geometry));
-      const verdict = judge(context, edge, line, false);
+  const chosen = new Map<string, Taken & { readonly pill: FlowBounds | null; readonly stretch: { readonly side: 'top' | 'bottom'; readonly level: number; readonly box: { readonly left: number; readonly right: number } } | null }>();
+  const ends = (edge: FlowEdge): readonly [FlowPlace, FlowPlace] => [places.get(edge.from)!, places.get(edge.to)!];
+  const shapes = (edge: FlowEdge): FlowRoute[] => candidates(context, edge, bands, edge.back ? loopSide(flow, graph, edge) : 'top');
+  // A shape's line, drawn once: the rip-up and the least-bad pick come back to it.
+  const lines = new Map<string, IndexedLine>();
+  const lineFor = (edge: FlowEdge, route: FlowRoute): IndexedLine => {
+    const key = `${edge.key} ${JSON.stringify(route)}`;
+    const known = lines.get(key);
+    if (known !== undefined) return known;
+    const [a, b] = ends(edge);
+    const line = indexed(lineOf(routePath(route, a, b, context.geometry)));
+    lines.set(key, line);
+    return line;
+  };
+  // The shape that fits with the fewest lesser faults, the first such.
+  const fitting = (edge: FlowEdge): Taken | null => {
+    let best: Taken | null = null;
+    let hint: string | null = null;
+    for (const route of shapes(edge)) {
+      const line = lineFor(edge, route);
+      const verdict = judge(context, edge, line, 0, hint);
+      hint = verdict.blockers[0] ?? hint;
       if (!verdict.fits) continue;
-      if (best === null || verdict.faults < best.faults) best = { route, line, faults: verdict.faults, labelAt: verdict.labelAt };
+      if (best === null || verdict.faults < best.faults) best = { route, line, faults: verdict.faults, labelAt: verdict.labelAt, ownWords: verdict.ownWords };
       if (verdict.faults === 0) break;
     }
-    // Nothing fits (a crowd of roads into one step): the shape that fails least.
-    if (best === null) {
-      let least = Infinity;
-      for (const route of tried) {
-        const line = lineOf(routePath(route, a, b, context.geometry));
-        const verdict = judge(context, edge, line, true);
-        if (verdict.trouble < least) {
-          least = verdict.trouble;
-          best = { route, line, faults: verdict.faults, labelAt: verdict.labelAt ?? (edge.label === null ? null : 0.5) };
-        }
-      }
-    }
-    const taken = best!;
-    context.placed.push({ edge, line: indexed(taken.line) });
+    return best;
+  };
+  const place = (edge: FlowEdge, taken: Taken): void => {
+    context.placed.push({ edge, line: taken.line });
     const pill = edge.label === null || taken.labelAt === null ? null : pillBounds(edge.label, lineAt(taken.line, taken.labelAt));
     if (pill !== null) context.pills.push(pill);
     const route = taken.route;
+    let stretch = null;
     if (route.kind === 'track' && route.track.kind === 'corridor') {
+      const [a, b] = ends(edge);
       const xs = [a.x + route.exit, b.x + route.enter];
       const levels = context.corridors[route.track.side];
       while (levels.length <= route.track.level) levels.push([]);
-      levels[route.track.level]!.push({ left: Math.min(...xs, pill?.left ?? Infinity), right: Math.max(...xs, pill?.right ?? -Infinity) });
+      const box = { left: Math.min(...xs, pill?.left ?? Infinity), right: Math.max(...xs, pill?.right ?? -Infinity) };
+      levels[route.track.level]!.push(box);
+      stretch = { side: route.track.side, level: route.track.level, box };
     }
-    chosen.set(edge.key, { route, labelAt: taken.labelAt });
+    chosen.set(edge.key, { ...taken, pill, stretch });
+  };
+  const unplace = (edge: FlowEdge): Taken => {
+    const taken = chosen.get(edge.key)!;
+    context.placed.splice(context.placed.findIndex((placed) => placed.edge.key === edge.key), 1);
+    if (taken.pill !== null) context.pills.splice(context.pills.indexOf(taken.pill), 1);
+    if (taken.stretch !== null) {
+      const level = context.corridors[taken.stretch.side][taken.stretch.level]!;
+      level.splice(level.indexOf(taken.stretch.box), 1);
+    }
+    chosen.delete(edge.key);
+    return taken;
+  };
+  // Nothing fits, or only over its own step's words: a shape in the way of
+  // one road only, if that road has another shape that fits (and keeps off
+  // its own words if it did); so two ways out of one step never share a road.
+  const moving = (edge: FlowEdge, clear: boolean): boolean => {
+    let tried = 0;
+    let hint: string | null = null;
+    for (const route of shapes(edge)) {
+      const line = lineFor(edge, route);
+      const verdict = judge(context, edge, line, 5, hint);
+      hint = verdict.blockers[0] ?? hint;
+      if (verdict.blockers.length !== 1 || verdict.trouble !== 5 || (verdict.labelAt === null && edge.label !== null) || (clear && verdict.ownWords)) continue;
+      if (tried++ >= MOVES_TRIED) break;
+      const other = graph.edges.find((candidate) => candidate.key === verdict.blockers[0])!;
+      const before = unplace(other);
+      place(edge, { route, line, faults: verdict.faults, labelAt: verdict.labelAt, ownWords: verdict.ownWords });
+      const moved = fitting(other);
+      if (moved !== null && (!moved.ownWords || before.ownWords)) {
+        place(other, moved);
+        return true;
+      }
+      unplace(edge);
+      place(other, before);
+    }
+    return false;
+  };
+  for (const edge of queue) {
+    const taken = fitting(edge);
+    if (taken !== null) {
+      if (!taken.ownWords || !moving(edge, true)) place(edge, taken);
+      continue;
+    }
+    if (moving(edge, false)) continue;
+    // Still nothing (a crowd of roads into one step): the shape that fails least.
+    let least: Taken | null = null;
+    let trouble = Infinity;
+    let hint: string | null = null;
+    for (const route of shapes(edge)) {
+      const line = lineFor(edge, route);
+      const verdict = judge(context, edge, line, trouble - 1, hint);
+      hint = verdict.blockers[0] ?? hint;
+      if (verdict.trouble < trouble) {
+        trouble = verdict.trouble;
+        least = { route, line, faults: verdict.faults, labelAt: verdict.labelAt ?? (edge.label === null ? null : 0.5), ownWords: verdict.ownWords };
+      }
+    }
+    place(edge, least!);
   }
-  return chosen;
+  return new Map([...chosen].map(([key, taken]) => [key, { route: taken.route, labelAt: taken.labelAt, ownWords: taken.ownWords }] as const));
 }
 
 /** The diagram for a flow: look A, the journey path. */
@@ -1175,13 +1574,6 @@ export function layoutFlow(flow: BlueprintFlow, behind: boolean): FlowLayout {
   const graph = buildFlowGraph(flow, behindShown);
   // Laid out from y 0 first, then moved so everything drawn sits inside the drawing.
   const rawBands = laneBands(flow, behindShown, 0);
-  const x = sweepX(graph);
-  const rawPlaces = new Map<string, FlowPlace>();
-  for (const id of graph.order) {
-    const step = graph.steps.get(id)!;
-    const band = rawBands.find((candidate) => candidate.id === laneOf(step))!;
-    rawPlaces.set(id, { x: x.get(id)!, y: band.top + (step.behind ? BEHIND_STEP_Y : STEP_Y) });
-  }
   const shownBands = rawBands.filter((band) => band.height > 0);
   const lanesBottom = Math.max(...shownBands.map((band) => band.top + band.height));
   const geometryOf = (bands: readonly FlowLaneBand[], dy: number): FlowGeometry => ({
@@ -1189,20 +1581,50 @@ export function layoutFlow(flow: BlueprintFlow, behind: boolean): FlowLayout {
     corridorTop: dy - CORRIDOR_INSET,
     corridorBottom: dy + lanesBottom + CORRIDOR_INSET,
   });
-  const context: RouteContext = {
-    graph,
-    places: rawPlaces,
-    geometry: geometryOf(rawBands, 0),
-    obstacles: graph.order.flatMap((id) => {
+  const attempt = (room: ReadonlyMap<string, number>) => {
+    const x = sweepX(graph, rawBands, room);
+    const rawPlaces = new Map<string, FlowPlace>();
+    for (const id of graph.order) {
       const step = graph.steps.get(id)!;
-      return stepBoxes(step).map((box, index) => ({ id, box: placedBounds(box, rawPlaces.get(id)!), words: index > 0 && step.kind !== 'decision' }));
-    }),
-    laneNames: shownBands.map(laneNameBounds),
-    placed: [],
-    pills: [],
-    corridors: { top: [], bottom: [] },
+      const band = rawBands.find((candidate) => candidate.id === laneOf(step))!;
+      rawPlaces.set(id, { x: x.get(id)!, y: band.top + (step.behind ? BEHIND_STEP_Y : STEP_Y) });
+    }
+    const context: RouteContext = {
+      graph,
+      places: rawPlaces,
+      geometry: geometryOf(rawBands, 0),
+      obstacles: graph.order.flatMap((id) => {
+        const step = graph.steps.get(id)!;
+        return stepBoxes(step).map((box, index) => ({ id, box: placedBounds(box, rawPlaces.get(id)!), words: index > 0 && step.kind !== 'decision' }));
+      }),
+      laneNames: shownBands.map(laneNameBounds),
+      placed: [],
+      pills: [],
+      corridors: { top: [], bottom: [] },
+      memo: { steps: new Map(), pairs: new Map() },
+    };
+    return { rawPlaces, context, routes: routeRoads(context, flow, rawBands) };
   };
-  const routes = routeRoads(context, flow, rawBands);
+  // A road over its own step's words (a caption, the dashed tag) gets more
+  // room on both sides of that step, a few times over, so it can bend clear:
+  // a way on at the step it goes to, a loop at the step it leaves.
+  const room = new Map<string, number>();
+  const widen = (id: string): void => {
+    room.set(id, (room.get(id) ?? 0) + WIDEN);
+  };
+  let drawn = attempt(room);
+  for (let round = 0; round < WIDEN_ROUNDS; round += 1) {
+    const over = graph.edges.filter((edge) => drawn.routes.get(edge.key)!.ownWords);
+    if (over.length === 0) break;
+    for (const edge of over) {
+      const id = edge.back ? edge.from : edge.to;
+      widen(id);
+      const after = graph.order[graph.order.indexOf(id) + 1];
+      if (after !== undefined) widen(after);
+    }
+    drawn = attempt(room);
+  }
+  const { rawPlaces, context, routes } = drawn;
 
   // Everything drawn: steps, roads, words, lane names; the drawing holds it all.
   const boxes: FlowBounds[] = [

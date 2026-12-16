@@ -107,13 +107,14 @@ export function playPick(play: FlowPlay, graph: FlowGraph, from: string, to: str
 
 /** The walk against a graph drawn again (a new revision, or behind the
  * scenes switched): it goes on where it was when that step is still drawn,
- * with what it walked and picked that still applies; otherwise it starts over. */
+ * with what it walked and picked that still applies; otherwise it starts
+ * over, with the picks that still apply. */
 export function keepPlay(play: FlowPlay, graph: FlowGraph): FlowPlay {
-  if (play.at === null) return PLAY_IDLE;
-  if (!graph.order.includes(play.at)) return PLAY_IDLE;
-  const roads = new Set(graph.edges.map((edge) => edge.key));
+  // A way picked ahead stays picked, before Play starts and when it starts over.
   const picked = Object.fromEntries(Object.entries(play.picked)
     .filter(([from, to]) => graph.steps.get(from)?.kind === 'decision' && (graph.out.get(from) ?? []).some((way) => way.to === to)));
+  if (play.at === null || !graph.order.includes(play.at)) return { ...PLAY_IDLE, picked };
+  const roads = new Set(graph.edges.map((edge) => edge.key));
   const kept: FlowPlay = {
     ...play,
     walked: play.walked.filter((key) => roads.has(key)),

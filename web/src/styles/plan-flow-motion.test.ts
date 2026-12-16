@@ -95,11 +95,36 @@ describe('the flow diagram moves by transform only', () => {
     }
   });
 
-  it('draws nothing see-through but the switch\'s real checkbox, and filters nothing', () => {
+  it('draws nothing see-through but the switch\'s real checkbox, and filters nothing, the page behind included', () => {
     const seeThrough = blocks(CSS, /^[^@]/u)
-      .filter((rule) => declarations(rule.body).some(([property, value]) => (/^(fill-|stroke-)?opacity$/u.test(property) && value !== '1') || property === 'filter' || property === 'mix-blend-mode'))
+      .filter((rule) => declarations(rule.body).some(([property, value]) => (/^(fill-|stroke-)?opacity$/u.test(property) && value !== '1') || /^(-webkit-)?(backdrop-)?filter$/u.test(property) || property === 'mix-blend-mode'))
       .map((rule) => rule.prelude);
     expect(seeThrough).toEqual(['.plan-flow__switch-input']);
+  });
+
+  it('the large view is solid: the page\'s yellows never show through a veil', () => {
+    const backgrounds = (selector: string): readonly string[] => blocks(CSS, new RegExp(`^${selector.replace(/[.]/gu, '\\.')}$`, 'u'))
+      .flatMap((rule) => declarations(rule.body).filter(([property]) => /^background(-color)?$/u.test(property)).map(([, value]) => value));
+    expect(backgrounds('.plan-flow-layer')).toEqual(['var(--paper)']);
+    expect(backgrounds('.plan-flow-layer__box')).toEqual(['var(--card)']);
+  });
+
+  it('a lane name\'s backing is solid and in its lane\'s own colour, so a road passes behind the name', () => {
+    const fill = (selector: string): readonly string[] => blocks(CSS, new RegExp(`^${selector.replace(/[.]/gu, '\\.')}$`, 'u'))
+      .flatMap((rule) => declarations(rule.body).filter(([property]) => property === 'fill' || property === 'opacity' || property === 'fill-opacity').map(([property, value]) => `${property}: ${value}`));
+    expect(fill('.plan-flow__lane-name-back')).toEqual(fill('.plan-flow__lane-bg'));
+    expect(fill('.plan-flow__lane--app .plan-flow__lane-name-back')).toEqual(fill('.plan-flow__lane--app .plan-flow__lane-bg'));
+    // A lane behind the scenes is a dashed outline on the road's own card.
+    expect(fill('.plan-flow__lane--behind .plan-flow__lane-name-back')).toEqual(['fill: var(--card)']);
+    const view = blocks(CSS, /^\.plan-flow__view$/u).flatMap((rule) => declarations(rule.body)).filter(([property]) => property === 'background');
+    expect(view).toEqual([['background', 'var(--card)']]);
+  });
+
+  it('a branch\'s words take a tap over their whole target, words and margin alike', () => {
+    const hit = blocks(CSS, /^\.plan-flow__pill-hit$/u).flatMap((rule) => declarations(rule.body));
+    // An SVG shape with no fill takes no pointer: the target is filled, just not seen.
+    expect(hit).toContainEqual(['fill', 'transparent']);
+    expect(hit.filter(([property]) => property === 'pointer-events')).toEqual([]);
   });
 
   it('under reduced motion nothing in the diagram or its large view animates or transitions, the root and the layer included', () => {
@@ -114,7 +139,8 @@ describe('the flow diagram moves by transform only', () => {
     for (const one of moving) {
       for (const selector of one.prelude.split(',').map((part) => part.trim())) {
         const subject = selector.split(/\s+|>/u).filter((part) => part !== '').at(-1)!;
-        expect(subject, selector).toMatch(/^\.plan-flow(-layer)?(__[\w-]+|\b)/u);
+        // The root, the layer or a part of one: .plan-flow-hint is neither.
+        expect(subject, selector).toMatch(/^\.plan-flow(-layer)?(__[\w-]+)?(?![\w-])/u);
       }
     }
   });

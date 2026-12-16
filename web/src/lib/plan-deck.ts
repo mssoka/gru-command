@@ -98,6 +98,10 @@ export interface CardDraft {
   readonly words: string;
   /** The "Add context or ask" box. */
   readonly note: string;
+  /** The answer on record this draft was started to change (`answerOnRecord`),
+   * or null when it was started while the card waited: only a change to the
+   * answer still on record is kept for a later sitting. */
+  readonly changing: string | null;
 }
 
 export interface ParkMark {
@@ -243,9 +247,14 @@ export function createDeck(
   const first = deckOrder(caughtUp)[0]?.key ?? null;
   const answered = startAt === null ? undefined : questions.find((question) => question.key === startAt && question.status === 'answered');
   if (answered === undefined || answered.answer === null) return { ...caughtUp, current: startAt ?? first };
-  // Words from an earlier sitting on this card, as it reads now, stay; else the answer as it stands.
+  // A change from an earlier sitting to this very answer, on the card as it
+  // reads now, stays; else (words from before the answer was recorded, or a
+  // change to an answer since replaced) the answer as it stands.
   const earlier = drafts[answered.key];
-  const draft = earlier !== undefined && earlier.cardRevision === answered.cardRevision ? earlier : draftFromAnswer(answered, answered.answer, answered.note);
+  const record = answerOnRecord(answered.answer, answered.note, answered.answeredBy);
+  const draft = earlier !== undefined && earlier.cardRevision === answered.cardRevision && earlier.changing === record
+    ? earlier
+    : draftFromAnswer(answered, answered.answer, answered.note, record);
   return {
     ...caughtUp,
     current: first,
@@ -301,7 +310,7 @@ function shown(state: PlanDeckState): PlanQuestionJson | null {
 }
 
 function blankDraft(question: PlanQuestionJson): CardDraft {
-  return { kind: question.card.kind, cardRevision: question.cardRevision, choice: null, words: '', note: '' };
+  return { kind: question.card.kind, cardRevision: question.cardRevision, choice: null, words: '', note: '', changing: null };
 }
 
 /** The owner's draft for a card, read against the card as it is now: made
@@ -554,8 +563,14 @@ export function actionRefused(state: PlanDeckState, question: PlanQuestionJson, 
   return { ...state, busy: null, notices: { ...state.notices, [question.key]: notice } };
 }
 
-function draftFromAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): CardDraft {
-  const base = { ...blankDraft(question), note: note ?? '' };
+/** One answer as recorded, to tell it from any other: what it says, its
+ * note and who gave it. */
+function answerOnRecord(answer: PlanAnswerJson, note: string | null, by: string | null): string {
+  return JSON.stringify([answer, note, by]);
+}
+
+function draftFromAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null, changing: string | null): CardDraft {
+  const base = { ...blankDraft(question), note: note ?? '', changing };
   switch (answer.kind) {
     case 'option':
       return { ...base, choice: answer.optionId };
@@ -578,7 +593,7 @@ export function startChange(state: PlanDeckState, key: string): PlanDeckState {
   return {
     ...state,
     editing: key,
-    drafts: { ...state.drafts, [key]: draftFromAnswer(question, entry.answer, entry.note) },
+    drafts: { ...state.drafts, [key]: draftFromAnswer(question, entry.answer, entry.note, answerOnRecord(entry.answer, entry.note, 'owner')) },
     notices: without(state.notices, key),
   };
 }

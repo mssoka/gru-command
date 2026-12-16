@@ -125,23 +125,40 @@ open, and to change a step.
 
 - **Two places, one diagram.** In the Blueprint column it is a picture of
   the whole road, fitted to the column's width (as small as it takes),
-  with **⤢ See it large**: a tap anywhere on it, or the button (its one
-  keyboard stop), opens the large view. The steps there are not separate
+  with **⤢ See it large** on the heading's line, on the right (on a phone
+  under the picture, full width; never on the drawing): a tap anywhere on
+  the picture, or the button (its one keyboard stop), opens the large
+  view. The steps there are not separate
   targets. The large view moves the same diagram, not a copy, into a
   layer over the whole window: a modal dialog ("How <plan> works"), the
   page behind inert, the focus held inside, and Escape or **✕ Close** puts
   it back, with the focus on whatever opened it. Play, the switch and the
   panel live there; the panel opens beside the road (340 px) without
-  moving it. On a phone the large view fills the screen, the road swipes
+  moving the road or the bar. A road wider than the view (the drawing
+  never shrinks below its floor) scrolls sideways: **‹** and **›** under
+  it are buttons ("Back along the road", "On along the road") that move it
+  by most of a view and are off at their ends, and a step comes into view
+  when its panel opens or Play reaches it; the mouse wheel stays the
+  page's. On a phone the large view fills the screen, the road swipes
   sideways and the panel rises from the bottom. Reads of the plan reach
-  the diagram in either place, and nothing is rebuilt when it moves.
-- **The roads.** No road runs through a step that is not its own end, two
-  roads never run on top of each other, a branch's words get room on its
-  road, the start's caption stays clear of the next card, and each loop
-  goes back in a corridor of its own on the side nearer to it, outside the
-  lanes. A property test (`web/src/ui/plan-flow-drawn.test.ts`) checks this
-  over the demo flows, fixed hard cases and 200 seeded generated flows,
-  with its own reading of the drawing.
+  the diagram in either place, and nothing is rebuilt when it moves. After
+  the deck, closing the large view brings See it large into view with the
+  focus on it.
+- **The roads.** No road runs through a step that is not its own end or
+  over its own step's caption or dashed tag; two roads never read as one:
+  not side by side (judged by the road's width with its casing), and not
+  where two cross with the way in on one running nearly straight on into
+  the way out on the other (a clear crossing at a wide angle is fine). A
+  branch's words get room on its road, the start's caption stays clear of
+  the next card, and each loop goes back in a corridor of its own on the
+  side nearer to it, outside the lanes. Roads keep off the lane names where
+  they can; where one cannot, the name is drawn over it on a solid backing
+  in the lane's colour, so the name reads in full and the road shows on
+  both sides. A property test (`web/src/ui/plan-flow-drawn.test.ts`) checks
+  all of this with its own reading of the drawing, never the layout's
+  boxes: the demo flows, the review's hard cases, the 162 flows of the
+  crossing shape, and chosen seeded generated flows (every shape, and the
+  seeds that caught known faults).
 - **Tap a step** in the large view (each is a real button, in reading
   order; one Tab stop for the group, the arrow keys, Home and End move
   between them) to open its panel: what happens there, and what decided
@@ -151,21 +168,23 @@ open, and to change a step.
   the answer alone under its title; the panel reads "✓ You chose: …" and
   "Your answer to …" with **Change my answer**, which opens the deck at
   that card to change it. An assumption reads "Margo's call: …" and says
-  it is under Assumed in the Blueprint, where the owner keeps it or
-  changes it.
+  it is under Assumed in the Blueprint, and to close the view to keep it
+  or change it.
 - **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
   yet", her pick, and **Answer it**, which opens the deck at that card. As
   soon as the card is answered the step is drawn solid with "You chose: …";
   Margo draws it into the plan when the owner next writes.
 - **Change this step** and **Ask Margo about this step** send what the
   owner typed in the panel as a message about the step (`about: {kind:
-  'step', key, intent, revision}`), which starts her turn. Changing an
-  answer from a step starts none. While it sends, both buttons wait; words
+  'step', key, intent, revision}`), which starts her turn; "Sent" says
+  she answers in the conversation, and to close the view to read it.
+  Changing an answer from a step starts none. While it sends, both buttons wait; words
   typed meanwhile stay, and the draft is let go only if it still holds
   what was sent. A read of the plan never takes the focus out of the box.
   A failure says why in the panel, or, with the panel gone, in a note
-  above the diagram. When Margo takes a step out, the words typed on it
-  stay in such a note, with **Put away**.
+  above the diagram. When Margo takes a step out, its box goes with it and
+  the words typed on it stay in such a note, with **Put away**; so do words
+  typed on a step when the plan is archived, and the focus goes to the note.
 - **You changed your answer since** marks a step (a pen badge, and a line
   in its panel) while a card in its `decidedBy` reads
   `changedSinceBlueprint`: "You changed your answer since Margo drew this;
@@ -179,8 +198,10 @@ open, and to change a step.
 - **Play** walks the usual way, one step at a time (**Next step**, or Play
   to keep going). At a decision it waits, and the owner picks the way on;
   a branch's words on the road take a tap too, while Play waits there or
-  ahead of time. A way picked ahead is kept to the end of the walk and
-  through a move, and across a read while it is still a way on.
+  ahead of time. A way picked ahead is kept to the end of the walk, through
+  a move (also one leaving that decision), across a read while it is still
+  a way on, and across the switch, before Play starts or when it starts
+  over.
 - **It keeps its place.** The part keeps its elements across reads of the
   plan: the open panel, typed words, Play's position and the switch stay.
   A new revision glides from the old layout to the new one: steps move and

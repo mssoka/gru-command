@@ -51,6 +51,7 @@ import {
   END_CAPTION_Y,
   END_RADIUS,
   LANE_NAME_X,
+  laneNameBox,
   PILL_HEIGHT,
   START_CAPTION_Y,
   START_RADIUS,
@@ -83,6 +84,8 @@ export const FLOW_DWELL_MS = 1250;
  * to the window's width, down to a floor below which it scrolls sideways
  * (a swipe on a phone: the demo's phone rule). Never above 1.1. */
 const MAX_SCALE = 1.1;
+/** ‹ and › move the road by this much of the view. */
+const MORE_STEP = 0.8;
 const LARGE_FLOOR = 0.75;
 const PHONE_FLOOR = 0.8;
 const PHONE = '(max-width: 640px)';
@@ -500,13 +503,13 @@ class FlowDiagram implements BlueprintPartHandle {
   private readonly behindNote = el('span', 'pp-chip pp-chip--rev plan-flow__behind-note');
   private readonly frameBox = el('div', 'plan-flow__frame');
   private readonly view = el('div', 'plan-flow__view');
-  private readonly moreLeft = el('span', 'plan-flow__more plan-flow__more--left');
-  private readonly moreRight = el('span', 'plan-flow__more plan-flow__more--right');
+  private readonly moreLeft = el('button', 'plan-flow__more plan-flow__more--left');
+  private readonly moreRight = el('button', 'plan-flow__more plan-flow__more--right');
   private readonly largeButton = el('button', 'plan-flow__btn plan-flow__large');
   private readonly alt = el('p', 'plan-flow__alt');
   private readonly canvas = el('div', 'plan-flow__canvas');
   private readonly svg: SVGSVGElement;
-  private readonly layers: Readonly<Record<'bg' | 'casing' | 'base' | 'prog' | 'dots' | 'token' | 'labels' | 'nodes', SVGGElement>>;
+  private readonly layers: Readonly<Record<'bg' | 'casing' | 'base' | 'prog' | 'dots' | 'names' | 'token' | 'labels' | 'nodes', SVGGElement>>;
   private readonly stepsGroup = el('div', 'plan-flow__steps');
   private readonly foot = el('div', 'plan-flow__foot');
   private readonly caption = el('p', 'plan-flow__caption');
@@ -524,7 +527,14 @@ class FlowDiagram implements BlueprintPartHandle {
   /** Holds the diagram's place in the Blueprint while it is in the large view. */
   private readonly away = el('div', 'plan-flow__away');
   private readonly token: SVGGElement;
-  private readonly lanes = new Map<string, { readonly g: SVGGElement; readonly rect: SVGRectElement; readonly label: SVGTextElement }>();
+  private readonly lanes = new Map<string, {
+    readonly g: SVGGElement;
+    readonly rect: SVGRectElement;
+    /** The lane's name and its backing, over the roads. */
+    readonly name: SVGGElement;
+    readonly back: SVGRectElement;
+    readonly label: SVGTextElement;
+  }>();
   private readonly nodes = new Map<string, NodeEls>();
   private readonly roads = new Map<string, RoadEls>();
   private readonly drafts = new Map<string, string>();
@@ -594,7 +604,8 @@ class FlowDiagram implements BlueprintPartHandle {
     const layer = (name: string): SVGGElement => sv('g', { class: `plan-flow__ly-${name}` }, this.svg);
     this.layers = {
       bg: layer('bg'), casing: layer('casing'), base: layer('base'), prog: layer('prog'), dots: layer('dots'),
-      token: layer('token'), labels: layer('labels'), nodes: layer('nodes'),
+      // Lane names over the roads, each on a backing of its lane's colour.
+      names: layer('names'), token: layer('token'), labels: layer('labels'), nodes: layer('nodes'),
     };
     this.token = sv('g', { class: 'plan-flow__token', visibility: 'hidden' }, this.layers.token);
     const tokenIn = sv('g', { class: 'plan-flow__token-in' }, this.token);
@@ -606,11 +617,14 @@ class FlowDiagram implements BlueprintPartHandle {
     this.stepsGroup.addEventListener('keydown', (event) => this.onStepKey(event));
     this.canvas.append(this.svg, this.stepsGroup);
     this.view.append(this.alt, this.canvas);
-    // Edge hints: more of the diagram is a swipe or scroll away. They sit
-    // under the drawing, never over a step's words.
-    for (const more of [this.moreLeft, this.moreRight]) {
-      more.setAttribute('aria-hidden', 'true');
+    // More of the road is a swipe away, or a press of ‹ or ›: they move it
+    // by most of a view. They sit under the drawing, never over a step's
+    // words, and are off at their ends.
+    for (const [more, name, way] of [[this.moreLeft, 'Back along the road', -1], [this.moreRight, 'On along the road', 1]] as const) {
+      more.type = 'button';
+      more.setAttribute('aria-label', name);
       more.hidden = true;
+      more.addEventListener('click', () => this.view.scrollBy({ left: way * Math.round(this.view.clientWidth * MORE_STEP), behavior: reducedMotion() ? 'auto' : 'smooth' }));
     }
     this.largeButton.type = 'button';
     this.largeButton.setAttribute('aria-haspopup', 'dialog');
@@ -619,7 +633,7 @@ class FlowDiagram implements BlueprintPartHandle {
       event.stopPropagation();
       this.openLarge(this.largeButton);
     });
-    this.frameBox.append(this.view, this.moreLeft, this.moreRight, this.largeButton);
+    this.frameBox.append(this.view, this.moreLeft, this.moreRight);
     // In the Blueprint the whole picture opens the large view; the button is its keyboard way in.
     this.frameBox.addEventListener('click', () => {
       if (!this.large) this.openLarge(this.largeButton);
@@ -658,7 +672,8 @@ class FlowDiagram implements BlueprintPartHandle {
     this.panel.append(this.panelIn);
     this.away.setAttribute('aria-hidden', 'true');
 
-    this.root.append(head, this.notesBox, this.bar, this.frameBox, this.foot, this.panel);
+    // See it large on the heading's line (under the picture on a phone), never on the drawing.
+    this.root.append(head, this.largeButton, this.notesBox, this.bar, this.frameBox, this.foot, this.panel);
     this.mount.replaceChildren(this.root);
     this.resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.onResize());
     this.resize?.observe(this.view);
@@ -761,6 +776,9 @@ class FlowDiagram implements BlueprintPartHandle {
     if (!returnFocus) return;
     const back = opener !== null && opener.isConnected && opener.closest('[inert]') === null ? opener : this.largeButton;
     back.focus({ preventScroll: true });
+    // After the deck the page may be far from it: the focus is brought into sight.
+    const { top, bottom } = back.getBoundingClientRect();
+    if (top < 0 || bottom > window.innerHeight) back.scrollIntoView({ block: 'center' });
   }
 
   private releaseBehind(): void {
@@ -823,7 +841,11 @@ class FlowDiagram implements BlueprintPartHandle {
     for (const [id, words] of [...this.drafts]) {
       if (steps.has(id)) continue;
       this.drafts.delete(id);
-      if (this.talk?.stepId === id) this.talk = null;
+      // Its box goes with it, so no later panel holds it.
+      if (this.talk?.stepId === id) {
+        this.talk.wrap.remove();
+        this.talk = null;
+      }
       if (words.trim() === '') continue;
       const title = before?.flow?.steps.find((step) => step.id === id)?.title ?? id;
       this.notes = [...this.notes, { lead: `${PLANNER_NAME} took the step “${title}” out. What you typed there:`, words }];
@@ -922,20 +944,32 @@ class FlowDiagram implements BlueprintPartHandle {
     for (const [id, lane] of this.lanes) {
       if (!wanted.has(id)) {
         lane.g.remove();
+        lane.name.remove();
         this.lanes.delete(id);
       }
     }
     for (const band of layout.lanes) {
       let lane = this.lanes.get(band.id);
       if (lane === undefined) {
-        const g = sv('g', { class: `plan-flow__lane plan-flow__lane--${band.kind}` }, this.layers.bg);
-        lane = { g, rect: sv('rect', { class: 'plan-flow__lane-bg', x: 6, rx: 18 }, g), label: sv('text', { class: 'plan-flow__lane-name', x: LANE_NAME_X }, g) };
+        const g = sv('g', { class: `plan-flow__lane plan-flow__lane--${band.kind}`, 'data-lane': band.id }, this.layers.bg);
+        const name = sv('g', { class: `plan-flow__lane-tag plan-flow__lane--${band.kind}`, 'data-lane': band.id }, this.layers.names);
+        lane = {
+          g, rect: sv('rect', { class: 'plan-flow__lane-bg', x: 6, rx: 18 }, g),
+          name, back: sv('rect', { class: 'plan-flow__lane-name-back', rx: 7 }, name), label: sv('text', { class: 'plan-flow__lane-name', x: LANE_NAME_X }, name),
+        };
         this.lanes.set(band.id, lane);
       }
       lane.label.textContent = band.name.toUpperCase();
+      const box = laneNameBox(band.name, 0);
+      lane.back.setAttribute('x', String(r1(box.left)));
+      lane.back.setAttribute('width', String(r1(box.right - box.left)));
+      lane.back.setAttribute('height', String(r1(box.bottom - box.top)));
     }
     // Drawing order follows the lanes' order.
-    for (const band of layout.lanes) this.layers.bg.append(this.lanes.get(band.id)!.g);
+    for (const band of layout.lanes) {
+      this.layers.bg.append(this.lanes.get(band.id)!.g);
+      this.layers.names.append(this.lanes.get(band.id)!.name);
+    }
   }
 
   private makeRoads(layout: FlowLayout): void {
@@ -1023,7 +1057,9 @@ class FlowDiagram implements BlueprintPartHandle {
       this.scale = room > 0 ? Math.min(MAX_SCALE, room / width) : 1;
       return;
     }
-    const room = (phone ? this.view.clientWidth : this.root.clientWidth) - 16;
+    // On a desktop the whole width inside the view's borders: a road just
+    // over the floor's width still shows whole.
+    const room = phone ? this.view.clientWidth - 16 : this.root.clientWidth - (this.view.offsetWidth - this.view.clientWidth) - 2;
     const fit = room > 0 ? room / width : 1;
     this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, fit));
   }
@@ -1054,7 +1090,9 @@ class FlowDiagram implements BlueprintPartHandle {
       const band = frame.lanes.get(id);
       const shown = band !== undefined && band.height >= 34;
       lane.g.style.display = shown ? '' : 'none';
+      lane.name.style.display = shown ? '' : 'none';
       if (band === undefined) continue;
+      lane.back.setAttribute('y', String(r1(laneNameBox('', band.top).top)));
       lane.rect.setAttribute('y', String(r1(band.top)));
       lane.rect.setAttribute('height', String(r1(Math.max(0, band.height))));
       lane.rect.setAttribute('width', String(r1(frame.width - 12)));
@@ -1094,8 +1132,10 @@ class FlowDiagram implements BlueprintPartHandle {
   private paintMore(): void {
     const { scrollLeft, scrollWidth, clientWidth } = this.view;
     const scrolls = this.large && scrollWidth > clientWidth + 2;
-    this.moreLeft.hidden = !scrolls || scrollLeft <= 2;
-    this.moreRight.hidden = !scrolls || scrollLeft + clientWidth >= scrollWidth - 2;
+    this.moreLeft.hidden = !scrolls;
+    this.moreRight.hidden = !scrolls;
+    this.moreLeft.disabled = scrollLeft <= 2;
+    this.moreRight.disabled = scrollLeft + clientWidth >= scrollWidth - 2;
     this.view.classList.toggle('is-wide', scrolls);
   }
 
@@ -1353,7 +1393,7 @@ class FlowDiagram implements BlueprintPartHandle {
           const row = el('div', 'plan-flow__reason');
           const chip = el('span', 'pp-chip pp-chip--work plan-flow__reason-chip');
           chip.append(`${PLANNER_NAME}'s call: `, el('b', '', reason.says));
-          row.append(chip, el('span', 'plan-flow__reason-why', `${PLANNER_NAME} assumed this without asking you. It is under Assumed in the Blueprint below, where you can keep it or change it.`));
+          row.append(chip, el('span', 'plan-flow__reason-why', `${PLANNER_NAME} assumed this without asking you. It is under Assumed in the Blueprint: close this view to keep it or change it.`));
           kids.push(row);
         }
       }
@@ -1375,8 +1415,19 @@ class FlowDiagram implements BlueprintPartHandle {
     const hadFocus = focused instanceof Node && this.panelBody.contains(focused);
     this.panelBody.replaceChildren(...kids);
     if (facts.archived) {
-      this.talk?.wrap.remove();
+      // The plan takes no more changes: words typed in the box stay on show, as for a step taken out.
+      const talk = this.talk;
       this.talk = null;
+      if (talk !== null) {
+        const boxHadFocus = talk.wrap.contains(document.activeElement);
+        talk.wrap.remove();
+        const words = talk.box.value;
+        this.drafts.delete(talk.stepId);
+        if (words.trim() !== '') {
+          this.addNote({ lead: `The plan was archived. What you typed about “${facts.title}”:`, words });
+          if (boxHadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note:last-child')?.focus({ preventScroll: true });
+        }
+      }
     } else if (this.talk === null || this.talk.stepId !== id) {
       this.talk?.wrap.remove();
       this.talk = this.talkBox(facts);
@@ -1479,8 +1530,8 @@ class FlowDiagram implements BlueprintPartHandle {
       if ((this.drafts.get(talk.stepId) ?? '').trim() === text) this.drafts.delete(talk.stepId);
       if (talk.box.value.trim() === text) talk.box.value = '';
       this.tell(talk, intent === 'change'
-        ? `Sent. ${PLANNER_NAME} changes the step and redraws it; she answers in the conversation.`
-        : `Sent. ${PLANNER_NAME} answers in the conversation.`, null);
+        ? `Sent. ${PLANNER_NAME} changes the step and redraws it, and answers in the conversation: close this view to read it.`
+        : `Sent. ${PLANNER_NAME} answers in the conversation: close this view to read it.`, null);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
       this.tell(talk, `Not sent: ${why}`, { lead: `Your words about “${title}” were not sent: ${why}`, words: text });
@@ -1537,8 +1588,8 @@ class FlowDiagram implements BlueprintPartHandle {
   }
 
   /** One step on. After an end Play starts again, and a way picked ahead of
-   * time stays picked (playNext). A way picked while the marker moves is
-   * still picked when it lands. */
+   * time stays picked (playNext). A way picked while the marker moves, at
+   * the decision it is leaving too, is still picked when it lands. */
   private advance(): void {
     const layout = this.layout;
     if (layout === null) return;
@@ -1548,7 +1599,7 @@ class FlowDiagram implements BlueprintPartHandle {
       this.moveAlong(this.currentPath(move.edge), () => {
         let landed = play;
         for (const [from, to] of Object.entries(this.play.picked)) {
-          if (from !== move.from && before[from] !== to) landed = playPick(landed, layout.graph, from, to);
+          if (before[from] !== to) landed = playPick(landed, layout.graph, from, to);
         }
         this.arrived(landed);
       });
@@ -1636,7 +1687,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.paintPlay();
     if (waited) {
       if (this.playing) this.advance();
-      else this.caption.textContent = `“${label}” it is. Press Next step or Play.`;
+      else this.caption.textContent = `“${label}” it is. Press Next step or ${this.playLabel.textContent}.`;
     } else {
       this.caption.textContent = `When Play reaches “${layout.graph.steps.get(from)!.title}”, it goes “${label}”.`;
     }

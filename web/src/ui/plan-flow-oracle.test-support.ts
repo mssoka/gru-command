@@ -35,6 +35,8 @@ interface DrawnStep {
   readonly card: { readonly box: Box; readonly wordsFrom: number } | null;
   /** The words written on a card. */
   readonly words: readonly Box[];
+  /** Its words outside its body: a caption, the dashed tag. */
+  readonly labels: readonly Box[];
 }
 
 interface DrawnRoad {
@@ -42,33 +44,64 @@ interface DrawnRoad {
   readonly from: string;
   readonly to: string;
   readonly points: readonly Point[];
+  /** How far along the road each point is. */
+  readonly along: readonly number[];
   readonly box: Box;
-  /** Its points by 4-unit cell. */
-  readonly cells: ReadonlyMap<string, readonly Point[]>;
+  /** Its points' indexes by `ORACLE_CASING` cell. */
+  readonly cells: ReadonlyMap<string, readonly number[]>;
+  /** The path elements that draw it, casing to dots. */
+  readonly paths: readonly Element[];
 }
 
-function drawnRoad(key: string, points: readonly Point[]): DrawnRoad {
+/** A road drawn with its casing is this wide: two roads closer than this touch. */
+const ORACLE_CASING = 24;
+
+function drawnRoad(key: string, points: readonly Point[], paths: readonly Element[]): DrawnRoad {
   const [from, to] = key.split('>') as [string, string];
-  const cells = new Map<string, Point[]>();
-  for (const point of points) {
-    const cell = `${Math.floor(point[0] / 4)},${Math.floor(point[1] / 4)}`;
-    cells.set(cell, [...(cells.get(cell) ?? []), point]);
-  }
+  const cells = new Map<string, number[]>();
+  const along: number[] = [];
+  points.forEach((point, index) => {
+    const cell = `${Math.floor(point[0] / ORACLE_CASING)},${Math.floor(point[1] / ORACLE_CASING)}`;
+    cells.set(cell, [...(cells.get(cell) ?? []), index]);
+    const before = points[index - 1];
+    along.push(before === undefined ? 0 : along[index - 1]! + Math.hypot(point[0] - before[0], point[1] - before[1]));
+  });
   const xs = points.map((point) => point[0]);
   const ys = points.map((point) => point[1]);
-  return { key, from, to, points, cells, box: { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) } };
+  return { key, from, to, points, along, cells, paths, box: { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) } };
 }
 
-/** Is a point of `road` within `within` (at most 4) of `point`? */
-function nearRoad(road: DrawnRoad, point: Point, within: number): boolean {
-  const [cx, cy] = [Math.floor(point[0] / 4), Math.floor(point[1] / 4)];
+/** The point of `road` nearest `point`, if one is within `within` (at most
+ * `ORACLE_CASING`), leaving out the points `skip` says. */
+function nearestOn(road: DrawnRoad, point: Point, within: number, skip: (point: Point) => boolean): { readonly index: number; readonly distance: number } | null {
+  const [cx, cy] = [Math.floor(point[0] / ORACLE_CASING), Math.floor(point[1] / ORACLE_CASING)];
+  let best: { readonly index: number; readonly distance: number } | null = null;
   for (let dx = -1; dx <= 1; dx += 1) {
     for (let dy = -1; dy <= 1; dy += 1) {
-      if ((road.cells.get(`${cx + dx},${cy + dy}`) ?? []).some((other) => Math.hypot(other[0] - point[0], other[1] - point[1]) < within)) return true;
+      for (const index of road.cells.get(`${cx + dx},${cy + dy}`) ?? []) {
+        const other = road.points[index]!;
+        const distance = Math.hypot(other[0] - point[0], other[1] - point[1]);
+        if (distance < within && (best === null || distance < best.distance) && !skip(other)) best = { index, distance };
+      }
     }
   }
-  return false;
+  return best;
 }
+
+/** Where `road` heads `reach` along it from its point `index`, forwards or
+ * back, as a way out of that point; null where it ends sooner than `least`. */
+function armOf(road: DrawnRoad, index: number, forward: boolean, reach: number, least: number): Point | null {
+  const from = road.along[index]!;
+  const want = forward ? from + reach : from - reach;
+  let k = index;
+  while (forward ? k < road.points.length - 1 && road.along[k]! < want : k > 0 && road.along[k]! > want) k += forward ? 1 : -1;
+  if (Math.abs(road.along[k]! - from) < least) return null;
+  const [p, q] = [road.points[index]!, road.points[k]!];
+  return [q[0] - p[0], q[1] - p[1]];
+}
+
+const angle = (u: Point, v: Point): number =>
+  (Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(...u) * Math.hypot(...v) || 1)))) * 180) / Math.PI;
 
 interface DrawnPill {
   readonly key: string;
@@ -189,15 +222,17 @@ function stepsDrawn(svg: Element): DrawnStep[] {
       ...[...node.querySelectorAll('.plan-flow__title')].flatMap((title) => textBoxes(title, at, 13.5)),
       ...[...node.querySelectorAll('.plan-flow__sub')].flatMap((sub) => textBoxes(sub, at, 11.5)),
     ];
+    const labels: Box[] = [];
     const tag = node.querySelector('.plan-flow__tag');
     if (tag !== null) {
       const [tx, ty] = translateOf(tag);
       const rect = tag.querySelector('rect')!;
       const [x, y] = [at[0] + tx + num(rect, 'x'), at[1] + ty + num(rect, 'y')];
-      regions.push({ kind: 'box', box: { left: x, right: x + num(rect, 'width'), top: y, bottom: y + num(rect, 'height') } });
+      labels.push({ left: x, right: x + num(rect, 'width'), top: y, bottom: y + num(rect, 'height') });
     }
-    for (const caption of node.querySelectorAll('.plan-flow__cap')) for (const box of textBoxes(caption, at, 12)) regions.push({ kind: 'box', box });
-    return { id: node.dataset['step']!, regions, body, card, words };
+    for (const caption of node.querySelectorAll('.plan-flow__cap')) labels.push(...textBoxes(caption, at, 12));
+    regions.push(...labels.map((box): Region => ({ kind: 'box', box })));
+    return { id: node.dataset['step']!, regions, body, card, words, labels };
   });
 }
 
@@ -214,6 +249,8 @@ const boxOf = (region: Region): Box => region.kind === 'box'
   ? region.box
   : { left: region.cx - region.half, right: region.cx + region.half, top: region.cy - region.half, bottom: region.cy + region.half };
 
+const inBox = (box: Box, [x, y]: Point): boolean => x > box.left && x < box.right && y > box.top && y < box.bottom;
+
 const boxesOverlap = (a: Box, b: Box): boolean => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 /** A box against a region: a diamond is met only where its corners reach. */
@@ -226,43 +263,65 @@ function regionMeets(region: Region, box: Box): boolean {
 
 /** A road keeps this far from a step it does not join: half its width, less a little. */
 export const ORACLE_ROAD_CLEAR = 10;
-/** Two roads closer than this run on top of each other. */
-const ORACLE_SAME = 3;
+/** Two stretches of road within this many degrees of each other's heading run side by side. */
+const ORACLE_SIDE_DEGREES = 25;
+/** How far along each road the oracle reads its arms where two roads meet. */
+const ORACLE_ARM = 28;
+/** An arm shorter than this (the road ends in a step) is not read. */
+const ORACLE_ARM_LEAST = 14;
+/** One road's arm within this many degrees of straight on from another's reads as one road. */
+const ORACLE_STRAIGHT_DEGREES = 25;
+/** ...and the other road that near the arm's line, across (the router: 12). */
+const ORACLE_IN_LINE = 10;
 /** Two steps closer than this read as one. */
 export const ORACLE_STEPS_APART = 12;
 /** A road shows at least this much of itself between its two steps. */
 export const ORACLE_ROAD_SEEN = 14;
 /** A card's words keep this far inside it. */
 export const ORACLE_WORDS_IN = 5;
-/** ... for longer than this, away from a step they both join. */
+/** Two roads side by side for longer than this, away from a step they both join, read as one band. */
 const ORACLE_RUN = 30;
+/** Within this of a step two roads share, they may meet. */
+const ORACLE_JOIN = 30;
 
 /**
  * What is wrong with the diagram as drawn in `root`: steps on steps or too
  * close to read apart, a step out of its lane, a card's words past its edge
  * (or a dashed step's coral edge), a road through a step it does not join
  * or hidden between its two, two roads on top of each other, a branch's
- * words hidden or off their road, anything off the drawing.
+ * words hidden or off their road, anything off the drawing. A road may
+ * pass under a lane name drawn over it; `tally.underNames` counts those, for
+ * a test that holds the router to keeping roads off the names where it can.
  */
-export function drawnProblems(root: Element): string[] {
+export function drawnProblems(root: Element, tally: { underNames: number } = { underNames: 0 }): string[] {
   const svg = root.querySelector<SVGSVGElement>('.plan-flow__svg');
   if (svg === null) return ['no diagram drawn'];
   const [, , width, height] = numbers(svg.getAttribute('viewBox'));
   const steps = stepsDrawn(svg);
-  const roads: DrawnRoad[] = [...svg.querySelectorAll<SVGPathElement>('.plan-flow__road--base[data-edge]')]
-    .map((path) => drawnRoad(path.dataset['edge']!, pathPointsOf(path.getAttribute('d') ?? '')));
+  const roads: DrawnRoad[] = [...svg.querySelectorAll<SVGPathElement>('.plan-flow__road--base[data-edge]')].map((path) => {
+    const key = path.dataset['edge']!;
+    const paths = [...svg.querySelectorAll('.plan-flow__road[data-edge]')].filter((other) => other.getAttribute('data-edge') === key);
+    return drawnRoad(key, pathPointsOf(path.getAttribute('d') ?? ''), paths);
+  });
   const pills: DrawnPill[] = [...svg.querySelectorAll<SVGGElement>('.plan-flow__pill[data-edge]')].map((pill) => {
     const centre = translateOf(pill);
     const rect = pill.querySelector('rect.plan-flow__pill-face')!;
     const [x, y] = [centre[0] + num(rect, 'x'), centre[1] + num(rect, 'y')];
     return { key: pill.dataset['edge']!, centre, box: { left: x, right: x + num(rect, 'width'), top: y, bottom: y + num(rect, 'height') } };
   });
-  const names: { readonly name: string; readonly box: Box }[] = [...svg.querySelectorAll<SVGTextElement>('.plan-flow__lane-name')]
+  const names: { readonly name: string; readonly box: Box; readonly text: Element }[] = [...svg.querySelectorAll<SVGTextElement>('.plan-flow__lane-name')]
     .filter((name) => (name.parentElement as unknown as SVGGElement).style.display !== 'none')
     .map((name) => {
       const [x, y] = [num(name, 'x'), num(name, 'y')];
-      return { name: name.textContent ?? '', box: { left: x, right: x + measure(name.textContent ?? '', 11, 0.18), top: y - 9, bottom: y + 3 } };
+      return { name: name.textContent ?? '', text: name, box: { left: x, right: x + measure(name.textContent ?? '', 11, 0.18), top: y - 9, bottom: y + 3 } };
     });
+  // A solid backing drawn just under a lane name, as a box.
+  const backings = names.map(({ text }) => {
+    const back = text.previousElementSibling;
+    if (back === null || !back.classList.contains('plan-flow__lane-name-back')) return null;
+    const [x, y] = [num(back, 'x'), num(back, 'y')];
+    return { left: x, right: x + num(back, 'width'), top: y, bottom: y + num(back, 'height') };
+  });
   const found: string[] = [];
   const stepOf = new Map(steps.map((step) => [step.id, step] as const));
 
@@ -315,21 +374,91 @@ export function drawnProblems(root: Element): string[] {
     }
   }
 
-  roads.forEach((a, index) => {
-    for (const b of roads.slice(index + 1)) {
-      if (!boxesOverlap(grown(a.box, ORACLE_SAME), b.box)) continue;
-      const shared = [a.from, a.to].filter((id) => id === b.from || id === b.to).flatMap((id) => stepOf.get(id)?.regions ?? []);
-      let run = 0;
-      for (let k = 1; k < a.points.length; k += 1) {
-        const point = a.points[k]!;
-        const near = nearRoad(b, point, ORACLE_SAME) && !shared.some((region) => regionDistance(region, point) < 30);
-        run = near ? run + Math.hypot(point[0] - a.points[k - 1]![0], point[1] - a.points[k - 1]![1]) : 0;
-        if (run > ORACLE_RUN) {
-          found.push(`road ${a.key} runs on road ${b.key}`);
+  // A road over its own step's words: its caption, the dashed tag.
+  for (const road of roads) {
+    for (const id of new Set([road.from, road.to])) {
+      for (const box of stepOf.get(id)?.labels ?? []) {
+        if (road.points.some((point) => boxDistance(box, point) < ORACLE_ROAD_CLEAR)) {
+          found.push(`road ${road.key} runs over the words of its step ${id}`);
           break;
         }
       }
     }
+  }
+
+  // Two roads whose casings touch, away from a step they both join, read as
+  // one road: side by side for a stretch, or where one's way runs straight
+  // on into the other's. A clear crossing, at a wide angle, is fine.
+  roads.forEach((a, index) => {
+    for (const b of roads.slice(index + 1)) {
+      if (!boxesOverlap(grown(a.box, ORACLE_CASING), b.box)) continue;
+      const shared = [a.from, a.to].filter((id) => id === b.from || id === b.to).flatMap((id) => stepOf.get(id)?.regions ?? []);
+      // Near a step they share (either road's points), two roads may meet.
+      const nearShared = (point: Point): boolean => shared.some((region) => regionDistance(region, point) < ORACLE_JOIN);
+      const meets = a.points.map((point) => (nearShared(point) ? null : nearestOn(b, point, ORACLE_CASING, nearShared)));
+      let run = 0;
+      for (let k = 1; k < a.points.length; k += 1) {
+        const meet = meets[k];
+        const [mine, theirs] = meet === null || meet === undefined ? [null, null] : [armOf(a, k, true, 8, 4) ?? armOf(a, k, false, 8, 4), armOf(b, meet.index, true, 8, 4) ?? armOf(b, meet.index, false, 8, 4)];
+        const beside = mine !== null && theirs !== null && Math.min(angle(mine, theirs), 180 - angle(mine, theirs)) < ORACLE_SIDE_DEGREES;
+        run = beside ? run + a.along[k]! - a.along[k - 1]! : 0;
+        if (run > ORACLE_RUN) {
+          found.push(`road ${a.key} runs beside road ${b.key}`);
+          break;
+        }
+      }
+      // Each place they meet, at its closest; two ways into one step, or out of one, may meet.
+      if (a.from === b.from || a.to === b.to) continue;
+      let closest: { readonly k: number; readonly index: number; readonly distance: number } | null = null;
+      for (let k = 0; k <= a.points.length; k += 1) {
+        const meet = meets[k] ?? null;
+        if (meet !== null) {
+          if (closest === null || meet.distance < closest.distance) closest = { k, ...meet };
+          continue;
+        }
+        if (closest === null) continue;
+        const arms = (road: DrawnRoad, at: number): Point[] => [armOf(road, at, false, ORACLE_ARM, ORACLE_ARM_LEAST), armOf(road, at, true, ORACLE_ARM, ORACLE_ARM_LEAST)].filter((arm) => arm !== null);
+        const { k: at, index: on } = closest;
+        closest = null;
+        // In line, not a level apart: the other road's point is on this arm's line.
+        const [p, q] = [a.points[at]!, b.points[on]!];
+        const inLine = (arm: Point): boolean => Math.abs((q[0] - p[0]) * arm[1] - (q[1] - p[1]) * arm[0]) / Math.hypot(arm[0], arm[1]) < ORACLE_IN_LINE;
+        if (arms(a, at).some((mine) => inLine(mine) && arms(b, on).some((theirs) => angle(mine, theirs) > 180 - ORACLE_STRAIGHT_DEGREES))) {
+          found.push(`road ${a.key} runs straight on into road ${b.key} at ${a.points[at]!.map(Math.round).join(',')}`);
+          break;
+        }
+      }
+    }
+  });
+
+  // A lane's name is never covered: drawn over every road that comes near
+  // it, on a solid backing that holds all its letters, with the road showing
+  // on both sides; and no step is on it.
+  names.forEach((name, index) => {
+    const back = backings[index];
+    for (const road of roads) {
+      const under = road.points.map((point) => boxDistance(name.box, point) < ORACLE_CASING / 2);
+      if (!under.includes(true)) continue;
+      tally.underNames += 1;
+      if (road.paths.some((path) => (name.text.compareDocumentPosition(path) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)) {
+        found.push(`road ${road.key} covers the lane name ${name.name}`);
+        continue;
+      }
+      if (back === null || back === undefined || back.left > name.box.left + 1 || back.right < name.box.right - 1 || back.top > name.box.top + 1 || back.bottom < name.box.bottom - 1) {
+        found.push(`road ${road.key} shows through the lane name ${name.name}`);
+        continue;
+      }
+      // Each stretch it passes under, with road showing before and after it.
+      const hidden = road.points.map((point) => inBox(back, point));
+      const shows = (k: number): boolean => k >= 0 && k < road.points.length && !hidden[k] && !backings.some((other) => other !== null && inBox(other, road.points[k]!));
+      for (let k = 0; k < road.points.length; k += 1) {
+        if (!hidden[k] || hidden[k - 1] === true) continue;
+        let end = k;
+        while (hidden[end + 1] === true) end += 1;
+        if (!shows(k - 1) || !shows(end + 1)) found.push(`road ${road.key} ends under the lane name ${name.name}`);
+      }
+    }
+    for (const step of steps) if (step.regions.some((region) => regionMeets(region, name.box))) found.push(`step ${step.id} is on the lane name ${name.name}`);
   });
 
   // Every way out of a decision carries its words.
@@ -551,4 +680,46 @@ export function probeDocument(name: string): BlueprintDocument {
   const flow = PROBE_FLOWS[name];
   if (flow === undefined) throw new FlowOracleError(`no probe flow "${name}"`);
   return parseBlueprintDocument(documentWith(flow), { previous: null, cards: [] });
+}
+
+/**
+ * The crossing shape (review round 2, j1): a decision whose two ways go to
+ * two other lanes and meet again at one end. Every lane for the decision,
+ * each way and the end, and each way's side: 162 flows. Where the two ways
+ * cross, one must not read as running straight on into the other.
+ */
+export function crossingFlows(): readonly { readonly name: string; readonly document: BlueprintDocument }[] {
+  const lanes = [{ id: 'you', name: 'You' }, { id: 'partner', name: 'Your partner' }, { id: 'app', name: 'The app', app: true }];
+  const ids = lanes.map((lane) => lane.id);
+  const sides: readonly (readonly [boolean, boolean])[] = [[false, true], [true, false], [true, true]];
+  const flows: { readonly name: string; readonly document: BlueprintDocument }[] = [];
+  for (const decision of ids) for (const one of ids) for (const two of ids) for (const end of ids) for (const [first, second] of sides) {
+    if (one === two) continue;
+    const flow = {
+      lanes,
+      steps: [
+        { id: 'start', lane: decision, kind: 'start', title: 'You open the app', next: 'd' },
+        { id: 'd', lane: decision, kind: 'decision', title: 'Is it a weekday?', icon: 'calendar', branches: [{ label: 'Weekday', to: 'a', side: first }, { label: 'Weekend', to: 'b', side: second }] },
+        { id: 'a', lane: one, kind: 'step', title: 'The app sends a reminder', icon: 'bell', next: 'end' },
+        { id: 'b', lane: two, kind: 'step', title: 'Your partner gets a nudge', icon: 'message', next: 'end' },
+        { id: 'end', lane: end, kind: 'end', title: 'Done for the day' },
+      ],
+    };
+    flows.push({ name: `decision ${decision}, ways ${one} and ${two}, end ${end}, sides ${first}/${second}`, document: parseBlueprintDocument(documentWith(flow), { previous: null, cards: [] }) });
+  }
+  return flows;
+}
+
+/**
+ * From the correctness review's generator (its flow 1080, round 2's wide
+ * sweep): six lanes, 35 steps, a loop out of a dashed step that crossed the
+ * step's own dashed tag on its way up until the router widened round loops too.
+ */
+export const LOOP_OUT_OF_DASHED: unknown = {"lanes": [{"id": "l0", "name": "note scan"}, {"id": "l1", "name": "checks Mmm"}, {"id": "l2", "name": "pay"}, {"id": "l3", "name": "friday", "app": true}, {"id": "l4", "name": "WWW signal shop"}, {"id": "l5", "name": "l l"}], "steps": [{"id": "s0", "lane": "l1", "kind": "start", "title": "van wait shop i", "next": "s1"}, {"id": "s1", "lane": "l4", "kind": "decision", "title": "long-running reminder bread", "icon": "phone", "branches": [{"label": "note checks", "to": "s2", "side": true}, {"label": "weekly list 1", "to": "s3", "side": true}, {"label": "note dough 2", "to": "s13", "side": true}]}, {"id": "s2", "lane": "l5", "kind": "step", "title": "the van van Mmm weekly pay partner signal rise label pack ti", "icon": "question", "next": "s6", "unsure": "card-2"}, {"id": "s3", "lane": "l5", "kind": "step", "title": "order reply", "icon": "van", "next": "s4"}, {"id": "s4", "kind": "step", "title": "photo photo bread note", "icon": "check", "next": "s5", "behind": true}, {"id": "s5", "lane": "l0", "kind": "decision", "title": "WWW shop photo note pack tick ship order WWW wait card Mmm t", "icon": "done", "branches": [{"label": "ship van", "to": "s8", "side": false}, {"label": "wait app 1", "to": "s24", "side": true}]}, {"id": "s6", "lane": "l1", "kind": "step", "title": "long-running pack reply", "icon": "clock", "next": "s7"}, {"id": "s7", "lane": "l1", "kind": "step", "title": "van", "sub": "long-running ship pack bread partner bake you rise reply", "icon": "barcode", "next": "s9", "unsure": "card-7"}, {"id": "s8", "lane": "l1", "kind": "decision", "title": "moves photo", "icon": "calendar", "branches": [{"label": "photo", "to": "s10", "side": true}, {"label": "partner pay 1", "to": "s14", "side": true}]}, {"id": "s9", "lane": "l5", "kind": "step", "title": "card", "sub": "bake bake i nudge partner home partner scan label nudge", "icon": "eye", "next": "s11"}, {"id": "s10", "lane": "l5", "kind": "step", "title": "l moves bread the", "icon": "message", "next": "s8", "unsure": "card-10"}, {"id": "s11", "lane": "l5", "kind": "step", "title": "note i home", "sub": "wait Mmm Mmm you Mmm the", "next": "s12"}, {"id": "s12", "lane": "l5", "kind": "decision", "title": "weekly app the", "icon": "done", "branches": [{"label": "bread", "to": "s18", "side": false}, {"label": "scan 1", "to": "s14", "side": false}]}, {"id": "s13", "lane": "l0", "kind": "end", "title": "l van sends"}, {"id": "s14", "lane": "l4", "kind": "decision", "title": "checks dough WWW app", "icon": "calendar", "branches": [{"label": "i dough", "to": "s15", "side": false}, {"label": "long-running nudge 1", "to": "s17", "side": true}]}, {"id": "s15", "lane": "l4", "kind": "step", "title": "partner", "icon": "sync", "next": "s16"}, {"id": "s16", "kind": "step", "title": "shop pay label", "icon": "server", "next": "s20", "behind": true}, {"id": "s17", "lane": "l3", "kind": "step", "title": "wait scan stock l list moves i note app", "sub": "checks card bake home", "next": "s19"}, {"id": "s18", "lane": "l3", "kind": "step", "title": "reply", "icon": "van", "next": "s19"}, {"id": "s19", "lane": "l3", "kind": "step", "title": "pack note ship tick a note nudge checks note signal partner", "icon": "server", "next": "s21"}, {"id": "s20", "lane": "l3", "kind": "step", "title": "partner long-running the list", "icon": "sync", "next": "s22", "unsure": "card-20"}, {"id": "s21", "lane": "l3", "kind": "step", "title": "partner l Mmm Mmm reminder ship nudge tick WWW bake nudge l", "icon": "question", "next": "s27"}, {"id": "s22", "lane": "l3", "kind": "step", "title": "signal shop list ship", "sub": "note friday app", "icon": "flag", "next": "s23"}, {"id": "s23", "lane": "l3", "kind": "step", "title": "WWW note", "icon": "phone", "next": "s25"}, {"id": "s24", "lane": "l2", "kind": "step", "title": "WWW", "sub": "label note label", "icon": "check", "next": "s26"}, {"id": "s25", "lane": "l2", "kind": "step", "title": "Mmm", "sub": "tick order", "icon": "check", "next": "s29"}, {"id": "s26", "lane": "l2", "kind": "step", "title": "friday", "icon": "check", "next": "s34", "unsure": "card-26"}, {"id": "s27", "lane": "l3", "kind": "step", "title": "bread pay pack you", "sub": "l l bake ship scan list Mmm weekly sends", "icon": "done", "next": "s28"}, {"id": "s28", "lane": "l1", "kind": "step", "title": "signal Mmm", "sub": "retry rise rise checks checks tick a weekly app", "icon": "flag", "next": "s30"}, {"id": "s29", "lane": "l2", "kind": "step", "title": "list reply signal", "icon": "list", "next": "s31"}, {"id": "s30", "lane": "l3", "kind": "step", "title": "the", "icon": "server", "next": "s32"}, {"id": "s31", "lane": "l3", "kind": "step", "title": "bread", "icon": "message", "next": "s33"}, {"id": "s32", "lane": "l2", "kind": "step", "title": "scan", "icon": "check", "next": "s33"}, {"id": "s33", "kind": "step", "title": "WWW shop label reply card rise Mmm partner", "icon": "oven", "next": "s34", "behind": true}, {"id": "s34", "lane": "l0", "kind": "end", "title": "scan scan nudge weekly"}]};
+
+/** `LOOP_OUT_OF_DASHED` as GC parses it, with the cards its dashed steps wait on. */
+export function loopOutOfDashed(): { readonly document: BlueprintDocument; readonly cards: readonly string[] } {
+  const steps = (LOOP_OUT_OF_DASHED as { readonly steps: readonly RawStep[] }).steps;
+  const cards = steps.flatMap((step) => (typeof step['unsure'] === 'string' ? [step['unsure']] : []));
+  return { document: parseBlueprintDocument(documentWith(LOOP_OUT_OF_DASHED), { previous: null, cards: cards.map((key) => ({ key, status: 'open' })) }), cards };
 }

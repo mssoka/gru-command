@@ -80,6 +80,28 @@ describe('Play', () => {
     expect(keepPlay(atServer, graph(false))).toEqual(PLAY_IDLE);
   });
 
+  it('a way picked at another decision leaves Play waiting where it waits', () => {
+    // "The list updates" becomes a second decision, after "Signal in the shop?".
+    const two = layoutFlow({ ...pantry, steps: pantry.steps.map((step) => (step.id === 'update'
+      ? { ...step, kind: 'decision' as const, next: null, branches: [{ label: 'Now', to: 'home', side: false }, { label: 'Later', to: 'end', side: true }] }
+      : step)) }, false).graph;
+    const waiting = walk(PLAY_IDLE, two).play;
+    expect(waiting.asking).toBe('signal');
+    const ahead = playPick(waiting, two, 'update', 'end');
+    expect([ahead.asking, ahead.picked]).toEqual(['signal', { update: 'end' }]);
+  });
+
+  it('keeps a way picked ahead across a redraw before Play starts, and when it starts over', () => {
+    // Picked ahead at the decision, then behind the scenes switched on: Play has not started.
+    const ahead = playPick(PLAY_IDLE, graph(false), 'signal', 'hold');
+    expect(keepPlay(ahead, graph(true))).toEqual({ ...PLAY_IDLE, picked: { signal: 'hold' } });
+    // Standing on a hidden step with a way picked: it starts over, the pick kept.
+    let atServer = playPick(PLAY_IDLE, graph(true), 'signal', 'hold');
+    for (let press = 0; press < 4; press += 1) atServer = playNext(atServer, graph(true)).play;
+    expect(atServer.at).toBe('server');
+    expect(keepPlay(atServer, graph(false))).toEqual({ ...PLAY_IDLE, picked: { signal: 'hold' } });
+  });
+
   it('across a redraw keeps only picks that are still ways on, and only steps still drawn as walked past', () => {
     // At "tick" with "sync" walked past (behind the scenes on) and a way picked ahead at the decision.
     let play = playPick(PLAY_IDLE, graph(true), 'signal', 'hold');

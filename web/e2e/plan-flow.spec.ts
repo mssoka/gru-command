@@ -111,6 +111,37 @@ test('the Blueprint shows the whole road; the large view shows the decision and 
   expect(await behind()).toBe(false);
 });
 
+test('See it large sits on the heading\'s line, under the picture on a phone, never on the drawing; a tap on the picture opens the large view', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  const flow = page.locator('#plan-flow');
+  const seeLarge = flow.getByRole('button', { name: 'See it large' });
+  const sizes = [[1440, 900], [1024, 768], [390, 844]] as const;
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    await seeLarge.scrollIntoViewIfNeeded();
+    const button = (await seeLarge.boundingBox())!;
+    const picture = (await flow.locator('.plan-flow__view').boundingBox())!;
+    const heading = (await flow.locator('.plan-flow__heading').boundingBox())!;
+    const overlaps = button.x < picture.x + picture.width && picture.x < button.x + button.width && button.y < picture.y + picture.height && picture.y < button.y + button.height;
+    expect(overlaps, `${width}: See it large on the drawing`).toBe(false);
+    if (width > 640) {
+      // On the heading's line, on the right.
+      expect(button.y + button.height / 2, `${width}: off the heading's line`).toBeGreaterThan(heading.y);
+      expect(button.y + button.height / 2, `${width}: off the heading's line`).toBeLessThan(heading.y + heading.height);
+      expect(Math.abs(button.x + button.width - (picture.x + picture.width)), `${width}: not on the right`).toBeLessThan(2);
+    } else {
+      // Under the picture, full width.
+      expect(button.y, `${width}: not under the picture`).toBeGreaterThanOrEqual(picture.y + picture.height);
+      expect(Math.abs(button.width - picture.width), `${width}: not full width`).toBeLessThan(2);
+    }
+  }
+  // A tap anywhere on the picture still opens the large view.
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await flow.locator('.plan-flow__view').click({ position: { x: 40, y: 30 } });
+  await expect(page.getByRole('dialog', { name: 'How Pantry Pal works' })).toBeVisible();
+});
+
 test('the deck\'s end screen leads to "How it works": the deck closes and the large view opens', async ({ page }) => {
   await planWithFlow(page);
   await page.locator('#plan-deck-open').click();
@@ -127,7 +158,10 @@ test('the deck\'s end screen leads to "How it works": the deck closes and the la
   await expect(bar(page).getByRole('button', { name: 'Play' })).toBeFocused();
   await expect(step(page, 'end')).toBeInViewport({ ratio: 0.99 });
   await page.locator('.plan-flow__close-large').click();
-  await expect(page.locator('#plan-flow').getByRole('button', { name: 'See it large' })).toBeFocused();
+  const seeLarge = page.locator('#plan-flow').getByRole('button', { name: 'See it large' });
+  await expect(seeLarge).toBeFocused();
+  // In sight with the focus, however far the deck left the page.
+  await expect(seeLarge).toBeInViewport();
 });
 
 test('a dashed step goes to its card in the deck, and is drawn solid once the card is answered', async ({ page }) => {
@@ -260,7 +294,79 @@ test('on a phone the large view fills the screen, the road swipes sideways, and 
   expect(hint.y).toBeGreaterThanOrEqual(canvas.y + canvas.height - 1);
   await view.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
   await expect(step(page, 'end')).toBeInViewport();
+  const roadBefore = (await view.boundingBox())!;
   await step(page, 'end').click();
   await expect(panel(page)).toBeInViewport();
   await expect(page.locator('.plan-flow__p-title')).toBeFocused();
+  // A sheet over the foot of the screen, the full width: the road stays where it was.
+  await expect.poll(async () => {
+    const sheet = (await panel(page).boundingBox())!;
+    return [Math.round(sheet.x), Math.round(sheet.width), Math.round(sheet.y + sheet.height)];
+  }).toEqual([0, 390, 844]);
+  expect(Math.abs((await view.boundingBox())!.y - roadBefore.y)).toBeLessThan(2);
+});
+
+test('at 1024 ‹ and › move the road by most of a view, are off at their ends, and a step opened or reached by Play comes into view; opening a step moves neither the bar nor the road', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await planWithFlow(page);
+  await openLarge(page);
+  const view = page.locator('.plan-flow-layer .plan-flow__view');
+  const back = page.getByRole('button', { name: 'Back along the road' });
+  const on = page.getByRole('button', { name: 'On along the road' });
+  // The road is wider than the view at the floor: › leads on, ‹ is off.
+  expect(await view.evaluate((element) => element.scrollWidth > element.clientWidth + 2)).toBe(true);
+  await expect(back).toBeDisabled();
+  await expect(on).toBeEnabled();
+  const width = await view.evaluate((element) => element.clientWidth);
+  await on.click();
+  await expect.poll(() => view.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  const moved = await view.evaluate((element) => element.scrollLeft);
+  const most = await view.evaluate((element) => Math.min(element.scrollWidth - element.clientWidth, Math.round(element.clientWidth * 0.8)));
+  expect(Math.abs(moved - most)).toBeLessThan(2);
+  expect(moved).toBeLessThanOrEqual(width);
+  await expect(back).toBeEnabled();
+  await view.evaluate((element) => { element.scrollLeft = element.scrollWidth; });
+  await expect(on).toBeDisabled();
+  await back.click();
+  await expect.poll(() => view.evaluate((element) => element.scrollLeft)).toBeLessThan(moved + width);
+  // Back to the start: a step off to the right comes into view when its panel opens from the keyboard.
+  await view.evaluate((element) => { element.scrollLeft = 0; });
+  await step(page, 'start').focus();
+  await page.keyboard.press('End');
+  await expect(step(page, 'end')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(panel(page)).toBeVisible();
+  await expect(step(page, 'end')).toBeInViewport({ ratio: 0.9 });
+  await page.keyboard.press('Escape');
+  // And when Play moves on to it.
+  await view.evaluate((element) => { element.scrollLeft = 0; });
+  const next = bar(page).getByRole('button', { name: 'Next step' });
+  for (let press = 0; press < 7; press += 1) await next.click();
+  await page.locator('.plan-flow__branch button').filter({ hasText: 'Yes' }).click();
+  await next.click();
+  await expect(node(page, 'update')).toHaveClass(/is-lit/u);
+  await expect(step(page, 'update')).toBeInViewport({ ratio: 0.9 });
+  // Opening a step moves neither the bar nor the road; the heading row and the bar do not wrap.
+  await view.evaluate((element) => { element.scrollLeft = 0; });
+  const [barBefore, viewBefore, closeBefore] = [(await bar(page).boundingBox())!, (await view.boundingBox())!, (await page.locator('.plan-flow__close-large').boundingBox())!];
+  await step(page, 'add').click();
+  await expect(panel(page)).toBeVisible();
+  const [barAfter, viewAfter, closeAfter] = [(await bar(page).boundingBox())!, (await view.boundingBox())!, (await page.locator('.plan-flow__close-large').boundingBox())!];
+  expect([Math.abs(barAfter.y - barBefore.y) < 2, Math.abs(barAfter.height - barBefore.height) < 2, Math.abs(viewAfter.y - viewBefore.y) < 2, Math.abs(closeAfter.y - closeBefore.y) < 2]).toEqual([true, true, true, true]);
+});
+
+test('at 1440 behind the scenes on, the whole drawing shows: no lane loses its right edge', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  await openLarge(page);
+  await page.locator('.plan-flow-layer .plan-flow__switch').click();
+  await expect(page.getByRole('switch', { name: 'Show what happens behind the scenes' })).toBeChecked();
+  const view = page.locator('.plan-flow-layer .plan-flow__view');
+  await expect.poll(() => view.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  const viewBox = (await view.boundingBox())!;
+  for (const lane of await page.locator('.plan-flow-layer .plan-flow__lane rect').all()) {
+    const box = (await lane.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(viewBox.x + viewBox.width);
+  }
 });

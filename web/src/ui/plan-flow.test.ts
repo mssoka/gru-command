@@ -147,6 +147,8 @@ describe('in the Blueprint: the whole road as a picture', () => {
     const large = $<HTMLButtonElement>('.plan-flow__large');
     expect([large.hidden, large.textContent, large.getAttribute('aria-haspopup')]).toEqual([false, '⤢ See it large', 'dialog']);
     expect(large.querySelector('[aria-hidden="true"]')?.textContent).toBe('⤢');
+    // It sits on the heading's line, never on the drawing.
+    expect([large.parentElement, large.previousElementSibling, large.closest('.plan-flow__frame')]).toEqual([$('.plan-flow'), $('.plan-flow__head'), null]);
     // No step is a separate target or Tab stop here: the button is the one way in.
     expect($('.plan-flow__steps').hidden).toBe(true);
     expect([$('.plan-flow__bar').hidden, $('.plan-flow__foot').hidden, $('.plan-flow__panel').hidden]).toEqual([true, true, true]);
@@ -274,6 +276,64 @@ describe('the large view', () => {
     expect(document.activeElement).toBe($('.plan-flow__large'));
   });
 
+  it('‹ and › are buttons that move the road by most of a view, named, and off at their ends', () => {
+    openLarge();
+    const road = $<HTMLElement>('.plan-flow__view');
+    const sized = (scrollLeft: number): void => {
+      for (const [name, value] of [['clientWidth', 900], ['scrollWidth', 1200], ['scrollLeft', scrollLeft]] as const) Object.defineProperty(road, name, { value, configurable: true });
+      road.dispatchEvent(new Event('scroll'));
+    };
+    const moved = vi.fn();
+    road.scrollBy = moved;
+    sized(0);
+    const back = $<HTMLButtonElement>('.plan-flow__more--left');
+    const on = $<HTMLButtonElement>('.plan-flow__more--right');
+    expect([back.tagName, back.type, back.getAttribute('aria-label'), on.getAttribute('aria-label')]).toEqual(['BUTTON', 'button', 'Back along the road', 'On along the road']);
+    expect([back.hidden, back.disabled, on.hidden, on.disabled]).toEqual([false, true, false, false]);
+    on.click();
+    expect(moved).toHaveBeenLastCalledWith({ left: 720, behavior: 'auto' });
+    sized(300);
+    expect([back.disabled, on.disabled]).toEqual([false, true]);
+    back.click();
+    expect(moved).toHaveBeenLastCalledWith({ left: -720, behavior: 'auto' });
+    // A road that fits has neither.
+    Object.defineProperty(road, 'scrollWidth', { value: 900, configurable: true });
+    road.dispatchEvent(new Event('scroll'));
+    expect([back.hidden, on.hidden]).toEqual([true, true]);
+  });
+
+  it('a step comes into view when its panel opens and when Play moves on', () => {
+    openLarge();
+    const road = $<HTMLElement>('.plan-flow__view');
+    for (const [name, value] of [['clientWidth', 300], ['scrollWidth', 1200], ['scrollLeft', 0]] as const) Object.defineProperty(road, name, { value, configurable: true });
+    const went = vi.fn();
+    road.scrollTo = went;
+    step('end').click();
+    expect(went).toHaveBeenCalledTimes(1);
+    expect(went.mock.calls[0]![0].left).toBeGreaterThan(0);
+    $<HTMLButtonElement>('.plan-flow__close').click();
+    for (let press = 0; press < 3; press += 1) next();
+    expect(went.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it('after the deck, closing brings See it large into view with the focus when it is out of sight', () => {
+    part.update(view(base, WAITING()));
+    const large = $<HTMLButtonElement>('.plan-flow__large');
+    const scrolled = vi.fn();
+    large.scrollIntoView = scrolled;
+    // Far up the page, as after the deck at 1024.
+    large.getBoundingClientRect = () => DOMRect.fromRect({ x: 900, y: -546, width: 130, height: 36 });
+    part.show!();
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    expect(document.activeElement).toBe(large);
+    expect(scrolled).toHaveBeenCalledWith({ block: 'center' });
+    // In sight, it stays where it is.
+    large.getBoundingClientRect = () => DOMRect.fromRect({ x: 900, y: 300, width: 130, height: 36 });
+    part.show!();
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+  });
+
   it('is let go of with the part: the layer goes and the page is in reach again', () => {
     openLarge();
     part.dispose();
@@ -387,7 +447,7 @@ describe("a step's panel", () => {
     openLarge();
     step('buzz').click();
     expect(panelText()).toContain("Margo's call: Your partner's phone buzzes quietly when you add something.");
-    expect(panelText()).toContain('It is under Assumed in the Blueprint below, where you can keep it or change it.');
+    expect(panelText()).toContain('It is under Assumed in the Blueprint: close this view to keep it or change it.');
     expect(document.querySelectorAll('.plan-flow__panel .plan-flow__reason button')).toHaveLength(0);
   });
 
@@ -429,6 +489,7 @@ describe("a step's panel", () => {
       ['Make it instant.', { kind: 'step', key: 'see', intent: 'change', revision: 2 }],
       ['Why a minute?', { kind: 'step', key: 'see', intent: 'ask', revision: 2 }],
     ]);
+    await vi.waitFor(() => expect($('.plan-flow__talk-status').textContent).toBe('Sent. Margo answers in the conversation: close this view to read it.'));
   });
 
   it('words typed while a message goes are kept, in the box and for the next time the step opens', async () => {
@@ -442,6 +503,8 @@ describe("a step's panel", () => {
     type(box, 'Make it instant. And quiet.');
     release();
     await vi.waitFor(() => expect($('.plan-flow__talk-status').textContent).toContain('Sent.'));
+    // Her answer is in the conversation, behind the large view.
+    expect($('.plan-flow__talk-status').textContent).toBe('Sent. Margo changes the step and redraws it, and answers in the conversation: close this view to read it.');
     expect(box.value).toBe('Make it instant. And quiet.');
     $<HTMLButtonElement>('.plan-flow__close').click();
     step('see').click();
@@ -540,6 +603,34 @@ describe("a step's panel", () => {
     buttonIn('.plan-flow__notes', 'Put away').click();
     expect($('.plan-flow__notes').hidden).toBe(true);
   });
+
+  it('a step taken out takes its box with it: the next step\'s panel has one box, and what is sent names the step on show', async () => {
+    openLarge();
+    step('home').click();
+    type($<HTMLTextAreaElement>('.plan-flow__talk-box'), 'Show it on the fridge too');
+    const fewer = { ...base, flow: { ...base.flow!, steps: base.flow!.steps.filter((one) => one.id !== 'home').map((one) => (one.next === 'home' ? { ...one, next: 'end' } : one)) } };
+    part.update(view(fewer, WAITING()));
+    step('save').click();
+    const boxes = [...document.querySelectorAll<HTMLTextAreaElement>('.plan-flow__panel .plan-flow__talk-box')];
+    expect(boxes.map((box) => box.getAttribute('aria-label'))).toEqual(['Change or ask about: It goes on the shared list']);
+    type(boxes[0]!, 'Keep it on the phone');
+    buttonIn('.plan-flow__talk', 'Change this step').click();
+    await vi.waitFor(() => expect(actions.say).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(actions.say).mock.calls[0]![1]).toMatchObject({ kind: 'step', key: 'save', intent: 'change' });
+  });
+
+  it('words typed in a step\'s box when the plan is archived stay on show, with the focus, as for a step taken out', () => {
+    openLarge();
+    step('home').click();
+    const box = $<HTMLTextAreaElement>('.plan-flow__talk-box');
+    type(box, 'Show it on the fridge too');
+    box.focus();
+    part.update(view(base, WAITING(), { plan: { ...plan, status: 'archived' } }));
+    expect(document.querySelector('.plan-flow__panel .plan-flow__talk-box')).toBeNull();
+    expect($('.plan-flow__notes').textContent).toContain('The plan was archived. What you typed about “You see it ticked off”:');
+    expect($('.plan-flow__note-words').textContent).toBe('Show it on the fridge too');
+    expect(document.activeElement).toBe($('.plan-flow__note'));
+  });
 });
 
 describe('behind the scenes', () => {
@@ -591,6 +682,8 @@ describe('Play', () => {
     buttonIn('.plan-flow__branch', 'No signal').click();
     expect($('.plan-flow__branch').hidden).toBe(true);
     expect(pill('signal>hold').classList.contains('is-pick')).toBe(true);
+    // The caption names the button by what it reads now.
+    expect([$('.plan-flow__caption').textContent, $('.plan-flow__play').textContent]).toEqual(['“No signal” it is. Press Next step or Play on.', 'Play on']);
     expect(token.getAttribute('visibility')).toBe('hidden');
     next();
     expect(lit()).toEqual(['hold']);
@@ -648,6 +741,20 @@ describe('Play', () => {
     expect(document.querySelectorAll('.plan-flow__node.is-walked')).toHaveLength(0);
   });
 
+  it('a way picked ahead is kept when behind the scenes is switched on before Play starts', () => {
+    openLarge();
+    tap(pill('signal>hold'));
+    const toggle = $<HTMLInputElement>('.plan-flow__switch-input');
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change'));
+    expect(pill('signal>hold').classList.contains('is-pick')).toBe(true);
+    // On to the decision (behind the scenes steps on the way), then on: no wait there.
+    for (let press = 0; press < 20 && lit()[0] !== 'signal'; press += 1) next();
+    expect(lit()).toEqual(['signal']);
+    next();
+    expect(lit()).toEqual(['hold']);
+  });
+
   it('a way picked for the next walk is kept past the end: Play again takes it', () => {
     openLarge();
     for (let press = 0; press < 7; press += 1) next();
@@ -684,6 +791,99 @@ describe('Play', () => {
     frames.run(1e9);
     expect(lit()).toEqual(['hold']);
   });
+
+  it('a way picked at the decision the marker is leaving is kept when it lands', () => {
+    const frames = motion();
+    openLarge();
+    for (let press = 0; press < 7; press += 1) {
+      next();
+      frames.run(1e9);
+    }
+    expect(lit()).toEqual(['signal']);
+    buttonIn('.plan-flow__branch', 'Yes').click();
+    next();
+    // On its way out of the decision, the owner picks the other way for next time.
+    expect(frames.pending()).toBe(1);
+    frames.run(1000 + 100);
+    tap(pill('signal>hold'));
+    frames.run(1e9);
+    expect(lit()).toEqual(['update']);
+    expect([pill('signal>hold').classList.contains('is-pick'), pill('signal>update').classList.contains('is-pick')]).toEqual([true, false]);
+  });
+});
+
+describe('held to it (review round 2)', () => {
+  it('closing the large view pauses Play and lands the move in flight', () => {
+    vi.useFakeTimers();
+    const frames = motion();
+    openLarge();
+    buttonIn('.plan-flow__bar', 'Play').click();
+    frames.run(1e9);
+    expect(lit()).toEqual(['start']);
+    vi.advanceTimersByTime(FLOW_DWELL_MS);
+    // On its way to the next step.
+    expect(frames.pending()).toBe(1);
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    // Landed, not left half way.
+    expect(lit()).toEqual(['add']);
+    vi.advanceTimersByTime(FLOW_DWELL_MS * 6);
+    frames.run(2e9);
+    expect(lit()).toEqual(['add']);
+    $<HTMLButtonElement>('.plan-flow__large').click();
+    expect($('.plan-flow__play').textContent).toBe('Play on');
+  });
+
+  it('Tab goes round past a button that is off: from "Step before" on the end\'s panel to the first stop', () => {
+    openLarge();
+    step('end').click();
+    const before = buttonIn('.plan-flow__panel', '← Step before');
+    expect(document.querySelector<HTMLButtonElement>('.plan-flow__p-nav button:last-child')!.disabled).toBe(true);
+    before.focus();
+    expect(key(before, 'Tab').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe($('.plan-flow__close-large'));
+  });
+
+  it('a read keeps the focus on the panel\'s facts when they change', () => {
+    openLarge();
+    step('see').click();
+    expect(document.activeElement).toBe($('.plan-flow__p-title'));
+    part.update(view(redrawn((one) => (one.id === 'see' ? { ...one, title: 'You see it ticked off at once' } : one)), WAITING()));
+    expect($('.plan-flow__p-title').textContent).toBe('You see it ticked off at once');
+    expect(document.activeElement).toBe($('.plan-flow__p-title'));
+  });
+
+  it('a send that fails after the large view is closed leaves a note; Put away gives the focus to See it large', async () => {
+    openLarge();
+    step('see').click();
+    const title = $('.plan-flow__p-title').textContent;
+    let fail!: (error: Error) => void;
+    vi.mocked(actions.say).mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    type($<HTMLTextAreaElement>('.plan-flow__talk-box'), 'Make it instant.');
+    buttonIn('.plan-flow__talk', 'Change this step').click();
+    $<HTMLButtonElement>('.plan-flow__close-large').click();
+    fail(new Error('the service is down'));
+    await vi.waitFor(() => expect($('.plan-flow__notes').hidden).toBe(false));
+    expect($('.plan-flow__notes').textContent).toContain(`Your words about “${title}” were not sent: the service is down`);
+    buttonIn('.plan-flow__notes', 'Put away').click();
+    expect(document.activeElement).toBe($('.plan-flow__large'));
+  });
+
+  it('the steps\' Tab stop stays where it was across a read', () => {
+    openLarge();
+    step('start').focus();
+    key(step('start'), 'End');
+    const stops = (): string[] => [...document.querySelectorAll<HTMLButtonElement>('.plan-flow__step')].filter((button) => button.tabIndex === 0).map((button) => button.dataset['step']!);
+    expect(stops()).toEqual(['end']);
+    part.update(view(redrawn((one) => (one.id === 'see' ? { ...one, title: 'You see it ticked off at once' } : one)), WAITING()));
+    expect(stops()).toEqual(['end']);
+  });
+
+  it('with two ends, each is "One of the ends"', () => {
+    const twoEnds = { ...base, flow: { ...base.flow!, steps: base.flow!.steps.filter((one) => one.id !== 'retry').map((one): FlowStep => (one.id === 'hold' ? { ...one, kind: 'end', next: null } : one)) } };
+    openLarge(twoEnds);
+    expect(step('hold').getAttribute('aria-label')).toMatch(/^\d+\. One of the ends, /u);
+    expect(step('end').getAttribute('aria-label')).toMatch(/^\d+\. One of the ends, /u);
+  });
 });
 
 describe('motion', () => {
@@ -692,7 +892,8 @@ describe('motion', () => {
     openLarge();
     frames.run(1e9);
     const before = at(node('buzz'));
-    const partnerLane = [...document.querySelectorAll('.plan-flow__lane')].find((lane) => lane.textContent === 'YOUR PARTNER')!.querySelector('rect')!;
+    const partnerId = [...document.querySelectorAll('.plan-flow__lane-tag')].find((name) => name.textContent === 'YOUR PARTNER')!.getAttribute('data-lane');
+    const partnerLane = $(`.plan-flow__lane[data-lane="${partnerId}"] rect`);
     const laneBefore = Number(partnerLane.getAttribute('y'));
     const toggle = $<HTMLInputElement>('.plan-flow__switch-input');
     toggle.checked = true;
