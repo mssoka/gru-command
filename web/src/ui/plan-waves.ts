@@ -103,7 +103,9 @@ function choiceKey(build: PlanBuildJson): string {
 /** The tick on a card, by how its heist stands: what it says, and what it
  * says to a screen reader. */
 const TICK_WORDS: Readonly<Record<Exclude<PlanHandover, 'handed-over'>, { readonly label: string; readonly aria: (title: string) => string }>> = {
-  new: { label: 'Build it now', aria: (title) => `Build ${title} now` },
+  // Not "now": a heist that waits starts when it is free to; its column and
+  // its reason say when.
+  new: { label: 'Build it', aria: (title) => `Build ${title}` },
   changed: { label: 'Build the new version', aria: (title) => `Build ${title} as it reads now, in place of the version you approved` },
   started: { label: 'Build it again after', aria: (title) => `Build ${title} again as it reads now, after the version being built` },
   failed: { label: 'Try it again', aria: (title) => `Hand ${title} over again` },

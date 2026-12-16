@@ -268,11 +268,14 @@ export interface ApproveWhat {
 
 /** The start of the sentence: "starts 2 heists now and the other 3 as they
  * become free to start, in pantry-pal". */
-function startsWords(now: number, later: number, repo: string): string {
-  const all = now + later;
-  if (later === 0) return `starts ${all === 1 ? 'it' : count(now, 'heist', 'heists')} now, in ${repo}`;
-  if (now === 0) return `starts ${later === 1 ? 'it as it becomes' : `${count(later, 'heist', 'heists')} as they become`} free to start, in ${repo}`;
-  return `starts ${count(now, 'heist', 'heists')} now and the other ${later === 1 ? 'one as it becomes' : `${later} as they become`} free to start, in ${repo}`;
+/** A lone heist by its name, several by their number. */
+function startsWords(now: readonly string[], later: readonly string[], repo: string): string {
+  const many = (titles: readonly string[]): string => (titles.length === 1 ? titles[0]! : count(titles.length, 'heist', 'heists'));
+  const whenFree = (titles: readonly string[]): string => `${titles.length === 1 ? 'as it becomes' : 'as they become'} free to start`;
+  if (later.length === 0) return `starts ${many(now)} now, in ${repo}`;
+  if (now.length === 0) return `starts ${many(later)} ${whenFree(later)}, in ${repo}`;
+  const rest = later.length === 1 ? later[0]! : `the other ${later.length}`;
+  return `starts ${many(now)} now and ${rest} ${whenFree(later)}, in ${repo}`;
 }
 
 /**
@@ -287,9 +290,9 @@ export function approveSentence(what: ApproveWhat): string {
   const chosen = what.build.heists.filter((heist) => what.ticked.has(heist.key));
   const fresh = chosen.filter((heist) => handoverOf(what.handovers, heist.key) !== 'started');
   const again = chosen.filter((heist) => handoverOf(what.handovers, heist.key) === 'started');
-  const now = fresh.filter((heist) => heist.after.every((key) => what.merged.has(key))).length;
+  const ready = (heist: { readonly after: readonly string[] }): boolean => heist.after.every((key) => what.merged.has(key));
   const parts: string[] = [];
-  if (fresh.length > 0) parts.push(startsWords(now, fresh.length - now, what.repo));
+  if (fresh.length > 0) parts.push(startsWords(fresh.filter(ready).map((heist) => heist.title), fresh.filter((heist) => !ready(heist)).map((heist) => heist.title), what.repo));
   if (again.length > 0) {
     const one = again.length === 1;
     parts.push(`builds ${joinNames(again.map((heist) => heist.title))} again as ${one ? 'it reads' : 'they read'} now, once the ${one ? 'version' : 'versions'} being built ${one ? 'finishes' : 'finish'}`);

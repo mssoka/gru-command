@@ -181,11 +181,13 @@ describe('Approve', () => {
     const r = rig();
     r.draw();
     const box = (key: string): HTMLInputElement => r.$<HTMLInputElement>(`.plan-waves__card[data-key="${key}"] .plan-waves__tick-box`);
+    // "Build it", never "now": Quick add waits, and its column and reason say when.
+    expect([r.$('.plan-waves__card[data-key="quick-add"] .plan-waves__tick').textContent, box('quick-add').getAttribute('aria-label')]).toEqual(['Build it', 'Build Quick add']);
     box('shared-list').checked = false;
     box('shared-list').dispatchEvent(new Event('change'));
     expect(KEYS.map((key) => box(key).checked)).toEqual([false, true, false, false, false]);
     expect(r.text('.plan-waves__left li')).toEqual(['Shared list waits for a later approval, and so do Quick add, Live updates and Offline ticks: they wait for it.']);
-    expect(r.text('.plan-waves__sentence')).toEqual([`GC starts it now, in pantry-pal. ${COPY_SENTENCE}`]);
+    expect(r.text('.plan-waves__sentence')).toEqual([`GC starts Barcode scanning now, in pantry-pal. ${COPY_SENTENCE}`]);
     expect(r.$('.plan-waves__go').textContent).toBe('Approve 1 of 5');
     // Ticking what waits ticks what it waits for.
     box('offline-ticks').checked = true;
@@ -378,12 +380,12 @@ describe('a build plan approved before', () => {
     box('quick-add').checked = true;
     box('quick-add').dispatchEvent(new Event('change'));
     expect([box('barcode-scanning').checked, r.$('.plan-waves__go').textContent, r.text('.plan-waves__left li')]).toEqual([true, 'Approve 2 of 3', []]);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts it as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts Quick add as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
     // Handing one over again takes along what waits on its old entry.
     box('live-updates').checked = true;
     box('live-updates').dispatchEvent(new Event('change'));
     expect(r.text('.plan-waves__left li')).toEqual(['GC hands Offline ticks over again too: it waits on Live updates.']);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 1 heist now and the other one as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts Live updates now and Quick add as it becomes free to start, in pantry-pal. GC also builds Barcode scanning again as it reads now, once the version being built finishes.']);
     // Leaving out what it waits on leaves it out too.
     box('barcode-scanning').checked = false;
     box('barcode-scanning').dispatchEvent(new Event('change'));
@@ -456,7 +458,7 @@ describe('what GC says is too large', () => {
     expect(r.text('.plan-waves__approve > .plan-waves__limit')).toEqual(['Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.']);
     const copy = r.$<HTMLInputElement>('.plan-waves__copy-box');
     expect([copy.checked, copy.disabled, r.$('#plan-waves-copy-limit').textContent]).toEqual([false, true, 'The Blueprint is too long to put in the repository as one file: shorten it.']);
-    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists now and the other one as it becomes free to start, in pantry-pal.']);
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists now and Quick add as it becomes free to start, in pantry-pal.']);
     r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['shared-list', 'barcode-scanning', 'quick-add'], blueprintFile: false });

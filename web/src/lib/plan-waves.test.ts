@@ -221,14 +221,16 @@ describe('the sentence over Approve', () => {
   const what = (ticked: ReadonlySet<string>, extra: Partial<ApproveWhat> = {}): string =>
     approveSentence({ build: plan, ticked, handovers: new Map(), merged: new Set(), repo: 'pantry-pal', copy: false, cancels: [], ...extra });
 
-  it('says how many start now, how many as they become free to start, and where', () => {
+  it('says how many start now, how many as they become free to start, and where, naming a heist that is alone', () => {
     expect(what(all)).toBe('GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal.');
-    expect(what(new Set(['shared-list']))).toBe('GC starts it now, in pantry-pal.');
+    expect(what(new Set(['shared-list']))).toBe('GC starts Shared list now, in pantry-pal.');
     expect(what(new Set(['shared-list', 'barcode-scanning']))).toBe('GC starts 2 heists now, in pantry-pal.');
-    expect(what(new Set(['shared-list', 'live-updates']))).toBe('GC starts 1 heist now and the other one as it becomes free to start, in pantry-pal.');
-    expect(what(new Set(['live-updates']))).toBe('GC starts it as it becomes free to start, in pantry-pal.');
+    expect(what(new Set(['shared-list', 'live-updates']))).toBe('GC starts Shared list now and Live updates as it becomes free to start, in pantry-pal.');
+    expect(what(new Set(['shared-list', 'barcode-scanning', 'quick-add']))).toBe('GC starts 2 heists now and Quick add as it becomes free to start, in pantry-pal.');
+    expect(what(new Set(['shared-list', 'live-updates', 'offline-ticks']))).toBe('GC starts Shared list now and the other 2 as they become free to start, in pantry-pal.');
+    expect(what(new Set(['live-updates']))).toBe('GC starts Live updates as it becomes free to start, in pantry-pal.');
     // What it waits for is merged: it starts now too.
-    expect(what(new Set(['live-updates']), { merged: new Set(['shared-list']) })).toBe('GC starts it now, in pantry-pal.');
+    expect(what(new Set(['live-updates']), { merged: new Set(['shared-list']) })).toBe('GC starts Live updates now, in pantry-pal.');
     expect(what(new Set(['live-updates', 'offline-ticks']))).toBe('GC starts 2 heists as they become free to start, in pantry-pal.');
     expect(what(new Set())).toBe('');
   });
@@ -236,12 +238,12 @@ describe('the sentence over Approve', () => {
   it('says too what it builds again after the version being built, the copy it puts in the repository, and what it cancels', () => {
     const handovers: Handovers = new Map([['shared-list', 'started'], ['barcode-scanning', 'started']]);
     expect(what(new Set(['shared-list', 'live-updates']), { handovers: new Map([['shared-list', 'started']]) }))
-      .toBe('GC starts it as it becomes free to start, in pantry-pal. GC also builds Shared list again as it reads now, once the version being built finishes.');
+      .toBe('GC starts Live updates as it becomes free to start, in pantry-pal. GC also builds Shared list again as it reads now, once the version being built finishes.');
     expect(what(new Set(['shared-list', 'barcode-scanning']), { handovers }))
       .toBe('GC builds Shared list and Barcode scanning again as they read now, once the versions being built finish.');
     expect(what(new Set(), { copy: true, cancels: ['Sync'] }))
       .toBe('GC puts this version of the Blueprint in pantry-pal. GC also cancels Sync, which this version no longer has.');
-    expect(what(new Set(['shared-list']), { copy: true })).toBe('GC starts it now, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal.');
+    expect(what(new Set(['shared-list']), { copy: true })).toBe('GC starts Shared list now, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal.');
   });
 });
 
