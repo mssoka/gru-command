@@ -44,8 +44,16 @@ import {
   type LoopStallEvidence,
   type LoopStallEvidenceSource,
 } from './loop-stall-watchdog.js';
+import { stallCauseSentences, stallContextFields, type PowerReading, type ServiceClass, type StallContextSource } from './stall-context.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
+
+/** What the machine was doing when a stall ended (#705). */
+interface StallContext {
+  readonly power: PowerReading;
+  readonly readMs: number;
+  readonly serviceClass: ServiceClass | null;
+}
 
 /** A thrown value's text for a reason or detail: never blank, never a second throw. */
 function failureText(error: unknown): string {
@@ -519,6 +527,11 @@ export interface SupervisorOptions {
    * FYI. Disposed with the supervisor. Omitted = a stall is recorded with
    * its gap alone. Production wires `startLoopStallWatchdog()`. */
   readonly stallEvidence?: LoopStallEvidenceSource;
+  /** What the machine was doing around a stall (#705): the power it ran on,
+   * read once per recorded stall after it ended, and the launchd class the
+   * service runs in. Added to the stall's event, log line and FYI. Omitted =
+   * neither is recorded. Production wires `startStallContext()`. */
+  readonly stallContext?: StallContextSource;
   /** Resolved rate-limit automatic retry policy (owner heist 2026-09-29);
    * null/omitted = feature off — the failure keeps its current ladder
    * behavior (stop for provider walls, nothing for other in-band errors). */
@@ -668,6 +681,7 @@ export class Supervisor {
   private readonly monotonicNow: () => number;
   private readonly suspendEvidence: (sinceWallMs: number) => Promise<boolean>;
   private readonly stallEvidence: LoopStallEvidenceSource | null;
+  private readonly stallContext: StallContextSource | null;
   private readonly rateLimitBackoff: RateLimitBackoffPolicy | null;
   private readonly workerGate: PacingGate | undefined;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -738,6 +752,7 @@ export class Supervisor {
     this.monotonicNow = opts.monotonicNow ?? (() => performance.now());
     this.suspendEvidence = opts.suspendEvidence ?? readSuspendedSince;
     this.stallEvidence = opts.stallEvidence ?? null;
+    this.stallContext = opts.stallContext ?? null;
     this.rateLimitBackoff = opts.rateLimitBackoff ?? null;
     this.workerGate = opts.workerGate;
     this.sleep = opts.sleep ?? defaultSleep;
@@ -1911,7 +1926,10 @@ export class Supervisor {
         }
         const evidence = await this.readStallEvidence(previousWall, wall);
         if (this.disposed) return;
-        this.recordStall(wall, wallGap, monotonicGap, evidence);
+        // After the silence ended, once per recorded stall: never during one.
+        const context = await this.readStallContext();
+        if (this.disposed) return;
+        this.recordStall(wall, wallGap, monotonicGap, evidence, context);
       })
       .catch((error) => this.log('warn', 'clock-gap classification failed', { error: String(error) }));
   }
@@ -1971,6 +1989,31 @@ export class Supervisor {
     }
   }
 
+  /** The power the machine runs on now, how long reading it took, and the
+   * service's launchd class, or null when no source is wired. The source is
+   * bounded and never throws; a throw anyway is the reading's note, and a
+   * reading that has not come within the source's `waitMs` is recorded as
+   * missing, so the stall's record and notice never wait for it longer. */
+  private async readStallContext(): Promise<StallContext | null> {
+    const source = this.stallContext;
+    if (source === null) return null;
+    const startedAt = this.monotonicNow();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<PowerReading>((resolve) => {
+      timer = setTimeout(() => resolve({ state: null, note: `the power reading did not come within ${source.waitMs} ms` }), source.waitMs);
+      timer.unref?.();
+    });
+    let power: PowerReading;
+    try {
+      power = await Promise.race([source.power(), late]);
+    } catch (error) {
+      power = { state: null, note: `power could not be read: ${failureText(error).slice(0, 160)}` };
+    } finally {
+      clearTimeout(timer);
+    }
+    return { power, readMs: this.monotonicNow() - startedAt, serviceClass: source.serviceClass() };
+  }
+
   /** This process's own work could not run across the gap: the machine did
    * not sleep, so the silence is real and the service owes itself a record.
    * The grace already ran — an open turn is not restarted for a gap nothing
@@ -1982,15 +2025,17 @@ export class Supervisor {
     gapMs: number,
     monotonicGapMs: number,
     evidence: LoopStallEvidence | null,
+    context: StallContext | null = null,
   ): void {
     const fields = {
       gap_ms: gapMs,
       monotonic_gap_ms: monotonicGapMs,
       ...(evidence !== null ? stallEvidenceFields(evidence) : {}),
+      ...(context !== null ? stallContextFields(context.power, context.readMs, context.serviceClass) : {}),
     };
     this.log('warn', 'event-loop stall detected', fields);
     this.recordEvent('supervision.loop-stall', null, fields);
-    this.postStallFyi(wallMs, gapMs, evidence);
+    this.postStallFyi(wallMs, gapMs, evidence, context);
   }
 
   /**
@@ -2001,7 +2046,12 @@ export class Supervisor {
    * count and longest gap, a row a previous process created this hour is
    * never lowered, and a row the owner already resolved keeps its count.
    */
-  private postStallFyi(wallMs: number, gapMs: number, evidence: LoopStallEvidence | null): void {
+  private postStallFyi(
+    wallMs: number,
+    gapMs: number,
+    evidence: LoopStallEvidence | null,
+    context: StallContext | null,
+  ): void {
     const key = new Date(wallMs).toISOString().slice(0, 13);
     if (this.stallHour === null || this.stallHour.key !== key) {
       this.stallHour = {
@@ -2023,7 +2073,12 @@ export class Supervisor {
       'clock disagreement longer than that, so the machine did not sleep: its event loop was ' +
       'blocked. Open turns got a fresh silence window and were not restarted. This row aggregates ' +
       'every event-loop stall of this clock hour — ' +
-      `${hour.count} so far, longest ${Math.round(hour.longestMs / 1_000)} s.` +
+      `${hour.count} so far, longest ${Math.round(hour.longestMs / 1_000)} s. ` +
+      stallCauseSentences({
+        power: context?.power.state ?? null,
+        serviceClass: context?.serviceClass ?? null,
+        platform: this.stallContext?.platform ?? process.platform,
+      }) +
       (evidence !== null ? ` Latest stall: ${describeStallEvidence(evidence)}` : '');
     try {
       const existed = this.ledger.getNotification(hour.notificationId) !== null;
