@@ -335,6 +335,8 @@ describe('challenge: the events GC writes', () => {
     // A later version sorts F2 a way this one does not know, and writes an
     // event SQLite reads (JSON5) and JavaScript does not.
     f.insert('plan.helper.sorted', JSON.stringify({ planId: f.id, run: 'H2', at: at(6), finding: 'F2', how: 'research', note: null }));
+    // What comes after for that run is left out with it, unlogged.
+    f.insert('plan.helper.sorted', JSON.stringify({ planId: f.id, run: 'H2', at: at(6), finding: 'F3', how: 'dropped', note: null }));
     f.insert('plan.helper.reading', `{planId: "${f.id}", run: "H9", reader: "skeptic"}`);
     const view = f.ledger.getPlanView(f.id);
     expect([view.helpers.map((run) => run.id), view.unreadableHelpers]).toEqual([['H1'], 2]);
