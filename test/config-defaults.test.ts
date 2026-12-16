@@ -1166,3 +1166,310 @@ describe('the shipped registry', () => {
     ]);
   });
 });
+
+describe('the second default upgrade: new settings, added as comments', () => {
+  const FIXTURES = join(import.meta.dirname, 'fixtures', 'config-defaults');
+  /** The oldest generated file: v1.0.0's reference block in docs/CONFIG.md. */
+  const OLDEST = readFileSync(join(FIXTURES, 'generated-v1.0.0.toml'), 'utf-8');
+  const SETTINGS = join(FIXTURES, 'settings.txt');
+  const values: CompleteConfigValues = {
+    instanceDir: '/srv/fixture/instance', workspaceRoot: '/srv/fixture/code', managedRepos: [], host: '127.0.0.1',
+    port: 7665, token: FAKE_TOKEN, runtime: 'claude-code', model: 'default', thinkingLevel: 'default', roles: {},
+  };
+  const generated = renderReferenceConfig(values);
+  const SECOND = DEFAULT_UPGRADES[1] as DefaultUpgrade;
+
+  /** A registry entry that only adds these settings. */
+  const adding = (...keys: readonly string[]): DefaultUpgrade => ({
+    version: 1,
+    description: 'Settings added for this case',
+    when: [],
+    set: [],
+    add: keys.map((key) => ({ key, name: `the ${key.replaceAll('.', ' ')} setting` })),
+  });
+  const STAMP = `${STAMP_LINE}\n`;
+
+  /** The generator's lines from the one starting with `from` through the one
+   * starting with `through`, as the step adds them: commented out. */
+  function generatedLines(from: string, through: string, text = generated): string {
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith(from));
+    const end = lines.findIndex((line, at) => at >= start && line.startsWith(through));
+    expect(start, from).toBeGreaterThanOrEqual(0);
+    expect(end, through).toBeGreaterThanOrEqual(start);
+    return lines.slice(start, end + 1).map((line) => (line === '' || line.startsWith('#') ? line : `# ${line}`)).join('\n');
+  }
+
+  /** Every table and key a text names, active or commented out, dotted. */
+  function settingsIn(text: string): readonly string[] {
+    const found = new Set<string>();
+    const walk = (node: Record<string, unknown>, prefix: readonly string[]): void => {
+      for (const [key, value] of Object.entries(node)) {
+        const path = [...prefix, key];
+        found.add(path.join('.'));
+        if (typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date)) {
+          walk(value as Record<string, unknown>, path);
+        }
+      }
+    };
+    let table: readonly string[] = [];
+    for (const raw of text.split(/\r?\n/u)) {
+      const line = raw.replace(/^(?:\s*#)+\s*/u, '').trim();
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = parse(line);
+      } catch {
+        continue;
+      }
+      if (!line.startsWith('[')) {
+        walk(parsed, table);
+        continue;
+      }
+      const path: string[] = [];
+      for (let node: unknown = parsed; typeof node === 'object' && node !== null && Object.keys(node).length === 1;) {
+        const [key] = Object.keys(node) as [string];
+        path.push(key);
+        node = (node as Record<string, unknown>)[key];
+      }
+      table = path;
+      path.forEach((_, at) => found.add(path.slice(0, at + 1).join('.')));
+    }
+    return [...found].sort();
+  }
+
+  /** settings.txt: each setting the generated file writes, and the upgrade that adds it. */
+  function listed(text = readFileSync(SETTINGS, 'utf-8')): ReadonlyMap<string, string> {
+    return new Map(text.split('\n').filter((line) => line !== '' && !line.startsWith('#')).map((line) => {
+      const [path, version] = line.split(' ') as [string, string];
+      return [path, version];
+    }));
+  }
+
+  /** What is wrong between the generated file, the list and the registry. */
+  function settingsProblems(text: string, upgrades: readonly DefaultUpgrade[], list = listed()): readonly string[] {
+    const written = settingsIn(text);
+    const oldest = new Set(settingsIn(OLDEST));
+    const addedBy = (path: string): readonly number[] => upgrades
+      .filter((upgrade) => (upgrade.add ?? []).some(({ key }) => path === key || path.startsWith(`${key}.`)))
+      .map((upgrade) => upgrade.version);
+    const problems: string[] = [];
+    for (const path of written.filter((setting) => !list.has(setting))) {
+      problems.push(
+        `the generated config.toml writes ${path}, which no default upgrade adds to an existing file: name it in the ` +
+          '`add` list of a new DEFAULT_UPGRADES entry in src/config-defaults.ts (its table when its whole section is new, ' +
+          'else the key), with plain words for the owner, then list it in test/fixtures/config-defaults/settings.txt with ' +
+          'that version (docs/CONFIG.md, "New settings for existing installs")',
+      );
+    }
+    for (const path of [...list.keys()].filter((setting) => !written.includes(setting))) {
+      problems.push(`settings.txt lists ${path}, which the generated config.toml no longer writes: remove its line`);
+    }
+    for (const [path, version] of list) {
+      if (version === '0' && !oldest.has(path)) problems.push(`settings.txt says every generated file has ${path}, but v1.0.0's has not`);
+      if (version === '-' && addedBy(path).length > 0) problems.push(`settings.txt says ${path} is never added, but an upgrade adds it`);
+      if (/^[1-9]\d*$/u.test(version) && !addedBy(path).includes(Number(version))) {
+        problems.push(`settings.txt says upgrade ${version} adds ${path}, but it adds neither the setting nor its section`);
+      }
+    }
+    for (const upgrade of upgrades) {
+      for (const { key } of upgrade.add ?? []) {
+        if (list.get(key) !== String(upgrade.version)) problems.push(`upgrade ${String(upgrade.version)} adds ${key}, which settings.txt does not list with that version`);
+      }
+    }
+    return problems;
+  }
+
+  /** Whether `inner` is `outer` with lines taken out, the order kept. */
+  function keepsEveryLine(outer: string, inner: string): boolean {
+    const lines = outer.split('\n');
+    let at = 0;
+    for (const line of inner.split('\n')) {
+      while (at < lines.length && lines[at] !== line) at += 1;
+      if (at === lines.length) return false;
+      at += 1;
+    }
+    return true;
+  }
+
+  it('adds what the oldest generated file lacks once, as comments, and the file reads exactly as before', () => {
+    const at = instance(OLDEST);
+    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const after = readFileSync(at.file, 'utf-8');
+    expect(parse(after)).toEqual({ ...parse(OLDEST), defaults_version: 2 });
+    expect(loadConfig(at.env, '/home/tester')).toEqual({ ...loadConfig(at.env, '/home/tester', OLDEST), defaultsVersion: 2 });
+    // Every old line is still there, in order; every new one but the stamp is a comment or blank.
+    expect(keepsEveryLine(after, OLDEST)).toBe(true);
+    const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line) && !line.startsWith('defaults_version = '));
+    expect(fresh.filter((line) => line !== '' && !line.startsWith('#'))).toEqual([]);
+    // The file now names every setting a new install has, but those never added.
+    const never = [...listed()].filter(([, version]) => version === '-').map(([path]) => path);
+    expect(settingsIn(generated).filter((path) => !settingsIn(after).includes(path))).toEqual(never.filter((path) => path !== 'defaults_version'));
+    // A key of a section the file has goes to the end of that section, in the generator's words.
+    expect(after).toContain(`frame_log_keep = 3\n${generatedLines('# Gru awareness wake policy', 'morning_digest_gap_ms')}\n\n[worktrees]\n`);
+    // A whole section goes to the end of the file.
+    expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
+    expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
+    expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
+    expect(report.added.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
+      !['silas.unchanged_rewake_ms', 'silas.poll_interval_ms', 'silas.autopilot', 'silas.autopilot.default_mode',
+        'silas.autopilot.rules.verification-repair', 'provider_recovery.claude_native', 'roll.restart_on_freeze',
+        'merge.wait', 'verify.long_scopes'].includes(key)));
+    expect(report.changes).toEqual([]);
+
+    // Once: the next start has nothing to do, and the same entry over the new text adds nothing.
+    expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
+    const again = planDefaultUpgrades(after.replace('defaults_version = 2', 'defaults_version = 1'), { env: at.env, home: '/home/tester', now: NOW });
+    expect(again).toMatchObject({ status: 'rewrite', report: { added: [] } });
+  });
+
+  it('never adds a deleted block or line again', () => {
+    const at = instance(OLDEST);
+    applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const added = readFileSync(at.file, 'utf-8');
+    const merge = generatedLines('# [merge]', '# my-app = ["payments"');
+    // v1.0.0's file runs on pi, and the role line names its own runtime.
+    const roles = '# margo = "pi"\n';
+    expect(added).toContain(merge);
+    expect(added).toContain(roles);
+    const trimmed = added.replace(`\n${merge}\n`, '\n').replace(roles, '');
+    writeFileSync(at.file, trimmed);
+    expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
+    expect(readFileSync(at.file, 'utf-8')).toBe(trimmed);
+  });
+
+  it("adds a key at the end of the owner's own section, in the generator's words, and leaves the owner's lines as they are", () => {
+    const before = '[roll]\ndrain_timeout_ms = 0 # mine\n\n# about the next one\n[merge]\nauto = "off"\n';
+    const at = instance(before);
+    const report = applied(step(at, { upgrades: [adding('roll.restart_on_freeze', 'merge', 'merge.wait')] }));
+    expect(readFileSync(at.file, 'utf-8')).toBe(
+      `${STAMP}[roll]\ndrain_timeout_ms = 0 # mine\n${generatedLines('# Restart the service by itself', 'restart_on_freeze')}\n` +
+        `\n# about the next one\n[merge]\nauto = "off"\n\n${generatedLines('# [merge.wait]', '# my-app = ["payments"')}\n`,
+    );
+    // [merge] is the owner's: only its new sub-table is added.
+    expect(report.added.map((setting) => setting.key)).toEqual(['roll.restart_on_freeze', 'merge.wait']);
+  });
+
+  it('leaves alone a setting the file has commented out, or spells another way, and one whose place is in doubt', () => {
+    const forms: Record<string, string> = {
+      'a commented section': '# [merge]\n# auto = "off"\n[roll]\n# restart_on_freeze = false\n',
+      'commented with no space': '#[merge]\n[roll]\n#restart_on_freeze=false\n',
+      'dotted keys at the top': 'merge.auto = "off"\nroll.restart_on_freeze = false\n',
+      'inline tables': 'merge = { auto = "off" }\nroll = { restart_on_freeze = false }\n',
+      'quoted names': '["merge"]\nauto = "off"\n["roll"]\n"restart_on_freeze" = false\n',
+      'a commented inline table': '# merge = { auto = "off" }\n[roll]\n# restart_on_freeze = { }\n',
+      'a section spelled only inline, so the key has no place': 'merge = { auto = "off" }\nroll = { drain_timeout_ms = 0 }\n',
+      'a commented section written twice, so its place is in doubt': '# [merge]\n# [roll]\n# drain_timeout_ms = 0\n# [roll]\n',
+    };
+    for (const [name, before] of Object.entries(forms)) {
+      const at = instance(before);
+      const report = applied(step(at, { upgrades: [adding('merge', 'roll.restart_on_freeze')] }));
+      expect(report.added, name).toEqual([]);
+      const after = readFileSync(at.file, 'utf-8');
+      expect(after.replace(STAMP, ''), name).toBe(before);
+    }
+  });
+
+  it('keeps CRLF line endings, and ends a file that had no final newline', () => {
+    const crlf = instance('[roll]\r\ndrain_timeout_ms = 0\r\n');
+    applied(step(crlf, { upgrades: [adding('roll.restart_on_freeze', 'ledger')] }));
+    const expected = `${STAMP}[roll]\ndrain_timeout_ms = 0\n${generatedLines('# Restart the service by itself', 'restart_on_freeze')}\n\n` +
+      `${generatedLines('[ledger]', 'copy_before_migration')}\n`;
+    expect(readFileSync(crlf.file, 'utf-8')).toBe(expected.replaceAll('\n', '\r\n'));
+
+    const open = instance('[roll]\ndrain_timeout_ms = 0');
+    applied(step(open, { upgrades: [adding('roll.restart_on_freeze', 'ledger')] }));
+    expect(readFileSync(open.file, 'utf-8')).toBe(expected);
+  });
+
+  it("reads a commented-out runtime block's lines one level shallower under an active header, and names the file's own runtime", () => {
+    const before = '[runtimes]\ndefault = "pi"\n\n[runtimes.roles]\n# gru = "pi"\n\n[runtimes.claude-code]\nmodel = "opus"\n\n# [runtimes.pi]\n# # model = "default"\n';
+    const at = instance(before);
+    applied(step(at, { upgrades: [adding('runtimes.roles.margo', 'runtimes.claude-code.mcp', 'runtimes.pi.model_refresh')] }));
+    const after = readFileSync(at.file, 'utf-8');
+    const mcp = generatedLines('# # MCP servers', '# # mcp =');
+    expect(after).toBe(
+      `${STAMP}[runtimes]\ndefault = "pi"\n\n[runtimes.roles]\n# gru = "pi"\n# margo = "pi"\n\n` +
+        `[runtimes.claude-code]\nmodel = "opus"\n${mcp.replaceAll('# # ', '# ')}\n\n` +
+        `# [runtimes.pi]\n# # model = "default"\n${generatedLines('# # On an unknown model', '# # model_refresh =')}\n`,
+    );
+  });
+
+  it('adds nothing that would mislead with its # removed: no secret, no path of this machine, no chosen value', () => {
+    const at = instance(OLDEST);
+    applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const after = readFileSync(at.file, 'utf-8');
+    // Left out: [env], whose only line is a secret, and the list of
+    // repositories the owner chose. Every other setting the file lacked is added.
+    const oldest = settingsIn(OLDEST);
+    expect(settingsIn(generated).filter((path) => !oldest.includes(path) && !settingsIn(after).includes(path)))
+      .toEqual(['env', 'env.GITLAB_TOKEN', 'managed_repos']);
+    const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line)).join('\n');
+    for (const local of [at.dir, '/home/tester', 'replace-locally', '# [env]']) expect(fresh).not.toContain(local);
+    for (const key of ['auth.token', 'env.GITLAB_TOKEN', 'defaults_version']) {
+      expect(() => assertDefaultUpgrades([adding(key)]), key).toThrow(/never the stamp or a secret-looking key/u);
+    }
+    expect(() => assertDefaultUpgrades([adding('vector', 'vector')])).toThrow(/once/u);
+  });
+
+  it('changes nothing and says so by name when the file cannot be written', () => {
+    const at = instance(OLDEST);
+    const rig = ledgerRig();
+    const outcome = runConfigDefaultsStep({
+      env: at.env, home: '/home/tester', now: NOW, ops: { rename: () => { throw new Error('injected: read-only disk'); } },
+    });
+    expect(outcome).toMatchObject({ status: 'failed', error: 'ConfigDefaultsError', code: 'write', detail: expect.stringContaining('read-only disk') });
+    expectUntouched(at, OLDEST);
+    rig.tell(at, outcome);
+    expect(rig.lines).toEqual([expect.stringContaining('new default settings not applied — config.toml left unchanged; retried at the next start')]);
+    expect(rig.events()).toEqual([]);
+    expect(rig.notices()).toEqual([]);
+  });
+
+  it('names the added settings in plain words in one feed line, also when the same start changed a value', () => {
+    const rig = ledgerRig();
+    const at = instance(OLDEST);
+    rig.tell(at, runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const [notice, ...others] = rig.notices();
+    expect(others).toEqual([]);
+    expect(notice?.title).toMatch(/^GC added \d+ new settings to your config file, switched off as comments: Margo's settings, Pi's model list refresh, .+ and Jev decisions\. Adding them changed nothing\.$/u);
+    assertOwnerFacingText('title', notice?.title ?? '');
+    expect(notice?.detail).toContain('remove the # in front of its setting lines');
+    expect(notice?.detail).toContain('Lines you delete are not added again');
+    expect(rig.events()[0]?.['added']).toHaveLength(34);
+    expect(rig.events()[0]?.['added']).toContainEqual({ version: 2, key: 'merge' });
+    expect(rig.rang).toEqual([]);
+
+    // One setting, and a start that also changed a value: the line stays true.
+    const both = instance('[silas.autopilot]\nenabled = false\ndefault_mode = "dry-run"\n');
+    const report = applied(step(both, { upgrades: [AUTOPILOT, { ...adding('ledger'), version: 2, add: [{ key: 'ledger', name: 'the ledger copy before an update' }] }] }));
+    const mixed = configDefaultsNotice(report);
+    expect(mixed.title).toBe('This update changed some of your settings to the new recommended values');
+    expect(mixed.detail).toContain('GC added 1 new setting to your config file, switched off as comments: the ledger copy before an update. Adding it changed nothing.');
+  });
+
+  it('fails while the generated file writes a setting no entry adds, and says what to do', () => {
+    expect(settingsProblems(generated, DEFAULT_UPGRADES)).toEqual([]);
+    // The generator learns a setting, a section and a key of a section an entry adds whole.
+    const learned = `${generated}\n[newer]\nlimit = 1\n`.replace('\nmax_raids_per_day = ', '\nmax_raids_per_week = 1\nmax_raids_per_day = ');
+    expect(settingsProblems(learned, DEFAULT_UPGRADES)).toEqual([
+      expect.stringMatching(/^the generated config\.toml writes newer, which no default upgrade adds .+ new DEFAULT_UPGRADES entry/u),
+      expect.stringMatching(/^the generated config\.toml writes newer\.limit,/u),
+      expect.stringMatching(/^the generated config\.toml writes vector\.max_raids_per_week,/u),
+    ]);
+    // A list or a registry that disagrees is caught too.
+    const list = new Map(listed());
+    list.set('vector.max_runs', '0');
+    list.set('merge', '-');
+    list.delete('roll.restart_on_freeze');
+    expect(settingsProblems(generated, DEFAULT_UPGRADES, list)).toEqual([
+      'the generated config.toml writes roll.restart_on_freeze, which no default upgrade adds to an existing file: name it in the ' +
+        '`add` list of a new DEFAULT_UPGRADES entry in src/config-defaults.ts (its table when its whole section is new, else the key), ' +
+        'with plain words for the owner, then list it in test/fixtures/config-defaults/settings.txt with that version ' +
+        '(docs/CONFIG.md, "New settings for existing installs")',
+      'settings.txt says merge is never added, but an upgrade adds it',
+      'settings.txt says every generated file has vector.max_runs, but v1.0.0\'s has not',
+      'upgrade 2 adds roll.restart_on_freeze, which settings.txt does not list with that version',
+      'upgrade 2 adds merge, which settings.txt does not list with that version',
+    ]);
+  });
+});
