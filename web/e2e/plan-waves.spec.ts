@@ -201,16 +201,16 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   // leads to the job on BUILD.
   await expect(card(page, 'live-updates').locator('.plan-waves__row .plan-waves__chip')).toHaveText('Failed: it ended without a pull request to merge');
   await expect(card(page, 'live-updates').locator('.plan-waves__handover')).toHaveText('Try it again hands it to a new minion, who starts from the beginning.');
-  await expect(card(page, 'live-updates').getByRole('link', { name: /See it on BUILD/u })).toHaveAttribute('href', /^\/\?job=/u);
+  await expect(card(page, 'live-updates').getByRole('link', { name: 'See Live updates on BUILD' })).toHaveAttribute('href', /^\/\?job=/u);
   const retry = card(page, 'live-updates').getByRole('checkbox', { name: 'Try Live updates again: a new minion starts it from the beginning' });
   await expect(retry).not.toBeChecked();
   await expect(page.locator('#plan-build .plan-waves__dropped-item')).toHaveText(['Sync — Approved before, not started. The next approval cancels it.']);
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC cancels Sync, which this version no longer has.');
   await retry.check();
   await expect(approve.locator('.plan-waves__left li')).toHaveText(['GC hands Offline ticks over again too: it waits on Live updates.']);
-  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC starts Live updates now, in pantry-pal. GC also cancels Sync, which this version no longer has.');
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC hands Live updates to the minions now. It comes back as a pull request for you to merge. GC also cancels Sync, which this version no longer has.');
   await approve.locator('.plan-waves__go').click();
-  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: Live updates and Offline ticks are with the minions now. GC cancelled Sync. Each card says how its heist goes.');
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 2 heists: 1 can start now, 1 waits for others. Live updates goes again: the earlier hand-over failed or was cancelled. Offline ticks replaces the one handed over before, which had not started. Sync is no longer in the plan and was cancelled before it started.');
   await expect(page.locator('#plan-build .plan-waves__dropped')).toHaveCount(0);
   await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText(QUEUED);
 });
