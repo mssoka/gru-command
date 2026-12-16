@@ -1932,9 +1932,8 @@ async function main(): Promise<number> {
   });
   const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
   // The owner's approval of a plan's build hands its heists to intake and
-  // the pipeline (#693 phase 3), never while a planner turn runs. An
-  // approval an interruption cut off after intake recorded it is finished
-  // here, before the queue goes on: only the newest approval of each plan.
+  // the pipeline (#693 phase 3), never while a planner turn runs, in one
+  // transaction: an interruption leaves nothing to finish.
   let plannerBusy: () => string | null = () => null;
   const buildHandoff = createBuildHandoff({
     ledger,
@@ -1945,11 +1944,6 @@ async function main(): Promise<number> {
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
   });
-  for (const finished of buildHandoff.finishInterrupted()) {
-    const fields = { plan_id: finished.planId, plan_name: finished.planName, approval: finished.approvalId };
-    if (finished.error === null) logger.info('plan build approval finished after an interruption', fields);
-    else logger.warn('plan build approval could not be finished after an interruption; its Plan page says why', { ...fields, error: finished.error });
-  }
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
   const silasRelease = silasReleaseBound(config.worktrees);

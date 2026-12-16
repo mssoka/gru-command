@@ -70,11 +70,12 @@ async function boot(hosted = true, slicing = false) {
 const query = (repo: string) => `repoPath=${encodeURIComponent(repo)}`;
 
 describe('intake slicing HTTP routes (#429)', () => {
-  it('refuses every intake route an intake id that names a plan: its build is the owner\'s, on the Plan page (#693)', async () => {
+  it('refuses every intake route an intake id that is a plan\'s or one of its approvals\', however it is spelt: its build is the owner\'s, on the Plan page (#693)', async () => {
     const h = await boot();
     const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => true);
+    const ids = [plan.id, `${plan.id}.v1-0123456789abcdef`, plan.id.toUpperCase(), ` ${plan.id.toUpperCase()}.v2-0123456789abcdef `];
     for (const path of ['/api/intake/preview', '/api/intake/revision', '/api/intake/review', '/api/intake/reject', '/api/intake/approve', '/api/intake/slice', '/api/intake/slice/result']) {
-      expect(await h.api('POST', path, { ...h.request, intakeId: plan.id })).toMatchObject({ status: 409, body: { error: 'intake_plan_source' } });
+      for (const intakeId of ids) expect(await h.api('POST', path, { ...h.request, intakeId })).toMatchObject({ status: 409, body: { error: 'intake_plan_source' } });
     }
     // Another intake id still goes through.
     expect((await h.api('POST', '/api/intake/preview', h.request)).status).toBe(200);

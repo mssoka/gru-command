@@ -50,17 +50,16 @@ function parse(value: unknown, approval: boolean): Decision {
  * and enqueued, by heist id with what makes them the same (the latest wins):
  * a plan heist by its heist and slice of the plan (`planEntryIdentity`), any
  * other by its frozen heist. Only the same satisfies a later revision's
- * prerequisite. Entries in `replacing` count as not accepted: the plan's
- * approval cancels them as it hands their heists over again. */
+ * prerequisite. A plan's approvals each have an intake id of their own, so
+ * the Plan room says what its earlier approvals accepted (`preparePlan`). */
 export type Accepted = ReadonlyMap<string, { readonly entryId: string; readonly identity: string }>;
-export function acceptedHeists(ledger: Pick<LedgerApi, 'listApprovedIntakeReviews' | 'getJob'>, pipeline: Pick<PipelineService, 'entry'>, input: Pick<Decision, 'repoPath' | 'intakeId' | 'revisionId'>, replacing: ReadonlySet<string> = new Set()): Accepted {
+export function acceptedHeists(ledger: Pick<LedgerApi, 'listApprovedIntakeReviews' | 'getJob'>, pipeline: Pick<PipelineService, 'entry'>, input: Pick<Decision, 'repoPath' | 'intakeId' | 'revisionId'>): Accepted {
   const accepted = new Map<string, { readonly entryId: string; readonly identity: string }>();
   for (const review of ledger.listApprovedIntakeReviews(input.repoPath, input.intakeId)) {
     // This revision's own approval is the immutable-selection rule's to judge.
     if (review.revisionId === input.revisionId) continue;
     review.selected.forEach((heistId, index) => {
       const entry = review.entries[index]!;
-      if (replacing.has(entry.id)) return;
       // A failed, cancelled or binned prerequisite releases nothing: it can be
       // selected again, and its dependents must wait on the new entry.
       const row = pipeline.entry(entry.id);
@@ -181,19 +180,19 @@ export class IntakeApprovalService {
     boundedCanonical(readback, INTAKE_MAX_OUTPUT_BYTES);
     return readback;
   }
-  review(value: unknown, origin: IntakeDecisionOrigin = 'intake'): IntakeReadback {
+  review(value: unknown): IntakeReadback {
     const input = parse(value, false);
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
-    return this.decide(input, 'reviewed', request, origin);
+    return this.decide(input, 'reviewed', request);
   }
-  reject(value: unknown, origin: IntakeDecisionOrigin = 'intake'): IntakeReadback {
+  reject(value: unknown): IntakeReadback {
     const input = parse(value, false);
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
-    return this.decide(input, 'rejected', request, origin);
+    return this.decide(input, 'rejected', request);
   }
-  private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope, origin: IntakeDecisionOrigin, replacing: ReadonlySet<string> = new Set()): IntakeReadback {
-    const proposal = this.proposal(input, request, origin);
-    const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input, replacing) : new Map();
+  private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope): IntakeReadback {
+    const proposal = this.proposal(input, request, 'intake');
+    const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input) : new Map();
     const record = freezeDecision(proposal, input, status, accepted);
     this.options.ledger.recordIntakeReview(record);
     return this.readWithRequest(input.repoPath, input.intakeId, record.token, request);
@@ -220,14 +219,10 @@ export class IntakeApprovalService {
     this.options.ledger.recordIntakeReview(records.approved);
     for (const entry of records.approved.entries) this.options.pipeline.enqueue(entry);
   }
-  /** `replacing`: entries of earlier approvals the Plan room's approval
-   * cancels as it hands their heists over again (src/plans/build-handoff.ts);
-   * only a plan's approval names any. */
-  approve(value: unknown, origin: IntakeDecisionOrigin = 'intake', replacing: ReadonlySet<string> = new Set()): IntakeReadback {
+  approve(value: unknown): IntakeReadback {
     const input = parse(value, true);
-    if (origin !== 'plan' && replacing.size > 0) invalid('only a plan\'s build approval replaces accepted entries');
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
-    const proposal = this.proposal(input, request, origin);
+    const proposal = this.proposal(input, request, 'intake');
     // A recorded approval is the frozen authority: its identical retry
     // enqueues the recorded entries, even where this build renders briefings
     // differently, and never mints replacements.
@@ -235,9 +230,9 @@ export class IntakeApprovalService {
     this.options.ledger.getIntakeReview(input.repoPath, input.intakeId);
     const recorded = this.options.ledger.getApprovedIntakeReview(input.repoPath, input.intakeId, input.revisionId);
     const replay = recorded !== null && recorded.requestId === input.requestId && recorded.previousToken === input.expectedToken && canonical(recorded.selected) === canonical(input.selected);
-    if (!replay) concrete(proposal, input.selected, acceptedHeists(this.options.ledger, this.options.pipeline, input, replacing));
+    if (!replay) concrete(proposal, input.selected, acceptedHeists(this.options.ledger, this.options.pipeline, input));
     // Readback verifies committed pipeline evidence before any enqueue.
-    const review = (replay ? this.readWithRequest(input.repoPath, input.intakeId, recorded.token, request) : this.decide(input, 'approved', request, origin, replacing)).review!;
+    const review = (replay ? this.readWithRequest(input.repoPath, input.intakeId, recorded.token, request) : this.decide(input, 'approved', request)).review!;
     try {
       // Identical enqueue replay checks the pipeline's complete immutable
       // payload, including entries committed before a lost response.

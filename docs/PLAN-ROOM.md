@@ -835,7 +835,9 @@ GC refuses:
   one you read.");
 - intake's own routes for a plan: a preview with a `plan` source is
   pointed to this route (`intake_invalid_request`), and every intake route
-  refuses an intake id that names a plan (`409 intake_plan_source`), so a
+  refuses an intake id that is a plan's id, or one followed by a dot
+  (`409 intake_plan_source`), read without spaces around it and in lower
+  case: each approval has the intake id `<planId>.<approvalId>`. So a
   plan's proposal is never reviewed, decided, refined or sliced there.
 
 GC can't tell the Plan page from another holder of the instance token that
@@ -906,31 +908,43 @@ said):
    Blueprint page's words, or a limit (below).
 9. Something happens: "There is nothing to approve: every heist is handed
    over as it reads in this version, and the repository's copy is current."
-10. A heist whose entry the approval replaces has not started while intake
-    read the plan: "Quick add is already being built: read the plan again,
-    then approve." (`build_started`).
+10. The pipeline is not starting a heist the approval hands over again,
+    or one whose entry it replaces, right now: "GC is starting Quick add
+    right now: look again in a moment." (`build_stale`, with `heists`). A
+    claim can go back to waiting (its dispatch failed or was deferred), so
+    GC never queues a new version beside it. A claim lasts as long as
+    GC's dispatch of that heist (its job row, lane and minion, usually
+    seconds; a hung dispatch holds it until GC restarts, which settles it).
+    Only the approvals that touch that heist wait: untick it, and the rest
+    goes.
 
-Then intake previews the version as a `plan` source, reviews it and
-approves the ticked and moving heists (with the copy when it is wanted and
-not current), the pipeline queues them, and GC cancels at once the
-not-started entries they replace and those of dropped heists. The approval
-is recorded as a `plan.build-approved` event with `selected`, `moved`,
-`cancelled` and `blueprintFile`, once, with its FEED row and plan notice.
+Then GC reads, renders and measures everything first: intake previews the
+version as a `plan` source and freezes its records of the approval, every
+briefing in them, and what the plan keeps of each heist. Then it writes
+it all in one ledger transaction, with no pipeline pass inside it
+(`PipelineService.atomically`): it checks the queue again (the same
+refusal as in 10, or "Quick add changed in the queue a moment ago: read
+the plan again, then approve.", `build_stale`), then records intake's
+review and approval, queues the ticked and moving heists (with the copy
+when it is wanted and not current), cancels the not-started entries they
+replace and those of dropped heists, and records the approval as a
+`plan.build-approved` event with `selected`, `moved`, `cancelled`,
+`blueprintFile`, `after` (the approval it follows) and the plan's
+hand-overs, with its line in the plan's conversation and its FEED row.
+Listeners, open pages and the pipeline hear of it after the commit.
 
-**Interrupted, and finished at the next start.** When GC is cut off while
-the pipeline takes an approval (`build_interrupted`, 503: "GC was
-interrupted while handing the heists over. It finishes them at its next
-start, or now if you approve again with the same ticks. Nothing is handed
-over twice."), or after intake recorded it and before GC cancelled what it
-replaces, GC finishes it at its next start, without the owner: only the
-newest approval of each plan, each heist once, its event included, and a
-FEED row saying it finished. A replay trusts only a plan capture of this
-plan and version; an approval under a plan's id that GC did not make
-stops that plan's hand-over with a named error until Gru looks. Sending the
-same approval again after some of its heists failed hands those over
-again, says so ("Shared list goes again: the earlier hand-over failed or
-was cancelled."), and moves what waited on them. What happens to a heist
-after its minion has started stays with the pipeline.
+**Interrupted: nothing changed.** When a write of that transaction fails,
+all of it rolls back, nothing is told and no pass runs: "GC was
+interrupted while handing the heists over, and nothing changed: approve
+again." (`build_interrupted`, 503). A preview that takes more than a
+minute is given up the same way: "GC took too long to read Pantry Pal's
+plan for the hand-over, and nothing changed: approve again." The same
+approval sent again then goes through once; nothing is left for GC to
+finish at its next start. Sending the same approval again after some of
+its heists failed hands those over again, says so ("Shared list goes
+again: the earlier hand-over failed or was cancelled."), and moves what
+waited on them. What happens to a heist after its minion has started stays
+with the pipeline.
 
 **What intake receives** (`src/plans/build-slice.ts`). The capture is the
 agreed version in parts, each the exact JSON of one part: a requirement
@@ -1004,10 +1018,15 @@ reply to her Blueprint write, so she can fix them; nothing is ever cut.
   (`build_too_large`, 413). The largest plan the Blueprint's limits allow
   (`largestBuildDocument`, 30 heists) goes in two approvals.
 
-Intake keeps at most 4 096 decisions and 8 MiB of history per plan. A full
-record is refused in plain words: "GC can't record more approvals of
-Pantry Pal: its record of them is full. Ask Margo to start a new plan from
-this Blueprint." (`build_history_full`).
+**Approvals over the years.** Each approval has an intake id of its own,
+`<planId>.<approvalId>`, so intake's bound of 4 096 decisions and 8 MiB
+per intake id never fills with a plan's past. The plan's newest
+`plan.build-approved` event keeps, for each heist, its newest hand-over and
+the newest one that had started before it (entry, identity, title, what it
+waits on; never the briefing, which intake's record of that approval
+keeps). The build view and the next approval read only that event and
+those entries' rows, so they take as long after 500 approvals as after 5,
+and `GET /build` lists the newest 20 approvals.
 
 ## Routes
 

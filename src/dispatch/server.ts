@@ -64,6 +64,7 @@ import type { PropertyCampaignService } from './property-campaigns.js';
 import { parseBriefingReviewBlock, type BriefingReviewProvenance } from '../briefing-review/gate.js';
 import { BriefingReviewError } from '../briefing-review/types.js';
 import type { BriefingReviewService } from '../briefing-review/service.js';
+import { planIdOfIntakeId } from '../plans/build-slice.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -812,11 +813,12 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             const message = error instanceof Error ? error.message : String(error);
             throw new IntakeError('intake_invalid_request', message, message.includes('exceeds 512 KiB') ? 413 : 400);
           }
-          // A plan's build lives under the plan's id as its intake id, and it
-          // is the owner's to approve on the Plan page (#693 phase 3): no
-          // intake route makes, refines, decides or slices a request there.
-          if (typeof body['intakeId'] === 'string' && options.ledger.planExists(body['intakeId'])) {
-            throw new IntakeError('intake_plan_source', 'This intake id names a plan: its build is the owner\'s to approve on the Plan page, never through intake\'s routes', 409);
+          // Each approval of a plan's build has the intake id
+          // `<planId>.<approvalId>`, and a plan's build is the owner's to
+          // approve on the Plan page (#693 phase 3): no intake route makes,
+          // refines, decides or slices a request under a plan's id.
+          if (typeof body['intakeId'] === 'string' && options.ledger.planExists(planIdOfIntakeId(body['intakeId']))) {
+            throw new IntakeError('intake_plan_source', 'This intake id is a plan\'s: its build is the owner\'s to approve on the Plan page, never through intake\'s routes', 409);
           }
           if (path === '/api/intake/preview' || path === '/api/intake/revision') {
             json(res, 200, await (path.endsWith('/preview') ? intake.preview(body) : intake.revise(body)) as unknown as Record<string, unknown>);

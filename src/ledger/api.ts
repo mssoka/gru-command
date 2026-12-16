@@ -295,6 +295,8 @@ import {
   type PlanAnswerer,
   type PlanBlueprint,
   type PlanBuildApproval,
+  type PlanBuildState,
+  type PlanHandOver,
   type PlanMark,
   type PlanMessage,
   type PlannerRead,
@@ -303,6 +305,7 @@ import {
   type PlanSummary,
   type PlanView,
   planBuildApprovalOf,
+  planHandOversOf,
 } from './plans.js';
 import type { PlanBuildSource } from '../plans/build-slice.js';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
@@ -14869,34 +14872,56 @@ export class LedgerApi {
    * version before handing it over). The same approval again (same
    * `approvalId`) is the one already recorded.
    */
-  recordPlanBuildApproval(input: Omit<PlanBuildApproval, 'approvedAt'>): PlanBuildApproval {
+  /** Record an approval of a plan's build with the hand-overs it leaves
+   * (#693). It follows the newest approval (`after`), or it is refused: two
+   * approvals never both build on the same one. The same approval again is
+   * returned as recorded. */
+  recordPlanBuildApproval(input: Omit<PlanBuildApproval, 'approvedAt'> & { readonly handOvers: readonly PlanHandOver[] }): PlanBuildApproval {
     return this.transaction(() => {
       this.requirePlan(input.planId);
-      const recorded = this.listPlanBuildApprovals(input.planId).find((approval) => approval.approvalId === input.approvalId);
-      if (recorded !== undefined) return recorded;
+      const newest = this.planBuildState(input.planId)?.approval ?? null;
+      if (newest?.approvalId === input.approvalId) return newest;
+      if ((newest?.approvalId ?? null) !== input.after) {
+        throw new PlanError('build_approved_since', 'Another approval of this plan went through a moment ago: read the plan again, then approve what is left.');
+      }
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
-        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo,
+        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
+        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], approvalId: item.approvalId })),
       };
+      planHandOversOf(payload);
       const event = this.appendEvent({ kind: 'plan.build-approved', payload });
       return planBuildApprovalOf(payload, event.ts);
     });
   }
 
   /** Whether an id names a plan, archived or not: intake's own routes
-   * refuse such an intake id, since a plan's build is the owner's to
-   * approve on the Plan page (#693 phase 3). */
+   * refuse such an intake id, and one under it (`<planId>.<approvalId>`),
+   * since a plan's build is the owner's to approve on the Plan page (#693
+   * phase 3). */
   planExists(id: string): boolean {
     return selectPlan(this.db, id) !== null;
   }
 
-  /** Every build approval of a plan, oldest first. */
-  listPlanBuildApprovals(id: string): readonly PlanBuildApproval[] {
+  /** The newest approvals of a plan's build, at most `limit`, oldest first. */
+  listPlanBuildApprovals(id: string, limit = 20): readonly PlanBuildApproval[] {
     this.requirePlan(id);
     const rows = this.db.prepare(
-      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
-    ).all(id) as Row[];
-    return rows.map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT ?",
+    ).all(id, limit) as Row[];
+    return rows.reverse().map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+  }
+
+  /** A plan's build as its newest approval left it, or null before the
+   * first: one event, however many approvals came before (#693). */
+  planBuildState(id: string): PlanBuildState | null {
+    this.requirePlan(id);
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    if (row === undefined) return null;
+    const payload = JSON.parse(str(row.payload)) as unknown;
+    return { approval: planBuildApprovalOf(payload, str(row.ts)), handOvers: planHandOversOf(payload) };
   }
 
   /** Every revision of a plan's Blueprint, oldest first, without content. */

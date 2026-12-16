@@ -793,8 +793,8 @@ describe('plan routes', () => {
     // Comments are taken out first: a commented-out statement is not wiring.
     const main = withoutComments(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8'));
     expect(main).toMatch(/const plannerSlot = supervisorLive\.declareSlot\(\{\s*id: 'margo-planner',\s*role: 'margo',\s*spawn: \(spawnOptions\) => registry\.spawn\('margo', spawnOptions \?\? \{\}\),/u);
-    // The hand-off is made as soon as intake's approval exists, and finishes
-    // what an interruption cut off before the queue goes on (#693).
+    // The hand-off is made as soon as intake's approval exists; an approval
+    // is one transaction, so nothing is left to finish at start (#693).
     expect(main).toContain([
       '',
       '  let plannerBusy: () => string | null = () => null;',
@@ -807,8 +807,9 @@ describe('plan routes', () => {
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
       '  });',
-      '  for (const finished of buildHandoff.finishInterrupted()) {',
+      '',
     ].join('\n'));
+    expect(main).not.toContain('finishInterrupted');
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
       '',
