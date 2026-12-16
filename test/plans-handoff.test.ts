@@ -481,7 +481,7 @@ describe('the approval binds to what the owner read', () => {
     const homeless = h.agreedPlan(null);
     expect(await h.approve(homeless, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'Pantry Pal has no repository yet: name it on the Plan page, and GC creates it when you approve.' } });
     const gone = h.agreedPlan('gone');
-    expect(await h.approve(gone, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal's repository, gone, is not one GC manages now, so its build can't start." } });
+    expect(await h.approve(gone, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal's repository, gone, is not one GC manages now, so its build can't start: put gone back in managed_repos in GC's settings file, config.toml, and restart GC, then approve again." } });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
   });
 

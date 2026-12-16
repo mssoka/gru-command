@@ -1147,7 +1147,9 @@ while the name can't be used, with GC's reason under the name:
 - taken on the host under the account ("taken on GitHub
   (mona/pantry-pal)"), unless it is the repository GC itself created for
   this plan;
-- `managed_repos` can't be edited safely (below);
+- GC can't add the name to `managed_repos`: the list can't be edited
+  safely, or GC may not write config.toml or its folder (the words say
+  how the owner adds it themselves; CONFIG.md, "Settings GC writes");
 - the host can't be used: its CLI is not installed, the host can't be
   reached, the CLI is signed out ("gh is signed out of github.com: run `gh
   auth login --hostname github.com`, then try again."), or its sign-in

@@ -1,7 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ManagedRepoWriteError } from '../config-managed-repos.js';
+import { ManagedRepoWriteError } from '../config-managed-repos.js';
 import { isGitHubRemote, isGitLabRemote, parseRepoRemote } from '../dispatch/review-path.js';
 import type { GhCommandResult, GhCommandRunner } from '../dispatch/github-poll.js';
 import { GC_GIT_IDENTITY, repositoryGitEnv } from '../git-env.js';
@@ -228,8 +228,12 @@ const CLI_HOMES: Readonly<Record<RepoHostKind, string>> = { github: 'cli.github.
 /** Where on each host a repository is made private. */
 const PRIVATE_SETTING: Readonly<Record<RepoHostKind, string>> = { github: 'Settings, under Danger Zone', gitlab: 'Settings, under General → Visibility' };
 
-function configWords(name: string, why: string, then: 'check again' | 'try again'): string {
-  return `GC can't add ${name} to managed_repos in config.toml safely (${why}). Write managed_repos as one list of names, then ${then}.`;
+/** Why config.toml can't take the name, and what works whatever the cause:
+ * the owner adds it themselves, and the step finds it listed. The reason is
+ * the editor's plain one, never a path. */
+function configWords(name: string, error: unknown, then: 'check again' | 'try again'): string {
+  const why = error instanceof ManagedRepoWriteError ? error.plain : "GC couldn't write it";
+  return `can't add ${name} to its settings file, config.toml: ${why}. Add ${name} to managed_repos in that file yourself, then ${then}.`;
 }
 
 /** Why git could not read or push the new repository, in the owner's words. */
@@ -482,7 +486,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     if (folder.kind === 'taken') return no(takenWords(name, 'workspace'));
     if (folder.kind === 'absent' && options.managedRepos().includes(name)) return no(takenWords(name, 'managed'));
     const config = options.configProblem(name);
-    if (config !== null) return no(configWords(name, config.message, 'check again'));
+    if (config !== null) return no(`GC ${configWords(name, config, 'check again')}`);
     if (chosen.account === null || chosen.problem !== null) return no(chosen.problem ?? `${hostName(chosen.host, chosen.kind)} can't be used.`);
     const where = `${hostName(chosen.host, chosen.kind)} as ${chosen.account}`;
     let found: HostRepo | null;
@@ -519,7 +523,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const where = hostName(host, kind);
     // Nothing is made on the host for a name config.toml can't take.
     const config = options.configProblem(name);
-    if (config !== null) throw new NewRepoError('check', configWords(name, config.message, 'try again'));
+    if (config !== null) throw new NewRepoError('check', `GC ${configWords(name, config, 'try again')}`);
 
     // The folder, GC's by its name and its marker.
     onStep('folder');
@@ -636,7 +640,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       const written = options.addToConfig(name);
       backup = written.status === 'added' ? written.backup : null;
     } catch (error) {
-      throw new NewRepoError('config', `GC created ${name} on ${where}, but ${configWords(name, error instanceof Error ? error.message : String(error), 'try again')}`);
+      throw new NewRepoError('config', `GC created ${name} on ${where}, but it ${configWords(name, error, 'try again')}`);
     }
     onStep('manage');
     options.manage(name);

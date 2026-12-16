@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -271,7 +271,18 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect((await box.service.check({ ...PLAN, name: 'pantry-pal', host: 'example.invalid' })).words).toBe('GC doesn\'t create repositories on example.invalid: choose one of the hosts it offers.');
     writeFileSync(box.configPath, readFileSync(box.configPath, 'utf8').replace(/managed_repos = \[[^\]]*\]/u, 'managed_repos = "nothing"'));
     box.host.update((state) => { state.hosts['github.com']!.down = false; });
-    expect(await words('pantry-pal')).toBe('GC can\'t add pantry-pal to managed_repos in config.toml safely (managed_repos is not a list of names). Write managed_repos as one list of names, then check again.');
+    expect(await words('pantry-pal')).toBe('GC can\'t add pantry-pal to its settings file, config.toml: managed_repos is not a list of names. Add pantry-pal to managed_repos in that file yourself, then check again.');
+    // One GC may not write: said before the press, with no path.
+    writeFileSync(box.configPath, readFileSync(box.configPath, 'utf8').replace('managed_repos = "nothing"', 'managed_repos = []'));
+    chmodSync(box.configPath, 0o400);
+    expect(await words('pantry-pal')).toBe('GC can\'t add pantry-pal to its settings file, config.toml: the file is read-only. Add pantry-pal to managed_repos in that file yourself, then check again.');
+    chmodSync(box.configPath, 0o600);
+    chmodSync(dirname(box.configPath), 0o500);
+    try {
+      expect(await words('pantry-pal')).toBe('GC can\'t add pantry-pal to its settings file, config.toml: GC may not write the folder it is in. Add pantry-pal to managed_repos in that file yourself, then check again.');
+    } finally {
+      chmodSync(dirname(box.configPath), 0o700);
+    }
     expect(posts(box)).toBe(0);
   });
 
@@ -382,7 +393,24 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     renameSync(join(box.root, 'fake-bin', 'gh'), join(box.root, 'gh-away'));
     expect((await refusal(create(box))).message).toBe('GC needs the GitHub CLI, gh, to create the repository, and it isn\'t installed on the computer GC runs on: install it from cli.github.com, then try again.');
     renameSync(join(box.root, 'gh-away'), join(box.root, 'fake-bin', 'gh'));
+
+    // config.toml's folder made read-only once the repository is made: the
+    // line names no path, and adding the name by hand lets Try again finish.
+    const late = sandbox();
+    const folder = dirname(late.configPath);
+    const lateRun = late.service.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, (step) => { if (step === 'config') chmodSync(folder, 0o500); });
+    const lateFailure = await refusal(lateRun).finally(() => chmodSync(folder, 0o700));
+    expect([lateFailure.step, lateFailure.message]).toEqual(['config', 'GC created pantry-pal on GitHub, but it can\'t add pantry-pal to its settings file, config.toml: GC may not write the folder it is in. Add pantry-pal to managed_repos in that file yourself, then try again.']);
+    writeFileSync(late.configPath, readFileSync(late.configPath, 'utf8').replace('managed_repos = []', 'managed_repos = ["pantry-pal"]'));
+    chmodSync(folder, 0o500);
+    try {
+      expect(await create(late)).toMatchObject({ name: 'pantry-pal', backup: null });
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    expect(posts(late)).toBe(1);
     assertNoRealHost(box.host);
+    assertNoRealHost(late.host);
   });
 
   it('a git failure says what to do: a host it doesn\'t know yet, a key or sign-in it lacks, no network, or ask Gru', () => {

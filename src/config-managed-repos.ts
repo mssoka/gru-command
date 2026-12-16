@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,14 +18,19 @@ import { loadConfig, tomlErrorSummary, tomlString, type GruCommandConfig } from 
 
 export type ManagedRepoWriteCode = 'read' | 'edit' | 'proof' | 'refused' | 'write';
 
-/** Why the name was not added; the message never quotes a config value. */
+/** Why the name was not added; the message never quotes a config value.
+ * `plain` is the reason in the owner's words, with no path in it: what the
+ * page, FOR YOU and the plan's record show. */
 export class ManagedRepoWriteError extends Error {
+  readonly plain: string;
   constructor(
     readonly code: ManagedRepoWriteCode,
     message: string,
+    plain?: string,
   ) {
     super(message);
     this.name = 'ManagedRepoWriteError';
+    this.plain = plain ?? message;
   }
 }
 
@@ -47,7 +52,7 @@ function parsed(text: string, code: ManagedRepoWriteCode, what: string): TomlTab
     return parse(text) as TomlTable;
   } catch (error) {
     // The summary only: the parser quotes source lines, which can hold secrets.
-    throw new ManagedRepoWriteError(code, `${what} does not parse: ${tomlErrorSummary(error)}`);
+    throw new ManagedRepoWriteError(code, `${what} does not parse: ${tomlErrorSummary(error)}`, `${what} doesn't read as TOML`);
   }
 }
 
@@ -143,13 +148,17 @@ const indentOf = (line: string): string => /^[ \t]*/u.exec(line)?.[0] ?? '';
  * list's own layout: on one line, or a line of its own before the `]`. */
 function withName(text: string, name: string): string {
   const lines = text.split(/(?<=\n)/u);
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  // A new line ends as the line it follows does; the file's first ending
+  // when that one has none.
+  const fileEol = /\r?\n/u.exec(text)?.[0] ?? '\n';
+  const eolOf = (line: string | undefined): string => (line?.endsWith('\r\n') === true ? '\r\n' : line?.endsWith('\n') === true ? '\n' : fileEol);
   const literal = tomlString(name);
   const { values, lastRootLine } = layoutOf(lines);
   const span = values.get(pathId([KEY]));
   if (span === undefined) {
     // No such line: add one after the top-level keys, as the defaults stamp is.
     const previous = lines[lastRootLine];
+    const eol = eolOf(previous);
     if (previous !== undefined && !previous.endsWith('\n')) lines[lastRootLine] = `${previous}${eol}`;
     lines.splice(lastRootLine + 1, 0, `${KEY} = [${literal}]${eol}`);
     return lines.join('');
@@ -172,6 +181,7 @@ function withName(text: string, name: string): string {
   // indented as the element before it, and with a comma when they have one.
   const before = shape.trailingComma ?? shape.lastValue;
   const indent = before !== null && before.line > span.line ? indentOf(lines[before.line] as string) : `${indentOf(closeLine)}  `;
+  const eol = eolOf(lines[shape.close.line - 1]);
   lines.splice(shape.close.line, 0, `${indent}${literal}${shape.trailingComma !== null ? ',' : ''}${eol}`);
   if (shape.trailingComma === null && shape.lastValue !== null) insert(shape.lastValue, ',');
   return lines.join('');
@@ -192,7 +202,7 @@ export function planManagedRepoAdd(text: string, name: string, options: ManagedR
     next = withName(text, name);
   } catch (error) {
     if (error instanceof ManagedRepoWriteError) throw error;
-    throw new ManagedRepoWriteError('edit', `the editor could not rewrite the file: ${tomlErrorSummary(error)}`);
+    throw new ManagedRepoWriteError('edit', `the editor could not rewrite the file: ${tomlErrorSummary(error)}`, "GC's editor can't add a name to the list as it is written");
   }
   const after = parsed(next, 'proof', 'the edited file');
   if (!isDeepStrictEqual(after, { ...before, [KEY]: [...names, name] })) {
@@ -202,7 +212,7 @@ export function planManagedRepoAdd(text: string, name: string, options: ManagedR
   try {
     config = loadConfig(options.env ?? process.env, options.home ?? homedir(), next);
   } catch (error) {
-    throw new ManagedRepoWriteError('proof', `the edited file does not load: ${(error as Error).message}`);
+    throw new ManagedRepoWriteError('proof', `the edited file does not load: ${(error as Error).message}`, 'the edited file would not load');
   }
   if (!config.managedRepos.includes(name)) throw new ManagedRepoWriteError('proof', `the edited file does not list the name in ${KEY}`);
   return { status: 'add', text: next, config };
@@ -222,16 +232,49 @@ export type ManagedRepoWrite =
 
 const TEMPORARY = (target: string): RegExp => new RegExp(`^\\.${basename(target).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\.repo-\\d+\\.tmp$`, 'u');
 
+/** The file's text, refused unless every byte is UTF-8: it is rewritten
+ * byte for byte. */
+function utf8(original: Buffer): string {
+  const text = original.toString('utf-8');
+  if (!Buffer.from(text, 'utf-8').equals(original)) {
+    throw new ManagedRepoWriteError('read', 'config.toml is not valid UTF-8, so it cannot be rewritten byte for byte', "it isn't valid UTF-8, so GC can't rewrite it byte for byte");
+  }
+  return text;
+}
+
+/** Whether GC may write the config at `configPath`: the file the link
+ * leads to, the folder it is in (the new file is renamed over it there),
+ * and the folder of config.toml itself (the previous file is kept there).
+ * A file whose owner took away its own write permission is theirs to keep
+ * as it is: refused, never rewritten. */
+function writeProblem(configPath: string): ManagedRepoWriteError | null {
+  const target = realpathSync(configPath);
+  if ((statSync(target).mode & 0o200) === 0) return new ManagedRepoWriteError('refused', 'config.toml is read-only', 'the file is read-only');
+  try {
+    accessSync(target, constants.W_OK);
+  } catch {
+    return new ManagedRepoWriteError('refused', 'this process may not write config.toml', 'GC may not write the file');
+  }
+  for (const folder of new Set([dirname(target), dirname(configPath)])) {
+    try {
+      accessSync(folder, constants.W_OK | constants.X_OK);
+    } catch {
+      return new ManagedRepoWriteError('refused', "this process may not write config.toml's folder", 'GC may not write the folder it is in');
+    }
+  }
+  return null;
+}
+
 /** Whether `name` can be added to the file as it is now: null when it can
  * (or is listed already), else why not. Writes nothing. */
 export function managedRepoAddProblem(configPath: string, name: string, options: ManagedRepoPlanOptions = {}): ManagedRepoWriteError | null {
   try {
-    if (!existsSync(configPath)) throw new ManagedRepoWriteError('read', 'there is no config.toml to add it to');
-    planManagedRepoAdd(readFileSync(realpathSync(configPath), 'utf-8'), name, options);
-    return null;
+    if (!existsSync(configPath)) throw new ManagedRepoWriteError('read', 'there is no config.toml to add it to', 'there is no settings file');
+    const plan = planManagedRepoAdd(utf8(readFileSync(realpathSync(configPath))), name, options);
+    return plan.status === 'listed' ? null : writeProblem(configPath);
   } catch (error) {
     if (error instanceof ManagedRepoWriteError) return error;
-    return new ManagedRepoWriteError('read', `config.toml cannot be read: ${(error as NodeJS.ErrnoException).code ?? 'unknown error'}`);
+    return new ManagedRepoWriteError('read', `config.toml cannot be read: ${(error as NodeJS.ErrnoException).code ?? 'unknown error'}`, "GC can't read it");
   }
 }
 
@@ -242,7 +285,7 @@ export function managedRepoAddProblem(configPath: string, name: string, options:
  * writes nothing (`listed`), so a second run after a crash is safe.
  */
 export function addManagedRepo(configPath: string, name: string, options: ManagedRepoWriteOptions = {}): ManagedRepoWrite {
-  if (!existsSync(configPath)) throw new ManagedRepoWriteError('read', 'there is no config.toml to add it to');
+  if (!existsSync(configPath)) throw new ManagedRepoWriteError('read', 'there is no config.toml to add it to', 'there is no settings file');
   // A symlinked config keeps its link: the file it points at is replaced.
   const target = realpathSync(configPath);
   const identity = (): string => {
@@ -252,16 +295,15 @@ export function addManagedRepo(configPath: string, name: string, options: Manage
   const read = identity();
   const original = readFileSync(target);
   const mode = statSync(target).mode & 0o7777;
-  const text = original.toString('utf-8');
-  if (!Buffer.from(text, 'utf-8').equals(original)) {
-    throw new ManagedRepoWriteError('read', 'config.toml is not valid UTF-8, so it cannot be rewritten byte for byte');
-  }
+  const text = utf8(original);
   const plan = planManagedRepoAdd(text, name, options);
   if (plan.status === 'listed') return { status: 'listed' };
+  const refused = writeProblem(configPath);
+  if (refused !== null) throw refused;
   try {
     options.guard?.(plan.config);
   } catch (error) {
-    throw new ManagedRepoWriteError('refused', `this process may not rewrite the config: ${(error as Error).message}`);
+    throw new ManagedRepoWriteError('refused', `this process may not rewrite the config: ${(error as Error).message}`, 'this GC may not rewrite it');
   }
   // A process killed between writing its temporary file and renaming it
   // leaves a copy that holds the pairing token: only that exact name is removed.
@@ -288,7 +330,7 @@ export function addManagedRepo(configPath: string, name: string, options: Manage
     // The rename is the only step that touches the config, so it still
     // holds its old bytes; what this attempt made is removed with it.
     for (const path of created) rmSync(path, { force: true });
-    throw new ManagedRepoWriteError('write', `could not write the new config: ${(error as Error).message}`);
+    throw new ManagedRepoWriteError('write', `could not write the new config: ${(error as Error).message}`, "GC couldn't write it");
   }
   return { status: 'added', backup: backupName };
 }

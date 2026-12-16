@@ -236,7 +236,7 @@ const PINS: Record<string, number> = {
   'claude-review-isolation.test.ts': 4,
   'config-defaults-service.test.ts': 4,
   'config-defaults.test.ts': 37,
-  'config-managed-repos.test.ts': 4,
+  'config-managed-repos.test.ts': 6,
   'config-env-service.test.ts': 2,
   'config-env.test.ts': 25,
   'config-generate.test.ts': 28,

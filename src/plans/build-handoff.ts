@@ -816,7 +816,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       throw new BuildHandoffError('build_overtaken', `${plan.name} is built in ${plan.repo} now: read the plan again, then approve what is left.`);
     }
     let repo = plan.repo === null ? null : repoOf(planId);
-    if (plan.repo !== null && repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
+    if (plan.repo !== null && repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start: put ${plan.repo} back in managed_repos in GC's settings file, config.toml, and restart GC, then approve again.`);
     const recorded = ledger.listPlanBuildApprovals(planId);
 
     let state = repo === null ? EMPTY_STATE : stateOf(repo.path, planId);
