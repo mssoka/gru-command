@@ -1524,6 +1524,12 @@ describe('the Blueprint page: notes', () => {
     by('N3').querySelector('button')!.click();
     const chip = r.$(`.plan-bp__idea[data-key="${idea.key}"]`);
     expect([document.activeElement, chip.classList.contains('plan-note__lit')]).toEqual([chip, true]);
+    // Archived, the idea's star is disabled: its row takes the focus, as the assumption does.
+    r.part.update(r.view({ plan: { ...plan, status: 'archived' }, questions: [answered, withdrawn], notes: [done('N2', 'assumption', assumption.key), done('N3', 'idea', idea.key)] }));
+    r.$<HTMLElement>('#plan-notes-title').focus();
+    by('N3').querySelector('button')!.click();
+    const archived = r.$<HTMLButtonElement>(`.plan-bp__idea[data-key="${idea.key}"]`);
+    expect([archived.disabled, document.activeElement, archived.classList.contains('plan-note__lit')]).toEqual([true, archived.closest('li'), true]);
   });
 
   it('offers Add a note for words selected in a section or a requirement, adds it on them at the time they show, and a click that ends a selection opens nothing', async () => {
@@ -1719,12 +1725,57 @@ describe('the Blueprint page: notes', () => {
     // Chosen and taken out, one left: nothing chosen, and the form names it.
     r.part.update(r.view({ blueprint: revision(6, { ...pantry, ideas: [first] }) }));
     expect([moved(), pick().value, r.$<HTMLTextAreaElement>('.plan-note-form textarea').value]).toEqual([
-      `Margo wrote version 6 while you were writing. It no longer has “${second.text} Or two.”. Your note can go on another one: choose which.`, '', 'Not yet.',
+      `Margo wrote version 6 while you were writing. It no longer has “${second.text} Or two.” Your note can go on another one: choose which.`, '', 'Not yet.',
     ]);
     submit(r.$('.plan-note-form'));
     await settle();
     expect([r.actions.addNote.mock.calls, r.$('.plan-note-form [role="alert"]').textContent]).toEqual([[], 'Choose which one your note is on first.']);
     r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('opens a draft again as the owner left it: nothing chosen stays nothing chosen with its notice, and the one they chose comes back', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
+    const form = (block: string): HTMLElement => r.$(`[data-block="${block}"] .plan-note-form`);
+    const add = (block: string): HTMLButtonElement => r.$<HTMLButtonElement>(`[data-block="${block}"] .plan-note-add`);
+    const notice = (block: string): string | null => {
+      const line = form(block).querySelector<HTMLElement>('[role="status"]')!;
+      return line.hidden ? null : line.textContent;
+    };
+    const pick = (block: string): HTMLSelectElement => form(block).querySelector('select')!;
+    // The reviewer's steps: the idea the owner chose is taken out with the form open.
+    add('parked').click();
+    pick('parked').value = `idea:${second.key}`;
+    form('parked').querySelector('textarea')!.value = 'Not yet.';
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, ideas: [first] }) }));
+    const said = `Margo wrote version 3 while you were writing. It no longer has “${second.text}” Your note can go on another one: choose which.`;
+    expect([notice('parked'), pick('parked').value]).toEqual([said, '']);
+    // 1. The draft is left for another form.
+    add('who').click();
+    expect(r.$$('[data-block="parked"] .plan-note-form')).toEqual([]);
+    // 2. Finish your note.
+    expect(add('parked').textContent).toBe('Finish your note');
+    add('parked').click();
+    // 3. Still nothing chosen, the only idea left not chosen for them, and the notice as it was.
+    expect([pick('parked').value, notice('parked'), form('parked').querySelector('textarea')!.value, document.activeElement === pick('parked')]).toEqual(['', said, 'Not yet.', true]);
+    submit(form('parked'));
+    await settle();
+    expect([r.actions.addNote.mock.calls, form('parked').querySelector('[role="alert"]')!.textContent]).toEqual([[], 'Choose which one your note is on first.']);
+    // The choice that was lost: R2, left and opened again, is still R2.
+    add('requirements').click();
+    pick('requirements').value = 'requirement:R2';
+    form('requirements').querySelector('textarea')!.value = 'Even on a plane?';
+    add('who').click();
+    add('requirements').click();
+    expect([pick('requirements').value, notice('requirements'), form('requirements').querySelector('textarea')!.value]).toEqual(['requirement:R2', null, 'Even on a plane?']);
+    submit(form('requirements'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Even on a plane?', { part: 'requirement', key: 'R2', quote: null, occurrence: null, revision: 3 });
+    // Drafts are kept for the page: the one left in the ideas goes with Cancel.
+    add('parked').click();
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-form__cancel').click();
+    expect(add('parked').textContent).toBe('Add a note');
   });
 
   it('moves a note on one part that is gone under its title, with the words kept, and says what it no longer has', async () => {
