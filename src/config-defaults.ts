@@ -139,7 +139,7 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
       { key: 'worktrees.min_free_disk_gb', name: 'disk space limits' },
       { key: 'worktrees.reclaim_mode', name: 'disk space limits' },
       { key: 'lessons', name: 'the Book of Lessons' },
-      { key: 'silas', name: 'Silas' },
+      { key: 'silas', name: "Silas's follow-up on reviews and pull requests" },
       { key: 'silas.unchanged_rewake_ms', name: "Silas's second look when nothing changed" },
       { key: 'silas.poll_interval_ms', name: 'the GitHub and GitLab check' },
       { key: 'silas.autopilot', name: "Silas's autopilot" },
@@ -1064,18 +1064,29 @@ function applyToFile(configPath: string, options: DefaultsStepOptions): Defaults
   const record = join(directory, pendingRecordName(plan.report.backup));
   const recordTemporary = join(directory, `.${PENDING_PREFIX}${String(process.pid)}.tmp`);
   const created: string[] = [];
+  // A file is this start's only once its own write made it. Two starts in the
+  // same millisecond pick the same backup name: the one whose create finds the
+  // other's file there (EEXIST) must not remove it on the way out.
+  const writeNew = (path: string, data: Buffer, fileMode: number): void => {
+    try {
+      ops.writeNewFile(path, data, fileMode);
+    } catch (error) {
+      // Any other failure may have left part of a file this start made.
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') created.push(path);
+      throw error;
+    }
+    created.push(path);
+  };
   try {
     dropUnappliedRecords(directory, plan.report.fromVersion);
     if (existsSync(backup)) throw new Error(`${plan.report.backup} already exists`);
-    created.push(backup);
-    ops.writeNewFile(backup, original, mode);
-    created.push(temporary);
-    ops.writeNewFile(temporary, Buffer.from(plan.text, 'utf-8'), mode);
+    writeNew(backup, original, mode);
+    writeNew(temporary, Buffer.from(plan.text, 'utf-8'), mode);
     // What there is to tell is on disk before the file it describes: a start
     // that ends before telling leaves it for the next one.
-    created.push(recordTemporary, record);
-    ops.writeNewFile(recordTemporary, Buffer.from(JSON.stringify(plan.report), 'utf-8'), 0o600);
+    writeNew(recordTemporary, Buffer.from(JSON.stringify(plan.report), 'utf-8'), 0o600);
     ops.rename(recordTemporary, record);
+    created.push(record);
     if (identity() !== read) throw new Error('config.toml changed while the update was being prepared');
     ops.rename(temporary, target);
   } catch (error) {
@@ -1177,16 +1188,16 @@ function byHandLine({ key, newValue }: SkippedDefault['byHand'][number]): string
 /** Upgrades the owner has to apply by hand. */
 const unwritten = (report: DefaultsReport): readonly SkippedDefault[] => report.skipped.filter((entry) => entry.byHand.length > 0);
 
-/** The feed's line for settings added as comments, or null: true also when
- * the same start changed a value. */
+/** The feed's line for settings added as comments, or null. It names them
+ * without a count (one name can cover several keys), and it stays true when
+ * the same start changed a value: writing a comment changes none. */
 export function addedSettingsLine(added: readonly AddedSetting[]): string | null {
   const names = [...new Set(added.map((setting) => setting.name))];
   const lastName = names.at(-1);
   if (lastName === undefined) return null;
-  const one = names.length === 1;
-  const list = one ? lastName : `${names.slice(0, -1).join(', ')} and ${lastName}`;
-  return `GC added ${String(names.length)} new setting${one ? '' : 's'} to your config file, switched off as comments: ${list}. ` +
-    `Adding ${one ? 'it' : 'them'} changed nothing.`;
+  const list = names.length === 1 ? lastName : `${names.slice(0, -1).join(', ')} and ${lastName}`;
+  return `GC wrote these settings into your config file as comments: ${list}. ` +
+    'The comments change nothing: GC goes on using the same values for them.';
 }
 
 /** The board notice for changed settings, for settings added as comments and
@@ -1221,8 +1232,10 @@ export function configDefaultsNotice(report: DefaultsReport): {
   // The added line is the title unless a value changed too.
   const added = addedLine === null ? [] : [
     ...(changes.length > 0 ? [addedLine] : []),
-    'A new section is at the end of config.toml, and a new setting of a section you have is at the end of that section. ' +
-      'To use one, remove the # in front of its setting lines (its explanation stays a comment), then run: gru restart',
+    'Each setting line shows the value GC already uses, or, for a setting with no value of its own, an example such as a repository name. ' +
+      'A new section is at the end of config.toml, and a new setting of a section you have is at the end of that section.',
+    'To change one, remove the # in front of its setting line, and in front of its section line when the section is new, ' +
+      'edit the value, then run: gru restart. The explanation lines stay comments.',
     'Lines you delete are not added again, unless the whole old file is copied back.',
     '',
   ];
