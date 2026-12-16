@@ -6,7 +6,7 @@
  * Plan room's strip read one rule.
  */
 
-import type { PlanShapeName } from './board-protocol.js';
+import { hasVisibleCharacters, type PlanShapeName } from './board-protocol.js';
 
 export type PlanStage = 'shape' | 'decide' | 'build';
 
@@ -29,6 +29,14 @@ export interface PlanStageFacts {
   readonly openQuestions: number;
 }
 
+/** What the steps say: the stage's facts, whether a Blueprint is drawn
+ * yet, and whether the plan still takes answers (an archived one does not;
+ * the band never shows one). */
+export interface PlanStepFacts extends PlanStageFacts {
+  readonly blueprintRevision: number;
+  readonly planning: boolean;
+}
+
 /**
  * Decide while a card waits (parked ones too); Build plan once the
  * Blueprint is agreed; Shape otherwise, while Margo drafts with no card
@@ -41,12 +49,60 @@ export function planStage(facts: PlanStageFacts): PlanStage {
   return facts.shape === 'agreed' ? 'build' : 'shape';
 }
 
-export type PlanStepState = 'done' | 'now' | 'next';
+/** Where a step is: passed, the stage itself, still in motion beside it
+ * (Margo drafts on while cards wait), or ahead. */
+export type PlanStepState = 'done' | 'now' | 'going' | 'next';
 
-/** Each step against the stage: the ones before it done, it now, the rest next. */
-export function planStageSteps(stage: PlanStage): readonly (PlanStageStep & { readonly state: PlanStepState })[] {
-  const at = PLAN_STAGE_STEPS.findIndex((step) => step.id === stage);
-  return PLAN_STAGE_STEPS.map((step, index) => ({ ...step, state: index < at ? 'done' : index === at ? 'now' : 'next' }));
+/** A step's colour, with the board's meanings: green passed, yellow in
+ * motion, coral a question for the owner, quiet listed with no alarm,
+ * dashed nothing yet. */
+export type PlanStepTone = 'done' | 'work' | 'alert' | 'quiet' | 'dash';
+
+export interface PlanStepView extends PlanStageStep {
+  readonly state: PlanStepState;
+  readonly tone: PlanStepTone;
+  /** What the step holds, in the words both the band and the strip use. */
+  readonly word: string;
+}
+
+/**
+ * The one table the PLANS band and the Plan room's strip both draw, so they
+ * read alike at every stage. Nothing claims more than GC knows: Shape is
+ * "not started" until Margo draws a Blueprint and "drafting" until it is
+ * agreed, also while cards wait (she drafts on with her picks); Decide
+ * counts the cards that wait; Build plan is "next up" once the Blueprint
+ * is agreed.
+ */
+export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
+  const stage = planStage(facts);
+  const agreed = facts.shape === 'agreed';
+  const drawn = facts.blueprintRevision > 0;
+  const shape = ((): Pick<PlanStepView, 'state' | 'tone' | 'word'> => {
+    if (agreed) return { state: 'done', tone: 'done', word: 'agreed' };
+    if (!drawn) return { state: stage === 'shape' ? 'now' : 'next', tone: 'dash', word: 'not started' };
+    return { state: stage === 'shape' ? 'now' : 'going', tone: 'work', word: 'drafting' };
+  })();
+  const decide = ((): Pick<PlanStepView, 'state' | 'tone' | 'word'> => {
+    if (facts.openQuestions > 0) {
+      return facts.planning
+        ? { state: 'now', tone: 'alert', word: `${facts.openQuestions} for you` }
+        : { state: 'now', tone: 'quiet', word: `${facts.openQuestions} left open` };
+    }
+    return agreed ? { state: 'done', tone: 'done', word: 'none waiting' } : { state: 'next', tone: 'dash', word: 'none waiting' };
+  })();
+  const build: Pick<PlanStepView, 'state' | 'tone' | 'word'> = agreed
+    ? { state: 'now', tone: 'work', word: 'next up' }
+    : { state: 'next', tone: 'dash', word: 'not yet' };
+  const [shapeStep, decideStep, buildStep] = PLAN_STAGE_STEPS as readonly [PlanStageStep, PlanStageStep, PlanStageStep];
+  return [{ ...shapeStep, ...shape }, { ...decideStep, ...decide }, { ...buildStep, ...build }];
+}
+
+/** A plan's name as the board shows it: a name stored before names needed
+ * a visible character may show nothing, so it is drawn as words instead. */
+export const UNNAMED_PLAN = 'A plan with no name';
+
+export function planDisplayName(name: string): string {
+  return hasVisibleCharacters(name) ? name : UNNAMED_PLAN;
 }
 
 /** "1 question" / "4 questions". */
@@ -69,6 +125,14 @@ export function planRoomHref(planId: string, deck = false): string {
 /** True when an address's query asks for the deck (`?deck=1`). */
 export function deckAsked(search: string): boolean {
   return new URLSearchParams(search).get(PLAN_DECK_PARAM) === '1';
+}
+
+/** True when the PLANS band shows: a list with a plan in it, or `null`
+ * (the server could not read them, which the band says). Absent (a server
+ * from before the band) and an empty list hide it. The section nav's PLANS
+ * shortcut follows the same rule. */
+export function plansBandShown<T>(plans: readonly T[] | null | undefined): plans is readonly T[] | null {
+  return plans === null || (plans !== undefined && plans.length > 0);
 }
 
 /** How many plans the PLANS band shows before "All plans". */

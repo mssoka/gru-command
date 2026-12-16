@@ -37,6 +37,7 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
+import { hasVisibleCharacters } from '../src/lib/board-protocol.js';
 import { pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
@@ -448,6 +449,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       return;
     }
     const name = text(body['name'], 'plan name', 80);
+    // As GC's ledger: a name of only zero-width, format or combining
+    // characters would show the owner nothing.
+    if (!hasVisibleCharacters(name)) throw new Refusal(400, 'plan_invalid', 'plan name must carry a visible character; give the plan a name the owner can read');
     const repo = body['repo'];
     if (repo !== undefined && repo !== null && (typeof repo !== 'string' || !MANAGED_REPOS.includes(repo))) {
       throw new Refusal(400, 'plan_invalid', `plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);

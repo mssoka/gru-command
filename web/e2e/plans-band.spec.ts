@@ -72,8 +72,14 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(band).toHaveCount(1);
   await expect(band.locator('.board-plan__name')).toHaveText('Pantry Pal');
   await expect(band).toHaveAttribute('data-stage', 'decide');
-  await expect(band.locator('[aria-current="step"]')).toContainText('Decide · 2');
+  await expect(band.locator('[aria-current="step"]')).toHaveText('Decide · 2, 2 for you');
+  await expect(band.locator('[data-step="shape"]')).toHaveText('Shape, drafting');
   await expect(plans.getByRole('link', { name: 'All plans' })).toHaveAttribute('href', '/plan');
+  // The section nav jumps to the band, between FOR YOU and IN FLIGHT.
+  const navIds = page.locator('#board-nav .board-nav__link');
+  await expect(navIds.nth(1)).toHaveAttribute('data-nav', 'plans');
+  await expect(navIds.nth(2)).toHaveAttribute('data-nav', 'in-flight');
+  await expect(navIds.nth(1)).toHaveAttribute('href', '#board-plans');
 
   // Open the deck: the plan's page, its deck up at the first card, and an
   // address that would not open it again.
@@ -102,7 +108,7 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(layer).toBeHidden();
   await expect(page.locator('#plan-waiting-count')).toHaveText('nothing');
   await expect(strip.locator('[aria-current="step"]')).toHaveText('Shapedrafting');
-  await expect(strip.locator('[data-step="decide"]')).toHaveText('Decide2 answered');
+  await expect(strip.locator('[data-step="decide"]')).toHaveText('Decidenone waiting');
 
   // Answers start no turn, and the row goes: on the next push in the open
   // BUILD tab, and on a fresh load.
@@ -112,7 +118,21 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await page.goto('/');
   await expect(owner.locator('.board-owner__row--plan')).toHaveCount(0);
   await expect(owner.locator('.board-band__count-num')).toHaveText(String(pendingBefore));
-  await expect(plans.locator('.board-plan [aria-current="step"]')).toHaveText('Shape');
+  await expect(plans.locator('.board-plan [aria-current="step"]')).toHaveText('Shape, drafting');
+
+  // Archived, the plan leaves the band; with no plan left the band and its
+  // shortcut go.
+  const planId = planPath.slice('/plan/'.length);
+  const archived = await page.request.post(`${MOCK_BASE}/api/plans/${planId}/archive`, {
+    headers: { authorization: `Bearer ${MOCK_TOKEN}` },
+  });
+  expect(archived.status()).toBe(200);
+  await control(page, '/__pulse');
+  await expect(plans).toBeHidden();
+  await expect(page.locator('#board-nav .board-nav__link[data-nav="plans"]')).toHaveCount(0);
+  await page.goto('/');
+  await expect(owner.locator('.board-band__head')).toBeVisible();
+  await expect(plans).toBeHidden();
 });
 
 test('a phone-width BUILD: the plan row and the PLANS band fit with nothing cut off', async ({ page }) => {

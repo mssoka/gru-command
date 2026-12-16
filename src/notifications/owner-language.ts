@@ -102,6 +102,13 @@ export function isRefusedReasonCharacter(code: number): boolean {
     (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 }
 
+/** True when the value carries at least one visible character: zero-width
+ * and format controls (Unicode Cf), controls (Cc), and combining marks
+ * (M) do not count — a name made only of them renders an empty card. */
+export function hasVisibleCharacters(value: string): boolean {
+  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
+}
+
 /** True when `value` carries a character no owner-facing reason may show. */
 export function hasRefusedReasonChars(value: string): boolean {
   for (const char of value) {

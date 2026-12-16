@@ -10,8 +10,10 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardSnapshot, PlanBoardView } from '../lib/board-protocol.js';
+import { isValidSnapshot, type BoardSnapshot, type PlanBoardView } from '../lib/board-protocol.js';
+import type { PlanBlueprintJson, PlanViewJson, PlanViewQuestionJson } from '../lib/plan-client.js';
 import { BoardView } from './board.js';
+import { mountPlanStageStrip } from './plan-stage-strip.js';
 
 function mountBoardDom(): void {
   document.body.innerHTML = `
@@ -39,6 +41,7 @@ function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView
   return {
     id,
     name: `Plan ${id}`,
+    blueprintRevision: 1,
     shape: 'drafting',
     openQuestions: 0,
     oldestWaitingAt: null,
@@ -75,7 +78,8 @@ function snapshot(plans?: readonly PlanBoardView[] | null): BoardSnapshot {
 const band = (): HTMLElement => document.getElementById('board-plans')!;
 const rows = (): HTMLElement[] => [...band().querySelectorAll<HTMLElement>('.board-plan')];
 const stages = (row: HTMLElement): string[] =>
-  [...row.querySelectorAll<HTMLElement>('.board-plan__stage')].map((chip) => `${chip.dataset.step}:${chip.className.match(/board-plan__stage--(\w+)/u)?.[1]}:${chip.textContent}`);
+  [...row.querySelectorAll<HTMLElement>('.board-plan__stage')].map((chip) => `${chip.dataset.step}:${chip.dataset.state}:${chip.dataset.tone}:${chip.textContent}`);
+const navIds = (): string[] => [...document.querySelectorAll<HTMLElement>('#board-nav .board-nav__link')].map((link) => link.dataset.nav ?? '');
 
 describe('the PLANS band', () => {
   beforeEach(mountBoardDom);
@@ -97,15 +101,24 @@ describe('the PLANS band', () => {
     expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
     expect(rows().map((row) => row.dataset.planId)).toEqual(['pantry', 'quiet-1', 'agreed', 'phase-one', 'quiet-2']);
     const [pantry, garden, invoice, notes] = rows();
-    // Decide: Shape passed, the cards that wait in coral, Build plan ahead.
+    // Decide: Margo drafts on beside the cards that wait, in coral with
+    // their count; Build plan ahead.
     expect(pantry?.dataset.stage).toBe('decide');
-    expect(stages(pantry!)).toEqual(['shape:done:Shape ✓, done', 'decide:now:Decide · 4, 4 questions for you', 'build:next:Build plan']);
+    expect(stages(pantry!)).toEqual(['shape:going:work:Shape, drafting', 'decide:now:alert:Decide · 4, 4 for you', 'build:next:dash:Build plan, not yet']);
     expect(pantry?.querySelector('[aria-current="step"]')?.getAttribute('data-step')).toBe('decide');
-    expect(pantry?.querySelector('.board-plan__tick')?.getAttribute('aria-hidden')).toBe('true');
-    expect(stages(garden!)).toEqual(['shape:now:Shape', 'decide:next:Decide', 'build:next:Build plan']);
-    expect(stages(invoice!)).toEqual(['shape:done:Shape ✓, done', 'decide:done:Decide ✓, done', 'build:now:Build plan']);
+    // The count is seen, and heard once, in the step's words.
+    const count = pantry?.querySelector<HTMLElement>('[data-step="decide"] .board-plan__mark');
+    expect(count?.textContent).toBe(' · 4');
+    expect(count?.getAttribute('aria-hidden')).toBe('true');
+    expect(pantry?.querySelector('[data-step="decide"] .board-plan__sr')?.textContent).toBe(', 4 for you');
+    expect(stages(garden!)).toEqual(['shape:now:work:Shape, drafting', 'decide:next:dash:Decide, none waiting', 'build:next:dash:Build plan, not yet']);
+    // Agreed: Build plan is the stage, yellow and next up.
+    expect(stages(invoice!)).toEqual(['shape:done:done:Shape ✓, agreed', 'decide:done:done:Decide ✓, none waiting', 'build:now:work:Build plan, next up']);
+    expect(invoice?.querySelector('[data-step="shape"] .board-plan__mark')?.getAttribute('aria-hidden')).toBe('true');
     // A phase-1 plan has no shape: Shape or Decide, never Build plan.
     expect(notes?.dataset.stage).toBe('shape');
+    // The chips carry no hover text: their words are in the chip.
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
     // The name opens the plan in the Plan room; the list is named for it.
     const link = pantry?.querySelector<HTMLAnchorElement>('a.board-plan__name');
     expect(link?.textContent).toBe('Pantry Pal');
@@ -115,6 +128,50 @@ describe('the PLANS band', () => {
     expect(all?.textContent).toBe('All plans');
     expect(all?.getAttribute('href')).toBe('/plan');
     expect(band().querySelector('.board-plans__more')?.textContent).toBe('+2 more');
+  });
+
+  it('says "not started" until Margo draws a Blueprint', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([plan('fresh', { name: 'Weekend trip', blueprintRevision: 0, shape: null })]));
+    expect(stages(rows()[0]!)).toEqual(['shape:now:dash:Shape, not started', 'decide:next:dash:Decide, none waiting', 'build:next:dash:Build plan, not yet']);
+  });
+
+  it('draws a name stored with nothing visible as words, on the band and on FOR YOU, and the board still takes the snapshot', () => {
+    const view = new BoardView(() => {});
+    const board = snapshot([plan('blank', { name: '\u2060', openQuestions: 1, oldestWaitingAt: minutesAgo(2) })]);
+    expect(isValidSnapshot(JSON.parse(JSON.stringify(board)))).toBe(true);
+    view.render(board);
+    const name = rows()[0]?.querySelector<HTMLAnchorElement>('a.board-plan__name');
+    expect(name?.textContent).toBe('A plan with no name');
+    expect(name?.classList.contains('board-plan__name--unnamed')).toBe(true);
+    expect(rows()[0]?.querySelector('ol')?.getAttribute('aria-label')).toBe('Where A plan with no name stands');
+    expect(document.querySelector('#board-owner .board-owner__plan-headline')?.textContent).toBe('Margo has 1 question on A plan with no name');
+    view.render(snapshot([plan('named', { name: 'Pantry Pal' })]));
+    expect(rows()[0]?.querySelector('a.board-plan__name')?.classList.contains('board-plan__name--unnamed')).toBe(false);
+  });
+
+  it('is hidden before the first snapshot', () => {
+    new BoardView(() => {});
+    expect(band().hidden).toBe(true);
+    expect(band().previousElementSibling?.id).toBe('board-owner');
+  });
+
+  it('has a PLANS shortcut between FOR YOU and IN FLIGHT only while the band shows', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([plan('a'), plan('b'), plan('c')]));
+    expect(navIds()).toEqual(['for-you', 'plans', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
+    const link = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]');
+    expect(link?.getAttribute('href')).toBe('#board-plans');
+    expect(link?.textContent).toBe('Plans3');
+    expect(link?.title).toBe('Plans: 3 — jump to section');
+    view.render(snapshot(null));
+    const unknown = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]');
+    expect(unknown?.textContent).toBe('Plans—');
+    expect(unknown?.title).toBe('Plans: the plans could not be read — jump to section');
+    view.render(snapshot([]));
+    expect(navIds()).toEqual(['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
+    view.render(snapshot());
+    expect(navIds()).not.toContain('plans');
   });
 
   it('is hidden with no plan and when the server sends no plans block, and says so when it could not read them', () => {
@@ -149,6 +206,18 @@ describe('the PLANS band', () => {
     view.render({ ...board, plans: [plan('b', { name: 'Beta', updatedAt: minutesAgo(50) }), plan('a', { name: 'Alpha' }), plan('c')] });
     expect(document.activeElement?.textContent).toBe('Beta');
   });
+
+  it('keeps the focus on "All plans" across a push, and when the push says the plans could not be read', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([plan('a')]));
+    band().querySelector<HTMLAnchorElement>('.board-plans__all')?.focus();
+    view.render(snapshot([plan('a'), plan('b')]));
+    expect(document.activeElement?.classList.contains('board-plans__all')).toBe(true);
+    expect(band().contains(document.activeElement)).toBe(true);
+    view.render(snapshot(null));
+    expect(document.activeElement?.classList.contains('board-plans__all')).toBe(true);
+    expect(document.activeElement?.closest('.board-plans__unreadable')).not.toBeNull();
+  });
 });
 
 describe('FOR YOU plan rows', () => {
@@ -170,8 +239,11 @@ describe('FOR YOU plan rows', () => {
     expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe(
       "Planning carries on with Margo's picks. The build plan waits for your answers.",
     );
+    const kind = row.querySelector('.board-owner__plan-strip .board-owner__plan-kind');
+    expect(kind?.textContent).toBe('🗺️ Plan');
     const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open');
     expect(open?.textContent).toBe('Open the deck');
+    expect(open?.title).toBe('Opens Pantry Pal in the Plan room with 4 questions ready, one at a time');
     expect(open?.getAttribute('href')).toBe('/plan/plan-pantry?deck=1');
     expect(open?.dataset.actionId).toBe('owner-plan:plan-pantry');
     // Counted once, as a question for the owner.
@@ -207,5 +279,76 @@ describe('FOR YOU plan rows', () => {
     ]));
     expect([...document.querySelectorAll<HTMLElement>('#board-owner .board-owner__row--plan')].map((row) => row.dataset.planId)).toEqual(['newer', 'older']);
     expect(document.querySelector('#board-owner .board-band__count-num')?.textContent).toBe('2');
+  });
+
+  it('keeps the focus on Open the deck across a push, on FOR YOU and in the bell', () => {
+    const view = new BoardView(() => {});
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', openQuestions: 2, oldestWaitingAt: minutesAgo(5) });
+    view.render(snapshot([pantry]));
+    document.querySelector<HTMLAnchorElement>('#board-owner a.board-owner__plan-open')?.focus();
+    view.render(snapshot([{ ...pantry, openQuestions: 3 }]));
+    expect(document.activeElement?.closest('#board-owner')).not.toBeNull();
+    expect((document.activeElement as HTMLAnchorElement | null)?.getAttribute('href')).toBe('/plan/plan-pantry?deck=1');
+    const bellOpen = document.querySelector<HTMLAnchorElement>('#notification-list a.board-owner__plan-open');
+    expect(bellOpen?.dataset.focusKey).toBe('bell:owner-plan:plan-pantry');
+    bellOpen?.focus();
+    view.render(snapshot([{ ...pantry, openQuestions: 4 }]));
+    expect(document.activeElement?.closest('#notification-list')).not.toBeNull();
+    expect((document.activeElement as HTMLAnchorElement | null)?.dataset.focusKey).toBe('bell:owner-plan:plan-pantry');
+  });
+});
+
+/** A plan's page read, as the Plan room gets it, for the same facts. */
+function roomView(facts: { readonly revision: number; readonly shape: 'drafting' | 'agreed' | null; readonly waiting: number }): PlanViewJson {
+  const at = '2026-12-16T10:00:00.000Z';
+  const blueprint: PlanBlueprintJson | null = facts.revision === 0
+    ? null
+    : facts.shape === null
+      ? ({ planId: 'plan-same', revision: facts.revision, createdAt: at, format: 1, body: '# Notes' } as PlanBlueprintJson)
+      : ({ planId: 'plan-same', revision: facts.revision, createdAt: at, format: 2, document: { shape: facts.shape } } as unknown as PlanBlueprintJson);
+  const questions = Array.from({ length: facts.waiting }, (_, index) => ({ key: `q${index}`, status: 'open' }) as PlanViewQuestionJson);
+  return {
+    plan: {
+      id: 'plan-same', name: 'Same plan', repo: null, status: 'planning', blueprintRevision: facts.revision, createdAt: at, updatedAt: at,
+      openQuestions: facts.waiting, oldestWaitingAt: facts.waiting > 0 ? at : null, shape: facts.shape,
+    },
+    blueprint,
+    questions,
+    marks: [],
+  } as PlanViewJson;
+}
+
+describe('the band and the strip', () => {
+  beforeEach(mountBoardDom);
+
+  it('read alike at every stage: the same steps, states, colours and words', () => {
+    const cases = [
+      { revision: 0, shape: null, waiting: 0 },
+      { revision: 0, shape: null, waiting: 1 },
+      { revision: 1, shape: 'drafting', waiting: 0 },
+      { revision: 2, shape: 'drafting', waiting: 3 },
+      { revision: 1, shape: null, waiting: 2 },
+      { revision: 3, shape: 'agreed', waiting: 0 },
+    ] as const;
+    const view = new BoardView(() => {});
+    const strip = mountPlanStageStrip();
+    for (const facts of cases) {
+      view.render(snapshot([plan('plan-same', {
+        blueprintRevision: facts.revision,
+        shape: facts.shape,
+        openQuestions: facts.waiting,
+        oldestWaitingAt: facts.waiting > 0 ? minutesAgo(1) : null,
+      })]));
+      const onBand = [...rows()[0]!.querySelectorAll<HTMLElement>('.board-plan__stage')].map((chip) => [
+        chip.dataset.step, chip.dataset.state, chip.dataset.tone, chip.getAttribute('aria-current'),
+        chip.firstChild?.textContent, chip.querySelector('.board-plan__sr')?.textContent?.replace(/^, /u, ''),
+      ]);
+      strip.update(roomView(facts));
+      const inRoom = [...strip.root.querySelectorAll<HTMLElement>('.plan-stage__step')].map((step) => [
+        step.dataset['step'], step.dataset['state'], step.querySelector<HTMLElement>('.plan-stage__chip')?.dataset['tone'], step.getAttribute('aria-current'),
+        step.querySelector('.plan-stage__name')?.textContent, step.querySelector('.plan-stage__chip')?.textContent,
+      ]);
+      expect(onBand, JSON.stringify(facts)).toEqual(inRoom);
+    }
   });
 });

@@ -58,6 +58,7 @@ import {
   pipelineStateTone,
   pipelineWindow,
   mailboxCountText,
+  PLANS_NAV_ID,
   sectionNav,
   settledJobs,
   settledPreview,
@@ -113,7 +114,7 @@ import {
   type OwnerPrRow,
   type OwnerProposalRow,
 } from '../lib/owner-band.js';
-import { PLAN_ROOM_HREF, planRoomHref, planStage, planStageSteps, plansBand, questionCount } from '../lib/plan-stage.js';
+import { PLAN_ROOM_HREF, planDisplayName, planRoomHref, planStage, planStepTable, plansBand, plansBandShown, questionCount } from '../lib/plan-stage.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
@@ -666,7 +667,7 @@ export class BoardView {
     const nav = this.boardNav;
     nav.hidden = false;
     nav.replaceChildren();
-    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable)) {
+    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable, snapshot.plans)) {
       const link = document.createElement('a');
       link.className = 'board-nav__link';
       link.href = row.href;
@@ -680,6 +681,7 @@ export class BoardView {
         ? `${row.label}: ${row.count} — jump to section`
         : `${row.label}: not hosted on this server`;
       if (row.id === 'for-gru' && this.unavailableReason !== null) link.title = `${row.label}: last-known count — current mailbox unavailable`;
+      if (row.id === PLANS_NAV_ID && !row.counted) link.title = `${row.label}: the plans could not be read — jump to section`;
       nav.append(link);
     }
     this.measureNav();
@@ -1667,7 +1669,7 @@ export class BoardView {
     const body = el('div', 'board-owner__plan-body');
     const open = el('a', 'pp-btn board-owner__plan-open', 'Open the deck');
     open.href = row.deckHref;
-    open.title = `Opens ${row.plan.name} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    open.title = `Opens ${planDisplayName(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
     body.append(el('p', 'board-owner__plan-consequence', PLAN_ROW_CONSEQUENCE), open);
@@ -1686,7 +1688,7 @@ export class BoardView {
     const focusKey = document.activeElement instanceof HTMLElement && mount.contains(document.activeElement)
       ? document.activeElement.dataset.focusKey ?? null
       : null;
-    if (plans === undefined || (plans !== null && plans.length === 0)) {
+    if (!plansBandShown(plans)) {
       mount.hidden = true;
       mount.replaceChildren();
       delete mount.dataset.state;
@@ -1733,40 +1735,35 @@ export class BoardView {
   }
 
   /** One plan: its name (the whole row opens it in the Plan room) and its
-   * three stages — those before it ticked green, its own coloured (Shape
-   * yellow while Margo drafts, Decide coral with the cards that wait, Build
-   * plan yellow), the rest dashed. */
+   * three stages as the Plan room's strip draws them (planStepTable):
+   * passed ticked green, in motion yellow, the cards that wait coral with
+   * their count, the rest dashed. */
   private planBandRow(plan: PlanBoardView): HTMLElement {
-    const stage = planStage(plan);
     const row = el('li', 'board-plan');
     row.dataset.planId = plan.id;
-    row.dataset.stage = stage;
-    const name = el('a', 'board-plan__name', plan.name);
+    row.dataset.stage = planStage(plan);
+    const shown = planDisplayName(plan.name);
+    const name = el('a', shown === plan.name ? 'board-plan__name' : 'board-plan__name board-plan__name--unnamed', shown);
     name.href = planRoomHref(plan.id);
     name.dataset.focusKey = `plans:${plan.id}`;
     const stages = el('ol', 'board-plan__stages');
-    stages.setAttribute('aria-label', `Where ${plan.name} stands`);
-    for (const step of planStageSteps(stage)) {
-      const chip = el('li', `pp-chip board-plan__stage board-plan__stage--${step.state}`);
+    stages.setAttribute('aria-label', `Where ${shown} stands`);
+    // The strip's table (planStepTable): the chip shows the step, a tick
+    // once passed and the count while cards wait; the step's words follow
+    // for a screen reader, as the strip shows them.
+    for (const step of planStepTable({ ...plan, planning: true })) {
+      const chip = el('li', 'pp-chip board-plan__stage', step.label);
       chip.dataset.step = step.id;
-      chip.append(step.label);
-      if (step.state === 'done') {
-        chip.append(el('span', 'board-plan__tick', ' ✓'));
-        chip.lastElementChild?.setAttribute('aria-hidden', 'true');
-        chip.append(el('span', 'board-plan__sr', ', done'));
-      } else if (step.state === 'now') {
-        chip.setAttribute('aria-current', 'step');
-        if (step.id === 'decide') {
-          chip.append(el('span', 'board-plan__waiting', ` · ${plan.openQuestions}`));
-          chip.lastElementChild?.setAttribute('aria-hidden', 'true');
-          chip.append(el('span', 'board-plan__sr', `, ${questionCount(plan.openQuestions)} for you`));
-          chip.title = `${questionCount(plan.openQuestions)} from ${PLANNER_NAME} wait for you`;
-        } else if (step.id === 'shape') {
-          chip.title = `${PLANNER_NAME} is drafting the Blueprint with you`;
-        } else {
-          chip.title = 'The Blueprint is agreed. Turning it into heists is not built yet.';
-        }
+      chip.dataset.state = step.state;
+      chip.dataset.tone = step.tone;
+      if (step.state === 'now') chip.setAttribute('aria-current', 'step');
+      const mark = step.state === 'done' ? ' ✓' : step.id === 'decide' && step.state === 'now' ? ` · ${plan.openQuestions}` : null;
+      if (mark !== null) {
+        const seen = el('span', 'board-plan__mark', mark);
+        seen.setAttribute('aria-hidden', 'true');
+        chip.append(seen);
       }
+      chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
     row.append(name, stages);

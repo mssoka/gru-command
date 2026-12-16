@@ -283,7 +283,15 @@ function sampleSnapshot(): unknown {
 function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
-    .map(({ id, name, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({ id, name, shape, openQuestions, oldestWaitingAt, updatedAt }));
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({
+      id,
+      name,
+      blueprintRevision,
+      shape,
+      openQuestions,
+      oldestWaitingAt,
+      updatedAt,
+    }));
 }
 
 /** The clear variant: drop the live machine row, settle the needs-you

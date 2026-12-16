@@ -17,13 +17,14 @@ afterAll(() => {
 function fresh(engineOptions: Partial<ConstructorParameters<typeof BoardEngine>[0]> = {}): {
   api: LedgerApi;
   engine: BoardEngine;
+  db: LedgerDb;
 } {
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-board-v4-'));
   cleanupDirs.push(dir);
   const db = new LedgerDb(dir);
   const bus = new EventBus();
   const api = new LedgerApi(db.handle, { bus });
-  return { api, engine: new BoardEngine({ ledger: api, bus, ...engineOptions }) };
+  return { api, engine: new BoardEngine({ ledger: api, bus, ...engineOptions }), db };
 }
 
 describe('board engine — v4 snapshot blocks', () => {
@@ -309,30 +310,81 @@ describe('board engine — v4 snapshot blocks', () => {
 
     const snapshot = engine.snapshot();
     expect(snapshot.plans).toEqual([
-      { id: agreed, name: 'Invoice export', shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8) },
-      { id: deciding, name: 'Pantry Pal', shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6) },
-      { id: fresh1, name: 'Fresh idea', shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1) },
+      { id: agreed, name: 'Invoice export', blueprintRevision: 1, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8) },
+      { id: deciding, name: 'Pantry Pal', blueprintRevision: 1, shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6) },
+      { id: fresh1, name: 'Fresh idea', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1) },
     ]);
     // What the server sends is what the board takes.
     expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
   });
 
-  it('sends the plans as null, logged, when they cannot be read: never a broken snapshot and never "no plans" (#693)', () => {
+  it('sends the plans as null when they cannot be read, never a broken snapshot nor "no plans", and logs the change once each way (#693)', () => {
     const logged: { level: string; message: string; fields: unknown }[] = [];
     const dir = mkdtempSync(join(tmpdir(), 'gru-command-board-v4-'));
     cleanupDirs.push(dir);
     const db = new LedgerDb(dir);
     const bus = new EventBus();
     const api = new LedgerApi(db.handle, { bus });
-    // The plan list read fails; everything else reads as usual.
+    // The board's plan read fails while `failing`; everything else reads as usual.
+    let failing = true;
     const ledger = Object.create(api, {
-      listPlans: { value: () => { throw new Error('plans table is locked'); } },
+      listPlansInPlanning: {
+        value: () => {
+          if (failing) throw new Error('plans table is locked');
+          return api.listPlansInPlanning();
+        },
+      },
     }) as LedgerApi;
     const engine = new BoardEngine({ ledger, bus, log: (level, message, fields) => logged.push({ level, message, fields }) });
     const snapshot = engine.snapshot();
     expect(snapshot.plans).toBeNull();
     expect(snapshot.repos).toEqual([]);
-    expect(logged).toEqual([{ level: 'error', message: 'plans view read failed', fields: { error: 'Error: plans table is locked' } }]);
+    expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
+    // Every push while it fails sends null, but the failure is logged once.
+    expect(engine.snapshot().plans).toBeNull();
+    expect(engine.snapshot().plans).toBeNull();
+    const failed = { level: 'error', message: 'plans view read failed; the PLANS band says so until it reads again', fields: { error: 'Error: plans table is locked' } };
+    expect(logged).toEqual([failed]);
+    // It reads again: logged once, then quiet.
+    failing = false;
+    expect(engine.snapshot().plans).toEqual([]);
+    expect(engine.snapshot().plans).toEqual([]);
+    const again = { level: 'info', message: 'plans view reads again', fields: undefined };
+    expect(logged).toEqual([failed, again]);
+    // A new failure is a new change: logged once more.
+    failing = true;
+    engine.snapshot();
+    engine.snapshot();
+    expect(logged).toEqual([failed, again, failed]);
+  });
+
+  it('leaves archived plans out in SQL, so an archived row this build cannot read never empties the band (#693)', () => {
+    const { api, engine, db } = fresh();
+    const sections = { what: 'Two people, one list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' };
+    const live = api.createPlan({ name: 'Pantry Pal' }, () => false, '2026-12-16T10:01:00.000Z').id;
+    const old = api.createPlan({ name: 'Old idea' }, () => false, '2026-12-16T10:02:00.000Z').id;
+    api.recordPlanBlueprint(old, { document: { sections } }, '2026-12-16T10:03:00.000Z');
+    api.archivePlan(old, '2026-12-16T10:04:00.000Z');
+    // A shape a newer build wrote, before a rollback to this one.
+    db.handle.prepare(`UPDATE plan_blueprints SET body = json_set(body, '$.shape', 'shipped') WHERE plan_id = ?`).run(old);
+    expect(() => api.listPlans()).toThrow('plan_blueprints row has unknown shape "shipped"');
+    expect(engine.snapshot().plans?.map((plan) => plan.id)).toEqual([live]);
+  });
+
+  it('refuses a plan name with nothing visible, and a stored one still reaches the board as it is (#693)', () => {
+    const { api, engine, db } = fresh();
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+      expect(() => api.createPlan({ name }, () => false), JSON.stringify(name)).toThrow(
+        expect.objectContaining({ code: 'plan_invalid', message: 'plan name must carry a visible character; give the plan a name the owner can read' }),
+      );
+    }
+    expect(api.listPlans()).toEqual([]);
+    // A row stored before the rule: the board takes the snapshot, and the
+    // band draws the name readably (web/src/ui/board-plans.test.ts).
+    db.handle.prepare(`INSERT INTO plans (id, name, repo, status, blueprint_revision, created_at, updated_at)
+      VALUES ('plan-0000000000aa', ?, NULL, 'planning', 0, '2026-12-16T10:00:00.000Z', '2026-12-16T10:00:00.000Z')`).run('\u2060');
+    const snapshot = engine.snapshot();
+    expect(snapshot.plans?.map((plan) => plan.name)).toEqual(['\u2060']);
     expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
   });
 });

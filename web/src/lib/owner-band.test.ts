@@ -83,6 +83,7 @@ function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView
   return {
     id,
     name: `Plan ${id}`,
+    blueprintRevision: 1,
     shape: 'drafting',
     openQuestions: 0,
     oldestWaitingAt: null,

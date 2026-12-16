@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
-import { deckAsked, planRoomHref, planStage, planStageSteps, plansBand, PLANS_BAND_SIZE, questionCount } from './plan-stage.js';
+import {
+  deckAsked,
+  planDisplayName,
+  planRoomHref,
+  planStage,
+  planStepTable,
+  plansBand,
+  plansBandShown,
+  PLANS_BAND_SIZE,
+  questionCount,
+  UNNAMED_PLAN,
+} from './plan-stage.js';
 
 /** Where a plan stands (#693 phase 2): one rule for the PLANS band, FOR
  * YOU's plan row and the Plan room's strip. */
@@ -22,11 +33,48 @@ describe('plan stage', () => {
     expect(planStage({ shape: 'agreed', openQuestions: 0 })).toBe('build');
   });
 
-  it('marks the steps before the stage done, the stage now and the rest next, in the order the owner meets them', () => {
-    const states = (stage: 'shape' | 'decide' | 'build'): string[] => planStageSteps(stage).map((step) => `${step.label}:${step.state}`);
-    expect(states('shape')).toEqual(['Shape:now', 'Decide:next', 'Build plan:next']);
-    expect(states('decide')).toEqual(['Shape:done', 'Decide:now', 'Build plan:next']);
-    expect(states('build')).toEqual(['Shape:done', 'Decide:done', 'Build plan:now']);
+  it('reads each step in the order the owner meets them, with words that claim no more than GC knows', () => {
+    const table = (facts: { shape: 'drafting' | 'agreed' | null; openQuestions: number; blueprintRevision: number; planning?: boolean }): string[] =>
+      planStepTable({ planning: true, ...facts }).map((step) => `${step.label}:${step.state}:${step.tone}:${step.word}`);
+    expect(table({ shape: null, openQuestions: 0, blueprintRevision: 0 })).toEqual([
+      'Shape:now:dash:not started', 'Decide:next:dash:none waiting', 'Build plan:next:dash:not yet',
+    ]);
+    expect(table({ shape: 'drafting', openQuestions: 0, blueprintRevision: 2 })).toEqual([
+      'Shape:now:work:drafting', 'Decide:next:dash:none waiting', 'Build plan:next:dash:not yet',
+    ]);
+    // Cards wait: Margo drafts on beside them; Shape is not claimed done.
+    expect(table({ shape: 'drafting', openQuestions: 1, blueprintRevision: 2 })).toEqual([
+      'Shape:going:work:drafting', 'Decide:now:alert:1 for you', 'Build plan:next:dash:not yet',
+    ]);
+    expect(table({ shape: null, openQuestions: 2, blueprintRevision: 0 })).toEqual([
+      'Shape:next:dash:not started', 'Decide:now:alert:2 for you', 'Build plan:next:dash:not yet',
+    ]);
+    expect(table({ shape: 'agreed', openQuestions: 0, blueprintRevision: 4 })).toEqual([
+      'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:now:work:next up',
+    ]);
+    expect(table({ shape: 'drafting', openQuestions: 3, blueprintRevision: 1, planning: false })[1]).toBe('Decide:now:quiet:3 left open');
+    // Exactly one step is the stage, and it is the stage planStage reads.
+    for (const facts of [
+      { shape: null, openQuestions: 0, blueprintRevision: 0 },
+      { shape: 'drafting', openQuestions: 5, blueprintRevision: 1 },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 1 },
+    ] as const) {
+      const now = planStepTable({ ...facts, planning: true }).filter((step) => step.state === 'now');
+      expect(now.map((step) => step.id)).toEqual([planStage(facts)]);
+    }
+  });
+
+  it('shows the band for a plan, or to say the plans could not be read; never for none or an old server', () => {
+    expect(plansBandShown([1])).toBe(true);
+    expect(plansBandShown(null)).toBe(true);
+    expect(plansBandShown([])).toBe(false);
+    expect(plansBandShown(undefined)).toBe(false);
+  });
+
+  it('draws a name with nothing visible as words, and any other name as it is', () => {
+    expect(planDisplayName('Pantry Pal')).toBe('Pantry Pal');
+    expect(planDisplayName('é')).toBe('é');
+    for (const blank of ['', '   ', '\u200b', '\u2060', '\u0301', '\u200d\u200b']) expect(planDisplayName(blank)).toBe(UNNAMED_PLAN);
   });
 
   it('opens a plan, or its deck, at an address the Plan room reads back as that plan', () => {

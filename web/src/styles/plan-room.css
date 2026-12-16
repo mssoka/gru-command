@@ -309,7 +309,8 @@
   background: var(--card);
 }
 .plan-stage__step[data-state='done'] .plan-stage__dot { background: var(--done); }
-.plan-stage__step[data-state='now'] .plan-stage__dot { background: var(--work); }
+.plan-stage__step[data-state='now'] .plan-stage__dot,
+.plan-stage__step[data-state='going'] .plan-stage__dot { background: var(--work); }
 .plan-stage__step[data-state='next'] .plan-stage__name { color: var(--muted); }
 .plan-stage__chip[data-tone='work'] { background: var(--work); color: var(--on-state); }
 .plan-stage__chip[data-tone='done'] { background: var(--done); color: var(--on-state); }

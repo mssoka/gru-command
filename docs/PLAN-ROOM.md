@@ -59,13 +59,10 @@ there, with or without a managed repository):
   conversation. An archived plan's open cards are listed without the
   coral "for you": nothing there can be answered.
 - **Where this stands**, at the top of that column (#693 phase 2): Shape,
-  Decide and Build plan, each with a dot (passed green, now yellow, ahead
-  empty) and a chip. The stage is the one the board shows
-  ([On the board](#on-the-board)). Shape says `drafting` while it is the
-  stage, then `drafted`, or `agreed` once the Blueprint is; Decide says
-  `N for you` in coral while cards wait (`N left open`, quiet, on an
-  archived plan), `N answered` once none waits, or `nothing yet`; Build
-  plan says `not yet`, since the hand-off to intake is not built.
+  Decide and Build plan, each with a dot (passed green, in motion yellow,
+  ahead empty) and a chip. It draws the same table as the board's PLANS
+  band, from the same facts, so the two read alike
+  ([On the board](#on-the-board)).
 
 **Answer the deck** puts the question deck over the page on a solid
 backdrop; nothing outside it, the top bar included, takes the focus until
@@ -145,6 +142,19 @@ the same fields), in `web/src/lib/plan-stage.ts`:
 A phase-1 plan's Blueprint is Markdown and has no shape, so it is Shape or
 Decide. GC refuses an agreed Blueprint while a card waits, so Decide and
 Build plan never meet.
+
+Each step's colour and words come from one table (`planStepTable`), which
+the band and the strip both draw; nothing in it claims more than GC knows:
+
+| Step | Says | Colour |
+| --- | --- | --- |
+| Shape | `not started` until Margo draws a Blueprint; `drafting` until it is agreed, also while cards wait (she drafts on with her picks); `agreed` | dashed; yellow; green |
+| Decide | `N for you` while cards wait (`N left open` on an archived plan, which the band never shows); `none waiting` otherwise | coral (quiet); dashed, green once agreed |
+| Build plan | `not yet` until the Blueprint is agreed, then `next up` | dashed; yellow |
+
+The band shows each step's name, a tick once passed and the count while
+cards wait; the words follow for a screen reader. The strip shows the
+words. Neither has hover text: what a step means is in its words.
 
 ## The planner
 
@@ -444,7 +454,7 @@ objects of at most 1 MiB.
 | Route | Who | Body | Result |
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
-| `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
+| `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |

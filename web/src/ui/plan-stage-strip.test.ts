@@ -68,30 +68,33 @@ function view(questions: readonly PlanViewQuestionJson[], blueprint: PlanBluepri
 }
 
 const rowsOf = (plan: PlanViewJson): string[] =>
-  planStageRows(plan).map((row) => `${row.label}:${row.state}:${row.chip === null ? '-' : `${row.chip.text}/${row.chip.tone}`}`);
+  planStageRows(plan).map((row) => `${row.label}:${row.state}:${row.word}/${row.tone}`);
 
 describe('where this stands', () => {
-  it('names each moment with what it holds: drafting, the cards for you, agreed, and Build plan not yet', () => {
+  it('says what each moment holds, and never more than is true', () => {
+    // Before Margo draws anything: not started.
+    expect(rowsOf(view([], null))).toEqual(['Shape:now:not started/dash', 'Decide:next:none waiting/dash', 'Build plan:next:not yet/dash']);
     // Shape: Margo drafts, no card waits.
-    expect(rowsOf(view([]))).toEqual(['Shape:now:drafting/work', 'Decide:next:nothing yet/dash', 'Build plan:next:not yet/dash']);
+    expect(rowsOf(view([]))).toEqual(['Shape:now:drafting/work', 'Decide:next:none waiting/dash', 'Build plan:next:not yet/dash']);
     // Back in Shape after the cards were answered.
     expect(rowsOf(view([card('a', 'answered'), card('b', 'answered'), card('c', 'withdrawn')]))).toEqual([
-      'Shape:now:drafting/work', 'Decide:next:2 answered/dash', 'Build plan:next:not yet/dash',
+      'Shape:now:drafting/work', 'Decide:next:none waiting/dash', 'Build plan:next:not yet/dash',
     ]);
-    // Decide: cards wait, parked ones too; Shape has a draft behind it.
+    // Decide: cards wait, parked ones too, and Margo drafts on beside them:
+    // Shape is in motion, not done.
     expect(rowsOf(view([card('a'), { ...card('b'), parkedAt: '2026-12-16T10:09:00.000Z' }, card('c', 'answered')]))).toEqual([
-      'Shape:done:drafted/done', 'Decide:now:2 for you/alert', 'Build plan:next:not yet/dash',
+      'Shape:going:drafting/work', 'Decide:now:2 for you/alert', 'Build plan:next:not yet/dash',
     ]);
-    // Decide with no Blueprint drawn yet: nothing true to say about Shape.
-    expect(rowsOf(view([card('a')], null))).toEqual(['Shape:done:-', 'Decide:now:1 for you/alert', 'Build plan:next:not yet/dash']);
-    // Build plan: agreed, and the hand-off is not built yet.
+    // Decide with no Blueprint drawn yet: Shape is not started.
+    expect(rowsOf(view([card('a')], null))).toEqual(['Shape:next:not started/dash', 'Decide:now:1 for you/alert', 'Build plan:next:not yet/dash']);
+    // Agreed: Build plan is the stage, next up, as the band shows it.
     expect(rowsOf(view([card('a', 'answered')], documentRevision('agreed')))).toEqual([
-      'Shape:done:agreed/done', 'Decide:done:1 answered/done', 'Build plan:now:not yet/dash',
+      'Shape:done:agreed/done', 'Decide:done:none waiting/done', 'Build plan:now:next up/work',
     ]);
-    expect(rowsOf(view([], documentRevision('agreed')))).toEqual(['Shape:done:agreed/done', 'Decide:done:nothing to decide/dash', 'Build plan:now:not yet/dash']);
+    expect(rowsOf(view([], documentRevision('agreed')))).toEqual(['Shape:done:agreed/done', 'Decide:done:none waiting/done', 'Build plan:now:next up/work']);
     // An archived plan's open cards take no answer: listed, never coral.
     expect(rowsOf(view([card('a')], documentRevision('drafting'), 'archived'))).toEqual([
-      'Shape:done:drafted/done', 'Decide:now:1 left open/quiet', 'Build plan:next:not yet/dash',
+      'Shape:going:drafting/work', 'Decide:now:1 left open/quiet', 'Build plan:next:not yet/dash',
     ]);
     // A phase-1 Markdown Blueprint has no shape: Shape or Decide.
     const markdown = { planId: PLAN, revision: 1, createdAt: 't', format: 1, body: '# Pantry Pal' } as PlanBlueprintJson;
@@ -146,16 +149,23 @@ describe('the Plan room page: the strip and the deck the address asks for', () =
     expect(strip.parentElement?.firstElementChild).toBe(strip);
     expect(strip.getAttribute('aria-labelledby')).toBe('plan-stage-head');
     expect(r.root.querySelector('#plan-stage-head')?.textContent).toBe('Where this stands');
+    expect(strip.getAttribute('role')).toBe('group');
     const steps = (): string[] =>
       [...strip.querySelectorAll<HTMLElement>('.plan-stage__step')].map(
         (step) => `${step.dataset['step']}:${step.dataset['state']}:${step.getAttribute('aria-current') ?? ''}:${step.querySelector<HTMLElement>('.plan-stage__chip')?.dataset['tone'] ?? ''}:${step.textContent}`,
       );
-    expect(steps()).toEqual(['shape:done::done:Shapedrafted', 'decide:now:step:alert:Decide2 for you', 'build:next::dash:Build plannot yet']);
+    expect(steps()).toEqual(['shape:going::work:Shapedrafting', 'decide:now:step:alert:Decide2 for you', 'build:next::dash:Build plannot yet']);
     expect(strip.querySelector('.plan-stage__dot')?.getAttribute('aria-hidden')).toBe('true');
+    // The chips carry no hover text: their words are in the chip.
+    expect(strip.querySelectorAll('[title]')).toHaveLength(0);
     // Both cards answered: back to Shape, on the next read.
     r.views.set(PLAN, view([card('data-storage', 'answered'), card('sign-in', 'answered')]));
     await r.page.show(PLAN);
-    expect(steps()).toEqual(['shape:now:step:work:Shapedrafting', 'decide:next::dash:Decide2 answered', 'build:next::dash:Build plannot yet']);
+    expect(steps()).toEqual(['shape:now:step:work:Shapedrafting', 'decide:next::dash:Decidenone waiting', 'build:next::dash:Build plannot yet']);
+    // Agreed: Build plan is the stage, yellow and next up.
+    r.views.set(PLAN, view([card('data-storage', 'answered')], documentRevision('agreed')));
+    await r.page.show(PLAN);
+    expect(steps()).toEqual(['shape:done::done:Shapeagreed', 'decide:done::done:Decidenone waiting', 'build:now:step:work:Build plannext up']);
   });
 
   it('opens the deck after the first read when the address asked for it, once, and only for the plan it names', async () => {
@@ -216,5 +226,20 @@ describe('the Plan room page: the strip and the deck the address asks for', () =
     await first;
     await moved.page.show(PLAN);
     expect(moved.mounts).toHaveLength(0);
+    document.body.replaceChildren();
+
+    // The named plan's first read is slow and lands after the owner moved:
+    // that read is stale, and the deck stays shut.
+    const slow = room({ deckAsked: true });
+    let release: (value: PlanViewJson) => void = () => undefined;
+    const held = new Promise<PlanViewJson>((resolve) => { release = resolve; });
+    slow.view$.mockImplementationOnce(() => held);
+    const starting = slow.page.start();
+    await vi.waitFor(() => expect(slow.view$).toHaveBeenCalledWith(PLAN));
+    const moving = slow.page.show(OTHER);
+    release(slow.views.get(PLAN)!);
+    await Promise.all([starting, moving]);
+    expect(slow.page.shownPlanId).toBe(OTHER);
+    expect(slow.mounts).toHaveLength(0);
   });
 });

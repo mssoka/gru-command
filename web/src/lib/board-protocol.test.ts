@@ -482,6 +482,7 @@ describe('board server-frame validator', () => {
     const waiting = {
       id: 'plan-0123456789ab',
       name: 'Pantry Pal',
+      blueprintRevision: 2,
       shape: 'drafting',
       openQuestions: 4,
       oldestWaitingAt: '2026-12-16T09:00:00.000Z',
@@ -489,23 +490,39 @@ describe('board server-frame validator', () => {
     };
     const agreed = { ...waiting, id: 'plan-ba9876543210', name: 'Invoice export', shape: 'agreed', openQuestions: 0, oldestWaitingAt: null };
     const phaseOne = { ...waiting, id: 'plan-aaaaaaaaaaaa', shape: null, openQuestions: 0, oldestWaitingAt: null };
-    expect(isValidSnapshot({ ...snapshot(), plans: [waiting, agreed, phaseOne] } as unknown)).toBe(true);
+    const fresh = { ...waiting, id: 'plan-bbbbbbbbbbbb', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null };
+    expect(isValidSnapshot({ ...snapshot(), plans: [waiting, agreed, phaseOne, fresh] } as unknown)).toBe(true);
+
+    // The name takes any text the ledger reads back from plans.name, so a
+    // row stored before names needed a visible character never refuses the
+    // board: zero-width, combining-only, blank and untrimmed names pass.
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '', '  ', ' Pantry Pal ', 'x'.repeat(500)]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...waiting, name }] } as unknown), JSON.stringify(name)).toBe(true);
+    }
 
     // Malformed: a field of the wrong type, or a stage the ledger can never
     // be in. Each refuses the whole frame, as any malformed block does.
     for (const broken of [
       { ...waiting, id: '' },
+      { ...waiting, id: '   ' },
       { ...waiting, id: 7 },
-      { ...waiting, name: '\u200b' },
       { ...waiting, name: undefined },
+      { ...waiting, name: 7 },
+      { ...waiting, blueprintRevision: undefined },
+      { ...waiting, blueprintRevision: -1 },
+      { ...waiting, blueprintRevision: 1.5 },
+      // A shape comes from a drawn revision.
+      { ...waiting, blueprintRevision: 0 },
       { ...waiting, shape: 'settled' },
       { ...waiting, shape: undefined },
       { ...waiting, openQuestions: -1 },
+      { ...phaseOne, openQuestions: -1, oldestWaitingAt: null },
       { ...waiting, openQuestions: 1.5 },
       { ...waiting, openQuestions: '4' },
       { ...waiting, oldestWaitingAt: 'yesterday' },
       { ...waiting, oldestWaitingAt: undefined },
       { ...waiting, updatedAt: null },
+      { ...waiting, updatedAt: 'yesterday' },
       // Cards wait, yet no card was asked; or one was asked and none waits.
       { ...waiting, oldestWaitingAt: null },
       { ...agreed, oldestWaitingAt: '2026-12-16T09:00:00.000Z' },

@@ -3012,27 +3012,41 @@ body {
   }
 }
 
-.board-plan__stage--done {
+/* The chip's tone is the strip's (planStepTable): green passed, yellow in
+   motion, coral a question for the owner, dashed nothing yet. */
+.board-plan__stage[data-tone='done'] {
   background: var(--done);
   color: var(--on-state);
 }
 
-.board-plan__stage--now {
+.board-plan__stage[data-tone='work'] {
   background: var(--work);
   color: var(--on-state);
 }
 
-.board-plan__stage--now[data-step='decide'] {
+.board-plan__stage[data-tone='alert'] {
   background: var(--alert);
+  color: var(--on-state);
 }
 
-.board-plan__stage--next {
+.board-plan__stage[data-tone='quiet'] {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.board-plan__stage[data-tone='dash'] {
   border-style: dashed;
   background: transparent;
   color: var(--muted);
 }
 
-/* Words for a screen reader only: "done", "4 questions for you". */
+/* A name stored with nothing visible is drawn as words, set apart. */
+.board-plan__name--unnamed {
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* Words for a screen reader only: "drafting", "4 for you". */
 .board-plan__sr {
   position: absolute;
   width: 1px;

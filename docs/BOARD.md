@@ -225,24 +225,37 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   right after FOR YOU: up to five plans (those with cards waiting first,
   newest wait first, then the newest change), each a row that opens the
   plan in the Plan room, with its three stages as chips — Shape, Decide,
-  Build plan: those passed ticked green, its own coloured (Shape and
-  Build plan yellow, Decide coral with the number waiting), the rest
-  dashed — then **All plans** (`/plan`) and `+N more` past five. The
-  stage is Decide while a card waits (parked ones too), Build plan once
-  the Blueprint is agreed, and Shape otherwise; a phase-1 plan has no
-  shape, so it is Shape or Decide. The band is hidden when no plan is in
-  planning (archived plans are never sent) and when the server sends no
-  `plans` block (one from before the band). The server sends `plans:
-  null` when it could not read them (logged); the band then says "The
-  plans could not be read, so questions from Margo may be waiting" with
-  the link, never a calm "no plans". A present `plans` list is validated
-  strictly (`isPlanBoardView` in `web/src/lib/board-protocol.ts`): field
-  types, each plan once, a waiting count only with the time its oldest
-  card was asked, and no card waiting on an agreed Blueprint; a malformed
-  list refuses the snapshot, as any malformed block does. The board
-  engine reads the plan list on every snapshot, and every plan write
-  appends a `plan.*` event, so a new card, an answer or a park pushes a
-  fresh snapshot.
+  Build plan — drawn from the same table as the Plan room's "Where this
+  stands" strip, so the two read alike (see
+  [PLAN-ROOM.md](./PLAN-ROOM.md#on-the-board) for the words): passed
+  ticked green, in motion yellow (Shape while Margo drafts, also beside
+  waiting cards; Build plan once agreed), Decide coral with the number
+  waiting, the rest dashed; each chip's words follow for a screen reader,
+  and no chip has hover text — then **All plans** (`/plan`) and `+N more`
+  past five. The stage is Decide while a card waits (parked ones too),
+  Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1
+  plan has no shape, so it is Shape or Decide. While the band shows, the
+  sticky section nav carries a **Plans** shortcut (with the number in
+  planning, `—` when they could not be read) between FOR YOU and IN
+  FLIGHT. The band is hidden when no plan is in planning and when the
+  server sends no `plans` block (one from before the band). The server
+  sends `plans: null` when it could not read them, logged once when the
+  read starts failing and once when it reads again; the band then says
+  "The plans could not be read, so questions from Margo may be waiting"
+  with the link, never a calm "no plans". A present `plans` list is
+  validated strictly (`isPlanBoardView` in
+  `web/src/lib/board-protocol.ts`): field types, each plan once, a
+  waiting count only with the time its oldest card was asked, a shape
+  only with a drawn revision, and no card waiting on an agreed Blueprint;
+  a malformed list refuses the snapshot, as any malformed block does. A
+  plan's name is the one exception: it takes any text the ledger reads
+  back from `plans.name`, so a row stored before names needed a visible
+  character never refuses the board; the band and the FOR YOU row draw
+  such a name as "A plan with no name". The board engine reads the plans
+  still in planning on every snapshot, in one statement that leaves
+  archived plans out in SQL (an archived row costs nothing and cannot
+  fail the read), and every plan write appends a `plan.*` event, so a new
+  card, an answer or a park pushes a fresh snapshot.
 
   Then the **attention
   bands** — NEEDS GRU → IN FLIGHT → SETTLED →

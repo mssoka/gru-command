@@ -290,6 +290,8 @@ export interface ActiveDecisionView {
 export interface PlanBoardView {
   readonly id: string;
   readonly name: string;
+  /** The current Blueprint's revision; 0 until Margo draws the first one. */
+  readonly blueprintRevision: number;
   /** The current Blueprint's shape; null while there is none, and for a
    * phase-1 Markdown revision, which has no shape. */
   readonly shape: BlueprintShape | null;
@@ -574,6 +576,8 @@ export class BoardEngine {
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
   private readonly log: Log;
+  /** True while the PLANS band's read fails, so it is logged once. */
+  private plansReadFailing = false;
   /** listeners fired after any ledger event (snapshot may have changed). */
   private readonly changeListeners = new Set<() => void>();
 
@@ -961,26 +965,35 @@ export class BoardEngine {
     };
   }
 
-  /** The PLANS band (#693 phase 2): the plans that are not archived, as the
-   * plan list gives them (newest change first). A failing read is logged
-   * and sent as `null`, never a broken snapshot and never an empty list. */
+  /** The PLANS band (#693 phase 2): the plans still in planning (archived
+   * ones are left out in SQL), newest change first. A failing read is sent
+   * as `null`, never a broken snapshot and never an empty list, and logged
+   * once when the read starts failing and once when it reads again, not on
+   * every snapshot. */
   private plansView(): readonly PlanBoardView[] | null {
+    let plans: readonly PlanBoardView[];
     try {
-      return this.ledger
-        .listPlans()
-        .filter((plan) => plan.status !== 'archived')
-        .map((plan) => ({
-          id: plan.id,
-          name: plan.name,
-          shape: plan.shape,
-          openQuestions: plan.openQuestions,
-          oldestWaitingAt: plan.oldestWaitingAt,
-          updatedAt: plan.updatedAt,
-        }));
+      plans = this.ledger.listPlansInPlanning().map((plan) => ({
+        id: plan.id,
+        name: plan.name,
+        blueprintRevision: plan.blueprintRevision,
+        shape: plan.shape,
+        openQuestions: plan.openQuestions,
+        oldestWaitingAt: plan.oldestWaitingAt,
+        updatedAt: plan.updatedAt,
+      }));
     } catch (error) {
-      this.log('error', 'plans view read failed', { error: String(error) });
+      if (!this.plansReadFailing) {
+        this.plansReadFailing = true;
+        this.log('error', 'plans view read failed; the PLANS band says so until it reads again', { error: String(error) });
+      }
       return null;
     }
+    if (this.plansReadFailing) {
+      this.plansReadFailing = false;
+      this.log('info', 'plans view reads again');
+    }
+    return plans;
   }
 
   /** The disk row (#427 PR 3); a failing read is logged and shows no row,

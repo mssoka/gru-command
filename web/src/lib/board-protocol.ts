@@ -797,7 +797,12 @@ export type PlanShapeName = (typeof PLAN_SHAPES)[number];
  * `PlanBoardView` in src/board/engine.ts). Archived plans are never sent. */
 export interface PlanBoardView {
   readonly id: string;
+  /** As stored: any text the ledger reads back, which may show nothing
+   * (a row from before plan names needed a visible character); the board
+   * draws such a name readably (`planDisplayName`). */
   readonly name: string;
+  /** The current Blueprint's revision; 0 until Margo draws the first one. */
+  readonly blueprintRevision: number;
   /** Null while there is no Blueprint, and for a phase-1 Markdown one. */
   readonly shape: PlanShapeName | null;
   /** Cards waiting for the owner, parked ones included. */
@@ -965,7 +970,7 @@ export function parseBoardServerFrame(raw: unknown): BoardServerFrame | null {
  * server that somehow persisted an invisible-only name is rejected here
  * instead of rendering an empty card. (The ledger's 100-code-unit length
  * ceiling is not mirrored; the rail shortens for display anyway.) */
-function hasVisibleCharacters(value: string): boolean {
+export function hasVisibleCharacters(value: string): boolean {
   return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
 }
 
@@ -1646,13 +1651,19 @@ function isIsoStamp(value: unknown): value is string {
 
 /** One plan of the PLANS band. Beyond the field types it holds GC's own
  * rules, so a board never shows a stage the ledger cannot be in: a waiting
- * count comes with the time the oldest card was asked (and only then), and
- * an agreed Blueprint has no card waiting (GC refuses either). */
+ * count comes with the time the oldest card was asked (and only then), a
+ * shape comes from a drawn revision, and an agreed Blueprint has no card
+ * waiting (GC refuses each). The name takes exactly what the ledger reads
+ * back from its `plans.name` column, any text: the rule a new name meets
+ * today (a visible character) is newer than some stored rows, and one plan
+ * must never refuse the whole board. */
 export function isPlanBoardView(value: unknown): value is PlanBoardView {
   if (!isRecord(value)) return false;
-  const { id, name, shape, openQuestions, oldestWaitingAt, updatedAt } = value;
-  if (typeof id !== 'string' || id.trim() === '' || typeof name !== 'string' || !hasVisibleCharacters(name)) return false;
+  const { id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt } = value;
+  if (typeof id !== 'string' || id.trim() === '' || typeof name !== 'string') return false;
+  if (typeof blueprintRevision !== 'number' || !Number.isSafeInteger(blueprintRevision) || blueprintRevision < 0) return false;
   if (shape !== null && !(typeof shape === 'string' && (PLAN_SHAPES as readonly string[]).includes(shape))) return false;
+  if (shape !== null && blueprintRevision === 0) return false;
   if (typeof openQuestions !== 'number' || !Number.isSafeInteger(openQuestions) || openQuestions < 0) return false;
   if (oldestWaitingAt !== null && !isIsoStamp(oldestWaitingAt)) return false;
   if (!isIsoStamp(updatedAt)) return false;
