@@ -52,6 +52,9 @@ export const AUTO_MERGE_UNDO_FAILED_EVENT = 'merge.auto-undo-failed';
 /** A head a stop holds: it waits, and GC looks at it again once the owner
  * starts GC again (one record per head and stop, for its FOR YOU note). */
 export const AUTO_MERGE_HELD_EVENT = 'merge.auto-held';
+/** A merge GC made that is no longer on the main branch (review F1): settled
+ * by its stop, so the same loss never stops GC again. */
+export const AUTO_MERGE_LOST_EVENT = 'merge.auto-lost';
 
 /** The FOR YOU card of a stop (kind; its id adds the stop's seq). */
 export const AUTO_MERGE_STOP_CARD = 'merge.auto-stopped';
@@ -75,6 +78,9 @@ export const REVERT_WATCHED_MERGES = 200;
 /** The most of GC's newest merges whose late checks it keeps reading (review
  * M2): one merge at a time and an hour each keep the real number small. */
 export const LATE_WATCHED_MERGES = 20;
+/** How long after GC's newest merge each look asks whether it is still on
+ * the main branch (review F1). */
+export const LOST_MERGE_WATCH_MS = 7 * 24 * 60 * 60 * 1000;
 /** How many commits one revert scan reads before it fails loud. */
 export const REVERT_SCAN_MAX_COMMITS = 1000;
 
@@ -276,6 +282,30 @@ export function mainChecksOutcome(
   if (ci === 'failed') return 'failed';
   if (ci === 'none') return sinceMergeMs >= NOTHING_RAN_AFTER_MS ? 'nothing_ran' : null;
   return sinceMergeMs >= MAIN_CHECKS_LIMIT_MS ? 'undecided' : null;
+}
+
+/** Whether a merge GC made was found gone from the main branch (review F1). */
+export function mergeLost(ledger: Pick<LedgerApi, 'latestEventByPayloadField'>, merge: RecordedAutoMerge): boolean {
+  return ledger.latestEventByPayloadField(AUTO_MERGE_LOST_EVENT, 'merged_seq', String(merge.seq)) !== null;
+}
+
+/**
+ * Whether the owner already answered a stop for this same cause with "Start
+ * again" or a new setting (review exception in 3): a stop whose follow-up
+ * write was cut off is not asked a second time. Only stops that name a pull
+ * request compare; Undo always stops.
+ */
+export function stopAnswered(
+  ledger: StopLedger & Pick<LedgerApi, 'getEvent'>,
+  repo: RepoRef,
+  reason: AutoMergeStopReason,
+  detail: Readonly<Record<string, string | number>>,
+): boolean {
+  if (reason === 'undo' || detail['pull_request'] === undefined) return false;
+  const same = (payload: Readonly<Record<string, unknown>> | null): boolean => payload !== null && payload['reason'] === reason &&
+    ['pull_request', 'merge_commit', 'revert_commit'].every((field) => payload[field] === detail[field]);
+  return ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_STOPPED_EVENT, 'repo_key', repoKeyOf(repo), 50)
+    .some((stop) => same(payloadOf(stop)) && !stopStands(ledger, stop));
 }
 
 /** The recorded outcome of the checks on one automatic merge, or null. */
@@ -494,8 +524,6 @@ export interface GhReviewedPort {
   commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
     readonly commits: readonly BranchCommit[];
     readonly tip: string;
-    /** The last look's `from` is no longer on the branch (a force-push). */
-    readonly rewritten: boolean;
   }>;
   /** Whether `sha` is on `branch` (the branch contains it). */
   onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean>;
@@ -524,19 +552,14 @@ export class GhReviewedApi implements GhReviewedPort {
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{
     readonly commits: readonly BranchCommit[];
     readonly tip: string;
-    readonly rewritten: boolean;
   }> {
     const label = `commits ${repoFullName(input.repo)} ${input.from.slice(0, 12)}...${input.branch}`;
     const commits: BranchCommit[] = [];
     let tip: string | null = null;
-    // `diverged` or `behind`: the last look's tip is no longer on the branch,
-    // so its history was rewritten (a force-push).
-    let rewritten = false;
     for (let page = 1; page <= REVERT_SCAN_MAX_COMMITS / 100; page += 1) {
       const parsed = record(await ghApiJson(this.run, this.binary, label, input.repo.host,
         `repos/${input.repo.owner}/${input.repo.repo}/compare/${input.from}...${encodeURIComponent(input.branch)}?per_page=100&page=${page}`));
       const total = parsed?.['total_commits'];
-      if (page === 1) rewritten = parsed?.['status'] === 'diverged' || parsed?.['status'] === 'behind';
       const list = parsed?.['commits'];
       if (parsed === null || typeof total !== 'number' || !Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no commits list or total_commits`);
       if (total > REVERT_SCAN_MAX_COMMITS) {
@@ -558,9 +581,9 @@ export class GhReviewedApi implements GhReviewedPort {
     }
     if (tip === null) {
       if (commits.length > 0) throw new GhApiError(`${label}: the commits did not end`);
-      return { commits, tip: input.from.toLowerCase(), rewritten };
+      return { commits, tip: input.from.toLowerCase() };
     }
-    return { commits, tip, rewritten };
+    return { commits, tip };
   }
 
   async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {

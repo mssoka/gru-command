@@ -32,6 +32,7 @@ import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRisk
 import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
 import {
   AUTO_MERGE_HELD_EVENT,
+  AUTO_MERGE_LOST_EVENT,
   AUTO_MERGE_MAIN_CHECKED_EVENT,
   AUTO_MERGE_REVERT_SCAN_EVENT,
   AUTO_MERGE_REVIEWED_ON_NOTICE,
@@ -47,8 +48,10 @@ import {
   followStopCards,
   latestSetting,
   LATE_WATCHED_MERGES,
+  LOST_MERGE_WATCH_MS,
   MAIN_CHECKS_LIMIT_MS,
   mainChecksOutcome,
+  mergeLost,
   recordedAutoMerges,
   recordedMainChecks,
   recordStop,
@@ -59,6 +62,7 @@ import {
   RevertScanGapError,
   postStopCard,
   standingStop,
+  stopAnswered,
   stopLiftedAt,
   type AutoMergeStopReason,
   type GhReviewedPort,
@@ -736,7 +740,8 @@ export class AutoMerger implements AutoMergeStep {
     const outcome = recordedMainChecks(this.ledger, latest);
     // A failed or unfinished outcome recorded a stop: while it stands the
     // head is left above, and once the owner starts GC again it is settled.
-    if (outcome !== null) return null;
+    // A merge gone from the main branch was settled by its own stop.
+    if (outcome !== null || mergeLost(this.ledger, latest)) return null;
     return 'the checks on GC\'s last merge in this repository have not finished';
   }
 
@@ -1022,6 +1027,7 @@ export class AutoMerger implements AutoMergeStep {
     const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
     const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, LATE_WATCHED_MERGES).filter((merge) => merge.seq > since);
     for (const [index, merge] of merges.entries()) {
+      if (mergeLost(this.ledger, merge)) continue;
       const recorded = recordedMainChecks(this.ledger, merge);
       const late = recorded === 'nothing_ran' && this.now() - merge.at < MAIN_CHECKS_LIMIT_MS;
       if (late || (index === 0 && recorded === null)) await this.settleMerge(input, repo, repoName, branch, merge, late);
@@ -1091,6 +1097,12 @@ export class AutoMerger implements AutoMergeStep {
     const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, REVERT_WATCHED_MERGES).filter((merge) => merge.seq > since);
     if (merges.length === 0) return false;
     const key = repoKeyOf(repo);
+    // A merge the owner undid with Undo already stopped GC: its revert
+    // (the one GitHub opened, or one made by hand) stops nothing again, and
+    // ends the row that said GitHub did not open it.
+    const undone = (merge: RecordedAutoMerge): boolean => merge.jobId !== null &&
+      this.ledger.latestJobEventByPayloadField(merge.jobId, AUTO_MERGE_UNDO_REQUESTED_EVENT, 'head', merge.head) !== null;
+    if (await this.lostMerges(input, host, repo, repoName, branch, merges.filter((merge) => !undone(merge)))) return true;
     const cursor = this.ledger.listEventsByPayloadFieldNoCase(AUTO_MERGE_REVERT_SCAN_EVENT, 'repo_key', key, 1)[0] ?? null;
     const tip = cursor !== null && cursor.seq > since ? payloadOf(cursor)?.['tip'] : null;
     let from = typeof tip === 'string' ? tip : null;
@@ -1114,23 +1126,16 @@ export class AutoMerger implements AutoMergeStep {
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: error.tip, gap: error.total } });
       return true;
     }
-    // A merge the owner undid with Undo already stopped GC: its revert
-    // (the one GitHub opened, or one made by hand) stops nothing again, and
-    // ends the row that said GitHub did not open it.
-    const undone = (merge: RecordedAutoMerge): boolean => merge.jobId !== null &&
-      this.ledger.latestJobEventByPayloadField(merge.jobId, AUTO_MERGE_UNDO_REQUESTED_EVENT, 'head', merge.head) !== null;
-    // A rewritten branch (a force-push) may have dropped a merge GC made:
-    // that is a stop like a revert.
-    if (read.rewritten) {
-      for (const merge of merges.filter((merge) => !undone(merge)).slice(0, LATE_WATCHED_MERGES)) {
-        const sha = merge.mergeCommit;
-        if (sha === null) continue;
-        if (await input.call(`${repoFullName(repo)} ${sha.slice(0, 12)} on ${branch}`, () => host.onBranch({ repo, sha, branch }))) continue;
-        this.stop(repo, repoName, 'merge_dropped', { pull_request: merge.url ?? `#${merge.pr}`, merge_commit: sha });
-        break;
-      }
-    }
-    const hit = revertedMerge(read.commits, merges.filter((merge) => !undone(merge)), repo);
+    // A revert titled only `Revert "<title>"` counts for merges since the
+    // last look (review L-c): an older merge of the same title is someone
+    // else's change as often as GC's.
+    const lastLook = cursor?.seq ?? 0;
+    const watched = merges.filter((merge) => !undone(merge)).map((merge) => {
+      if (merge.seq > lastLook) return merge;
+      const { title: _title, ...untitled } = merge;
+      return untitled;
+    });
+    const hit = revertedMerge(read.commits, watched, repo);
     if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
     for (const merge of merges.filter(undone)) {
       if (revertedMerge(read.commits, [merge], repo) === null) continue;
@@ -1142,7 +1147,48 @@ export class AutoMerger implements AutoMergeStep {
     return true;
   }
 
+  /**
+   * Review F1: whether GC's newest merge of the last 7 days is still on the
+   * branch (one compare a look). When it is gone, the older merges since the
+   * setting are checked once; each one gone is recorded as lost, so the same
+   * loss never stops GC again; GC stops once, naming the newest, and the mark
+   * moves to the branch tip. True when it stopped.
+   */
+  private async lostMerges(
+    input: AutoMergeConsideration, host: GhReviewedPort, repo: RepoRef, repoName: string, branch: string, merges: readonly RecordedAutoMerge[],
+  ): Promise<boolean> {
+    const open = merges.filter((merge) => merge.mergeCommit !== null && !mergeLost(this.ledger, merge));
+    const newest = open[0];
+    if (newest === undefined || this.now() - newest.at >= LOST_MERGE_WATCH_MS) return false;
+    const onBranch = (merge: RecordedAutoMerge): Promise<boolean> => {
+      const sha = merge.mergeCommit!;
+      return input.call(`${repoFullName(repo)} ${sha.slice(0, 12)} on ${branch}`, () => host.onBranch({ repo, sha, branch }));
+    };
+    if (await onBranch(newest)) return false;
+    const lost = [newest];
+    for (const merge of open.slice(1, LATE_WATCHED_MERGES)) {
+      if (!(await onBranch(merge))) lost.push(merge);
+    }
+    const tip = await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
+    // The stop first, then what settles it (review L1's order).
+    this.stop(repo, repoName, 'merge_dropped', {
+      pull_request: newest.url ?? `#${newest.pr}`, merge_commit: newest.mergeCommit!, ...(lost.length > 1 ? { merges_gone: lost.length } : {}),
+    });
+    const key = repoKeyOf(repo);
+    for (const merge of lost) {
+      this.ledger.appendCustomEvent({
+        kind: AUTO_MERGE_LOST_EVENT, jobId: merge.jobId,
+        payload: { merged_seq: String(merge.seq), repo_key: key, repo: repoFullName(repo), pr: merge.pr, merge_commit_sha: merge.mergeCommit },
+      });
+    }
+    this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip, lost: lost.length } });
+    return true;
+  }
+
   private stop(repo: RepoRef, repoName: string | null, reason: AutoMergeStopReason, detail: Readonly<Record<string, string | number>>): void {
+    // A stop for a cause the owner already answered is not asked again (a
+    // follow-up write was cut off after the first one).
+    if (stopAnswered(this.ledger, repo, reason, detail)) return;
     const before = currentStop(this.ledger, repo);
     const stop = recordStop(this.ledger, this.notifications, { repo, repoName, reason, detail });
     if (before === null) this.log('warn', 'automatic merge: stopped in a repository', { repo: repoFullName(repo), reason, stop: stop.seq });
