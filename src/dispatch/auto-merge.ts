@@ -379,7 +379,7 @@ export class AutoMerger implements AutoMergeStep {
     const laneRecord = this.ledger.listWorktrees({ jobId: lane.jobId }).find((record) => record.kind === 'job' && record.status !== 'swept');
     if (laneRecord === undefined) return leave('lane_unavailable');
     const repoName = this.repoNameFor(laneRecord.repoPath);
-    if (repoName === null) return leave('repository_not_managed');
+    if (repoName === null || !this.managedRepos().includes(repoName)) return leave('repository_not_managed');
     const setting = mergeSettingFor(this.config(), repoName);
     if (setting.mode === 'off') return leave('auto_off', { setting: 'config' });
     if (!setting.explicit) {
@@ -420,7 +420,7 @@ export class AutoMerger implements AutoMergeStep {
     if (changesRequested(reviews)) return leave('changes_requested');
     const mergeBase = await input.call(`merge base ${repoFullName(lane.repo)}#${pr.number}`, () => this.host.mergeBase({ repo: lane.repo, base: baseRef, head }));
     const judgement = this.classify({ repoPath: laneRecord.repoPath, base: mergeBase, head, rulesAt: recorded.sha });
-    if (!judgement.lowRisk) return leave('not_low_risk', { merge_base: mergeBase, why: judgement.reason, path: judgement.path });
+    if (!judgement.lowRisk) return leave('not_low_risk', { merge_base: mergeBase, refusal: judgement.reason, path: judgement.path });
     // The merge call is the one request that must not be cut off by the
     // budget after its record is written: without room for it, wait.
     if (input.callsLeft() < 1) throw new AutoMergeWait('the poll budget for this pass is spent');

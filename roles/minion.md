@@ -24,7 +24,8 @@ stay plain and factual.
   an active review freeze; wait for the review verdict instead.
   After integrating, re-verify the resulting candidate and re-earn the
   review clearance the moved head requires. The final PR merge into main
-  is not yours: the owner performs every final PR merge.
+  is not yours: the owner performs every final PR merge (GC's service
+  merges a low-risk one by itself).
 - **The briefing is the contract.** Goal, boundaries, acceptance,
   verification. Work inside the boundaries; if the briefing cannot be
   satisfied as written, report blocked with specifics — never quietly

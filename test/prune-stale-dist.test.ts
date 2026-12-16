@@ -131,10 +131,12 @@ describe('prune-stale-dist', () => {
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
     // (dist/plans/blueprint-doc.js).
+    // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
+    // and its classifier dist/dispatch/low-risk.js, #702).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5335);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5337);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('e040a8981dbf302ad7ca2adc152e9d3daa4ac0949e3baf3cc7ce24344468a50b');
+      .toBe('ef8dd628363defb5ca5b617c8bdc62be755740e403db46daf5be2411659faf49');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

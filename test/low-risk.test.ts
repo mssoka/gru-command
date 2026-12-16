@@ -34,7 +34,7 @@ const MESSAGES = [
 const APP_PY = ['def hello():', '    print(f"Hello there, reader.")', '    print("Welcome back to the app.")', ''].join('\n');
 const MAIN_TEST = [
   "import { greeting } from '../src/messages.js';",
-  "it('greets', () => expect(greeting).toBe('Hello there, friend.'));",
+  "test('greets', () => expect(greeting).toBe('Hello there, friend.'));",
   '',
 ].join('\n');
 

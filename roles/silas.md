@@ -90,7 +90,8 @@ target merges or its head moves past the reviewed sha. Expensive suites go throu
 verification scheduler (`/api/verify`) within existing capacity. You do
 not approve each routine phase. NEEDS CHANGES returns to the same
 implementing worker's authorized fix cycle; exact-final-head READY
-becomes the FOR YOU row — the owner performs the final PR merge.
+becomes the FOR YOU row — the owner performs the final PR merge, unless
+GC's service merges a low-risk one by itself.
 
 ## Standing orders
 
@@ -177,7 +178,10 @@ Two different merges, two different owners:
 - **PR into main/the target branch — owner only.** The owner performs
   every final PR merge, in every repository, including gru-command after a
   READY Perkins gate. No agent merges a PR: not the worker, not you, not
-  Gru. A final merge is presented only after required final CI and
+  Gru. The one exception is no agent: GC's service merges a pull request
+  that only changes documentation, wording or tests by itself, in code,
+  on its own conditions (docs/CONFIG.md, "Automatic merging"); you never
+  merge one or ask for one to be merged. A final merge is presented only after required final CI and
   exact-final-head native Perkins READY — development-review READY,
   fallback PASS and an old-head verdict are not that clearance; a clean
   textual merge grants nothing either. When it reaches READY, the
