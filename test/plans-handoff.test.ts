@@ -706,7 +706,7 @@ describe('who approved, and that everyone sees it', () => {
     const decision = { repoPath: h.repoPath, intakeId: planId, requestId, revisionId: proposal.revisionId };
     const reviewed = h.approval.review({ ...decision, expectedToken: null }, 'plan');
     h.approval.approve({ ...decision, expectedToken: reviewed.review!.token, selected: ['shared-list'] }, 'plan');
-    expect(h.build.finishInterrupted()).toEqual([{ planId, approvalId: requestId, error: expect.stringContaining('GC found an approval of this plan it did not make') }]);
+    expect(h.build.finishInterrupted()).toEqual([{ planId, planName: 'Pantry Pal', approvalId: requestId, error: expect.stringContaining('GC found an approval of this plan it did not make') }]);
     expect(planEvents(h)).toBe(0);
     // An approval under a plan's id that is not a plan's at all is refused
     // everywhere, not read as one.
@@ -718,6 +718,27 @@ describe('who approved, and that everyone sees it', () => {
     const head = h.approval.review({ ...step, expectedToken: null });
     h.approval.approve({ ...step, expectedToken: head.review!.token, selected: sneaked.plan.heists.map((heist) => heist.id) });
     expect(await h.call('GET', `/api/plans/${spec}/build`)).toMatchObject({ status: 500, body: { error: 'build_refused', detail: expect.stringContaining('it did not make') } });
+    // At GC's start each plan is finished by itself: the ones it can't read
+    // are reported, and an interrupted approval of another is finished.
+    const fine = h.agreedPlan();
+    const enqueue = h.pipeline.enqueue.bind(h.pipeline);
+    let calls = 0;
+    const cut = vi.spyOn(h.pipeline, 'enqueue').mockImplementation((entry) => {
+      calls += 1;
+      if (calls === 2) throw new Error('the machine went to sleep');
+      return enqueue(entry);
+    });
+    expect((await h.approve(fine, ALL)).status).toBe(503);
+    cut.mockRestore();
+    const results = h.build.finishInterrupted();
+    expect(results).toHaveLength(3);
+    expect(results).toEqual(expect.arrayContaining([
+      { planId, planName: 'Pantry Pal', approvalId: requestId, error: expect.stringContaining('it did not make') },
+      { planId: spec, planName: 'Pantry Pal', approvalId: null, error: expect.stringContaining('it did not make') },
+      { planId: fine, planName: 'Pantry Pal', approvalId: expect.stringMatching(/^v1-/u), error: null },
+    ]));
+    const handed = h.ledger.listApprovedIntakeReviews(h.repoPath, fine).flatMap((review) => review.entries);
+    expect([handed.length, handed.every((entry) => h.pipeline.entry(entry.id) !== null)]).toEqual([ALL.length + 1, true]);
   });
 });
 
@@ -803,7 +824,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
       repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name), busy: () => null,
       notify: (row) => { h.feed.push(row); },
     });
-    expect(restarted.finishInterrupted()).toEqual([{ planId, approvalId: expect.stringMatching(/^v2-/u), error: null }]);
+    expect(restarted.finishInterrupted()).toEqual([{ planId, planName: 'Pantry Pal', approvalId: expect.stringMatching(/^v2-/u), error: null }]);
     expect(h.pipeline.entry(before.get('quick-add')!.id)?.state).toBe('cancelled');
     const live = liveEntries(h);
     expect([...live.keys()].sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());

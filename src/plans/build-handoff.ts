@@ -173,6 +173,15 @@ export interface BuildApproved {
   readonly words: string;
 }
 
+/** What finishing at start did for one plan: finished (`error` null), or
+ * why it could not; `approvalId` is null when its record could not be read. */
+export interface FinishedAtStart {
+  readonly planId: string;
+  readonly planName: string;
+  readonly approvalId: string | null;
+  readonly error: string | null;
+}
+
 export interface BuildHandoff {
   view(planId: string): BuildView;
   /** The newest version's limits in words: what Margo reads in her turn and
@@ -182,7 +191,7 @@ export interface BuildHandoff {
   /** At GC's start: finish the newest approval of each open plan that an
    * interruption cut off after intake recorded it. A plan that could not be
    * finished says why (`error`); the others still are. */
-  finishInterrupted(): readonly { readonly planId: string; readonly approvalId: string; readonly error: string | null }[];
+  finishInterrupted(): readonly FinishedAtStart[];
 }
 
 /** sha256 of a build plan as GC stores it: what an approval binds to. */
@@ -847,25 +856,29 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     }
   }
 
-  function finishInterrupted(): readonly { readonly planId: string; readonly approvalId: string; readonly error: string | null }[] {
-    const finished: { planId: string; approvalId: string; error: string | null }[] = [];
+  function finishInterrupted(): readonly FinishedAtStart[] {
+    const finished: FinishedAtStart[] = [];
+    // Each plan by itself: one plan's bad record is reported and the others
+    // are finished; GET /build names what is wrong on that plan's page.
     for (const summary of ledger.listPlans()) {
       if (summary.status === 'archived') continue;
-      const repo = repoOf(summary.id);
-      if (repo === null) continue;
-      const state = stateOf(repo.path, summary.id);
-      const index = state.reviews.length - 1;
-      if (index < 0) continue;
-      const newest = state.reviews[index]!;
-      const recorded = ledger.listPlanBuildApprovals(summary.id).find((item) => item.approvalId === newest.requestId);
-      const shown = ledger.getPlanBlueprint(summary.id, approvalRevision(newest.requestId));
-      const keys = shown.format === 2 ? (shown.document.build?.heists ?? []).map((heist) => heist.key) : [];
-      if (!isOpen(state, index, keys, recorded)) continue;
+      let approvalId: string | null = null;
       try {
+        const repo = repoOf(summary.id);
+        if (repo === null) continue;
+        const state = stateOf(repo.path, summary.id);
+        const index = state.reviews.length - 1;
+        if (index < 0) continue;
+        const newest = state.reviews[index]!;
+        approvalId = newest.requestId;
+        const recorded = ledger.listPlanBuildApprovals(summary.id).find((item) => item.approvalId === newest.requestId);
+        const shown = ledger.getPlanBlueprint(summary.id, approvalRevision(newest.requestId));
+        const keys = shown.format === 2 ? (shown.document.build?.heists ?? []).map((heist) => heist.key) : [];
+        if (!isOpen(state, index, keys, recorded)) continue;
         finish(summary.id, repo, state, index, recorded);
-        finished.push({ planId: summary.id, approvalId: newest.requestId, error: null });
+        finished.push({ planId: summary.id, planName: summary.name, approvalId, error: null });
       } catch (error) {
-        finished.push({ planId: summary.id, approvalId: newest.requestId, error: error instanceof Error ? error.message : String(error) });
+        finished.push({ planId: summary.id, planName: summary.name, approvalId, error: error instanceof Error ? error.message : String(error) });
       }
     }
     return finished;

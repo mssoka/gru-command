@@ -1946,8 +1946,9 @@ async function main(): Promise<number> {
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
   });
   for (const finished of buildHandoff.finishInterrupted()) {
-    if (finished.error === null) logger.info('plan build approval finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId });
-    else logger.warn('plan build approval could not be finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId, error: finished.error });
+    const fields = { plan_id: finished.planId, plan_name: finished.planName, approval: finished.approvalId };
+    if (finished.error === null) logger.info('plan build approval finished after an interruption', fields);
+    else logger.warn('plan build approval could not be finished after an interruption; its Plan page says why', { ...fields, error: finished.error });
   }
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
