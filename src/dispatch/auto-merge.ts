@@ -1041,24 +1041,19 @@ export class AutoMerger implements AutoMergeStep {
     input: AutoMergeConsideration, repo: RepoRef, repoName: string, branch: string, latest: RecordedAutoMerge, late: boolean,
   ): Promise<void> {
     let ci: ReturnType<typeof headCiStatus> = 'unreadable';
-    let decidedOn: string | null = null;
+    let decidedLater = false;
     const commit = latest.mergeCommit;
     if (commit !== null) {
       const own = await this.mainChecks(input, repo, commit);
       ci = own.ci;
-      // A cancelled run decides nothing (review L4): when one was cancelled
-      // on GC's merge and nothing there failed, a later commit's checks
-      // decide, as the next run of the workflow tests GC's change too.
+      // A cancelled run decides nothing: the next finished run of the same
+      // workflow on a later commit does, and nothing else (review L-b); the
+      // hour still ends the wait.
       if (own.cancelled && (own.ci === 'green' || own.ci === 'none')) {
         const host = this.requireReviewedHost();
-        const tip = await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
-        if (tip === null || tip === commit) {
-          ci = 'pending';
-        } else {
-          const later = await this.mainChecks(input, repo, tip);
-          ci = later.cancelled && (later.ci === 'green' || later.ci === 'none') ? 'pending' : later.ci;
-          decidedOn = tip;
-        }
+        const later = await input.call(`later runs ${repoFullName(repo)}@${commit.slice(0, 12)}`, () => host.laterRunsVerdict({ repo, sha: commit, branch }));
+        ci = later === 'passed' ? 'green' : later;
+        decidedLater = later !== 'pending';
       }
     }
     const outcome = late ? (ci === 'failed' ? 'failed' : ci === 'green' ? 'passed' : null) : mainChecksOutcome(ci, this.now() - latest.at);
@@ -1075,7 +1070,7 @@ export class AutoMerger implements AutoMergeStep {
       jobId: latest.jobId,
       payload: {
         merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci,
-        ...(late ? { late: true } : {}), ...(decidedOn !== null ? { decided_on: decidedOn } : {}),
+        ...(late ? { late: true } : {}), ...(decidedLater ? { decided_by: 'later_runs' } : {}),
       },
     });
   }

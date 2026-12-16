@@ -533,12 +533,23 @@ export interface GhReviewedPort {
   revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }>;
   /** The newest commit on `branch`; null when GitHub did not say. */
   branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null>;
+  /**
+   * For each GitHub Actions workflow whose run on `sha` was cancelled, the
+   * next finished run of that workflow on a later commit of `branch` (review
+   * L-b): `failed` when one failed, `pending` when one has none yet (or the
+   * cancelled check was no Actions run), `passed` otherwise.
+   */
+  laterRunsVerdict(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<'passed' | 'failed' | 'pending'>;
   /** An open or merged pull request from a `revert-<number>-` branch (the
    * Revert button's), among the repository's newest; null when none. */
   findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null>;
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+
+/** A finished workflow run that decides: it passed or it failed. Cancelled,
+ * skipped and neutral runs decide nothing. */
+const DECIDING_CONCLUSIONS: ReadonlySet<string> = new Set(['success', 'failure', 'timed_out', 'startup_failure']);
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -592,6 +603,36 @@ export class GhReviewedApi implements GhReviewedPort {
       `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
     const sha = record(ref?.['object'])?.['sha'];
     return typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
+  }
+
+  async laterRunsVerdict(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<'passed' | 'failed' | 'pending'> {
+    const label = `workflow runs ${repoFullName(input.repo)}@${input.sha.slice(0, 12)}`;
+    const runsOf = async (path: string): Promise<readonly Readonly<Record<string, unknown>>[]> => {
+      const list = record(await ghApiJson(this.run, this.binary, label, input.repo.host, `repos/${input.repo.owner}/${input.repo.repo}/${path}`))?.['workflow_runs'];
+      if (!Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no workflow_runs list`);
+      return list.map((entry) => record(entry)).filter((entry): entry is Readonly<Record<string, unknown>> => entry !== null);
+    };
+    // When each workflow's run on the commit was cancelled.
+    const cancelled = new Map<number, number>();
+    for (const run of await runsOf(`actions/runs?head_sha=${input.sha}&per_page=100`)) {
+      const created = typeof run['created_at'] === 'string' ? Date.parse(run['created_at']) : Number.NaN;
+      if (run['conclusion'] !== 'cancelled' || typeof run['workflow_id'] !== 'number' || !Number.isFinite(created)) continue;
+      cancelled.set(run['workflow_id'], Math.max(created, cancelled.get(run['workflow_id']) ?? created));
+    }
+    if (cancelled.size === 0) return 'pending';
+    let verdict: 'passed' | 'pending' = 'passed';
+    for (const [workflowId, after] of cancelled) {
+      const runs = await runsOf(`actions/workflows/${workflowId}/runs?branch=${encodeURIComponent(input.branch)}&status=completed&per_page=100`);
+      const next = runs
+        .filter((run) => typeof run['head_sha'] === 'string' && run['head_sha'].toLowerCase() !== input.sha.toLowerCase())
+        .filter((run) => typeof run['conclusion'] === 'string' && DECIDING_CONCLUSIONS.has(run['conclusion']))
+        .map((run) => ({ conclusion: run['conclusion'] as string, created: typeof run['created_at'] === 'string' ? Date.parse(run['created_at']) : Number.NaN }))
+        .filter((run) => Number.isFinite(run.created) && run.created > after)
+        .sort((left, right) => left.created - right.created)[0];
+      if (next === undefined) verdict = 'pending';
+      else if (next.conclusion !== 'success') return 'failed';
+    }
+    return verdict;
   }
 
   async onBranch(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<boolean> {

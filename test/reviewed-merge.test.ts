@@ -197,6 +197,13 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return this.tip;
   }
 
+  laterRuns: 'passed' | 'failed' | 'pending' = 'pending';
+
+  async laterRunsVerdict(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<'passed' | 'failed' | 'pending'> {
+    this.calls.push(`later runs ${input.sha.slice(0, 4)} on ${input.branch}`);
+    return this.laterRuns;
+  }
+
   readonly dropped = new Set<string>();
 
   async commitsSince(input: { readonly repo: RepoRef; readonly from: string; readonly branch: string }): Promise<{ readonly commits: readonly BranchCommit[]; readonly tip: string }> {
@@ -630,28 +637,30 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(after.host.calls.filter((call) => call === 'checks eeee')).toHaveLength(2);
   });
 
-  it('a cancelled run on GC\'s merge decides nothing: the checks of a later commit do', async () => {
+  it('a cancelled run on GC\'s merge decides nothing: only that workflow\'s next finished run on a later commit does', async () => {
     const CANCELLED: GhCheckRun = { name: 'test', status: 'completed', conclusion: 'cancelled', url: null };
-    async function cancelledThen(later: GhCheckRun): Promise<Rig> {
+    async function cancelledThen(later: 'passed' | 'failed'): Promise<Rig> {
       const r = rig();
       r.host.checks.set(MERGE_COMMIT, { checkRuns: [CANCELLED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
-      r.host.tip = MERGE_COMMIT;
+      // The tip's own checks (a docs check that passed) decide nothing.
+      r.host.checks.set(NEW_TIP, { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 });
       const { merger, second } = await afterOneMerge(r);
-      // Nothing later on the branch yet: the merge waits, and nothing stops.
+      // No later run of the workflow yet: the merge waits, and nothing stops.
       await consider(merger, second, openPull(second, { headSha: H2 }));
+      expect(r.host.calls).toContain(`later runs ${MERGE_COMMIT.slice(0, 4)} on main`);
+      expect(r.host.calls).not.toContain(`checks ${NEW_TIP.slice(0, 4)}`);
       expect(r.host.merges()).toEqual(['merge #7']);
       expect(currentStop(r.ledger, REPO)).toBeNull();
       expect(allEvents(r.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([]);
-      r.host.tip = NEW_TIP;
-      r.host.checks.set(NEW_TIP, { checkRuns: [later], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+      r.host.laterRuns = later;
       await consider(merger, second, openPull(second, { headSha: H2 }));
       return r;
     }
-    const passed = await cancelledThen(GREEN);
+    const passed = await cancelledThen('passed');
     expect(passed.host.merges()).toEqual(['merge #7', 'merge #8']);
     expect(currentStop(passed.ledger, REPO)).toBeNull();
-    expect(allEvents(passed.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'passed', merge_commit_sha: MERGE_COMMIT, decided_on: NEW_TIP })]);
-    const failed = await cancelledThen(FAILED);
+    expect(allEvents(passed.ledger, AUTO_MERGE_MAIN_CHECKED_EVENT)).toEqual([expect.objectContaining({ result: 'passed', merge_commit_sha: MERGE_COMMIT, decided_by: 'later_runs' })]);
+    const failed = await cancelledThen('failed');
     expect(failed.host.merges()).toEqual(['merge #7']);
     expect(currentStop(failed.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
   });
@@ -1127,6 +1136,7 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     const failing: GhReviewedPort = {
       commitsSince: async () => { throw new GhApiError('down'); }, revertPull: async () => { throw new GhApiError('down'); }, branchTip: async () => { throw new GhApiError('down'); },
       findRevertPull: async () => { throw new GhApiError('down'); }, onBranch: async () => { throw new GhApiError('down'); },
+      laterRunsVerdict: async () => { throw new GhApiError('down'); },
     };
     const blind = new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: failing, config: () => REVIEWED, managedRepos: () => ['app'],
@@ -1256,6 +1266,37 @@ describe('GitHub, for the default branch and the revert', () => {
       },
     };
   }
+
+  it('the next finished run of a cancelled workflow on a later commit decides; a cancelled or skipped one, another workflow, or an earlier run does not', async () => {
+    const LATER = 'b'.repeat(40);
+    const at = (minutes: number): string => new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString();
+    const own = { workflow_runs: [
+      { workflow_id: 1, conclusion: 'cancelled', head_sha: MERGE_COMMIT, created_at: at(10) },
+      { workflow_id: 2, conclusion: 'success', head_sha: MERGE_COMMIT, created_at: at(10) },
+    ] };
+    const verdict = async (runs: readonly Readonly<Record<string, unknown>>[]): Promise<string> =>
+      new GhReviewedApi(runner([own, { workflow_runs: runs }]).run).laterRunsVerdict({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' });
+    // Only runs before it, on the merge itself, cancelled or skipped: nothing decided.
+    expect(await verdict([
+      { conclusion: 'failure', head_sha: OLD_TIP, created_at: at(5) },
+      { conclusion: 'failure', head_sha: MERGE_COMMIT, created_at: at(20) },
+      { conclusion: 'cancelled', head_sha: LATER, created_at: at(30) },
+      { conclusion: 'skipped', head_sha: LATER, created_at: at(31) },
+    ])).toBe('pending');
+    // The next deciding run counts, not a newer one.
+    expect(await verdict([
+      { conclusion: 'success', head_sha: NEW_TIP, created_at: at(50) },
+      { conclusion: 'failure', head_sha: LATER, created_at: at(40) },
+    ])).toBe('failed');
+    expect(await verdict([{ conclusion: 'success', head_sha: LATER, created_at: at(40) }])).toBe('passed');
+    // A cancelled check that was no Actions run: nothing can decide it.
+    expect(await new GhReviewedApi(runner([{ workflow_runs: [] }]).run).laterRunsVerdict({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' })).toBe('pending');
+    const asked = runner([own, { workflow_runs: [] }]);
+    await new GhReviewedApi(asked.run).laterRunsVerdict({ repo: REPO, sha: MERGE_COMMIT, branch: 'main' });
+    expect(asked.seen.map((args) => args.at(-1))).toEqual([
+      `repos/acme/app/actions/runs?head_sha=${MERGE_COMMIT}&per_page=100`, 'repos/acme/app/actions/workflows/1/runs?branch=main&status=completed&per_page=100',
+    ]);
+  });
 
   it('reads the commits since a mark page by page, and fails loud past its limit', async () => {
     const page = (from: number, count: number): unknown[] => Array.from({ length: count }, (_, index) => ({ sha: (from + index).toString(16).padStart(40, '0'), commit: { message: `m${from + index}` } }));
