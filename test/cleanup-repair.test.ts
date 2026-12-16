@@ -614,6 +614,37 @@ describe('saved work of jobs ended 30 days ago is proposed, never deleted on its
     expect(failed).toEqual(['expiry failed to start']);
   });
 
+  it('never proposes the snapshot or the copy an open removal record names: its lane is not swept, whatever its job\'s age (#707)', async () => {
+    const t0 = Date.now();
+    const h = harness();
+    const app = repoIn(tempDir('gru-cleanup-ws-'), 'app');
+    const manager = h.manager();
+    const old = await releasedLane(h, manager, app, 'job-old', t0);
+    addJob(h, 'job-cut');
+    const lane = await manager.createJobWorktree({ repoPath: app, jobId: 'job-cut' });
+    writeFileSync(join(lane.path, 'README.md'), 'an edit of job-cut\n');
+    writeFileSync(join(lane.path, 'notes.txt'), 'notes of job-cut\n');
+    // The removal begins (it is on the record) and git fails before it deletes anything.
+    const shim = installGitShim('case "$*" in "worktree remove"*) exit 1 ;; esac');
+    cleanups.push(shim.restore);
+    await expect(manager.release({ worktreeId: 'job-cut' })).rejects.toThrow();
+    shim.restore();
+    const started = events(h, 'worktree.removal-started').map((event) => payloadOf(event)).find((payload) => payload['id'] === 'job-cut') as { readonly snapshot: { readonly ref: string }; readonly preserved: { readonly destination: string } };
+    expect(started.snapshot.ref.startsWith(`${PRESERVED_REF_PREFIX}/job-cut/`)).toBe(true);
+    expect(existsSync(started.preserved.destination)).toBe(true);
+    dateAt(t0);
+    h.ledger.setJobStatus('job-cut', 'done');
+    vi.useRealTimers();
+
+    await expiry(h, () => t0 + 40 * DAY).reconcile();
+
+    const proposed = events(h, EXPIRY_EVENTS.preservesProposed).map((event) => JSON.stringify(payloadOf(event))).join('\n');
+    expect(proposed).toContain(old.ref);
+    expect(proposed).not.toContain(started.snapshot.ref);
+    expect(proposed).not.toContain(started.preserved.destination);
+    expect(h.ledger.getWorktree('job-cut')?.status).toBe('active');
+  });
+
   it('lists and measures the snapshot refs off the event loop, each git call bounded: slow git keeps a timer firing, and a listing past its bound lists no ref now (#707)', async () => {
     const t0 = Date.now();
     const slow = async (gitTimeoutMs?: number) => {

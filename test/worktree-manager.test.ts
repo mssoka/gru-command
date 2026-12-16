@@ -3158,6 +3158,60 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(h.logs.some((log) => log.msg === 'a lane\'s removal is on the record as begun, but its tree is whole; it is released as usual')).toBe(true);
   });
 
+  it('refuses by name when the records of earlier removals cannot be read while the lane\'s tree and git folder stand: a release then could save a half-removed tree again', async () => {
+    const { h, repo, lane, admin, restarted } = await cutOff('fixture-707-unreadable', (path) => `rm -f '${path}/plan.md';`);
+    const read = h.ledger.listEventsAfter.bind(h.ledger);
+    const down = vi.spyOn(h.ledger, 'listEventsAfter').mockImplementation((seq, opts) => {
+      if (opts?.kinds?.includes('worktree.swept') === true) throw new Error('the ledger is down');
+      return read(seq, opts);
+    });
+
+    await expect(restarted.release({ worktreeId: lane.id })).rejects.toThrow(/the records of earlier removals of .* could not be read \(the ledger is down\), and its tree and git folder stand/u);
+    down.mockRestore();
+
+    expect(existsSync(join(lane.path, '.git')) && existsSync(admin)).toBe(true);
+    expect(refsOf(repo, lane.id)).toHaveLength(1);
+    expect(h.ledger.getWorktree(lane.id)?.status).toBe('active');
+  });
+
+  it('a removal that completed, whose closing record could not be written, is not taken for one cut off after a restart: nothing of the lane stands, and its work is told once', async () => {
+    const told: SavedWork[] = [];
+    const root = mkdtempSync(join(tmpdir(), 'gru-707r1-root-'));
+    let recreate: string | null = null;
+    const h = harness(false, {
+      root,
+      onWorkSaved: (work) => { told.push(work); },
+      log: (_level, msg) => {
+        // Something stands at the lane's path again right after its removal: the residue refusal.
+        if (msg === 'lane tree removed' && recreate !== null) {
+          mkdirSync(recreate, { recursive: true });
+          recreate = null;
+        }
+      },
+    });
+    const repo = h.make('fixture-707-closed-unrecorded');
+    ledgerJob(h, 'job-closed', repo);
+    const lane = await h.manager.createJobWorktree({ repoPath: repo.path, jobId: 'job-closed' });
+    writeFileSync(join(lane.path, 'README.md'), 'an uncommitted edit\n');
+    recreate = lane.path;
+    const append = h.ledger.appendCustomEvent.bind(h.ledger);
+    const down = vi.spyOn(h.ledger, 'appendCustomEvent').mockImplementation((fields) => {
+      if (fields.kind === 'worktree.sweep-tail-failed' && (fields.payload as { readonly stage?: string }).stage === 'verify') throw new Error('the ledger is down');
+      return append(fields);
+    });
+    await expect(h.manager.release({ worktreeId: lane.id })).rejects.toMatchObject({ name: 'LaneResidueError' });
+    down.mockRestore();
+    expect(told).toHaveLength(1);
+    rmSync(lane.path, { recursive: true, force: true });
+    const toldAfter: SavedWork[] = [];
+    const restarted = new WorktreeManager({ ledger: h.ledger, root, preserveRoot: h.preserveRoot, setupTimeoutMs: 30_000, killGraceMs: 25, enumerateProcesses: () => [], onWorkSaved: (work) => { toldAfter.push(work); }, log: () => {} });
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(toldAfter).toEqual([]);
+    expect(eventsOf(h, 'worktree.reconciled')).toHaveLength(1);
+  });
+
   it('lists the lane\'s processes after the branch is judged: a process that started while the judgement waited pauses the release', async () => {
     const h = harness();
     const repo = h.make('fixture-707-listing-last');
