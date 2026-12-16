@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perkins-review/artifacts.js';
 import { EventBus } from '../src/events/bus.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { IntakeApprovalService } from '../src/intake/approval.js';
 import { IntakeService } from '../src/intake/service.js';
 import { IntakeSlicingService } from '../src/intake/slicing.js';
@@ -89,7 +90,10 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   const turn = { busy: null as string | null, thinking: null as string | null };
-  const feed: { id: string; title: string }[] = [];
+  // The FEED as main.ts posts to it: a row in the ledger, heard on the bus.
+  const notifications = new NotificationCenter({ ledger, bus });
+  const feed = (): readonly { id: string; title: string }[] =>
+    ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
   const failures = { feed: false };
   const build = createBuildHandoff({
     ledger, intake, approval, pipeline,
@@ -97,7 +101,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     busy: () => turn.busy,
     notify: (row) => {
       if (failures.feed) throw new Error('the FEED row could not be written');
-      if (!feed.some((item) => item.id === row.id)) feed.push(row);
+      notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
   });
@@ -155,7 +159,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, feed, failures, build, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -380,6 +384,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     h.bus.subscribe((event) => { told.push(event.kind); });
     const run = vi.spyOn(h.pipeline as unknown as { run: () => Promise<void> }, 'run');
     const before = written(h, planId);
+    const feedBefore = h.feed.length;
     // Quick add and the copy go again: two records, two entries queued, two
     // cancelled, the plan's record and its notice.
     const cuts: readonly (readonly [Record<string, unknown>, string, number])[] = [
@@ -405,9 +410,21 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.approve(planId, ['quick-add'])).status).toBe(503);
     expect([written(h, planId), told, run.mock.calls.length]).toEqual([before, [], 0]);
     h.failures.feed = false;
+    // And the commit itself: the FEED row it held is never heard of.
+    const exec = h.db.handle.exec.bind(h.db.handle);
+    const commit = vi.spyOn(h.db.handle, 'exec').mockImplementation((sql: string) => {
+      // Only the approval's commit: its FEED row is written by then.
+      if (sql === 'COMMIT' && h.feed.length > feedBefore) throw new Error('the disk is full');
+      return exec(sql);
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 503, body: { error: 'build_interrupted' } });
+    commit.mockRestore();
+    expect([written(h, planId), told, run.mock.calls.length]).toEqual([before, [], 0]);
     // Sent again, it goes through once, and is heard of only then.
     expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
     expect(told).toEqual(expect.arrayContaining(['intake.reviewed', 'intake.approved', 'plan.build-approved', 'plan.message']));
+    // Only this approval's: nothing the cut ones wrote is heard after it.
+    expect(told.filter((kind) => kind === 'plan.build-approved' || kind === 'notification.created' || kind === 'intake.approved')).toEqual(['intake.approved', 'plan.build-approved', 'notification.created']);
     expect(run).toHaveBeenCalled();
     expect([...liveEntries(h).keys()].sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect([planEvents(h), h.feed.length]).toEqual([2, 2]);

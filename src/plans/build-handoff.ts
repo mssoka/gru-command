@@ -780,18 +780,20 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
     // Then write it all at once, with no pipeline pass in between: what it
     // cancels cannot start meanwhile, and what it queues waits for the commit.
-    return options.pipeline.atomically((): BuildApproved => {
-      stillAsRead(planId, latest);
-      const now = stateOf(planId);
-      if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
-      startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
-      const effect = effectOf(now, keys, titles, identities, ticked, input.blueprintFile);
-      if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
-        const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
-        const names = joinNames([...moved].map((key) => titles.get(key) ?? key));
-        throw new BuildHandoffError('build_stale', moved.size > 0 ? `${names} changed in the queue a moment ago: read the plan again, then approve.` : 'The queue changed a moment ago: read the plan again, then approve.', { heists: [...moved], revision: latest, changes: [] });
-      }
-      try {
+    // A refusal passes through; any other failure, the commit's own
+    // included, rolls all of it back unheard.
+    try {
+      return options.pipeline.atomically((): BuildApproved => {
+        stillAsRead(planId, latest);
+        const now = stateOf(planId);
+        if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
+        startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
+        const effect = effectOf(now, keys, titles, identities, ticked, input.blueprintFile);
+        if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
+          const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
+          const names = joinNames([...moved].map((key) => titles.get(key) ?? key));
+          throw new BuildHandoffError('build_stale', moved.size > 0 ? `${names} changed in the queue a moment ago: read the plan again, then approve.` : 'The queue changed a moment ago: read the plan again, then approve.', { heists: [...moved], revision: latest, changes: [] });
+        }
         if (prepared !== null) options.approval.commitPlan(prepared);
         const cancelled = cancel(plan.name, planned.replace, keys);
         const approval = ledger.recordPlanBuildApproval({
@@ -804,10 +806,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         ledger.recordPlanNotice(planId, words);
         options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
         return { approval, handedOver: handed, cancelled, again: false, words };
-      } catch (error) {
-        throw interrupted(error, plan.name);
-      }
-    });
+      });
+    } catch (error) {
+      throw interrupted(error, plan.name);
+    }
   }
 
   /** A preview that takes longer than its limit gives the approval up, with
