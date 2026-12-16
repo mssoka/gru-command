@@ -85,7 +85,7 @@ function refusal(run: () => unknown): PlanError {
   throw new Error('expected a PlanError, and nothing was refused');
 }
 
-const finding = (on: FindingDraft['on'], says = 'Nothing says whose tick wins.', weight: FindingDraft['weight'] = 'sink'): FindingDraft => ({ weight, says, on });
+const finding = (on: FindingDraft['on'], says = 'Nothing says what a phone with no signal shows.', weight: FindingDraft['weight'] = 'sink'): FindingDraft => ({ weight, says, on });
 const onWords = (quote: string | null, part: FindingDraft['on']['part'] = 'section', key = 'what'): FindingDraft['on'] =>
   ({ part, key, quote, occurrence: quote === null ? null : 1 });
 
@@ -109,7 +109,7 @@ describe('challenge: who reads', () => {
     const doc = parseBlueprintDocument(document(), { previous: null, cards: [] });
     expect(checkFindings(doc, { findings: [] })).toEqual({ ok: true, findings: [] });
     expect(checkFindings(doc, { findings: [
-      { weight: 'sink', says: '  Nothing says whose tick wins.  ', part: 'requirement', key: 'R2', quote: 'within a minute' },
+      { weight: 'sink', says: '  Nothing says what a phone with no signal shows.  ', part: 'requirement', key: 'R2', quote: 'within a minute' },
       { weight: 'look', says: 'Who keeps the list when one moves out?', part: 'section', key: 'scope' },
     ] })).toEqual({ ok: true, findings: [
       finding({ part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1 }),
@@ -223,7 +223,7 @@ describe('challenge: the owner sorts each finding', () => {
     f.write({ what: 'A shared list that syncs in a few seconds.' });
     const sorted = f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
     expect(sorted.note).toEqual({
-      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, text: 'Nothing says whose tick wins.',
+      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, text: 'Nothing says what a phone with no signal shows.',
       on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1, revision: 2 },
       status: 'draft', addedAt: at(3), sent: null, closing: null, earlier: [],
     });

@@ -278,7 +278,7 @@ describe('the mock planner (#693)', () => {
     expect(found.map((finding) => [finding.id, finding.weight, finding.on.part, finding.on.key, finding.on.quote])).toEqual([
       ['F1', 'sink', 'requirement', 'R4', 'catches up later'],
       ['F2', 'look', 'section', 'done', 'Nobody buys a double for a month.'],
-      ['F3', 'look', 'section', 'who', null],
+      ['F3', 'look', 'section', 'how', null],
     ]);
     const sorted = await call<{ note: { id: string; from: string; finding: unknown; on: unknown } }>('POST', `/api/plans/${planId}/findings/F1/sort`, { how: 'note' });
     expect(sorted.note).toMatchObject({ id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1, revision: 1 } });

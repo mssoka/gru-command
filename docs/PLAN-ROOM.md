@@ -996,6 +996,14 @@ GC checks each finding against the version the reader read and refuses
 the whole submission with every problem listed, so the reader can submit
 again. A reader that finds nothing submits an empty list.
 
+Before it sends anything, every reader is told to look for an answer in
+every part, in the assumptions and in what the owner decided before it
+says that something is missing (`CHALLENGE_CHECK_FIRST` in
+`src/plans/helpers.ts`): a finding the plan already answers is the worst
+first impression a reader can give. When it thinks the plan's answer is
+wrong, it says so and quotes it. The mock's findings follow the same
+rule: each is one a good reader could make on Pantry Pal.
+
 **How a run ends.** Each reader ends `done` (submitted), `stopped` (the
 owner pressed Stop, or GC restarted while it read), `failed` (it ended
 without submitting, or its session failed), `limit` (a usage limit

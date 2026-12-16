@@ -169,7 +169,7 @@ describe('plan challenge: readers at work', () => {
 
 describe('plan challenge: one finding at a time', () => {
   const three = [
-    found('F1', { weight: 'sink', says: 'Nothing says whose tick wins.', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } }),
+    found('F1', { weight: 'sink', says: 'Newest wins, but newest by when a tick was made or when it arrives?', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } }),
     found('F2'),
     found('F3', { reader: 'newcomer' }),
   ];
@@ -186,7 +186,7 @@ describe('plan challenge: one finding at a time', () => {
       [...card.querySelectorAll('button')].map((one) => one.textContent),
     ]).toEqual([
       'Challenge · 1 of 3', [['The skeptic', false], ['could sink it', true]],
-      'Nothing says whose tick wins.', 'Ticking off works with no signal and catches up later.', 'catches up later',
+      'Newest wins, but newest by when a tick was made or when it arrives?', 'Ticking off works with no signal and catches up later.', 'catches up later',
       ['Send to Margo', 'Not a problem'],
     ]);
   });

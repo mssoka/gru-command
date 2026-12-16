@@ -108,7 +108,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await expect(page.locator('#plan-challenge-waiting')).toBeHidden();
   // The tray: the reader's words, led by who found them, with Take back and no Change.
   const sent = page.locator('#plan-sections .plan-notes [data-note="N1"]');
-  await expect(sent.locator('.plan-note__text')).toHaveText('The skeptic found: Two phones tick the same thing off with no signal, and nothing says whose tick wins when they catch up.');
+  await expect(sent.locator('.plan-note__text')).toHaveText('The skeptic found: When two changes clash the newest wins, but newest by when it was made or when it arrives? A phone with no signal all afternoon can catch up and tick off the oat milk your partner added again since.');
   await expect(sent.locator('button.plan-note__btn')).toHaveText(['Take back']);
   await shot(page, testInfo, '1440-light-4-all-sorted');
   await sent.scrollIntoViewIfNeeded();

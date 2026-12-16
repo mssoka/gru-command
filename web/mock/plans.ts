@@ -492,18 +492,21 @@ function closeNotes(entry: MockPlan): void {
   });
 }
 
-/** What each reader finds in Pantry Pal's Blueprint, the same every run. */
+/** What each reader finds in Pantry Pal's Blueprint, the same every run:
+ * what a good reader could find in it, never what the plan already answers
+ * (the newest change wins a clash, and a few typed letters add what has no
+ * barcode). */
 const MOCK_FINDINGS: Readonly<Record<ChallengeReader, readonly FindingDraft[]>> = {
   skeptic: [
-    { weight: 'sink', says: 'Two phones tick the same thing off with no signal, and nothing says whose tick wins when they catch up.', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } },
+    { weight: 'sink', says: 'When two changes clash the newest wins, but newest by when it was made or when it arrives? A phone with no signal all afternoon can catch up and tick off the oat milk your partner added again since.', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } },
     { weight: 'look', says: 'Nobody counts what they did not buy, so a month with no doubles is hard to tell.', on: { part: 'section', key: 'done', quote: 'Nobody buys a double for a month.', occurrence: 1 } },
-    { weight: 'look', says: 'It never says how the second person joins the list.', on: { part: 'section', key: 'who', quote: null, occurrence: null } },
+    { weight: 'look', says: 'It names a small server but not who looks after it or keeps a copy of the list: lose the server and the household loses its list.', on: { part: 'section', key: 'how', quote: null, occurrence: null } },
   ],
   newcomer: [
-    { weight: 'look', says: 'A first look shows an empty list: nothing says what to add first.', on: { part: 'requirement', key: 'R3', quote: 'a few typed letters', occurrence: 1 } },
+    { weight: 'look', says: 'Nothing says how a new version of the app reaches both phones, or what happens to a list an older version saved.', on: { part: 'section', key: 'how', quote: 'A web app you add to the home screen', occurrence: 1 } },
   ],
   audience: [
-    { weight: 'sink', says: 'Oat milk from the market stall has no barcode, so one scan will not find it.', on: { part: 'requirement', key: 'R3', quote: 'one scan', occurrence: 1 } },
+    { weight: 'look', says: "Adding ten things after a look in the cupboard buzzes your partner's phone ten times.", on: { part: 'assumption', key: 'quiet-buzz', quote: 'buzzes quietly when you add something', occurrence: 1 } },
   ],
 };
 

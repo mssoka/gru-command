@@ -98,6 +98,10 @@ export const CHALLENGE_SYSTEM_PROMPT = [
   `Your one output is one call to ${CHALLENGE_SUBMIT_TOOL}.`,
 ].join('\n');
 
+/** Said to every reader before it sends anything: a finding that the plan
+ * already answers is the worst a reader can give the owner. */
+export const CHALLENGE_CHECK_FIRST = 'Before you say that something is missing or never said, look for it in every part above, in the assumptions and in what the owner decided: when the plan answers it, it is not missing. If you think its answer is wrong, say so, and quote the answer.';
+
 function quoted(text: string): string {
   return text.split('\n').map((line) => `> ${line}`).join('\n');
 }
@@ -150,6 +154,8 @@ export function challengePrompt(input: {
     }
   }
   lines.push(
+    '',
+    CHALLENGE_CHECK_FIRST,
     '',
     `Then call ${CHALLENGE_SUBMIT_TOOL} once with at most ${FINDINGS_PER_READER} findings, the ones that matter most. Each finding has:`,
     '- weight: "sink" when it could sink the plan, "look" when it is worth a look;',

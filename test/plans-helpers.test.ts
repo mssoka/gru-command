@@ -7,7 +7,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { parseBlueprintDocument } from '../src/plans/blueprint-doc.js';
-import { challengeFindingsTool, CHALLENGE_SUBMIT_TOOL, createPlanHelpers, isUsageLimit, limitResetWords, type PlanHelpersOptions } from '../src/plans/helpers.js';
+import { CHALLENGE_CHECK_FIRST, challengeFindingsTool, CHALLENGE_SUBMIT_TOOL, createPlanHelpers, isUsageLimit, limitResetWords, type PlanHelpersOptions } from '../src/plans/helpers.js';
 import type { AgentHandle, IsolatedReviewPolicy } from '../src/runtime/types.js';
 
 /**
@@ -153,6 +153,21 @@ describe('challenge readers: what each one is given', () => {
       readers: [{ reader: 'skeptic', state: 'done' }, { reader: 'newcomer', state: 'done' }, { reader: 'audience', state: 'done' }],
       findings: [{ id: 'F1', reader: 'skeptic', weight: 'sink', on: { part: 'section', key: 'what', quote: 'within a minute', occurrence: 1 } }],
     });
+  });
+
+  it('tells every reader to look for the answer in the parts, the assumptions and the decisions before it says something is missing', async () => {
+    const f = fixture();
+    f.stakes('launch');
+    f.helpers.challenge(f.plan.id);
+    await f.helpers.idle();
+    expect(f.spawned.map((seen) => seen.reader)).toEqual(['skeptic', 'newcomer', 'audience']);
+    for (const { prompt } of f.spawned) {
+      const at = prompt.indexOf(CHALLENGE_CHECK_FIRST);
+      // After all it is told about the plan, and before what it sends.
+      const told = ['> You shop at one store.', '  with the note:\n> Our flatmates too.'].map((words) => prompt.indexOf(words));
+      expect([told.every((where) => where > 0 && where < at), at < prompt.indexOf(`Then call ${CHALLENGE_SUBMIT_TOOL}`)]).toEqual([true, true]);
+    }
+    expect(CHALLENGE_CHECK_FIRST).toBe('Before you say that something is missing or never said, look for it in every part above, in the assumptions and in what the owner decided: when the plan answers it, it is not missing. If you think its answer is wrong, say so, and quote the answer.');
   });
 
   it('starts readers of a plan with no repository in an empty folder', async () => {
