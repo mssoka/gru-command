@@ -343,7 +343,7 @@ const PINS: Record<string, number> = {
   'pi-adapter.test.ts': 311,
   'pi-gemini-thinking-level.test.ts': 1,
   'plans-ledger.test.ts': 64,
-  'plans-planner.test.ts': 34,
+  'plans-planner.test.ts': 35,
   'plans-server.test.ts': 14,
   'pool-freeze-real.test.ts': 2,
   'pool-freeze-service.test.ts': 1,

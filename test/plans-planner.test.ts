@@ -9,7 +9,7 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
-import { buildPlannerPrompt, createPlanner, PLAN_ROOM_OWNER, type PlannerLedger, type PlanStreamEvent } from '../src/plans/planner.js';
+import { buildPlannerPrompt, createPlanner, PLAN_ROOM_OWNER, staleAnswers, type PlannerLedger, type PlanStreamEvent } from '../src/plans/planner.js';
 import type { AgentHandle, PromptOptions, PromptTurnVerdict, RuntimeEvent, RuntimeEventListener } from '../src/runtime/types.js';
 import { generateToken } from '../src/wizard/answers.js';
 import { writeConfigText } from '../src/wizard/steps.js';
@@ -894,6 +894,19 @@ describe('the planner\'s turns', () => {
       '- speed now reads:', '> A shared account', '  with the note:',
     ]);
     expect(f.session().prompts[2]).not.toContain('Cards answered since');
+  });
+
+  it('names nothing while a dashed step waits on a card that is still open, as it does while she drafts', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [speedCard, { key: 'store', kind: 'open', question: 'Which store?', context: 'One line.' }]);
+    f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 }, 'owner', at(1));
+    f.ledger.recordPlanBlueprint(id, { document: drawn() });
+    expect(staleAnswers(f.ledger.getPlanView(id))).toEqual([]);
+    f.planner.say(id, { text: 'Go on.' });
+    await f.planner.idle();
+    expect(f.session().prompts[0]).not.toContain('Answers the Blueprint');
+    expect(f.session().prompts[0]).not.toContain('GC refuses a dashed step');
   });
 
   it('names a dashed step whose card she answered herself after she wrote it, on every turn until she draws it as decided', async () => {
