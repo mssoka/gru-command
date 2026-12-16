@@ -303,7 +303,9 @@ counts every number at its reserved width (two digits), so 9 and 10
 decide the same; once the bar has a shape it keeps it while the pill's
 content changes, as long as it fits, and grows at once where it no longer
 does; it goes back to a smaller shape only on a resize, or once that shape
-has fitted with 48px to spare for 10 seconds. It grows in lines first,
+has fitted with 48px to spare for 10 seconds, and never by itself while
+the pointer rests on the bar or the focus is in the pill: it then waits
+for both to leave, and reads the fit again. It grows in lines first,
 beside the same RADAR and ROUND, so opening "details" keeps the pill's
 left edge where it is wherever the width allows; and every number in the
 summary and the checks sits in a reserved two-digit slot, so a pill on a

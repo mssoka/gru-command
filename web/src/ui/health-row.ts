@@ -20,7 +20,8 @@
  *     at once, in lines first, so the pill's left edge stays where it is
  *     (RADAR and ROUND keep their place). It goes back to a smaller shape
  *     only on a resize, or once that shape has fitted with SHRINK_ROOM to
- *     spare for SHRINK_AFTER_MS;
+ *     spare for SHRINK_AFTER_MS and the pointer and the focus have left
+ *     (never by itself under a resting pointer);
  *   - a board socket lost or back takes the best shape at once, so a lost
  *     RADAR shows at once.
  *
@@ -324,9 +325,9 @@ export function watchHealthRow(
   let detailsWas: LayoutBox | null = null;
   // The smaller shape the bar waits to take, and the wait. A different
   // smaller shape starts the wait again: it must have fitted throughout.
-  let shrink: { readonly to: HealthRowShape; readonly timer: number } | null = null;
+  let shrink: { readonly to: HealthRowShape; readonly stop: () => void } | null = null;
   const stopShrink = (): void => {
-    if (shrink !== null) win.clearTimeout(shrink.timer);
+    shrink?.stop();
     shrink = null;
   };
   const apply = (where: HealthRowPlace): void => {
@@ -376,14 +377,46 @@ export function watchHealthRow(
     if (to === null) stopShrink();
     else if (shrink === null || !same(shrink.to, to)) {
       stopShrink();
-      shrink = {
-        to,
-        timer: win.setTimeout(() => {
-          shrink = null;
-          place('settle');
-        }, SHRINK_AFTER_MS),
-      };
+      shrink = { to, stop: waitToShrink() };
     }
+  };
+  /**
+   * The wait for a smaller shape: SHRINK_AFTER_MS, and then for the pointer
+   * to leave the bar and the focus the pill. The bar never goes back to a
+   * smaller shape by itself under a resting pointer or a working keyboard:
+   * that could bring Update Now under the pointer (#714). The fit is read
+   * again when the wait ends. A touch can leave the hover stuck: that only
+   * keeps the shape longer. Returns the stop.
+   */
+  const waitToShrink = (): (() => void) => {
+    const focusIn = (next: EventTarget | null): boolean => next instanceof Node && pill.contains(next);
+    const settle = (): void => {
+      off();
+      shrink = null;
+      place('settle');
+    };
+    const left = (): void => {
+      if (!focusIn(pill.ownerDocument.activeElement)) settle();
+    };
+    const focusLeft = (event: FocusEvent): void => {
+      if (!bar.matches(':hover') && !focusIn(event.relatedTarget)) settle();
+    };
+    const off = (): void => {
+      bar.removeEventListener('pointerleave', left);
+      pill.removeEventListener('focusout', focusLeft);
+    };
+    const timer = win.setTimeout(() => {
+      if (!bar.matches(':hover') && !focusIn(pill.ownerDocument.activeElement)) {
+        settle();
+        return;
+      }
+      bar.addEventListener('pointerleave', left);
+      pill.addEventListener('focusout', focusLeft);
+    }, SHRINK_AFTER_MS);
+    return () => {
+      win.clearTimeout(timer);
+      off();
+    };
   };
   const resize = (): void => place('resize');
   place('resize');

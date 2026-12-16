@@ -277,7 +277,7 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
     document.body.innerHTML = '';
   });
 
-  function watch(): { bar: HTMLElement; ticker: HTMLElement; change: (next: HealthRowMeasure, text: string) => Promise<void> } {
+  function watch(): { bar: HTMLElement; pill: HTMLElement; ticker: HTMLElement; change: (next: HealthRowMeasure, text: string) => Promise<void> } {
     const { bar, pill, ticker, summary } = buildBar('9');
     const win = {
       addEventListener: (type: string, listener: () => void) => {
@@ -295,6 +295,7 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
     });
     return {
       bar,
+      pill,
       ticker,
       // The pill's text changes, and with it what the measure reads.
       change: async (next, text) => {
@@ -346,6 +347,69 @@ describe('watchHealthRow: the bar\'s shape as the pill changes (#714)', () => {
     expect(fits).toBe(2);
     await change(ROOMY, 'all healthy');
     expect(fits).toBe(3);
+  });
+
+  /** The pointer on the bar, as `:hover` reads it, until `leave`. */
+  const hover = (bar: HTMLElement): { leave: () => void } => {
+    let hovered = true;
+    const matches = bar.matches.bind(bar);
+    vi.spyOn(bar, 'matches').mockImplementation((selector: string) => (selector === ':hover' ? hovered : matches(selector)));
+    return {
+      leave: () => {
+        hovered = false;
+        bar.dispatchEvent(new PointerEvent('pointerleave'));
+      },
+    };
+  };
+
+  it('never goes back to a smaller shape by itself under a resting pointer: it waits for the pointer to leave', async () => {
+    const { bar, change } = watch();
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
+    const pointer = hover(bar);
+    vi.advanceTimersByTime(SHRINK_AFTER_MS * 3);
+    expect(shapeOf(bar)).toBe('own/1/both');
+    pointer.leave();
+    expect(shapeOf(bar)).toBe('shared/2/none');
+  });
+
+  it('never goes back to a smaller shape by itself while the focus is in the pill: it waits for the focus to leave', async () => {
+    const { bar, pill, change } = watch();
+    const control = document.createElement('button');
+    control.className = 'command-health__more';
+    pill.append(control);
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
+    control.focus();
+    expect(document.activeElement).toBe(control);
+    vi.advanceTimersByTime(SHRINK_AFTER_MS * 3);
+    expect(shapeOf(bar)).toBe('own/1/both');
+    control.blur();
+    control.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+    expect(shapeOf(bar)).toBe('shared/2/none');
+  });
+
+  it('reads the fit again when the pointer leaves: a smaller shape that no longer has room is not taken', async () => {
+    const { bar, change } = watch();
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
+    const pointer = hover(bar);
+    vi.advanceTimersByTime(SHRINK_AFTER_MS);
+    // The room went with no change to the pill (a font, say).
+    measure = TIGHT;
+    pointer.leave();
+    expect(shapeOf(bar)).toBe('own/1/both');
+  });
+
+  it('fits at once on a resize, whoever holds the pointer', async () => {
+    const { bar, change } = watch();
+    await change(TOO_WIDE, 'too wide');
+    await change(ROOMY, 'roomy');
+    hover(bar);
+    vi.advanceTimersByTime(SHRINK_AFTER_MS);
+    if (resized === null) throw new Error('no resize listener');
+    resized();
+    expect(shapeOf(bar)).toBe('shared/2/none');
   });
 
   it('takes the best shape at once on a resize', async () => {

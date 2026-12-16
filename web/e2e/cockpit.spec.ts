@@ -1844,15 +1844,16 @@ test('a double-click on "details" never presses Update Now: a pointer press on i
   await expect(page.locator('.command-health__update-status')).toHaveText('update failed: refused in this test');
 });
 
-/** Clicks "details" where it is, then the same point twice more, 700ms
- * apart: the press guard's 600ms has passed each time, so only the fit
- * keeps Update Now from under the press (#714). */
-async function clickDetailsThrice(page: Page): Promise<void> {
+/** Clicks "details" where it is, then the same point twice more, after
+ * each of `waits` (700ms by default): the press guard's 600ms has passed
+ * each time, so only the fit keeps Update Now from under the press. The
+ * pointer rests where it clicked in between (#714). */
+async function clickDetailsThrice(page: Page, waits: readonly [number, number] = [700, 700]): Promise<void> {
   const toggle = page.locator('.command-health__more');
   const box = (await toggle.boundingBox())!;
   const before = await toggle.getAttribute('aria-expanded');
   for (let press = 0; press < 3; press += 1) {
-    if (press > 0) await page.waitForTimeout(700);
+    if (press > 0) await page.waitForTimeout(waits[press - 1]!);
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     if (press === 0) await expect(toggle, 'the first press opened or closed details').not.toHaveAttribute('aria-expanded', before ?? '');
   }
@@ -1875,8 +1876,8 @@ for (const width of [1650, 1878]) {
   }
 }
 
-test('a calm second click on "details" never presses Update Now just around every width where the bar changes shape, from details closed and from details open (#714)', async ({ page }) => {
-  test.setTimeout(300_000);
+test('a calm second click on "details" never presses Update Now just around every width where the bar changes shape, from details closed and from details open, nor a third after the ten-second wait (#714)', async ({ page }) => {
+  test.setTimeout(420_000);
   await page.setViewportSize({ width: 1920, height: 900 });
   const updates = await countUpdates(page, 'refused in this test');
   await harness(page, makeSnapshot(familyA(9)));
@@ -1899,6 +1900,17 @@ test('a calm second click on "details" never presses Update Now just around ever
       await settleTransitions(page);
       await clickDetailsThrice(page);
       expect(updates(), `${width}px from details ${start}`).toBe(0);
+    }
+    // The third calm click after the ten-second wait for a smaller shape,
+    // the pointer resting where it clicked: the bar never goes back to a
+    // smaller shape by itself under it.
+    for (const width of [1650, 1878]) {
+      await setDetails(start);
+      await resizeBar(page, width + 40, 900);
+      await resizeBar(page, width, 900);
+      await settleTransitions(page);
+      await clickDetailsThrice(page, [700, 11_000]);
+      expect(updates(), `${width}px from details ${start}, the third click after 11s`).toBe(0);
     }
   }
 });
