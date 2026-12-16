@@ -1232,7 +1232,7 @@ export function configDefaultsNotice(report: DefaultsReport): {
   // The added line is the title unless a value changed too.
   const added = addedLine === null ? [] : [
     ...(changes.length > 0 ? [addedLine] : []),
-    'Each setting line shows the value GC already uses, or, for a setting with no value of its own, an example such as a repository name. ' +
+    'Each setting line shows GC\'s default, a suggestion or an example, and its explanation says which. ' +
       'A new section is at the end of config.toml, and a new setting of a section you have is at the end of that section.',
     'To change one, remove the # in front of its setting line, and in front of its section line when the section is new, ' +
       'edit the value, then run: gru restart. The explanation lines stay comments.',

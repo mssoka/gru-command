@@ -285,15 +285,23 @@ start, with the same backup, stamp and notice.
   first-day wait.
 - **In the generator's words.** The lines are taken from the file a new
   install gets, explanation included, so the two read the same. Each
-  setting line shows the value GC already uses, or, for a setting with no
-  value of its own, an example: a repository name under `[merge.repos]`
-  and `[merge.wait]`, a provider name under `[pacing.providers]`, a role's
-  own model under a runtime.
+  setting line shows GC's default, a suggestion or an example, and its
+  explanation says which. Removing the `#` in front of a default changes
+  nothing (but an `auto` line under `[merge]` counts as your answer, as
+  above); in front of a suggestion or an example it does. The suggestions:
+  the caps of 3 under `[pacing]` (GC's default is no cap) and each Jev
+  surface's `mode = "shadow"` (a surface with no mode runs the older way
+  its explanation describes). The examples: the repository names under
+  `[merge.repos]` and `[merge.wait]`, the provider under
+  `[pacing.providers]` and a role's own model under a runtime.
 - **Where they go.** A whole section you do not have goes to the end of the
   file. A setting of a section you have goes to the end of that section.
   To change one, remove the `#` in front of its setting line (and its
   section line, when the section is new), edit the value, then
-  `gru restart`. The explanation lines stay comments.
+  `gru restart`. The explanation lines stay comments. In a runtime section
+  that is commented out as a whole (`# [runtimes.pi]`), a setting line
+  starts with `# #`: remove both, and the `#` in front of the section
+  line.
 - **What counts as having it.** A setting is left alone when your file has
   it in any way TOML allows: active or commented out, as a dotted key
   (`merge.auto = "off"`), in an inline table (`merge = { auto = "off" }`)
@@ -510,7 +518,8 @@ restart_backoff_ms = 2000
 # backoff_max_ms = 60000
 # max_auto_retries = 5
 # enabled = true
-# Optional provider-keyed extra signatures (global text signatures):
+# Optional provider-keyed extra signatures (global text signatures), for
+# example:
 # [pacing.providers."<provider-id>"]
 # rate_limit_patterns = ["pacing code \\d+"]
 # [concurrency] controls resident sessions separately from these turn caps.
@@ -862,6 +871,7 @@ max_concurrent_children = 2
 # translations, documents and pictures merge: settings and data files, CI,
 # agent instructions, dependencies, deploys and migrations still wait for
 # you, and each merge has Undo on the board.
+# For example, with repositories of these names:
 # my-site = "off"
 # my-app = "reviewed"
 
@@ -870,6 +880,7 @@ max_concurrent_children = 2
 # read like .gitignore lines: "payments" is a folder of that name at any
 # depth and all under it, "*.sql" any such file, a leading "/" ties a path
 # to the top of the repository. Letter case does not matter.
+# For example, with a repository of this name:
 # my-app = ["payments", "*.sql"]
 
 [verify]

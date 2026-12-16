@@ -486,7 +486,8 @@ export function renderReferenceConfig(
       '# backoff_max_ms = 60000',
       '# max_auto_retries = 5',
       '# enabled = true',
-      '# Optional provider-keyed extra signatures (global text signatures):',
+      '# Optional provider-keyed extra signatures (global text signatures), for',
+      '# example:',
       '# [pacing.providers."<provider-id>"]',
       '# rate_limit_patterns = ["pacing code \\\\d+"]',
       '# [concurrency] controls resident sessions separately from these turn caps.',
@@ -943,7 +944,9 @@ function mergeSection(preserved: GruCommandConfig | null | undefined): string[] 
     '# translations, documents and pictures merge: settings and data files, CI,',
     '# agent instructions, dependencies, deploys and migrations still wait for',
     '# you, and each merge has Undo on the board.',
-    ...(repos.length > 0 ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`) : ['# my-site = "off"', '# my-app = "reviewed"']),
+    ...(repos.length > 0
+      ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`)
+      : ['# For example, with repositories of these names:', '# my-site = "off"', '# my-app = "reviewed"']),
     '',
     active && wait.length > 0 ? '[merge.wait]' : '# [merge.wait]',
     '# Paths of one repository that always wait for you, whatever its setting,',
@@ -952,7 +955,7 @@ function mergeSection(preserved: GruCommandConfig | null | undefined): string[] 
     '# to the top of the repository. Letter case does not matter.',
     ...(wait.length > 0
       ? wait.map(([name, globs]) => `${tomlKey(name)} = [${globs.map(tomlString).join(', ')}]`)
-      : ['# my-app = ["payments", "*.sql"]']),
+      : ['# For example, with a repository of this name:', '# my-app = ["payments", "*.sql"]']),
   ];
 }
 
