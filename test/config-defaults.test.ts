@@ -1475,6 +1475,14 @@ describe('the second default upgrade: new settings, added as comments', () => {
       .toEqual(['env', 'env.GITLAB_TOKEN', 'managed_repos']);
     const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line)).join('\n');
     for (const local of [at.dir, '/home/tester', 'replace-locally', '# [env]']) expect(fresh).not.toContain(local);
+    // An example says it is one, right above it, and a suggestion says so in its explanation.
+    const lines = after.split('\n');
+    for (const example of ['# my-site = "off"', '# my-app = ["payments", "*.sql"]', '# [pacing.providers."<provider-id>"]']) {
+      expect(lines[lines.indexOf(example) - 1], example).toMatch(/for example|^# example:$/iu);
+    }
+    expect(fresh).toContain('# Enabled by default with unlimited admission caps. Suggested starting\n# point: cap minion and review turns at 3;');
+    expect(fresh).toContain('#   mode = "shadow"   Jev IS asked');
+    expect(fresh).toContain('#   (no mode key)     Legacy');
     for (const key of ['auth.token', 'env.GITLAB_TOKEN', 'defaults_version']) {
       expect(() => assertDefaultUpgrades([adding(key)]), key).toThrow(/never the stamp or a secret-looking key/u);
     }
