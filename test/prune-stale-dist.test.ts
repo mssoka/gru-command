@@ -134,11 +134,13 @@ describe('prune-stale-dist', () => {
     // an event-loop stall (dist/supervision/stall-context.js, #705), a
     // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
     // and the build plan's waves, words and holds (dist/plans/build-plan.js,
-    // #693).
+    // #693), then the owner's approval of a build: each heist's slice of the
+    // plan and the hand-off to intake (dist/plans/build-slice.js,
+    // dist/plans/build-handoff.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5338);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5340);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('a0e0b6f2dcc43cab0206121487a9d791e71b37045228719300bd379853a3a176');
+      .toBe('b40978b9e00be9a38dcf9aba0d0eea511f8ff85a9304ea23dff2e6ffb8286b4b');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
