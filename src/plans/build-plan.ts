@@ -183,15 +183,26 @@ function onceMerged(waitsOn: readonly BuildHeist[], previous: BuildWave | undefi
   return [words('once '), ...joinTitles(waitsOn.map((heist) => heist.title)), words(` ${waitsOn.length === 1 ? 'is' : 'are'} merged`)];
 }
 
-/** Plain text inside Markdown: its marks (`\`, `` ` ``, `*`, `_`, `[`,
- * `]`, `~`, `|`) escaped, so a title shows as it is written. */
+/** Plain text inside Markdown, as GC writes it: its marks (`\`, `` ` ``,
+ * `*`, `_`, `[`, `]`, `~`, `|`) and the characters HTML reads (`<`, `>`,
+ * `&`) escaped, so a title or reason shows as it is written on the page, in
+ * Compare and in a repository's copy alike. `markdownUnescape` reads it
+ * back. */
 export function markdownLiteral(text: string): string {
-  return text.replace(/[\\`*_[\]~|]/gu, '\\$&');
+  return text.replace(/[\\`*_[\]~|<>&]/gu, '\\$&');
 }
 
-/** The order's pieces as Markdown: each title bold. */
+/** Markdown's backslash escapes read back, as CommonMark reads them: a
+ * backslash before any ASCII punctuation shows that character alone. The
+ * one reader for what `markdownLiteral` and `markdownWithoutHeadings`
+ * write, used by the page's renderer and by Compare. */
+export function markdownUnescape(text: string): string {
+  return text.replace(/\\([!-/:-@[-`{-~])/gu, '$1');
+}
+
+/** The order's pieces as Markdown: each title bold, every piece escaped. */
 export function orderPartsMarkdown(parts: readonly BuildOrderPart[]): string {
-  return parts.map((part) => (part.title ? `**${markdownLiteral(part.text)}**` : part.text)).join('');
+  return parts.map((part) => (part.title ? `**${markdownLiteral(part.text)}**` : markdownLiteral(part.text))).join('');
 }
 
 /** A heist's goal or check as Markdown that opens no heading: a line that

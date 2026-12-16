@@ -1,5 +1,5 @@
 import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter } from '../notifications/owner-language.js';
-import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
+import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownUnescape, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
 
 /**
  * The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md "The
@@ -932,7 +932,7 @@ const MD_QUOTE = /^\s{0,3}>\s?/;
 const MD_ROW = /^\s{0,3}\|/;
 const MD_LIST = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
 const MD_SEPARATOR_CELL = /^:?-+:?$/;
-const MD_CODE_SPAN = /(`+)([\s\S]*?[^`])\1(?!`)/;
+const MD_CODE_SPAN = /(?<!\\)(`+)([\s\S]*?[^`])\1(?!`)/;
 const MD_LINK = /!?\[([^\]]*)\]\((\S*?)(?:\s+"[^"]*")?\)/;
 
 /** The inline marks in the renderer's order: the earliest match wins. */
@@ -945,11 +945,12 @@ const MD_INLINE: readonly { readonly re: RegExp; readonly text: (match: RegExpEx
       return shownInline(match[0].startsWith('!') ? `🖼 ${match[1] ?? 'image'}` : (match[1] ?? ''));
     },
   },
-  { re: /(?<!\\)\*\*(?=\S)([\s\S]*?\S)\*\*/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)__(?=\S)([\s\S]*?\S)__/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)~~(?=\S)([\s\S]*?\S)~~/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<!\\)\*(?=\S)([\s\S]*?\S)\*/, text: (match) => shownInline(match[1] ?? '') },
-  { re: /(?<![\w\\])_(?=\S)([\s\S]*?\S)_(?!\w)/, text: (match) => shownInline(match[1] ?? '') },
+  // An escaped mark (`\*`) neither opens nor closes, as on the page.
+  { re: /(?<!\\)\*\*(?=\S)([\s\S]*?\S)(?<!\\)\*\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)__(?=\S)([\s\S]*?\S)(?<!\\)__/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)~~(?=\S)([\s\S]*?\S)(?<!\\)~~/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<!\\)\*(?=\S)([\s\S]*?\S)(?<!\\)\*/, text: (match) => shownInline(match[1] ?? '') },
+  { re: /(?<![\w\\])_(?=\S)([\s\S]*?\S)(?<!\\)_(?!\w)/, text: (match) => shownInline(match[1] ?? '') },
 ];
 
 function shownHref(href: string): string | null {
@@ -959,7 +960,7 @@ function shownHref(href: string): string | null {
 }
 
 function shownUnescaped(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, '$1');
+  return markdownUnescape(text);
 }
 
 function shownFormatted(text: string): string {
