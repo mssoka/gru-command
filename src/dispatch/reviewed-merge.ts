@@ -497,6 +497,8 @@ export interface GhReviewedPort {
   /** Ask GitHub to open its revert pull request for a merged one (its
    * Revert button). */
   revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }>;
+  /** The newest commit on `branch`; null when GitHub did not say. */
+  branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null>;
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -525,10 +527,7 @@ export class GhReviewedApi implements GhReviewedPort {
       const list = parsed?.['commits'];
       if (parsed === null || typeof total !== 'number' || !Array.isArray(list)) throw new GhApiError(`${label}: the answer carries no commits list or total_commits`);
       if (total > REVERT_SCAN_MAX_COMMITS) {
-        const ref = record(await ghApiJson(this.run, this.binary, `${label} tip`, input.repo.host,
-          `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
-        const sha = record(ref?.['object'])?.['sha'];
-        const tip = typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
+        const tip = await this.branchTip(input);
         throw new RevertScanGapError(`${label}: ${total} commits since the last read, more than ${REVERT_SCAN_MAX_COMMITS}`, total, tip);
       }
       for (const entry of list) {
@@ -549,6 +548,13 @@ export class GhReviewedApi implements GhReviewedPort {
       return { commits, tip: input.from.toLowerCase() };
     }
     return { commits, tip };
+  }
+
+  async branchTip(input: { readonly repo: RepoRef; readonly branch: string }): Promise<string | null> {
+    const ref = record(await ghApiJson(this.run, this.binary, `tip ${repoFullName(input.repo)} ${input.branch}`, input.repo.host,
+      `repos/${input.repo.owner}/${input.repo.repo}/git/ref/heads/${input.branch.split('/').map(encodeURIComponent).join('/')}`));
+    const sha = record(ref?.['object'])?.['sha'];
+    return typeof sha === 'string' && SHA.test(sha.toLowerCase()) ? sha.toLowerCase() : null;
   }
 
   async revertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string }> {

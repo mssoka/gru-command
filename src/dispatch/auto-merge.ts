@@ -982,7 +982,7 @@ export class AutoMerger implements AutoMergeStep {
    * reverts: every few minutes, and always (`force`) right before a merge. */
   private async watchRepository(pass: AutoMergePass, input: AutoMergeConsideration, repoName: string, branch: string, force: boolean): Promise<void> {
     const repo = input.lane.repo;
-    await this.settleLastMerge(input, repo, repoName);
+    await this.settleLastMerge(input, repo, repoName, branch);
     const key = repoKeyOf(repo);
     if (pass.revertsScanned?.has(key) === true) return;
     const last = this.revertsReadAt.get(key);
@@ -997,25 +997,42 @@ export class AutoMerger implements AutoMergeStep {
    * has an outcome, and (review M2) every one that counted as "nothing ran"
    * until its hour is over, so checks that report late still stop GC on a
    * failure. */
-  private async settleLastMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string): Promise<void> {
+  private async settleLastMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string, branch: string): Promise<void> {
     const since = latestSetting(this.ledger, repoName)?.seq ?? 0;
     const merges = recordedAutoMerges(this.ledger, AUTO_MERGE_MERGED_EVENT, repo, LATE_WATCHED_MERGES).filter((merge) => merge.seq > since);
     for (const [index, merge] of merges.entries()) {
       const recorded = recordedMainChecks(this.ledger, merge);
       const late = recorded === 'nothing_ran' && this.now() - merge.at < MAIN_CHECKS_LIMIT_MS;
-      if (late || (index === 0 && recorded === null)) await this.settleMerge(input, repo, repoName, merge, late);
+      if (late || (index === 0 && recorded === null)) await this.settleMerge(input, repo, repoName, branch, merge, late);
     }
   }
 
   /** Read the checks on one merge GC made and record their outcome; `late`
    * when it already counted as "nothing ran", where only a failure or a pass
    * changes it. */
-  private async settleMerge(input: AutoMergeConsideration, repo: RepoRef, repoName: string, latest: RecordedAutoMerge, late: boolean): Promise<void> {
+  private async settleMerge(
+    input: AutoMergeConsideration, repo: RepoRef, repoName: string, branch: string, latest: RecordedAutoMerge, late: boolean,
+  ): Promise<void> {
     let ci: ReturnType<typeof headCiStatus> = 'unreadable';
+    let decidedOn: string | null = null;
     const commit = latest.mergeCommit;
     if (commit !== null) {
-      const checks = await input.call(`main checks ${repoFullName(repo)}@${commit.slice(0, 12)}`, () => this.host.readHeadChecks({ repo, sha: commit }));
-      ci = headCiStatus(commit, checks);
+      const own = await this.mainChecks(input, repo, commit);
+      ci = own.ci;
+      // A cancelled run decides nothing (review L4): when one was cancelled
+      // on GC's merge and nothing there failed, a later commit's checks
+      // decide, as the next run of the workflow tests GC's change too.
+      if (own.cancelled && (own.ci === 'green' || own.ci === 'none')) {
+        const host = this.requireReviewedHost();
+        const tip = await input.call(`tip ${repoFullName(repo)} ${branch}`, () => host.branchTip({ repo, branch }));
+        if (tip === null || tip === commit) {
+          ci = 'pending';
+        } else {
+          const later = await this.mainChecks(input, repo, tip);
+          ci = later.cancelled && (later.ci === 'green' || later.ci === 'none') ? 'pending' : later.ci;
+          decidedOn = tip;
+        }
+      }
     }
     const outcome = late ? (ci === 'failed' ? 'failed' : ci === 'green' ? 'passed' : null) : mainChecksOutcome(ci, this.now() - latest.at);
     if (outcome === null) return;
@@ -1029,8 +1046,20 @@ export class AutoMerger implements AutoMergeStep {
     this.ledger.appendCustomEvent({
       kind: AUTO_MERGE_MAIN_CHECKED_EVENT,
       jobId: latest.jobId,
-      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci, ...(late ? { late: true } : {}) },
+      payload: {
+        merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci,
+        ...(late ? { late: true } : {}), ...(decidedOn !== null ? { decided_on: decidedOn } : {}),
+      },
     });
+  }
+
+  /** The checks on one commit of the default branch, without cancelled runs,
+   * and whether any was cancelled. */
+  private async mainChecks(input: AutoMergeConsideration, repo: RepoRef, sha: string): Promise<{ readonly ci: ReturnType<typeof headCiStatus>; readonly cancelled: boolean }> {
+    const checks = await input.call(`main checks ${repoFullName(repo)}@${sha.slice(0, 12)}`, () => this.host.readHeadChecks({ repo, sha }));
+    const kept = checks.checkRuns.filter((run) => run.conclusion !== 'cancelled');
+    const dropped = checks.checkRuns.length - kept.length;
+    return { ci: headCiStatus(sha, { ...checks, checkRuns: kept, checkRunTotal: checks.checkRunTotal - dropped }), cancelled: dropped > 0 };
   }
 
   /** Look for reverts of GC's merges since the repository's setting; true
