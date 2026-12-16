@@ -183,7 +183,8 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     retry: vi.fn(async () => ({ state: 'queued' as const, partial: '' })),
     // The build view as a GC with no build plan to hand over sends it.
     build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
-      planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], approvals: [],
+      planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
     // Both record on the plan as the routes do, so a read after them sees it.
@@ -1250,18 +1251,22 @@ describe('the deck on the Plan room page', () => {
       return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
     };
     const h = harness({ blueprintParts: { sections } });
-    const read: PlanBuildJson = { planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], approvals: [] };
+    const read: PlanBuildJson = {
+      planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [],
+    };
     h.client.build.mockResolvedValue(read);
     await h.view.start();
     expect(h.client.build).toHaveBeenCalledWith(PLAN);
     expect([drawn.at(-1)!.build, drawn.at(-1)!.turn]).toEqual([read, 'idle']);
     const approved: PlanBuildApprovedJson = {
-      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
       handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'e1', state: 'queued' }],
+      cancelled: [], again: false, words: 'The build plan for Pantry Pal was approved on the Plan page: GC started 1 heist, 0 wait.',
     };
     h.client.approveBuild.mockResolvedValueOnce(approved);
     let reads = h.client.view.mock.calls.length;
-    const input = { revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'] };
+    const input = { revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], blueprintFile: true };
     await expect(drawn.at(-1)!.actions.approveBuild!(input)).resolves.toEqual(approved);
     expect(h.client.approveBuild).toHaveBeenCalledWith(PLAN, input);
     expect(h.client.view.mock.calls.length).toBe(reads + 1);

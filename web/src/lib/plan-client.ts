@@ -138,9 +138,56 @@ export interface PlanBuildApprovalJson {
   readonly sha256: string;
   /** The heists ticked, by key, in the plan's order. */
   readonly selected: readonly string[];
+  /** Heists GC added: their not-started entries waited on a ticked heist's
+   * old entry, so they moved onto its new one. */
+  readonly moved: readonly string[];
+  /** Heists whose not-started entries this approval cancelled: replaced,
+   * moved or dropped. */
+  readonly cancelled: readonly string[];
   readonly blueprintFile: boolean;
   readonly repo: string;
   readonly approvedAt: string;
+}
+
+/** How a heist of the newest version stands against what was handed over:
+ *  - `new`: never handed over; ticking hands it over.
+ *  - `handed-over`: handed over as it reads now; it can't be ticked.
+ *  - `changed`: handed over as it read before, not started; ticking
+ *    replaces that entry, unticked it keeps its place as approved.
+ *  - `started`: handed over as it read before, and started (or merged);
+ *    ticking queues this version as a follow-up.
+ *  - `failed`: its entry failed or was cancelled; ticking hands it over
+ *    again. */
+export type PlanHandover = 'new' | 'handed-over' | 'changed' | 'started' | 'failed';
+
+/** A heist of the newest version, as GC would hand it over. */
+export interface PlanBuildHeistJson {
+  readonly key: string;
+  readonly title: string;
+  readonly handover: PlanHandover;
+  /** Its current pipeline entry, or null. */
+  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null } | null;
+  /** Heists whose not-started entries wait on this one's entry, near or
+   * far: ticking a `changed` or `failed` heist moves them onto its new one. */
+  readonly moves: readonly string[];
+}
+
+/** What is too large to hand over. `answers` holds every heist; `heist`
+ * the heists it names; `blueprint` only the repository's copy; `approval`
+ * nothing: tick fewer heists. */
+export interface PlanBuildLimitJson {
+  readonly kind: 'answers' | 'heist' | 'blueprint' | 'approval';
+  readonly heists: readonly string[];
+  readonly words: string;
+}
+
+/** A heist handed over before that the newest version no longer has. Not
+ * started: the next approval cancels it. Started: it finishes as approved. */
+export interface PlanBuildDroppedJson {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  readonly started: boolean;
 }
 
 /** `GET /api/plans/:id/build`: the newest version's build plan as GC would
@@ -157,6 +204,14 @@ export interface PlanBuildJson {
   readonly repo: string | null;
   /** What holds heists back now (`buildHolds`). */
   readonly holds: readonly BuildHold[];
+  readonly limits: readonly PlanBuildLimitJson[];
+  /** One per heist of the newest version, in the plan's order. */
+  readonly heists: readonly PlanBuildHeistJson[];
+  readonly dropped: readonly PlanBuildDroppedJson[];
+  /** Where the Blueprint's copy goes in the repository; `current` when the
+   * copy handed over already reads as this version. */
+  readonly blueprintFile: { readonly path: string; readonly current: boolean };
+  /** Oldest first. */
   readonly approvals: readonly PlanBuildApprovalJson[];
   readonly status?: BuildStatus;
 }
@@ -173,6 +228,21 @@ export interface PlanHandedOverJson {
 export interface PlanBuildApprovedJson {
   readonly approval: PlanBuildApprovalJson;
   readonly handedOver: readonly PlanHandedOverJson[];
+  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
+  /** The same approval sent again: it finished what an interruption left,
+   * and handed nothing over twice. */
+  readonly again: boolean;
+  /** What GC says of it on the FEED and in the conversation. */
+  readonly words: string;
+}
+
+/** What the owner approves: the version read, its sha256, the heists
+ * ticked, and whether the Blueprint's copy goes into the repository. */
+export interface PlanBuildApproveInput {
+  readonly revision: number;
+  readonly sha256: string;
+  readonly selected: readonly string[];
+  readonly blueprintFile: boolean;
 }
 
 /** A managed repository a new plan can be tied to. */
@@ -307,11 +377,19 @@ export class PlanClient {
     return (await this.request<{ build: PlanBuildJson }>('GET', `/${encodeURIComponent(planId)}/build`)).build;
   }
 
-  /** The owner approves heists of the build plan they read: `revision` and
-   * `sha256` bind the approval to it. Refusals carry their own words and
-   * `details` (`build_held`'s `holds`, `build_stale`'s `changes`). */
-  approveBuild(planId: string, input: { readonly revision: number; readonly sha256: string; readonly selected: readonly string[] }): Promise<PlanBuildApprovedJson> {
-    return this.request('POST', `/${encodeURIComponent(planId)}/build/approve`, { revision: input.revision, sha256: input.sha256, selected: input.selected });
+  /** The owner approves heists of the build plan they read, on the Plan
+   * page (`surface`: only the owner approves): `revision` and `sha256` bind
+   * the approval to it. Refusals carry their own words and `details`
+   * (`build_held`'s `holds` and `limits`, `build_stale`'s `changes`,
+   * `build_started`'s `heists`). */
+  approveBuild(planId: string, input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/build/approve`, {
+      surface: 'plan-room',
+      revision: input.revision,
+      sha256: input.sha256,
+      selected: input.selected,
+      blueprintFile: input.blueprintFile,
+    });
   }
 
   async repositories(): Promise<readonly PlanRepositoryJson[]> {

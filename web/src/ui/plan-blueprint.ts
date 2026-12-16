@@ -52,6 +52,7 @@ import {
   type PlanBlueprintJson,
   type PlanBlueprintRevisionJson,
   type PlanBuildApprovedJson,
+  type PlanBuildApproveInput,
   type PlanBuildJson,
   type PlanMarkJson,
   type PlanMessageAboutJson,
@@ -88,7 +89,7 @@ export interface BlueprintActions {
    * GC hands them to the minions. The plan and its build view are read
    * again after it, approved or refused; a refusal rejects with the route's
    * `PlanClientError`. A page that hands nothing over leaves it out. */
-  approveBuild?(input: { readonly revision: number; readonly sha256: string; readonly selected: readonly string[] }): Promise<PlanBuildApprovedJson>;
+  approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
 }
 
 /** Margo's turn of the plan shown, as the page knows it. */

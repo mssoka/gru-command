@@ -80,6 +80,17 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__sentence:empty { display: none; }
 .plan-waves__left { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
 .plan-waves__left:empty { display: none; }
+/* The Blueprint's copy in the repository: a tick of its own, its place
+   under it in the code face, why it can't go in when GC says so. */
+.plan-waves__copy { display: grid; gap: 2px; justify-items: start; }
+.plan-waves__copy-tick { font-size: 13.5px; }
+.plan-waves__copy-box:disabled, .plan-waves__copy-box:disabled + span { cursor: not-allowed; }
+.plan-waves__copy-box:disabled + span { color: var(--muted); }
+.plan-waves__path { margin: 0 0 0 25px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-waves__path code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink); }
+/* What GC says is too large, said where it applies. */
+.plan-waves__limit { margin: 0; padding-left: 10px; border-left: 4px solid var(--band-needs-you); font-size: 13px; font-weight: 700; }
+.plan-waves__copy > .plan-waves__limit { margin-left: 25px; }
 .plan-waves__go-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .plan-waves__go { font-size: 15px; padding: 9px 22px; background: var(--work); color: var(--on-state); }
 .plan-waves__go[aria-disabled='true'] { background: var(--soft); color: var(--muted); box-shadow: none; cursor: not-allowed; transform: none; }
@@ -209,6 +220,9 @@ body.plan-waves-open { overflow: hidden; }
   vertical-align: 1px;
 }
 .plan-waves__after { margin: 0; font-size: 12px; line-height: 1.35; color: var(--muted); }
+/* A card approved before: how it stands against this version. */
+.plan-waves__handover { margin: 0; font-size: 12px; line-height: 1.35; font-weight: 800; color: var(--ink); }
+
 
 /* The status row is two lines tall, whatever it says: a status that
    changes never moves a card. Longer words are cut at two lines here and
@@ -255,6 +269,10 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 .plan-waves__pr > :first-child { text-decoration: underline; text-underline-offset: 2px; }
 .plan-waves__pr:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-waves__note { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* Heists handed over before that this version no longer has. */
+.plan-waves__dropped { display: grid; gap: 6px; padding: 10px 14px; border: var(--outline-thin); border-style: dashed; border-radius: var(--radius-md); }
+.plan-waves__dropped-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.plan-waves__dropped-list b { color: var(--ink); }
 
 /* ── The panel ── */
 

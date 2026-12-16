@@ -28,17 +28,20 @@ import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plan
 import { buildHolds, holdWords, joinNames, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
 import type { HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
-import { PlanClientError, type PlanBuildJson } from '../lib/plan-client.js';
+import { PlanClientError, type PlanBuildJson, type PlanBuildLimitJson, type PlanHandover } from '../lib/plan-client.js';
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS } from '../lib/plan-deck.js';
 import {
   WAVES_TOGETHER_NOTE,
   WAVE_TONES,
   approveSentence,
   approveWait,
+  approvedBeforeWords,
   blockedTicks,
+  canTick,
   firstTicks,
   heistSteps,
   heldHeists,
+  keptTicks,
   leftOutWords,
   linesBottom,
   roundedPath,
@@ -48,6 +51,7 @@ import {
   waitingFor,
   waveColumns,
   type CardBox,
+  type Handovers,
   type WaveCard,
 } from '../lib/plan-waves.js';
 import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
@@ -80,12 +84,39 @@ function statuses(build: PlanBuildJson | null | undefined): ReadonlyMap<string, 
   return new Map((build?.status?.heists ?? []).map((status) => [status.key, status]));
 }
 
-/** The heists handed to the minions: by their status, or, from a GC that
- * sends none, by its approvals. */
-function handedOver(build: PlanBuildJson | null | undefined): ReadonlySet<string> {
-  if (build === null || build === undefined) return new Set();
-  if (build.status !== undefined) return new Set(build.status.heists.filter((status) => status.state !== 'planned').map((status) => status.key));
-  return new Set(build.approvals.flatMap((approval) => approval.selected));
+/** How each heist stands against what was handed over, by key. */
+function handoversOf(build: PlanBuildJson | null | undefined): Handovers {
+  return new Map((build?.heists ?? []).map((heist) => [heist.key, heist.handover]));
+}
+
+/** What moves onto each heist's new entry when it is ticked again. */
+function movesOf(build: PlanBuildJson | null | undefined): ReadonlyMap<string, readonly string[]> {
+  return new Map((build?.heists ?? []).map((heist) => [heist.key, heist.moves]));
+}
+
+/** The owner's ticks and copy choice hold while the build plan and what
+ * was handed over stay as they were. */
+function choiceKey(build: PlanBuildJson): string {
+  return `${build.sha256 ?? ''}|${build.approvals.length}|${build.heists.map((heist) => `${heist.key}:${heist.handover}`).join(',')}`;
+}
+
+/** The tick on a card, by how its heist stands: what it says, and what it
+ * says to a screen reader. */
+const TICK_WORDS: Readonly<Record<Exclude<PlanHandover, 'handed-over'>, { readonly label: string; readonly aria: (title: string) => string }>> = {
+  new: { label: 'Build it now', aria: (title) => `Build ${title} now` },
+  changed: { label: 'Build the new version', aria: (title) => `Build ${title} as it reads now, in place of the version you approved` },
+  started: { label: 'Build it again after', aria: (title) => `Build ${title} again as it reads now, after the version being built` },
+  failed: { label: 'Try it again', aria: (title) => `Hand ${title} over again` },
+};
+
+/** On a card approved before, how it stands against this version. */
+function handoverNote(handover: PlanHandover, status: HeistStatus | undefined): string | null {
+  switch (handover) {
+    case 'changed': return 'Changed since you approved it.';
+    case 'started': return 'Changed since it started: the version being built finishes as you approved it.';
+    case 'failed': return status?.reason ?? 'It stopped.';
+    default: return null;
+  }
 }
 
 function isPhone(): boolean {
@@ -109,7 +140,8 @@ class WavesView implements BlueprintPartHandle {
   private disposed = false;
   /** The owner's ticks, for the build plan they were made on. */
   private ticks: ReadonlySet<string> | null = null;
-  private ticksFor: string | null = null;
+  private copyChoice: boolean | null = null;
+  private choiceFor: string | null = null;
   private approving = false;
   private refusal: Refusal | null = null;
   private approved: string | null = null;
@@ -172,12 +204,35 @@ class WavesView implements BlueprintPartHandle {
     return this.live() ? buildHolds(doc, this.view!.questions) : [];
   }
 
-  /** The ticks now: the owner's, on the build plan they were made on, less
-   * what is handed over or held back since; the first ticks otherwise. */
-  private ticked(build: BuildPlan, blocked: ReadonlyMap<string, string>, handed: ReadonlySet<string>): ReadonlySet<string> {
-    const sha = this.view?.build?.sha256 ?? null;
-    if (this.ticks === null || this.ticksFor !== sha) return firstTicks(build, blocked, handed);
-    return new Set([...this.ticks].filter((key) => !handed.has(key) && !blocked.has(key)));
+  /** Everything the cards and Approve say, from GC's build view and the
+   * owner's choices. The ticks are the owner's, on the build plan they were
+   * made on, less what can't be ticked since; the first ticks otherwise. */
+  private facts(doc: BlueprintDocument & { readonly build: BuildPlan }): Facts {
+    const view = this.view!;
+    const buildView = view.build ?? null;
+    const live = this.live();
+    const handovers = handoversOf(buildView);
+    const holds = this.holds(doc);
+    const limits = live ? buildView?.limits ?? [] : [];
+    const blocked = blockedTicks(doc.build, heldHeists(holds, limits), handovers);
+    const fresh = buildView === null || this.choiceFor !== choiceKey(buildView);
+    const ticked = fresh || this.ticks === null ? firstTicks(doc.build, blocked, handovers) : keptTicks(doc.build, this.ticks, handovers, blocked);
+    const copyLimit = limits.find((limit) => limit.kind === 'blueprint')?.words ?? null;
+    const copyCurrent = buildView?.blueprintFile.current ?? true;
+    const copy = !copyCurrent && copyLimit === null && (fresh || this.copyChoice === null ? true : this.copyChoice);
+    const cancels = live ? (buildView?.dropped ?? []).filter((heist) => !heist.started).map((heist) => heist.title) : [];
+    const ticking = this.approvable() && (doc.build.heists.some((heist) => canTick(handovers, heist.key)) || (!copyCurrent && copyLimit === null) || cancels.length > 0);
+    return { handovers, moves: movesOf(buildView), status: statuses(buildView), holds, limits, blocked, ticked, copy, copyLimit, copyCurrent, cancels, ticking };
+  }
+
+  /** The owner's choices are made on what is drawn now. */
+  private choose(ticks: ReadonlySet<string>, copy: boolean | null): void {
+    const buildView = this.view?.build;
+    this.ticks = ticks;
+    this.copyChoice = copy;
+    this.choiceFor = buildView === null || buildView === undefined ? null : choiceKey(buildView);
+    this.refusal = null;
+    this.draw();
   }
 
   // ── Drawing ──
@@ -196,22 +251,18 @@ class WavesView implements BlueprintPartHandle {
     const scrollLeft = this.frame?.scrollLeft ?? 0;
 
     const build = doc.build;
-    const handed = handedOver(view.build);
-    const status = statuses(view.build);
-    const holds = this.holds(doc);
-    const blocked = blockedTicks(build, heldHeists(holds), handed);
-    const ticked = this.ticked(build, blocked, handed);
-    const ticking = this.approvable() && build.heists.some((heist) => !handed.has(heist.key));
+    const facts = this.facts(doc);
     if (this.open !== null && !build.heists.some((heist) => heist.key === this.open)) this.closePanel(false);
 
     this.root.classList.toggle('is-large', this.layer !== null);
     this.root.classList.toggle('is-open', this.open !== null);
     const nodes: HTMLElement[] = [this.drawHead(doc, view)];
-    if (ticking) nodes.push(this.drawApprove(doc, holds, ticked, handed, blocked));
+    if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
     else if (this.approved !== null) nodes.push(this.drawApproved());
-    nodes.push(this.drawWaves(doc, { handed, status, blocked, ticked, ticking }));
+    nodes.push(this.drawWaves(doc, facts));
+    if (this.live() && (view.build?.dropped.length ?? 0) > 0) nodes.push(this.drawDropped(view.build!, facts));
     nodes.push(el('p', 'plan-waves__note', WAVES_TOGETHER_NOTE));
-    if (this.open !== null) nodes.push(this.drawPanel(doc, this.open, status));
+    if (this.open !== null) nodes.push(this.drawPanel(doc, this.open, facts));
     this.root.replaceChildren(...nodes);
 
     if (this.frame !== null) this.frame.scrollLeft = scrollLeft;
@@ -247,45 +298,61 @@ class WavesView implements BlueprintPartHandle {
     return head;
   }
 
-  private drawApprove(doc: BlueprintDocument & { readonly build: BuildPlan }, holds: readonly BuildHold[], ticked: ReadonlySet<string>, handed: ReadonlySet<string>, blocked: ReadonlyMap<string, string>): HTMLElement {
+  private drawApprove(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): HTMLElement {
     const view = this.view!;
     const build = doc.build;
     const buildView = view.build!;
-    const open = build.heists.filter((heist) => !handed.has(heist.key)).length;
-    const merged = new Set([...statuses(buildView)].filter(([, status]) => status.state === 'merged').map(([key]) => key));
+    const open = build.heists.filter((heist) => canTick(f.handovers, heist.key));
+    const tickable = open.filter((heist) => !f.blocked.has(heist.key)).length;
+    const merged = new Set([...f.status].filter(([, status]) => status.state === 'merged').map(([key]) => key));
     const wait = approveWait({
       planName: view.plan.name,
       turn: view.turn ?? 'idle',
       agreed: doc.shape === 'agreed',
       repo: buildView.repo,
       sameVersion: buildView.revision === view.blueprint.revision,
-      ticked: ticked.size,
-      open,
+      ticked: f.ticked.size,
+      tickable,
+      alsoDoes: f.copy || f.cancels.length > 0,
     });
     const box = el('div', 'plan-waves__approve');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-labelledby', 'plan-waves-approve-lead');
     box.classList.toggle('is-ready', wait === null && doc.shape === 'agreed');
-    const lead = el('p', 'plan-waves__lead', handed.size === 0 ? 'Approve the build plan' : 'Approve the rest of the build plan');
+    const leadWords = buildView.approvals.length === 0
+      ? 'Approve the build plan'
+      : build.heists.some((heist) => (f.handovers.get(heist.key) ?? 'new') === 'new') ? 'Approve the rest of the build plan' : 'Approve what changed';
+    const lead = el('p', 'plan-waves__lead', leadWords);
     lead.id = 'plan-waves-approve-lead';
     box.append(lead);
     // Some heists went: what happened, said where Approve is.
     if (this.approved !== null) box.append(this.drawApproved());
-    if (holds.length > 0) box.append(this.drawHolds(holds, build));
+    const holds = this.drawHolds(f.holds, f.limits, build);
+    if (holds !== null) box.append(holds);
+    if (!f.copyCurrent) box.append(this.drawCopy(buildView, f));
 
     const sentence = el('p', 'plan-waves__sentence');
     sentence.id = 'plan-waves-sentence';
     sentence.setAttribute('aria-live', 'polite');
-    if (ticked.size > 0 && buildView.repo !== null && doc.shape === 'agreed') sentence.textContent = approveSentence(build, ticked, merged, buildView.repo);
-    // A heist an answer holds back says why on its card, not as left out.
-    const later = leftOutWords(build, ticked, new Set([...handed, ...blocked.keys()]));
+    if (buildView.repo !== null && doc.shape === 'agreed') {
+      sentence.textContent = approveSentence({
+        build, ticked: f.ticked, handovers: f.handovers, merged, repo: buildView.repo, copy: f.copy ? buildView.blueprintFile.path : null, cancels: f.cancels,
+      });
+    }
+    // Held back, a heist says why on its card; approved before, it is said
+    // with what this approval means for it.
+    const skip = new Set([...build.heists.filter((heist) => (f.handovers.get(heist.key) ?? 'new') !== 'new').map((heist) => heist.key), ...f.blocked.keys()]);
+    const later = [...leftOutWords(build, f.ticked, skip), ...approvedBeforeWords(build, f.ticked, f.handovers, f.moves, f.blocked)];
     const left = el('ul', 'plan-waves__left');
     left.setAttribute('aria-live', 'polite');
     for (const line of later) left.append(el('li', '', line));
     box.append(sentence, left);
+    const tooMany = f.limits.find((limit) => limit.kind === 'approval');
+    if (tooMany !== undefined) box.append(el('p', 'plan-waves__limit', tooMany.words));
 
     const row = el('div', 'plan-waves__go-row');
-    const go = button('plan-flow__btn plan-waves__go', this.approving ? 'Approving…' : ticked.size === open ? 'Approve' : `Approve ${ticked.size} of ${open}`, 'approve');
+    const label = this.approving ? 'Approving…' : f.ticked.size === 0 || f.ticked.size === open.length ? 'Approve' : `Approve ${f.ticked.size} of ${open.length}`;
+    const go = button('plan-flow__btn plan-waves__go', label, 'approve');
     const why = el('p', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? 'plan-waves-sentence' : 'plan-waves-wait');
@@ -300,7 +367,34 @@ class WavesView implements BlueprintPartHandle {
     return box;
   }
 
-  private drawHolds(holds: readonly BuildHold[], build: BuildPlan): HTMLElement {
+  /** The Blueprint's copy in the repository: on by default, its place shown;
+   * off, and why, when GC says it is too long. */
+  private drawCopy(buildView: PlanBuildJson, f: Facts): HTMLElement {
+    const wrap = el('div', 'plan-waves__copy');
+    const label = el('label', 'plan-waves__tick plan-waves__copy-tick');
+    const box = el('input', 'plan-waves__copy-box');
+    box.type = 'checkbox';
+    box.checked = f.copy;
+    box.disabled = this.approving || f.copyLimit !== null;
+    box.dataset['focus'] = 'copy';
+    box.addEventListener('change', () => this.choose(f.ticked, box.checked));
+    label.append(box, el('span', '', `Put the Blueprint in ${buildView.repo ?? 'the repository'} too`));
+    const path = el('p', 'plan-waves__path');
+    path.id = 'plan-waves-copy-path';
+    path.append('at ', el('code', '', buildView.blueprintFile.path), ', for the minions and for you to read there.');
+    box.setAttribute('aria-describedby', f.copyLimit === null ? path.id : `${path.id} plan-waves-copy-limit`);
+    wrap.append(label, path);
+    if (f.copyLimit !== null) {
+      const why = el('p', 'plan-waves__limit', f.copyLimit);
+      why.id = 'plan-waves-copy-limit';
+      wrap.append(why);
+    }
+    return wrap;
+  }
+
+  /** What holds heists back before they can be built: the cards waiting
+   * for answers, and what GC says is too large. Null when nothing does. */
+  private drawHolds(holds: readonly BuildHold[], limits: readonly PlanBuildLimitJson[], build: BuildPlan): HTMLElement | null {
     const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
     const list = el('ul', 'plan-waves__holds');
     list.setAttribute('aria-label', 'Waiting on you before it can be built');
@@ -319,7 +413,42 @@ class WavesView implements BlueprintPartHandle {
       }
       list.append(item);
     }
-    return list;
+    for (const limit of limits) {
+      if (limit.kind !== 'heist' && limit.kind !== 'answers') continue;
+      const item = el('li', 'plan-waves__hold');
+      item.dataset['limit'] = limit.kind;
+      item.append(el('p', 'plan-waves__hold-words', limit.words));
+      const first = limit.kind === 'heist' ? limit.heists.find((key) => titles.has(key)) : undefined;
+      if (first !== undefined) {
+        const ask = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', `Ask ${PLANNER_NAME} about it`, `limit:${first}`);
+        ask.addEventListener('click', () => this.openPanel(first, true));
+        item.append(ask);
+      }
+      list.append(item);
+    }
+    return list.childElementCount === 0 ? null : list;
+  }
+
+  /** Heists handed over before that this version no longer has. */
+  private drawDropped(buildView: PlanBuildJson, f: Facts): HTMLElement {
+    const box = el('div', 'plan-waves__dropped');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-labelledby', 'plan-waves-dropped-title');
+    const title = el('p', 'plan-waves__p-label', 'No longer in the plan');
+    title.id = 'plan-waves-dropped-title';
+    const list = el('ul', 'plan-waves__dropped-list');
+    for (const heist of buildView.dropped) {
+      const now = f.status.get(heist.key);
+      const item = el('li', 'plan-waves__dropped-item');
+      item.dataset['key'] = heist.key;
+      item.append(
+        el('b', '', heist.title),
+        ` — ${heist.started ? `${now?.words ?? 'Being built'}. It finishes as you approved it.` : 'Approved before, not started. The next approval cancels it.'}`,
+      );
+      list.append(item);
+    }
+    box.append(title, list);
+    return box;
   }
 
   private drawRefusal(refusal: Refusal): HTMLElement {
@@ -353,6 +482,9 @@ class WavesView implements BlueprintPartHandle {
       case 'build_stale':
       case 'build_changed':
         return el('p', 'plan-waves__refusal-next', 'The build plan below is the newest version now: read it, then approve it.');
+      case 'build_started':
+      case 'build_overtaken':
+        return el('p', 'plan-waves__refusal-next', 'The build plan below says how each heist stands now: read it, then approve what is left.');
       default:
         return null;
     }
@@ -366,7 +498,7 @@ class WavesView implements BlueprintPartHandle {
     return done;
   }
 
-  private drawWaves(doc: BlueprintDocument & { readonly build: BuildPlan }, facts: CardFacts): HTMLElement {
+  private drawWaves(doc: BlueprintDocument & { readonly build: BuildPlan }, facts: Facts): HTMLElement {
     const frame = el('div', 'plan-waves__frame');
     frame.setAttribute('role', 'region');
     frame.setAttribute('aria-label', 'The waves');
@@ -406,13 +538,15 @@ class WavesView implements BlueprintPartHandle {
     return frame;
   }
 
-  private drawCard(card: WaveCard, facts: CardFacts): HTMLElement {
+  private drawCard(card: WaveCard, facts: Facts): HTMLElement {
     const item = el('li', 'plan-waves__card');
     item.dataset['key'] = card.key;
     item.dataset['column'] = String(card.column);
     const status = facts.status.get(card.key);
-    const handed = facts.handed.has(card.key);
-    item.dataset['tone'] = status !== undefined && handed ? WAVE_TONES[status.state] : 'quiet';
+    const handover = facts.handovers.get(card.key) ?? 'new';
+    const live = this.view?.latest === undefined;
+    item.dataset['handover'] = handover;
+    item.dataset['tone'] = !live ? 'quiet' : status !== undefined && status.state !== 'planned' ? WAVE_TONES[status.state] : handover === 'failed' ? 'stopped' : 'quiet';
     item.classList.toggle('is-open', this.open === card.key);
     const describedBy = `plan-waves-c-${card.key}`;
     const open = button('plan-waves__open', card.title, `card:${card.key}`);
@@ -430,64 +564,67 @@ class WavesView implements BlueprintPartHandle {
     }
     body.append(builds);
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
+    const note = live ? handoverNote(handover, status) : null;
+    if (note !== null) body.append(el('p', 'plan-waves__handover', note));
     item.append(open, body);
-    if (this.view?.latest === undefined) item.append(this.drawRow(card, facts, status));
+    if (live) item.append(this.drawRow(card, facts, status));
     return item;
   }
 
-  /** The card's row: what the heist is now once handed over; before, its
-   * tick, or why it can't be ticked. It keeps its height whatever it says. */
-  private drawRow(card: WaveCard, facts: CardFacts, status: HeistStatus | undefined): HTMLElement {
+  /** The card's row: its tick while Approve can hand it over, or why it
+   * can't be ticked; what the heist is now otherwise. It keeps its height
+   * whatever it says. */
+  private drawRow(card: WaveCard, facts: Facts, status: HeistStatus | undefined): HTMLElement {
     const row = el('div', 'plan-waves__row');
-    if (facts.handed.has(card.key)) {
-      const words = status?.words ?? 'Handed to the minions';
-      const tone = status === undefined ? 'quiet' : WAVE_TONES[status.state];
-      if (status?.state === 'ready-to-merge' && status.prUrl !== null) {
-        // Ready for the owner: the words lead to the pull request.
-        const link = el('a', `plan-waves__chip plan-waves__chip--${tone} plan-waves__pr`);
-        link.append(words, el('span', 'plan-waves__pr-arrow', ' ↗'));
-        link.href = status.prUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.dataset['focus'] = `pr:${card.key}`;
-        link.setAttribute('aria-label', `${words}: open the pull request for ${card.title}`);
-        row.append(link);
-      } else row.append(el('span', `plan-waves__chip plan-waves__chip--${tone}`, words));
-      row.title = words;
-      return row;
-    }
-    const why = facts.blocked.get(card.key);
-    if (facts.ticking && why === undefined) {
+    const handover = facts.handovers.get(card.key) ?? 'new';
+    if (facts.ticking && handover !== 'handed-over') {
+      const why = facts.blocked.get(card.key);
+      if (why !== undefined) {
+        row.append(el('span', 'plan-waves__row-words', why));
+        return row;
+      }
+      const words = TICK_WORDS[handover];
       const label = el('label', 'plan-waves__tick');
       const box = el('input', 'plan-waves__tick-box');
       box.type = 'checkbox';
       box.checked = facts.ticked.has(card.key);
       box.dataset['focus'] = `tick:${card.key}`;
-      box.setAttribute('aria-label', `Build ${card.title} now`);
+      box.setAttribute('aria-label', words.aria(card.title));
       box.disabled = this.approving;
       box.addEventListener('change', () => this.setTick(card.key, box.checked));
-      label.append(box, el('span', '', 'Build it now'));
+      label.append(box, el('span', '', words.label));
       row.append(label);
       return row;
     }
-    row.append(el('span', 'plan-waves__row-words', why ?? 'Not approved yet'));
+    if (status === undefined || (status.state === 'planned' && handover === 'new')) {
+      row.append(el('span', 'plan-waves__row-words', handover === 'new' ? 'Not approved yet' : 'Approved'));
+      return row;
+    }
+    const words = status.words;
+    const tone = WAVE_TONES[status.state];
+    if (status.state === 'ready-to-merge' && status.prUrl !== null) {
+      // Ready for the owner: the words lead to the pull request.
+      const link = el('a', `plan-waves__chip plan-waves__chip--${tone} plan-waves__pr`);
+      link.append(words, el('span', 'plan-waves__pr-arrow', ' ↗'));
+      link.href = status.prUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.dataset['focus'] = `pr:${card.key}`;
+      link.setAttribute('aria-label', `${words}: open the pull request for ${card.title}`);
+      row.append(link);
+    } else row.append(el('span', `plan-waves__chip plan-waves__chip--${tone}`, words));
+    row.title = words;
     return row;
   }
 
   // ── Ticks and Approve ──
 
   private setTick(key: string, on: boolean): void {
-    const view = this.view;
     const doc = this.doc();
-    if (view === null || doc === null) return;
-    const handed = handedOver(view.build);
-    const blocked = blockedTicks(doc.build, heldHeists(this.holds(doc)), handed);
-    const now = this.ticked(doc.build, blocked, handed);
-    const next = on ? tick(doc.build, now, key, handed) : untick(doc.build, now, key);
-    this.ticks = new Set([...next].filter((entry) => !blocked.has(entry)));
-    this.ticksFor = view.build?.sha256 ?? null;
-    this.refusal = null;
-    this.draw();
+    if (this.view === null || doc === null) return;
+    const f = this.facts(doc);
+    const next = on ? tick(doc.build, f.ticked, key, f.handovers, f.blocked) : untick(doc.build, f.ticked, key, f.handovers);
+    this.choose(next, f.copyCurrent ? null : f.copy);
   }
 
   private async approve(): Promise<void> {
@@ -496,24 +633,18 @@ class WavesView implements BlueprintPartHandle {
     const buildView = view?.build;
     const approve = view?.actions.approveBuild;
     if (view === null || doc === null || buildView === null || buildView === undefined || buildView.sha256 === null || approve === undefined || this.approving) return;
-    const handed = handedOver(buildView);
-    const blocked = blockedTicks(doc.build, heldHeists(this.holds(doc)), handed);
-    const ticked = this.ticked(doc.build, blocked, handed);
-    const selected = doc.build.heists.map((heist) => heist.key).filter((key) => ticked.has(key));
-    if (selected.length === 0) return;
+    const f = this.facts(doc);
+    const selected = doc.build.heists.map((heist) => heist.key).filter((key) => f.ticked.has(key));
+    if (selected.length === 0 && !f.copy && f.cancels.length === 0) return;
     this.approving = true;
     this.refusal = null;
     this.approved = null;
     this.draw();
     try {
-      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected });
-      const names = result.handedOver.filter((entry) => selected.includes(entry.key)).map((entry) => entry.title);
-      this.approved = names.length === 0
-        ? 'Approved. Each card says how its heist goes.'
-        : names.length > 3
-          ? `Approved: ${names.length} heists are with the minions now. Each card says how its heist goes.`
-          : `Approved: ${joinNames(names)} ${names.length === 1 ? 'is' : 'are'} with the minions now. Each card says how its heist goes.`;
+      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });
+      this.approved = approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.map((entry) => entry.title), result.again);
       this.ticks = null;
+      this.copyChoice = null;
     } catch (error) {
       this.refusal = refusalOf(error);
     } finally {
@@ -635,7 +766,7 @@ class WavesView implements BlueprintPartHandle {
     this.root.querySelector<HTMLElement>(`[data-focus="card:${CSS.escape(was)}"]`)?.focus();
   }
 
-  private drawPanel(doc: BlueprintDocument & { readonly build: BuildPlan }, key: string, status: ReadonlyMap<string, HeistStatus>): HTMLElement {
+  private drawPanel(doc: BlueprintDocument & { readonly build: BuildPlan }, key: string, facts: Facts): HTMLElement {
     const view = this.view!;
     const heist = doc.build.heists.find((entry) => entry.key === key)!;
     const panel = el('section', 'plan-flow__panel plan-waves__panel');
@@ -658,11 +789,13 @@ class WavesView implements BlueprintPartHandle {
     close.addEventListener('click', () => this.closePanel(true));
     head.append(title, close);
     inner.append(head);
-    const now = status.get(key);
-    if (now !== undefined && handedOver(view.build).has(key) && view.latest === undefined) {
+    const now = facts.status.get(key);
+    if (now !== undefined && now.state !== 'planned' && view.latest === undefined) {
       inner.append(el('p', `plan-waves__chip plan-waves__chip--${WAVE_TONES[now.state]} plan-waves__p-state`, now.words));
       if (now.reason !== null) inner.append(el('p', 'plan-flow__p-hint', now.reason));
     }
+    const note = view.latest === undefined ? handoverNote(facts.handovers.get(key) ?? 'new', now) : null;
+    if (note !== null && note !== now?.reason) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
     inner.append(this.part('What it delivers', renderMarkdown(markdownWithoutHeadings(heist.goal), el('div', 'plan-doc__md plan-waves__p-md'))));
     inner.append(this.part('Done when', renderMarkdown(markdownWithoutHeadings(heist.verify), el('div', 'plan-doc__md plan-waves__p-md'))));
     const requirements = el('ul', 'plan-waves__p-list');
@@ -774,13 +907,39 @@ class WavesView implements BlueprintPartHandle {
   }
 }
 
-interface CardFacts {
-  readonly handed: ReadonlySet<string>;
+/** What the cards and Approve say, worked out once a draw. */
+interface Facts {
+  readonly handovers: Handovers;
+  readonly moves: ReadonlyMap<string, readonly string[]>;
   readonly status: ReadonlyMap<string, HeistStatus>;
+  readonly holds: readonly BuildHold[];
+  readonly limits: readonly PlanBuildLimitJson[];
+  /** Heists that can't be ticked, each with why. */
   readonly blocked: ReadonlyMap<string, string>;
   readonly ticked: ReadonlySet<string>;
-  /** Approve is shown: the cards not handed over carry their tick. */
+  /** The Blueprint's copy goes in with this approval. */
+  readonly copy: boolean;
+  /** Why the copy can't go in (too long), or null. */
+  readonly copyLimit: string | null;
+  /** The copy in the repository reads as this version already. */
+  readonly copyCurrent: boolean;
+  /** Titles of heists this version dropped, not started: the approval cancels them. */
+  readonly cancels: readonly string[];
+  /** Approve is shown: the cards it can hand over carry their tick. */
   readonly ticking: boolean;
+}
+
+/** What the owner reads once an approval went through. */
+function approvedWords(handed: readonly string[], cancelled: readonly string[], again: boolean): string {
+  const lead = again
+    ? 'Approved again: GC finished what was cut off, and handed nothing over twice.'
+    : handed.length === 0
+      ? 'Approved.'
+      : handed.length > 3
+        ? `Approved: ${handed.length} heists are with the minions now.`
+        : `Approved: ${joinNames(handed)} ${handed.length === 1 ? 'is' : 'are'} with the minions now.`;
+  const gone = cancelled.length === 0 ? '' : ` GC cancelled ${joinNames(cancelled)}.`;
+  return `${lead}${gone} Each card says how its heist goes.`;
 }
 
 /** A card's place in the grid, in the grid's own (unzoomed) pixels. */
