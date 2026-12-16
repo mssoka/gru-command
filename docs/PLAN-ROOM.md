@@ -893,7 +893,9 @@ archived plan show none, and the tray shows only under the latest.
 - **Drafts.** One form is open at a time. Opening another, or another
   plan, keeps the first as a draft for that plan and part while the page
   is open: its block's Add a note reads **Finish your note**, and opens
-  it again with its words.
+  it again as it was left: its words, the part chosen under Which one?
+  (or none, when none was) and what it said about a new version. Only a
+  form opened new on a block with one part has that part chosen.
 - **A new version while writing.** A note goes on the version it names.
   When Margo writes a new version while a form is open, the form moves to
   it and says so ("Margo wrote version 3 while you were writing. Your
