@@ -216,6 +216,39 @@ test('the tagline never adds a row to the PLAN bar, with one short plan name or 
   await sweepPlanBar(page, '80 characters');
 });
 
+test('resizing the paired BUILD window from 360 to 1920px and back raises no window error: each fit of the tagline ends on the layout it leaves (#693)', async ({ page }) => {
+  // A fit that ended on the other state's layout handed the bar's next
+  // ResizeObserver a size that is not drawn, and Chrome reported a
+  // "ResizeObserver loop" as a window error event.
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { windowErrors: string[] }).windowErrors = seen;
+    window.addEventListener('error', (event) => seen.push(event.message));
+  });
+  await page.setViewportSize({ width: 360, height: 900 });
+  await pair(page);
+  await expect(page.locator('#command-health')).toBeVisible();
+  const frame = (): Promise<void> => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  let shown = 0;
+  for (const widths of [[360, 1920, 4], [1920, 360, -4]] as const) {
+    const [from, to, step] = widths;
+    for (let width = from; step > 0 ? width <= to : width >= to; width += step) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width % 40 === 0) {
+        await frame();
+        if ((await taglineFit(page)).shown) shown += 1;
+      }
+    }
+  }
+  // The last frames drawn, and any error they raise delivered.
+  await frame();
+  await frame();
+  // The sweep went through widths where the tagline shows and where it hides.
+  expect(shown, 'widths with the tagline shown').toBeGreaterThan(0);
+  expect(shown, 'widths with the tagline hidden').toBeLessThan(80);
+  expect(await page.evaluate(() => (window as unknown as { windowErrors: string[] }).windowErrors)).toEqual([]);
+});
+
 test('on a phone PLAN and BUILD each take a tap 24px tall or more, and the switch is drawn as before', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const address of ['/', '/plan']) {

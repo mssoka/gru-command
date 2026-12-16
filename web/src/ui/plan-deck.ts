@@ -99,7 +99,8 @@ export interface PlanDeckHandle {
   notices(): Readonly<Record<string, CardNotice>>;
   /** A question an earlier, closed deck of this plan sent about a card got
    * through after this one opened with its words: they leave the box if it
-   * still holds them, and the card says Margo was asked. */
+   * still holds them, and the card says Margo was asked. A deck destroyed
+   * since still settles it, for the sitting that starts from it. */
   asked(question: PlanQuestionJson, text: string): void;
   destroy(): void;
 }
@@ -233,8 +234,9 @@ class PlanDeck implements PlanDeckHandle {
   }
 
   asked(question: PlanQuestionJson, text: string): void {
-    if (this.destroyed) return;
+    // Closed: it is settled all the same, for the next sitting.
     this.state = askedBefore(this.state, question, text);
+    if (this.destroyed) return;
     const screen = deckScreen(this.state);
     if (this.animating || screen.kind !== 'card' || screen.question.key !== question.key) return;
     const note = draftFor(this.state, screen.question).note;

@@ -893,6 +893,42 @@ describe('the page follows the plan shown, and only it', () => {
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
   });
 
+  it('drops a read older than the first read tried again whole: what she owes, her turn and the plan list stay as the newer read left them', async () => {
+    const h = harness({ reconnectDelaysMs: [60_000] });
+    await h.view.start();
+    // A read of Pantry Pal is out, and a second `plan` event folds into it.
+    const pantry = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => pantry.promise);
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    // Invoice export's first read fails at once; the wait is long.
+    h.client.view.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer: offline'));
+    await h.view.show(OTHER);
+    // The owner's message waits for Margo when the folded read of Invoice
+    // export starts, and that read is slow.
+    h.conversations.get(OTHER)!.push({ ...msg(10, 'owner', 'Can it export to CSV?'), planId: OTHER });
+    h.setOwed(1);
+    const folded = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => folded.promise);
+    h.client.list.mockImplementationOnce(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export (old name)')]);
+    pantry.open(h.views.get(PLAN)!);
+    await h.settle();
+    // Margo answers; the tab wakes, and the first read, tried again now,
+    // paints her reply with nothing owed.
+    h.conversations.get(OTHER)!.push({ ...msg(11, 'planner', 'Yes, as a CSV file.'), planId: OTHER });
+    h.setOwed(0);
+    h.view.wake();
+    await h.settle();
+    expect(h.said()).toEqual(['Can it export to CSV?', 'Yes, as a CSV file.']);
+    expect(h.$('#plan-retry').hidden).toBe(true);
+    // The folded read lands, older than that read: nothing of it is used.
+    folded.open(h.views.get(OTHER)!);
+    await h.settle();
+    expect(h.$('#plan-retry').hidden).toBe(true);
+    expect(h.said()).toEqual(['Can it export to CSV?', 'Yes, as a CSV file.']);
+    expect([...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent)).not.toContain('Invoice export (old name)');
+  });
+
   it('tries a failed first read of the plan again after the wait, and at once when the tab wakes', async () => {
     const offline = new PlanClientError('plan_unreachable', 'GC did not answer: offline');
     const waited = harness();
@@ -1298,6 +1334,56 @@ describe('the deck on the Plan room page', () => {
       await t.h.settle();
       expect(t.h.client.say).toHaveBeenCalledTimes(1);
       expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    });
+
+    it('a question sent with "Ask Margo first" leaves the box of a deck opened and closed again before it got through', async () => {
+      const t = await setup();
+      const sending = gate<Awaited<ReturnType<typeof t.h.client.say>>>();
+      t.h.client.say.mockImplementationOnce(() => sending.promise);
+      t.open();
+      t.typeNote('Is a server expensive?');
+      t.press('Ask Margo first');
+      t.key(t.note(), 'Escape');
+      // Opened again with the words in the box, and closed again, while the
+      // question is still on its way: the next sitting starts from this deck.
+      t.open();
+      expect(t.note().value).toBe('Is a server expensive?');
+      t.key(t.note(), 'Escape');
+      expect(t.layer.hidden).toBe(true);
+      sending.open({ message: msg(10, 'owner', 'Is a server expensive?', 'data-storage'), turn: { state: 'thinking', partial: '' } });
+      await t.h.settle();
+      t.open();
+      expect(t.note().value).toBe('');
+      expect(t.notice()).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
+      t.key(t.card(), 'Enter');
+      await t.h.settle();
+      expect(t.h.client.say).toHaveBeenCalledTimes(1);
+      expect(t.h.client.answer).toHaveBeenLastCalledWith(PLAN, 'data-storage', { answer: { kind: 'option', optionId: 'shared' }, note: null, cardRevision: 1 });
+    });
+
+    it('a question sent with "Ask Margo first" leaves the box of a deck opened and closed again, then of the deck shown after another plan', async () => {
+      const t = await setup();
+      const sending = gate<Awaited<ReturnType<typeof t.h.client.say>>>();
+      t.h.client.say.mockImplementationOnce(() => sending.promise);
+      t.open();
+      t.typeNote('Is a server expensive?');
+      t.press('Ask Margo first');
+      t.key(t.note(), 'Escape');
+      t.open();
+      t.key(t.note(), 'Escape');
+      // Another plan's deck is up when the question gets through: it is not
+      // the one to tell, the plan's own closed deck is.
+      t.h.views.set(OTHER, { ...t.h.views.get(OTHER)!, questions: [{ ...card('data-storage', 1), planId: OTHER }] });
+      await t.h.view.show(OTHER);
+      t.open();
+      sending.open({ message: msg(10, 'owner', 'Is a server expensive?', 'data-storage'), turn: { state: 'thinking', partial: '' } });
+      await t.h.settle();
+      expect(t.notice()).toBeNull();
+      t.key(t.card(), 'Escape');
+      await t.h.view.show(PLAN);
+      t.open();
+      expect(t.note().value).toBe('');
+      expect(t.notice()).toBe('You asked Margo: “Is a server expensive?” She answers in the conversation; this card stays open.');
     });
 
     it('words typed over the question in the deck opened again stay when it gets through', async () => {

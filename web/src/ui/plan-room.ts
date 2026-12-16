@@ -578,10 +578,13 @@ export class PlanRoomView {
         this.client.list(),
       ]);
       if (generation !== this.generation) return;
-      if (read > this.paintedRead) {
-        this.paintedRead = read;
-        this.view = view;
-      }
+      // A read of this plan that began after this one painted it already (a
+      // first read tried again): it is the newer, so this one is dropped
+      // whole, as an older first read is. What she owes, her turn and the
+      // plan list it brought are older than what is on screen.
+      if (read <= this.paintedRead) return;
+      this.paintedRead = read;
+      this.view = view;
       this.plans = plans;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
@@ -894,9 +897,11 @@ export class PlanRoomView {
       },
       onAsk: async (question, text) => {
         const sent = await this.client.say(planId, text, question.key);
-        // Closed and opened again while it was sent: the open deck began
-        // with these words in the box, and they reached her.
-        if (this.deck !== null && this.deck !== deck && this.deckPlanId === planId) this.deck.asked(question, text);
+        // Closed and opened again while it was sent: the deck this plan's
+        // next sitting starts from (the open one, else the last closed one)
+        // began with these words in the box, and they reached her.
+        const next = this.deck !== null && this.deckPlanId === planId ? this.deck : this.closedDecks.get(planId);
+        if (next !== undefined && next !== deck) next.asked(question, text);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);

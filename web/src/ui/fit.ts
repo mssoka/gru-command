@@ -34,10 +34,13 @@ export function showWhileItFits(bar: HTMLElement, holder: HTMLElement): () => vo
     return sizes.join(' ');
   };
   const fit = (): void => {
-    holder.dataset['fit'] = 'hidden';
-    const without = layout();
+    // Shown first and hidden last, and shown again only when the two are
+    // equal: the last layout forced is always the one drawn, so the bar's
+    // other observers are never handed a size it does not keep.
     holder.dataset['fit'] = 'shown';
-    if (layout() !== without) holder.dataset['fit'] = 'hidden';
+    const withIt = layout();
+    holder.dataset['fit'] = 'hidden';
+    if (layout() === withIt) holder.dataset['fit'] = 'shown';
     // The two writes above are its own, not a change to the bar's contents.
     contents?.takeRecords();
   };
