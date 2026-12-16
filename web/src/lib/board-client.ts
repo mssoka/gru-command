@@ -552,6 +552,14 @@ export class BoardClient {
     return body;
   }
 
+  /** Undo of a merge GC made (#712): GitHub opens a pull request that
+   * reverts it, for the owner to merge. */
+  async undoAutoMerge(notificationId: string): Promise<AutoMergeUndoView> {
+    const body = await this.postApi('/api/merge/undo', { notificationId });
+    if (!isAutoMergeUndoView(body)) throw new Error('the server\'s reply does not name the revert pull request');
+    return body;
+  }
+
   /** E7: human ack (feed/notice clearance; machine rows refuse). */
   async ackNotification(id: string): Promise<void> {
     await this.postApi(`/api/notifications/${encodeURIComponent(id)}/ack`, { by: 'web' });
@@ -639,6 +647,20 @@ export class BoardClient {
     if (!res.ok) return this.refused(path, res);
     return { status: res.status, body: await res.json() };
   }
+}
+
+/** The revert pull request an Undo opened (#712). */
+export interface AutoMergeUndoView {
+  readonly revertNumber: number;
+  readonly revertUrl: string;
+  readonly already: boolean;
+}
+
+export function isAutoMergeUndoView(value: unknown): value is AutoMergeUndoView {
+  if (typeof value !== 'object' || value === null) return false;
+  const { revertNumber, revertUrl, already } = value as Record<string, unknown>;
+  return typeof revertNumber === 'number' && Number.isSafeInteger(revertNumber) && revertNumber > 0 &&
+    typeof revertUrl === 'string' && revertUrl.startsWith('https://') && typeof already === 'boolean';
 }
 
 /** A board API refusal with the server's reason: the HTTP status, its

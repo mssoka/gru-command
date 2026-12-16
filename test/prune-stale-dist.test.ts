@@ -137,11 +137,14 @@ describe('prune-stale-dist', () => {
     // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
     // #693), and automatic merging of low-risk pull requests
     // (dist/dispatch/auto-merge.js and its classifier
-    // dist/dispatch/low-risk.js, #702).
+    // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
+    // a "reviewed" repository: its classifier
+    // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
+    // watch (dist/dispatch/reviewed-merge.js, #712).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5341);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5343);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('03fb0f3aac58260792e52f485f0ba93f2fcd0a8d5c70e38a401ac261c8810555');
+      .toBe('3dcdfdcaa08777c40cdf6200cf725017b33f1d9aa2bd584e9e13eb7bc7086304');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

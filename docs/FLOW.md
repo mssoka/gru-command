@@ -422,8 +422,10 @@ never records a Perkins verdict and never moves merge authority: only
 required final CI plus an exact-head Perkins READY can authorize a final
 PR merge, and the owner performs every final PR merge, everywhere — this
 repository included — except a low-risk pull request (documentation or
-tests only) that GC's service merges by itself, in code
-([CONFIG.md](./CONFIG.md), "Automatic merging"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
+tests only), and in a repository the owner set to `"reviewed"` one Perkins
+passed, that GC's service merges by itself, in code
+([CONFIG.md](./CONFIG.md), "Automatic merging" and "Merging code Perkins
+passed"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
 legs, their remediations, and both recovery options (restore the exact retained
 owned package/context or repair a new GC install / restore Perkins) are escalated
 and recorded on the job as
@@ -1108,7 +1110,8 @@ the judgment; the dispatch surface is the mechanical hand.
   failed for another MR, an earlier episode, or with no recorded GitLab
   binding does not count toward it).
   One pass makes at most three enforced releases (the disk budget's
-  `MAX_RELEASES_PER_PASS`), because each asks origin on the event loop.
+  `MAX_RELEASES_PER_PASS`), because the pass waits for each one, and each
+  asks origin (off the event loop since #707).
 - **The GitHub signal poll (POLL-ONLY; owner ruling 2026-09-23)** rides
   the same driver on its own faster interval (`[silas] poll_interval_ms`,
   default 60 s; 0 disables) and needs no model turn: every tracked job

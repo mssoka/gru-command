@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -988,6 +988,14 @@ describe('on the GitHub poll', () => {
     await poll(r, api, merger).pollOnce();
     expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge app#8@aaaa']);
     expect(r.ledger.getJob('job-1')?.status).toBe('merged');
+  });
+
+  it('each poll, after the lanes, asks the merge step to watch the repositories no lane brought up (#712)', async () => {
+    const r = rig();
+    const merger = r.merger();
+    const watched = vi.spyOn(merger, 'watchRepositories');
+    await poll(r, new FakeGhApi(), merger).pollOnce();
+    expect(watched).toHaveBeenCalledTimes(1);
   });
 
   it('two pull requests in two repositories in one pass both merge', async () => {
