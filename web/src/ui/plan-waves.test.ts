@@ -739,8 +739,11 @@ describe('the owner\'s choices', () => {
     r.draw();
     let answer!: (approved: PlanBuildApprovedJson) => void;
     r.actions.approveBuild.mockImplementationOnce(() => new Promise<PlanBuildApprovedJson>((resolve) => { answer = resolve; }));
+    const drawnBefore = r.$('.plan-waves__go');
+    drawnBefore.click();
     r.$('.plan-waves__go').click();
-    r.$('.plan-waves__go').click();
+    // Even a press that reaches the button as drawn before the first went out.
+    drawnBefore.click();
     expect(r.actions.approveBuild).toHaveBeenCalledTimes(1);
     expect([r.$('.plan-waves__go').textContent, r.$('.plan-waves__go').getAttribute('aria-disabled')]).toEqual(['Approving…', 'true']);
     expect((r.$$('.plan-waves__tick-box') as HTMLInputElement[]).every((box) => box.disabled)).toBe(true);
@@ -819,6 +822,12 @@ describe('a card', () => {
       ['See it on BUILD', '/?job=job-5'],
       ['Its pull request ↗', 'https://example.com/pantry-pal/pull/5'],
     ]);
+  });
+
+  it('is coral for a heist that stopped even when GC sends no status for it', () => {
+    const r = rig();
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: undefined }, { ...handedAll, 'live-updates': 'failed' }) });
+    expect([r.$('.plan-waves__card[data-key="live-updates"]').dataset['tone'], r.$('.plan-waves__card[data-key="shared-list"]').dataset['tone']]).toEqual(['stopped', 'quiet']);
   });
 
   it('shows four requirements at most; the rest open its panel', () => {
