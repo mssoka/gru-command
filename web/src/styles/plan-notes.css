@@ -1,0 +1,229 @@
+/* The owner's notes on the Blueprint (#693 phase 4; web/src/ui/plan-notes.ts).
+   Blue is a note: the words it is on, its chip while it is with Margo, the
+   tray's count. Green is done; yellow a reply the owner may answer. Tokens
+   only; motion by transform, stilled under reduced motion. */
+
+/* ── The words a note is on ── */
+.plan-note__mark {
+  background: var(--rev);
+  color: var(--on-state);
+  border-radius: 5px;
+  padding: 0 3px;
+  font-weight: 700;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.plan-note__mark[role='button'] { cursor: pointer; }
+.plan-note__mark:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-note__mark--lit { outline: 2.5px solid var(--ink); outline-offset: 1px; }
+
+/* A note on Margo's yellow words: blue under them, her yellow kept. */
+.plan-bp__assume .plan-note__mark,
+.plan-note__mark .plan-bp__assume { box-shadow: inset 0 -4px 0 var(--rev); background: transparent; padding: 0; }
+
+/* ── A part's own Add a note ── */
+.plan-note-add {
+  font-size: 12.5px;
+  padding: 5px 12px;
+  margin-left: auto;
+}
+
+/* ── The form a note is written in ── */
+.plan-note-form {
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  box-shadow: var(--shadow-card);
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  animation: plan-note-open 0.24s var(--ease-pop) both;
+}
+
+@keyframes plan-note-open {
+  from { transform: translateY(-6px); }
+  to { transform: none; }
+}
+
+.plan-note-form__on { margin: 0; overflow-wrap: anywhere; }
+.plan-note-form__label { font-weight: 800; font-size: 13px; }
+
+.plan-note-form__input,
+.plan-note-form__pick {
+  font: inherit;
+  font-size: 14px;
+  width: 100%;
+  box-sizing: border-box;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  padding: 8px 10px;
+}
+
+.plan-note-form__input { min-height: 72px; resize: vertical; }
+
+.plan-note-form__input:focus-visible,
+.plan-note-form__pick:focus-visible { outline: 3px solid var(--work); outline-offset: 1px; }
+
+.plan-note-form__acts,
+.plan-note__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.plan-note-form__error,
+.plan-notes__error {
+  margin: 0;
+  border-left: 5px solid var(--alert);
+  padding: 2px 0 2px 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.plan-note-form__error[hidden] { display: none; }
+
+/* ── The tray ── */
+.plan-notes {
+  display: grid;
+  gap: 10px;
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.plan-notes[hidden] { display: none; }
+.plan-notes__title { margin: 0; font-size: 15px; font-weight: 900; }
+.plan-notes__status { margin: 0; color: var(--muted); font-size: 13px; }
+.plan-notes__status[hidden] { display: none; }
+
+.plan-notes__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.plan-notes__list:empty { display: none; }
+
+.plan-note {
+  display: grid;
+  gap: 6px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  padding: 8px 10px;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.plan-note:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-note--done,
+.plan-note--replied { background: transparent; }
+
+.plan-note__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.plan-note__place { font-weight: 800; font-size: 13px; }
+.plan-note__whole { color: var(--muted); font-size: 13px; }
+
+.plan-note__words {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.plan-note__words:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 5px; }
+
+.plan-note__text,
+.plan-note__closing,
+.plan-note__earlier { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+
+.plan-note__closing { font-size: 13.5px; }
+.plan-note--done .plan-note__closing { border-left: 5px solid var(--done); padding-left: 8px; }
+.plan-note--replied .plan-note__closing { border-left: 5px solid var(--work); padding-left: 8px; }
+.plan-note__earlier { font-size: 13px; color: var(--muted); }
+
+.plan-note__btn { padding: 6px 14px; font-size: 13px; }
+
+.plan-notes__send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.plan-notes__send[hidden] { display: none; }
+
+/* ── The bar for selected words ── */
+.plan-note-bar {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 16px));
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  padding: 4px;
+  animation: plan-note-open 0.18s var(--ease-pop) both;
+}
+
+.plan-note-bar[hidden] { display: none; }
+.plan-note-bar__add { padding: 6px 16px; font-size: 13px; border-radius: 999px; }
+.plan-note-bar__add[hidden] { display: none; }
+.plan-note-bar__reason { padding: 4px 10px; font-size: 13px; font-weight: 700; }
+.plan-note-bar__reason[hidden] { display: none; }
+
+/* On a touch screen the system's own menu shows next to the selected
+   words: the bar keeps to the bottom of the screen, out of its way. */
+@media (pointer: coarse) {
+  .plan-note-bar {
+    position: fixed;
+    top: auto !important;
+    left: 12px !important;
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    max-width: none;
+    justify-content: center;
+    border-radius: var(--radius-md);
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-note-add,
+  .plan-note__btn,
+  .plan-notes__sendbtn,
+  .plan-note-form__add,
+  .plan-note-form__cancel,
+  .plan-note-form__pick,
+  .plan-note-bar__add { min-height: 44px; }
+  .plan-note__words { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-note-form,
+  .plan-note-bar { animation: none !important; transition: none !important; }
+}
